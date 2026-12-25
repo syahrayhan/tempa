@@ -738,25 +738,87 @@ pub fn create_pr_in(
     body: &str,
     draft: bool,
 ) -> Result<String> {
+    let args = head_args(repo, repo, head);
+    create_named(dir, repo, &args, base, title, body, draft)
+}
+
+/// Pushes the checked-out branch as [`push_branch`](crate::push_branch) does and opens a pull
+/// request of it in `repo`, which may be the parent of the fork it was pushed to.
+///
+/// # Errors
+/// As [`create_pr_in`]. A failed push created no pull request.
+pub fn create_pr_from(
+    dir: &Path,
+    repo: &RepoId,
+    title: &str,
+    body: &str,
+    draft: bool,
+) -> Result<String> {
     let dir = absolute(dir)?;
-    let target = if repo.host == PrHost::GitHub {
-        [repo.slug(), format!("--head={head}")]
-    } else {
-        [
-            format!("https://{}", repo.slug()),
-            format!("--source-branch={head}"),
-        ]
+    crate::push_branch(&dir).map_err(|error| match error {
+        Error::InvalidInput(_) => error,
+        other => Error::InvalidInput(other.to_string()),
+    })?;
+    let branch = checked_out(&dir)?;
+    let config = |key: &str| -> Result<String> {
+        Ok(Git::new(&dir, ["config", "--get"])
+            .arg(format!("branch.{branch}.{key}"))
+            .allow_exit(1)
+            .run()?
+            .text())
     };
-    let [repository, head] = &target;
-    let url = create_with(
-        &dir,
-        repo.host,
-        base,
-        title,
-        body,
-        draft,
-        &["-R", repository, head],
-    )?;
+    let remote = Some(config("remote")?)
+        .filter(|remote| !remote.is_empty())
+        .unwrap_or_else(|| "origin".to_owned());
+    let pushed = config("merge")?;
+    let pushed = pushed.strip_prefix("refs/heads/").unwrap_or(&branch);
+    let url = Git::new(&dir, ["remote", "get-url", "--push", "--"])
+        .arg(&remote)
+        .run()?
+        .text();
+    let from = crate::repo_of_remote(&url).ok_or_else(|| {
+        Error::InvalidInput(crate::alias_refusal(&url).unwrap_or_else(|| {
+            format!("Tempa could not tell which repository `{remote}` pushes to.")
+        }))
+    })?;
+    let args = head_args(repo, &from, pushed);
+    create_named(&dir, repo, &args, None, title, body, draft)
+}
+
+/// What names the repository a pull request opens in and the branch of `from` it is made of.
+fn head_args(repo: &RepoId, from: &RepoId, branch: &str) -> Vec<String> {
+    let fork = !from.same(repo);
+    let mut args = vec!["-R".to_owned()];
+    if repo.host == PrHost::GitHub {
+        let owner = from.path.split('/').next().unwrap_or_default();
+        args.push(repo.slug());
+        args.push(if fork {
+            format!("--head={owner}:{branch}")
+        } else {
+            format!("--head={branch}")
+        });
+    } else {
+        args.push(format!("https://{}", repo.slug()));
+        args.push(format!("--source-branch={branch}"));
+        if fork {
+            args.push(format!("--head={}", from.path));
+        }
+    }
+    args
+}
+
+fn create_named(
+    dir: &Path,
+    repo: &RepoId,
+    target: &[String],
+    base: Option<&str>,
+    title: &str,
+    body: &str,
+    draft: bool,
+) -> Result<String> {
+    let dir = absolute(dir)?;
+    let target: Vec<&str> = target.iter().map(String::as_str).collect();
+    let url = create_with(&dir, repo.host, base, title, body, draft, &target)?;
     if RepoId::from_pr_url(&url).is_none_or(|of| !of.same(repo)) {
         return Err(Error::Unsure(format!(
             "{url} is not a pull request of {}",
@@ -899,6 +961,32 @@ fn run_pr_action<const N: usize, const M: usize>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_fork_names_its_owner_as_the_head() {
+        let repo = |url: &str| RepoId::from_pr_url(url).unwrap();
+        let up = repo("https://github.com/up/r/pull/1");
+        let mine = repo("https://github.com/me/r/pull/1");
+        assert_eq!(
+            head_args(&up, &up, "b"),
+            ["-R", "github.com/up/r", "--head=b"]
+        );
+        assert_eq!(
+            head_args(&up, &mine, "b"),
+            ["-R", "github.com/up/r", "--head=me:b"]
+        );
+        let up = repo("https://gitlab.com/g/r/-/merge_requests/1");
+        let mine = repo("https://gitlab.com/me/r/-/merge_requests/1");
+        assert_eq!(
+            head_args(&up, &mine, "b"),
+            [
+                "-R",
+                "https://gitlab.com/g/r",
+                "--source-branch=b",
+                "--head=me/r"
+            ]
+        );
+    }
 
     #[test]
     fn only_a_4xx_or_a_call_that_never_left_is_a_refusal() {

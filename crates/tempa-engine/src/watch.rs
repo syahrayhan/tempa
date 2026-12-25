@@ -109,6 +109,11 @@ pub struct WatchWake {
     watch: u64,
 }
 
+/// The event of `url`'s head `head` conflicting with its base.
+pub(crate) fn conflict_event(url: &str, head: &str) -> String {
+    format!("{url}|conflict:{head}")
+}
+
 /// What is news in `now`, and the state to keep.
 fn evaluate(before: &WatchState, now: &Snapshot) -> (Vec<Change>, WatchState) {
     let mut next = before.clone();
@@ -477,7 +482,7 @@ impl Engine {
         changes.retain_mut(|change| match change {
             Change::Failed(_) => !told && claim(failure.clone()),
             Change::Passed(_) => claim(format!("{url}|passed:{}", now.head)),
-            Change::Conflict => claim(format!("{url}|conflict:{}", now.head)),
+            Change::Conflict => claim(conflict_event(url, &now.head)),
             Change::Merged => claim(format!("{url}|merged")),
             Change::Closed => claim(format!("{url}|closed")),
             Change::Remarks(remarks) => {
@@ -920,6 +925,28 @@ mod tests {
                 engine.unwatch(&id, url);
             }
         }
+    }
+
+    #[test]
+    fn a_conflict_ship_it_sent_is_not_told_by_a_watch_added_later() {
+        let dir = tempfile::tempdir().unwrap();
+        let engine = Engine::in_memory(dir.path()).unwrap();
+        let url = "https://github.com/o/r/pull/1";
+        let id = ThreadId::from("late".to_owned());
+        let mut now = open();
+        now.conflicting = Some(true);
+        let record =
+            serde_json::json!({"active": false, "conflict": conflict_event(url, &now.head)});
+        engine
+            .inner
+            .store
+            .set_setting(&format!("ship:{id}"), &record.to_string())
+            .unwrap();
+        engine.record_ship_conflicts_sent(&id).unwrap();
+        engine.auto_link(&id, url, "");
+        engine.watch_item(&id, url).unwrap();
+        assert!(engine.apply_read(&id, url, open()).is_none());
+        assert_eq!(engine.apply_read(&id, url, now), None);
     }
 
     #[test]

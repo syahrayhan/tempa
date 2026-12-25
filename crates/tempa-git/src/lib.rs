@@ -30,9 +30,11 @@ mod patch;
 mod pr;
 mod pr_actions;
 mod pr_activity;
+mod pr_checkout;
 mod pr_detail;
 mod pr_diff;
 mod pr_review;
+mod pr_stack;
 mod publish;
 mod repo;
 mod safety;
@@ -82,17 +84,19 @@ pub use items::{
 };
 pub use log::{COMMIT_LIMIT, CommitInfo, branch_commits, commit_diff, find_commit};
 pub use patch::{
-    DiffLine, DiffLineKind, FilePatch, Hunk, changes_from_patch, is_test_path, parse_patch,
-    revert_hunk, split_patch_sections, without_whitespace_changes,
+    DiffLine, DiffLineKind, FilePatch, Hunk, changes_from_patch, excerpt_patch, is_test_path,
+    parse_patch, revert_hunk, split_patch_sections, without_whitespace_changes,
 };
 pub use pr::{
-    PrCheck, PrHost, PullRequestInfo, branch_pr_in, checkout_pr, create_pr, create_pr_in,
-    create_pr_into, current_pr, default_branch_of, detect_pr_host, list_open_prs, parse_github_pr,
-    parse_github_pr_checks, parse_github_pr_list, parse_gitlab_mr, pr_checks, pr_comment,
-    pr_host_from_url, pr_number_from_url, pr_of_number, push_for_pull_request, search_prs,
+    PrCheck, PrHost, PullRequestInfo, branch_pr_in, checkout_pr, create_pr, create_pr_from,
+    create_pr_in, create_pr_into, current_pr, default_branch_of, detect_pr_host, list_open_prs,
+    parse_github_pr, parse_github_pr_checks, parse_github_pr_list, parse_gitlab_mr, pr_checks,
+    pr_comment, pr_host_from_url, pr_number_from_url, pr_of_number, push_for_pull_request,
+    search_prs,
 };
 pub use pr_actions::{PrAction, run_pr_change, run_pr_change_with};
 pub use pr_activity::{PrActivity, PrNote, PrReview, PrThread, pr_activity};
+pub use pr_checkout::export_pr_head;
 pub use pr_detail::{
     CheckStatus, ChecksState, DetailCheck, MergeMethod, Mergeability, PrCommit, PrDetail, PrLabel,
     PrState, PrimaryControl, RepoId, ReviewDecision, ReviewOutcome, Reviewer, check_summary,
@@ -103,6 +107,10 @@ pub use pr_review::{
     DraftComment, Posted, ReviewError, ReviewResult, ReviewSubmission, Verdict,
     check_review_thread, line_draft, moved_drafts, pr_collaborators, pr_labels, reply_to_thread,
     submit_review,
+};
+pub use pr_stack::{
+    LayerState, PrStack, StackLayer, StackMerge, StackPlace, merge_stack, pr_stack,
+    pr_stack_places, rebase_stack,
 };
 pub use publish::{init_repository, publish_repository, scaffold_repository};
 pub use repo::{Repo, Worktree, branch_exists, repair_worktrees};

@@ -15,6 +15,7 @@ pub(super) struct WritingPanel {
     prefix: Entity<InputState>,
     branch_instructions: Entity<TextareaState>,
     custom_instructions: Entity<TextareaState>,
+    guide_instructions: Entity<TextareaState>,
     name: Entity<InputState>,
     base_url: Entity<InputState>,
     key: Entity<InputState>,
@@ -54,6 +55,12 @@ impl WritingPanel {
             "Keep commit subjects under 60 characters. Keep pull request descriptions short and plain.",
             &text.custom_instructions,
         );
+        let guide_instructions = area(
+            window,
+            cx,
+            "Start with the public API. Skip generated files.",
+            &settings.review_guide_instructions,
+        );
         let saves = vec![
             cx.subscribe(
                 &title_instructions,
@@ -88,6 +95,15 @@ impl WritingPanel {
                     }
                 },
             ),
+            cx.subscribe(
+                &guide_instructions,
+                |this, input, event: &InputEvent, cx| {
+                    if matches!(event, InputEvent::Change) {
+                        let value = input.read(cx).value().to_string();
+                        this.set(cx, |s| s.review_guide_instructions = value);
+                    }
+                },
+            ),
         ];
         let key = cx.new(|cx| {
             InputState::new(window, cx)
@@ -100,6 +116,7 @@ impl WritingPanel {
             prefix,
             branch_instructions,
             custom_instructions,
+            guide_instructions,
             name: new_input(window, cx, "Name (optional)", ""),
             base_url: new_input(window, cx, "http://localhost:11434/v1", ""),
             key,
@@ -134,6 +151,10 @@ impl WritingPanel {
         for (area, saved) in [
             (&self.branch_instructions, &text.branch_instructions),
             (&self.custom_instructions, &text.custom_instructions),
+            (
+                &self.guide_instructions,
+                &settings.review_guide_instructions,
+            ),
         ] {
             if area.read(cx).value() != saved.as_str() {
                 area.update(cx, |area, cx| area.set_value(saved.clone(), window, cx));
@@ -388,6 +409,78 @@ impl SettingsView {
             "Follow pull request templates",
             Some("Use the repository's pull request template when it has one.".into()),
             templates,
+        ));
+        rows
+    }
+
+    /// The agents and their models that can write a review guide.
+    fn guide_models(&self) -> Vec<(SharedString, Option<TextModel>)> {
+        let mut models = vec![("Use the source control writer model".into(), None)];
+        for agent in &self.writing.agents {
+            if !matches!(agent.provider.as_str(), "claude-code" | "codex")
+                || !agent.available
+                || agent.needs_account
+            {
+                continue;
+            }
+            let listed = agent
+                .models
+                .iter()
+                .filter(|model| model.id != "default")
+                .map(|model| (model.id.clone(), model.label.clone()));
+            for (model, label) in
+                std::iter::once((String::new(), "default model".to_owned())).chain(listed)
+            {
+                models.push((
+                    format!("{}, {label}", agent.label).into(),
+                    Some(TextModel::Agent {
+                        agent: agent.id.clone(),
+                        model,
+                    }),
+                ));
+            }
+        }
+        models
+    }
+
+    /// The Guide tab of pull requests: whether it is there, who writes it and what it is told.
+    pub(super) fn review_guide_rows(&self, look: &Look, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let on = self.settings.review_guides;
+        let switch = self.toggle(
+            "review-guides",
+            "Review guides",
+            on,
+            |s, v| s.review_guides = v,
+            cx,
+        );
+        let mut rows = vec![setting_row(
+            look,
+            "Review guides",
+            Some("Add a Guide tab to pull requests. An agent explains the changes and points out decisions that need review.".into()),
+            switch,
+        )];
+        if !on {
+            return rows;
+        }
+        let model = self.choice(
+            "review-guide-model",
+            "Review guide model",
+            self.guide_models(),
+            self.settings.review_guide_model.clone(),
+            |s, v| s.review_guide_model = v,
+            cx,
+        );
+        rows.push(setting_row(
+            look,
+            "Review guide model",
+            Some("Claude or Codex, which reads the pull request to write the guide. Text generators cannot.".into()),
+            model,
+        ));
+        rows.push(stacked_row(
+            look,
+            "Review guide instructions",
+            "Your preferences for review guides: what to show first, dwell on, or skip. The guide's format and coverage stay the same. A project can set its own in its defaults.",
+            Textarea::new(&self.writing.guide_instructions),
         ));
         rows
     }

@@ -20,6 +20,8 @@ pub struct ProjectDefaults {
     pub shell: Option<ProjectShell>,
     /// Permission mode of new chats; None inherits the one from Settings.
     pub runtime_mode: Option<RuntimeMode>,
+    /// Review guide instructions of this project; None uses the ones from Settings.
+    pub review_guide_instructions: Option<String>,
     /// Whether agents may use the browser here; None inherits Settings.
     pub agent_browser_access: Option<bool>,
     /// Whether new threads get their own worktree.
@@ -224,6 +226,7 @@ mod tests {
                 model: Some(model.into()),
             }),
             shell: ProjectShell::Sh.available().then_some(ProjectShell::Sh),
+            review_guide_instructions: Some(model.into()),
             ..Default::default()
         };
         let first_default = choose(&account_a, "model-a");

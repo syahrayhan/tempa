@@ -2,6 +2,7 @@
 
 use super::*;
 use gpui_kit::component::WindowExt as _;
+use gpui_kit::component::input::{InputEvent, Textarea, TextareaState};
 use tempa_engine::{InheritedDefaults, ProjectChatDefault, ProjectDefaults, ProjectShell};
 
 pub(super) struct Editor {
@@ -12,6 +13,8 @@ pub(super) struct Editor {
     pub(super) error: Option<String>,
     /// What the project inherits, read off the UI thread once.
     pub(super) inherited: Option<InheritedDefaults>,
+    guide: Entity<TextareaState>,
+    _guide: Subscription,
 }
 
 impl Editor {
@@ -142,13 +145,33 @@ impl Workspace {
         };
         let project = project.clone();
         let owner = cx.entity().downgrade();
-        let editor = cx.new(|_| Editor {
-            owner,
-            project,
-            draft: saved.clone(),
-            saved,
-            error: None,
-            inherited: None,
+        let editor = cx.new(|cx| {
+            let guide = cx.new(|cx| {
+                TextareaState::new(window, cx)
+                    .auto_grow(2, 5)
+                    .placeholder("Use Settings")
+            });
+            if let Some(text) = &saved.review_guide_instructions {
+                guide.update(cx, |state, cx| state.set_value(text.clone(), window, cx));
+            }
+            let typed = cx.subscribe(&guide, |this: &mut Editor, input, event, cx| {
+                if matches!(event, InputEvent::Change) {
+                    let text = input.read(cx).value().to_string();
+                    this.draft.review_guide_instructions =
+                        (!text.trim().is_empty()).then_some(text);
+                    cx.notify();
+                }
+            });
+            Editor {
+                owner,
+                project,
+                draft: saved.clone(),
+                saved,
+                error: None,
+                inherited: None,
+                guide,
+                _guide: typed,
+            }
         });
         let engine = self.engine.clone();
         let id = editor.read(cx).project.id.clone();
@@ -379,6 +402,13 @@ impl Render for Editor {
                                     }))
                             })
                     })))
+            .when(ws.settings.review_guides, |el| {
+                el.child(v_flex().gap_1()
+                    .child(div().text_sm().font_medium().child("Review guide instructions"))
+                    .child(div().text_xs().text_color(muted)
+                        .child("Used for this project's guides instead of the ones in Settings."))
+                    .child(Textarea::new(&self.guide)))
+            })
             .children(self.override_rows(cleanup, &agents, cx))
             .child(v_flex().gap_1()
                 .child(div().text_sm().font_medium().child("Agent browser access"))
