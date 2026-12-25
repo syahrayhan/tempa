@@ -119,7 +119,7 @@ html:not(.js) .nav { position: absolute; }
 .no-star .hero-stage::before, html:not(.js) .hero-stage::before {
   --w: max(100vw, 712px);
   content: ""; position: absolute; z-index: -1; left: 50%; top: calc(-60px - .119 * var(--w)); width: var(--w); aspect-ratio: 16 / 9; translate: -50%;
-  background: url("assets/star-limb.webp") center / cover; mask-image: linear-gradient(#000 50%, transparent);
+  background: url("assets/star-limb.webp") center / cover; mask-image: linear-gradient(transparent, #000 14%, #000 50%, transparent);
 }
 .window { position: relative; overflow: hidden; border-radius: 14px; background: #000; box-shadow: 0 0 0 1px rgb(255 236 214 / .17), 0 40px 120px rgb(0 0 0 / .6); }
 .window img { width: 100%; }

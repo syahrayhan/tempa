@@ -12,7 +12,7 @@ const reduced = matchMedia('(prefers-reduced-motion: reduce)');
 let paused = reduced.matches, flightsSeen = false;
 const motionButton = $('[data-motion]');
 const flights = $('[data-flights]');
-function fly() { if (paused || !flightsSeen) flights.pauseAnimations(); else flights.unpauseAnimations(); }
+function fly() { if (paused || !flightsSeen || document.hidden) flights.pauseAnimations(); else flights.unpauseAnimations(); }
 new IntersectionObserver((entries) => { flightsSeen = entries.at(-1).isIntersecting; fly(); }).observe(flights);
 function setPaused(value) {
   paused = value;
@@ -211,7 +211,7 @@ addEventListener('scroll', () => { queued ||= requestAnimationFrame(() => { queu
 function layout() { measure(); onScroll(); }
 new ResizeObserver(layout).observe(document.body);
 addEventListener('resize', layout);
-document.addEventListener('visibilitychange', wake);
+document.addEventListener('visibilitychange', () => { fly(); wake(); });
 reduced.addEventListener('change', () => location.reload());
 motionButton.addEventListener('click', () => setPaused(!paused));
 layout();
