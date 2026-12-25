@@ -213,6 +213,74 @@ pub fn branch_holding_head(dir: &Path) -> Result<Option<String>> {
     Ok(out.lines().next().map(str::to_owned))
 }
 
+/// Whether a remote-tracking branch holds `rev`, and whether it adds no
+/// commit to one of `bases`.
+fn elsewhere(dir: &Path, rev: &str, bases: &[String]) -> Result<(bool, bool)> {
+    let args = ["branch", "--remotes", "--contains", rev];
+    let pushed = !Git::new(dir, args).run()?.text().trim().is_empty();
+    let mut in_base = false;
+    for base in bases {
+        // Exit 1: not an ancestor. 128: no such ref.
+        let out = Git::new(dir, ["merge-base", "--is-ancestor", rev, base])
+            .allow_exit(1)
+            .allow_exit(128)
+            .run()?;
+        in_base |= out.code == 0;
+    }
+    Ok((pushed, in_base))
+}
+
+/// Whether losing the local branch `name` loses no commit: a remote or the
+/// default branch has them all.
+pub fn branch_is_safe(dir: &Path, name: &str, default_branch: &str) -> Result<bool> {
+    let full = format!("refs/heads/{name}");
+    let mut bases = vec![format!("refs/remotes/origin/{default_branch}")];
+    if name != default_branch {
+        bases.push(format!("refs/heads/{default_branch}"));
+    }
+    let (pushed, in_default) = elsewhere(dir, &full, &bases)?;
+    Ok(pushed || in_default)
+}
+
+/// The commit local branch `name` stands for, when there is such a branch.
+pub fn branch_tip(dir: &Path, name: &str) -> Result<Option<String>> {
+    let full = format!("refs/heads/{name}");
+    let out = Git::new(dir, ["rev-parse", "--verify", "--quiet", &full])
+        .allow_exit(1)
+        .run()?;
+    Ok((out.code == 0).then(|| out.text().trim().to_owned()))
+}
+
+/// Puts `tip` under the local branch `name` unless that still holds it. A name
+/// that now stands for other commits is left alone and a free one beside it is
+/// taken. Returns the name `tip` is under.
+pub fn keep_branch(dir: &Path, name: &str, tip: &str) -> Result<String> {
+    let mut at = name.to_owned();
+    for number in 2..100 {
+        if branch_tip(dir, &at)?.is_none() {
+            Git::new(dir, ["branch", "--no-track", &at, tip]).run()?;
+            return Ok(at);
+        }
+        let full = format!("refs/heads/{at}");
+        if elsewhere(dir, tip, &[full])?.1 {
+            return Ok(at);
+        }
+        at = format!("{name}-{number}");
+    }
+    Err(Error::InvalidInput(format!(
+        "no free branch name beside {name}"
+    )))
+}
+
+/// Whether `dir` is, or holds at any depth, a repository or a checkout of one.
+/// Links are not followed; an error means that nothing is known.
+pub fn holds_repository(dir: &Path) -> Result<bool> {
+    let mut gitfiles = Vec::new();
+    Ok(dir.join(".git").symlink_metadata().is_ok()
+        || walk_for_repositories(dir, WALK_LIMIT, &mut gitfiles)?
+        || !gitfiles.is_empty())
+}
+
 /// Reads the safety of the worktree at `dir`, whose repository's default
 /// branch is `default_branch`.
 pub fn worktree_safety(dir: &Path, default_branch: &str) -> Result<WorktreeSafety> {
@@ -226,21 +294,11 @@ pub fn worktree_safety(dir: &Path, default_branch: &str) -> Result<WorktreeSafet
             .filter_map(|line| line.strip_prefix("!! "))
             .any(|path| Path::new(path).file_name() != Some("node_modules".as_ref()));
     }
-    let pushed = !text(&["branch", "--remotes", "--contains", "HEAD"])?
-        .trim()
-        .is_empty();
-    let mut in_default = false;
-    for base in [
+    let bases = [
         format!("refs/heads/{default_branch}"),
         format!("refs/remotes/origin/{default_branch}"),
-    ] {
-        // Exit 1: not an ancestor. 128: no such ref.
-        let out = Git::new(dir, ["merge-base", "--is-ancestor", "HEAD", &base])
-            .allow_exit(1)
-            .allow_exit(128)
-            .run()?;
-        in_default |= out.code == 0;
-    }
+    ];
+    let (pushed, in_default) = elsewhere(dir, "HEAD", &bases)?;
     Ok(WorktreeSafety {
         uncommitted,
         hidden: hidden(dir)?,

@@ -66,7 +66,7 @@ impl Workspace {
     /// Enter (or the shortcut the setting picks) in the composer: runs a
     /// complete slash command, otherwise sends the message.
     pub(super) fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.holding_send() {
+        if self.holding_send() || self.dictation_takes_send(dictation::SendAs::Submit, cx) {
             return;
         }
         let text = self.composer.read(cx).value().trim().to_string();
@@ -101,7 +101,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if prompt.trim().is_empty() {
+        if prompt.trim().is_empty() || self.dictation_refuses_prompt(cx) {
             return;
         }
         // A workflow is its own generated prompt, not an implicit send of
@@ -124,6 +124,9 @@ impl Workspace {
 
     /// Sends or queues the composer's message. `false` when it stays unsent.
     pub(super) fn send(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.dictation_takes_send(dictation::SendAs::Submit, cx) {
+            return false;
+        }
         let mut draft = self.current_draft(cx);
         // A comment still being typed stays in its box.
         draft.boxes.clear();
@@ -438,6 +441,10 @@ impl Workspace {
         // The agent must work in this thread's checkout whatever is on screen
         // by the time it starts, so the folder travels with the request.
         self.preparing.insert(thread_id.clone());
+        // Sending in the open chat reads it, as in T3 Code.
+        if self.open.as_ref().is_some_and(|o| o.thread.id == thread_id) {
+            self.unseen.remove(&thread_id);
+        }
         if restore {
             self.watch_submodules(cx);
         }
@@ -628,6 +635,7 @@ impl Workspace {
                     }
                     Err(error) => {
                         let reason = error.to_string();
+                        this.ask_about_scripts_again(&thread_id, &error, cx);
                         this.fail("Couldn't start the turn", error);
                         // Offer another folder when the worktree stays gone.
                         if restore && !retry_folder.is_dir() {
@@ -2020,6 +2028,17 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let sends = match command {
+            SlashCommand::Goal
+            | SlashCommand::Spec
+            | SlashCommand::Tour
+            | SlashCommand::Multitask => true,
+            SlashCommand::Plan | SlashCommand::Default => !args.trim().is_empty(),
+            _ => false,
+        };
+        if sends && self.dictation_refuses_prompt(cx) {
+            return;
+        }
         self.suggestion_menu.dismissed = None;
         self.composer
             .update(cx, |state, cx| state.set_value("", window, cx));

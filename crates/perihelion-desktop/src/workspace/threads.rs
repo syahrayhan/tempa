@@ -1,6 +1,7 @@
 //! Threads: creating, forking, renaming, archiving and removing chats.
 
 use super::*;
+use perihelion_engine::TurnStatus;
 
 impl Workspace {
     /// Creates a chat in `project` and opens it. `prepare` runs first, off the
@@ -40,6 +41,11 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         if self.creating {
+            if self.stand_in.is_some() {
+                self.asked = Some(Box::new(move |this, window, cx| {
+                    this.create_chat_inner(context, prepare, isolation, carry, window, cx)
+                }));
+            }
             return;
         }
         self.creating = true;
@@ -76,18 +82,23 @@ impl Workspace {
             let _ = this.update_in(cx, |this, window, cx| {
                 this.creating = false;
                 this.reload_projects();
+                let stand_in = this.stand_in.take();
+                if let Ok((thread, Some(_))) = &result {
+                    this.thread_models.insert(
+                        thread.id.clone(),
+                        ChatModelChoice {
+                            agent_id: "codex@unresolved-project-default".into(),
+                            model: None,
+                            options: Default::default(),
+                        },
+                    );
+                }
+                if let Some(ask) = this.asked.take() {
+                    // The chat nobody asked for waits as the next new one there.
+                    return ask(this, window, cx);
+                }
                 match result {
                     Ok((thread, defaults_error)) => {
-                        if defaults_error.is_some() {
-                            this.thread_models.insert(
-                                thread.id.clone(),
-                                ChatModelChoice {
-                                    agent_id: "codex@unresolved-project-default".into(),
-                                    model: None,
-                                    options: Default::default(),
-                                },
-                            );
-                        }
                         if let Some(pick) = this.carried_pick.take() {
                             this.thread_models.insert(thread.id.clone(), pick);
                         }
@@ -96,22 +107,39 @@ impl Workspace {
                         {
                             this.fail("Couldn't save the chat's permissions", error);
                         }
-                        this.open_thread(&thread.id, window, cx);
-                        this.land_moving_draft(window, cx);
+                        if let Some(stand_in) = stand_in {
+                            this.show_stand_in(&thread, stand_in, window, cx);
+                        } else {
+                            this.open_thread(&thread.id, window, cx);
+                            this.fall_back(window, cx);
+                            if this.open.is_none() {
+                                this.go_home(window, cx);
+                            }
+                            if !this.creating {
+                                this.land_moving_draft(window, cx);
+                            }
+                        }
+                        if this.open.as_ref().is_none_or(|o| o.thread.id != thread.id) {
+                            return cx.notify();
+                        }
                         if let Some(error) = defaults_error {
                             this.fail("Couldn't apply chat defaults", error);
                         }
                         if carry {
                             this.notice = Some(carry_note(&this.engine, &thread.id).into());
                         }
-                        this.composer
-                            .update(cx, |state, cx| state.focus(window, cx));
+                        if this.panel == Panel::Chat {
+                            this.composer
+                                .update(cx, |state, cx| state.focus(window, cx));
+                        }
                     }
                     Err(error) => {
                         // The composer is this chat's again.
-                        let stays = this.moving_draft.take().is_some_and(|id| {
-                            this.open.as_ref().is_some_and(|open| open.thread.id == id)
-                        });
+                        let moving = this.moving_draft.take();
+                        let stays = this
+                            .open
+                            .as_ref()
+                            .is_some_and(|open| moving.as_ref() == Some(&open.thread.id));
                         let own_agent = (this.agents.iter())
                             .position(|agent| agent.provider_scope() == shown_pick.agent_id);
                         if this.carried_pick.take().is_some()
@@ -124,6 +152,16 @@ impl Workspace {
                         }
                         this.carried_mode = None;
                         this.show_chat_modes();
+                        this.fall_back(window, cx);
+                        // Words in a chat that is gone would be out of sight.
+                        this.moving_draft = moving.filter(|id| this.listed(id).is_none());
+                        // One try, so that it ends when none can be made.
+                        if this.open.is_none() && stand_in.is_none() {
+                            this.go_home(window, cx);
+                        }
+                        if !this.creating {
+                            this.land_moving_draft(window, cx);
+                        }
                         this.fail(context, error)
                     }
                 }
@@ -140,12 +178,11 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         // Already looking at an empty chat of this project: just refocus it.
-        if self.open.as_ref().is_some_and(|open| {
-            open.project.id == *project_id
-                && open.items.is_empty()
-                && open.running.is_none()
-                && self.draft_beside(&open.thread.id).is_none()
-        }) && self.current_draft(cx).label().is_none()
+        if self
+            .open
+            .as_ref()
+            .is_some_and(|open| open.project.id == *project_id && self.open_is_new(open))
+            && self.current_draft(cx).label().is_none()
         {
             self.panel = Panel::Chat;
             self.composer
@@ -181,15 +218,17 @@ impl Workspace {
                 self.is_unsent(thread)
                     && Some(&thread.id) != open
                     && self.waiting_draft(&thread.id).is_none()
+                    && !self.dictates_in(&thread.id)
             })
             .max_by_key(|thread| thread.updated_at)
             .map(|thread| thread.id.clone())
     }
 
-    /// "New chat": in the project the sidebar is filtered to, else in the only
-    /// one, else in the one the user picks.
+    /// "New chat": in the one project the sidebar is filtered to, else in the
+    /// only one, else in the one the user picks.
     pub(super) fn start_chat(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(project) = self.project_scope.clone() {
+        if let [one] = self.scoped_projects()[..] {
+            let project = one.project.id.clone();
             return self.new_thread(&project, window, cx);
         }
         let open = self
@@ -245,10 +284,12 @@ impl Workspace {
                 return;
             };
             let _ = this.update_in(cx, |this, window, cx| {
-                if this.creating {
+                if this.creating && this.stand_in.is_none() {
                     return;
                 }
-                this.moving_draft = draft;
+                if draft.is_some() {
+                    this.moving_draft = draft;
+                }
                 this.create_chat(
                     "Couldn't open the folder",
                     move |engine| Ok(engine.add_project(&path)?.id),
@@ -289,6 +330,12 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let Some(open) = &self.open else { return };
+        // The fork would write in the folder while its files are put back.
+        if self.rewinding.contains(&open.thread.id) {
+            self.notice = Some("Wait until the files are back.".into());
+            cx.notify();
+            return;
+        }
         let title = format!("{} (fork)", open.thread.title);
         match self.engine.fork_thread(&open.thread.id, from_item, &title) {
             Ok(thread) => {
@@ -411,6 +458,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let before = self.settings.placement(thread_id.as_str());
+        let onward = settled.then(|| self.onward(thread_id, true)).flatten();
         if settled {
             self.engine.unwatch_all(thread_id);
         }
@@ -423,6 +471,9 @@ impl Workspace {
                 } else {
                     self.undo.forget(thread_id);
                 }
+                if let Some(onward) = onward {
+                    self.go_onward(onward, cx);
+                }
             }
             Err(error) => self.fail("Couldn't settle the thread", error),
         }
@@ -432,38 +483,32 @@ impl Workspace {
     /// Keeps the window title on the open chat and what it is doing, whether
     /// or not the window is being drawn.
     pub(super) fn watch_window_title(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        cx.observe_in(&cx.entity(), window, |this, _, window, _| {
+        cx.observe_in(&cx.entity(), window, |this, _, window, cx| {
             let title = this.window_title();
             if title != this.window_title {
                 window.set_window_title(&title);
                 this.window_title = title;
             }
+            this.announce(cx);
+            this.save_unseen();
         })
         .detach();
     }
 
+    /// `project / chat`, as in T3 Code. "Screen reader window title" puts the
+    /// status and the chat first, since a screen reader reads from the start.
     fn window_title(&self) -> String {
-        let Some(open) = &self.open else {
+        let (Some(open), Some((thread, status))) = (&self.open, self.open_turn_status()) else {
             return "Perihelion".to_owned();
         };
-        let id = &open.thread.id;
-        // The open chat's own copy is not refreshed while a turn runs.
-        let thread = self
-            .projects
-            .iter()
-            .flat_map(|entry| &entry.threads)
-            .find(|thread| thread.id == *id)
-            .unwrap_or(&open.thread);
-        let status = if thread.status == ThreadStatus::NeedsApproval || open.permission.is_some() {
-            Some("Needs approval")
-        } else if thread.status == ThreadStatus::Running || self.preparing.contains(id) {
-            Some("Working")
-        } else {
-            None
-        };
+        let (title, project) = (&thread.title, &open.project.name);
+        if !self.settings.screen_reader_window_title {
+            return format!("{project} / {title}");
+        }
         match status {
-            Some(status) => format!("{status}: {} — Perihelion", thread.title),
-            None => format!("{} — Perihelion", thread.title),
+            TurnStatus::Approval => format!("Needs approval: {title} - {project}"),
+            TurnStatus::Working => format!("Working: {title} - {project}"),
+            TurnStatus::Idle => format!("{title} - {project}"),
         }
     }
 
@@ -673,18 +718,17 @@ impl Workspace {
         self.drop_split(|thread_id| doomed.contains(thread_id));
         self.forget_chats(|thread_id| doomed.contains(thread_id));
         self.collapsed_projects.remove(&project_id);
-        if self.project_scope.as_ref() == Some(&project_id) {
-            self.project_scope = None;
-        }
         self.reload_projects();
         if self
             .open
             .as_ref()
             .is_some_and(|open| open.project.id == project_id)
         {
-            match self.latest_thread_id() {
-                Some(next) => self.open_thread(&next, window, cx),
-                None => self.close_last_chat(window, cx),
+            if self.panel == Panel::Chat {
+                self.close_last_chat(window, cx);
+                self.go_home(window, cx);
+            } else {
+                self.open_behind_page(window, cx);
             }
         }
         self.drafts.retain(|id, _| !doomed.contains(id));
@@ -725,7 +769,7 @@ impl Workspace {
             .as_ref()
             .is_some_and(|open| open.thread.id == thread_id);
         cx.spawn_in(window, async move |this, cx| {
-            let (before, note, result) = cx
+            let (before, note, warned, result) = cx
                 .background_spawn(async move {
                     // What an undone archive puts back.
                     let before = engine.store().get_thread(&target).ok().flatten();
@@ -737,7 +781,13 @@ impl Workspace {
                     } else {
                         engine.archive_thread(&target, false).map(|()| Vec::new())
                     };
-                    (before, note, result)
+                    // What the project's `remove` command made the app do.
+                    let warned = before
+                        .as_ref()
+                        .filter(|_| delete)
+                        .and_then(|thread| thread.worktree_path.as_ref())
+                        .and_then(|dir| engine.take_worktree_warning(std::path::Path::new(dir)));
+                    (before, note, warned, result)
                 })
                 .await;
             if let Some(hold) = hold {
@@ -748,8 +798,10 @@ impl Workspace {
                     Ok(kept) => {
                         this.thread_removed(&thread_id, window, cx);
                         // Said here too, for those who turned the question off.
-                        if let Some(text) = sidebar::after_delete(note, &kept) {
-                            this.notice = Some(text.into());
+                        let said = sidebar::after_delete(note, &kept);
+                        let said: Vec<_> = said.into_iter().chain(warned).collect();
+                        if !said.is_empty() {
+                            this.notice = Some(said.join(" ").into());
                         }
                         if delete {
                             this.drop_right_panels(|gone| *gone == thread_id);
@@ -814,14 +866,11 @@ impl Workspace {
         {
             return;
         }
-        match self.latest_thread_id() {
-            Some(next) => self.open_thread(&next, window, cx),
-            None => self.close_last_chat(window, cx),
-        }
+        self.leave_removed(window, cx);
     }
 
     /// The open chat went and no other is left.
-    fn close_last_chat(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn close_last_chat(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.park_open_draft(cx);
         self.open = None;
         self.review = None;
@@ -875,9 +924,11 @@ mod tests {
     fn the_window_title_leads_with_what_the_chat_is_doing(cx: &mut gpui_kit::TestAppContext) {
         use super::super::shortcuts::tests::window_with_chats;
         let (owner, window, ids, _dirs) = window_with_chats(cx, &["One"]);
-        let mut title = |status: ThreadStatus| {
+        let project = cx.update(|app| owner.read(app).projects[0].project.name.clone());
+        let mut title = |status: ThreadStatus, spoken: bool| {
             cx.update_window(window, |_, _, app| {
                 owner.update(app, |view, cx| {
+                    view.settings.screen_reader_window_title = spoken;
                     for entry in &mut view.projects {
                         for thread in &mut entry.threads {
                             assert_eq!(thread.id, ids[0]);
@@ -892,12 +943,22 @@ mod tests {
             // The test platform keeps no title; this is what was last set.
             cx.update(|app| owner.read(app).window_title.clone())
         };
-        assert_eq!(title(ThreadStatus::Running), "Working: One — Perihelion");
-        assert_eq!(
-            title(ThreadStatus::NeedsApproval),
-            "Needs approval: One — Perihelion"
-        );
-        assert_eq!(title(ThreadStatus::Idle), "One — Perihelion");
+        for (status, spoken, expected) in [
+            (ThreadStatus::Running, false, format!("{project} / One")),
+            (
+                ThreadStatus::Running,
+                true,
+                format!("Working: One - {project}"),
+            ),
+            (
+                ThreadStatus::NeedsApproval,
+                true,
+                format!("Needs approval: One - {project}"),
+            ),
+            (ThreadStatus::Idle, true, format!("One - {project}")),
+        ] {
+            assert_eq!(title(status, spoken), expected);
+        }
     }
 
     #[test]

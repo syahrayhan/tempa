@@ -100,10 +100,9 @@ impl Workspace {
         } else {
             format!("{current}\n\n{text}")
         };
-        self.composer.update(cx, |state, cx| {
-            state.set_value(text, window, cx);
-            state.focus(window, cx);
-        });
+        self.write_draft_text(text, window, cx);
+        self.composer
+            .update(cx, |state, cx| state.focus(window, cx));
     }
 
     /// Toggles the page with the pull requests of the open chat's repository.
@@ -339,10 +338,9 @@ impl Workspace {
         let gap = if current.is_empty() { "" } else { "\n\n" };
         let value = format!("{current}{gap}{}", terminal_excerpt(&output, &label));
         self.uncover_chat(window, cx);
-        self.composer.update(cx, |state, cx| {
-            state.set_value(value, window, cx);
-            state.focus(window, cx);
-        });
+        self.write_draft_text(value, window, cx);
+        self.composer
+            .update(cx, |state, cx| state.focus(window, cx));
         self.schedule_composer_draft_save(cx);
         cx.notify();
     }
@@ -595,9 +593,23 @@ impl Workspace {
             " "
         };
         let text = format!("{current}{gap}{} ", mention_ref(path));
-        self.composer
-            .update(cx, |state, cx| state.set_value(text, window, cx));
+        self.write_draft_text(text, window, cx);
         self.schedule_composer_draft_save(cx);
+    }
+
+    /// Replaces the composer's text and leaves the cursor at its end, where
+    /// `set_value` alone puts it at the start.
+    pub(super) fn write_draft_text(
+        &mut self,
+        text: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let end = text.len();
+        self.composer.update(cx, |state, cx| {
+            state.set_value(text, window, cx);
+            state.set_selected_range(end..end, cx);
+        });
     }
 
     pub(super) fn open_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1045,6 +1057,7 @@ impl Workspace {
                             .any(|other| other.parent_thread_id.as_ref() == Some(&thread.id))
                     })
             }),
+            unread: thread.and_then(|thread| self.unread(&thread.id)),
             browser: self.browser.is_some(),
             settings: self.panel == Panel::Settings,
             folder: self
@@ -1113,6 +1126,7 @@ impl Workspace {
                     self.regenerate_title(id.clone(), cx);
                 }
             }
+            PaletteEvent::ToggleRead(id) => self.toggle_read(id, cx),
             PaletteEvent::InitializeGit(id) => {
                 if open.as_ref() == Some(id) {
                     self.initialize_git(id, window, cx);

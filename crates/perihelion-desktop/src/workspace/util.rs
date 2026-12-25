@@ -132,11 +132,16 @@ fn is_trace(kind: ItemKind) -> bool {
 }
 
 /// Index ranges of runs of at least `min` consecutive trace items.
-pub(super) fn trace_runs(items: &[Item], min: usize) -> Vec<std::ops::Range<usize>> {
+pub(super) fn trace_runs<'a>(
+    items: impl IntoIterator<Item = &'a Item>,
+    min: usize,
+) -> Vec<std::ops::Range<usize>> {
     let mut runs = Vec::new();
     let mut start = None;
-    for ix in 0..=items.len() {
-        match (items.get(ix).is_some_and(|item| is_trace(item.kind)), start) {
+    let traces = items.into_iter().map(|item| is_trace(item.kind));
+    // The `false` at the end closes a run that reaches it.
+    for (ix, trace) in traces.chain([false]).enumerate() {
+        match (trace, start) {
             (true, None) => start = Some(ix),
             (false, Some(from)) => {
                 if ix - from >= min {
@@ -151,7 +156,8 @@ pub(super) fn trace_runs(items: &[Item], min: usize) -> Vec<std::ops::Range<usiz
 }
 
 /// "Ran 26 commands, used 3 tools, thought twice" for a folded run.
-pub(super) fn trace_summary(items: &[Item]) -> String {
+pub(super) fn trace_summary<'a>(items: impl IntoIterator<Item = &'a Item>) -> String {
+    let items: Vec<&Item> = items.into_iter().collect();
     let count = |kind| items.iter().filter(|item| item.kind == kind).count();
     let counted = |verb: &str, n: usize, noun: &str| match n {
         0 => None,
@@ -181,9 +187,9 @@ pub(super) fn trace_summary(items: &[Item]) -> String {
 }
 
 /// Number of failed steps in a run.
-pub(super) fn trace_failures(items: &[Item]) -> usize {
+pub(super) fn trace_failures<'a>(items: impl IntoIterator<Item = &'a Item>) -> usize {
     items
-        .iter()
+        .into_iter()
         .filter(|item| item.status == ItemStatus::Failed)
         .count()
 }
@@ -723,19 +729,26 @@ pub(super) fn pick_by_name(choices: &[(String, String)], query: &str) -> Option<
     hits.next().is_none().then(|| first.0.clone())
 }
 
-/// Sends a prompt, as text alone or text followed by `images` when the agent
-/// advertised `promptCapabilities.image`.
+/// Sends a prompt, as text alone or text followed by those of `media` the
+/// agent advertised it takes.
 pub(super) fn send_prompt(
     connection: &AgentConnection,
     session_id: &str,
     text: &str,
-    images: &[PromptBlock],
+    media: &[PromptBlock],
 ) -> perihelion_acp::Result<()> {
-    if images.is_empty() || !connection.supports_images() {
+    let taken: Vec<_> = media
+        .iter()
+        .filter(|block| match block {
+            PromptBlock::Audio { .. } => connection.supports_audio(),
+            _ => connection.supports_images(),
+        })
+        .collect();
+    if taken.is_empty() {
         return connection.prompt(session_id, text);
     }
     let mut blocks = vec![PromptBlock::Text(text.to_string())];
-    blocks.extend(images.iter().cloned());
+    blocks.extend(taken.into_iter().cloned());
     connection.prompt_blocks(session_id, &blocks)
 }
 
@@ -775,18 +788,40 @@ pub(super) fn image_mime(path: &std::path::Path) -> Option<&'static str> {
     }
 }
 
-/// Splits attached files into images small enough to send inline (as absolute
-/// paths) and everything else, which stays an `@path` reference.
+/// Most WAV audio sent inline with one message, as T3 Code allows ACP agents.
+pub(super) const MAX_AUDIO_BYTES: u64 = 10 * 1024 * 1024;
+
+pub(super) fn is_wav(path: &std::path::Path) -> bool {
+    path.extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("wav"))
+}
+
+/// Splits attached files into images and recordings small enough to send inline
+/// (as absolute paths) and everything else, which stays an `@path` reference.
 pub(super) fn split_images(
     files: &[String],
     workdir: &std::path::Path,
 ) -> (Vec<PathBuf>, Vec<String>) {
     let mut images = Vec::new();
     let mut others = Vec::new();
+    let mut audio = 0;
     for file in files {
         let path = workdir.join(file);
-        let small = std::fs::metadata(&path).is_ok_and(|meta| meta.len() <= MAX_IMAGE_BYTES);
-        if image_mime(&path).is_some() && small {
+        // A folder named like a picture or a recording travels as its path.
+        let size = std::fs::metadata(&path)
+            .ok()
+            .filter(|meta| meta.is_file())
+            .map_or(u64::MAX, |meta| meta.len());
+        let inline = if is_wav(&path) {
+            let fits = size <= MAX_AUDIO_BYTES - audio;
+            if fits {
+                audio += size;
+            }
+            fits
+        } else {
+            image_mime(&path).is_some() && size <= MAX_IMAGE_BYTES
+        };
+        if inline {
             images.push(path);
         } else {
             others.push(file.clone());
@@ -795,20 +830,30 @@ pub(super) fn split_images(
     (images, others)
 }
 
-/// Reads and encodes `paths` as image prompt blocks. Unreadable files are
+/// Reads and encodes `paths` as image and audio prompt blocks. Unreadable files are
 /// logged and skipped.
 pub(super) fn encode_images(paths: &[PathBuf]) -> Vec<PromptBlock> {
     paths
         .iter()
         .filter_map(|path| {
-            let mime = image_mime(path)?;
+            let mime = if is_wav(path) {
+                None
+            } else {
+                Some(image_mime(path)?)
+            };
             match std::fs::read(path) {
-                Ok(bytes) => Some(PromptBlock::Image {
-                    mime_type: mime.to_string(),
-                    data_base64: base64_encode(&bytes),
+                Ok(bytes) => Some(match mime {
+                    Some(mime) => PromptBlock::Image {
+                        mime_type: mime.to_string(),
+                        data_base64: base64_encode(&bytes),
+                    },
+                    None => PromptBlock::Audio {
+                        mime_type: "audio/wav".to_string(),
+                        data_base64: base64_encode(&bytes),
+                    },
                 }),
                 Err(error) => {
-                    log::warn!("couldn't read image {}: {error}", path.display());
+                    log::warn!("couldn't read attachment {}: {error}", path.display());
                     None
                 }
             }
@@ -816,24 +861,7 @@ pub(super) fn encode_images(paths: &[PathBuf]) -> Vec<PromptBlock> {
         .collect()
 }
 
-/// Standard base64 (RFC 4648, padded).
-pub(super) fn base64_encode(bytes: &[u8]) -> String {
-    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
-    for chunk in bytes.chunks(3) {
-        let n = chunk.iter().enumerate().fold(0u32, |acc, (i, byte)| {
-            acc | u32::from(*byte) << (16 - 8 * i)
-        });
-        for i in 0..4 {
-            if i <= chunk.len() {
-                out.push(ALPHABET[(n >> (18 - 6 * i) & 63) as usize] as char);
-            } else {
-                out.push('=');
-            }
-        }
-    }
-    out
-}
+pub(super) use perihelion_engine::base64_encode;
 
 /// A thread as Markdown: a title, then each message and tool step.
 pub(super) fn export_thread_markdown(title: &str, items: &[Item]) -> String {
@@ -1411,6 +1439,24 @@ mod tests {
     fn token_counts_are_compact() {
         assert_eq!(compact(940), "940");
         assert_eq!(compact(6_800), "6.8k");
+    }
+
+    #[test]
+    fn recordings_travel_inline_up_to_the_limit() {
+        let dir = tempfile::tempdir().unwrap();
+        let big = vec![0u8; (MAX_AUDIO_BYTES / 2 + 1) as usize];
+        std::fs::write(dir.path().join("a.wav"), &big).unwrap();
+        std::fs::write(dir.path().join("b.WAV"), &big).unwrap();
+        std::fs::write(dir.path().join("c.m4a"), b"m").unwrap();
+        std::fs::create_dir(dir.path().join("d.wav")).unwrap();
+        let files = ["a.wav", "b.WAV", "c.m4a", "d.wav"].map(str::to_owned);
+        let (inline, others) = split_images(&files, dir.path());
+        assert_eq!(inline, [dir.path().join("a.wav")]);
+        assert_eq!(others, ["b.WAV", "c.m4a", "d.wav"]);
+        assert!(matches!(
+            &encode_images(&inline)[..],
+            [PromptBlock::Audio { mime_type, .. }] if mime_type == "audio/wav"
+        ));
     }
 
     #[test]

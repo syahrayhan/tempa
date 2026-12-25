@@ -543,6 +543,12 @@ pub fn merge_settings(
             merged.insert(key, value);
         }
     }
+    // The dictation services are the engine's too; the rest of `voice` is not.
+    if let Some(services) = serde_json::to_value(&current.voice.services).ok()
+        && let Some(voice) = merged.get_mut("voice")
+    {
+        voice["services"] = services;
+    }
     serde_json::from_value(serde_json::Value::Object(merged)).unwrap_or_else(|_| current.clone())
 }
 
@@ -615,6 +621,8 @@ pub struct AppSettings {
     pub word_wrap: bool,
     /// Typeset LaTeX in replies and Markdown previews.
     pub render_math: bool,
+    /// Dictation and reading replies aloud.
+    pub voice: crate::voice::VoiceSettings,
     /// File name, in the data folder, of the image behind the conversation.
     pub background_image: Option<String>,
     pub font_size: u16,
@@ -644,6 +652,13 @@ pub struct AppSettings {
     pub interaction_mode: InteractionMode,
     pub send_shortcut: SendShortcut,
     pub streaming_mode: StreamingMode,
+    /// "Tool calls in chat".
+    pub tool_calls: crate::ToolCallVisibility,
+    pub screen_reader_announcements: crate::ScreenReaderAnnouncements,
+    /// Start the window title with the open chat's status.
+    pub screen_reader_window_title: bool,
+    /// Open a chat with its last message at the top, not at its end.
+    pub open_threads_at_last_message: bool,
     pub quit_shortcut: QuitShortcut,
     /// Executable name or full path of the shell for new terminals, without
     /// arguments. Blank, or not found, uses the login shell. A project's own
@@ -853,6 +868,7 @@ impl Default for AppSettings {
             separate_fonts: false,
             word_wrap: true,
             render_math: false,
+            voice: Default::default(),
             background_image: None,
             font_size: 16,
             mono_font_size: 13,
@@ -873,6 +889,10 @@ impl Default for AppSettings {
             interaction_mode: InteractionMode::default(),
             send_shortcut: SendShortcut::default(),
             streaming_mode: StreamingMode::default(),
+            tool_calls: Default::default(),
+            screen_reader_announcements: Default::default(),
+            screen_reader_window_title: false,
+            open_threads_at_last_message: false,
             quit_shortcut: QuitShortcut::default(),
             terminal_shell: String::new(),
             use_devices: false,

@@ -318,6 +318,19 @@ fn actions(engine: &Engine, context: &PaletteContext, current: Option<&Project>)
                 &["move", "thread", "project"],
             );
         }
+        if let Some((thread, unread)) = context.thread.as_ref().zip(context.unread) {
+            add(
+                if unread {
+                    "Mark as read"
+                } else {
+                    "Mark unread"
+                },
+                IconName::Mail,
+                emit(PaletteEvent::ToggleRead(thread.clone())),
+                None,
+                &["read", "unread", "seen", "thread"],
+            );
+        }
         if let Some(thread) = &context.thread {
             add(
                 "Regenerate title",

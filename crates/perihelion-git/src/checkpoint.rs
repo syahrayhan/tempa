@@ -4,6 +4,7 @@
 //! Creating or restoring a checkpoint never touches the user's index, `HEAD` or branches. The
 //! `refs/perihelion/` namespace is shared by all worktrees of a repository.
 
+use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Component, Path};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -295,28 +296,34 @@ pub fn restore_checkpoint(worktree: &Path, id: &str) -> Result<()> {
         }
     }
 
-    // Deletions first so that a file can turn into a directory and vice versa.
-    for rel in &to_delete {
-        let rel_path = Path::new(rel);
-        if rel_path
+    if let Some(rel) = to_delete.iter().find(|rel| {
+        Path::new(rel)
             .components()
             .any(|c| !matches!(c, Component::Normal(_)))
-        {
-            return Err(Error::Parse(format!("unsafe path in tree: {rel:?}")));
-        }
-        match fs::remove_file(root.join(rel_path)) {
-            Ok(()) => {}
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-            Err(e) => return Err(e.into()),
-        }
-        let mut parent = rel_path.parent();
-        while let Some(p) = parent.filter(|p| !p.as_os_str().is_empty()) {
-            // `remove_dir` only succeeds on empty directories.
-            if fs::remove_dir(root.join(p)).is_err() {
-                break;
-            }
-            parent = p.parent();
-        }
+    }) {
+        return Err(Error::Parse(format!("unsafe path in tree: {rel:?}")));
+    }
+    // Write before deleting: a write that fails then has cost no file. Only
+    // what stands in the way of a written path goes first, so that a file can
+    // turn into a directory and vice versa, or change the case of its name.
+    // The disk says which names are one file to it, whatever their case or
+    // Unicode form.
+    let id = |rel: &str| file_id(&root.join(rel));
+    let written: Vec<_> = to_write
+        .iter()
+        .map(|path| String::from_utf8_lossy(path))
+        .collect();
+    let folders: BTreeSet<&str> = written.iter().flat_map(|path| parents(path)).collect();
+    let folders: BTreeSet<_> = folders.into_iter().filter_map(id).collect();
+    let written: BTreeSet<_> = written.iter().filter_map(|path| id(path)).collect();
+    // shortcut: a folder renamed only in case keeps the new case, as git writes
+    // into the folder that is there; rename folders first if that matters.
+    let (first, last): (Vec<_>, Vec<_>) = to_delete.into_iter().partition(|rel| {
+        id(rel).is_some_and(|own| written.contains(&own) || folders.contains(&own))
+            || parents(rel).any(|parent| id(parent).is_some_and(|own| written.contains(&own)))
+    });
+    for rel in &first {
+        delete(&root, rel)?;
     }
 
     if !to_write.is_empty() {
@@ -330,6 +337,48 @@ pub fn restore_checkpoint(worktree: &Path, id: &str) -> Result<()> {
         idx.git(&root, ["checkout-index", "-f", "-z", "--stdin"])
             .stdin(stdin)
             .run()?;
+    }
+    for rel in &last {
+        delete(&root, rel)?;
+    }
+    Ok(())
+}
+
+/// Which file `path` names: two spellings the disk takes for one give the same.
+#[cfg(unix)]
+fn file_id(path: &Path) -> Option<(u64, u64)> {
+    use std::os::unix::fs::MetadataExt as _;
+    fs::symlink_metadata(path)
+        .ok()
+        .map(|meta| (meta.dev(), meta.ino()))
+}
+
+/// Which file `path` names: Windows gives back the names as they are stored.
+#[cfg(not(unix))]
+fn file_id(path: &Path) -> Option<std::path::PathBuf> {
+    fs::canonicalize(path).ok()
+}
+
+/// The folders `path`, with `/` between names, lies in.
+fn parents(path: &str) -> impl Iterator<Item = &str> {
+    path.match_indices('/').map(|(at, _)| &path[..at])
+}
+
+/// Removes the file `rel` under `root`, and the folders this empties.
+fn delete(root: &Path, rel: &str) -> Result<()> {
+    let rel = Path::new(rel);
+    match fs::remove_file(root.join(rel)) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(e.into()),
+    }
+    let mut parent = rel.parent();
+    while let Some(p) = parent.filter(|p| !p.as_os_str().is_empty()) {
+        // `remove_dir` only succeeds on empty directories.
+        if fs::remove_dir(root.join(p)).is_err() {
+            break;
+        }
+        parent = p.parent();
     }
     Ok(())
 }

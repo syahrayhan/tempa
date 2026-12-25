@@ -19,12 +19,14 @@ use gpui_kit::{
 };
 use perihelion_engine::{
     DiffColors, DiffLayout, InteractionMode, ProjectOrder, QuitShortcut, RuleAction, RuntimeMode,
-    SendShortcut, StreamingMode, parse_permission_rules,
+    ScreenReaderAnnouncements, SendShortcut, StreamingMode, ToolCallVisibility,
+    parse_permission_rules,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum SettingsTab {
     General,
+    Voice,
     Appearance,
     Chat,
     Diffs,
@@ -49,6 +51,7 @@ impl SettingsTab {
             None,
             &[
                 Self::General,
+                Self::Voice,
                 Self::Appearance,
                 Self::Chat,
                 Self::Diffs,
@@ -73,6 +76,7 @@ impl SettingsTab {
     pub(super) fn label(self) -> &'static str {
         match self {
             Self::General => "General",
+            Self::Voice => "Voice",
             Self::Appearance => "Appearance",
             Self::Chat => "Chat",
             Self::Diffs => "Diffs & pull requests",
@@ -94,6 +98,7 @@ impl SettingsTab {
     pub(super) fn icon(self) -> IconName {
         match self {
             Self::General => IconName::Settings2,
+            Self::Voice => IconName::Mic,
             Self::Appearance => IconName::Palette,
             Self::Chat => IconName::MessageSquareText,
             Self::Diffs => IconName::FileDiff,
@@ -117,6 +122,7 @@ impl SettingsView {
     pub(super) fn render_page(&self, tab: SettingsTab, cx: &mut Context<Self>) -> Sections {
         match tab {
             SettingsTab::General => self.general_page(cx),
+            SettingsTab::Voice => self.voice_page(cx),
             SettingsTab::Appearance => self.render_appearance_tab(cx),
             SettingsTab::Chat => self.chat_page(cx),
             SettingsTab::Diffs => self.diffs_page(cx),
@@ -371,9 +377,62 @@ impl SettingsView {
             |s, v| s.queue_follow_ups = v,
             cx,
         )];
+        let calls = ToolCallVisibility::ALL.map(|mode| (mode.label(), mode));
+        let calls = self.segmented(
+            "tool-calls",
+            "Tool calls in chat",
+            &calls,
+            s.tool_calls,
+            |this, v, _, cx| this.set(cx, |s| s.tool_calls = v),
+            cx,
+        );
+        let activity = vec![setting_row(
+            &look,
+            "Tool calls in chat",
+            Some("Hide the commands, edits, and searches agents run. Hide successful keeps failures. Zen shows only final answers. Approvals, questions, and errors always show.".into()),
+            calls,
+        )];
+        let levels = ScreenReaderAnnouncements::ALL.map(|level| (level.label(), level));
+        let levels = self.segmented(
+            "screen-reader-announcements",
+            "Screen reader announcements",
+            &levels,
+            s.screen_reader_announcements,
+            |this, v, _, cx| this.set(cx, |s| s.screen_reader_announcements = v),
+            cx,
+        );
+        let screen_reader = vec![
+            setting_row(
+                &look,
+                "Screen reader announcements",
+                Some("What a screen reader hears from the open thread: a turn starting, needing you, and ending. Status and messages adds what the agent writes before its last message. Everything adds each step.".into()),
+                levels,
+            ),
+            self.switch_row(
+                &look,
+                "screen-reader-window-title",
+                "Screen reader window title",
+                "Start the window title with the thread's status, like Needs approval, and its name, so screen readers read them first when you switch apps. Taskbars, shared screens, and time trackers see it too.",
+                s.screen_reader_window_title,
+                |s, v| s.screen_reader_window_title = v,
+                cx,
+            ),
+        ];
+        let opening = vec![self.switch_row(
+            &look,
+            "open-at-last-message",
+            "Open threads at your last message",
+            "Show your last message at the top with the reply below it, instead of jumping to the end.",
+            s.open_threads_at_last_message,
+            |s, v| s.open_threads_at_last_message = v,
+            cx,
+        )];
         vec![
             self.section(&look, Group::Composer, composer),
             self.section(&look, Group::FollowUps, follow_ups),
+            self.section(&look, Group::OpeningThreads, opening),
+            self.section(&look, Group::ChatActivity, activity),
+            self.section(&look, Group::ScreenReader, screen_reader),
         ]
     }
 
