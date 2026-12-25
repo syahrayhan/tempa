@@ -648,6 +648,8 @@ pub struct AppSettings {
     pub keybindings: BTreeMap<String, Option<String>>,
     pub show_slash_menu: bool,
     pub queue_follow_ups: bool,
+    /// Ask an agent that can predict the next message to do so after a turn.
+    pub suggest_next_prompt: bool,
     /// Keep unsent editor text and a reply quote on this device across restarts.
     pub recover_composer_drafts: bool,
     /// Run `scripts.check` from `tempa.json` after a turn that changed files.
@@ -830,6 +832,7 @@ impl Default for AppSettings {
             keybindings: BTreeMap::new(),
             show_slash_menu: true,
             queue_follow_ups: true,
+            suggest_next_prompt: true,
             recover_composer_drafts: false,
             check_after_turn: true,
             resume_after_limit: true,
@@ -1972,6 +1975,7 @@ mod tests {
             quit_shortcut: QuitShortcut::DoublePress,
             show_slash_menu: false,
             queue_follow_ups: false,
+            suggest_next_prompt: false,
             recover_composer_drafts: true,
             confirm_archive: true,
             confirm_delete: false,

@@ -563,6 +563,15 @@ impl SettingsView {
             ),
             self.switch_row(
                 &look,
+                "suggest-next-prompt",
+                "Suggest next prompt",
+                "Show a predicted next message in the empty composer, from agents that offer one. Each uses a request from your plan. Chats already open follow after a restart.",
+                s.suggest_next_prompt,
+                |s, v| s.suggest_next_prompt = v,
+                cx,
+            ),
+            self.switch_row(
+                &look,
                 "check-after-turn",
                 "Check after each turn",
                 "Run the \"check\" script from tempa.json after edits.",

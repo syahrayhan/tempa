@@ -870,6 +870,12 @@ impl Workspace {
                 let _ = live.connection.set_config_option(session_id, id, value);
             }
         }
+        if let AgentEvent::PromptSuggested { text, .. } = &event {
+            let thread = live.thread_id.clone();
+            self.next_prompt.set(thread, text.clone());
+            cx.notify();
+            return;
+        }
         if let AgentEvent::CommandsUpdated { commands, .. } = &event {
             let thread = live.thread_id.clone();
             self.remember_commands(&thread, key, commands);

@@ -627,6 +627,7 @@ pub struct Workspace {
     suggestion_menu: suggestions::SuggestionMenu,
     stash: stash::StashState,
     paste: composer_paste::PasteState,
+    next_prompt: next_prompt::NextPrompt,
     /// The sent message the up arrow brought back into the composer.
     recalled_prompt: Option<prompt_history::Recalled>,
     /// Threads waiting to continue after a usage limit.
@@ -758,6 +759,7 @@ mod move_project;
 mod multi_model;
 mod multitask;
 mod needs_you;
+mod next_prompt;
 pub(crate) mod open_in;
 mod panels;
 mod plan;
@@ -857,7 +859,7 @@ impl Workspace {
             TextareaState::new(window, cx)
                 .auto_grow(1, 8)
                 .submit_on_enter(true)
-                .placeholder("Ask anything. @ files, / commands")
+                .placeholder(next_prompt::PLACEHOLDER)
         });
         let memory_text = cx.new(|cx| {
             InputState::new(window, cx).placeholder("Add a note for all agents… (Enter to save)")
@@ -1207,6 +1209,7 @@ impl Workspace {
             recalled_prompt: None,
             stash,
             paste: Default::default(),
+            next_prompt: Default::default(),
             resumes: HashMap::new(),
             interrupted: HashMap::new(),
             scripts_put_off: HashSet::new(),

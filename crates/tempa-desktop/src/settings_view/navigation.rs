@@ -394,6 +394,7 @@ impl Group {
                 "Permissions",
                 "Interaction mode",
                 "Response streaming",
+                "Suggest next prompt",
                 "Check after each turn",
             ],
             Self::Snooze => &["Snooze options"],
@@ -642,7 +643,10 @@ impl Group {
             Self::PullRequests => restore! {
                 open_pr_in_browser => "Open new pull requests in the browser",
             },
-            Self::Threads => restore! { streaming_mode => "Response streaming" },
+            Self::Threads => restore! {
+                streaming_mode => "Response streaming",
+                suggest_next_prompt => "Suggest next prompt",
+            },
             Self::Snooze => restore! { snooze_presets => "Snooze options" },
             Self::Titles => {
                 // The user's own instructions stay, as every prompt does.
