@@ -6,13 +6,19 @@ use std::path::Path;
 
 use gpui_kit::{Global, WeakEntity};
 use perihelion_engine::{AppCall, AppCommand, DeepLink, LinkedPrompt};
+use perihelion_git::ItemRef;
 
 use super::util::starts_like_command;
 use super::*;
 
+/// Whether another app's link is a page to show.
+fn is_web_page(link: &str) -> bool {
+    url::Url::parse(link).is_ok_and(|url| matches!(url.scheme(), "http" | "https"))
+}
+
 /// Something for the app's window.
 pub enum Incoming {
-    /// A `perihelion://` link.
+    /// A `perihelion://` link, or a web link opened by another app.
     Link(String),
     /// From a second start or the command line; it waits for an answer.
     Call(AppCall),
@@ -73,6 +79,7 @@ fn flush(cx: &mut App) {
 impl Workspace {
     fn take(&mut self, what: Incoming, window: &mut Window, cx: &mut Context<Self>) {
         match what {
+            Incoming::Link(link) if is_web_page(&link) => self.open_outside_page(link, window, cx),
             Incoming::Link(link) => self.open_deep_link(&link, window, cx),
             Incoming::Call(call) if matches!(call.command, AppCommand::Mcp { .. }) => {
                 self.take_outside_call(call, window, cx);
@@ -282,6 +289,19 @@ impl Workspace {
             self.open_thread_inner(&thread, false, window, cx);
             return self.fill_linked_prompt(&thread, prompt, window, cx);
         }
+        self.new_chat_then(project, window, cx, move |this, thread, window, cx| {
+            this.fill_linked_prompt(thread, prompt, window, cx)
+        });
+    }
+
+    /// Makes a chat in `project`, shows it and does `then` with it.
+    fn new_chat_then(
+        &mut self,
+        project: ProjectId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        then: impl FnOnce(&mut Self, &ThreadId, &mut Window, &mut Context<Self>) + 'static,
+    ) {
         let engine = self.engine.clone();
         cx.spawn_in(window, async move |this, cx| {
             let made = cx
@@ -300,7 +320,7 @@ impl Workspace {
                     Ok(thread) => {
                         this.reload_projects();
                         this.open_thread_inner(&thread.id, false, window, cx);
-                        this.fill_linked_prompt(&thread.id, prompt, window, cx);
+                        then(this, &thread.id, window, cx);
                     }
                     Err(error) => this.fail("Couldn't create the chat", error),
                 }
@@ -308,6 +328,114 @@ impl Workspace {
             });
         })
         .detach();
+    }
+
+    /// A web link another app opened, Perihelion being the default browser. A
+    /// pull request of a project opens in the pull request view.
+    pub(super) fn open_outside_page(
+        &mut self,
+        url: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !is_web_page(&url) {
+            return;
+        }
+        let pull = ItemRef::parse(&url)
+            .filter(|item| !item.issue && self.settings.pull_request_links_open_in_app);
+        let Some(item) = pull else {
+            return self.show_outside_page(url, window, cx);
+        };
+        let folders: Vec<(ProjectId, PathBuf)> = self
+            .projects
+            .iter()
+            .filter(|entry| !entry.scratch && !entry.meta.archived)
+            .map(|entry| {
+                (
+                    entry.project.id.clone(),
+                    PathBuf::from(&entry.project.root_path),
+                )
+            })
+            .collect();
+        cx.spawn_in(window, async move |this, cx| {
+            let repo = item.repo.clone();
+            let found = cx
+                .background_spawn(async move {
+                    folders.into_iter().find_map(|(project, folder)| {
+                        let page = perihelion_git::page_repo(&folder).ok().flatten()?;
+                        page.same(&repo).then_some(project)
+                    })
+                })
+                .await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                match found {
+                    Some(project) => this.show_outside_pull(project, item, window, cx),
+                    None => this.show_outside_page(url, window, cx),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn show_outside_pull(
+        &mut self,
+        project: ProjectId,
+        item: ItemRef,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let open = self.open.as_ref().filter(|open| open.project.id == project);
+        let last = open.map(|open| open.thread.id.clone()).or_else(|| {
+            let entry = self.projects.iter().find(|e| e.project.id == project)?;
+            let newest = entry
+                .threads
+                .iter()
+                .max_by_key(|thread| thread.updated_at)?;
+            Some(newest.id.clone())
+        });
+        match last {
+            Some(thread) => {
+                self.open_thread_inner(&thread, false, window, cx);
+                self.show_pr(item, window, cx);
+            }
+            None => self.new_chat_then(project, window, cx, move |this, _, window, cx| {
+                this.show_pr(item, window, cx)
+            }),
+        }
+    }
+
+    /// In the browser already on screen, else in a chat of no project with the
+    /// browser over the whole window.
+    fn show_outside_page(&mut self, url: String, window: &mut Window, cx: &mut Context<Self>) {
+        let on_screen = self.panel == Panel::Chat && self.surface() == Some(Surface::Browser);
+        if on_screen {
+            return self.load_page(url, window, cx);
+        }
+        let Some(project) = self.scratch_project() else {
+            return;
+        };
+        let load = move |this: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
+            this.load_page(url, window, cx);
+            if !this.right_panel_maximized() {
+                this.toggle_panel_size(window, cx);
+            }
+        };
+        match self.empty_idle_thread(&project) {
+            Some(thread) => {
+                self.open_thread_inner(&thread, false, window, cx);
+                load(self, window, cx);
+            }
+            None => self.new_chat_then(project, window, cx, move |this, _, window, cx| {
+                load(this, window, cx)
+            }),
+        }
+    }
+
+    fn load_page(&mut self, url: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.browser_urls.insert(self.terminal_dir(), url);
+        self.show_browser(window, cx);
+        self.sync_browser(cx);
     }
 
     /// Puts a linked prompt in the composer of `thread`, never over what is
@@ -433,6 +561,50 @@ mod tests {
         follow(cx, &fixture, "perihelion://new?prompt=%2Fclear");
         let (text, sent) = composer(cx, &fixture);
         assert_eq!((text.as_str(), sent), ("Prompt from a link:\n/clear", 0));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[gpui_kit::test]
+    fn a_web_link_from_another_app_fills_the_window_with_the_browser(cx: &mut TestAppContext) {
+        let fixture = fixture(cx);
+        let open = |cx: &mut TestAppContext, url: &str| {
+            cx.update_window(fixture.window, |_, window, app| {
+                fixture.owner.update(app, |view, cx| {
+                    view.open_outside_page(url.to_owned(), window, cx)
+                });
+            })
+            .unwrap();
+            cx.run_until_parked();
+        };
+        open(cx, "file:///etc/passwd");
+        fixture.owner.read_with(cx, |view, _| {
+            assert_eq!(view.surface(), None, "only web pages");
+        });
+        open(cx, "https://example.invalid/page");
+        let chat = fixture.owner.read_with(cx, |view, _| {
+            assert_eq!(view.surface(), Some(Surface::Browser));
+            assert!(view.right_panel_maximized());
+            let open = view.open.as_ref().unwrap();
+            assert!(open.items.is_empty());
+            assert_eq!(
+                view.browser_urls
+                    .get(&view.terminal_dir())
+                    .map(String::as_str),
+                Some("https://example.invalid/page")
+            );
+            open.thread.id.clone()
+        });
+        // The next one goes to the browser on screen.
+        open(cx, "https://example.invalid/next");
+        fixture.owner.read_with(cx, |view, _| {
+            assert_eq!(view.open.as_ref().unwrap().thread.id, chat);
+            assert_eq!(
+                view.browser_urls
+                    .get(&view.terminal_dir())
+                    .map(String::as_str),
+                Some("https://example.invalid/next")
+            );
+        });
     }
 
     #[gpui_kit::test]

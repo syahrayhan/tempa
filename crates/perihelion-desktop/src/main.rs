@@ -253,7 +253,11 @@ fn main() {
     let (links, opened) = async_channel::unbounded();
     app.on_open_urls(move |urls| {
         for url in urls {
-            if url.starts_with(&format!("{}:", perihelion_engine::LINK_SCHEME)) {
+            // Web links come when Perihelion is the default browser, which it can
+            // be where it has a browser of its own.
+            let web = cfg!(target_os = "macos")
+                && (url.starts_with("https:") || url.starts_with("http:"));
+            if web || url.starts_with(&format!("{}:", perihelion_engine::LINK_SCHEME)) {
                 let _ = links.try_send(workspace::Incoming::Link(url));
             }
         }

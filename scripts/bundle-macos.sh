@@ -95,6 +95,17 @@ cat > "$CONTENTS/Info.plist" << EOF
                 <string>perihelion</string>
             </array>
         </dict>
+        <dict>
+            <key>CFBundleURLName</key>
+            <string>Web page</string>
+            <key>CFBundleTypeRole</key>
+            <string>Viewer</string>
+            <key>CFBundleURLSchemes</key>
+            <array>
+                <string>http</string>
+                <string>https</string>
+            </array>
+        </dict>
     </array>
     <key>CFBundleVersion</key>
     <string>1</string>
