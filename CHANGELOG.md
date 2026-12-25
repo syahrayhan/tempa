@@ -133,7 +133,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 - Schedules of `/` workflows are now scheduled tasks. Yours move over once, with the same times, agent and permissions; an older version of Tempa can't open the data after that.
 - A scheduled task skips a time while its earlier run is still open, and at most five scheduled runs are open at once. The task says so.
-- A scheduled task does not run twice on one day when the clock steps back or the time zone changes.
+- A scheduled task does not run again on the same day when the clock steps back, and follows the time zone you are in.
 - The Git actions in the thread details are hidden until you turn them on in Settings or in the row's menu.
 - In a clone of a fork, the pull request page, its issues and checkouts all use the repository `gh` or `glab` treats as the base.
 - The permissions of a chat sit beside the model picker while they differ from your default, and open their own small menu. In a narrow composer only the icon shows.
