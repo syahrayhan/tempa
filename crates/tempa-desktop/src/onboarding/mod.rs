@@ -740,6 +740,7 @@ impl OnboardingView {
                     Button::new("welcome-start-without")
                         .ghost()
                         .label("Start without an agent")
+                        .disabled(importing)
                         .on_click(
                             cx.listener(|this, _, _, cx| this.leave(OnboardingEvent::Finish, cx)),
                         ),

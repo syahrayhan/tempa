@@ -866,6 +866,11 @@ impl Engine {
                 report.already += 1;
                 continue;
             }
+            // No later pass takes it either.
+            if file.size > MAX_FILE_BYTES {
+                leave(LeftOut::TooLarge);
+                continue;
+            }
             if sessions_left == 0 || file.size > bytes_left {
                 leave(LeftOut::OverLimit);
                 continue;
@@ -980,11 +985,14 @@ impl Engine {
             created_at: items.first().map_or(file.modified, |item| item.created_at),
             updated_at: file.modified,
         };
-        self.inner
-            .store
-            .insert_imported_thread(&thread, provider_session.as_ref(), &items)?;
         // Takes the project's default now and keeps it, as a new chat does.
-        self.set_chat_runtime_mode(id, self.default_runtime_mode(&project.id))?;
+        let mode = self.default_runtime_mode(&project.id);
+        self.inner.store.insert_imported_thread(
+            &thread,
+            provider_session.as_ref(),
+            &items,
+            (&crate::permission_modes::chat_mode_key(id), mode.id()),
+        )?;
         Ok(session.id)
     }
 }

@@ -338,3 +338,54 @@ fn projects_are_read_after_a_press_and_imported_once(cx: &mut TestAppContext) {
     ));
     assert_eq!(engine.projects().unwrap().len(), 1);
 }
+
+#[cfg(unix)]
+#[gpui_kit::test]
+fn a_failed_add_to_path_keeps_the_button_and_says_why(cx: &mut TestAppContext) {
+    let data = tempfile::tempdir().unwrap();
+    let home = data.path().join("home");
+    std::fs::create_dir_all(&home).unwrap();
+    // A file where the folder must go.
+    std::fs::write(home.join(".local"), "").unwrap();
+    let plan = tempa_engine::CliPath::plan(
+        &home.join("tempa"),
+        &home,
+        std::ffi::OsStr::new("/usr/bin"),
+        &|name| (name == "SHELL").then(|| "/bin/zsh".to_owned()),
+    );
+    assert!(plan.is_some());
+    let engine = Engine::in_memory(data.path()).unwrap();
+    cx.update(gpui_kit::init);
+    let (window, view, _) = open_setup(cx, &engine);
+    fake_agents(cx, &view, vec![agent("codex", WelcomeState::Ready)]);
+    cx.update(|app| view.update(app, |view, _| view.setup.path = plan));
+    on_frame(cx, window, |w, app| w.click("welcome-path", app));
+    on_frame(cx, window, |w, app| {
+        assert!(w.try_find("welcome-path").is_some());
+        assert!(view.read(app).setup.path_error.is_some());
+    });
+}
+
+#[gpui_kit::test]
+fn no_exit_works_while_an_import_runs(cx: &mut TestAppContext) {
+    let data = tempfile::tempdir().unwrap();
+    let engine = Engine::in_memory(data.path()).unwrap();
+    cx.update(gpui_kit::init);
+    let (window, view, events) = open_setup(cx, &engine);
+    cx.update(|app| {
+        view.update(app, |view, _| {
+            view.projects = Projects::Importing { done: 0, total: 1 }
+        })
+    });
+    on_frame(cx, window, |w, app| {
+        for exit in [
+            "onboarding-skip",
+            "open-folder",
+            "open-demo",
+            "welcome-start-without",
+        ] {
+            w.click(exit, app);
+        }
+    });
+    on_frame(cx, window, |_, _| assert!(events.borrow().is_empty()));
+}

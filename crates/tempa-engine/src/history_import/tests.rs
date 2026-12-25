@@ -392,3 +392,18 @@ fn two_imports_at_once_make_one_project_and_one_chat_each() {
         }
     }
 }
+
+#[test]
+fn a_file_over_the_size_limit_is_not_said_to_fit_a_later_import() {
+    let fixture = Fixture::new();
+    let file = fixture.claude(&fixture.repo("app"), "aaaa-1", "Fix the login");
+    // Sparse: takes no room.
+    std::fs::File::options()
+        .write(true)
+        .open(&file)
+        .unwrap()
+        .set_len(MAX_FILE_BYTES + 1)
+        .unwrap();
+    let report = fixture.import(&fixture.scan().projects);
+    assert_eq!(report.left_out, [(LeftOut::TooLarge, 1)].into());
+}

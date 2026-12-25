@@ -1,7 +1,7 @@
 //! Projects and the key/value settings table.
 
 use crate::{Result, Store};
-use rusqlite::{OptionalExtension, Row, params};
+use rusqlite::{Connection, OptionalExtension, Row, params};
 use tempa_core::{Project, ProjectId};
 
 fn project_from_row(row: &Row<'_>) -> rusqlite::Result<Project> {
@@ -146,13 +146,15 @@ impl Store {
 
     /// Stores `value` under `key`, replacing any previous value.
     pub fn set_setting(&self, key: &str, value: &str) -> Result<()> {
-        self.with_conn(|conn| {
-            conn.execute(
-                "INSERT INTO kv (key, value) VALUES (?1, ?2)
-                 ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-                params![key, value],
-            )?;
-            Ok(())
-        })
+        self.with_conn(|conn| set_setting_row(conn, key, value))
     }
+}
+
+pub(crate) fn set_setting_row(conn: &Connection, key: &str, value: &str) -> Result<()> {
+    conn.execute(
+        "INSERT INTO kv (key, value) VALUES (?1, ?2)
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+        params![key, value],
+    )?;
+    Ok(())
 }

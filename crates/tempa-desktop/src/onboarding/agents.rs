@@ -35,6 +35,7 @@ pub(super) struct Setup {
     /// Walking through "Set up all".
     all: bool,
     pub(super) path: Option<CliPath>,
+    pub(super) path_error: Option<SharedString>,
     path_result: Option<SharedString>,
 }
 
@@ -237,9 +238,10 @@ impl OnboardingView {
     }
 
     fn add_to_path(&mut self, cx: &mut Context<Self>) {
-        let Some(plan) = self.setup.path.take() else {
+        let Some(plan) = self.setup.path.clone() else {
             return;
         };
+        self.setup.path_error = None;
         let file = plan.file();
         let job = cx.background_spawn(async move { plan.apply() });
         cx.spawn(async move |this, cx| {
@@ -247,13 +249,15 @@ impl OnboardingView {
             let _ = this.update(cx, |this, cx| {
                 match outcome {
                     Ok(()) => {
+                        this.setup.path = None;
                         let added = file.unwrap_or_else(|| "~/.local/bin".to_owned());
                         this.setup.path_result = Some(
                             format!("Added to {added}. Open a new terminal to use `tempa`.").into(),
                         );
                     }
                     Err(error) => {
-                        this.notice = Some(format!("Could not add tempa: {error}").into());
+                        this.setup.path_error =
+                            Some(format!("Could not add tempa: {error}").into());
                     }
                 }
                 cx.notify();
@@ -680,22 +684,31 @@ impl OnboardingView {
             Some(file) => format!("Adds one line to {file}."),
             None => "Adds a link in ~/.local/bin.".to_owned(),
         };
+        let row = h_flex()
+            .gap_3()
+            .items_center()
+            .child(
+                muted(look, format!("Use tempa from any terminal. {adds}"))
+                    .flex_1()
+                    .min_w_0(),
+            )
+            .child(
+                Button::new("welcome-path")
+                    .outline()
+                    .small()
+                    .label("Add to PATH")
+                    .on_click(cx.listener(|this, _, _, cx| this.add_to_path(cx))),
+            );
+        let error = self
+            .setup
+            .path_error
+            .clone()
+            .map(|error| div().text_xs().text_color(look.error).child(error));
         Some(
-            h_flex()
-                .gap_3()
-                .items_center()
-                .child(
-                    muted(look, format!("Use tempa from any terminal. {adds}"))
-                        .flex_1()
-                        .min_w_0(),
-                )
-                .child(
-                    Button::new("welcome-path")
-                        .outline()
-                        .small()
-                        .label("Add to PATH")
-                        .on_click(cx.listener(|this, _, _, cx| this.add_to_path(cx))),
-                )
+            v_flex()
+                .gap_1()
+                .child(row)
+                .children(error)
                 .into_any_element(),
         )
     }

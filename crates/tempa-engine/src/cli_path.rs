@@ -31,7 +31,9 @@ impl CliPath {
         }
         let folder = home.join(".local/bin");
         let link = folder.join("tempa");
-        if link.symlink_metadata().is_ok() && std::fs::read_link(&link).ok().as_deref() != Some(exe)
+        if link.symlink_metadata().is_ok()
+            && std::fs::read_link(&link).ok().as_deref() != Some(exe)
+            && !stale(&link)
         {
             return None;
         }
@@ -93,10 +95,14 @@ impl CliPath {
             let what = format!("adding {}", what.display());
             move |e| Error::io(what, e)
         };
-        if self.link.symlink_metadata().is_err() {
+        if std::fs::read_link(&self.link).ok().as_ref() != Some(&self.exe) {
             if let Some(folder) = self.link.parent() {
                 std::fs::create_dir_all(folder).map_err(io(folder))?;
             }
+            if stale(&self.link) {
+                std::fs::remove_file(&self.link).map_err(io(&self.link))?;
+            }
+            // Fails on anything else of that name.
             std::os::unix::fs::symlink(&self.exe, &self.link).map_err(io(&self.link))?;
         }
         let Some((file, line)) = &self.profile else {
@@ -127,6 +133,16 @@ impl CliPath {
             "Tempa cannot change PATH on this system.".into(),
         ))
     }
+}
+
+/// A link left by a Tempa that has since been moved or removed.
+fn stale(link: &Path) -> bool {
+    !link.exists()
+        && std::fs::read_link(link).is_ok_and(|target| {
+            target
+                .file_name()
+                .is_some_and(|name| name.to_string_lossy().to_lowercase().starts_with("tempa"))
+        })
 }
 
 #[cfg(all(test, unix))]
@@ -164,6 +180,28 @@ mod tests {
             CliPath::plan(&exe, home, OsStr::new("/usr/bin"), &zsh),
             None
         );
+    }
+
+    #[test]
+    fn only_a_link_to_a_tempa_that_is_gone_is_replaced() {
+        let home = tempfile::tempdir().unwrap();
+        let home = home.path();
+        let exe = home.join("app/tempa");
+        let link = home.join(".local/bin/tempa");
+        std::fs::create_dir_all(link.parent().unwrap()).unwrap();
+        let plan = || CliPath::plan(&exe, home, OsStr::new("/usr/bin"), &zsh);
+        let point_at = |target: &Path| {
+            let _ = std::fs::remove_file(&link);
+            std::os::unix::fs::symlink(target, &link).unwrap();
+        };
+        point_at(&home.join("gone/other-program"));
+        assert_eq!(plan(), None);
+        std::fs::write(home.join("tempa-other"), "").unwrap();
+        point_at(&home.join("tempa-other"));
+        assert_eq!(plan(), None);
+        point_at(&home.join("gone/Tempa-1.0.AppImage"));
+        plan().unwrap().apply().unwrap();
+        assert_eq!(std::fs::read_link(&link).unwrap(), exe);
     }
 
     #[test]

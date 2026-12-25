@@ -165,8 +165,10 @@ impl Store {
         thread: &Thread,
         session: Option<&ProviderSession>,
         items: &[Item],
+        setting: (&str, &str),
     ) -> Result<()> {
         self.with_tx(|tx| {
+            crate::projects::set_setting_row(tx, setting.0, setting.1)?;
             insert_thread_row(tx, thread)?;
             if let Some(session) = session {
                 upsert_session_row(tx, session)?;
