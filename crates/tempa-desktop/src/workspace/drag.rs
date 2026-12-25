@@ -119,15 +119,7 @@ impl Workspace {
             return;
         };
         let workdir = open.workdir.clone();
-        for path in paths.paths() {
-            composer_attachments::add_attachment(
-                &mut self.attached_files,
-                &mut self.attachment_origins,
-                path,
-                &workdir,
-                false,
-            );
-        }
+        self.attach_to_draft(thread_id, paths.paths(), &workdir, false, cx);
         self.flush_composer_draft(cx);
         cx.notify();
     }

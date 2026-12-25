@@ -11,8 +11,16 @@ pub(crate) const DRAFT_PREFIX: &str = "composer_draft:v1:";
 pub(crate) const SPARES_PREFIX: &str = "composer_draft:v1:spares:";
 const APP_SETTINGS_KEY: &str = "app_settings";
 
-/// Only the editable text, a same-thread reply and review comments may cross a process
-/// restart.
+/// A file attached to a saved or stashed message.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SavedFile {
+    pub path: std::path::PathBuf,
+    /// Tempa's own copy, in its folder, of a file that may not last.
+    pub copy: Option<String>,
+}
+
+/// The editable text, its attached files, a same-thread reply and review comments
+/// may cross a process restart.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SavedComposerDraft {
     pub text: String,
@@ -23,6 +31,8 @@ pub struct SavedComposerDraft {
     /// Review comments still being typed.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub comment_boxes: Vec<serde_json::Value>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub files: Vec<SavedFile>,
 }
 
 impl Store {

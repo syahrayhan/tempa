@@ -40,6 +40,7 @@ mod ci_fix;
 mod cleanup;
 mod cli_path;
 mod compare;
+mod composer_text;
 mod conflicts;
 mod demo;
 mod devices;
@@ -56,6 +57,7 @@ mod history_swipe;
 mod import;
 mod interrupted;
 mod keep_awake;
+mod kept_files;
 mod licenses;
 mod limits;
 mod linked;
@@ -78,6 +80,7 @@ mod preview;
 mod processes;
 mod project_defaults;
 mod project_meta;
+mod project_settings;
 mod projects;
 mod provider_auto_update;
 mod provider_instance;
@@ -105,6 +108,7 @@ mod skills;
 mod snooze;
 mod spec;
 mod spotlight;
+mod stash;
 mod task_clock;
 mod task_results;
 mod text_generation;
@@ -133,6 +137,7 @@ pub use pr_prompts::{
 };
 pub use pr_timeline::{TimelineEvent, timeline};
 pub use pr_views::{PrListFilter, PrListSort, PrListState, SavedPrView};
+pub use project_settings::{InheritedDefaults, Resolved, Source, Submodules, ThreadEnv};
 pub use provider_instance::{
     EnvMerge, account_denied, literal_args, merge_env_rows, scope_provider,
 };
@@ -155,12 +160,16 @@ pub use check::{CHECK_TIMEOUT, CheckOutcome, CheckProblem, Severity, run_check_s
 pub use ci_fix::{CiFix, CiWatch, MAX_CI_FIX_ATTEMPTS, ci_fix_prompt, issue_prompt};
 pub use cleanup::{
     CleanupCandidate, CleanupEntry, CleanupOutcome, CleanupPlan, CleanupReport, CleanupRules,
-    CleanupScope, FolderUse, KeepWhen, LocalCommits, PrOf, RemovalClaim,
+    CleanupScope, FolderUse, KeepWhen, LocalCommits, PrOf, ProjectCleanup, RemovalClaim,
 };
 pub use cli_path::CliPath;
 pub use compare::{
     CandidateStatus, CompareCandidate, Comparison, ComparisonPick, MAX_COMPARE_AGENTS,
     MIN_COMPARE_AGENTS,
+};
+pub use composer_text::{
+    ComposerEdit, Style as ComposerStyle, enter_stays_in_code, indent as indent_composer,
+    new_line as composer_new_line, styles as composer_styles,
 };
 pub use conflicts::{BaseUpdate, conflict_prompt};
 pub use devices::{
@@ -259,9 +268,10 @@ pub use spec::{
     spec_task_prompt,
 };
 pub use spotlight::Spotlight;
+pub use stash::{STASH_LIMIT, StashedFile, StashedPrompt};
 pub use task_clock::{PreparedRun, RUNS_KEPT, TaskDispatch};
 pub use tempa_acp::processes::{Process, child_processes, stop_process};
-pub use tempa_store::{SavedComposerDraft, SearchHit};
+pub use tempa_store::{SavedComposerDraft, SavedFile, SearchHit};
 pub use text_generation::{
     BranchNaming, FALLBACK_TIMEOUT, GeneratorKind, TextGenerationSettings, TextGenerator,
     TextModel, WRITE_TIMEOUT, WritingStyle, WrittenBranch,

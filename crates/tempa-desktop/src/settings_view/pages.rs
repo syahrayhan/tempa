@@ -345,6 +345,15 @@ impl SettingsView {
             ),
             self.switch_row(
                 &look,
+                "rich-text-composer",
+                "Rich text composer",
+                "Style Markdown as you type, and carry lists, quotes and code blocks over new lines.",
+                s.rich_text_composer,
+                |s, v| s.rich_text_composer = v,
+                cx,
+            ),
+            self.switch_row(
+                &look,
                 "recover-composer-drafts",
                 "Recover unsent drafts",
                 "Keep draft text and replies on this device, not attachments or queued messages. Turning this off clears saved copies.",
@@ -511,7 +520,11 @@ impl SettingsView {
         let isolation = self.segmented(
             "isolation",
             "New threads",
-            &[("New worktree", true), ("Local checkout", false)],
+            &[
+                ("Default", None),
+                ("New worktree", Some(true)),
+                ("Local checkout", Some(false)),
+            ],
             s.default_worktree,
             |this, v, _, cx| this.set(cx, |s| s.default_worktree = v),
             cx,
@@ -554,7 +567,7 @@ impl SettingsView {
             setting_row(
                 &look,
                 "New threads",
-                Some("Where new threads start. A worktree is a separate checkout; a project can override it.".into()),
+                Some("Where new threads start. A worktree is a separate checkout. Default follows the repository's tempa.json, then New worktree; a project can override it.".into()),
                 isolation,
             ),
             setting_row(
@@ -569,6 +582,15 @@ impl SettingsView {
                 "Response streaming",
                 Some("Show replies as they arrive, one paragraph at a time, or only when complete.".into()),
                 streaming,
+            ),
+            self.switch_row(
+                &look,
+                "suggest-next-prompt",
+                "Suggest next prompt",
+                "Show a predicted next message in the empty composer, from agents that offer one. Each uses a request from your plan. Chats already open follow after a restart.",
+                s.suggest_next_prompt,
+                |s, v| s.suggest_next_prompt = v,
+                cx,
             ),
             self.switch_row(
                 &look,
@@ -735,7 +757,7 @@ impl SettingsView {
 
     fn worktrees_page(&self, cx: &mut Context<Self>) -> Sections {
         let look = self.look(cx);
-        let mut branches = vec![self.switch_row(
+        let from_remote = self.switch_row(
             &look,
             "from-remote",
             "Start from remote",
@@ -743,8 +765,11 @@ impl SettingsView {
             self.settings.start_worktree_from_remote,
             |s, v| s.start_worktree_from_remote = v,
             cx,
-        )];
-        branches.extend(self.branch_naming_rows(&look, cx));
+        );
+        let mut creation = self.new_worktree_rows(&look, cx);
+        // After the location, which comes first.
+        creation.insert(1, from_remote);
+        let branches = self.branch_naming_rows(&look, cx);
         let mut clean = vec![setting_row(
             &look,
             "Unused worktrees",
@@ -757,7 +782,8 @@ impl SettingsView {
         clean.extend(self.unused_result_rows(&look));
         clean.extend(self.cleanup_rule_rows(&look, cx));
         vec![
-            self.section(&look, Group::NewWorktrees, branches),
+            self.section(&look, Group::NewWorktrees, creation),
+            self.section(&look, Group::Branches, branches),
             self.section(&look, Group::Cleanup, clean),
         ]
     }

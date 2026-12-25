@@ -6,10 +6,11 @@
 //! root works in the linked repositories' own checkouts. Either way the agent
 //! is told where they are and may read and write files in them.
 
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
-use tempa_core::{Project, ProjectId, Thread};
+use tempa_core::{Project, ProjectId, Thread, ThreadId};
 
 use crate::engine::Engine;
 use crate::error::{Error, Result};
@@ -32,6 +33,13 @@ pub struct ThreadRepo {
     pub name: String,
     /// Where the chat works in it: its own worktree, or the main checkout.
     pub path: PathBuf,
+}
+
+/// With more repositories than this, a new chat starts with none of them.
+const ALL_BY_DEFAULT: usize = 8;
+
+fn left_out_key(thread_id: &ThreadId) -> String {
+    format!("thread_repos_left_out.{}", thread_id.as_str())
 }
 
 fn settings_key(project_id: &ProjectId) -> String {
@@ -124,8 +132,10 @@ impl Engine {
     /// discovered: nothing asked for it to be changed from there.
     pub fn thread_repos(&self, thread: &Thread) -> Result<Vec<ThreadRepo>> {
         let repos = self.linked_repos(&thread.project_id)?;
+        let left_out = self.repos_left_out(&thread.id)?;
         Ok(repos
             .into_iter()
+            .filter(|repo| !left_out.contains(&repo.root_path))
             .filter_map(|repo| {
                 let own = thread
                     .worktree_path
@@ -143,19 +153,137 @@ impl Engine {
             .collect())
     }
 
-    /// Makes a worktree of every linked repository next to `main`, on
+    /// The repositories the chat was told to do without, by their root path.
+    pub fn repos_left_out(&self, thread_id: &ThreadId) -> Result<BTreeSet<String>> {
+        Ok(self
+            .inner
+            .store
+            .get_setting(&left_out_key(thread_id))?
+            .and_then(|json| serde_json::from_str(&json).ok())
+            .unwrap_or_default())
+    }
+
+    /// Leaves out of the new chat `thread_id` what `from` left out: a chat
+    /// made from a chat gets no repository that one dropped. Call before its
+    /// worktrees are made.
+    pub(crate) fn leave_out_like(&self, thread_id: &ThreadId, from: &ThreadId) -> Result<()> {
+        let left_out = self.repos_left_out(from)?;
+        if left_out.is_empty() {
+            return Ok(());
+        }
+        self.save_left_out(thread_id, &left_out)
+    }
+
+    fn save_left_out(&self, thread_id: &ThreadId, left_out: &BTreeSet<String>) -> Result<()> {
+        let json = serde_json::to_string(left_out)
+            .map_err(|e| Error::Invalid(format!("repositories of {thread_id}: {e}")))?;
+        Ok(self
+            .inner
+            .store
+            .set_setting(&left_out_key(thread_id), &json)?)
+    }
+
+    /// Gives the chat `thread_id` the linked repository at `root_path`, or
+    /// takes it from a chat that has not started. Returns what went wrong
+    /// with a new worktree that is there all the same. Blocking: it runs git.
+    ///
+    /// # Errors
+    /// When git cannot make the worktree, or when taking it away would lose
+    /// something that exists only there, or another chat or one of `in_use`
+    /// is in it.
+    pub fn set_thread_repo(
+        &self,
+        thread_id: &ThreadId,
+        root_path: &str,
+        included: bool,
+        in_use: &[PathBuf],
+    ) -> Result<Option<String>> {
+        let thread = self.thread_of(thread_id)?;
+        let repo = self
+            .linked_repos(&thread.project_id)?
+            .into_iter()
+            .find(|repo| repo.root_path == root_path)
+            .ok_or_else(|| Error::not_found("linked repository", root_path))?;
+        let mut left_out = self.repos_left_out(thread_id)?;
+        let mut warning = None;
+        let main = thread.worktree_path.as_deref().map(Path::new);
+        if included {
+            if let (Some(main), Some(branch)) = (main, thread.branch.as_deref()) {
+                let _use = self.use_folder(main)?;
+                let dir = linked_worktree_dir(main, &repo.name);
+                if !dir.exists() {
+                    let git = tempa_git::Repo::discover(&repo.root_path)?;
+                    git.create_worktree(&dir, branch, None)?;
+                    self.remember_worktree(&dir);
+                    self.init_worktree_submodules(&thread.project_id, &dir);
+                    warning = self.take_worktree_warning(&dir);
+                }
+            }
+            left_out.remove(root_path);
+        } else {
+            if !self.store().list_items(thread_id)?.is_empty() {
+                return Err(Error::Invalid(
+                    "This chat has started, so its repositories stay. You can still add one."
+                        .into(),
+                ));
+            }
+            if let Some(dir) = main.map(|main| linked_worktree_dir(main, &repo.name))
+                && dir.exists()
+            {
+                if !tempa_git::is_removable(&dir)? {
+                    return Err(Error::Invalid(format!(
+                        "{} holds work that exists only there.",
+                        dir.display()
+                    )));
+                }
+                let real = dir.canonicalize().unwrap_or_else(|_| dir.clone());
+                if self.used_by_another(thread_id, vec![dir.clone()])?
+                    || in_use
+                        .iter()
+                        .any(|path| path.starts_with(&dir) || path.starts_with(&real))
+                {
+                    return Err(Error::Invalid(format!(
+                        "Another chat or a terminal is using {}.",
+                        dir.display()
+                    )));
+                }
+                let _claim = self
+                    .claim_removal(std::slice::from_ref(&dir))
+                    .ok_or_else(|| Error::Invalid("That worktree is in use.".into()))?;
+                let git = tempa_git::Repo::discover(&repo.root_path)?;
+                self.remove_worktree_at(&git, &dir, false)?;
+            }
+            left_out.insert(repo.root_path);
+        }
+        self.save_left_out(thread_id, &left_out)?;
+        Ok(warning)
+    }
+
+    /// Makes a worktree of the chat's linked repositories next to `main`, on
     /// `branch`. A repository that can't have one (missing, no commits, the
     /// branch taken) is skipped with a log line; the chat then works in its
     /// main checkout.
-    pub(crate) fn create_linked_worktrees(&self, project: &Project, main: &Path, branch: &str) {
-        let repos = match self.linked_repos(&project.id) {
-            Ok(repos) => repos,
+    pub(crate) fn create_linked_worktrees(
+        &self,
+        project: &Project,
+        thread_id: &ThreadId,
+        main: &Path,
+        branch: &str,
+    ) {
+        let repos = self
+            .linked_repos(&project.id)
+            .and_then(|repos| Ok((repos, self.repos_left_out(thread_id)?)));
+        let (repos, left_out) = match repos {
+            Ok(found) => found,
             Err(error) => {
                 log::warn!("couldn't read the linked repositories: {error}");
                 return;
             }
         };
         for repo in repos {
+            if left_out.contains(&repo.root_path) {
+                continue;
+            }
             let dir = linked_worktree_dir(main, &repo.name);
             let made = tempa_git::Repo::discover(&repo.root_path).and_then(|git| {
                 if git.head_commit()?.is_none() {
@@ -165,11 +293,30 @@ impl Engine {
                 Ok(true)
             });
             match made {
-                Ok(true) => log::info!("made worktree {} of {}", dir.display(), repo.name),
+                Ok(true) => {
+                    self.remember_worktree(&dir);
+                    self.init_worktree_submodules(&project.id, &dir);
+                    log::info!("made worktree {} of {}", dir.display(), repo.name);
+                }
                 Ok(false) => log::info!("{} has no commits; no worktree made", repo.name),
                 Err(error) => log::warn!("no worktree of {}: {error}", repo.name),
             }
         }
+    }
+
+    /// Leaves every linked repository out of a new chat when there are too
+    /// many to copy without being asked.
+    pub(crate) fn leave_out_many_repos(
+        &self,
+        project: &Project,
+        thread_id: &ThreadId,
+    ) -> Result<()> {
+        let repos = self.linked_repos(&project.id)?;
+        if repos.len() <= ALL_BY_DEFAULT {
+            return Ok(());
+        }
+        let all = repos.into_iter().map(|repo| repo.root_path).collect();
+        self.save_left_out(thread_id, &all)
     }
 
     /// The folders of `thread`'s worktree and of the ones
@@ -205,7 +352,8 @@ impl Engine {
                 continue;
             }
             if let Err(error) = tempa_git::Repo::discover(&repo.root_path)
-                .and_then(|git| git.remove_worktree(&dir, false))
+                .map_err(Error::from)
+                .and_then(|git| self.remove_worktree_at(&git, &dir, false))
             {
                 log::warn!("kept worktree {}: {error}", dir.display());
             }
@@ -295,5 +443,149 @@ mod tests {
             path: PathBuf::from("/w/api"),
         }]);
         assert!(note.contains("- api: /w/api"), "{note}");
+    }
+}
+
+#[cfg(test)]
+mod thread_tests {
+    use super::*;
+    use crate::Isolation;
+
+    fn repo(dir: &Path) {
+        std::fs::create_dir_all(dir).unwrap();
+        for args in [
+            &["init", "-q", "-b", "main"][..],
+            &["commit", "-q", "--allow-empty", "-m", "init"],
+        ] {
+            let ok = std::process::Command::new("git")
+                .arg("-C")
+                .arg(dir)
+                .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
+                .args(args)
+                .status()
+                .unwrap()
+                .success();
+            assert!(ok);
+        }
+    }
+
+    #[test]
+    fn a_new_chat_drops_and_takes_back_a_repository_but_never_work() {
+        let tmp = tempfile::tempdir().unwrap();
+        repo(&tmp.path().join("app"));
+        repo(&tmp.path().join("api"));
+        let engine = Engine::in_memory(&tmp.path().join("data")).unwrap();
+        let project = engine.add_project(&tmp.path().join("app")).unwrap();
+        let api = engine
+            .link_repo(&project.id, &tmp.path().join("api"))
+            .unwrap();
+        let thread = engine
+            .create_thread(&project.id, "t", Isolation::Worktree)
+            .unwrap();
+        let main = PathBuf::from(thread.worktree_path.clone().unwrap());
+        let dir = linked_worktree_dir(&main, "api");
+        assert!(dir.is_dir());
+
+        std::fs::write(dir.join("note"), "only here").unwrap();
+        assert!(
+            engine
+                .set_thread_repo(&thread.id, &api.root_path, false, &[])
+                .is_err()
+        );
+        assert!(dir.join("note").exists());
+        std::fs::remove_file(dir.join("note")).unwrap();
+
+        // A terminal in it, or a fork of the chat, keeps the folder.
+        let terminal = [dir.clone()];
+        let drop =
+            |in_use: &[PathBuf]| engine.set_thread_repo(&thread.id, &api.root_path, false, in_use);
+        assert!(drop(&terminal).is_err());
+        let fork = engine.fork_thread(&thread.id, None, "fork").unwrap();
+        assert!(drop(&[]).is_err());
+        assert!(dir.is_dir());
+        engine.delete_thread(&fork.id, false).unwrap();
+
+        engine
+            .set_thread_repo(&thread.id, &api.root_path, false, &[])
+            .unwrap();
+        assert!(!dir.exists());
+        assert!(engine.thread_repos(&thread).unwrap().is_empty());
+        engine
+            .set_thread_repo(&thread.id, &api.root_path, true, &[])
+            .unwrap();
+        assert!(dir.is_dir());
+        assert_eq!(engine.thread_repos(&thread).unwrap()[0].path, dir);
+    }
+
+    #[test]
+    fn a_chat_made_from_a_chat_gets_no_repository_that_one_dropped() {
+        let tmp = tempfile::tempdir().unwrap();
+        repo(&tmp.path().join("app"));
+        repo(&tmp.path().join("api"));
+        let engine = Engine::in_memory(&tmp.path().join("data")).unwrap();
+        let project = engine.add_project(&tmp.path().join("app")).unwrap();
+        let api = engine
+            .link_repo(&project.id, &tmp.path().join("api"))
+            .unwrap();
+        let thread = engine
+            .create_thread(&project.id, "t", Isolation::Worktree)
+            .unwrap();
+        engine
+            .set_thread_repo(&thread.id, &api.root_path, false, &[])
+            .unwrap();
+
+        let fork = engine.fork_thread(&thread.id, None, "fork").unwrap();
+        let child = engine
+            .create_child_thread(&thread, "part", Isolation::Worktree)
+            .unwrap();
+        let beside = engine
+            .create_worktree_thread(&project.id, "model", Some(&thread.id))
+            .unwrap();
+        let (carried, _) = engine
+            .create_thread_with_changes(&project.id, "changes", Some(&thread.id))
+            .unwrap();
+        for made in [fork, child, beside, carried] {
+            assert!(
+                engine.thread_repos(&made).unwrap().is_empty(),
+                "{}",
+                made.title
+            );
+            let main = PathBuf::from(made.worktree_path.unwrap());
+            assert!(!linked_worktree_dir(&main, "api").exists());
+        }
+    }
+
+    #[test]
+    fn a_submodule_failure_in_a_linked_repository_is_told() {
+        let tmp = tempfile::tempdir().unwrap();
+        repo(&tmp.path().join("app"));
+        let api = tmp.path().join("api");
+        repo(&api);
+        let gitmodules = "[submodule \"sub\"]\n\tpath = sub\n\turl = ./nowhere\n";
+        std::fs::write(api.join(".gitmodules"), gitmodules).unwrap();
+        let link = format!("160000,{},sub", "1".repeat(40));
+        for args in [
+            &["update-index", "--add", "--cacheinfo", link.as_str()][..],
+            &["add", ".gitmodules"],
+            &["commit", "-q", "-m", "submodule"],
+        ] {
+            let ok = std::process::Command::new("git")
+                .arg("-C")
+                .arg(&api)
+                .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
+                .args(args)
+                .status()
+                .unwrap();
+            assert!(ok.success(), "{args:?}");
+        }
+        let engine = Engine::in_memory(&tmp.path().join("data")).unwrap();
+        let project = engine.add_project(&tmp.path().join("app")).unwrap();
+        engine.link_repo(&project.id, &api).unwrap();
+        let thread = engine
+            .create_thread(&project.id, "t", Isolation::Worktree)
+            .unwrap();
+        let warning = engine.take_worktree_warnings(&thread.id).unwrap();
+        assert!(warning.contains("+api"), "{warning}");
+        assert_eq!(engine.take_worktree_warnings(&thread.id), None);
     }
 }

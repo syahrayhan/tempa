@@ -123,7 +123,8 @@ impl Workspace {
             .as_deref()
             .and_then(|name| self.agent_named(name))
             .map(|agent| Some((agent.provider_scope(), String::new())));
-        let Some((choice, model)) = self.agent_for(named.unwrap_or(hint)) else {
+        let Some((choice, model)) = self.agent_for(&thread.project_id, named.unwrap_or(hint))
+        else {
             self.notice = Some(
                 format!(
                     "An agent asked to message \u{201c}{}\u{201d}, but no agent is available. \

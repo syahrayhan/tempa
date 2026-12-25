@@ -480,6 +480,10 @@ impl Workspace {
         let palette = theme::palette(cx);
         let mut out: Vec<AnyElement> = Vec::new();
 
+        if let Some(repos) = self.render_thread_repos(open, cx) {
+            out.push(repos);
+        }
+
         if let Some(recovery) = self.render_spare_draft(&open.thread.id, cx) {
             out.push(recovery);
         }
@@ -562,7 +566,7 @@ impl Workspace {
                 .agents
                 .iter()
                 .enumerate()
-                .filter(|(_, agent)| can_compare(agent))
+                .filter(|(_, agent)| can_compare(agent) && !self.off_here(agent))
                 .map(|(ix, agent)| {
                     let picked = picks.contains(&agent.id);
                     let id = agent.id.clone();
@@ -827,19 +831,9 @@ impl Workspace {
             .size_full()
             .min_h_0()
             .on_drop(cx.listener(|this, paths: &gpui_kit::ExternalPaths, _, cx| {
-                let Some(workdir) = this.open.as_ref().map(|open| open.workdir.clone()) else {
-                    return;
-                };
-                for path in paths.paths() {
-                    composer_attachments::add_attachment(
-                        &mut this.attached_files,
-                        &mut this.attachment_origins,
-                        path,
-                        &workdir,
-                        false,
-                    );
-                }
-                cx.notify();
+                let Some(open) = &this.open else { return };
+                let (thread, workdir) = (open.thread.id.clone(), open.workdir.clone());
+                this.attach_to_draft(&thread, paths.paths(), &workdir, false, cx);
             }))
             .children(child_threads)
             .children(self.render_thread_find(open, cx))
@@ -1001,6 +995,7 @@ impl Workspace {
             )
             .child(div().flex_1().min_w_0().child(notice.clone()))
             .children(crate::working_copy::notice_button(&notice, cx))
+            .children(self.stop_submodules_button(&notice, cx))
             .child(
                 Button::new("dismiss-notice")
                     .ghost()
@@ -1403,6 +1398,8 @@ impl Render for Workspace {
         self.sync_browser_visibility(cx);
         self.sync_history_swipe();
         self.sync_attachment_previews(window, cx);
+        self.sync_next_prompt(window, cx);
+        self.sync_composer_styles(cx);
         self.sync_project_picker(window, cx);
         self.sync_snoozing_row();
         if (self.model_menu_open || self.permission_menu_open) && !self.composer_menu_open(window) {

@@ -32,7 +32,9 @@ gpui_kit::actions!(
         SendFirstQueued,
         EditLastQueued,
         PreviousTurn,
-        NextTurn
+        NextTurn,
+        StashPrompt,
+        PasteInline
     ]
 );
 
@@ -102,6 +104,8 @@ impl Workspace {
             EditLastQueued => |this, window, cx| this.edit_last_queued(window, cx),
             PreviousTurn => |this, window, cx| this.step_prompt(-1, window, cx),
             NextTurn => |this, window, cx| this.step_prompt(1, window, cx),
+            StashPrompt => |this, window, cx| this.stash_key(window, cx),
+            PasteInline => |this, window, cx| this.paste_inline(window, cx),
         )
     }
 

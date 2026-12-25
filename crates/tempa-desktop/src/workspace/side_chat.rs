@@ -184,8 +184,13 @@ impl Workspace {
             return;
         }
         self.open_surface(Surface::SideChat, window, cx);
-        if !question.trim().is_empty() {
-            self.ask_side_question(question.trim().to_string(), cx);
+        let question = question.trim();
+        if !question.is_empty() && !self.ask_side_question(question.to_owned(), cx) {
+            // What was typed stays for another try. Not in the side chat's own
+            // input: that has one line and would join the question's lines.
+            self.composer.update(cx, |state, cx| {
+                state.set_value(format!("/btw {question}"), window, cx)
+            });
         }
     }
 
@@ -225,6 +230,9 @@ impl Workspace {
     /// with the thread's context when it isn't running. Returns whether the
     /// question went out.
     pub(super) fn ask_side_question(&mut self, question: String, cx: &mut Context<Self>) -> bool {
+        if self.open.is_none() || self.refuses_long_text(&question, cx) {
+            return false;
+        }
         let Some(open) = &self.open else { return false };
         if self.blocked_named_scope.is_some() || !self.active_project_default_is_available() {
             self.notice = Some("This chat’s named account is disconnected. Choose an account before asking a side question.".into());
@@ -233,7 +241,12 @@ impl Workspace {
         }
         let thread_id = open.thread.id.clone();
         let workdir = open.workdir.clone();
-        if self.side_chat_busy() || self.held_by_cleanup(&workdir, cx) {
+        if self.side_chat_busy() {
+            self.notice = Some("The side chat is still answering. Ask again after that.".into());
+            cx.notify();
+            return false;
+        }
+        if self.held_by_cleanup(&workdir, cx) {
             return false;
         }
 
@@ -251,6 +264,22 @@ impl Workspace {
                 "This side chat’s named account changed or disconnected. No question was sent."
                     .into(),
             );
+            cx.notify();
+            return false;
+        }
+
+        // Also for a side agent that already runs: the project may have turned
+        // its provider off since.
+        let running = (self.side_chats.get(&thread_id))
+            .filter(|chat| chat.connection.is_some())
+            .and_then(|chat| self.agents.iter().find(|a| a.provider == chat.provider));
+        if let Some(choice) = supported
+            .as_ref()
+            .or(running)
+            .or_else(|| self.agents.get(self.agent_ix))
+            && let Err(error) = self.engine.check_agent_on(&thread_id, choice)
+        {
+            self.notice = Some(error.to_string().into());
             cx.notify();
             return false;
         }
@@ -886,5 +915,37 @@ mod tests {
             PermissionDecision::Selected("no".into())
         );
         chat.connection.take().unwrap().shutdown();
+    }
+
+    #[gpui_kit::test]
+    fn a_running_side_agent_the_project_turned_off_gets_no_question(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        let (view, window, ids, dirs) =
+            crate::workspace::shortcuts::tests::window_with_chats(cx, &["One"]);
+        let ran = cx.update_window(window, |_, _, app| {
+            view.update(app, |ws, cx| {
+                ws.agents.truncate(2);
+                ws.agent_ix = 1;
+                ws.blocked_named_scope = None;
+                let project = ws.open.as_ref().unwrap().thread.project_id.clone();
+                let off = ws.agents[0].provider.clone();
+                assert_ne!(off, ws.agents[1].provider);
+                let defaults = tempa_engine::ProjectDefaults {
+                    disabled_providers: vec![off.clone()],
+                    ..Default::default()
+                };
+                ws.engine
+                    .save_project_defaults(&project, &defaults)
+                    .unwrap();
+                let mut chat = listening(dirs[1].path());
+                chat.provider = off;
+                ws.side_chats.insert(ids[0].clone(), chat);
+                assert!(!ws.ask_side_question("why?".into(), cx));
+                let notice = ws.notice.as_ref().unwrap().to_string();
+                assert!(notice.contains("turned off for this project"), "{notice}");
+            });
+        });
+        ran.unwrap();
     }
 }

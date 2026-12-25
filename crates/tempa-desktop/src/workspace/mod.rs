@@ -282,6 +282,8 @@ struct OpenThread {
     changes: Vec<FileChange>,
     branches: Vec<BranchInfo>,
     current_pr: Option<PullRequestInfo>,
+    /// The project's linked repositories and those this chat leaves out.
+    linked_repos: thread_repos::Linked,
     /// CI checks of `current_pr`.
     pr_checks: Vec<tempa_git::PrCheck>,
     /// Whether the chat can be archived now that `current_pr` merged.
@@ -361,17 +363,15 @@ fn composer_scopes(engine: &Engine, agents: &[AgentChoice]) -> HashSet<String> {
 
 /// The agent a chat starts on: the default from settings when installed,
 /// else the first installed online agent, else any installed one.
-fn default_agent_ix(settings: &AppSettings, agents: &[AgentChoice]) -> usize {
+fn default_agent_ix(settings: &AppSettings, agents: &[AgentChoice], off: &[String]) -> usize {
+    let on = |agent: &AgentChoice| agent.available && !off.contains(&agent.provider);
     settings
         .default_provider_id
         .as_deref()
         .and_then(|id| default_agent_position(id, agents))
-        .or_else(|| {
-            agents
-                .iter()
-                .position(|agent| agent.available && !agent.offline)
-        })
-        .or_else(|| agents.iter().position(|agent| agent.available))
+        .filter(|&ix| on(&agents[ix]))
+        .or_else(|| agents.iter().position(|agent| on(agent) && !agent.offline))
+        .or_else(|| agents.iter().position(on))
         .unwrap_or(0)
 }
 
@@ -419,6 +419,8 @@ pub struct Workspace {
     agents: Vec<AgentChoice>,
     // Menu eligibility is cached outside render; a click revalidates its exact account.
     composer_scopes: HashSet<String>,
+    /// Providers the open chat's project turned off.
+    off_providers: Vec<String>,
     agent_ix: usize,
     /// A missing named Codex or Claude binding is not permission to use another account.
     blocked_named_scope: Option<String>,
@@ -622,6 +624,10 @@ pub struct Workspace {
     /// The checkout whose files are being listed.
     mention_loading: Option<PathBuf>,
     suggestion_menu: suggestions::SuggestionMenu,
+    stash: stash::StashState,
+    paste: composer_paste::PasteState,
+    next_prompt: next_prompt::NextPrompt,
+    rich_text: composer_rich::RichText,
     /// The sent message the up arrow brought back into the composer.
     recalled_prompt: Option<prompt_history::Recalled>,
     /// Threads waiting to continue after a usage limit.
@@ -718,6 +724,9 @@ mod close_guard;
 mod code_block;
 mod compare;
 mod composer_attachments;
+mod composer_limits;
+mod composer_paste;
+mod composer_rich;
 mod conflicts;
 mod cross_review;
 mod devices;
@@ -752,6 +761,7 @@ mod move_project;
 mod multi_model;
 mod multitask;
 mod needs_you;
+mod next_prompt;
 pub(crate) mod open_in;
 mod panels;
 mod plan;
@@ -760,11 +770,13 @@ mod processes;
 mod project_actions;
 mod project_defaults;
 mod project_icon;
+mod project_overrides;
 mod prompt_history;
 mod publish_repository;
 mod queue;
 mod recent_threads;
 pub(crate) use recent_threads::{RecentThreadNext, RecentThreadPrevious};
+mod cleanup_preview;
 mod key_actions;
 pub(crate) use key_actions::*;
 mod references;
@@ -794,9 +806,11 @@ mod snooze;
 mod spec;
 mod split;
 mod spotlight;
+mod stash;
 mod storage_cleanup;
 mod suggestions;
 mod thread_find;
+mod thread_repos;
 pub(crate) mod thread_row;
 mod threads;
 mod transcript;
@@ -847,11 +861,12 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        let stash = stash::StashState::load(&engine);
         let composer = cx.new(|cx| {
             TextareaState::new(window, cx)
                 .auto_grow(1, 8)
                 .submit_on_enter(true)
-                .placeholder("Ask anything. @ files, / commands")
+                .placeholder(next_prompt::PLACEHOLDER)
         });
         let memory_text = cx.new(|cx| {
             InputState::new(window, cx).placeholder("Add a note for all agents… (Enter to save)")
@@ -1042,7 +1057,7 @@ impl Workspace {
         ];
         let agents = engine.workspace_agents();
         let composer_scopes = composer_scopes(&engine, &agents);
-        let agent_ix = default_agent_ix(&settings, &agents);
+        let agent_ix = default_agent_ix(&settings, &agents, &[]);
         let review_comments: PendingComments = cx.new(|_| Vec::new());
         let diff_box = CommentBox::new(review_comments.clone(), window, cx);
         let file_box = CommentBox::new(review_comments.clone(), window, cx);
@@ -1065,6 +1080,7 @@ impl Workspace {
             data_dir,
             agents,
             composer_scopes,
+            off_providers: Vec::new(),
             agent_ix,
             blocked_named_scope: None,
             projects: Vec::new(),
@@ -1199,6 +1215,10 @@ impl Workspace {
             mention_loading: None,
             suggestion_menu: Default::default(),
             recalled_prompt: None,
+            stash,
+            paste: Default::default(),
+            next_prompt: Default::default(),
+            rich_text: Default::default(),
             resumes: HashMap::new(),
             interrupted: HashMap::new(),
             scripts_put_off: HashSet::new(),
@@ -1322,6 +1342,7 @@ impl Workspace {
                 // Pinned projects come first in every picker.
                 self.projects.sort_by_key(|entry| !entry.meta.pinned);
                 self.reload_row_details();
+                self.reload_thread_repos();
                 if self.page() == Panel::Board {
                     self.refresh_board_failures();
                 }
@@ -1426,7 +1447,11 @@ impl Workspace {
         // just left, not even its agent. Start from the saved defaults, then
         // let the chat's own pick, session or project default replace them.
         self.blocked_named_scope = None;
-        self.agent_ix = default_agent_ix(&self.settings, &self.agents);
+        self.off_providers = self
+            .engine
+            .providers_off(&view.thread.project_id)
+            .unwrap_or_default();
+        self.agent_ix = default_agent_ix(&self.settings, &self.agents, &self.off_providers);
         self.selected_model = None;
         self.selected_options.clear();
         let mut skip_project_model_probe = false;
@@ -1539,6 +1564,7 @@ impl Workspace {
             project: view.project,
             workdir,
             items: view.items,
+            linked_repos: Default::default(),
             runs: view.runs,
             transcript: transcript::Index::default(),
             sessions: view.sessions,
@@ -1559,6 +1585,7 @@ impl Workspace {
             repository: None,
             linked_repositories: false,
         });
+        self.reload_thread_repos();
         self.show_chat_modes();
         self.restore_view_position();
         if !skip_project_model_probe {

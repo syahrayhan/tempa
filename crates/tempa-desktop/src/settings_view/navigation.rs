@@ -48,6 +48,7 @@ pub(super) enum Group {
     Writing,
     Trackers,
     NewWorktrees,
+    Branches,
     Cleanup,
     Updates,
     Activity,
@@ -289,9 +290,10 @@ impl Group {
             ),
             Self::NewWorktrees => (
                 SettingsTab::Worktrees,
-                "New worktrees",
-                "git branch remote origin start",
+                "Creation",
+                "git worktree new worktrees remote origin start",
             ),
+            Self::Branches => (SettingsTab::Worktrees, "Branches", "git worktree branch"),
             Self::Cleanup => (
                 SettingsTab::Worktrees,
                 "Cleanup",
@@ -380,7 +382,12 @@ impl Group {
                 "Chat column width (px)",
             ],
             Self::Background => &["Background image"],
-            Self::Composer => &["Send shortcut", "Show / menu", "Recover unsent drafts"],
+            Self::Composer => &[
+                "Send shortcut",
+                "Show / menu",
+                "Rich text composer",
+                "Recover unsent drafts",
+            ],
             Self::FollowUps => &["Queue follow-ups"],
             Self::Diffs => &[
                 "Diff colors",
@@ -401,6 +408,7 @@ impl Group {
                 "Permissions",
                 "Interaction mode",
                 "Response streaming",
+                "Suggest next prompt",
                 "Check after each turn",
             ],
             Self::Snooze => &["Snooze options"],
@@ -440,7 +448,13 @@ impl Group {
                 "Follow pull request templates",
                 "Remove agent credits when merging",
             ],
-            Self::NewWorktrees => &["Start from remote", "Worktree branch naming"],
+            Self::NewWorktrees => &[
+                "Worktree location",
+                "Start from remote",
+                "Submodules",
+                "Fast worktree checkout",
+            ],
+            Self::Branches => &["Worktree branch naming"],
             Self::Cleanup => &[
                 "Unused worktrees",
                 "Delete worktrees with deleted threads",
@@ -501,6 +515,9 @@ impl Group {
                 "caffeinate sleep prevent stay awake power laptop lid inhibit"
             }
             "Start from remote" => "start worktrees from remote",
+            "Submodules" => "git submodule recursive top level skip",
+            "Worktree location" => "worktrees folder directory disk",
+            "Fast worktree checkout" => "apfs clone copy on write speed",
             "Delete now" => "storage cleanup run now results report removed kept failed",
             "Delete inactive worktrees" => "worktree cleanup retention days disk",
             "Thread title instructions" => "rename regenerate style prompt",
@@ -566,6 +583,7 @@ impl Group {
         Self::Writing,
         Self::Trackers,
         Self::NewWorktrees,
+        Self::Branches,
         Self::Cleanup,
         Self::Updates,
         Self::Activity,
@@ -638,6 +656,7 @@ impl Group {
             Self::Composer => restore! {
                 send_shortcut => "Send shortcut",
                 show_slash_menu => "Show / menu",
+                rich_text_composer => "Rich text composer",
             },
             Self::FollowUps => restore! { queue_follow_ups => "Queue follow-ups" },
             Self::Diffs => restore! {
@@ -652,7 +671,10 @@ impl Group {
             Self::PullRequests => restore! {
                 open_pr_in_browser => "Open new pull requests in the browser",
             },
-            Self::Threads => restore! { streaming_mode => "Response streaming" },
+            Self::Threads => restore! {
+                streaming_mode => "Response streaming",
+                suggest_next_prompt => "Suggest next prompt",
+            },
             Self::Writing => restore! {
                 remove_agent_credits_on_merge => "Remove agent credits when merging",
             },

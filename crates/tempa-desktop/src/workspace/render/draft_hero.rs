@@ -188,9 +188,8 @@ impl Workspace {
                 reply: draft.reply.take_if(|reply| reply.thread == from),
                 ..Default::default()
             };
-            self.persist_composer_draft(&from, &left);
             if !left.is_empty() {
-                self.drafts.insert(from.clone(), left);
+                self.drafts.insert(from.clone(), left.clone());
             }
             let from_dir = self.engine.store().get_thread(&from).ok().flatten();
             if let Some(from_dir) = from_dir.and_then(|thread| self.engine.workdir(&thread).ok())
@@ -201,6 +200,9 @@ impl Workspace {
             if !draft.is_empty() {
                 self.recover_draft(&to, draft, window, cx);
             }
+            // Written last: the old row lets go of the files once the new one
+            // holds them.
+            self.persist_composer_draft(&from, &left);
         }
         self.composer
             .update(cx, |state, cx| state.focus(window, cx));

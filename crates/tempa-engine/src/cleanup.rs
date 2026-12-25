@@ -15,10 +15,10 @@ use std::sync::{MutexGuard, PoisonError};
 use std::time::{Duration, SystemTime};
 
 use serde::{Deserialize, Serialize};
-use tempa_core::{Thread, ThreadId, ThreadStatus, TimestampMs};
+use tempa_core::{ProjectId, Thread, ThreadId, ThreadStatus, TimestampMs};
 use tempa_git::{PullRequestInfo, WorktreeSafety};
 
-use crate::engine::{Engine, canonical, dir_size, worktree_dirs};
+use crate::engine::{Engine, canonical, dir_size};
 use crate::error::{Error, Result};
 use crate::settings::{AppSettings, is_settled};
 
@@ -147,6 +147,25 @@ pub struct CleanupCandidate {
     scope: CleanupScope,
     /// `HEAD` of a merged pull request, which the host keeps.
     merged_head: Option<String>,
+    /// What asked for it to go.
+    pub rule: &'static str,
+    pub thread_title: Option<String>,
+}
+
+impl CleanupCandidate {
+    /// What removing it would free. Blocking: it walks the folders.
+    pub fn bytes(&self) -> u64 {
+        self.dirs.iter().map(|dir| dir_size(dir)).sum()
+    }
+}
+
+/// The automatic worktree cleanup of one project, in place of the Settings one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ProjectCleanup {
+    Off,
+    /// The worktree rules; captures and logs stay with Settings.
+    Custom(CleanupRules),
 }
 
 #[derive(Debug)]
@@ -225,6 +244,76 @@ struct Facts {
     roots: Vec<PathBuf>,
     /// Chats a message from another agent waits for.
     messaged: HashSet<ThreadId>,
+    /// Every root whose repository has a worktree: a project can be a subfolder
+    /// of another one's repository.
+    shared_by: HashMap<PathBuf, Vec<PathBuf>>,
+    /// Roots whose repository git could not read.
+    unread: Vec<PathBuf>,
+    /// Which projects each repository belongs to, as their own or linked.
+    project_roots: HashMap<PathBuf, Vec<ProjectId>>,
+    /// Projects with their own cleanup.
+    overrides: HashMap<ProjectId, ProjectCleanup>,
+}
+
+impl Facts {
+    /// The worktree rules for `group`: its project's, else Settings'. A
+    /// repository several projects share takes the strictest of theirs, where
+    /// a project without its own has those of Settings.
+    fn rules(&self, group: &Group, settings: &AppSettings) -> CleanupRules {
+        let of_repositories = group
+            .dirs
+            .iter()
+            .filter_map(|dir| self.shared_by.get(&canonical(dir)))
+            .flatten();
+        // One git could not read may be any project's.
+        let of_repositories = of_repositories
+            .chain(&self.unread)
+            .filter_map(|root| self.project_roots.get(root))
+            .flatten();
+        let projects =
+            (using(group, self).iter().map(|thread| &thread.project_id)).chain(of_repositories);
+        let off = CleanupRules {
+            keep_when: settings.cleanup.keep_when,
+            ..CleanupRules::default()
+        };
+        let mut strictest: Option<CleanupRules> = None;
+        for project in projects {
+            let rules = match self.overrides.get(project) {
+                None => &settings.cleanup,
+                Some(ProjectCleanup::Custom(rules)) => rules,
+                // "Remove unused" still asks what the others keep.
+                Some(ProjectCleanup::Off) => &off,
+            };
+            strictest = Some(strictest.map_or(*rules, |other| other.stricter(rules)));
+        }
+        strictest.unwrap_or(settings.cleanup)
+    }
+}
+
+impl CleanupRules {
+    /// What removes a worktree only when both `self` and `other` would, and
+    /// keeps what either keeps.
+    fn stricter(self, other: &Self) -> Self {
+        let longer = |a: Option<u32>, b: Option<u32>| a.zip(b).map(|(a, b)| a.max(b));
+        Self {
+            worktree_on_delete: self.worktree_on_delete && other.worktree_on_delete,
+            worktree_on_merge: self.worktree_on_merge && other.worktree_on_merge,
+            worktree_after_days: longer(self.worktree_after_days, other.worktree_after_days),
+            worktree_settled_after_days: longer(
+                self.worktree_settled_after_days,
+                other.worktree_settled_after_days,
+            ),
+            worktree_unchanged: self.worktree_unchanged && other.worktree_unchanged,
+            keep_when: match (self.keep_when, other.keep_when) {
+                (KeepWhen::UncommittedChanges, KeepWhen::UncommittedChanges) => {
+                    KeepWhen::UncommittedChanges
+                }
+                _ => KeepWhen::AnyLocalFiles,
+            },
+            // Old files are Settings' alone.
+            ..self
+        }
+    }
 }
 
 /// What a rule or "Remove unused" wants done with one worktree.
@@ -234,6 +323,62 @@ struct Wanted {
 }
 
 impl Engine {
+    /// Whether any rule, of Settings or of a project, removes worktrees.
+    fn cleans_worktrees(&self) -> Result<bool> {
+        if self.settings()?.cleanup.removes_worktrees() {
+            return Ok(true);
+        }
+        Ok(self.inner.store.list_projects()?.iter().any(|project| {
+            matches!(
+                self.project_defaults(&project.id).map(|d| d.cleanup),
+                Ok(Some(ProjectCleanup::Custom(rules))) if rules.removes_worktrees()
+            )
+        }))
+    }
+
+    /// Whether a cleanup by the rules would do anything at all.
+    pub fn cleanup_enabled(&self) -> bool {
+        self.settings().is_ok_and(|s| s.cleanup.any()) || self.cleans_worktrees().unwrap_or(false)
+    }
+
+    /// The old captures and rotated logs the rules would delete now, and what
+    /// they take.
+    pub fn old_file_preview(
+        &self,
+        in_use: &[PathBuf],
+        now: TimestampMs,
+    ) -> Result<(Vec<PathBuf>, u64)> {
+        let files: Vec<PathBuf> = self
+            .expired_files(in_use, now)?
+            .into_iter()
+            .map(|(file, _)| file)
+            .collect();
+        let bytes = files
+            .iter()
+            .map(|file| std::fs::metadata(file).map_or(0, |meta| meta.len()))
+            .sum();
+        Ok((files, bytes))
+    }
+
+    /// The captures and rotated logs the rules delete, with the rule's days.
+    fn expired_files(&self, in_use: &[PathBuf], now: TimestampMs) -> Result<Vec<(PathBuf, u32)>> {
+        let settings = self.settings()?;
+        let data = self.data_dir();
+        let mut files = Vec::new();
+        if let Some(days) = settings.cleanup.artifacts_after_days {
+            let held = self.held_captures(in_use)?;
+            let captures = old_files(&data.join("screenshots"), days, now, |name| {
+                name.ends_with(".png") && !held.iter().any(|text| text.contains(name))
+            });
+            files.extend(captures.into_iter().map(|file| (file, days)));
+        }
+        if let Some(days) = settings.cleanup.logs_after_days {
+            let logs = old_files(data, days, now, |name| name.ends_with(".log.1"));
+            files.extend(logs.into_iter().map(|file| (file, days)));
+        }
+        Ok(files)
+    }
+
     /// The report of the last cleanup.
     pub fn last_cleanup(&self) -> Result<Option<CleanupReport>> {
         Ok(self
@@ -336,7 +481,7 @@ impl Engine {
                 None => self.keep_busy(&candidate, &mut report),
             }
         }
-        self.finish_cleanup(report, in_use, now)
+        self.finish_cleanup(report, in_use, None, now)
     }
 
     /// Decides what a cleanup would remove, and why it keeps the rest.
@@ -354,12 +499,12 @@ impl Engine {
             ..Default::default()
         };
         let mut candidates = Vec::new();
-        if scope == CleanupScope::Unused || settings.cleanup.removes_worktrees() {
+        if scope == CleanupScope::Unused || self.cleans_worktrees()? {
             let facts = self.cleanup_facts()?;
             let in_use: Vec<PathBuf> = in_use.iter().map(|path| canonical(path)).collect();
-            for group in groups(worktree_dirs(&self.data_dir().join("worktrees"))) {
+            for group in groups(self.made_worktrees()) {
                 let merged_head = (scope == CleanupScope::Rules
-                    && settings.cleanup.worktree_on_merge)
+                    && facts.rules(&group, &settings).worktree_on_merge)
                     .then(|| merged_head(&group.dirs[0], &facts, pr_of))
                     .flatten();
                 let Some(wanted) = self.wanted(&settings, scope, &group, &facts, now, merged_head)
@@ -368,6 +513,8 @@ impl Engine {
                 };
                 match self.guard(&settings, &group, &facts, &wanted, &in_use, now) {
                     Ok(()) => candidates.push(CleanupCandidate {
+                        thread_title: title(&group, &facts),
+                        rule: wanted.rule,
                         dirs: group.dirs,
                         scope,
                         merged_head: wanted.merged_head,
@@ -410,6 +557,15 @@ impl Engine {
             report.add(kept(&group, &facts, reason));
             return Ok(());
         }
+        // Again under the claim: the folder may have been swapped since.
+        if !group.dirs.iter().all(|dir| self.is_made_worktree(dir)) {
+            report.add(kept(
+                &group,
+                &facts,
+                "It is not a worktree Tempa made.".to_owned(),
+            ));
+            return Ok(());
+        }
         self.remember_branch(&group, &facts);
         let title = title(&group, &facts);
         // The main worktree first, and nothing after a failure: with it gone,
@@ -419,6 +575,9 @@ impl Engine {
             let entry = remove(dir, bytes, &facts.owners, wanted.rule, title.clone());
             let failed = entry.outcome == CleanupOutcome::Failed;
             report.add(entry);
+            if !failed {
+                self.forget_worktree(dir);
+            }
             // Saved as it goes: the cleanup may not get to its end.
             self.save_report(report, now);
             if failed {
@@ -441,26 +600,22 @@ impl Engine {
 
     /// Ends a cleanup: old captures and logs for the rules, then the report is
     /// saved. A capture that `in_use`, an unsent draft or a queued message
-    /// holds stays.
+    /// holds stays. After a cleanup by hand, `shown` is what the user agreed
+    /// to: a file that expired since then stays.
     pub fn finish_cleanup(
         &self,
         mut report: CleanupReport,
         in_use: &[PathBuf],
+        shown: Option<&HashSet<PathBuf>>,
         now: TimestampMs,
     ) -> Result<CleanupReport> {
-        let settings = self.settings()?;
-        let data = self.data_dir();
         if !report.unused_only {
-            if let Some(days) = settings.cleanup.artifacts_after_days {
-                let held = self.held_captures(in_use)?;
-                old_files(&data.join("screenshots"), days, now, &mut report, |name| {
-                    name.ends_with(".png") && !held.iter().any(|text| text.contains(name))
-                });
-            }
-            if let Some(days) = settings.cleanup.logs_after_days {
-                old_files(data, days, now, &mut report, |name| {
-                    name.ends_with(".log.1")
-                });
+            let agreed = |file: &PathBuf| shown.is_none_or(|shown| shown.contains(file));
+            for (file, days) in self.expired_files(in_use, now)? {
+                if !agreed(&file) {
+                    continue;
+                }
+                delete_old_file(file, days, &mut report);
             }
         }
         self.save_report(&mut report, now);
@@ -497,12 +652,42 @@ impl Engine {
                 .into_iter()
                 .map(|(_, draft)| draft),
         );
+        held.extend(
+            store
+                .settings_with_prefix("prompt_stash:")?
+                .into_iter()
+                .map(|(_, stashed)| stashed),
+        );
         held.extend(self.pending_agent_requests()?.into_iter().map(|r| r.text));
         Ok(held)
     }
 
     fn cleanup_facts(&self) -> Result<Facts> {
         let projects = self.inner.store.list_projects()?;
+        let mut project_roots = HashMap::new();
+        let mut overrides = HashMap::new();
+        for project in &projects {
+            let mut belongs = |root: &str| {
+                let projects: &mut Vec<ProjectId> =
+                    project_roots.entry(PathBuf::from(root)).or_default();
+                projects.push(project.id.clone());
+            };
+            belongs(&project.root_path);
+            for repo in self.linked_repos(&project.id)? {
+                belongs(&repo.root_path);
+            }
+            // Unreadable defaults say nothing is known about its rules: keep.
+            let unknown = ProjectCleanup::Custom(CleanupRules {
+                keep_when: KeepWhen::AnyLocalFiles,
+                ..CleanupRules::default()
+            });
+            if let Some(own) = self
+                .project_defaults(&project.id)
+                .map_or(Some(unknown), |d| d.cleanup)
+            {
+                overrides.insert(project.id.clone(), own);
+            }
+        }
         let mut threads: HashMap<PathBuf, Vec<Thread>> = HashMap::new();
         for project in &projects {
             for thread in self.inner.store.list_threads(&project.id)? {
@@ -528,16 +713,25 @@ impl Engine {
             .into_iter()
             .map(|request| request.thread_id)
             .collect();
-        let (owners, locked) = worktree_owners(&roots);
+        let Worktrees {
+            owners,
+            locked,
+            shared_by,
+            unread,
+        } = worktrees_of(&roots);
         Ok(Facts {
             owners,
             locked,
+            shared_by,
+            unread,
             roots: roots
                 .iter()
                 .map(|root| canonical(Path::new(root)))
                 .collect(),
             threads,
             messaged,
+            project_roots,
+            overrides,
         })
     }
 
@@ -552,7 +746,7 @@ impl Engine {
         merged_head: Option<String>,
     ) -> Option<Wanted> {
         let using = using(group, facts);
-        let rules = &settings.cleanup;
+        let rules = facts.rules(group, settings);
         let wanted = |rule| {
             Some(Wanted {
                 rule,
@@ -663,7 +857,8 @@ impl Engine {
         // The merged head counts for the chat's own repository only.
         group.dirs.iter().enumerate().try_for_each(|(ix, dir)| {
             let merged_head = wanted.merged_head.as_deref().filter(|_| ix == 0);
-            may_remove(dir, &facts.owners, settings.cleanup.keep_when, merged_head)
+            let keep = facts.rules(group, settings).keep_when;
+            may_remove(dir, &facts.owners, keep, merged_head)
         })
     }
 
@@ -731,6 +926,7 @@ impl Engine {
         let path = PathBuf::from(path);
         let root = self.data_dir().join("worktrees");
         let ours = path.starts_with(&root)
+            || self.is_recorded_worktree(&path)
             || path
                 .parent()
                 .is_some_and(|parent| canonical(parent).starts_with(canonical(&root)));
@@ -772,9 +968,10 @@ impl Engine {
             std::fs::create_dir_all(parent)
                 .map_err(|e| Error::io(format!("creating {}", parent.display()), e))?;
         }
-        repo.create_worktree(&path, &branch, None)?;
+        self.make_worktree(&repo, &path, &branch, None)?;
         self.prepare_new_worktree(Path::new(&project.root_path), &path);
-        self.create_linked_worktrees(&project, &path, &branch);
+        self.create_linked_worktrees(&project, thread_id, &path, &branch);
+        self.init_worktree_submodules(&project.id, &path);
         Ok(())
     }
 }
@@ -801,26 +998,72 @@ fn kept(group: &Group, facts: &Facts, reason: String) -> CleanupEntry {
     }
 }
 
-/// Every linked worktree of the repositories at `roots`, by folder, and the
-/// locked ones.
-fn worktree_owners(roots: &[String]) -> (HashMap<PathBuf, PathBuf>, HashSet<PathBuf>) {
-    let mut owners = HashMap::new();
-    let mut locked = HashSet::new();
+/// The linked worktrees of the repositories of some folders.
+#[derive(Default)]
+struct Worktrees {
+    owners: HashMap<PathBuf, PathBuf>,
+    locked: HashSet<PathBuf>,
+    shared_by: HashMap<PathBuf, Vec<PathBuf>>,
+    unread: Vec<PathBuf>,
+}
+
+fn worktrees_of(roots: &[String]) -> Worktrees {
+    let mut found = Worktrees::default();
+    let mut lists = Vec::new();
+    let mut lost = Vec::new();
     for root in roots {
-        let Ok(repo) = tempa_git::Repo::discover(root) else {
+        let root = PathBuf::from(root);
+        // A branch without the folder may be checked out: its repository is
+        // that of the nearest folder that is there.
+        let Some(near) = root.ancestors().find(|folder| folder.is_dir()) else {
             continue;
         };
-        for worktree in repo.list_worktrees().unwrap_or_default() {
+        if near != root {
+            lost.push(root.clone());
+        }
+        let listed = match tempa_git::Repo::discover(near) {
+            Err(tempa_git::Error::NotARepository(_)) => {
+                lost.push(root);
+                continue;
+            }
+            repo => repo.and_then(|repo| repo.list_worktrees()),
+        };
+        let worktrees = match listed {
+            Ok(worktrees) => worktrees,
+            Err(error) => {
+                log::warn!("couldn't list the worktrees of a project: {error}");
+                found.unread.push(root);
+                continue;
+            }
+        };
+        for worktree in &worktrees {
             if !worktree.is_main {
                 let path = canonical(&worktree.path);
                 if worktree.locked {
-                    locked.insert(path.clone());
+                    found.locked.insert(path.clone());
                 }
-                owners.insert(path, PathBuf::from(root));
+                let shared = found.shared_by.entry(path.clone()).or_default();
+                shared.push(root.clone());
+                found.owners.insert(path, near.to_owned());
+            }
+        }
+        lists.push(worktrees);
+    }
+    // A project can be a worktree itself, on a disk that isn't there now and may
+    // leave an empty folder. Git lists it until it is pruned, perhaps in another
+    // case than the disk has.
+    let plain = |path: &Path| PathBuf::from(path.to_string_lossy().to_lowercase());
+    for root in &lost {
+        for worktrees in &lists {
+            if (worktrees.iter()).any(|one| plain(root).starts_with(plain(&one.path))) {
+                for linked in worktrees.iter().filter(|one| !one.is_main) {
+                    let shared = found.shared_by.entry(canonical(&linked.path));
+                    shared.or_default().push(root.clone());
+                }
             }
         }
     }
-    (owners, locked)
+    found
 }
 
 /// Empty folders git does not know, which a cleanup by hand takes away.
@@ -910,9 +1153,9 @@ fn may_remove(
 ) -> Verdict {
     git_allows(dir, owners, keep, merged_head)?;
     // Whatever `keep` says: what another repository holds is nowhere else.
-    match tempa_git::holds_repository(dir) {
-        Ok(false) => {}
-        Ok(true) => return Err("It holds another git repository.".to_owned()),
+    match tempa_git::held_below(dir) {
+        Ok(None) => {}
+        Ok(Some(reason)) => return Err(reason.to_owned()),
         Err(error) => return Err(format!("Couldn't check it: {error}")),
     }
     // Again after the walk, which can take long.
@@ -975,40 +1218,44 @@ fn modified(path: &Path) -> TimestampMs {
         .map_or(0, |since: Duration| since.as_millis() as TimestampMs)
 }
 
-/// Deletes the files directly in `dir` that `matches` names and that were not
-/// written to for `days`.
+fn delete_old_file(path: PathBuf, days: u32, report: &mut CleanupReport) {
+    let bytes = std::fs::metadata(&path).map_or(0, |meta| meta.len());
+    let (outcome, reason, bytes) = match std::fs::remove_file(&path) {
+        Ok(()) => (
+            CleanupOutcome::Removed,
+            format!("Older than {days} days."),
+            bytes,
+        ),
+        Err(error) => (CleanupOutcome::Failed, error.to_string(), 0),
+    };
+    report.add(CleanupEntry {
+        path,
+        thread_title: None,
+        outcome,
+        reason,
+        bytes,
+    });
+}
+
+/// The files directly in `dir` that `matches` names and that were not written
+/// to for `days`.
 fn old_files(
     dir: &Path,
     days: u32,
     now: TimestampMs,
-    report: &mut CleanupReport,
     matches: impl Fn(&str) -> bool,
-) {
-    for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
-        let path = entry.path();
-        let wanted = entry.file_type().is_ok_and(|kind| kind.is_file())
-            && matches(&entry.file_name().to_string_lossy())
-            && now - modified(&path) >= TimestampMs::from(days) * DAY_MS;
-        if !wanted {
-            continue;
-        }
-        let bytes = entry.metadata().map_or(0, |meta| meta.len());
-        let (outcome, reason, bytes) = match std::fs::remove_file(&path) {
-            Ok(()) => (
-                CleanupOutcome::Removed,
-                format!("Older than {days} days."),
-                bytes,
-            ),
-            Err(error) => (CleanupOutcome::Failed, error.to_string(), 0),
-        };
-        report.add(CleanupEntry {
-            path,
-            thread_title: None,
-            outcome,
-            reason,
-            bytes,
-        });
-    }
+) -> Vec<PathBuf> {
+    std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|entry| {
+            entry.file_type().is_ok_and(|kind| kind.is_file())
+                && matches(&entry.file_name().to_string_lossy())
+                && now - modified(&entry.path()) >= TimestampMs::from(days) * DAY_MS
+        })
+        .map(|entry| entry.path())
+        .collect()
 }
 
 #[cfg(test)]

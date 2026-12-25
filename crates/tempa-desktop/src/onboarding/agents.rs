@@ -685,7 +685,7 @@ impl OnboardingView {
                 .gap_3()
                 .items_center()
                 .child(
-                    muted(look, format!("Use `tempa` from any terminal. {adds}"))
+                    muted(look, format!("Use tempa from any terminal. {adds}"))
                         .flex_1()
                         .min_w_0(),
                 )
