@@ -36,6 +36,13 @@ impl Workspace {
         let input =
             cx.new(|cx| InputState::new(window, cx).placeholder("12, #12 or a web address"));
         input.update(cx, |state, cx| state.focus(window, cx));
+        let id = thread_id.clone();
+        cx.subscribe_in(&input, window, move |this, input, event, window, cx| {
+            if matches!(event, InputEvent::PressEnter { .. }) {
+                this.link_typed(&id, input, window, cx);
+            }
+        })
+        .detach();
         let owner = cx.entity().downgrade();
         window.open_dialog(cx, move |dialog, window, _| {
             let (owner, thread_id, value) = (owner.clone(), thread_id.clone(), input.clone());
@@ -53,21 +60,26 @@ impl Workspace {
                                     .label("Link")
                                     .accessibility_label("Link")
                                     .on_click(move |_, window, cx| {
-                                        let text = value.read(cx).value().to_string();
-                                        window.close_dialog(cx);
                                         let _ = owner.update(cx, |this, cx| {
-                                            this.link_item(
-                                                thread_id.clone(),
-                                                text,
-                                                String::new(),
-                                                cx,
-                                            )
+                                            this.link_typed(&thread_id, &value, window, cx)
                                         });
                                     }),
                             ),
                         ),
                 )
         });
+    }
+
+    fn link_typed(
+        &mut self,
+        thread_id: &ThreadId,
+        input: &Entity<InputState>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let text = input.read(cx).value().to_string();
+        window.close_dialog(cx);
+        self.link_item(thread_id.clone(), text, String::new(), cx);
     }
 
     pub(super) fn link_item(
