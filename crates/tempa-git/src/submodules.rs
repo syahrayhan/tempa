@@ -273,11 +273,14 @@ mod tests {
         assert!(root.join("libs/mid/file").exists());
     }
 
+    /// A name, and what is done in the worktree.
+    type Case = (&'static str, fn(&Path));
+
     #[test]
     fn a_submodule_holding_the_only_copy_of_anything_keeps_the_worktree() {
         let tmp = tempfile::tempdir().unwrap();
         let root = project(tmp.path());
-        let cases: [(&str, fn(&Path)); 9] = [
+        let cases: [Case; 9] = [
             ("untracked", |dir| {
                 std::fs::write(dir.join("libs/mid/leaf/note"), "n").unwrap();
             }),
