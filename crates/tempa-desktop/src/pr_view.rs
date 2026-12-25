@@ -25,6 +25,7 @@ mod summary;
 #[cfg(test)]
 pub(crate) mod tests;
 mod timeline;
+mod tracker;
 mod views;
 mod writing;
 
@@ -82,6 +83,8 @@ pub enum PrViewEvent {
     FixChecks,
     /// The user asked for a new thread that works on this issue.
     StartFromIssue(IssueInfo),
+    /// The user asked for a new thread that works on this Linear or Jira issue.
+    StartFromTrackerIssue { account: String, key: String },
     /// The user asked to start (`true`) or stop (`false`) shipping the thread's branch.
     Ship(bool),
     /// The user turned auto-send of review comments on or off.
@@ -269,6 +272,8 @@ pub struct PrView {
     /// A comment was posted, so its box is cleared at the next draw.
     /// Issues left with something typed in them, by number.
     parked_issues: Vec<issue::Pane>,
+    /// The project's Linear and Jira issues.
+    tracked: tracker::Tracked,
     _issue_search: Subscription,
 
     /// The list's filter, saved views and closing several.
@@ -501,6 +506,7 @@ impl PrView {
             issue_search,
             issue: None,
             parked_issues: Vec::new(),
+            tracked: tracker::Tracked::default(),
             _issue_search,
             views: views::Views::new(window, cx),
             checking_out: None,
@@ -632,6 +638,7 @@ impl PrView {
             || !self.title_input.read(cx).value().is_empty()
             || !self.body_input.read(cx).value().is_empty()
             || self.issue_panes().any(|pane| pane.holds_state(cx))
+            || self.tracked.panes.iter().any(|pane| pane.holds_state(cx))
     }
 
     /// Whether something the user typed would be lost with the window. Saved drafts stay.
@@ -652,6 +659,11 @@ impl PrView {
                 .any(|(shared, _)| shared.read(cx).has_unsaved_text())
             || typed(&self.body_input)
             || self.issue_panes().any(|pane| pane.has_unsaved_text(cx))
+            || self
+                .tracked
+                .panes
+                .iter()
+                .any(|pane| pane.has_unsaved_text(cx))
             || !self.title_input.read(cx).value().trim().is_empty()
             || self
                 .editors
@@ -1532,7 +1544,10 @@ impl Render for PrView {
             PrLayout::Panel => column,
             PrLayout::Page => {
                 let issue = (self.tab == list::ListTab::Issues)
-                    .then(|| self.render_issue(window, cx))
+                    .then(|| {
+                        self.render_tracker_issue(window, cx)
+                            .or_else(|| self.render_issue(window, cx))
+                    })
                     .flatten();
                 self.render_page(issue.unwrap_or(column), cx)
             }

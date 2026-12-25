@@ -35,6 +35,7 @@ mod snooze_options;
 mod storage;
 mod tabs;
 mod tool_approvals;
+mod trackers;
 mod unfinished;
 mod usage_access;
 mod worktrees;
@@ -560,6 +561,7 @@ pub struct SettingsView {
     projects: Vec<Project>,
     linear: Entity<InputState>,
     jira: Entity<InputState>,
+    trackers: trackers::TrackerPanel,
     // Storage
     stats: Option<StorageStats>,
     stats_error: Option<SharedString>,
@@ -848,6 +850,7 @@ impl SettingsView {
             projects,
             linear,
             jira,
+            trackers: trackers::TrackerPanel::new(window, cx),
             stats: None,
             stats_error: None,
             pruning: false,
@@ -973,7 +976,10 @@ impl SettingsView {
                 self.probe_all_auth(cx);
                 self.open_registry(cx);
             }
-            SettingsTab::SourceControl => self.refresh_agents(),
+            SettingsTab::SourceControl => {
+                self.refresh_agents();
+                self.refresh_trackers(cx);
+            }
             SettingsTab::Appearance => self.restore_theme_editor(window, cx),
             SettingsTab::Devices => self.check_devices(cx),
             SettingsTab::Maintenance => {
@@ -1486,6 +1492,7 @@ impl SettingsView {
 impl Render for SettingsView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.move_panel_preview(window, cx);
+        self.clear_saved_tracker_form(window, cx);
         let banners = self.render_banners(cx);
         if let Some(size) = self.settings.browser_viewport.size() {
             self.browser_size.sync(size, window, cx);

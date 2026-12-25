@@ -12,6 +12,7 @@
 pub(crate) mod guide;
 mod prompts;
 mod run;
+pub(crate) use run::{brief, quoted, run};
 #[cfg(test)]
 mod tests;
 

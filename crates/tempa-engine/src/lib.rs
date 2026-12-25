@@ -122,6 +122,7 @@ mod theme_vscode;
 mod threads;
 mod tool_approvals;
 mod tour;
+mod trackers;
 mod turn;
 mod untrusted;
 mod usage;
@@ -155,6 +156,10 @@ pub use skills::Skill;
 pub use text_generation::guide::{
     Attention, AttentionKind, Excerpt, GUIDES_OFF, GuideFile, GuideNote, GuideRun, GuideStop,
     GuideTarget, ReviewGuide,
+};
+pub use trackers::{
+    TrackerAccount, TrackerAction, TrackerBinding, TrackerCredential, TrackerIssue,
+    TrackerIssueDetail, TrackerKind, TrackerScope, TrackerState, jira_host, tracker_url_key,
 };
 
 pub use accounts::{
