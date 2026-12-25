@@ -8,9 +8,11 @@ use super::*;
 /// Room for the macOS traffic lights at the window's left edge.
 const TRAFFIC_LIGHTS_W: f32 = 80.;
 
-/// Where the traffic lights sit so they centre on the headers.
+/// Where the traffic lights sit so they centre on the headers, in points: they are native and
+/// keep their size at any zoom.
 pub fn traffic_light_position() -> gpui_kit::Point<Pixels> {
-    gpui_kit::point(px(16.), px((theme::layout::TOPBAR_H_PX - 14.) / 2.))
+    let height = theme::layout::TOPBAR_H_PX * crate::zoom::factor();
+    gpui_kit::point(px(16.), px((height - 14.) / 2.))
 }
 
 /// A square icon button of the headers and the sidebar.
@@ -41,7 +43,11 @@ pub(super) fn column_header(
                 .window_controls(rightmost)
                 .on_close_window(|_, window, cx| super::close_guard::request_close(window, cx))
                 .h(px(theme::layout::TOPBAR_H_PX))
-                .pl(px(if lights { TRAFFIC_LIGHTS_W } else { 12. }))
+                .pl(px(if lights {
+                    TRAFFIC_LIGHTS_W / crate::zoom::factor()
+                } else {
+                    12.
+                }))
                 .bg(gpui_kit::transparent_black())
                 .border_b_0()
                 .child(

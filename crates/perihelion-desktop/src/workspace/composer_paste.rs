@@ -213,6 +213,11 @@ impl Workspace {
         if self.composer.read(cx).is_composing() {
             return;
         }
+        // The menu's "Paste as Text" also comes here with the cursor in another field.
+        if !self.composer.focus_handle(cx).contains_focused(window, cx) {
+            cx.propagate();
+            return;
+        }
         let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) else {
             cx.propagate();
             return;

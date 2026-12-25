@@ -8,6 +8,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- Zoom the whole window with ⌘+, ⌘−, ⌘0 or Ctrl+scroll (macOS).
+- The menu bar has About, Check for Updates, Services, Hide, Paste as Text, zoom, full screen and Bring All to Front.
+- The Dock icon counts chats that notified you while you were away.
+- Web pages opened with Perihelion show in the in-app browser.
+- A newly linked pull request can open its panel on its own.
 - A project lists every repository in its folder, up to 128.
 - Add the folders of a `.code-workspace` file, after seeing each path.
 - `worktreeLayout` in `perihelion.json` makes and removes worktrees with your own commands, after you allow them. `remove` also takes what `create` left beside the checkouts, and names anything else that keeps the folder.
@@ -175,6 +180,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `/side`, "Ask in side chat" for text selected in a reply, "Add to chat" on a side chat answer, and "Fork from this response".
 
 ### Changed
+- The window reopens where you left it.
 - Project scripts you allowed before are asked about once more: an approval now holds their whole text.
 - Git results and dialogs name the repository in a multi-repo project.
 - Putting the files back runs in the background, covers every repository this chat has its own worktree of, and names the others.
