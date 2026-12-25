@@ -66,6 +66,7 @@ pub enum PaletteEvent {
     ToggleSidebar,
     OpenReview,
     OpenPrs,
+    OpenUsage,
     OpenDevices,
     OpenPreview,
     DelegateSubagent,
@@ -573,6 +574,11 @@ impl CommandPaletteView {
                 label: "Open Pull Requests",
                 icon: IconName::GitPullRequest,
                 event: PaletteEvent::OpenPrs,
+            },
+            PaletteEntry::Command {
+                label: "Open Usage",
+                icon: IconName::ChartNoAxesColumn,
+                event: PaletteEvent::OpenUsage,
             },
             PaletteEntry::Command {
                 label: "Open Device Panel (iOS / Android)",

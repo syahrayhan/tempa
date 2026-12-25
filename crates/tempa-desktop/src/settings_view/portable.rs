@@ -69,7 +69,7 @@ impl PortablePreset {
                 .iter()
                 .filter_map(|shortcut| {
                     let effective = keys[shortcut.id];
-                    (effective != Some(shortcut.default))
+                    (effective != shortcut.default_chord())
                         .then(|| (shortcut.id.to_owned(), effective.map(str::to_owned)))
                 })
                 .collect(),
@@ -175,7 +175,7 @@ impl PortablePreset {
         preset.keybindings.retain(|id, chord| {
             !crate::keybindings::SHORTCUTS
                 .iter()
-                .any(|action| action.id == id && chord.as_deref() == Some(action.default))
+                .any(|action| action.id == id && chord.as_deref() == action.default_chord())
         });
         Ok(preset)
     }

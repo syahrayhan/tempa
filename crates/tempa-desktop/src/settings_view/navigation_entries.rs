@@ -1,0 +1,58 @@
+//! Settings → General → Navigation entries: which optional links the sidebar's
+//! footer shows.
+
+use super::*;
+
+/// The optional links, by the key each is stored under.
+pub(crate) const NAVIGATION_ENTRIES: [(&str, &str, IconName); 2] = [
+    ("pullRequests", "Pull requests", IconName::GitPullRequest),
+    ("usage", "Usage", IconName::ChartNoAxesColumn),
+];
+
+impl SettingsView {
+    pub(super) fn navigation_entries_row(&self, look: &Look, cx: &mut Context<Self>) -> AnyElement {
+        let hidden = self.settings.hidden_navigation.clone();
+        let on = NAVIGATION_ENTRIES
+            .iter()
+            .filter(|(key, ..)| !hidden.iter().any(|h| h == key))
+            .count();
+        let shown = format!("{on} of {} on", NAVIGATION_ENTRIES.len());
+        let view = cx.weak_entity();
+        let menu = Button::new("navigation-entries")
+            .outline()
+            .small()
+            .h(px(32.))
+            .min_w(px(160.))
+            .label(shown.clone())
+            .accessibility_label(format!("Navigation entries: {shown}"))
+            .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
+                NAVIGATION_ENTRIES
+                    .into_iter()
+                    .fold(menu, |menu, (key, label, icon)| {
+                        let view = view.clone();
+                        let checked = !hidden.iter().any(|h| h == key);
+                        menu.item(
+                            PopupMenuItem::new(label)
+                                .icon(icon)
+                                .checked(checked)
+                                .on_click(move |_, _, cx| {
+                                    let _ = view.update(cx, |this, cx| {
+                                        this.set(cx, |s| {
+                                            s.hidden_navigation.retain(|h| h != key);
+                                            if checked {
+                                                s.hidden_navigation.push(key.into());
+                                            }
+                                        })
+                                    });
+                                }),
+                        )
+                    })
+            });
+        setting_row(
+            look,
+            "Navigation entries",
+            Some("Choose which links appear in the sidebar. Settings always stays visible.".into()),
+            menu,
+        )
+    }
+}

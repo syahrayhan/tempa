@@ -786,6 +786,7 @@ impl Workspace {
         let has_open = self.open.is_some();
         let memories = self.memories.len();
         let tools_active = matches!(self.page(), Panel::Board | Panel::Memory);
+        let linked = |key: &str| !self.settings.hidden_navigation.iter().any(|h| h == key);
         h_flex()
             .flex_none()
             .p_2()
@@ -799,23 +800,23 @@ impl Workspace {
                     .tooltip_with_action("Settings", &OpenSettings, Some(KEY_CONTEXT))
                     .on_click(cx.listener(|this, _, window, cx| this.open_settings(window, cx))),
             )
-            .child(
+            .children(linked("pullRequests").then(|| {
                 icon_button("open-pull-requests", IconName::GitPullRequest)
                     .toggled(self.page() == Panel::Prs)
                     .selected(self.page() == Panel::Prs)
                     .disabled(!has_open)
                     .accessibility_label("Pull requests")
                     .tooltip("Pull requests")
-                    .on_click(cx.listener(|this, _, window, cx| this.open_prs(window, cx))),
-            )
-            .child(
+                    .on_click(cx.listener(|this, _, window, cx| this.open_prs(window, cx)))
+            }))
+            .children(linked("usage").then(|| {
                 icon_button("open-usage-overview", IconName::ChartNoAxesColumn)
                     .toggled(self.panel == Panel::Usage)
                     .selected(self.panel == Panel::Usage)
                     .accessibility_label("Usage")
                     .tooltip_with_action("Usage", &OpenUsage, Some(KEY_CONTEXT))
-                    .on_click(cx.listener(|this, _, window, cx| this.open_usage(window, cx))),
-            )
+                    .on_click(cx.listener(|this, _, window, cx| this.open_usage(window, cx)))
+            }))
             .child(
                 icon_button("sidebar-tools", IconName::Ellipsis)
                     .toggled(tools_active)
@@ -974,7 +975,12 @@ impl Workspace {
     }
 
     /// What `thread`'s row shows.
-    fn chat_row(&self, (thread, project): Listed, flags: ThreadFlags, cx: &App) -> ChatRow {
+    pub(super) fn chat_row(
+        &self,
+        (thread, project): Listed,
+        flags: ThreadFlags,
+        cx: &App,
+    ) -> ChatRow {
         let now = now_ms();
         let selected = self
             .open
@@ -1034,10 +1040,19 @@ impl Workspace {
             worktree: thread.worktree_path.is_some(),
             terminals,
             subagents,
-            provider: self
+            // A named account is `provider@profile`.
+            provider: self.thread_providers.get(&thread.id).map(|scope| {
+                scope
+                    .split('@')
+                    .next()
+                    .unwrap_or_default()
+                    .to_owned()
+                    .into()
+            }),
+            accent: self
                 .thread_providers
                 .get(&thread.id)
-                .map(|provider| provider.clone().into()),
+                .and_then(|scope| identity::account_accent(&self.settings, scope)),
             pinned: flags.pinned,
             draft: self
                 .drafts
@@ -1249,8 +1264,8 @@ impl Workspace {
                 }
                 this.child(
                     button("snooze", IconName::Clock, "Snooze")
-                        .dropdown_menu(move |menu, _, _| {
-                            Self::snooze_items(menu, &menu_owner, &menu_id)
+                        .dropdown_menu(move |menu, _, cx| {
+                            Self::snooze_items(menu, &menu_owner, &menu_id, cx)
                         })
                         .anchor(gpui_kit::Anchor::TopRight)
                         // The open menu takes the pointer, so the row is
@@ -1900,5 +1915,41 @@ mod tests {
         assert_eq!(working_label(41_000), "41s");
         assert_eq!(working_label(134_000), "2m");
         assert_eq!(working_label(3_900_000), "1h 5m");
+    }
+
+    #[gpui_kit::test]
+    fn a_chat_with_no_saved_pick_keeps_its_account(cx: &mut gpui_kit::TestAppContext) {
+        use super::super::shortcuts::tests::window_with_chats;
+        let (owner, _window, ids, _dirs) = window_with_chats(cx, &["One"]);
+        cx.update(|app| {
+            owner.update(app, |this, _| {
+                let session = tempa_core::ProviderSession {
+                    id: tempa_core::ProviderSessionId::generate(),
+                    thread_id: ids[0].clone(),
+                    provider: "codex".into(),
+                    account_id: Some("work".into()),
+                    model: "default".into(),
+                    native_session_id: None,
+                    last_completed_run_ordinal: 0,
+                    context_window: None,
+                    used_tokens: None,
+                    cost_micros: None,
+                    native_cost_micros: None,
+                    cost_currency: None,
+                    created_at: 0,
+                };
+                this.engine.store().upsert_session(&session).unwrap();
+                this.thread_models.remove(&ids[0]);
+                for thread in this
+                    .projects
+                    .iter_mut()
+                    .flat_map(|entry| &mut entry.threads)
+                {
+                    thread.active_session_id = Some(session.id.clone());
+                }
+                this.reload_row_details();
+                assert_eq!(this.thread_providers[&ids[0]], "codex@work");
+            })
+        });
     }
 }
