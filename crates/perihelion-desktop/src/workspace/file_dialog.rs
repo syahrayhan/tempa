@@ -195,8 +195,14 @@ impl Workspace {
         };
         let view = dialog.view.read(cx);
         if view.has_unwritten(cx) {
-            if view.save_blocked(cx) {
-                dialog.leaving = None;
+            // Said, not swallowed: the file that holds the dialog comes on show.
+            if let Some(rel) = view.blocked_file(cx)
+                && dialog.leaving.take().is_some()
+            {
+                dialog.view.clone().update(cx, |view, cx| {
+                    view.show(&rel, window, cx);
+                    view.take_focus(window, cx);
+                });
             }
             return;
         }
@@ -420,6 +426,48 @@ mod tests {
             let files = view(app).read(app);
             assert_eq!(files.editor_text("a.txt", app).unwrap(), "two\n");
             assert_eq!(files.comment_text(app), "see this");
+        });
+    }
+
+    #[gpui_kit::test]
+    fn a_blocked_file_is_shown_when_the_dialog_is_asked_to_close(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        let (owner, window, _ids, _dirs) = two_folders(cx);
+        let dir = cx.read(|app| owner.read(app).open.as_ref().unwrap().workdir.clone());
+        std::fs::write(dir.join("a.txt"), "one\n").unwrap();
+        std::fs::write(dir.join("b.txt"), "other\n").unwrap();
+        cx.executor().allow_parking();
+        let mut step = |act: &mut dyn FnMut(&mut Window, &mut App)| {
+            cx.update_window(window, |_, window, app| {
+                window.render_frame(app);
+                act(window, app);
+            })
+            .unwrap();
+            cx.run_until_parked();
+        };
+        let view = |app: &App| owner.read(app).file_dialog.as_ref().unwrap().view.clone();
+        step(&mut |window, app| {
+            owner.update(app, |this, cx| {
+                assert!(this.open_chat_file("a.txt", window, cx));
+            });
+        });
+        step(&mut |_, _| {});
+        step(&mut |window, app| window.input("!", app));
+        std::fs::write(dir.join("a.txt"), "three\n").unwrap();
+        step(&mut |window, app| {
+            view(app).update(app, |files, cx| {
+                files.show("b.txt", window, cx);
+                files.take_focus(window, cx);
+            });
+        });
+        step(&mut |_, _| {});
+        step(&mut |window, app| window.press("escape", app));
+        step(&mut |_, _| {});
+        step(&mut |window, app| {
+            assert!(window.has_active_dialog(app));
+            assert_eq!(view(app).read(app).selected(), Some("a.txt"));
+            assert!(window.try_find("file-conflict-load").is_some());
         });
     }
 

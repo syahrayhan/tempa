@@ -495,11 +495,12 @@ impl FileExplorerView {
         })
     }
 
-    /// Whether typed text cannot go into its file until the user says what to do.
-    pub(crate) fn save_blocked(&self, cx: &App) -> bool {
-        self.editors.values().any(|(editor, _)| {
+    /// A file whose typed text cannot go into it until the user says what to do.
+    pub(crate) fn blocked_file(&self, cx: &App) -> Option<String> {
+        self.editors.iter().find_map(|(key, (editor, _))| {
             let copy = editor.read(cx);
-            copy.dirty && !copy.saving && (copy.conflict || copy.error.is_some())
+            let blocked = copy.dirty && !copy.saving && (copy.conflict || copy.error.is_some());
+            blocked.then(|| key.path.clone())
         })
     }
 
