@@ -4,12 +4,12 @@ use super::*;
 use gpui_kit::component::WindowExt as _;
 use tempa_engine::{ProjectChatDefault, ProjectDefaults, ProjectShell};
 
-struct Editor {
+pub(super) struct Editor {
     owner: WeakEntity<Workspace>,
-    project: Project,
+    pub(super) project: Project,
     saved: ProjectDefaults,
-    draft: ProjectDefaults,
-    error: Option<String>,
+    pub(super) draft: ProjectDefaults,
+    pub(super) error: Option<String>,
 }
 
 impl Editor {
@@ -153,6 +153,7 @@ impl Render for Editor {
             return div().into_any_element();
         };
         let ws = owner.read(cx);
+        let (engine, cleanup, agents) = (ws.engine.clone(), ws.settings.cleanup, ws.agents.clone());
         let accounts: Vec<_> = ws.verified_project_profiles().cloned().collect();
         let selected = self.draft.chat.as_ref().and_then(|d| {
             accounts
@@ -322,6 +323,7 @@ impl Render for Editor {
                                     }))
                             })
                     })))
+            .children(self.override_rows(&engine, cleanup, &agents, cx))
             .when_some(self.error.clone(), |el, error| el.child(div().text_xs().text_color(muted).child(error)));
 
         v_flex()
@@ -471,6 +473,16 @@ mod tests {
         cx.run_until_parked();
         cx.update_window(frame.into(), |_, window, app| {
             window.render_frame(app);
+            let down = gpui_kit::point(px(0.), px(-220.));
+            window.scroll("project-defaults-shell", gpui_kit::ScrollDelta::Pixels(down), app);
+            window.render_frame(app);
+            window.click("project-new-threads", app);
+            choose_menu_item(window, "Local checkout", app);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(frame.into(), |_, window, app| {
+            window.render_frame(app);
             window.click("save-project-defaults", app);
             assert!(!window.has_active_dialog(app));
             let ws = workspace.read(app);
@@ -479,6 +491,7 @@ mod tests {
         })
         .unwrap();
         let defaults = engine.project_defaults(&project.id).unwrap();
+        assert_eq!(defaults.new_worktree, Some(false));
         assert_eq!(defaults.shell, Some(ProjectShell::Sh));
         assert_eq!(defaults.chat.as_ref().unwrap().scope(), default_scope);
         assert_eq!(

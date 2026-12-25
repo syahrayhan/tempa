@@ -123,7 +123,7 @@ pub use pr_prompts::{
     has_findings, resolve_conflicts_prompt,
 };
 pub use pr_timeline::{TimelineEvent, timeline};
-pub use project_settings::{Resolved, Source, Submodules, ThreadEnv};
+pub use project_settings::{InheritedDefaults, Resolved, Source, Submodules, ThreadEnv};
 pub use provider_instance::{EnvMerge, literal_args, merge_env_rows};
 pub use references::{ChatExcerpt, ChatReferencePreview, REFERENCE_DIVIDER};
 pub use secrets::EnvVar;

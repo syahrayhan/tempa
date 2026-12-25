@@ -732,6 +732,7 @@ mod processes;
 mod project_actions;
 mod project_defaults;
 mod project_icon;
+mod project_overrides;
 mod prompt_history;
 mod publish_repository;
 mod queue;

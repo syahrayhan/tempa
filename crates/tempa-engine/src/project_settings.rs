@@ -74,6 +74,14 @@ pub struct Resolved<T> {
     pub source: Source,
 }
 
+/// What a project gets where it overrides nothing.
+#[derive(Clone, Copy, Debug)]
+pub struct InheritedDefaults {
+    pub new_worktree: Resolved<bool>,
+    pub submodules: Resolved<Submodules>,
+    pub start_from_remote: Resolved<bool>,
+}
+
 /// The first level that says anything.
 pub(crate) fn resolve<T>(
     project: Option<T>,
@@ -100,16 +108,41 @@ impl Engine {
         Ok(ProjectConfig::load(Path::new(&project.root_path)).unwrap_or_default())
     }
 
+    /// The values below the project's own overrides.
+    pub fn inherited_defaults(&self, id: &ProjectId) -> Result<InheritedDefaults> {
+        let settings = self.settings()?;
+        let file = self.project_file(id)?;
+        Ok(InheritedDefaults {
+            new_worktree: resolve(
+                None,
+                settings.default_worktree,
+                file.default_thread_env_mode
+                    .map(|mode| mode == ThreadEnv::Worktree),
+                true,
+            ),
+            submodules: resolve(
+                None,
+                settings.worktree_submodules,
+                file.worktree_submodules,
+                Submodules::default(),
+            ),
+            start_from_remote: resolve(
+                None,
+                settings.start_worktree_from_remote.then_some(true),
+                None,
+                false,
+            ),
+        })
+    }
+
     /// Whether new threads of the project get their own worktree.
     pub fn new_worktree(&self, id: &ProjectId) -> Result<Resolved<bool>> {
-        Ok(resolve(
-            self.project_defaults(id)?.new_worktree,
-            self.settings()?.default_worktree,
-            self.project_file(id)?
-                .default_thread_env_mode
-                .map(|mode| mode == ThreadEnv::Worktree),
-            true,
-        ))
+        let own = self.project_defaults(id)?.new_worktree;
+        let inherited = self.inherited_defaults(id)?.new_worktree;
+        Ok(own.map_or(inherited, |value| Resolved {
+            value,
+            source: Source::Project,
+        }))
     }
 
     /// [`Engine::new_worktree`] as the isolation a new thread takes.
@@ -136,15 +169,12 @@ impl Engine {
         ))
     }
 
-    pub fn worktree_submodules(&self, id: &ProjectId) -> Result<Resolved<Submodules>> {
-        self.submodules_for(id, self.project_file(id)?.worktree_submodules)
-    }
-
     /// Whether the project's new branches start at the remote's default branch.
-    pub fn start_from_remote(&self, id: &ProjectId) -> Result<Resolved<bool>> {
-        let project = self.project_defaults(id)?.start_from_remote;
-        let settings = self.settings()?.start_worktree_from_remote;
-        Ok(resolve(project, settings.then_some(true), None, false))
+    pub fn start_from_remote(&self, id: &ProjectId) -> Result<bool> {
+        Ok(match self.project_defaults(id)?.start_from_remote {
+            Some(own) => own,
+            None => self.settings()?.start_worktree_from_remote,
+        })
     }
 
     /// Whether `provider` is turned off for the project of `thread_id`.

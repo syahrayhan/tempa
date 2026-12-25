@@ -218,7 +218,7 @@ impl Engine {
     /// `origin/<default>` when `start_worktree_from_remote` is on and that
     /// remote branch exists locally; `None` otherwise.
     fn remote_base(&self, id: &ProjectId, repo: &tempa_git::Repo, root: &Path) -> Option<String> {
-        if !self.start_from_remote(id).is_ok_and(|from| from.value) {
+        if !self.start_from_remote(id).unwrap_or(false) {
             return None;
         }
         let remote = format!("origin/{}", repo.default_branch().ok()?);
