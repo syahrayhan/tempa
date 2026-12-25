@@ -24,8 +24,9 @@ impl Engine {
 
     /// The other chats, of any project, that work in the folder of `thread` or
     /// in its own worktree of a linked repository: in it, in a folder of it or
-    /// above it, as their folder or as a linked repository. A subagent of this chat that has stopped does not count. An
-    /// archived one counts when it was in the folder: what it left is there.
+    /// above it, as their folder or as a linked repository. A subagent of this
+    /// chat that has stopped does not count. An archived one counts when it was
+    /// in the folder: what it left is there.
     pub(crate) fn folder_peers(&self, thread: &Thread) -> Result<Vec<Thread>> {
         let own = self.thread_repos(thread)?.into_iter();
         let own = own.filter(|repo| is_own_worktree(thread, repo));

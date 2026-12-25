@@ -219,9 +219,9 @@ pub(super) fn rewind_notice(rewind: &perihelion_engine::Rewind, restore_files: b
             _ => "they keep",
         };
         done.push_str(&format!(
-            " Some repositories were not rewound: {} had no snapshot from before these \
-             turns or no worktree of this chat, so {keeps} the changes. Check the \
-             uncommitted changes there.",
+            " Some repositories were not rewound, so {keeps} the changes: {}. Each had \
+             no snapshot from before these turns, has no worktree of this chat or is no \
+             longer linked. Check the uncommitted changes there.",
             rewind.left_alone.join(", ")
         ));
     }
@@ -304,6 +304,8 @@ mod tests {
                 assert!(busy.contains(&app_dir) && busy.contains(&api_dir));
                 assert!(ws.preparing_open());
                 assert!(!ws.send(window, cx));
+                ws.fork(window, cx);
+                assert_eq!(ws.open.as_ref().unwrap().thread.id, left);
                 ws.open_thread(&shown, window, cx);
             });
         })
@@ -344,7 +346,7 @@ mod tests {
         assert!(rewind_notice(&rewind(3, false), true).contains("no checkpoint"));
         let mut partly = rewind(1, true);
         partly.left_alone = vec!["api".into()];
-        assert!(rewind_notice(&partly, true).contains("api had no snapshot"));
+        assert!(rewind_notice(&partly, true).contains("so it keeps the changes: api."));
         let mut half = rewind(1, false);
         half.failed = vec![("web".into(), "disk full".into())];
         let told = rewind_notice(&half, true);

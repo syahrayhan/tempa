@@ -195,6 +195,7 @@ fn a_rewind_leaves_shared_checkouts_and_worktrees_others_use() {
         dir
     };
     repo("api");
+    let docs = repo("docs").canonicalize().unwrap();
     let thread = fx.thread("Two", Isolation::Worktree);
     // Linked later, so the chat works in the user's own checkout of it.
     let web = repo("web");
@@ -215,8 +216,11 @@ fn a_rewind_leaves_shared_checkouts_and_worktrees_others_use() {
     assert!(refused.contains("another chat"), "{refused}");
     fx.engine.delete_thread(&other.id, false).unwrap();
 
+    // Unlinked since, so its worktree is not looked at.
+    let docs = docs.to_string_lossy();
+    fx.engine.unlink_repo(&fx.project.id, &docs).unwrap();
     let rewind = fx.engine.rewind_thread(&thread.id, &sent, true).unwrap();
-    assert_eq!(rewind.left_alone, ["web"]);
+    assert_eq!(rewind.left_alone, ["docs", "web"]);
     let read = |dir: &std::path::Path| std::fs::read_to_string(dir.join("a.txt")).unwrap();
     assert_eq!(
         (read(api).as_str(), read(&web).as_str()),

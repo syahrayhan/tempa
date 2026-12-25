@@ -7,7 +7,7 @@ use perihelion_git::Checkpoint;
 
 use crate::engine::Engine;
 use crate::error::{Error, Result};
-use crate::repos::is_own_worktree;
+use crate::repos::{is_own_worktree, unlinked_worktrees};
 
 /// The result of [`Engine::rewind_thread`].
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -179,7 +179,9 @@ impl Engine {
             let unmoved = self.keeps_its_folder(&thread)?;
             files_restored = restore(&self.workdir(&thread)?, &label, unmoved)?;
             // One that fails is named with why; the rest go on.
-            for repo in self.thread_repos(&thread)? {
+            let repos = self.thread_repos(&thread)?;
+            left_alone.extend(unlinked_worktrees(&thread, &repos));
+            for repo in repos {
                 // A checkout that is not the chat's own holds the user's work.
                 if !is_own_worktree(&thread, &repo) {
                     left_alone.push(repo.name);

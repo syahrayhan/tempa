@@ -330,6 +330,12 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let Some(open) = &self.open else { return };
+        // The fork would write in the folder while its files are put back.
+        if self.rewinding.contains(&open.thread.id) {
+            self.notice = Some("Wait until the files are back.".into());
+            cx.notify();
+            return;
+        }
         let title = format!("{} (fork)", open.thread.title);
         match self.engine.fork_thread(&open.thread.id, from_item, &title) {
             Ok(thread) => {

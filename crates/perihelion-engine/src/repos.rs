@@ -410,6 +410,27 @@ pub(crate) fn is_own_worktree(thread: &Thread, repo: &ThreadRepo) -> bool {
     main.is_some_and(|main| repo.path == linked_worktree_dir(main, &repo.name))
 }
 
+/// The names of the worktrees made for `thread` that `repos` no longer has: a
+/// repository unlinked since keeps its worktree.
+pub(crate) fn unlinked_worktrees(thread: &Thread, repos: &[ThreadRepo]) -> Vec<String> {
+    let Some(main) = thread.worktree_path.as_deref().map(Path::new) else {
+        return Vec::new();
+    };
+    let beside = linked_worktree_dir(main, "");
+    let beside = beside.file_name().unwrap_or_default().to_string_lossy();
+    let folders = main.parent().and_then(|dir| dir.read_dir().ok());
+    let mut names: Vec<_> = (folders.into_iter().flatten().flatten())
+        .filter(|entry| entry.path().join(".git").exists())
+        .filter(|entry| repos.iter().all(|repo| repo.path != entry.path()))
+        .filter_map(|entry| {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            name.strip_prefix(&*beside).map(str::to_owned)
+        })
+        .collect();
+    names.sort();
+    names
+}
+
 /// `base`, or `base-2`, `base-3`... when the project or another linked
 /// repository already has that name.
 pub(crate) fn unique_name(base: &str, project: &str, repos: &[LinkedRepo]) -> String {
