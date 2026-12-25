@@ -296,15 +296,23 @@ impl Engine {
         self.settings().is_ok_and(|s| s.cleanup.any()) || self.cleans_worktrees().unwrap_or(false)
     }
 
-    /// How many old captures and rotated logs the rules would delete now, and
-    /// what they take.
-    pub fn old_file_preview(&self, in_use: &[PathBuf], now: TimestampMs) -> Result<(usize, u64)> {
-        let files = self.expired_files(in_use, now)?;
+    /// The old captures and rotated logs the rules would delete now, and what
+    /// they take.
+    pub fn old_file_preview(
+        &self,
+        in_use: &[PathBuf],
+        now: TimestampMs,
+    ) -> Result<(Vec<PathBuf>, u64)> {
+        let files: Vec<PathBuf> = self
+            .expired_files(in_use, now)?
+            .into_iter()
+            .map(|(file, _)| file)
+            .collect();
         let bytes = files
             .iter()
-            .map(|(file, _)| std::fs::metadata(file).map_or(0, |meta| meta.len()))
+            .map(|file| std::fs::metadata(file).map_or(0, |meta| meta.len()))
             .sum();
-        Ok((files.len(), bytes))
+        Ok((files, bytes))
     }
 
     /// The captures and rotated logs the rules delete, with the rule's days.
@@ -428,7 +436,7 @@ impl Engine {
                 None => self.keep_busy(&candidate, &mut report),
             }
         }
-        self.finish_cleanup(report, in_use, now)
+        self.finish_cleanup(report, in_use, None, now)
     }
 
     /// Decides what a cleanup would remove, and why it keeps the rest.
@@ -547,15 +555,21 @@ impl Engine {
 
     /// Ends a cleanup: old captures and logs for the rules, then the report is
     /// saved. A capture that `in_use`, an unsent draft or a queued message
-    /// holds stays.
+    /// holds stays. After a cleanup by hand, `shown` is what the user agreed
+    /// to: a file that expired since then stays.
     pub fn finish_cleanup(
         &self,
         mut report: CleanupReport,
         in_use: &[PathBuf],
+        shown: Option<&HashSet<PathBuf>>,
         now: TimestampMs,
     ) -> Result<CleanupReport> {
         if !report.unused_only {
+            let agreed = |file: &PathBuf| shown.is_none_or(|shown| shown.contains(file));
             for (file, days) in self.expired_files(in_use, now)? {
+                if !agreed(&file) {
+                    continue;
+                }
                 delete_old_file(file, days, &mut report);
             }
         }

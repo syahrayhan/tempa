@@ -16,7 +16,7 @@ struct Preview {
     dirs: HashSet<PathBuf>,
     bytes: u64,
     /// Old captures and logs, and what they take.
-    files: (usize, u64),
+    files: (Vec<PathBuf>, u64),
 }
 
 fn line(name: &str, title: Option<&str>, rule: &str, bytes: u64) -> String {
@@ -30,7 +30,7 @@ impl Preview {
         if let Some(more) = self.worktrees.len().checked_sub(NAMED).filter(|n| *n > 0) {
             lines.push(format!("…and {more} more."));
         }
-        let (count, bytes) = self.files;
+        let (count, bytes) = (self.files.0.len(), self.files.1);
         if count > 0 {
             lines.push(format!(
                 "{count} old capture and log file(s) ({}).",
@@ -67,7 +67,7 @@ impl Workspace {
                         bytes: 0,
                         files: match scope {
                             CleanupScope::Rules => engine.old_file_preview(&in_use, now)?,
-                            CleanupScope::Unused => (0, 0),
+                            CleanupScope::Unused => (Vec::new(), 0),
                         },
                     };
                     for candidate in candidates {
@@ -89,7 +89,7 @@ impl Workspace {
                 })
                 .await;
             let _ = this.update_in(cx, |this, window, cx| match preview {
-                Ok(preview) if preview.dirs.is_empty() && preview.files.0 == 0 => {
+                Ok(preview) if preview.dirs.is_empty() && preview.files.0.is_empty() => {
                     this.run_cleanup(scope, Some(preview.dirs), cx);
                 }
                 Ok(preview) => this.confirm_cleanup(scope, preview, window, cx),
@@ -112,7 +112,9 @@ impl Workspace {
             format_bytes(preview.bytes + preview.files.1)
         );
         let text = preview.text();
-        let dirs = preview.dirs;
+        // Worktrees and files alike: nothing but what was shown goes.
+        let mut dirs = preview.dirs;
+        dirs.extend(preview.files.0);
         let owner = cx.weak_entity();
         crate::motion::alert(window, cx, move |alert, _, _| {
             let (ok, cancel, dirs) = (owner.clone(), owner.clone(), dirs.clone());
@@ -168,7 +170,7 @@ mod tests {
             worktrees: (0..NAMED + 2).map(|n| format!("w{n}")).collect(),
             dirs: HashSet::from([PathBuf::from("/w")]),
             bytes: 1,
-            files: (3, 2048),
+            files: (vec![PathBuf::new(); 3], 2048),
         };
         let text = preview.text();
         assert!(text.contains("…and 2 more."), "{text}");

@@ -7,7 +7,8 @@ use std::path::PathBuf;
 use common::{Fixture, git};
 use tempa_core::now_ms;
 use tempa_engine::{
-    CleanupOutcome, CleanupRules, Isolation, KeepWhen, ProjectCleanup, ProjectDefaults,
+    CleanupOutcome, CleanupRules, CleanupScope, Isolation, KeepWhen, ProjectCleanup,
+    ProjectDefaults,
 };
 
 const LATER: i64 = 2 * 60 * 60 * 1000;
@@ -159,6 +160,36 @@ fn old_captures_and_rotated_logs_go_and_current_ones_stay() {
     assert_eq!(report.removed, 2);
     assert!(fx.engine.data_dir().join("tempa.log").exists());
     assert!(!screenshots.join("device-1.png").exists());
+}
+
+#[test]
+fn a_cleanup_by_hand_deletes_only_the_old_files_it_showed() {
+    let fx = Fixture::new();
+    let data = fx.engine.data_dir().to_path_buf();
+    std::fs::create_dir_all(&data).unwrap();
+    std::fs::write(data.join("tempa.log.1"), "old").unwrap();
+    rules(
+        &fx,
+        CleanupRules {
+            logs_after_days: Some(7),
+            ..Default::default()
+        },
+    );
+    let later = now_ms() + 8 * 86_400_000;
+    let (shown, _) = fx.engine.old_file_preview(&[], later).unwrap();
+    assert_eq!(shown, [data.join("tempa.log.1")]);
+    // Expires while the question is open: it was never shown.
+    std::fs::write(data.join("other.log.1"), "old").unwrap();
+    let plan = fx
+        .engine
+        .plan_cleanup(CleanupScope::Rules, &[], later, &|_| Ok(None))
+        .unwrap();
+    let shown = shown.into_iter().collect();
+    fx.engine
+        .finish_cleanup(plan.report, &[], Some(&shown), later)
+        .unwrap();
+    assert!(!data.join("tempa.log.1").exists());
+    assert!(data.join("other.log.1").exists());
 }
 
 /// Rules that take any clean, pushed or merged worktree of an idle chat.

@@ -122,7 +122,7 @@ impl Workspace {
                         Some(error) => Err(error),
                         None => {
                             cx.background_spawn(async move {
-                                engine.finish_cleanup(report, &in_use, now_ms())
+                                engine.finish_cleanup(report, &in_use, only.as_ref(), now_ms())
                             })
                             .await
                         }
