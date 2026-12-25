@@ -519,6 +519,8 @@ pub struct Workspace {
     ci_waiting: HashSet<ThreadId>,
     /// Asks the computer about its screen and power; tests answer for it.
     host_power: fn() -> tempa_engine::HostPower,
+    /// How the sweep asks for a chat's pull request.
+    current_pr: ci::PrOfThread,
     /// The `git fetch` loop of the open chat.
     _auto_fetch: gpui_kit::Task<()>,
     /// Chats being archived because their pull request merged.
@@ -1069,6 +1071,7 @@ impl Workspace {
             ship_waiting: HashSet::new(),
             ci_waiting: HashSet::new(),
             host_power: tempa_engine::host_power,
+            current_pr: Engine::current_pr,
             _auto_fetch: gpui_kit::Task::ready(()),
             archiving_merged: HashSet::new(),
             creating: false,

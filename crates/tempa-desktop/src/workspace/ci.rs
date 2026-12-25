@@ -21,6 +21,9 @@ fn sweep(unsettled: Vec<ThreadId>, paused: bool) -> Vec<ThreadId> {
     if paused { Vec::new() } else { unsettled }
 }
 
+pub(super) type PrOfThread =
+    fn(&Engine, &ThreadId) -> tempa_engine::Result<Option<tempa_git::PullRequestInfo>>;
+
 /// The provider and model of a thread's active session.
 pub(super) type SessionHint = Option<(String, String)>;
 
@@ -52,8 +55,12 @@ impl Workspace {
                     continue;
                 }
                 let engine = engine.clone();
-                let Ok((background, host_power)) = this.update(cx, |this, _| {
-                    (Background::of(&this.settings), this.host_power)
+                let Ok((background, host_power, current_pr)) = this.update(cx, |this, _| {
+                    (
+                        Background::of(&this.settings),
+                        this.host_power,
+                        this.current_pr,
+                    )
                 }) else {
                     break;
                 };
@@ -96,7 +103,7 @@ impl Workspace {
                         }
                         // In the same task as the rest: one forge CLI at a time.
                         for thread_id in unsettled {
-                            match engine.current_pr(&thread_id) {
+                            match current_pr(&engine, &thread_id) {
                                 Ok(Some(pr))
                                     if matches!(pr.state.as_str(), "MERGED" | "CLOSED") =>
                                 {
@@ -438,6 +445,64 @@ mod tests {
         let ids = vec![tempa_core::ThreadId::generate()];
         assert!(super::sweep(ids.clone(), true).is_empty());
         assert_eq!(super::sweep(ids.clone(), false), ids);
+    }
+
+    #[gpui_kit::test]
+    fn a_locked_screen_holds_the_loop_s_sweep_and_not_its_auto_fix(cx: &mut TestAppContext) {
+        cx.executor().allow_parking();
+        let (owner, _window, ids, _dirs) = window_with_chats(cx, &["Open", "Fixing"]);
+        cx.run_until_parked();
+        cx.update(|app| {
+            owner.update(app, |view, _| {
+                let mut thread = view.engine.store().get_thread(&ids[1]).unwrap().unwrap();
+                let dir = view.engine.workdir(&thread).unwrap();
+                thread.worktree_path = Some(dir.display().to_string());
+                view.engine.store().update_thread(&thread).unwrap();
+                view.engine.set_ci_autofix(&ids[1], true).unwrap();
+                view.reload_projects();
+                view.ci_waiting.insert(ids[1].clone());
+                view.host_power = || tempa_engine::HostPower {
+                    locked: true,
+                    ..Default::default()
+                };
+                view.current_pr = |_, _| {
+                    Ok(Some(tempa_git::PullRequestInfo {
+                        host: tempa_git::PrHost::GitHub,
+                        number: 7,
+                        url: "https://example.invalid/pr/7".into(),
+                        title: "Done".into(),
+                        state: "MERGED".into(),
+                        is_draft: false,
+                        head_branch: "work".into(),
+                        base_branch: "main".into(),
+                        head_sha: "0123".into(),
+                    }))
+                };
+            });
+        });
+        let rounds = |cx: &mut TestAppContext| {
+            for _ in 0..super::PR_END_ROUNDS {
+                cx.executor()
+                    .advance_clock(std::time::Duration::from_secs(super::CI_WATCH_SECS));
+                cx.run_until_parked();
+            }
+        };
+        let settled = |cx: &mut TestAppContext| {
+            owner.read_with(cx, |view, _| {
+                view.settings.settle_marks.contains_key(ids[1].as_str())
+            })
+        };
+
+        rounds(cx);
+        // Auto-fix looked: nothing runs there, so it waits for nothing.
+        owner.read_with(cx, |view, _| assert!(view.ci_waiting.is_empty()));
+        assert!(!settled(cx), "the sweep waits");
+
+        cx.update(|app| {
+            owner.update(app, |view, _| view.host_power = Default::default);
+        });
+        rounds(cx);
+        assert!(settled(cx), "the sweep runs again");
     }
 
     #[gpui_kit::test]
