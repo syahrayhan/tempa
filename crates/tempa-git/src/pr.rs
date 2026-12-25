@@ -338,7 +338,7 @@ pub(crate) fn cli_failed(program: &str, what: &str, out: &CliOutput) -> Error {
 }
 
 /// What a failed call says when nothing left this machine, or `gh` itself declined to send it.
-const NOT_SENT: [&str; 14] = [
+const NOT_SENT: [&str; 16] = [
     "error connecting to",
     "no such host",
     "could not resolve host",
@@ -353,6 +353,8 @@ const NOT_SENT: [&str; 14] = [
     "unknown command",
     "is not mergeable",
     "can't be reopened",
+    "already exists:",
+    "must first push the current branch",
 ];
 
 /// Whether a failed call that changes something is known to have changed nothing: the host
@@ -663,6 +665,16 @@ mod tests {
             ),
             ("", "error connecting to api.github.com"),
             ("", "Post \"https://x\": dial tcp: lookup x: no such host"),
+            // What `gh pr create` says before it sends anything.
+            (
+                "",
+                "a pull request for branch \"feat/x\" into branch \"main\" already exists:\n\
+                 https://github.com/o/r/pull/1",
+            ),
+            (
+                "",
+                "aborted: you must first push the current branch to a remote, or use the --head flag",
+            ),
         ] {
             assert!(refused(&failed(1, stdout, stderr)), "{stderr}");
         }
