@@ -661,7 +661,10 @@ fn giving_up_while_a_key_is_replaced_keeps_the_old_one() {
         .unwrap_err();
     crate::secrets::tests::DURING_WRITE.set(None);
     assert!(error.to_string().contains("cancelled"), "{error}");
-    assert_eq!(f.engine.tracker_accounts().unwrap(), [account.clone()]);
+    assert_eq!(
+        f.engine.tracker_accounts().unwrap(),
+        std::slice::from_ref(&account)
+    );
     assert_eq!(f.engine.tracker_key(&account).unwrap(), KEY);
     assert_eq!(f.engine.fake_secret_count(), 1);
 }
