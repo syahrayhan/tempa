@@ -157,7 +157,7 @@ fn scripts_fingerprint(
     serde_json::to_string(&[setup, run, check, create, remove]).unwrap_or_default()
 }
 
-fn trust_key(project_id: &perihelion_core::ProjectId) -> String {
+pub(crate) fn trust_key(project_id: &perihelion_core::ProjectId) -> String {
     format!("trusted_scripts:{project_id}")
 }
 

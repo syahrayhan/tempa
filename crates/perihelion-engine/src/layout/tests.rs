@@ -94,6 +94,14 @@ fn only_the_text_the_user_allowed_runs() {
     f.declare(&format!("touch {};  {CREATE}", ran.display()), None);
     assert!(f.chat().is_err());
     assert!(!ran.exists());
+
+    // The approval, which holds the text, goes with the project.
+    let approval = crate::worktree_setup::trust_key(&f.project.id);
+    let saved = || f.engine.inner.store.get_setting(&approval).unwrap();
+    f.allow();
+    assert!(saved().is_some());
+    f.engine.remove_project(&f.project.id).unwrap();
+    assert_eq!(saved(), None);
 }
 
 #[test]

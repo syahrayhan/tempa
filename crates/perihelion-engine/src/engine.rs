@@ -498,6 +498,8 @@ impl Engine {
         }
         if self.inner.store.delete_project(project_id)? {
             self.forget_project_meta(project_id)?;
+            let approval = crate::worktree_setup::trust_key(project_id);
+            self.inner.store.delete_setting(&approval)?;
             self.sweep_kept_files();
             Ok(())
         } else {
