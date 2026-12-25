@@ -8,6 +8,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- Dictate into the composer with the microphone button or Mod+Shift+D, using Apple Speech or your own cloud speech service (macOS).
+- A Voice page in Settings: language, dictionaries, clean-up, microphone priority and test.
+- Read replies aloud with the system voice, long ones as plain text (macOS).
+- Send recordings and WAV files to agents that accept audio. Recordings you remove are deleted from disk.
 - Agents can list, read, file, comment on and move issues of the Linear teams and Jira projects bound to their project.
 - New issue on the Issues page for GitHub, GitLab, Linear and Jira.
 - The issue list filters by assignee and label, and sorts by last update or newest.
@@ -164,6 +168,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `/side`, "Ask in side chat" for text selected in a reply, "Add to chat" on a side chat answer, and "Fork from this response".
 
 ### Changed
+- Send and Steer wait for a dictation to finish, and send its words along.
 - "Always allow" for an issue tool asks again when the teams or projects bound to the project change, and once for approvals saved earlier in a project with a tracker.
 - A chat started in a folder without a GitHub or GitLab remote needs a new chat, or a move to another folder, before its agent can use a remote added later.
 - Tempa is now called **Perihelion** and has a new logo. Your chats, settings and saved keys stay: the old data folder, `tempa.json`, `.tempa/rules`, `.tempa/specs`, checkpoints and the `TEMPA_…` variables in your scripts still work. Quit Tempa before you open Perihelion, as both use the same chats. macOS asks again for the permissions it gave Tempa, and websites in the in-app browser ask you to sign in again. If you ever saved your settings, new branches still start with `tempa/`: change the prefix under Settings → Source control.

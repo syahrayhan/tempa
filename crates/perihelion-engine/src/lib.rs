@@ -61,6 +61,7 @@ mod import;
 mod interrupted;
 mod keep_awake;
 mod kept_files;
+pub use kept_files::remove_recording;
 mod licenses;
 mod limits;
 mod linked;
@@ -128,6 +129,7 @@ mod trackers;
 mod turn;
 mod untrusted;
 mod usage;
+mod voice;
 mod watch;
 mod workspace_choice;
 mod workspace_folder;
@@ -163,6 +165,12 @@ pub use text_generation::guide::{
 pub use trackers::{
     CreatedIssue, TrackerAccount, TrackerAction, TrackerBinding, TrackerCredential, TrackerIssue,
     TrackerIssueDetail, TrackerKind, TrackerScope, TrackerState, jira_host, tracker_url_key,
+};
+pub use voice::{
+    Access, Capture, CloudKind, CustomWord, Destination, DraftAround, MAX_RECORDING_SAMPLES,
+    MAX_WORDS, Microphone, SAMPLE_RATE, ShortcutMode, SpeechService, VoiceHost, VoiceSettings,
+    apply_words, base64_encode, merge_words, pick_microphone, remove_fillers, spaced, speakable,
+    speech_only, wav,
 };
 
 pub use accounts::{

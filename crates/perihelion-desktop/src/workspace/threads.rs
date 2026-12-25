@@ -217,6 +217,7 @@ impl Workspace {
                 self.is_unsent(thread)
                     && Some(&thread.id) != open
                     && self.waiting_draft(&thread.id).is_none()
+                    && !self.dictates_in(&thread.id)
             })
             .max_by_key(|thread| thread.updated_at)
             .map(|thread| thread.id.clone())
