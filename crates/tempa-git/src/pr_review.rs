@@ -185,6 +185,9 @@ fn found(rows: &[Row], quoted: &[String]) -> Vec<usize> {
 /// lines next to them, but new commits do not renumber the old version. A base that changed too
 /// may, and then nobody can tell. A side with nothing but blank rows tells nothing, unless the
 /// hunk ended there and the other side does.
+///
+/// shortcut: a base that lost one of two equal functions while the other gained the commented
+/// lines looks the same, keep the merge base with the draft when that happens to someone.
 fn same_place(rows: &[Row], first: usize, draft: &DraftComment) -> bool {
     let Some(from) = first.checked_sub(draft.before.len()) else {
         return false;
