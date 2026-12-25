@@ -212,7 +212,7 @@ impl Render for Editor {
         let options = v_flex()
             .gap_3()
             .child(div().text_xs().text_color(muted)
-                .child("Account, model and permissions apply only to newly created chats. Shell applies only to new terminal tabs."))
+                .child("Account, model and permissions apply only to newly created chats. Shell applies only to new terminal tabs. Worktree choices apply to new threads."))
             .child(div().text_sm().truncate().child(self.project.name.clone()))
             .child(v_flex().gap_1()
                 .child(div().text_sm().font_medium().child("Account"))
@@ -331,7 +331,7 @@ impl Render for Editor {
             .child(
                 div()
                     .id("project-defaults-fields")
-                    .max_h((window.viewport_size().height - px(132.)).clamp(px(108.), px(401.)))
+                    .max_h((window.viewport_size().height - px(132.)).clamp(px(108.), px(620.)))
                     .overflow_y_scroll()
                     .child(options),
             )
@@ -474,7 +474,11 @@ mod tests {
         cx.update_window(frame.into(), |_, window, app| {
             window.render_frame(app);
             let down = gpui_kit::point(px(0.), px(-220.));
-            window.scroll("project-defaults-shell", gpui_kit::ScrollDelta::Pixels(down), app);
+            window.scroll(
+                "project-defaults-shell",
+                gpui_kit::ScrollDelta::Pixels(down),
+                app,
+            );
             window.render_frame(app);
             window.click("project-new-threads", app);
             choose_menu_item(window, "Local checkout", app);
