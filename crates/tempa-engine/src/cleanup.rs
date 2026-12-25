@@ -244,6 +244,9 @@ struct Facts {
     roots: Vec<PathBuf>,
     /// Chats a message from another agent waits for.
     messaged: HashSet<ThreadId>,
+    /// Every folder above whose repository has a worktree: a project can be a
+    /// subfolder of another one's repository.
+    shared_by: HashMap<PathBuf, Vec<PathBuf>>,
     /// Which projects each repository belongs to, as their own or linked.
     project_roots: HashMap<PathBuf, Vec<ProjectId>>,
     /// Projects with their own cleanup.
@@ -252,25 +255,27 @@ struct Facts {
 
 impl Facts {
     /// The worktree rules for `group`: its project's, else Settings'. A
-    /// repository several projects share takes the strictest of theirs.
+    /// repository several projects share takes the strictest of theirs, where
+    /// a project without its own has those of Settings.
     fn rules(&self, group: &Group, settings: &AppSettings) -> CleanupRules {
         let of_repositories = group.dirs.iter().flat_map(|dir| {
-            self.owners
-                .get(&canonical(dir))
-                .and_then(|root| self.project_roots.get(root))
-                .into_iter()
+            (self.shared_by.get(&canonical(dir)).into_iter().flatten())
+                .filter_map(|root| self.project_roots.get(root))
                 .flatten()
         });
-        let own = (using(group, self).iter().map(|thread| &thread.project_id))
-            .chain(of_repositories)
-            .filter_map(|id| self.overrides.get(id));
+        let projects =
+            (using(group, self).iter().map(|thread| &thread.project_id)).chain(of_repositories);
         let mut strictest: Option<CleanupRules> = None;
-        for own in own {
-            let ProjectCleanup::Custom(rules) = own else {
-                return CleanupRules {
-                    keep_when: settings.cleanup.keep_when,
-                    ..CleanupRules::default()
-                };
+        for project in projects {
+            let rules = match self.overrides.get(project) {
+                None => &settings.cleanup,
+                Some(ProjectCleanup::Custom(rules)) => rules,
+                Some(ProjectCleanup::Off) => {
+                    return CleanupRules {
+                        keep_when: settings.cleanup.keep_when,
+                        ..CleanupRules::default()
+                    };
+                }
             };
             strictest = Some(strictest.map_or(*rules, |other| other.stricter(rules)));
         }
@@ -691,10 +696,11 @@ impl Engine {
             .into_iter()
             .map(|request| request.thread_id)
             .collect();
-        let (owners, locked) = worktree_owners(&roots);
+        let (owners, locked, shared_by) = worktree_owners(&roots);
         Ok(Facts {
             owners,
             locked,
+            shared_by,
             roots: roots
                 .iter()
                 .map(|root| canonical(Path::new(root)))
@@ -969,11 +975,19 @@ fn kept(group: &Group, facts: &Facts, reason: String) -> CleanupEntry {
     }
 }
 
-/// Every linked worktree of the repositories at `roots`, by folder, and the
-/// locked ones.
-fn worktree_owners(roots: &[String]) -> (HashMap<PathBuf, PathBuf>, HashSet<PathBuf>) {
+/// Every linked worktree of the repositories at `roots`, by folder, the locked
+/// ones, and for each all of the `roots` it belongs to.
+#[allow(clippy::type_complexity)]
+fn worktree_owners(
+    roots: &[String],
+) -> (
+    HashMap<PathBuf, PathBuf>,
+    HashSet<PathBuf>,
+    HashMap<PathBuf, Vec<PathBuf>>,
+) {
     let mut owners = HashMap::new();
     let mut locked = HashSet::new();
+    let mut shared_by: HashMap<PathBuf, Vec<PathBuf>> = HashMap::new();
     for root in roots {
         let Ok(repo) = tempa_git::Repo::discover(root) else {
             continue;
@@ -984,11 +998,13 @@ fn worktree_owners(roots: &[String]) -> (HashMap<PathBuf, PathBuf>, HashSet<Path
                 if worktree.locked {
                     locked.insert(path.clone());
                 }
+                let roots = shared_by.entry(path.clone()).or_default();
+                roots.push(PathBuf::from(root));
                 owners.insert(path, PathBuf::from(root));
             }
         }
     }
-    (owners, locked)
+    (owners, locked, shared_by)
 }
 
 /// Empty folders git does not know, which a cleanup by hand takes away.

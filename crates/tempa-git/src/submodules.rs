@@ -176,11 +176,14 @@ fn only_here(repository: &Path, checkout: Option<&Path>) -> Result<Option<&'stat
     if git(&["rev-parse", "--verify", "--quiet", "refs/stash"])?.code == 0 {
         return Ok(Some("A submodule has a stash."));
     }
+    // The reflog too: a commit `git submodule update` left behind, or one of a
+    // deleted branch, is in no ref, and its objects go with the repository.
     // `--`: in the git folder `HEAD` is also a file.
     let ahead = git(&[
         "rev-list",
         "--count",
         "--all",
+        "--reflog",
         "HEAD",
         "--not",
         "--remotes",
@@ -280,7 +283,7 @@ mod tests {
     fn a_submodule_holding_the_only_copy_of_anything_keeps_the_worktree() {
         let tmp = tempfile::tempdir().unwrap();
         let root = project(tmp.path());
-        let cases: [Case; 9] = [
+        let cases: [Case; 11] = [
             ("untracked", |dir| {
                 std::fs::write(dir.join("libs/mid/leaf/note"), "n").unwrap();
             }),
@@ -289,6 +292,18 @@ mod tests {
                 git(&mid, &["checkout", "-q", "-b", "work"]);
                 git(&mid, &["commit", "-q", "--allow-empty", "-m", "only here"]);
                 git(&mid, &["checkout", "-q", "--detach", "origin/main"]);
+            }),
+            ("left behind", |dir| {
+                let mid = dir.join("libs/mid");
+                git(&mid, &["commit", "-q", "--allow-empty", "-m", "only here"]);
+                git(dir, &["submodule", "update", "-q"]);
+            }),
+            ("deleted branch", |dir| {
+                let leaf = dir.join("libs/mid/leaf");
+                git(&leaf, &["checkout", "-q", "-b", "work"]);
+                git(&leaf, &["commit", "-q", "--allow-empty", "-m", "only here"]);
+                git(&leaf, &["checkout", "-q", "--detach", "origin/main"]);
+                git(&leaf, &["branch", "-q", "-D", "work"]);
             }),
             ("tag", |dir| {
                 let leaf = dir.join("libs/mid/leaf");

@@ -172,8 +172,18 @@ impl ProjectConfig {
                 "{PROJECT_CONFIG_FILE} must be a file of at most 1 MiB, not a link."
             )));
         }
+        let mut options = std::fs::OpenOptions::new();
+        options.read(true);
+        // The file can be replaced with a link or a pipe after the look above.
+        #[cfg(unix)]
+        {
+            use rustix::fs::OFlags;
+            use std::os::unix::fs::OpenOptionsExt as _;
+            options.custom_flags((OFlags::NOFOLLOW | OFlags::NONBLOCK).bits() as i32);
+        }
         let mut raw = String::new();
-        std::fs::File::open(&path)
+        options
+            .open(&path)
             .and_then(|file| file.take(MAX_CONFIG_BYTES).read_to_string(&mut raw))
             .map_err(reading)?;
         serde_json::from_str(&raw)

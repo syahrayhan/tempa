@@ -418,6 +418,35 @@ fn a_repository_two_projects_share_takes_the_stricter_cleanup() {
         .unwrap();
     fx.engine.storage_cleanup(&[], now_ms() + LATER).unwrap();
     assert!(!clean.exists());
+
+    // Settings, which `fx.project` follows, are the stricter ones here.
+    rules(&fx, CleanupRules::default());
+    let custom = ProjectDefaults {
+        cleanup: Some(ProjectCleanup::Custom(CleanupRules {
+            worktree_unchanged: true,
+            ..Default::default()
+        })),
+        ..Default::default()
+    };
+    fx.engine
+        .save_project_defaults(&fx.project.id, &custom)
+        .unwrap();
+    let clean = archived(&fx, "Clean too");
+    let sweep = || {
+        let report = fx.engine.storage_cleanup(&[], now_ms() + LATER).unwrap();
+        report.removed
+    };
+    assert_eq!(sweep(), 0, "the linked project follows Settings");
+    let own = |id| fx.engine.save_project_defaults(id, &custom).unwrap();
+    own(&other.id);
+    // So does a project in a folder of this one's repository.
+    let sub = fx.project_dir.join("sub");
+    std::fs::create_dir_all(&sub).unwrap();
+    let inside = fx.engine.add_project(&sub).unwrap();
+    assert_eq!(sweep(), 0, "the project inside follows Settings");
+    own(&inside.id);
+    sweep();
+    assert!(!clean.exists());
 }
 
 #[cfg(unix)]

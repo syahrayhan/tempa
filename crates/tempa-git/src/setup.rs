@@ -99,6 +99,14 @@ fn sparse_checkout(dir: &Path, patterns: &str) -> Result<()> {
     Ok(())
 }
 
+/// The hooks the configuration names, which newer versions of git run.
+fn config_hooks(root: &Path) -> Result<String> {
+    Ok(Git::new(root, ["config", "--get-regexp", r"^hook\."])
+        .allow_exit(1)
+        .run()?
+        .text())
+}
+
 /// Whether a file the main checkout has unchanged holds byte for byte what a
 /// checkout of `rev` writes, and skipping git's writing of it changes nothing
 /// else. In doubt: no.
@@ -123,7 +131,7 @@ fn can_clone(root: &Path, rev: &str) -> Result<bool> {
     let hook = Git::new(root, ["rev-parse", "--git-path", "hooks/post-checkout"])
         .run()?
         .text();
-    if root.join(hook).exists() {
+    if root.join(hook).exists() || !config_hooks(root)?.is_empty() {
         return Ok(false);
     }
     let files = Git::new(root, ["ls-tree", "-r", "-z", "--name-only", rev])
@@ -225,6 +233,16 @@ fn clone_checkout(root: &Path, dir: &Path) -> Result<()> {
         // A link anywhere on the way would read from somewhere else.
         if source.canonicalize().ok().as_ref() != Some(&source) {
             continue;
+        }
+        // A clone would be locked like its source, and git could not replace it.
+        #[cfg(target_os = "macos")]
+        {
+            use std::os::macos::fs::MetadataExt;
+            /// `UF_IMMUTABLE`, `UF_APPEND`, `SF_IMMUTABLE` and `SF_APPEND`.
+            const LOCKED: u32 = 0x0006_0006;
+            if source.metadata()?.st_flags() & LOCKED != 0 {
+                continue;
+            }
         }
         let target = dir.join(path);
         if let Some(parent) = target.parent() {
@@ -463,6 +481,35 @@ mod tests {
             };
             assert_eq!(file(&fast), file(&plain), "{name}");
         }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_locked_file_or_a_configured_hook_leaves_the_checkout_to_git() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = repo(&tmp.path().join("r"), &[("a", "one\n"), ("b", "two\n")]);
+        let flags = |flag: &str| {
+            let done = std::process::Command::new("/usr/bin/chflags")
+                .args([flag, root.join("a").to_str().unwrap()])
+                .status();
+            assert!(done.unwrap().success());
+        };
+        flags("uchg");
+        let dir = tmp.path().join("fast");
+        let how = Checkout {
+            sparse: None,
+            fast: true,
+        };
+        let repo = Repo::discover(&root).unwrap();
+        let made = repo.create_worktree_with(&dir, "fast", None, how);
+        flags("nouchg");
+        made.unwrap();
+        std::fs::write(dir.join("a"), "changed").unwrap();
+        assert_eq!(std::fs::read(dir.join("b")).unwrap(), b"two\n");
+
+        assert!(can_clone(&root, "HEAD").unwrap());
+        git(&root, &["config", "hook.build.event", "post-checkout"]);
+        assert!(!can_clone(&root, "HEAD").unwrap());
     }
 
     #[test]
