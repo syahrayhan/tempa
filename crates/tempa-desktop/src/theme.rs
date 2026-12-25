@@ -1425,7 +1425,6 @@ pub mod layout {
     pub const INPUT_H_PX: f32 = 36.;
     pub const ROW_H_COMPACT_PX: f32 = 28.;
     pub const ROW_H_COMFORTABLE_PX: f32 = 34.;
-    pub const PALETTE_ROW_H_PX: f32 = 38.;
 
     pub fn panel_header_h() -> Pixels {
         px(PANEL_HEADER_H_PX)
@@ -1447,9 +1446,6 @@ pub mod layout {
     }
     pub fn row_h_comfortable() -> Pixels {
         px(ROW_H_COMFORTABLE_PX)
-    }
-    pub fn palette_row_h() -> Pixels {
-        px(PALETTE_ROW_H_PX)
     }
 
     // Panel and column widths

@@ -63,6 +63,7 @@ mod memory;
 mod merged;
 mod multitask;
 mod opencode_rules;
+pub mod palette_search;
 mod permission_modes;
 mod permission_rules;
 mod pr_drafts;

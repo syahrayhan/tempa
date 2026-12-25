@@ -49,7 +49,12 @@ impl Workspace {
         )
     }
 
-    fn set_project_pinned(&mut self, project: &ProjectId, pinned: bool, cx: &mut Context<Self>) {
+    pub(super) fn set_project_pinned(
+        &mut self,
+        project: &ProjectId,
+        pinned: bool,
+        cx: &mut Context<Self>,
+    ) {
         match self.engine.set_project_pinned(project, pinned) {
             Ok(()) => self.reload_projects(),
             Err(error) => self.fail("Couldn't pin the project", error),
