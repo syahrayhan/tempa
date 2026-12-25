@@ -36,7 +36,7 @@ impl Workspace {
                 default_compare_picks(&self.agents, self.agent_ix, 3, &self.off_providers);
         }
         // Its agents start in chats of their own.
-        let quoted = self.quoted_in_place(task);
+        let quoted = cite::written_out(task, &self.attached_references);
         self.take_cites(task);
         let task = quoted;
         self.compare_input.update(cx, |state, cx| {

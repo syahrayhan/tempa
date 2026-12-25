@@ -33,7 +33,8 @@ impl ComposerDraft {
     /// What tells it from other drafts: its first line, else how much is
     /// attached. None without either.
     pub(super) fn label(&self) -> Option<SharedString> {
-        if let Some(line) = self.text.trim().lines().next() {
+        let text = cite::written_out(self.text.trim(), &self.references);
+        if let Some(line) = text.lines().next() {
             return Some(line.to_owned().into());
         }
         let attached = self.files.len()

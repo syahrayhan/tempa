@@ -56,6 +56,12 @@ pub(super) fn without_markers(text: &str, references: &[ChatReference]) -> Strin
     text
 }
 
+/// `text` with each quote among `references` written where its marker is, for
+/// a row or a box that shows no chips.
+pub(super) fn written_out(text: &str, references: &[ChatReference]) -> String {
+    plain_citations(&with_citations(text.to_owned(), references)).into_owned()
+}
+
 /// Adds the block of the cites among `references` to `prompt`.
 pub(super) fn with_citations(mut prompt: String, references: &[ChatReference]) -> String {
     let entries: Vec<Entry> = references
@@ -245,13 +251,6 @@ impl Workspace {
     ) {
         self.attached_references.extend(cites);
         self.write_draft_text(text, window, cx);
-    }
-
-    /// For a box of another chat that holds no chips: `text` with each quote
-    /// written where its marker is.
-    pub(super) fn quoted_in_place(&self, text: &str) -> String {
-        let prompt = with_citations(text.to_owned(), &self.attached_references);
-        plain_citations(&prompt).into_owned()
     }
 
     /// Takes the marker of a removed cite out of the composer.

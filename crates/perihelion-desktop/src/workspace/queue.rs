@@ -20,10 +20,9 @@ pub(super) struct QueuedPrompt {
 
 impl QueuedPrompt {
     /// The first line with words on it, for a one-line row.
-    pub fn preview(&self) -> &str {
-        self.draft
-            .text
-            .lines()
+    pub fn preview(&self) -> String {
+        let text = cite::written_out(&self.draft.text, &self.draft.references);
+        text.lines()
             .map(str::trim)
             .find(|line| !line.is_empty())
             .or_else(|| {
@@ -32,6 +31,7 @@ impl QueuedPrompt {
             })
             .or_else(|| self.draft.references.first().map(|r| r.title()))
             .unwrap_or("")
+            .to_owned()
     }
 }
 
@@ -321,7 +321,7 @@ impl Workspace {
                             .min_w_0()
                             .truncate()
                             .text_color(palette.text_secondary)
-                            .child(item.preview().to_string()),
+                            .child(item.preview()),
                     )
                     .child(
                         Button::new(("queued-steer", id as usize))

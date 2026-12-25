@@ -188,7 +188,8 @@ impl Workspace {
         if question.is_empty() {
             return;
         }
-        if self.ask_side_question(self.quoted_in_place(question), cx) {
+        let asked = cite::written_out(question, &self.attached_references);
+        if self.ask_side_question(asked, cx) {
             self.take_cites(question);
         } else {
             // What was typed stays for another try. Not in the side chat's own
