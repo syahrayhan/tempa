@@ -20,18 +20,42 @@ const CANNOT_READ: &str = "A chat given without excerpts is only named here: sha
 
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(super) struct ChatReference {
-    source: ThreadId,
+    pub(super) source: ThreadId,
     title: String,
     /// The quotes picked by hand; none when the agent reads the chat itself.
     messages: Vec<ChatExcerpt>,
     /// Set for a pull request, whose address is then `source`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pull: Option<PullPick>,
+    /// Set for words cited from a reply of `source`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) quote: Option<cite::Citation>,
 }
 
 impl ChatReference {
+    pub(super) fn cite(source: ThreadId, quote: cite::Citation) -> Self {
+        Self {
+            source,
+            title: cite::label(&quote),
+            messages: Vec::new(),
+            pull: None,
+            quote: Some(quote),
+        }
+    }
+
+    /// Sets the comment of the cite `id`, when this is it.
+    pub(super) fn set_comment(&mut self, id: &str, comment: &str) {
+        if let Some(quote) = self.quote.as_mut().filter(|quote| quote.id == id) {
+            comment.clone_into(&mut quote.comment);
+            self.title = cite::label(quote);
+        }
+    }
+
     /// The same chat, or the same pull request however its address was written.
     pub(super) fn same(&self, other: &Self) -> bool {
+        if self.quote.is_some() || other.quote.is_some() {
+            return self.quote == other.quote;
+        }
         if self.pull.is_some() != other.pull.is_some() {
             return false;
         }
@@ -113,6 +137,7 @@ impl From<Sent> for ChatReference {
                 source: ThreadId::from(sent.pull_request.clone()),
                 title: sent.title.clone(),
                 messages: Vec::new(),
+                quote: None,
                 pull: Some(PullPick {
                     number: sent.number,
                     url: sent.pull_request,
@@ -141,6 +166,7 @@ impl From<Sent> for ChatReference {
                     })
                     .collect(),
                 pull: None,
+                quote: None,
             },
         }
     }
@@ -152,10 +178,17 @@ impl From<Sent> for ChatReference {
 pub(crate) fn split_references(prompt: &str) -> (&str, Vec<ChatReference>) {
     // shortcut: this runs on every frame, so a longer message stays text, as with comments.
     const LONGEST: usize = 256 * 1024;
-    let none = (prompt, Vec::new());
     if prompt.len() > LONGEST {
-        return none;
+        return (prompt, Vec::new());
     }
+    let (prompt, chats) = split_chats(prompt);
+    let (body, mut references) = cite::split_citations(prompt);
+    references.extend(chats);
+    (body, references)
+}
+
+fn split_chats(prompt: &str) -> (&str, Vec<ChatReference>) {
+    let none = (prompt, Vec::new());
     let Some((body, block)) = prompt.rsplit_once(REFERENCE_DIVIDER) else {
         return none;
     };
@@ -206,6 +239,8 @@ fn copied_thread_id(text: &str) -> Option<ThreadId> {
 }
 
 pub(super) fn with_references(mut prompt: String, references: &[ChatReference]) -> String {
+    prompt = cite::with_citations(prompt, references);
+    let references: Vec<_> = references.iter().filter(|r| r.quote.is_none()).collect();
     if references.is_empty() {
         return prompt;
     }
@@ -278,6 +313,7 @@ impl Workspace {
                 title: thread.title,
                 messages: Vec::new(),
                 pull: None,
+                quote: None,
             },
             cx,
         )
@@ -291,12 +327,17 @@ impl Workspace {
                 title: pull.title.clone(),
                 messages: Vec::new(),
                 pull: Some(pull),
+                quote: None,
             },
             cx,
         )
     }
 
-    fn attach_pointer(&mut self, reference: ChatReference, cx: &mut Context<Self>) -> bool {
+    pub(super) fn attach_pointer(
+        &mut self,
+        reference: ChatReference,
+        cx: &mut Context<Self>,
+    ) -> bool {
         if !self.attached_references.iter().any(|r| r.same(&reference)) {
             if self.attached_references.len() >= MAX_POINTERS {
                 self.notice = Some(
@@ -319,7 +360,7 @@ impl Workspace {
         let (id, project) = (open.thread.id.clone(), open.project.id.clone());
         let mut notice = None;
         self.attached_references.retain(|reference| {
-            if reference.pull.is_some() {
+            if reference.pull.is_some() || reference.quote.is_some() {
                 return true;
             }
             if reference.source == id {
@@ -352,6 +393,7 @@ impl Workspace {
     }
 
     pub(super) fn paste_chat_reference(&mut self, text: &str, cx: &mut Context<Self>) -> bool {
+        self.paste_citations(text, cx);
         let link = text.trim().strip_prefix(THREAD_LINK);
         if let Some(source) = link.and_then(copied_thread_id) {
             return self.reference_chat(&source, cx);
@@ -382,6 +424,7 @@ impl Workspace {
             source: picker.preview.source.clone(),
             title: picker.preview.title.clone(),
             pull: None,
+            quote: None,
             messages: picker
                 .preview
                 .messages
@@ -394,7 +437,7 @@ impl Workspace {
         if let Some(existing) = self
             .attached_references
             .iter_mut()
-            .find(|r| r.source == reference.source)
+            .find(|r| r.quote.is_none() && r.source == reference.source)
         {
             *existing = reference;
         } else {
@@ -411,6 +454,20 @@ impl Workspace {
     /// What a chip says, and what a click on it opens.
     fn chip_name(ix: &str, reference: &ChatReference, cx: &mut Context<Self>) -> AnyElement {
         let title = reference.title.clone();
+        if let Some(quote) = &reference.quote {
+            let (thread, message) = (reference.source.clone(), quote.message.clone());
+            return Button::new(SharedString::from(format!("cite-chip-{ix}")))
+                .ghost()
+                .xsmall()
+                .icon(IconName::MessageSquareQuote)
+                .accessibility_label(format!("Show the quoted text: {title}"))
+                .tooltip(quote.text.clone())
+                .child(div().max_w(px(230.)).truncate().child(title))
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.show_citation(&thread, &message, window, cx)
+                }))
+                .into_any_element();
+        }
         if !reference.messages.is_empty() {
             let quotes = match reference.messages.len() {
                 1 => "1 quote".to_owned(),
@@ -514,7 +571,20 @@ impl Workspace {
                             .enumerate()
                             .map(|(ix, reference)| {
                                 let title = reference.title.clone();
-                                Self::reference_chip(&ix.to_string(), reference, cx).child(
+                                let cited = reference.quote.as_ref().map(|quote| quote.id.clone());
+                                let comment = cited.map(|id| {
+                                    Button::new(SharedString::from(format!("edit-cite-{ix}")))
+                                        .ghost()
+                                        .xsmall()
+                                        .icon(IconName::Pencil)
+                                        .accessibility_label(format!("Comment on {title}"))
+                                        .tooltip("Comment on this quote")
+                                        .on_click(cx.listener(move |this, _, window, cx| {
+                                            this.toggle_cite_comment(&id, window, cx)
+                                        }))
+                                });
+                                let chip = Self::reference_chip(&ix.to_string(), reference, cx);
+                                chip.children(comment).child(
                                     Button::new(SharedString::from(format!(
                                         "remove-chat-reference-{ix}"
                                     )))
@@ -522,9 +592,10 @@ impl Workspace {
                                     .xsmall()
                                     .icon(IconName::X)
                                     .accessibility_label(format!("Remove reference to {title}"))
-                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                    .on_click(cx.listener(move |this, _, window, cx| {
                                         if ix < this.attached_references.len() {
-                                            this.attached_references.remove(ix);
+                                            let removed = this.attached_references.remove(ix);
+                                            this.forget_cite(&removed, window, cx);
                                         }
                                         this.schedule_composer_draft_save(cx);
                                         cx.notify();
@@ -534,13 +605,14 @@ impl Workspace {
                     ),
                 );
         }
+        content = content.children(self.render_cite_comment());
         if let Some(picker) = &self.reference_picker {
             let title = picker.preview.title.clone();
             let limited = self.quoted_references() >= MAX_REFERENCES
                 && !self
                     .attached_references
                     .iter()
-                    .any(|r| r.source == picker.preview.source);
+                    .any(|r| r.quote.is_none() && r.source == picker.preview.source);
             let description = if picker.preview.messages.is_empty() {
                 "No completed messages to attach."
             } else if limited {
@@ -950,6 +1022,7 @@ mod tests {
             title: "Flaky test".into(),
             messages: Vec::new(),
             pull: None,
+            quote: None,
         };
         let quoted = ChatReference {
             source: ThreadId::generate(),
@@ -960,6 +1033,7 @@ mod tests {
                 truncated: true,
             }],
             pull: None,
+            quote: None,
         };
         let mut picked = pull(7, "https://github.com/up/r/pull/7");
         picked.title = "Pull 7".into();
@@ -968,6 +1042,7 @@ mod tests {
             title: picked.title.clone(),
             messages: Vec::new(),
             pull: Some(picked),
+            quote: None,
         };
         let all = vec![pointer, quoted, pulled];
         let sent = with_references("Compare".into(), &all);

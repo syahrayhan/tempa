@@ -106,7 +106,8 @@ gpui_kit::actions!(
         ToggleSideChat,
         MinimizeWindow,
         ZoomWindow,
-        CloseWindow
+        CloseWindow,
+        CiteSelection
     ]
 );
 
@@ -614,6 +615,11 @@ pub struct Workspace {
     notice: Option<SharedString>,
     link_menu: Option<file_links::LinkMenu>,
     file_dialog: Option<file_dialog::FileDialog>,
+    /// Cites of this run, so a pasted marker brings its chip.
+    cites_made: Vec<references::ChatReference>,
+    cite_comment: Option<cite::CiteComment>,
+    /// The reply and words last drawn as selected, for the cite shortcut.
+    citable: std::cell::RefCell<Option<(ItemId, String)>>,
     /// A popover, menu, list or dialog is open, as of the frame being drawn;
     /// `None` before the first one. See [`Self::note_popups`].
     popup_open: Option<bool>,
@@ -765,6 +771,7 @@ mod conflicts;
 mod cross_review;
 mod devices;
 pub use devices::stop_devices_on_quit;
+mod cite;
 mod dictation;
 mod discover;
 mod drafts;
@@ -1266,6 +1273,9 @@ impl Workspace {
             notice: startup_notice,
             link_menu: None,
             file_dialog: None,
+            cites_made: Vec::new(),
+            cite_comment: None,
+            citable: Default::default(),
             popup_open: None,
             revision: 0,
             window_handle: window.window_handle(),

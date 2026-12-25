@@ -106,6 +106,10 @@ fn visible_user_text(text: &str) -> &str {
     let text = text
         .split_once(CHAT_REFERENCE_DIVIDER)
         .map_or(text, |(body, _)| body);
+    // Cited words of an earlier reply travel the same way.
+    let text = text
+        .split_once("\n\n<assistant_citations>\n")
+        .map_or(text, |(body, _)| body);
     // The old composer stores file references as one @path-only line and
     // a blank line before the words. A normal message beginning "@name"
     // (with prose on that line) is still ordinary user text.
