@@ -128,6 +128,8 @@ struct Loaded {
     detail: Load<PrDetail>,
     /// The merge method last chosen for the repository.
     pick: Option<MergeMethod>,
+    /// Where a new pull request of the branch would open.
+    form_repo: Option<RepoId>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -171,6 +173,15 @@ struct Editor {
     state: Entity<TextareaState>,
     /// The text it opened with.
     was: String,
+}
+
+/// What was typed for a pull request that another repository's of the same number has taken the
+/// place of, kept for when that repository comes back.
+#[derive(Default)]
+struct Parked {
+    line_box: Option<code::LineBox>,
+    /// By field: `true` is the title.
+    editors: Vec<(bool, Editor)>,
 }
 
 /// What the header's main button does: for which pull request, what, how it merges, and whether
@@ -219,6 +230,8 @@ pub struct PrView {
     picker: Option<pickers::Picker>,
     /// Open editors by pull request and field: `true` is the title.
     editors: HashMap<(u64, bool), Editor>,
+    /// By [`PrDrafts::key`], which names the repository and the number.
+    parked: HashMap<String, Parked>,
     /// Parsed Markdown by what it belongs to.
     markdown: HashMap<String, Entity<TextViewState>>,
     scroll: ScrollHandle,
@@ -254,6 +267,8 @@ pub struct PrView {
     /// PR number being checked out.
     checking_out: Option<u64>,
     form_open: bool,
+    /// The repository the form says it will open the pull request in.
+    form_repo: Option<RepoId>,
     title_input: Entity<InputState>,
     body_input: Entity<TextareaState>,
     /// Writes the form's text; `None` while that is off.
@@ -367,11 +382,16 @@ fn read(engine: &Engine, dir: &std::path::Path, target: PrTarget, known: Option<
             }),
         _ => None,
     };
+    // Only the form of a branch without a pull request names it.
+    let form_repo = matches!(branch, Ok(None))
+        .then(|| tempa_git::page_repo(dir).ok().flatten())
+        .flatten();
     Loaded {
         host,
         branch: branch.ok().flatten(),
         detail,
         pick,
+        form_repo,
     }
 }
 
@@ -439,6 +459,7 @@ impl PrView {
             line_boxes: HashMap::new(),
             picker: None,
             editors: HashMap::new(),
+            parked: HashMap::new(),
             markdown: HashMap::new(),
             scroll: ScrollHandle::new(),
             fold_height: Rc::default(),
@@ -460,6 +481,7 @@ impl PrView {
             views: views::Views::new(window, cx),
             checking_out: None,
             form_open: false,
+            form_repo: None,
             title_input,
             body_input,
             writer: None,
@@ -532,6 +554,11 @@ impl PrView {
             }
             _ => None,
         };
+        // The branch's pull request names its repository too.
+        let named = named.or_else(|| match (target, &self.branch) {
+            (PrTarget::Branch, Some(pr)) => RepoId::from_pr_url(&pr.url),
+            _ => None,
+        });
         // The same number in another repository is another pull request.
         let elsewhere = named.as_ref().is_some_and(|named| {
             let held = on_screen.as_ref().or(self.repository.as_ref());
@@ -567,6 +594,7 @@ impl PrView {
             || self.checking_out.is_some()
             || !self.editors.is_empty()
             || !self.line_boxes.is_empty()
+            || !self.parked.is_empty()
             || self
                 .shared
                 .values()
@@ -589,7 +617,11 @@ impl PrView {
         self.composers
             .iter()
             .any(|(number, input)| !self.shared.contains_key(number) && typed(input))
-            || self.line_boxes.values().any(|open| typed(&open.input))
+            || self
+                .line_boxes
+                .values()
+                .chain(self.parked.values().filter_map(|of| of.line_box.as_ref()))
+                .any(|open| typed(&open.input))
             || self
                 .shared
                 .values()
@@ -600,6 +632,11 @@ impl PrView {
             || self
                 .editors
                 .values()
+                .chain(
+                    self.parked
+                        .values()
+                        .flat_map(|of| of.editors.iter().map(|(_, editor)| editor)),
+                )
                 .any(|editor| editor.state.read(cx).value() != editor.was.as_str())
     }
 
@@ -762,6 +799,9 @@ impl PrView {
         let before = self.main_action();
         self.host = Some(loaded.host);
         self.branch = loaded.branch;
+        if loaded.form_repo.is_some() {
+            self.form_repo = loaded.form_repo;
+        }
         match loaded.detail {
             Load::Ready(detail) => {
                 if matches!(self.target, PrTarget::Number(_)) {
@@ -851,11 +891,31 @@ impl PrView {
                 return;
             }
             // Another repository's pull request of this number: nothing made for that one,
-            // the boxes or the head last seen, goes to this one.
+            // the boxes or the head last seen, goes to this one. What was typed waits.
             self.composers.remove(&number);
-            self.line_boxes.remove(&number);
-            self.editors.retain(|(of, _), _| *of != number);
             self.seen_head = None;
+            let parked = Parked {
+                line_box: self.line_boxes.remove(&number),
+                editors: [false, true]
+                    .into_iter()
+                    .filter_map(|title| {
+                        let editor = self.editors.remove(&(number, title))?;
+                        Some((title, editor))
+                    })
+                    .collect(),
+            };
+            if parked.line_box.is_some() || !parked.editors.is_empty() {
+                let of = shared.read(cx).key().to_string();
+                self.parked.insert(of, parked);
+            }
+        }
+        if let Some(back) = self.parked.remove(&key) {
+            if let Some(line_box) = back.line_box {
+                self.line_boxes.insert(number, line_box);
+            }
+            for (title, editor) in back.editors {
+                self.editors.insert((number, title), editor);
+            }
         }
         let shared = drafts::shared(&key, &self.engine, cx);
         let changed = cx.observe(&shared, |_, _, cx| cx.notify());

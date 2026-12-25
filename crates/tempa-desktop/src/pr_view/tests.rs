@@ -76,6 +76,7 @@ fn loaded(detail: Load<PrDetail>, branch: Option<PullRequestInfo>) -> Loaded {
         branch,
         detail,
         pick: None,
+        form_repo: None,
     }
 }
 
@@ -1654,6 +1655,12 @@ fn a_box_written_for_one_repository_is_not_shown_for_another(cx: &mut TestAppCon
         view.update(app, |view, cx| {
             let comment = view.composer(NUMBER, window, cx);
             comment.update(cx, |state, cx| state.set_value("for o/r", window, cx));
+            view.edit(NUMBER, true, "Half a title".into(), window, cx);
+            show_diff(view, false, cx);
+            let range = DiffLineRange::new("src/a.rs", DiffSide::Original, 1, 1);
+            view.open_line_box(range, window, cx);
+            let input = view.line_boxes[&NUMBER].input.clone();
+            input.update(cx, |state, cx| state.set_value("Why?", window, cx));
         });
         let mut other = detail(NUMBER, "b");
         other.repository = RepoId::from_pr_url("https://github.com/up/r/pull/1").unwrap();
@@ -1662,6 +1669,43 @@ fn a_box_written_for_one_repository_is_not_shown_for_another(cx: &mut TestAppCon
             let comment = view.composer(NUMBER, window, cx);
             assert_eq!(*comment.read(cx).value(), *"");
             assert_eq!(view.seen_head, Some((NUMBER, "b".into())));
+            assert_eq!(editor_text(view, NUMBER, true, cx), None);
+            assert!(!view.line_boxes.contains_key(&NUMBER));
+            // It waits, and closing the window would still lose it.
+            assert!(view.has_unsaved_text(cx) && view.holds_state(cx));
+        });
+        deliver(&view, loaded(Load::Ready(detail(NUMBER, "a")), None), app);
+        let view = view.read(app);
+        assert_eq!(
+            editor_text(view, NUMBER, true, app).as_deref(),
+            Some("Half a title")
+        );
+        assert_eq!(view.line_boxes[&NUMBER].input.read(app).value(), "Why?");
+    });
+}
+
+#[gpui_kit::test]
+fn the_branchs_pull_request_replaces_another_repositorys_of_its_number(cx: &mut TestAppContext) {
+    let (view, window, _data) = open(cx);
+    update(window, cx, |_, app| {
+        deliver(
+            &view,
+            loaded(Load::Ready(detail(NUMBER, "a")), Some(info(NUMBER, "a"))),
+            app,
+        );
+        let mut other = detail(NUMBER, "b");
+        other.repository = RepoId::from_pr_url("https://github.com/up/r/pull/1").unwrap();
+        view.update(app, |view, cx| {
+            view.show_of(Some(other.repository.clone()), NUMBER, cx);
+        });
+        deliver(
+            &view,
+            loaded(Load::Ready(other), Some(info(NUMBER, "a"))),
+            app,
+        );
+        view.update(app, |view, cx| {
+            view.show(PrTarget::Branch, cx);
+            assert!(matches!(view.detail, Load::Loading));
         });
     });
 }

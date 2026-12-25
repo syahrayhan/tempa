@@ -156,7 +156,13 @@ impl PrView {
                 div()
                     .text_xs()
                     .text_color(muted)
-                    .child("Pushes the current branch, then opens the PR."),
+                    .child(match &self.form_repo {
+                        Some(repo) => format!(
+                            "Pushes the current branch, then opens the PR in {}/{}.",
+                            repo.domain, repo.path
+                        ),
+                        None => "Pushes the current branch, then opens the PR.".to_owned(),
+                    }),
             )
             .child(
                 Input::new(&self.title_input)
@@ -225,6 +231,8 @@ impl PrView {
         }
         let body = self.body_input.read(cx).value().trim().to_string();
         let draft = self.draft;
+        // The one the form names, wherever the folder's default has moved since.
+        let repo = self.form_repo.clone();
         let busy = git_busy(cx);
         let worktree = self.worktree.clone();
         let claimed = worktree.clone();
@@ -246,10 +254,14 @@ impl PrView {
             let sent = (title.clone(), body.clone());
             let result = cx
                 .background_spawn(async move {
-                    // A push that timed out created no pull request.
-                    tempa_git::push_branch(&worktree)
-                        .map_err(|error| tempa_git::Error::InvalidInput(error_text(error)))?;
-                    tempa_git::create_pr(&worktree, &title, &body, draft)
+                    let repo = repo.ok_or_else(|| {
+                        tempa_git::Error::InvalidInput(
+                            "Tempa could not read which repository this pull request would open \
+                             in. Refresh, then try again."
+                                .into(),
+                        )
+                    })?;
+                    tempa_git::create_pr_from(&worktree, &repo, &title, &body, draft)
                 })
                 .await;
             release_git(&busy, &claimed, cx);

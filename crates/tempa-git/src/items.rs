@@ -108,19 +108,7 @@ fn web_host(host: &str) -> Option<String> {
     if matches!(host, "github.com" | "gitlab.com") {
         return Some(host.to_string());
     }
-    let args = ["-G", host].map(str::to_owned);
-    let told = run_cli(&std::env::temp_dir(), "ssh", &args)
-        .ok()
-        .flatten()
-        .filter(|out| out.code == Some(0))
-        .and_then(|out| {
-            let line = out
-                .stdout
-                .lines()
-                .find_map(|line| line.strip_prefix("hostname "));
-            line.map(str::to_owned)
-        });
-    match told.as_deref() {
+    match ssh_hostname(host).as_deref() {
         // The forges' documented names for ssh over port 443.
         Some("ssh.github.com") => Some("github.com".to_string()),
         Some("altssh.gitlab.com") => Some("gitlab.com".to_string()),
@@ -129,6 +117,28 @@ fn web_host(host: &str) -> Option<String> {
         }
         _ => host.contains('.').then(|| host.to_string()),
     }
+}
+
+/// What `ssh -G` calls `host`, asked once while the app runs. A call that failed is asked
+/// again.
+fn ssh_hostname(host: &str) -> Option<String> {
+    static TOLD: Mutex<BTreeMap<String, String>> = Mutex::new(BTreeMap::new());
+    let told = || TOLD.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some(name) = told().get(host) {
+        return Some(name.clone());
+    }
+    let args = ["-G", host].map(str::to_owned);
+    let out = run_cli(&std::env::temp_dir(), "ssh", &args)
+        .ok()
+        .flatten()
+        .filter(|out| out.code == Some(0))?;
+    let name = out
+        .stdout
+        .lines()
+        .find_map(|line| line.strip_prefix("hostname "))?
+        .to_owned();
+    told().insert(host.to_owned(), name.clone());
+    Some(name)
 }
 
 /// The forge `remote` is on. An SSH alias need not say so in its name, so for a host that
@@ -317,13 +327,23 @@ mod tests {
             let lost = "git@github-lost:o/r.git";
             assert_eq!(repo_of_remote(lost), None);
             assert!(alias_refusal(lost).unwrap().contains("`github-lost`"));
+            // Every host was asked once, however often it was looked up.
+            let asked = std::fs::read_to_string(std::env::var_os(CHILD).unwrap()).unwrap();
+            let asked: Vec<&str> = asked.lines().collect();
+            let mut once = asked.clone();
+            once.sort_unstable();
+            once.dedup();
+            assert_eq!(asked.len(), once.len(), "{asked:?}");
+            assert!(once.contains(&"work"), "{asked:?}");
             return;
         }
         let tmp = tempfile::tempdir().unwrap();
         let ssh = tmp.path().join("ssh");
+        let asked = tmp.path().join("asked");
         std::fs::write(
             &ssh,
             r#"#!/bin/sh
+echo "$2" >> "$TEMPA_FAKE_SSH"
 case "$2" in
   github-work|github.com-work|work) echo 'hostname github.com' ;;
   github-443) echo 'hostname ssh.github.com' ;;
@@ -340,7 +360,7 @@ esac
                 "--exact",
                 "items::tests::an_ssh_alias_is_followed_to_its_host_or_named",
             ])
-            .env(CHILD, "1")
+            .env(CHILD, &asked)
             .env("PATH", format!("{}:{path}", tmp.path().display()))
             .status()
             .unwrap();
