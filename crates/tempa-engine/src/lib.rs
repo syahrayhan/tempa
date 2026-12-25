@@ -44,6 +44,8 @@ pub mod diagnostics;
 mod discover;
 mod engine;
 mod error;
+mod file_copy;
+mod file_link;
 pub mod file_log;
 mod fork;
 mod import;
@@ -136,6 +138,8 @@ pub use devices::{
 };
 pub use engine::{AgentChoice, Engine, StorageStats};
 pub use error::{Error, Result};
+pub use file_copy::copy_file_over;
+pub use file_link::{FileLink, is_web_link, parse_file_link};
 pub use fork::MergeBack;
 pub use import::{ImportableSession, LIST_TIMEOUT};
 pub use interrupted::{InterruptedTurn, continue_prompt};
@@ -176,10 +180,10 @@ pub use schedule::{WorkflowSchedule, WorkflowScheduler};
 pub use scratch::SCRATCH_PROJECT_NAME;
 pub use settings::{
     AppSettings, BrowserAppearance, BrowserLinkTarget, BrowserSearchEngine, CustomProviderConfig,
-    CustomThemeColors, DiffColors, DiffLayout, DiffView, DiffViewScope, InteractionMode,
-    McpServerConfig, PowerProfile, ProjectOrder, ProviderOverride, QuitShortcut, RuntimeMode,
-    SendShortcut, SettleMark, StreamingMode, WORKFLOW_ARGS, WorkflowConfig, is_settled,
-    match_workflow, merge_settings, normalize_trigger, workflows_matching,
+    CustomThemeColors, DiffColors, DiffLayout, DiffView, DiffViewScope, FileViewSettings,
+    InteractionMode, McpServerConfig, PowerProfile, ProjectOrder, ProviderOverride, QuitShortcut,
+    RuntimeMode, SendShortcut, SettleMark, StreamingMode, WORKFLOW_ARGS, WorkflowConfig,
+    is_settled, match_workflow, merge_settings, normalize_trigger, workflows_matching,
 };
 pub use ship::{MAX_CONFLICT_ROUNDS, MAX_FEEDBACK_ROUNDS, MAX_SHIP_FIXES, ShipState, ShipStep};
 pub use side_chat::{SIDE_CHAT_RULES, side_chat_allows, side_chat_mode, side_chat_permission};

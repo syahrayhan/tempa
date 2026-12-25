@@ -2,6 +2,7 @@
 //! native Mermaid diagrams, extracted document text (macOS), bounded tables,
 //! and static notebooks. The owner handles the preview’s events.
 
+mod font;
 mod offline_html;
 mod rich_data;
 mod static_svg;
@@ -28,14 +29,19 @@ use std::time::SystemTime;
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
-    ActiveTheme as _, Disableable as _, Icon, Sizable as _, StyledExt as _,
-    button::ButtonVariants as _, h_flex, text::TextView, v_flex,
+    ActiveTheme as _, Disableable as _, Sizable as _, StyledExt as _,
+    button::ButtonVariants as _,
+    h_flex,
+    input::{Input, InputEvent, InputState},
+    menu::{ContextMenuExt as _, PopupMenuItem},
+    text::TextView,
+    v_flex,
 };
 use gpui_kit::{
-    AnyElement, App, AppContext as _, Context, EventEmitter, Image, ImageFormat,
-    InteractiveElement as _, IntoElement, ParentElement as _, PathPromptOptions, Render,
-    SharedString, StatefulInteractiveElement as _, Styled as _, Task, Window, div, img,
-    prelude::FluentBuilder as _, px,
+    AnyElement, AppContext as _, Context, Entity, Image, ImageFormat, InteractiveElement as _,
+    IntoElement, ParentElement as _, Render, SharedString, StatefulInteractiveElement as _,
+    Styled as _, Subscription, Task, Window, div, img, prelude::FluentBuilder as _, px,
+    uniform_list,
 };
 
 use crate::theme::{self, Palette};
@@ -48,16 +54,6 @@ const TEXT_BYTES: u64 = 128 * 1024;
 const TEXT_LINES: usize = 600;
 /// Zoom factors the image toolbar steps through (1.0 is actual size).
 const ZOOM_STEPS: [f32; 9] = [0.1, 0.25, 0.5, 0.75, 1.0, 1.5, 2.0, 3.0, 4.0];
-/// Events a [`PreviewView`] emits for its owner.
-#[derive(Clone, Debug)]
-pub enum PreviewEvent {
-    Close,
-    /// Insert `@path` into the composer (relative to the root when inside it).
-    MentionFile(String),
-    /// Another file was picked in the view itself.
-    Picked(PathBuf),
-}
-
 /// How a file is previewed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PreviewKind {
@@ -73,44 +69,8 @@ pub enum PreviewKind {
     Notebook,
     Svg,
     Archive,
+    Font,
     Code,
-}
-
-impl PreviewKind {
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Pdf => "PDF",
-            Self::Audio => "Audio",
-            Self::Video => "Video",
-            Self::Image => "Image",
-            Self::Markdown => "Markdown",
-            Self::Html => "HTML",
-            Self::Mermaid => "Mermaid",
-            Self::Document => "Document",
-            Self::Table => "Table",
-            Self::Notebook => "Notebook",
-            Self::Svg => "SVG",
-            Self::Archive => "ZIP",
-            Self::Code => "Code",
-        }
-    }
-
-    fn icon(self) -> IconName {
-        match self {
-            Self::Pdf => IconName::FileText,
-            Self::Audio | Self::Video => IconName::Play,
-            Self::Image => IconName::Image,
-            Self::Markdown => IconName::BookOpen,
-            Self::Html => IconName::Globe,
-            Self::Mermaid => IconName::Network,
-            Self::Document => IconName::FileText,
-            Self::Table => IconName::Columns2,
-            Self::Notebook => IconName::BookOpen,
-            Self::Svg => IconName::Image,
-            Self::Archive => IconName::Archive,
-            Self::Code => IconName::Code,
-        }
-    }
 }
 
 /// Picks the preview for `path` from its extension (case-insensitive).
@@ -131,6 +91,7 @@ pub fn detect_preview_kind(path: &Path) -> PreviewKind {
         "ipynb" => PreviewKind::Notebook,
         "svg" => PreviewKind::Svg,
         "zip" => PreviewKind::Archive,
+        "ttf" | "otf" | "ttc" => PreviewKind::Font,
         _ => PreviewKind::Code,
     }
 }
@@ -160,6 +121,13 @@ enum Content {
         image: Arc<Image>,
         index: usize,
         count: usize,
+        password: native::Password,
+    },
+    /// A PDF that needs its password; `wrong` after one that did not open it.
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    Locked {
+        bytes: Arc<Vec<u8>>,
+        wrong: bool,
     },
     #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     Media {
@@ -190,6 +158,7 @@ enum Content {
     Table(rich_data::Table),
     Notebook(rich_data::Notebook),
     Archive(zip_directory::Archive),
+    Font(font::Font),
     Code(TextBody),
 }
 
@@ -213,6 +182,10 @@ pub struct PreviewView {
     /// Markdown shows its source instead of the rendered text.
     markdown_source: bool,
     mermaid_source: bool,
+    /// The folder of an archive on show, ending in `/`; empty at the top.
+    zip_folder: String,
+    /// Where a locked PDF's password is typed.
+    password: Option<(Entity<InputState>, Subscription)>,
     /// Image zoom factor; `None` fits the image to the panel.
     zoom: Option<f32>,
     /// Result of the last open-in-browser or open-externally action.
@@ -226,8 +199,6 @@ pub struct PreviewView {
     #[cfg(target_os = "macos")]
     player_clock: Option<Task<()>>,
 }
-
-impl EventEmitter<PreviewEvent> for PreviewView {}
 
 impl PreviewView {
     pub fn new(
@@ -246,6 +217,8 @@ impl PreviewView {
             modified: None,
             markdown_source: false,
             mermaid_source: false,
+            zip_folder: String::new(),
+            password: None,
             zoom: None,
             status: None,
             revision: 0,
@@ -274,6 +247,8 @@ impl PreviewView {
             modified: None,
             markdown_source: true,
             mermaid_source: false,
+            zip_folder: String::new(),
+            password: None,
             zoom: None,
             status: None,
             revision: 0,
@@ -345,13 +320,6 @@ impl PreviewView {
         }
     }
 
-    pub(crate) fn file_name(&self) -> Option<SharedString> {
-        let name = self.path.as_ref()?.file_name()?;
-        Some(name.to_string_lossy().into_owned().into())
-    }
-
-    /// Previews `path` (relative paths resolve against the root). The file is read on
-    /// the background executor; a newer open drops this answer.
     pub fn open_file(&mut self, path: PathBuf, cx: &mut Context<Self>) {
         #[cfg(target_os = "macos")]
         self.stop_attachment_audio(cx);
@@ -367,13 +335,23 @@ impl PreviewView {
         self.file_size = None;
         self.zoom = None;
         self.mermaid_source = false;
+        self.zip_folder.clear();
+        self.password = None;
         self.status = None;
         self.pdf_loading = false;
         self.revision += 1;
         let revision = self.revision;
+        let (text, added) = (cx.text_system().clone(), font::added(cx));
         self._load_task = cx.spawn(async move |this, cx| {
             let (modified, (size, content)) = cx
-                .background_spawn(async move { (modified(&path), load(&path, kind)) })
+                .background_spawn(async move {
+                    let modified = modified(&path);
+                    let (size, mut content) = load(&path, kind);
+                    if let Content::Font(font) = &mut content {
+                        font::register(font, &text, &added);
+                    }
+                    (modified, (size, content))
+                })
                 .await;
             let _ = this.update(cx, |this, cx| {
                 if this.revision == revision {
@@ -405,38 +383,6 @@ impl PreviewView {
             });
         })
         .detach();
-    }
-
-    fn pick_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let paths = cx.prompt_for_paths(PathPromptOptions {
-            files: true,
-            directories: false,
-            multiple: false,
-            prompt: Some("Preview".into()),
-        });
-        cx.spawn_in(window, async move |this, cx| {
-            let Ok(Ok(Some(paths))) = paths.await else {
-                return;
-            };
-            let Some(path) = paths.into_iter().next() else {
-                return;
-            };
-            let _ = this.update(cx, |this, cx| {
-                this.open_file(path.clone(), cx);
-                cx.emit(PreviewEvent::Picked(path));
-            });
-        })
-        .detach();
-    }
-
-    /// `path` relative to the root with `/` separators, or the full path outside it.
-    fn mention_path(&self) -> Option<String> {
-        if matches!(self.kind, PreviewKind::Html | PreviewKind::Mermaid) {
-            return None;
-        }
-        let path = self.path.as_ref()?;
-        let shown = path.strip_prefix(&self.root).unwrap_or(path);
-        Some(shown.to_string_lossy().replace('\\', "/"))
     }
 
     /// Opens the file with the system handler and reports the outcome in the toolbar.
@@ -480,109 +426,22 @@ impl PreviewView {
         cx.notify();
     }
 
-    fn render_header(&self, palette: Palette, cx: &mut Context<Self>) -> AnyElement {
-        let name = self
-            .path
-            .as_ref()
-            .and_then(|p| p.file_name())
-            .map(|n| n.to_string_lossy().into_owned())
-            .unwrap_or_else(|| "No file open".to_string());
-        let has_file = self.path.is_some();
-        theme::layout::panel_header(cx)
-            .gap_2()
-            .child(
-                Button::new("preview-back")
-                    .ghost()
-                    .small()
-                    .icon(IconName::ArrowLeft)
-                    .tooltip("Back")
-                    .on_click(cx.listener(|_, _, _, cx| cx.emit(PreviewEvent::Close))),
-            )
-            .child(
-                h_flex()
-                    .flex_1()
-                    .min_w_0()
-                    .items_center()
-                    .gap_2()
-                    .child(
-                        Icon::new(self.kind.icon())
-                            .small()
-                            .flex_none()
-                            .text_color(palette.file),
-                    )
-                    .child(
-                        div()
-                            .min_w_0()
-                            .text_sm()
-                            .font_medium()
-                            .truncate()
-                            .child(name),
-                    )
-                    .child(
-                        div()
-                            .flex_none()
-                            .px_1p5()
-                            .rounded(cx.theme().radius)
-                            .bg(palette.accent_surface)
-                            .text_xs()
-                            .text_color(palette.accent)
-                            .child(self.kind.label()),
-                    ),
-            )
-            .child(
-                Button::new("preview-pick")
-                    .ghost()
-                    .small()
-                    .icon(IconName::FolderOpen)
-                    .label("Open file\u{2026}")
-                    .on_click(cx.listener(|this, _, window, cx| this.pick_file(window, cx))),
-            )
-            .when(self.kind != PreviewKind::Html, |header| {
-                header.child(
-                    Button::new("preview-mention")
-                        .ghost()
-                        .small()
-                        .icon(IconName::AtSign)
-                        .label("Mention @file")
-                        .disabled(!has_file)
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            if let Some(path) = this.mention_path() {
-                                cx.emit(PreviewEvent::MentionFile(path));
-                            }
-                        })),
-                )
-            })
-            .when(
-                !matches!(
-                    self.kind,
-                    PreviewKind::Html
-                        | PreviewKind::Table
-                        | PreviewKind::Notebook
-                        | PreviewKind::Svg
-                        | PreviewKind::Archive
-                        | PreviewKind::Mermaid
-                ),
-                |header| {
-                    header.child(
-                        Button::new("preview-external")
-                            .ghost()
-                            .small()
-                            .icon(IconName::ExternalLink)
-                            .label("Open externally")
-                            .disabled(!has_file)
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.open_system("Opened with the system viewer", cx)
-                            })),
-                    )
-                },
-            )
-            .into_any_element()
-    }
-
     /// The per-kind action row: zoom, Markdown mode, browser hand-offs and file facts.
     fn render_toolbar(&self, palette: Palette, cx: &mut Context<Self>) -> Option<AnyElement> {
+        // Only the controls of the content: the rest is in the file surface's header.
+        let controls = match &self.content {
+            Content::Pdf { .. } | Content::Media { .. } | Content::Image { .. } => true,
+            #[cfg(target_os = "macos")]
+            Content::Wav(_) => true,
+            _ => false,
+        };
+        if !self.attachment && !controls {
+            return None;
+        }
         let mut bar = h_flex()
             .items_center()
+            // Beside the tree the pane is narrow: the last controls go below.
+            .flex_wrap()
             .gap_2()
             .min_h(theme::layout::subbar_h())
             .px_4()
@@ -793,7 +652,9 @@ impl PreviewView {
             | Content::Table(_)
             | Content::Notebook(_)
             | Content::Archive(_)
+            | Content::Font(_)
             | Content::Code(_)
+            | Content::Locked { .. }
             | Content::Loading
             | Content::Failed(_) => {}
         }
@@ -862,8 +723,12 @@ impl PreviewView {
             }
             Content::Notebook(notebook) => parts.push(format!("{} cells", notebook.total_cells)),
             Content::Archive(archive) => parts.push(format!("{} entries", archive.total)),
-            Content::Html(_) | Content::Document { .. } | Content::Loading | Content::Failed(_) => {
-            }
+            Content::Html(_)
+            | Content::Document { .. }
+            | Content::Font(_)
+            | Content::Locked { .. }
+            | Content::Loading
+            | Content::Failed(_) => {}
         }
         if !matches!(self.content, Content::Loading | Content::Failed(_)) {
             parts.extend(self.file_size.map(human_size));
@@ -921,10 +786,22 @@ impl PreviewView {
                 if self.markdown_source {
                     render_lines(body, palette, mono)
                 } else {
+                    let owner = cx.weak_entity();
                     v_flex()
+                        .id("preview-markdown-body")
+                        .test_support()
                         .p_6()
                         .child(
-                            TextView::markdown("preview-markdown", source.clone()).selectable(true),
+                            TextView::markdown("preview-markdown", source.clone())
+                                .selectable(true)
+                                .on_link_click(move |url, _, _, cx| {
+                                    if let Err(reason) = crate::links::open_url(url, cx) {
+                                        let _ = owner.update(cx, |this, cx| {
+                                            this.status = Some(reason);
+                                            cx.notify();
+                                        });
+                                    }
+                                }),
                         )
                         .when(body.truncated, |this| this.child(truncated_note(palette)))
                         .into_any_element()
@@ -971,7 +848,11 @@ impl PreviewView {
             },
             Content::Table(table) => rich_data::render_table(table, palette, mono, cx),
             Content::Notebook(notebook) => rich_data::render_notebook(notebook, palette, mono, cx),
-            Content::Archive(archive) => render_archive(archive, palette, mono, cx),
+            Content::Font(font) => font::render(font, palette),
+            Content::Locked { wrong, .. } => self.render_locked(*wrong, palette, cx),
+            Content::Archive(archive) => {
+                render_archive(archive, &self.zip_folder, palette, mono, cx)
+            }
             Content::Document { body, meta, note } => v_flex()
                 .p_6()
                 .gap_3()
@@ -1021,114 +902,250 @@ impl PreviewView {
     }
 }
 
+impl PreviewView {
+    fn render_locked(&self, wrong: bool, palette: Palette, cx: &mut Context<Self>) -> AnyElement {
+        use gpui_kit::base::TestSupportExt as _;
+        v_flex()
+            .id("preview-pdf-locked")
+            .test_support()
+            .items_center()
+            .p_6()
+            .gap_2()
+            .text_sm()
+            .child("This PDF needs a password.")
+            .when(wrong, |this| {
+                this.child(
+                    div()
+                        .text_color(palette.warning)
+                        .child("That password did not open it."),
+                )
+            })
+            .children(self.password.as_ref().map(|(input, _)| {
+                let typed = input.clone();
+                h_flex()
+                    .gap_2()
+                    .child(div().w(px(220.)).child(Input::new(input).small()))
+                    .child(
+                        Button::new("preview-pdf-unlock")
+                            .primary()
+                            .small()
+                            .label("Unlock")
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                let typed = typed.read(cx).value().to_string();
+                                this.unlock_pdf(&typed, cx)
+                            })),
+                    )
+            }))
+            .into_any_element()
+    }
+}
+
+impl PreviewView {
+    fn copy_file(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        let copied = crate::file_clipboard::copy_file(path, cx);
+        cx.spawn(async move |this, cx| {
+            if let Err(error) = copied.await {
+                let _ = this.update(cx, |this, cx| {
+                    this.status = Some(format!("Can't copy the file: {error}"));
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+}
+
 impl Render for PreviewView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if matches!(self.content, Content::Locked { .. }) && self.password.is_none() {
+            let input = cx.new(|cx| {
+                InputState::new(window, cx)
+                    .placeholder("Password")
+                    .masked(true)
+            });
+            let entered = cx.subscribe(&input, |this, input, event: &InputEvent, cx| {
+                if matches!(event, InputEvent::PressEnter { .. }) {
+                    let typed = input.read(cx).value().to_string();
+                    this.unlock_pdf(&typed, cx)
+                }
+            });
+            self.password = Some((input, entered));
+        }
         let palette = theme::palette(cx);
-        let header = (!self.attachment).then(|| self.render_header(palette, cx));
         let toolbar = self.render_toolbar(palette, cx);
         let body = self.render_body(palette, cx);
+        let preview = div()
+            .id("preview-body")
+            .flex_1()
+            .min_h_0()
+            .overflow_scroll()
+            .child(body);
+        // A picture, a sound, a video or a PDF can be copied as the file it is.
+        let media = matches!(
+            self.content,
+            Content::Image { .. } | Content::Media { .. } | Content::Pdf { .. }
+        );
+        let preview = match self.path.clone().filter(|_| media && !self.attachment) {
+            Some(path) => {
+                let owner = cx.weak_entity();
+                preview
+                    .context_menu(move |menu, _, _| {
+                        let (owner, path) = (owner.clone(), path.clone());
+                        menu.item(PopupMenuItem::new("Copy file").on_click(move |_, _, cx| {
+                            let path = path.clone();
+                            let _ = owner.update(cx, |this, cx| this.copy_file(path, cx));
+                        }))
+                    })
+                    .into_any_element()
+            }
+            None => preview.into_any_element(),
+        };
         v_flex()
             .size_full()
             .min_h_0()
             .bg(cx.theme().background)
-            .children(header)
             .children(toolbar)
-            .child(
-                div()
-                    .id("preview-body")
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_scroll()
-                    .child(body),
-            )
+            .child(preview)
     }
 }
 
+/// One folder of an archive at a time, from its names alone.
 fn render_archive(
     archive: &zip_directory::Archive,
+    folder: &str,
     palette: Palette,
     mono: SharedString,
-    cx: &App,
+    cx: &mut Context<PreviewView>,
 ) -> AnyElement {
     use gpui_kit::base::TestSupportExt as _;
     let border = cx.theme().border;
-    let size_cell = |text: String| {
+    let (folders, files) = zip_directory::children(&archive.entries, folder);
+    // Rows are a folder's name, or a file's place in the archive's list.
+    let rows: Vec<Result<usize, String>> = folders
+        .into_iter()
+        .map(|name| Err(name.to_string()))
+        .chain(files.into_iter().filter_map(|file| {
+            let at = archive
+                .entries
+                .iter()
+                .position(|entry| std::ptr::eq(entry, file))?;
+            Some(Ok(at))
+        }))
+        .collect();
+    let size_cell = move |text: String| {
         div()
-            .w(px(96.))
+            .w(px(80.))
             .flex_none()
             .text_right()
             .text_color(palette.text_secondary)
             .child(text)
     };
+    let parent = folder
+        .trim_end_matches('/')
+        .rsplit_once('/')
+        .map_or(String::new(), |(parent, _)| format!("{parent}/"));
+    let inside = folder.to_string();
+    let count = rows.len();
+    let list = uniform_list(
+        "preview-archive-rows",
+        count,
+        cx.processor(
+            move |this: &mut PreviewView, range: std::ops::Range<usize>, _, cx| {
+                let Content::Archive(archive) = &this.content else {
+                    return Vec::new();
+                };
+                range
+                    .filter_map(|ix| Some((ix, rows.get(ix)?)))
+                    .map(|(ix, row)| {
+                        let base = h_flex()
+                            .id(("preview-archive-row", ix))
+                            .w_full()
+                            .gap_2()
+                            .px_3()
+                            .py_1()
+                            .border_b_1()
+                            .border_color(border);
+                        let name = |name: String| {
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .font_family(mono.clone())
+                                .child(name)
+                        };
+                        match row {
+                            Err(folder) => {
+                                let target = format!("{inside}{folder}/");
+                                base.cursor_pointer()
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.zip_folder = target.clone();
+                                        cx.notify();
+                                    }))
+                                    .child(name(format!("{folder}/")))
+                            }
+                            Ok(at) => {
+                                let entry = &archive.entries[*at];
+                                let shown = entry.name.strip_prefix(&inside).unwrap_or(&entry.name);
+                                base.child(name(shown.to_string()))
+                                    .when(entry.encrypted, |row| {
+                                        row.child(
+                                            div().text_color(palette.warning).child("Encrypted"),
+                                        )
+                                    })
+                                    .child(size_cell(human_size(u64::from(entry.packed))))
+                                    .child(size_cell(human_size(u64::from(entry.unpacked))))
+                            }
+                        }
+                    })
+                    .collect()
+            },
+        ),
+    )
+    .flex_1()
+    .min_h_0();
     v_flex()
         .id("preview-archive-list")
         .test_support()
-        .p_4()
-        .gap_2()
+        .size_full()
         .text_xs()
         .child(
             div()
+                .flex_none()
+                .px_3()
+                .py_1()
                 .text_color(palette.text_secondary)
                 .child("ZIP directory · contents aren’t opened or extracted"),
         )
         .when(archive.entries.is_empty(), |this| {
-            this.child(div().child("This archive is empty."))
+            this.child(div().px_3().child("This archive is empty."))
         })
         .when(archive.total > archive.entries.len(), |this| {
-            this.child(div().text_color(palette.warning).child(format!(
+            this.child(div().px_3().text_color(palette.warning).child(format!(
                 "Showing the first {} of {} entries.",
                 archive.entries.len(),
                 archive.total
             )))
         })
-        .when(!archive.entries.is_empty(), |this| {
+        .when(!folder.is_empty(), |this| {
             this.child(
-                v_flex()
-                    .min_w(px(420.))
-                    .border_1()
-                    .border_color(border)
+                h_flex()
+                    .flex_none()
+                    .gap_2()
+                    .px_3()
                     .child(
-                        h_flex()
-                            .p_2()
-                            .gap_2()
-                            .bg(palette.surface)
-                            .child(div().flex_1().min_w_0().child("Entry"))
-                            .child(size_cell("Packed".into()))
-                            .child(size_cell("Unpacked".into())),
+                        Button::new("preview-archive-up")
+                            .ghost()
+                            .xsmall()
+                            .label("Up")
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.zip_folder = parent.clone();
+                                cx.notify();
+                            })),
                     )
-                    .children(archive.entries.iter().map(|entry| {
-                        h_flex()
-                            .items_start()
-                            .border_t_1()
-                            .border_color(border)
-                            .p_2()
-                            .gap_2()
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .font_family(mono.clone())
-                                    .whitespace_normal()
-                                    .child(entry.name.clone())
-                                    .when(entry.encrypted, |name| {
-                                        name.child(
-                                            div().text_color(palette.warning).child("Encrypted"),
-                                        )
-                                    }),
-                            )
-                            .child(size_cell(if entry.directory {
-                                "Folder".into()
-                            } else {
-                                human_size(u64::from(entry.packed))
-                            }))
-                            .child(size_cell(if entry.directory {
-                                "—".into()
-                            } else {
-                                human_size(u64::from(entry.unpacked))
-                            }))
-                    })),
+                    .child(div().truncate().child(folder.to_string())),
             )
         })
+        .child(list)
         .into_any_element()
 }
 
@@ -1243,9 +1260,11 @@ pub(crate) fn attachment_kind(path: &Path) -> Option<PreviewKind> {
     match detect_preview_kind(path) {
         #[cfg(target_os = "macos")]
         PreviewKind::Audio if extension(path) == "wav" => Some(PreviewKind::Audio),
-        PreviewKind::Image | PreviewKind::Audio | PreviewKind::Video | PreviewKind::Document => {
-            None
-        }
+        PreviewKind::Image
+        | PreviewKind::Audio
+        | PreviewKind::Video
+        | PreviewKind::Document
+        | PreviewKind::Font => None,
         kind => Some(kind),
     }
 }
@@ -1303,6 +1322,7 @@ fn load_bound(
             dims: Some(dims),
         }),
         PreviewKind::Archive => zip_directory::load(file).map(Content::Archive),
+        PreviewKind::Font => font::load(file).map(Content::Font),
         PreviewKind::Code => {
             read_text(file).map(|(text, cut)| Content::Code(text_body(&text, cut)))
         }
@@ -1791,6 +1811,48 @@ mod tests {
     }
 
     #[gpui_kit::test]
+    fn a_link_in_a_file_does_not_start_what_it_names(cx: &mut gpui_kit::TestAppContext) {
+        use gpui_kit::test::TestWindowExt as _;
+        cx.update(gpui_kit::init);
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("notes.md");
+        std::fs::write(
+            &path,
+            "[open the calculator now](file:///Applications/Calculator.app/)",
+        )
+        .unwrap();
+        let (root, file) = (folder.path().to_path_buf(), path.clone());
+        let window = cx.add_window(|window, cx| PreviewView::new(root, Some(file), window, cx));
+        cx.run_until_parked();
+        // The text is parsed after the frame that first draws it.
+        for _ in 0..2 {
+            cx.update_window(window.into(), |_, window, cx| window.render_frame(cx))
+                .unwrap();
+            cx.run_until_parked();
+        }
+        // Not through the view: the click itself updates it.
+        cx.update_window(window.into(), |_, window, cx| {
+            window.click_at(
+                "preview-markdown-body",
+                gpui_kit::point(gpui_kit::px(48.), gpui_kit::px(34.)),
+                cx,
+            );
+        })
+        .unwrap();
+        cx.run_until_parked();
+        assert_eq!(cx.opened_url(), None);
+        window
+            .update(cx, |view, _, _| {
+                let status = view.status.clone().unwrap_or_default();
+                assert!(
+                    status.starts_with("Not opened"),
+                    "the click lands: {status:?}"
+                );
+            })
+            .unwrap();
+    }
+
+    #[gpui_kit::test]
     fn a_changed_file_is_read_again(cx: &mut gpui_kit::TestAppContext) {
         cx.update(gpui_kit::init);
         let folder = tempfile::tempdir().unwrap();
@@ -1868,8 +1930,13 @@ mod tests {
             window.click("toggle-right-panel", cx);
             window.render_frame(cx);
             window.click("surface-files", cx);
+        })
+        .unwrap();
+        // The tree is listed off the UI thread.
+        cx.run_until_parked();
+        cx.update_window(frame.into(), |_, window, cx| {
+            window.render_frame(cx);
             window.click("file-row-example.html", cx);
-            window.click("file-preview", cx);
         })
         .unwrap();
         cx.run_until_parked();
@@ -1907,21 +1974,26 @@ mod tests {
                 assert!(window.try_find(action).is_none(), "{action}");
             }
             assert!(checked.store().list_runs(&thread.id).unwrap().is_empty());
-            window.click("preview-back", cx);
         })
         .unwrap();
         cx.update_window(frame.into(), |_, window, cx| {
             window.render_frame(cx);
             window.click("file-row-example.md", cx);
-            window.click("file-preview", cx);
+            window.render_frame(cx);
+            window.click("file-rendered", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        // The frame that creates the drawn view; its file is read after it.
+        cx.update_window(frame.into(), |_, window, cx| {
+            window.render_frame(cx);
         })
         .unwrap();
         cx.run_until_parked();
         cx.update_window(frame.into(), |_, window, cx| {
             window.render_frame(cx);
-            assert!(window.find("preview-md-rendered").visible());
-            assert!(window.find("preview-external").visible());
-            assert!(window.find("preview-mention").visible());
+            assert!(window.find("preview-markdown-body").visible());
+            assert!(window.find("file-open-in").visible());
         })
         .unwrap();
     }
@@ -1966,8 +2038,13 @@ mod tests {
             window.click("toggle-right-panel", cx);
             window.render_frame(cx);
             window.click("surface-files", cx);
+        })
+        .unwrap();
+        // The tree is listed off the UI thread.
+        cx.run_until_parked();
+        cx.update_window(frame.into(), |_, window, cx| {
+            window.render_frame(cx);
             window.click("file-row-example.csv", cx);
-            window.click("file-preview", cx);
         })
         .unwrap();
         cx.run_until_parked();
@@ -1975,13 +2052,11 @@ mod tests {
             window.render_frame(cx);
             assert!(window.find("preview-data-table").visible());
             assert!(window.try_find("preview-external").is_none());
-            window.click("preview-back", cx);
         })
         .unwrap();
         cx.update_window(frame.into(), |_, window, cx| {
             window.render_frame(cx);
             window.click("file-row-example.ipynb", cx);
-            window.click("file-preview", cx);
         })
         .unwrap();
         cx.run_until_parked();
@@ -2052,8 +2127,13 @@ mod tests {
             window.click("toggle-right-panel", cx);
             window.render_frame(cx);
             window.click("surface-files", cx);
+        })
+        .unwrap();
+        // The tree is listed off the UI thread.
+        cx.run_until_parked();
+        cx.update_window(frame.into(), |_, window, cx| {
+            window.render_frame(cx);
             window.click("file-row-example.svg", cx);
-            window.click("file-preview", cx);
         })
         .unwrap();
         cx.run_until_parked();
@@ -2061,13 +2141,11 @@ mod tests {
             window.render_frame(cx);
             assert!(window.find("preview-zoom-fit").visible());
             assert!(window.try_find("preview-external").is_none());
-            window.click("preview-back", cx);
         })
         .unwrap();
         cx.update_window(frame.into(), |_, window, cx| {
             window.render_frame(cx);
             window.click("file-row-example.zip", cx);
-            window.click("file-preview", cx);
         })
         .unwrap();
         cx.run_until_parked();
@@ -2130,8 +2208,13 @@ mod tests {
             window.click("toggle-right-panel", cx);
             window.render_frame(cx);
             window.click("surface-files", cx);
+        })
+        .unwrap();
+        // The tree is listed off the UI thread.
+        cx.run_until_parked();
+        cx.update_window(frame.into(), |_, window, cx| {
+            window.render_frame(cx);
             window.click("file-row-flow.mmd", cx);
-            window.click("file-preview", cx);
         })
         .unwrap();
         cx.run_until_parked();
@@ -2147,20 +2230,37 @@ mod tests {
             assert!(window.find("preview-mermaid-edge-1").visible());
             assert!(window.try_find("preview-mermaid-browser").is_none());
             assert!(window.try_find("preview-external").is_none());
-            window.click("preview-mermaid-source", cx);
+            // The file surface's toggle shows the source in the editor, and back.
+            window.click("file-rendered", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(frame.into(), |_, window, cx| {
             window.render_frame(cx);
-            assert!(window.find("preview-mermaid-source-body").visible());
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(frame.into(), |_, window, cx| {
+            window.render_frame(cx);
+            assert!(window.find("file-edit-save").visible());
             assert!(window.try_find("preview-mermaid-diagram").is_none());
-            window.click("preview-mermaid-rendered", cx);
+            window.click("file-rendered", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(frame.into(), |_, window, cx| {
+            window.render_frame(cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(frame.into(), |_, window, cx| {
             window.render_frame(cx);
             assert!(window.find("preview-mermaid-diagram").visible());
-            window.click("preview-back", cx);
         })
         .unwrap();
         cx.update_window(frame.into(), |_, window, cx| {
             window.render_frame(cx);
             window.click("file-row-sequence.mmd", cx);
-            window.click("file-preview", cx);
         })
         .unwrap();
         cx.run_until_parked();
@@ -2178,13 +2278,11 @@ mod tests {
             assert!(request.visible() && note.visible() && reply.visible());
             assert!(request.bounds().origin.y < note.bounds().origin.y);
             assert!(note.bounds().origin.y < reply.bounds().origin.y);
-            window.click("preview-back", cx);
         })
         .unwrap();
         cx.update_window(frame.into(), |_, window, cx| {
             window.render_frame(cx);
             window.click("file-row-messages.mermaid", cx);
-            window.click("file-preview", cx);
         })
         .unwrap();
         cx.run_until_parked();

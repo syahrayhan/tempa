@@ -277,7 +277,7 @@ impl Workspace {
                     Ok(Some(url)) => {
                         this.notice = Some(format!("Pull request created: {url}").into());
                         if this.settings.open_pr_in_browser {
-                            cx.open_url(&url);
+                            let _ = crate::links::open_url(&url, cx);
                         }
                     }
                     Ok(None) => this.notice = Some("Pushed.".into()),

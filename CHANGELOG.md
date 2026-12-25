@@ -41,6 +41,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The agent's own slash commands in the composer, a `$` skill picker, Claude's auto-compact window, and Codex sign-in with an API key.
 - Diff: compare the whole branch with a base you pick, only what is not committed, the latest or any earlier turn, or one commit. Every file is stacked under a header that folds, with a file tree beside it, find in diff, and buttons for layout, line wrapping, whitespace and test files. The scope, layout, tree and test choice are remembered.
 - Comment on diff or file lines and send all comments in one message.
+- Files show as one surface with a tree, breadcrumbs and a tab per file.
+- CSV, ZIP folders, fonts, large text and password-protected PDFs preview in place.
+- File links in replies open the file at its line; a right click offers Copy file.
+- Files outside the workspace open read only.
+- The file tree works from the keyboard, with its row menu on `Shift+F10`, and renamed files keep their tabs and unsent comments.
 - File edits save automatically; if the file changed on disk, you choose which version to keep. Kept copies can be copied or deleted under "Recovered edits".
 - One "Add project" dialog: open a folder, clone a repository from a URL in the background, or start a new project from a name, with a private GitHub repository if you want one.
 - Publish a local repository to GitHub, and find and link the repositories inside a project folder.
@@ -104,6 +109,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - CI runs `cargo clippy` and `cargo test` with `--locked`.
 
 ### Fixed
+- Only web and mail links open outside Tempa.
+- Downloading a file onto itself no longer empties it, and a replaced file keeps its permissions.
 - Saving a provider form no longer overwrites what another window saved, loses a row typed meanwhile or saves for a removed provider.
 - Search results and arrow keys scroll to the right place on the Providers page.
 - Rewind no longer restores files from another folder, and the diff lists only the checkpoints of its own folder.
