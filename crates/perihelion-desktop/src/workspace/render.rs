@@ -2009,7 +2009,7 @@ mod motion_tests {
             assert!(window.try_find("dismiss-notice").is_none());
             assert!(ws.read(app).notice.is_none());
 
-            crate::motion::alert(window, app, |alert, _, _| {
+            crate::dialogs::alert(window, app, |alert, _, _| {
                 alert.title("Motion confirmation fixture").confirm()
             });
             window.render_frame(app);

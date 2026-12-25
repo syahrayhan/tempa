@@ -91,7 +91,7 @@ impl SettingsView {
                     return this.change_usage(cx, |usage| usage.retention_days = days);
                 }
                 let view = cx.weak_entity();
-                crate::motion::alert(window, cx, move |alert, _, _| {
+                crate::dialogs::alert(window, cx, move |alert, _, _| {
                     let view = view.clone();
                     alert
                         .title("Delete older usage history?")
@@ -99,12 +99,9 @@ impl SettingsView {
                             "Usage from before the last {days} days is deleted and can't be \
                              brought back."
                         ))
-                        .button_props(
-                            DialogButtonProps::default()
-                                .ok_text("Delete older history")
-                                .ok_variant(ButtonVariant::Danger)
-                                .show_cancel(true),
-                        )
+                        .ok_text("Delete older history")
+                        .ok_variant(ButtonVariant::Danger)
+                        .confirm()
                         .on_ok(move |_, _, cx| {
                             let _ = view.update(cx, |this, cx| {
                                 this.change_usage(cx, |usage| usage.retention_days = days)

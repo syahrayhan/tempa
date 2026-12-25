@@ -190,11 +190,8 @@ impl Workspace {
             })
             .detach();
         });
-        window.open_dialog(cx, move |dialog, window, _| {
-            dialog
-                .title("Project defaults")
-                .w((window.viewport_size().width - px(42.)).clamp(px(268.), px(510.)))
-                .child(editor.clone())
+        crate::dialogs::form(window, cx, move |form, _, _| {
+            form.title("Project defaults").child(editor.clone())
         });
     }
 }
@@ -443,12 +440,10 @@ impl Render for Editor {
                     .child(options),
             )
             .child(
-                h_flex()
-                    .justify_end()
-                    .gap_2()
+                crate::dialogs::form_footer(cx)
                     .child(
                         Button::new("cancel-project-defaults")
-                            .ghost()
+                            .outline()
                             .label("Cancel")
                             .on_click(|_, window, cx| window.close_dialog(cx)),
                     )

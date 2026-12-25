@@ -65,12 +65,10 @@ impl Render for MoveForm {
                     .children(choices),
             )
             .child(
-                h_flex()
-                    .gap_2()
-                    .justify_end()
+                crate::dialogs::form_footer(cx)
                     .child(
                         Button::new("move-cancel")
-                            .ghost()
+                            .outline()
                             .label("Cancel")
                             .on_click(|_, window, cx| window.close_dialog(cx)),
                     )
@@ -156,12 +154,11 @@ impl Workspace {
             target: chosen.filter(|chosen| choices.iter().any(|(id, _)| id == chosen)),
             choices,
         };
-        let form = cx.new(|_| form);
-        window.open_dialog(cx, move |dialog, window, _| {
-            dialog
-                .title("Move thread to project")
-                .w((window.viewport_size().width - px(42.)).clamp(px(268.), px(440.)))
-                .child(form.clone())
+        let view = cx.new(|_| form);
+        crate::dialogs::form(window, cx, move |form, _, _| {
+            form.title("Move thread to project")
+                .width(px(448.))
+                .child(view.clone())
         });
     }
 

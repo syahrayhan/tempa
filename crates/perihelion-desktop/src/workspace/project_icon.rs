@@ -218,7 +218,6 @@ impl Render for IconEditor {
         };
         v_flex()
             .gap_3()
-            .child(hint("Choose an emoji, monogram, or image."))
             .child(
                 h_flex()
                     .gap_1()
@@ -233,9 +232,7 @@ impl Render for IconEditor {
                     .map(|error| div().text_xs().text_color(cx.theme().danger).child(error)),
             )
             .child(
-                h_flex()
-                    .gap_2()
-                    .justify_end()
+                crate::dialogs::form_footer(cx)
                     .when(self.chosen, |row| {
                         row.child(
                             Button::new("icon-reset")
@@ -249,7 +246,7 @@ impl Render for IconEditor {
                     })
                     .child(
                         Button::new("icon-cancel")
-                            .ghost()
+                            .outline()
                             .label("Cancel")
                             .on_click(|_, window, cx| window.close_dialog(cx)),
                     )
@@ -314,10 +311,10 @@ impl Workspace {
             chosen,
             error: None,
         });
-        window.open_dialog(cx, move |dialog, window, _| {
-            dialog
-                .title("Choose project icon")
-                .w((window.viewport_size().width - px(42.)).clamp(px(268.), px(420.)))
+        crate::dialogs::form(window, cx, move |form, _, _| {
+            form.title("Choose project icon")
+                .description("Choose an emoji, monogram, or image.")
+                .width(px(448.))
                 .child(editor.clone())
         });
     }

@@ -427,7 +427,7 @@ impl Workspace {
         }
         let (label, shell) = (self.terminal_label(ix, shell, cx), shell.entity_id());
         let owner = cx.entity().downgrade();
-        crate::motion::alert(window, cx, move |alert, _, _| {
+        crate::dialogs::alert(window, cx, move |alert, _, _| {
             let owner = owner.clone();
             alert
                 .title(format!("Close terminal “{label}”?"))

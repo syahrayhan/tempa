@@ -806,7 +806,7 @@ impl SettingsView {
         };
         let title = format!("Remove “{}”?", theme.name);
         let owner = cx.entity().downgrade();
-        crate::motion::alert(window, cx, move |alert, _, _| {
+        crate::dialogs::alert(window, cx, move |alert, _, _| {
             let (owner, id) = (owner.clone(), id.clone());
             alert
                 .title(title.clone())

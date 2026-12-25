@@ -3,7 +3,7 @@
 
 use std::path::PathBuf;
 
-use gpui_kit::{component::button::ButtonVariant, component::dialog::DialogButtonProps};
+use gpui_kit::component::button::ButtonVariant;
 use perihelion_engine::{ResetCredits, ResetTarget};
 
 use super::*;
@@ -116,18 +116,14 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let owner = cx.entity().downgrade();
-        crate::motion::alert(window, cx, move |alert, _, _| {
+        crate::dialogs::alert(window, cx, move |alert, _, _| {
             let (owner, target) = (owner.clone(), choice.target.clone());
             alert
                 .title(format!("Use a reset credit for {login}?"))
                 .description(choice.confirm.clone())
-                .button_props(
-                    DialogButtonProps::default()
-                        .show_cancel(true)
-                        .cancel_text("Cancel")
-                        .ok_text("Use credit")
-                        .ok_variant(ButtonVariant::Primary),
-                )
+                .confirm()
+                .ok_text("Use credit")
+                .ok_variant(ButtonVariant::Primary)
                 .on_ok(move |_, _, cx| {
                     let _ = owner.update(cx, |this, cx| this.spend_reset(target.clone(), cx));
                     true
@@ -427,17 +423,9 @@ mod tests {
         assert!(spent.lock().unwrap().is_empty(), "nothing before the yes");
         cx.update_window(window.into(), |_, w, app| {
             w.render_frame(app);
-            let asked = w
-                .find_all("dialog")
-                .into_iter()
-                .chain(w.find_all("surface"));
-            let asked: Vec<_> = asked.chain(w.find_all("dialog-1")).collect();
-            assert!(
-                asked
-                    .iter()
-                    .filter_map(|element| element.label())
-                    .any(|label| label == "Use a reset credit for Codex · Hub?"),
-                "{asked:?}"
+            assert_eq!(
+                w.find("question").label().as_deref(),
+                Some("Use a reset credit for Codex · Hub?")
             );
         })
         .unwrap();

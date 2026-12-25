@@ -93,12 +93,10 @@ impl Render for PublishForm {
                     .map(|error| div().text_xs().text_color(cx.theme().danger).child(error)),
             )
             .child(
-                h_flex()
-                    .gap_2()
-                    .justify_end()
+                crate::dialogs::form_footer(cx)
                     .child(
                         Button::new("publish-cancel")
-                            .ghost()
+                            .outline()
                             .label("Cancel")
                             .on_click(|_, window, cx| window.close_dialog(cx)),
                     )
@@ -154,10 +152,10 @@ impl Workspace {
                 _subscription: subscription,
             }
         });
-        window.open_dialog(cx, move |dialog, window, _| {
+        crate::dialogs::form(window, cx, move |dialog, _, _| {
             dialog
                 .title("Publish repository")
-                .w((window.viewport_size().width - px(42.)).clamp(px(268.), px(440.)))
+                .width(px(448.))
                 .child(form.clone())
         });
     }

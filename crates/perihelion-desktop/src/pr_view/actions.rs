@@ -909,7 +909,7 @@ impl PrView {
         };
         let repository = detail.repository.path.clone();
         let owner = cx.entity().downgrade();
-        crate::motion::alert(window, cx, move |alert, _, _| {
+        crate::dialogs::alert(window, cx, move |alert, _, _| {
             let owner = owner.clone();
             let name = branch.clone();
             alert

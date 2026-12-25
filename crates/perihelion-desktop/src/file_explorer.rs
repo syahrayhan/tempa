@@ -955,7 +955,7 @@ impl FileExplorerView {
     fn confirm_delete(&mut self, rel: String, window: &mut Window, cx: &mut Context<Self>) {
         let root = self.root.clone();
         let owner = cx.entity().downgrade();
-        crate::motion::alert(window, cx, move |alert, _, _| {
+        crate::dialogs::alert(window, cx, move |alert, _, _| {
             let owner = owner.clone();
             let rel = rel.clone();
             let root = root.clone();

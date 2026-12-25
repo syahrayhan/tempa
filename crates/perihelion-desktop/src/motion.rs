@@ -16,9 +16,8 @@ use gpui_kit::{
     InteractiveElement, Interactivity, IntoElement, KeyBinding, NoAction, ParentElement, Pixels,
     RenderOnce, SharedString, StyleRefinement, Styled, Transformation, Window, canvas,
     component::{
-        ActiveTheme as _, Disableable, Icon, Selectable, Sizable, Size, WindowExt as _,
+        ActiveTheme as _, Disableable, Icon, Selectable, Sizable, Size,
         button::{Button as KitButton, ButtonVariant, ButtonVariants},
-        dialog::{AlertDialog, DialogEntrance, DialogId},
         menu::DropdownMenu,
     },
     div, fill, point, px, relative, size,
@@ -82,18 +81,6 @@ impl<Key: Eq + 'static> RenderOnce for ChangeFade<Key> {
 /// yes instead, also with the focus on Cancel.
 pub(crate) fn init(cx: &mut App) {
     cx.bind_keys([KeyBinding::new("enter", NoAction, Some("Dialog"))]);
-}
-
-/// Use the existing alert host, including its enter/exit and Reduce Motion
-/// policy. A stationary fade keeps confirm/cancel targets from moving.
-pub(crate) fn alert(
-    window: &mut Window,
-    cx: &mut App,
-    build: impl Fn(AlertDialog, &mut Window, &mut App) -> AlertDialog + 'static,
-) -> DialogId {
-    window.open_alert_dialog(cx, move |alert, window, cx| {
-        build(alert.entrance(DialogEntrance::Fade), window, cx)
-    })
 }
 
 /// Observe the live UI target. Only a paint-only remnant can outlive it:
@@ -537,8 +524,8 @@ impl RenderOnce for Button {
 mod tests {
     use super::*;
     use gpui_kit::{
-        AppContext as _, Context, Render, TestAppContext, base::Root, div, px,
-        test::TestWindowExt as _,
+        AppContext as _, Context, Render, TestAppContext, base::Root, component::WindowExt as _,
+        div, px, test::TestWindowExt as _,
     };
 
     #[test]
@@ -689,7 +676,7 @@ mod tests {
         for (tabs, yes) in [(0, 0), (1, 1)] {
             cx.update_window(window.into(), |_, w, app| {
                 let said_yes = said_yes.clone();
-                alert(w, app, move |alert, _, _| {
+                crate::dialogs::alert(w, app, move |alert, _, _| {
                     let said_yes = said_yes.clone();
                     alert.title("Delete it?").confirm().on_ok(move |_, _, _| {
                         said_yes.set(said_yes.get() + 1);
