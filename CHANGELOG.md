@@ -25,6 +25,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A Usage page (`Cmd+U`, `Ctrl+U` elsewhere) with cost, tokens and limits of Claude Code, Codex, OpenCode and Antigravity, by hour or day and by model. Tempa reads an agent's history or limits only after you allow that agent, and removes what it kept when you refuse.
 - Your own model prices, "Map to" for models without a price, hidden models, and how long usage history is kept.
 - Limits for Claude Code, Antigravity and OpenCode beside Codex, and the `/usage-limits` command. They follow the account and the variables set for the agent, and are dropped when the sign-in changes.
+- Pull requests have a Code tab with the diff, its conversations, line comments and reviews.
+- Pull requests have a Timeline tab.
+- Reviewers and labels can be changed from the pull request.
+- Typed comments, replies and reviews on a pull request are saved until they are sent.
+- Line comments waiting for their review follow their code to newer commits when their place is certain, and say when they moved. A review that quitting cut off asks before it is sent again.
 - Pull request panel: one column with one main action and a `⋯` menu. Edit the title and description, resolve review threads, comment, approve, change the draft state, revert, and add findings to the chat.
 - Merging, approving, marking ready, closing, reverting and updating a branch ask for a second press. Merging and approving apply only to the commit that is shown. A branch is deleted only if it still ends at the commit that was checked.
 - Text typed in the pull request panel is kept while it is sent and after a failure, and closing the window warns about it.
@@ -105,6 +110,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - CI runs `cargo clippy` and `cargo test` with `--locked`.
 
 ### Fixed
+- Holding `Cmd+Enter` (`Ctrl+Enter` elsewhere) no longer approves or posts a second time on a pull request.
+- A pull request whose creation, comment or reading failed or stayed unclear is no longer reported as done or as empty.
+- Large GitHub pull requests show their diff.
 - Only web and mail links open outside Tempa.
 - Downloading a file onto itself no longer empties it, and a replaced file keeps its permissions.
 - Saving a provider form no longer overwrites what another window saved, loses a row typed meanwhile or saves for a removed provider.

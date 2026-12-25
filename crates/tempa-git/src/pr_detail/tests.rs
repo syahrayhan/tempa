@@ -411,3 +411,14 @@ fn a_cut_check_list_is_never_all_passed() {
     assert!(!truncated(Some("[]")));
     assert!(truncated(Some(r#"[{"name":"z","status":"success"}]"#)));
 }
+
+/// A read comes before a change: when it gets no answer, nothing was sent.
+#[cfg(unix)]
+#[test]
+fn a_read_that_times_out_is_not_an_unsure_change() {
+    let dir = tempfile::tempdir().unwrap();
+    let wait = Duration::from_millis(100);
+    let error = read_cli_within(dir.path(), "sleep", &["5"], 1, wait).unwrap_err();
+    assert!(!error.unsure(), "{error}");
+    assert!(error.to_string().contains("timed out"), "{error}");
+}
