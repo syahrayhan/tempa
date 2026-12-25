@@ -1424,6 +1424,21 @@ impl SettingsView {
             Some("Wrap long lines in diffs and file previews.".into()),
             wrap,
         ));
+        let math = Switch::new("render-math")
+            .accessibility_label("Render math")
+            .checked(self.settings.render_math)
+            .on_click(cx.listener(|this, on: &bool, window, cx| {
+                let on = *on;
+                this.set(cx, |s| s.render_math = on);
+                theme::apply_fonts(&this.settings, cx);
+                window.refresh();
+            }));
+        rows.push(setting_row(
+            look,
+            "Render math",
+            Some("Typeset LaTeX in agent replies and Markdown previews.".into()),
+            math,
+        ));
         rows
     }
 

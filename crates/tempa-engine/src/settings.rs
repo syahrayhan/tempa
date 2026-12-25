@@ -613,6 +613,8 @@ pub struct AppSettings {
     pub separate_fonts: bool,
     /// Wrap long lines in code blocks, diffs and file previews.
     pub word_wrap: bool,
+    /// Typeset LaTeX in replies and Markdown previews.
+    pub render_math: bool,
     /// File name, in the data folder, of the image behind the conversation.
     pub background_image: Option<String>,
     pub font_size: u16,
@@ -664,6 +666,10 @@ pub struct AppSettings {
     /// the query. Kept when another engine is chosen.
     pub browser_search_url: String,
     pub browser_viewport: crate::browser::BrowserViewport,
+    /// Whether agents may drive Tempa's browser; a project can override it.
+    pub agent_browser_access: bool,
+    /// Float a browser an agent opens, and the panel's browser as it closes.
+    pub browser_auto_float: bool,
     /// Desktop action ID → portable chord. A null value unassigns; absent uses the default.
     pub keybindings: BTreeMap<String, Option<String>>,
     pub show_slash_menu: bool,
@@ -839,6 +845,7 @@ impl Default for AppSettings {
             terminal_font: String::new(),
             separate_fonts: false,
             word_wrap: true,
+            render_math: false,
             background_image: None,
             font_size: 16,
             mono_font_size: 13,
@@ -870,6 +877,8 @@ impl Default for AppSettings {
             browser_search_engine: BrowserSearchEngine::default(),
             browser_search_url: String::new(),
             browser_viewport: Default::default(),
+            agent_browser_access: true,
+            browser_auto_float: true,
             keybindings: BTreeMap::new(),
             show_slash_menu: true,
             queue_follow_ups: true,
@@ -1916,6 +1925,7 @@ mod tests {
         assert_eq!(s.font_size, 16);
         assert_eq!(s.mono_font_size, 13);
         assert!(s.word_wrap);
+        assert!(!s.render_math);
         assert_eq!((s.theme_light, s.theme_dark), (None, None));
         assert_eq!(s.chat_width, 736);
         assert!(s.default_worktree.is_none() && s.show_slash_menu && s.queue_follow_ups);

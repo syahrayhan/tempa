@@ -1401,6 +1401,7 @@ impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         use crate::motion::Edge;
         self.settle_right_panel(window, cx);
+        self.note_popups(window, cx);
         self.sync_browser_visibility(cx);
         self.sync_history_swipe();
         self.sync_attachment_previews(window, cx);
@@ -1490,6 +1491,7 @@ impl Render for Workspace {
             _ => px(0.),
         };
         let floating_device = self.render_floating_device(dock_w, window, cx);
+        let floating_browser = self.render_floating_browser(dock_w, window, cx);
         // A panel that starts hidden comes back at its smallest size, so these
         // two join the layout only when they first open.
         let dock_mounted = right_dock.is_some() || self.columns.read(cx).sizes().len() > 2;
@@ -1771,6 +1773,7 @@ impl Render for Workspace {
                     .children(model_frame.seam(Edge::Bottom, accent))
                     .children(floating)
                     .children(floating_device)
+                    .children(floating_browser)
                     .children(self.render_panel_menu(cx))
                     .children(self.render_undo(cx))
                     .children(self.render_settings_overlay(window, cx))

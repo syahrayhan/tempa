@@ -793,16 +793,24 @@ impl PreviewView {
                         .test_support()
                         .p_6()
                         .child(
-                            TextView::markdown("preview-markdown", source.clone())
-                                .selectable(true)
-                                .on_link_click(move |url, _, _, cx| {
-                                    if let Err(reason) = crate::links::open_url(url, cx) {
-                                        let _ = owner.update(cx, |this, cx| {
-                                            this.status = Some(reason);
-                                            cx.notify();
-                                        });
-                                    }
-                                }),
+                            TextView::markdown(
+                                "preview-markdown",
+                                match crate::math::shown(source, cx) {
+                                    // Not a copy of the whole file each frame.
+                                    std::borrow::Cow::Borrowed(_) => source.clone(),
+                                    std::borrow::Cow::Owned(hidden) => hidden.into(),
+                                },
+                            )
+                            .markdown_extensions(crate::math::extend(Default::default()))
+                            .selectable(true)
+                            .on_link_click(move |url, _, _, cx| {
+                                if let Err(reason) = crate::links::open_url(url, cx) {
+                                    let _ = owner.update(cx, |this, cx| {
+                                        this.status = Some(reason);
+                                        cx.notify();
+                                    });
+                                }
+                            }),
                         )
                         .when(body.truncated, |this| this.child(truncated_note(palette)))
                         .into_any_element()
