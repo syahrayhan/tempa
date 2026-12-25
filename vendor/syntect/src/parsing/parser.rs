@@ -343,6 +343,7 @@ impl ParseState {
 
                 // println!("pop_would_loop for match {:?}, start {}", reg_match, *start);
 
+                guard.idle = 0;
                 return Ok(advance_one_char(line, start));
             }
 
@@ -366,6 +367,7 @@ impl ParseState {
                         .set_states
                         .insert((*start, set_state_hash(&self.stack)))
                     {
+                        guard.idle = 0;
                         return Ok(advance_one_char(line, start));
                     }
                 }
@@ -522,7 +524,9 @@ impl ParseState {
             _ => (match_pat.regex(), true),
         };
         // print!("  executing regex: {:?} at pos {} on line {}", regex.regex_str(), start, line);
-        let matched = regex.search(line, start, line.len(), Some(regions));
+        // What refers to an earlier match is small and compiled for each.
+        let allowed = !can_cache || regex.is_allowed();
+        let matched = allowed && regex.search(line, start, line.len(), Some(regions));
 
         if matched {
             let (match_start, match_end) = regions.pos(0).unwrap();

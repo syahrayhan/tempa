@@ -1,7 +1,24 @@
 use once_cell::sync::OnceCell;
 use serde::de::{Deserialize, Deserializer};
 use serde::ser::{Serialize, Serializer};
+use std::cell::Cell;
 use std::error::Error;
+
+thread_local! {
+    /// Whether [`without_compiling`] came to a pattern that was never used before.
+    static MISSING: Cell<Option<bool>> = const { Cell::new(None) };
+}
+
+/// Runs `parse` with the patterns that some thread has used before. When it needs
+/// another one, which can take a tenth of a second to compile, the answer is `None`
+/// and what `parse` did, also to a [`ParseState`], is worth nothing.
+///
+/// [`ParseState`]: struct.ParseState.html
+pub fn without_compiling<T>(parse: impl FnOnce() -> T) -> Option<T> {
+    MISSING.set(Some(false));
+    let parsed = parse();
+    (MISSING.take() == Some(false)).then_some(parsed)
+}
 
 /// An abstraction for regex patterns.
 ///
@@ -63,6 +80,15 @@ impl Regex {
     ) -> bool {
         self.regex()
             .search(text, begin, end, region.map(|r| &mut r.region))
+    }
+
+    /// Whether it may be used now, see [`without_compiling`].
+    pub(crate) fn is_allowed(&self) -> bool {
+        let allowed = self.regex.get().is_some() || MISSING.get().is_none();
+        if !allowed {
+            MISSING.set(Some(true));
+        }
+        allowed
     }
 
     fn regex(&self) -> &regex_impl::Regex {

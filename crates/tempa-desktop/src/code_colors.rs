@@ -8,7 +8,7 @@
 //! takes longer than a few milliseconds a frame to the background.
 
 use std::cell::{Cell, RefCell};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::ops::Range;
 use std::rc::Rc;
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard};
@@ -22,17 +22,12 @@ use gpui_kit::base::input::{
 };
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::{App, AppContext as _, Context, Global, HighlightStyle, SharedString, Task, Window};
-use syntect::parsing::{ParseState, Scope, ScopeStack, SyntaxReference, SyntaxSet};
+use syntect::parsing::{
+    ParseState, Scope, ScopeStack, SyntaxReference, SyntaxSet, without_compiling,
+};
 use syntect::util::LinesWithEndings;
 
 static SYNTAXES: LazyLock<SyntaxSet> = LazyLock::new(two_face::syntax::extra_newlines);
-
-/// The syntaxes something was parsed with. Their patterns are compiled on first
-/// use, which takes up to a tenth of a second, so that is left to the background.
-///
-/// shortcut: a script inside a known HTML or Markdown syntax still compiles its
-/// own patterns on the UI thread once; note the embedded ones when it is felt.
-static WARM: Mutex<Option<HashSet<&'static str>>> = Mutex::new(None);
 
 /// How long the UI thread may parse in each `FRAME`, for all code together.
 const BUDGET: Duration = Duration::from_millis(4);
@@ -122,9 +117,10 @@ impl Code {
         }));
     }
 
-    /// Parses what is stale until the time is up or a line is longer than
-    /// `longest`; whether nothing is left.
-    fn parse(&mut self, until: Instant, longest: usize) -> bool {
+    /// Parses what is stale until the time is up; whether nothing is left. The
+    /// UI thread also stops at a line that may take long: one that is long, or
+    /// one with a pattern of the syntax that is not compiled yet.
+    fn parse(&mut self, until: Instant, on_ui: bool) -> bool {
         let Some((mut from, to)) = self.stale else {
             return true;
         };
@@ -138,11 +134,17 @@ impl Code {
         let mut names = HashMap::new();
         for at in from..self.lines.len() {
             let line = &self.lines[at];
-            if (longest..MAX_LINE).contains(&line.text.len()) || Instant::now() >= until {
+            let long = on_ui && (LONG_LINE..=MAX_LINE).contains(&line.text.len());
+            let mut spans = || parse_line(&line.text, &mut parser, &mut scopes, &mut names);
+            let spans = match (long || Instant::now() >= until, on_ui) {
+                (true, _) => None,
+                (false, true) => without_compiling(spans),
+                (false, false) => Some(spans()),
+            };
+            let Some(spans) = spans else {
                 self.stale = Some((at, to.max(at)));
                 return false;
-            }
-            let spans = parse_line(&line.text, &mut parser, &mut scopes, &mut names);
+            };
             let after = Some((parser.clone(), scopes.clone()));
             let settled = at >= to && line.after == after;
             self.lines[at] = Arc::new(Line {
@@ -167,30 +169,21 @@ impl Code {
         if self.stale.is_none() {
             return true;
         }
-        let warm = lock(&WARM)
-            .as_ref()
-            .is_some_and(|warm| warm.contains(&*self.syntax.name));
-        if !warm {
-            return false;
-        }
         let start = Instant::now();
         let (since, spent) = SPENT
             .get()
             .filter(|(since, _)| start - *since < FRAME)
             .unwrap_or((start, Duration::ZERO));
-        let done = self.parse(start + BUDGET.saturating_sub(spent), LONG_LINE);
+        let done = self.parse(start + BUDGET.saturating_sub(spent), true);
         SPENT.set(Some((since, spent + start.elapsed())));
         done
     }
 
     /// Parses all that is left, for the background. Dropping it ends the work.
     async fn finish(mut self) -> Self {
-        while !self.parse(Instant::now() + SLICE, MAX_LINE) {
+        while !self.parse(Instant::now() + SLICE, false) {
             yield_now().await;
         }
-        lock(&WARM)
-            .get_or_insert_default()
-            .insert(&self.syntax.name);
         self
     }
 
@@ -506,9 +499,12 @@ impl Blocks {
             (None, Some(syntax)) => Code::new(syntax),
             (None, None) => return Styles::new(),
         };
+        let unfinished = code.stale.is_some();
         code.set_text(&text);
         if code.parse_now() {
             code.forget();
+            // A view that shows it unfinished has to ask again.
+            self.owed |= unfinished;
         }
         let styles = code.styles(&(0..text.len()), resolver);
         self.recent.push(Block {
@@ -772,10 +768,10 @@ mod tests {
             code.set_text(&text);
             // Some edits arrive before the work of the last one is done.
             if step % 4 != 0 {
-                while !code.parse(Instant::now() + A_LITTLE, MAX_LINE) {}
+                while !code.parse(Instant::now() + A_LITTLE, false) {}
                 assert_eq!(named(&code), named(&parsed("rust", &text)), "step {step}");
             } else {
-                code.parse(Instant::now() + A_LITTLE, MAX_LINE);
+                code.parse(Instant::now() + A_LITTLE, false);
             }
         }
     }
@@ -907,10 +903,51 @@ mod tests {
         let start = Instant::now();
         assert!(!code.parse_now());
         assert!(code.stale.unwrap().0 == from || start.elapsed() > Duration::from_millis(1));
-        // Another language was never parsed: its patterns are left to the background.
-        let mut cold = Code::new(find_syntax("f90").unwrap());
-        cold.set_text("x = 1\n");
-        assert!(!cold.parse_now() && cold.stale == Some((0, 1)));
+    }
+
+    #[test]
+    fn patterns_no_text_needed_yet_are_left_to_the_background() {
+        let code = |text: &str| {
+            let mut code = Code::new(find_syntax("kt").unwrap());
+            code.set_text(text);
+            code
+        };
+        let (first, second) = ("x\n", "x\nclass A { fun b() = \"c\" }\n");
+        let mut new = code(first);
+        assert!(!new.parse_now() && new.stale == Some((0, 1)));
+        block_on(new.finish());
+        assert!(code(first).parse_now());
+        // The language is known, what the second line needs is not.
+        let mut new = code(second);
+        assert!(!new.parse_now() && new.stale == Some((1, 2)));
+        let done = named(&block_on(new.finish()));
+        let mut again = code(second);
+        while !again.parse_now() {}
+        assert_eq!(named(&again), done);
+    }
+
+    #[test]
+    fn a_block_another_view_shows_unfinished_is_asked_for_again() {
+        let text = SharedString::from("[1]\n");
+        let mut blocks = Blocks::default();
+        let mut code = Code::new(find_syntax("json").unwrap());
+        code.set_text(&text);
+        let (language, round) = (SharedString::from("json"), 0);
+        blocks.recent.push(Block {
+            language: language.clone(),
+            text: text.clone(),
+            code,
+            round,
+        });
+        parsed("json", &text);
+        while blocks.recent[0].code.stale.is_some() {
+            blocks.styles(language.clone(), text.clone(), &Plain);
+        }
+        assert!(blocks.starts_work());
+        assert_eq!(blocks.next().err(), Some(true));
+        // Growing alone redraws nothing else.
+        blocks.styles(language, format!("{text}[1]\n").into(), &Plain);
+        assert!(blocks.recent[0].code.stale.is_some() || !blocks.starts_work());
     }
 
     #[test]
