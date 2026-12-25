@@ -51,7 +51,7 @@ fn can_change(detail: &PrDetail) -> bool {
 }
 
 /// One row of the `⋯` menu.
-struct Row {
+pub(super) struct Row {
     id: &'static str,
     label: SharedString,
     note: Option<SharedString>,
@@ -65,7 +65,7 @@ struct Row {
 }
 
 impl Row {
-    fn new(id: &'static str, label: impl Into<SharedString>, icon: IconName) -> Self {
+    pub(super) fn new(id: &'static str, label: impl Into<SharedString>, icon: IconName) -> Self {
         Self {
             id,
             label: label.into(),
@@ -89,12 +89,12 @@ impl Row {
         self
     }
 
-    fn disabled(mut self, disabled: bool) -> Self {
+    pub(super) fn disabled(mut self, disabled: bool) -> Self {
         self.disabled = disabled;
         self
     }
 
-    fn render(
+    pub(super) fn render(
         self,
         cx: &mut Context<PrView>,
         run: impl Fn(&mut PrView, &mut Window, &mut Context<PrView>) + 'static,
@@ -341,6 +341,10 @@ impl PrView {
                 Some(badge(icon, word, color, cx).into_any_element())
             }
             PrimaryControl::ResolveConflicts => Some(self.render_resolve(detail, cx)),
+            // "Merge stack" stands for them: merging one layer would merge it into another's branch.
+            PrimaryControl::Merge | PrimaryControl::EnableAutoMerge if self.stack.owns_merge() => {
+                None
+            }
             PrimaryControl::Ready => Some(self.render_ready(cx)),
             PrimaryControl::EnableAutoMerge => self.merge_method(detail).map(|method| {
                 let action = PrAction::EnableAutoMerge {
@@ -706,10 +710,13 @@ impl PrView {
         let method = self.merge_method(&detail);
         if let Some(method) = method.filter(|_| open && detail.can_write) {
             let head = self.head(&detail);
-            if matches!(
-                control,
-                PrimaryControl::EnableAutoMerge | PrimaryControl::AutoMergeArmed
-            ) {
+            let single = !self.stack.owns_merge();
+            if single
+                && matches!(
+                    control,
+                    PrimaryControl::EnableAutoMerge | PrimaryControl::AutoMergeArmed
+                )
+            {
                 rows.push(self.confirm_row(
                     Row::new("pr-menu-merge-now", "Merge now", IconName::GitMerge),
                     "Confirm merge?",
@@ -731,7 +738,8 @@ impl PrView {
                     PrAction::DisableAutoMerge,
                     cx,
                 ));
-            } else if detail.can_auto_merge && control != PrimaryControl::EnableAutoMerge {
+            } else if single && detail.can_auto_merge && control != PrimaryControl::EnableAutoMerge
+            {
                 rows.push(self.confirm_row(
                     Row::new("pr-menu-auto-on", "Enable auto-merge", IconName::GitMerge),
                     "Confirm auto-merge?",

@@ -16,6 +16,8 @@ use tempa_git::{
 };
 
 use super::*;
+use gpui_kit::component::WindowExt as _;
+use tempa_git::{LayerState, PrStack, StackLayer};
 
 const NUMBER: u64 = 7;
 
@@ -78,6 +80,7 @@ fn loaded(detail: Load<PrDetail>, branch: Option<PullRequestInfo>) -> Loaded {
         pick: None,
         form_repo: None,
         guides: false,
+        stack: Ok(None),
     }
 }
 
@@ -171,6 +174,64 @@ fn each_state_draws_its_controls(cx: &mut TestAppContext) {
         window.render_frame(app);
         assert!(window.try_find("pr-retry").is_some());
         assert!(window.try_find("pr-create").is_none());
+    });
+}
+
+#[gpui_kit::test]
+fn a_stacked_pull_request_merges_as_a_stack_only(cx: &mut TestAppContext) {
+    let (view, window, _data) = open(cx);
+    let layer = |number, draft| StackLayer {
+        number,
+        title: format!("Layer {number}"),
+        branch: format!("layer-{number}"),
+        head: "a".repeat(40),
+        state: LayerState::Open,
+        draft,
+    };
+    let found = |draft| PrStack {
+        number: 4,
+        base: "main".into(),
+        layers: vec![layer(NUMBER - 1, draft), layer(NUMBER, false)],
+    };
+    let answer = |stack| {
+        let mut answer = loaded(Load::Ready(detail(NUMBER, "a")), Some(info(NUMBER, "a")));
+        answer.stack = stack;
+        answer
+    };
+    let ask = |window: &mut Window, app: &mut App| {
+        view.update(app, |view, cx| {
+            view.ask_stack(NUMBER, super::stack::Act::Merge, window, cx)
+        });
+        window.render_frame(app);
+        window.has_active_dialog(app)
+    };
+    update(window, cx, |window, app| {
+        deliver(&view, answer(Ok(Some(found(true)))), app);
+        window.render_frame(app);
+        assert!(window.try_find("pr-stack").is_some());
+        assert!(window.try_find("pr-stack-merge").is_some());
+        assert!(window.try_find("pr-merge").is_none());
+        // A draft below: nothing to ask about.
+        assert!(!ask(window, app));
+
+        deliver(&view, answer(Ok(Some(found(false)))), app);
+        window.render_frame(app);
+        assert!(ask(window, app));
+        // Asking sends nothing.
+        assert!(!view.read(app).busy(app));
+        window.close_dialog(app);
+
+        // The stack could not be read again: what was found stays, and nothing merges.
+        deliver(&view, answer(Err("boom".into())), app);
+        window.render_frame(app);
+        assert!(window.try_find("pr-stack").is_some());
+        assert!(window.try_find("pr-merge").is_none());
+        assert!(!ask(window, app));
+
+        deliver(&view, answer(Ok(None)), app);
+        window.render_frame(app);
+        assert!(window.try_find("pr-stack").is_none());
+        assert!(window.try_find("pr-merge").is_some());
     });
 }
 

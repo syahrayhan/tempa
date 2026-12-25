@@ -34,6 +34,7 @@ mod pr_checkout;
 mod pr_detail;
 mod pr_diff;
 mod pr_review;
+mod pr_stack;
 mod publish;
 mod repo;
 mod safety;
@@ -103,6 +104,10 @@ pub use pr_review::{
     DraftComment, Posted, ReviewError, ReviewResult, ReviewSubmission, Verdict,
     check_review_thread, line_draft, moved_drafts, pr_collaborators, pr_labels, reply_to_thread,
     submit_review,
+};
+pub use pr_stack::{
+    LayerState, PrStack, StackLayer, StackMerge, StackPlace, merge_stack, pr_stack,
+    pr_stack_places, rebase_stack,
 };
 pub use publish::{init_repository, publish_repository, scaffold_repository};
 pub use repo::{Repo, Worktree, repair_worktrees};

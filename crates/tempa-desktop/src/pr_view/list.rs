@@ -1,5 +1,7 @@
 //! The "Pull requests" page: the repository's open pull requests and issues beside the column.
 
+use std::collections::HashMap;
+
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
     ActiveTheme as _, Selectable as _, Sizable as _, StyledExt as _,
@@ -17,7 +19,7 @@ use gpui_kit::{
     div, prelude::FluentBuilder as _, px,
 };
 use tempa_engine::{PrListFilter, PrListState};
-use tempa_git::{IssueState, ItemRef, PrHost, RepoId};
+use tempa_git::{IssueState, ItemRef, PrHost, PullRequestInfo, RepoId, StackPlace};
 
 use super::{PrTarget, PrView, PrViewEvent, error_text, host_supported};
 use crate::motion::Button;
@@ -48,6 +50,19 @@ fn host_label(host: PrHost) -> &'static str {
     }
 }
 
+/// Where the listed pull requests sit in stacks; the list is shown without that when it
+/// cannot be read.
+fn stack_places(dir: &std::path::Path, prs: &[PullRequestInfo]) -> HashMap<u64, StackPlace> {
+    let Some(repository) = prs.first().and_then(|pr| RepoId::from_pr_url(&pr.url)) else {
+        return HashMap::new();
+    };
+    let numbers: Vec<u64> = prs.iter().map(|pr| pr.number).collect();
+    tempa_git::pr_stack_places(dir, &repository, &numbers).unwrap_or_else(|error| {
+        log::warn!("could not read the stacks of the list: {error}");
+        HashMap::new()
+    })
+}
+
 /// What the PR list shows when it is empty.
 fn empty_list_hint(host: Option<PrHost>, filtered: bool) -> &'static str {
     match host {
@@ -71,8 +86,14 @@ impl PrView {
         let dir = self.worktree.clone();
         let filter = self.views.filter.clone();
         self._list_task = cx.spawn(async move |this, cx| {
-            let result = cx
-                .background_spawn(async move { super::views::read_list(&dir, &filter, LIST_LIMIT) })
+            let (result, places) = cx
+                .background_spawn(async move {
+                    let result = super::views::read_list(&dir, &filter, LIST_LIMIT);
+                    let places = result
+                        .as_ref()
+                        .map_or_else(|_| Default::default(), |prs| stack_places(&dir, prs));
+                    (result, places)
+                })
                 .await;
             let _ = this.update(cx, |this, cx| {
                 if this.list_revision != revision {
@@ -82,6 +103,7 @@ impl PrView {
                 match result {
                     Ok(prs) => {
                         this.prs = prs;
+                        this.stack.places = places;
                         this.list_error = None;
                     }
                     Err(error) => this.list_error = Some(error.into()),
@@ -474,6 +496,7 @@ impl PrView {
             let swept = self.views.swept(&pr.url);
             let close = (open && (self.views.speed || swept))
                 .then(|| self.close_button(ix, number, pr.url.clone(), cx));
+            let place = self.render_place(number, RepoId::from_pr_url(&pr.url), cx);
             let item = ListItem::new(SharedString::from(format!("pr-row:{number}")))
                 .selected(shown == Some(number) || swept)
                 .px_3p5()
@@ -548,6 +571,7 @@ impl PrView {
                 .items_center()
                 .on_mouse_move(cx.listener(move |this, _, _, cx| this.drag_sweep(ix, cx)))
                 .child(div().flex_1().min_w_0().child(item))
+                .children(place)
                 .children(close)
         });
         let rows: Vec<_> = rows.collect();

@@ -20,6 +20,7 @@ mod issue;
 mod list;
 mod pickers;
 mod review;
+mod stack;
 mod summary;
 #[cfg(test)]
 pub(crate) mod tests;
@@ -51,7 +52,7 @@ use gpui_kit::{
 use tempa_engine::{Engine, PrDrafts, PrRef};
 use tempa_git::{
     IssueInfo, IssueState, MergeMethod, Mergeability, PrAction, PrActivity, PrDetail, PrHost,
-    PrState, PrimaryControl, PullRequestInfo, RepoId, primary_control,
+    PrStack, PrState, PrimaryControl, PullRequestInfo, RepoId, primary_control,
 };
 use time::OffsetDateTime;
 
@@ -133,6 +134,8 @@ struct Loaded {
     form_repo: Option<RepoId>,
     /// Whether review guides are on.
     guides: bool,
+    /// The GitHub stack of the pull request in `detail`.
+    stack: Result<Option<PrStack>, String>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -231,6 +234,7 @@ pub struct PrView {
     code: code::Code,
     guide: guide::Guide,
     guides_on: bool,
+    stack: stack::Stack,
     /// The boxes open on diff lines.
     line_boxes: HashMap<u64, code::LineBox>,
     picker: Option<pickers::Picker>,
@@ -388,6 +392,13 @@ fn read(engine: &Engine, dir: &std::path::Path, target: PrTarget, known: Option<
             }),
         _ => None,
     };
+    // Read with the detail: whether a merge is this one pull request's depends on it.
+    let stack = match &detail {
+        Load::Ready(detail) => {
+            tempa_git::pr_stack(dir, &detail.repository, detail.info.number).map_err(error_text)
+        }
+        _ => Ok(None),
+    };
     // Only the form of a branch without a pull request names it.
     let form_repo = matches!(branch, Ok(None))
         .then(|| tempa_git::page_repo(dir).ok().flatten())
@@ -401,6 +412,7 @@ fn read(engine: &Engine, dir: &std::path::Path, target: PrTarget, known: Option<
         guides: engine
             .settings()
             .is_ok_and(|settings| settings.review_guides),
+        stack,
     }
 }
 
@@ -467,6 +479,7 @@ impl PrView {
             code: code::Code::new(cx),
             guide: guide::Guide::new(cx),
             guides_on: false,
+            stack: stack::Stack::default(),
             line_boxes: HashMap::new(),
             picker: None,
             editors: HashMap::new(),
@@ -768,6 +781,7 @@ impl PrView {
         self.markdown.clear();
         self.code.reset();
         self.guide.reset();
+        self.stack.reset();
         self.picker = None;
         self.activity = Load::Loading;
         self.activity_at = None;
@@ -827,7 +841,9 @@ impl PrView {
                     Some((repository, method)) if *repository == detail.repository => Some(*method),
                     _ => loaded.pick,
                 };
+                let number = detail.info.number;
                 self.show_detail(detail, cx);
+                self.stack.show(number, loaded.stack);
             }
             // A failed refresh keeps what is on screen.
             Load::Failed(error) if matches!(self.detail, Load::Ready(_)) => {
@@ -995,6 +1011,7 @@ impl PrView {
         self.pending.is_some()
             || self.checking_out.is_some()
             || self.creating
+            || self.stack.busy()
             || self
                 .shown_number()
                 .is_some_and(|number| self.sending(number, cx).is_some())
