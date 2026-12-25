@@ -1753,17 +1753,18 @@ impl Render for Workspace {
                     .children(self.render_undo(cx))
                     .children(self.render_settings_overlay(window, cx))
                     .children(self.render_clone_jobs(cx))
+                    .children(self.render_link_menu())
                     .children(self.render_palette_overlay(palette_frame, cx)),
             )
     }
 }
 
-/// The icon beside the permission picker: the looser the mode, the more open the shield.
+/// The icon beside the permission picker.
 pub(super) fn permission_icon(mode: RuntimeMode) -> IconName {
     match mode {
-        RuntimeMode::ApprovalRequired => IconName::ShieldCheck,
-        RuntimeMode::AutoAcceptEdits => IconName::ShieldHalf,
-        RuntimeMode::Auto => IconName::Shield,
+        RuntimeMode::ApprovalRequired => IconName::Lock,
+        RuntimeMode::AutoAcceptEdits => IconName::PenLine,
+        RuntimeMode::Auto => IconName::ShieldCheck,
         RuntimeMode::FullAccess => IconName::ShieldOff,
     }
 }

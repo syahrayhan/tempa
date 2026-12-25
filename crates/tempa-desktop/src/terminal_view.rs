@@ -422,8 +422,7 @@ impl TerminalView {
 
     /// Whether it works on something: a script, or a program the user started.
     pub fn is_busy(&self) -> bool {
-        let own_program =
-            (self.command.is_some() && !self.is_shell) || !self.shell_args.is_empty();
+        let own_program = (self.command.is_some() && !self.is_shell) || !self.shell_args.is_empty();
         self.is_alive()
             && (own_program || self.terminal.as_ref().is_some_and(Terminal::runs_program))
     }

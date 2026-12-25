@@ -244,11 +244,36 @@ pub(crate) fn run_cli_input(
 ) -> Result<Option<CliOutput>> {
     let mut cmd = cli_command(dir, program, args);
     let input = input.map(String::into_bytes);
-    match run_with_input(&mut cmd, input, timeout, CLI_OUTPUT_LIMIT) {
+    cli_output(
+        limited(
+            program,
+            run_with_input(&mut cmd, input, timeout, CLI_OUTPUT_LIMIT),
+        )?,
+        true,
+    )
+}
+
+/// [`run_cli_with_timeout`] keeping stdout as printed, for diffs whose trailing spaces count.
+pub(crate) fn run_cli_raw(dir: &Path, program: &str, args: &[String]) -> Result<Option<CliOutput>> {
+    let mut cmd = cli_command(dir, program, args);
+    cli_output(
+        limited(
+            program,
+            run_with_input(&mut cmd, None, CLI_TIMEOUT, CLI_OUTPUT_LIMIT),
+        )?,
+        false,
+    )
+}
+
+fn limited(
+    program: &str,
+    result: std::io::Result<std::process::Output>,
+) -> Result<std::io::Result<std::process::Output>> {
+    match result {
         Ok(o) if o.stdout.len() as u64 > CLI_OUTPUT_LIMIT => Err(Error::Parse(format!(
             "`{program}` printed more than {CLI_OUTPUT_LIMIT} bytes"
         ))),
-        result => cli_output(result),
+        result => Ok(result),
     }
 }
 
@@ -260,7 +285,7 @@ pub(crate) fn run_cli_tail(
     timeout: Duration,
 ) -> Result<Option<CliOutput>> {
     let mut cmd = cli_command(dir, program, args);
-    cli_output(run_keeping_tail(&mut cmd, timeout, CLI_OUTPUT_LIMIT))
+    cli_output(run_keeping_tail(&mut cmd, timeout, CLI_OUTPUT_LIMIT), true)
 }
 
 fn cli_command(dir: &Path, program: &str, args: &[String]) -> Command {
@@ -279,11 +304,17 @@ fn cli_command(dir: &Path, program: &str, args: &[String]) -> Command {
     cmd
 }
 
-fn cli_output(result: std::io::Result<std::process::Output>) -> Result<Option<CliOutput>> {
+fn cli_output(
+    result: std::io::Result<std::process::Output>,
+    trim: bool,
+) -> Result<Option<CliOutput>> {
     match result {
         Ok(o) => Ok(Some(CliOutput {
             code: o.status.code(),
-            stdout: String::from_utf8_lossy(&o.stdout).trim().to_string(),
+            stdout: {
+                let text = String::from_utf8_lossy(&o.stdout);
+                if trim { text.trim() } else { &text }.to_string()
+            },
             stderr: String::from_utf8_lossy(&o.stderr).trim().to_string(),
         })),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
@@ -304,6 +335,61 @@ pub(crate) fn cli_failed(program: &str, what: &str, out: &CliOutput) -> Error {
         "`{program} {what}` failed (exit {code}): {}",
         out.stderr
     ))
+}
+
+/// What a failed call says when nothing left this machine, or `gh` itself declined to send it.
+const NOT_SENT: [&str; 16] = [
+    "error connecting to",
+    "no such host",
+    "could not resolve host",
+    "connection refused",
+    "network is unreachable",
+    "dial tcp",
+    "x509:",
+    "failed to verify certificate",
+    "auth login",
+    "not logged",
+    "unknown flag",
+    "unknown command",
+    "is not mergeable",
+    "can't be reopened",
+    "already exists:",
+    "must first push the current branch",
+];
+
+/// Whether a failed call that changes something is known to have changed nothing: the host
+/// turned it down with a 4xx or in its own words, or nothing reached it. A 5xx, a dropped
+/// connection or an answer that cannot be read proves neither.
+fn refused(out: &CliOutput) -> bool {
+    let said = out.stderr.to_ascii_lowercase();
+    // `gh` says `HTTP 422`, `glab` `https://…: 405 {message: …}`.
+    let status = |class: u8| {
+        ["http ", ": "].iter().any(|before| {
+            said.match_indices(before).any(|(at, _)| {
+                let rest = &said.as_bytes()[at + before.len()..];
+                matches!(rest, [c, a, b, ..] if *c == class && a.is_ascii_digit()
+                    && b.is_ascii_digit() && !rest.get(3).is_some_and(u8::is_ascii_digit))
+            })
+        })
+    };
+    if status(b'5') {
+        return false;
+    }
+    // A GraphQL call that ran and names what it would not do.
+    let graphql = (said.contains("graphql:") || out.stdout.contains("\"errors\""))
+        && !["something went wrong", "timeout", "timed out"]
+            .iter()
+            .any(|vague| said.contains(vague));
+    // `gh` exits 4 when it is not signed in.
+    status(b'4') || graphql || out.code == Some(4) || NOT_SENT.iter().any(|s| said.contains(s))
+}
+
+/// [`cli_failed`] for a call that changes something on the host.
+pub(crate) fn write_failed(program: &str, what: &str, out: &CliOutput) -> Error {
+    match cli_failed(program, what, out) {
+        Error::InvalidInput(message) if !refused(out) => Error::Unsure(message),
+        error => error,
+    }
 }
 
 /// The pull request / merge request of the current branch.
@@ -476,11 +562,11 @@ pub fn create_pr(dir: &Path, title: &str, body: &str, draft: bool) -> Result<Str
     let out = run_cli_with_timeout(&dir, program, &args, crate::git::NETWORK_TIMEOUT)?
         .ok_or_else(|| Error::InvalidInput(format!("`{program}` CLI not found on PATH")))?;
     if out.code != Some(0) {
-        return Err(cli_failed(program, &args[..2].join(" "), &out));
+        return Err(write_failed(program, &args[..2].join(" "), &out));
     }
     extract_url(&out.stdout)
         .or_else(|| extract_url(&out.stderr))
-        .ok_or_else(|| Error::Parse(format!("no PR url in `{program}` output: {}", out.stdout)))
+        .ok_or_else(|| Error::Unsure(format!("no PR url in `{program}` output: {}", out.stdout)))
 }
 
 /// Checks out the pull request / merge request `number` in `dir` with `gh pr checkout` or
@@ -555,6 +641,60 @@ fn run_pr_action<const N: usize, const M: usize>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_4xx_or_a_call_that_never_left_is_a_refusal() {
+        let failed = |code, stdout: &str, stderr: &str| CliOutput {
+            code: Some(code),
+            stdout: stdout.into(),
+            stderr: stderr.into(),
+        };
+        for (stdout, stderr) in [
+            ("", "gh: Validation Failed (HTTP 422)"),
+            (
+                "",
+                "PUT https://gitlab.com/api/v4/x: 405 {message: Method Not Allowed}",
+            ),
+            (
+                "",
+                "GraphQL: Pull request is in clean status (enablePullRequestAutoMerge)",
+            ),
+            (
+                r#"{"errors":[{"type":"FORBIDDEN"}]}"#,
+                "gh: Resource not accessible",
+            ),
+            ("", "error connecting to api.github.com"),
+            ("", "Post \"https://x\": dial tcp: lookup x: no such host"),
+            // What `gh pr create` says before it sends anything.
+            (
+                "",
+                "a pull request for branch \"feat/x\" into branch \"main\" already exists:\n\
+                 https://github.com/o/r/pull/1",
+            ),
+            (
+                "",
+                "aborted: you must first push the current branch to a remote, or use the --head flag",
+            ),
+        ] {
+            assert!(refused(&failed(1, stdout, stderr)), "{stderr}");
+        }
+        assert!(refused(&failed(
+            4,
+            "",
+            "To get started, run: gh auth login"
+        )));
+        for stderr in [
+            "gh: Server Error (HTTP 502)",
+            "POST https://gitlab.com/api/v4/x: 500 {message: 500 Internal Server Error}",
+            "Post \"https://api.github.com/graphql\": EOF",
+            "read tcp 10.0.0.1:443: read: connection reset by peer",
+            "GraphQL: Something went wrong while executing your query.",
+            "invalid character '<' looking for beginning of value",
+            "",
+        ] {
+            assert!(!refused(&failed(1, "", stderr)), "{stderr}");
+        }
+    }
 
     const GH: &str = r#"{"baseRefName":"main","headRefName":"feat/x","isDraft":true,"number":42,
         "state":"OPEN","title":"Add x","url":"https://github.com/o/r/pull/42"}"#;

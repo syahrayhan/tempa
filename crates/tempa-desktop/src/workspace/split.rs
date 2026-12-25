@@ -266,7 +266,7 @@ fn split_row(
                         TextView::markdown(id("message"), text.to_string()),
                         cx,
                     )
-                    .on_link_click(crate::links::on_click(Workspace::link_opener(cx))),
+                    .on_link_click(Workspace::link_click(cx)),
                 )
                 .into_any_element()
         }

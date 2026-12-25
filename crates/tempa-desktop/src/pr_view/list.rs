@@ -391,7 +391,7 @@ impl PrView {
                         .icon(IconName::ExternalLink)
                         .accessibility_label(format!("Open issue #{number} in the browser"))
                         .tooltip("Open in browser")
-                        .on_click(move |_, _, cx| cx.open_url(&url)),
+                        .on_click(move |_, _, cx| super::open_link(&url, cx)),
                 )
         });
         v_flex()

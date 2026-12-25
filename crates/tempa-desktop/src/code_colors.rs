@@ -5,16 +5,16 @@
 //! every piece of a streamed reply, on the UI thread: a third of a second for a
 //! thousand lines of TSX. This one keeps what it knows of each line, parses from
 //! the first changed line to where the old result holds again, and leaves what
-//! takes longer than a few milliseconds to the background.
+//! takes longer than a few milliseconds a frame to the background.
 
-use std::cell::RefCell;
-use std::collections::HashMap;
+use std::cell::{Cell, RefCell};
+use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::rc::Rc;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, LazyLock, Mutex};
+use std::sync::{Arc, LazyLock, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
+use futures_lite::future::yield_now;
 use gpui_kit::base::TextViewDefaults;
 use gpui_kit::base::input::{
     EditorState, FoldRange, HighlightStyleResolver, InputEdit, InputHighlighter,
@@ -27,19 +27,37 @@ use syntect::util::LinesWithEndings;
 
 static SYNTAXES: LazyLock<SyntaxSet> = LazyLock::new(two_face::syntax::extra_newlines);
 
-/// How long the UI thread may parse at a time.
+/// The syntaxes something was parsed with. Their patterns are compiled on first
+/// use, which takes up to a tenth of a second, so that is left to the background.
+///
+/// shortcut: a script inside a known HTML or Markdown syntax still compiles its
+/// own patterns on the UI thread once; note the embedded ones when it is felt.
+static WARM: Mutex<Option<HashSet<&'static str>>> = Mutex::new(None);
+
+/// How long the UI thread may parse in each `FRAME`, for all code together.
 const BUDGET: Duration = Duration::from_millis(4);
+const FRAME: Duration = Duration::from_millis(16);
+/// How long the background parses before it looks whether it still should.
+const SLICE: Duration = Duration::from_millis(20);
 /// Longer lines stay plain, as in T3 Code: a minified file is one line.
 const MAX_LINE: usize = 1_000;
-/// Code blocks whose lines are kept.
-const MAX_BLOCKS: usize = 128;
+/// Longer lines may take a whole budget each, so the UI thread leaves them.
+const LONG_LINE: usize = 300;
+/// How many lines of code blocks are kept before the unused ones go. A block
+/// counts as some more.
+const MAX_LINES: usize = 10_000;
+/// How long the views may take to ask for everything they show again.
+const REDRAW: Duration = Duration::from_secs(1);
+/// How often the views show what the background finished.
+const SHOW_EVERY: Duration = Duration::from_millis(100);
 
 type Styles = Vec<(Range<usize>, HighlightStyle)>;
 
 struct Line {
     /// With its line break.
     text: Arc<str>,
-    /// Where the parser stood after this line; `None` until it got here.
+    /// Where the parser stood after this line; `None` until it got here, or
+    /// once that was forgotten.
     after: Option<(ParseState, ScopeStack)>,
     /// The highlight name of each part that has one.
     spans: Vec<(Range<usize>, &'static str)>,
@@ -104,12 +122,15 @@ impl Code {
         }));
     }
 
-    /// Parses what is stale, at least one line; whether nothing is left.
-    fn parse(&mut self, budget: Option<Duration>) -> bool {
-        let Some((from, to)) = self.stale.take() else {
+    /// Parses what is stale until the time is up or a line is longer than
+    /// `longest`; whether nothing is left.
+    fn parse(&mut self, until: Instant, longest: usize) -> bool {
+        let Some((mut from, to)) = self.stale else {
             return true;
         };
-        let until = budget.map(|budget| Instant::now() + budget);
+        while from > 0 && self.lines[from - 1].after.is_none() {
+            from -= 1;
+        }
         let (mut parser, mut scopes) = from
             .checked_sub(1)
             .and_then(|above| self.lines[above].after.clone())
@@ -117,6 +138,10 @@ impl Code {
         let mut names = HashMap::new();
         for at in from..self.lines.len() {
             let line = &self.lines[at];
+            if (longest..MAX_LINE).contains(&line.text.len()) || Instant::now() >= until {
+                self.stale = Some((at, to.max(at)));
+                return false;
+            }
             let spans = parse_line(&line.text, &mut parser, &mut scopes, &mut names);
             let after = Some((parser.clone(), scopes.clone()));
             let settled = at >= to && line.after == after;
@@ -126,15 +151,63 @@ impl Code {
                 spans,
             });
             if settled {
-                return true;
-            }
-            let next = at + 1;
-            if next < self.lines.len() && until.is_some_and(|until| Instant::now() >= until) {
-                self.stale = Some((next, to.max(next)));
-                return false;
+                break;
             }
         }
+        self.stale = None;
         true
+    }
+
+    /// Parses what this frame has time for, on the UI thread; whether nothing
+    /// is left.
+    fn parse_now(&mut self) -> bool {
+        thread_local! {
+            static SPENT: Cell<Option<(Instant, Duration)>> = const { Cell::new(None) };
+        }
+        if self.stale.is_none() {
+            return true;
+        }
+        let warm = lock(&WARM)
+            .as_ref()
+            .is_some_and(|warm| warm.contains(&*self.syntax.name));
+        if !warm {
+            return false;
+        }
+        let start = Instant::now();
+        let (since, spent) = SPENT
+            .get()
+            .filter(|(since, _)| start - *since < FRAME)
+            .unwrap_or((start, Duration::ZERO));
+        let done = self.parse(start + BUDGET.saturating_sub(spent), LONG_LINE);
+        SPENT.set(Some((since, spent + start.elapsed())));
+        done
+    }
+
+    /// Parses all that is left, for the background. Dropping it ends the work.
+    async fn finish(mut self) -> Self {
+        while !self.parse(Instant::now() + SLICE, MAX_LINE) {
+            yield_now().await;
+        }
+        lock(&WARM)
+            .get_or_insert_default()
+            .insert(&self.syntax.name);
+        self
+    }
+
+    /// Drops where the parser stood in a finished text that can only grow at its
+    /// end. That is most of what a line takes.
+    fn forget(&mut self) {
+        let keep = self.lines.len().saturating_sub(2);
+        for line in self.lines[..keep].iter_mut().rev() {
+            if line.after.is_none() {
+                break;
+            }
+            *line = Arc::new(Line {
+                text: line.text.clone(),
+                after: None,
+                spans: line.spans.clone(),
+            });
+        }
     }
 
     /// The styles of `range`, in order and without gaps.
@@ -164,14 +237,12 @@ impl Code {
         }
         styles
     }
+}
 
-    /// Whether `text` is this text, or this text and more.
-    fn begins(&self, text: &str) -> bool {
-        !self.lines.is_empty()
-            && (self.lines.iter().zip(&self.starts)).all(|(line, start)| {
-                text.as_bytes().get(*start..start + line.text.len()) == Some(line.text.as_bytes())
-            })
-    }
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
 /// The named parts of one line; `parser` and `scopes` move on to the next.
@@ -318,7 +389,7 @@ fn highlight_name(scope: Scope) -> Option<&'static str> {
 struct EditorColors {
     language: SharedString,
     code: Rc<RefCell<Code>>,
-    /// The part of the last edit that took too long; a new edit drops it.
+    /// The part of the last edit that took too long; a new edit ends it.
     rest: Option<Task<()>>,
 }
 
@@ -349,16 +420,13 @@ impl InputHighlighter for EditorColors {
         self.rest = None;
         let mut code = self.code.borrow_mut();
         code.set_text(&text.to_string());
-        if code.parse(Some(BUDGET)) {
+        if code.parse_now() {
             return;
         }
-        let (mut rest, code) = (code.clone(), self.code.clone());
+        let (rest, code) = (code.clone(), self.code.clone());
         self.rest = Some(cx.spawn_in(window, async move |editor, cx| {
-            let done = cx.background_spawn(async move {
-                rest.parse(None);
-                rest
-            });
-            *code.borrow_mut() = done.await;
+            let done = cx.background_spawn(rest.finish()).await;
+            *code.borrow_mut() = done;
             let _ = editor.update(cx, |_, cx| cx.notify());
         }));
     }
@@ -384,58 +452,168 @@ impl InputHighlighter for EditorColors {
     }
 }
 
-/// The code blocks of every reply, the newest last.
+#[derive(Clone)]
+struct Block {
+    language: SharedString,
+    text: SharedString,
+    code: Code,
+    /// The round it was last asked for in.
+    round: usize,
+}
+
+/// The code blocks of every reply.
+///
+/// A view keeps its colours until it gets a new highlighter, and then asks for
+/// all it shows: a round. So what is on screen has to be here, however much it
+/// is, or the next round would find it unfinished again and start another one.
 #[derive(Default)]
 struct Blocks {
-    recent: Mutex<Vec<(SharedString, Code)>>,
-    /// One block at a time is finished in the background.
-    busy: AtomicBool,
+    /// The one asked for last at the end.
+    recent: Vec<Block>,
+    round: usize,
+    /// When this round began.
+    since: Option<Instant>,
+    /// How many lines may be kept, when more than `MAX_LINES` are in use.
+    limit: usize,
+    /// Whether `finish_blocks` runs.
+    busy: bool,
+    /// The views have to ask again although no block may be left to finish.
+    owed: bool,
 }
 
 impl Blocks {
-    /// The styles known for a block, and the block when there are more to find.
-    fn styles(
-        &self,
-        language: &SharedString,
-        text: &str,
-        resolver: &dyn HighlightStyleResolver,
-    ) -> (Styles, Option<Code>) {
-        let mut recent = self.recent.lock().unwrap_or_else(|e| e.into_inner());
-        // A reply grows piece by piece: go on from what the block was.
-        let known = recent
-            .iter()
-            .rposition(|(known, code)| known == language && code.begins(text));
-        let mut code = match (known, find_syntax(language)) {
-            (Some(at), _) => recent.remove(at).1,
-            (None, Some(syntax)) => Code::new(syntax),
-            (None, None) => return (Styles::new(), None),
-        };
-        code.set_text(text);
-        let rest = (!code.parse(Some(BUDGET))).then(|| code.clone());
-        let styles = code.styles(&(0..text.len()), resolver);
-        recent.push((language.clone(), code));
-        let extra = recent.len().saturating_sub(MAX_BLOCKS);
-        recent.drain(..extra);
-        (styles, rest)
+    fn begin_round(&mut self) {
+        self.round += 1;
+        self.since = Some(Instant::now());
     }
 
-    /// Parses the rest of a block and keeps it if the block did not change.
-    fn finish(&self, language: &SharedString, mut code: Code) {
-        code.parse(None);
-        let mut recent = self.recent.lock().unwrap_or_else(|e| e.into_inner());
-        let same = |(known, old): &&mut (SharedString, Code)| {
-            known == language
-                && old.lines.len() == code.lines.len()
-                && (old.lines.iter().zip(&code.lines)).all(|(old, new)| old.text == new.text)
+    /// The styles known for a block.
+    fn styles(
+        &mut self,
+        language: SharedString,
+        text: SharedString,
+        resolver: &dyn HighlightStyleResolver,
+    ) -> Styles {
+        let known = self.find(&language, |known| *known == text).or_else(|| {
+            // A reply grows piece by piece: go on from what the block was.
+            let at = self.find(&language, |known| text.starts_with(&**known))?;
+            // It may be another block, whose colours are now not finished.
+            self.owed |= self.recent[at].code.stale.is_some();
+            Some(at)
+        });
+        let mut code = match (known, find_syntax(&language)) {
+            (Some(at), _) => self.recent.remove(at).code,
+            (None, Some(syntax)) => Code::new(syntax),
+            (None, None) => return Styles::new(),
         };
-        if let Some((_, old)) = recent.iter_mut().find(same) {
-            *old = code;
+        code.set_text(&text);
+        if code.parse_now() {
+            code.forget();
         }
+        let styles = code.styles(&(0..text.len()), resolver);
+        self.recent.push(Block {
+            language,
+            text,
+            code,
+            round: self.round,
+        });
+        self.drop_unused();
+        styles
+    }
+
+    fn drop_unused(&mut self) {
+        let lines = |blocks: &[Block]| -> usize {
+            blocks.iter().map(|block| block.code.lines.len() + 20).sum()
+        };
+        if lines(&self.recent) <= self.limit.max(MAX_LINES) {
+            return;
+        }
+        if self.since.is_some_and(|since| since.elapsed() > REDRAW) {
+            self.recent.retain(|block| block.round == self.round);
+        }
+        // The next round tells what is in use of all that is left now.
+        self.limit = 2 * lines(&self.recent);
+        self.owed = true;
+    }
+
+    fn find(&self, language: &SharedString, is: impl Fn(&SharedString) -> bool) -> Option<usize> {
+        self.recent
+            .iter()
+            .rposition(|block| block.language == *language && is(&block.text))
+    }
+
+    /// Whether `finish_blocks` has to be started now.
+    fn starts_work(&mut self) -> bool {
+        let unfinished = (self.recent.last()).is_some_and(|block| block.code.stale.is_some());
+        let starts = (unfinished || self.owed) && !self.busy;
+        self.busy |= starts;
+        starts
+    }
+
+    /// The block that is finished soonest. When none is left the work is over,
+    /// and the error is whether the views have to ask again.
+    fn next(&mut self) -> Result<Block, bool> {
+        let left = |block: &&Block| {
+            let from = block.code.stale.map(|(from, _)| from);
+            from.map(|from| block.code.lines.len() - from)
+        };
+        let next = (self.recent.iter())
+            .filter(|block| left(block).is_some())
+            .min_by_key(left)
+            .cloned();
+        next.ok_or_else(|| {
+            self.busy = false;
+            std::mem::take(&mut self.owed)
+        })
+    }
+
+    /// Keeps what was finished; whether the views do not show it yet.
+    fn keep(&mut self, mut done: Block) -> bool {
+        // The block may have grown meanwhile. What was finished is its beginning.
+        let Some(at) = self
+            .find(&done.language, |text| *text == done.text)
+            .or_else(|| self.find(&done.language, |text| text.starts_with(&*done.text)))
+            .filter(|at| self.recent[*at].code.stale.is_some())
+        else {
+            return false;
+        };
+        let kept = &mut self.recent[at];
+        done.code.set_text(&kept.text);
+        if done.code.stale.is_none() {
+            done.code.forget();
+        }
+        kept.code = done.code;
+        true
+    }
+}
+
+/// Finishes the blocks the UI thread had no time for, one after the other.
+async fn finish_blocks(blocks: Arc<Mutex<Blocks>>, tell: async_channel::Sender<()>) {
+    let mut told = Instant::now();
+    let mut news = false;
+    loop {
+        let next = lock(&blocks).next();
+        let mut block = match next {
+            Ok(block) => block,
+            Err(owed) => {
+                news |= owed;
+                break;
+            }
+        };
+        block.code = block.code.finish().await;
+        news |= lock(&blocks).keep(block);
+        if news && told.elapsed() >= SHOW_EVERY {
+            let _ = tell.try_send(());
+            (told, news) = (Instant::now(), false);
+        }
+    }
+    if news {
+        let _ = tell.try_send(());
     }
 }
 
 struct BlockColors {
-    blocks: Arc<Blocks>,
+    blocks: Arc<Mutex<Blocks>>,
     finished: async_channel::Sender<()>,
     _show: Task<()>,
 }
@@ -465,6 +643,7 @@ pub(crate) fn install(cx: &mut App) {
     }
     let colors = cx.global::<BlockColors>();
     let (blocks, finished) = (colors.blocks.clone(), colors.finished.clone());
+    lock(&blocks).begin_round();
     let theme = cx.theme().highlight_theme.clone();
     let executor = cx.background_executor().clone();
     TextViewDefaults::global(cx)
@@ -472,18 +651,11 @@ pub(crate) fn install(cx: &mut App) {
             let Some(language) = block.lang() else {
                 return Styles::new();
             };
-            let (styles, rest) = blocks.styles(&language, &block.code(), theme.as_ref());
-            if let Some(rest) = rest
-                && !blocks.busy.swap(true, Ordering::AcqRel)
-            {
-                let (blocks, finished) = (blocks.clone(), finished.clone());
-                executor
-                    .spawn(async move {
-                        blocks.finish(&language, rest);
-                        blocks.busy.store(false, Ordering::Release);
-                        let _ = finished.try_send(());
-                    })
-                    .detach();
+            let mut known = lock(&blocks);
+            let styles = known.styles(language, block.code(), theme.as_ref());
+            if known.starts_work() {
+                let work = finish_blocks(blocks.clone(), finished.clone());
+                executor.spawn(work).detach();
             }
             styles
         })
@@ -492,6 +664,8 @@ pub(crate) fn install(cx: &mut App) {
 
 #[cfg(test)]
 mod tests {
+    use futures_lite::future::block_on;
+
     use super::*;
 
     const RUST: &str = "/// Adds.\nfn add(a: u32) -> u32 {\n    /* one\n    two */\n    let s = \"x\\n\";\n    a + 42\n}\n";
@@ -509,8 +683,37 @@ mod tests {
     fn parsed(language: &str, text: &str) -> Code {
         let mut code = Code::new(find_syntax(language).unwrap());
         code.set_text(text);
-        assert!(code.parse(None));
-        code
+        block_on(code.finish())
+    }
+
+    struct Plain;
+    impl HighlightStyleResolver for Plain {
+        fn style(&self, _: &str) -> Option<HighlightStyle> {
+            None
+        }
+    }
+
+    /// Asks for `texts` as the views do, again whenever they are told to, and
+    /// returns how often that was.
+    fn show(blocks: &Arc<Mutex<Blocks>>, language: &str, texts: &[String]) -> usize {
+        let (tell, told) = async_channel::unbounded();
+        for round in 0..20 {
+            lock(blocks).begin_round();
+            let mut starts = false;
+            for text in texts {
+                let mut blocks = lock(blocks);
+                blocks.styles(language.to_owned().into(), text.clone().into(), &Plain);
+                starts |= blocks.starts_work();
+            }
+            if starts {
+                block_on(finish_blocks(blocks.clone(), tell.clone()));
+            }
+            if told.try_recv().is_err() {
+                return round;
+            }
+            while told.try_recv().is_ok() {}
+        }
+        panic!("the views are told to redraw again and again");
     }
 
     #[test]
@@ -528,6 +731,19 @@ mod tests {
     }
 
     #[test]
+    fn a_line_the_parser_would_not_leave_ends() {
+        // syntect 5.3.0 never returns from the first line; see vendor/syntect.
+        for language in ["js", "html", "php", "vue", "svelte", "md"] {
+            let code = parsed(language, "a /* c */\n```js\na /* c */\nlet b = 1;\n```\n");
+            assert!(code.stale.is_none(), "{language}");
+        }
+        let js = named(&parsed("js", "a /* c */\nlet b = 1;\n"));
+        for part in [("/* c */", "comment"), ("let", "type"), ("1", "number")] {
+            assert!(js.contains(&(part.0.to_owned(), part.1)), "{js:?}");
+        }
+    }
+
+    #[test]
     fn an_edit_gives_what_parsing_the_whole_text_would() {
         // A comment or a string that opens, closes or goes away changes the lines below.
         let pieces = [
@@ -540,6 +756,7 @@ mod tests {
             "// a",
             "    let b = 1;\n",
         ];
+        const A_LITTLE: Duration = Duration::from_micros(100);
         let mut text = RUST.repeat(3);
         let mut code = parsed("rust", &text);
         let mut random = 7_usize;
@@ -555,10 +772,10 @@ mod tests {
             code.set_text(&text);
             // Some edits arrive before the work of the last one is done.
             if step % 4 != 0 {
-                while !code.parse(Some(Duration::ZERO)) {}
+                while !code.parse(Instant::now() + A_LITTLE, MAX_LINE) {}
                 assert_eq!(named(&code), named(&parsed("rust", &text)), "step {step}");
             } else {
-                code.parse(Some(Duration::ZERO));
+                code.parse(Instant::now() + A_LITTLE, MAX_LINE);
             }
         }
     }
@@ -569,7 +786,7 @@ mod tests {
         let mut code = parsed("rust", &text);
         let before = code.lines.clone();
         code.set_text(&text.replacen("42", "43", 1));
-        assert!(code.parse(None));
+        let code = block_on(code.finish());
         let kept = (before.iter().zip(&code.lines)).filter(|(old, new)| Arc::ptr_eq(old, new));
         // The changed line, and the one below that shows the rest still holds.
         assert_eq!(kept.count(), before.len() - 2);
@@ -597,39 +814,103 @@ mod tests {
 
     #[test]
     fn a_block_that_grows_goes_on_from_what_it_was() {
-        struct Plain;
-        impl HighlightStyleResolver for Plain {
-            fn style(&self, _: &str) -> Option<HighlightStyle> {
-                None
-            }
+        let blocks = Arc::<Mutex<Blocks>>::default();
+        for end in 1..=RUST.len() {
+            show(&blocks, "rust", &[RUST[..end].to_owned()]);
         }
-        let (blocks, rust) = (Blocks::default(), SharedString::from("rust"));
-        for end in (0..=RUST.len()).filter(|end| *end > 0) {
-            blocks.styles(&rust, &RUST[..end], &Plain);
-        }
-        blocks.styles(&rust, "fn other() {}", &Plain);
-        let recent = blocks.recent.lock().unwrap();
+        show(&blocks, "rust", &["fn other() {}".to_owned()]);
+        let recent = &lock(&blocks).recent;
         assert_eq!(recent.len(), 2);
-        assert_eq!(named(&recent[0].1), named(&parsed("rust", RUST)));
+        assert_eq!(named(&recent[0].code), named(&parsed("rust", RUST)));
     }
 
     #[test]
-    fn a_long_block_is_finished_in_the_background() {
-        struct Plain;
-        impl HighlightStyleResolver for Plain {
-            fn style(&self, _: &str) -> Option<HighlightStyle> {
-                None
-            }
-        }
-        let text = RUST.repeat(400);
-        let (blocks, rust) = (Blocks::default(), SharedString::from("rust"));
-        let (_, rest) = blocks.styles(&rust, &text, &Plain);
-        blocks.finish(&rust, rest.expect("more than the UI thread may parse"));
-        assert!(blocks.styles(&rust, &text, &Plain).1.is_none());
+    fn a_block_that_grew_while_its_beginning_was_finished_keeps_that() {
+        let mut blocks = Blocks::default();
+        let (rust, all) = (SharedString::from("rust"), RUST.repeat(300));
+        let begin = &all[..all.len() / 2];
+        blocks.styles(rust.clone(), begin.to_owned().into(), &Plain);
+        let mut done = blocks.next().expect("too much for the UI thread");
+        blocks.styles(rust.clone(), all.clone().into(), &Plain);
+        done.code = block_on(done.code.finish());
+        assert!(blocks.keep(done));
+        let next = blocks.next().expect("the rest is still to do");
+        assert!(next.code.stale.unwrap().0 + 1 >= begin.lines().count());
         assert_eq!(
-            named(&blocks.recent.lock().unwrap()[0].1),
-            named(&parsed("rust", &text))
+            named(&block_on(next.code.finish())),
+            named(&parsed("rust", &all))
         );
+    }
+
+    #[test]
+    fn views_are_told_to_redraw_only_until_every_block_has_its_colours() {
+        let finished = |blocks: &Arc<Mutex<Blocks>>, language: &str, texts: &[String]| {
+            let recent = &lock(blocks).recent;
+            let kept = |text: &&String| recent.iter().any(|block| block.text == ***text);
+            assert!(recent.iter().all(|block| block.code.stale.is_none()));
+            assert_eq!(texts.iter().filter(kept).count(), texts.len(), "{language}");
+        };
+        // One block is the beginning of the other.
+        let long = RUST.repeat(200);
+        let texts = [long.clone(), format!("{long}fn more() {{}}\n")];
+        let blocks = Arc::<Mutex<Blocks>>::default();
+        show(&blocks, "rust", &texts);
+        finished(&blocks, "rust", &texts);
+        // Many blocks, all of which fit.
+        let texts: Vec<_> = (0..400).map(|n| format!("let a = {n}; // {n}\n")).collect();
+        let blocks = Arc::<Mutex<Blocks>>::default();
+        show(&blocks, "js", &texts);
+        finished(&blocks, "js", &texts);
+        // More than is kept when it is not in use.
+        let texts: Vec<_> = (0..4)
+            .map(|n| format!("let a{n} = {n};\n").repeat(MAX_LINES / 3))
+            .collect();
+        let blocks = Arc::<Mutex<Blocks>>::default();
+        show(&blocks, "json", &texts);
+        finished(&blocks, "json", &texts);
+        // They go when the views no longer ask for them.
+        show(&blocks, "json", &texts[..1]);
+        let mut blocks = lock(&blocks);
+        blocks.since = Instant::now().checked_sub(2 * REDRAW);
+        let other = "1\n".repeat(4 * MAX_LINES);
+        blocks.styles("json".into(), other.into(), &Plain);
+        assert_eq!(blocks.recent.len(), 2);
+    }
+
+    #[test]
+    fn a_block_whose_beginning_became_another_one_is_asked_for_again() {
+        parsed("rust", RUST);
+        let blocks = Arc::<Mutex<Blocks>>::default();
+        let rust = SharedString::from("rust");
+        let long = RUST.repeat(200);
+        let mut known = lock(&blocks);
+        known.styles(rust.clone(), long.clone().into(), &Plain);
+        assert!(known.starts_work());
+        // The longer one takes the entry and is finished before the work starts.
+        known.styles(rust, format!("{long}\n").into(), &Plain);
+        let code = known.recent[0].code.clone();
+        known.recent[0].code = block_on(code.finish());
+        drop(known);
+        let (tell, told) = async_channel::unbounded();
+        block_on(finish_blocks(blocks, tell));
+        assert!(told.try_recv().is_ok());
+    }
+
+    #[test]
+    fn the_ui_thread_stops_when_its_time_is_up() {
+        parsed("rust", RUST);
+        let mut code = Code::new(find_syntax("rust").unwrap());
+        code.set_text(&RUST.repeat(2_000));
+        assert!(!code.parse_now());
+        let from = code.stale.unwrap().0;
+        // The same frame has nothing left; at worst a new one began meanwhile.
+        let start = Instant::now();
+        assert!(!code.parse_now());
+        assert!(code.stale.unwrap().0 == from || start.elapsed() > Duration::from_millis(1));
+        // Another language was never parsed: its patterns are left to the background.
+        let mut cold = Code::new(find_syntax("f90").unwrap());
+        cold.set_text("x = 1\n");
+        assert!(!cold.parse_now() && cold.stale == Some((0, 1)));
     }
 
     #[test]

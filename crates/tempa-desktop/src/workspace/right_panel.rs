@@ -18,14 +18,15 @@ const SHEET_MARGIN_W: f32 = 48.;
 /// The most Device tabs one chat can have.
 const MAX_DEVICE_TABS: u8 = 8;
 
-/// What a tab of the panel can show. Each has at most one tab, devices apart.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// What a tab of the panel can show. Each has at most one tab, files and
+/// devices apart.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(super) enum Surface {
     Browser,
     Terminal,
     Files,
-    /// One file, opened from the files or a link.
-    Preview,
+    /// One file, opened from the files or a link: a tab of [`Tabs::files`].
+    File(u32),
     Diff,
     PullRequest,
     /// One device, by the slot of its tab. Slot 0 asks for whichever there is.
@@ -52,7 +53,7 @@ impl Surface {
             Self::Browser => "Browser",
             Self::Terminal => "Terminal",
             Self::Files => "Files",
-            Self::Preview => "File",
+            Self::File(_) => "File",
             Self::Diff => "Diff",
             Self::PullRequest => "Pull request",
             Self::Device(_) => "Device",
@@ -66,7 +67,7 @@ impl Surface {
             Self::Browser => IconName::Globe,
             Self::Terminal => IconName::SquareTerminal,
             Self::Files => IconName::Files,
-            Self::Preview => IconName::FileText,
+            Self::File(_) => IconName::FileText,
             Self::Diff => IconName::FileDiff,
             Self::PullRequest => IconName::GitPullRequest,
             Self::Device(_) => IconName::Smartphone,
@@ -81,7 +82,7 @@ impl Surface {
             Self::Browser => "B",
             Self::Terminal => "T",
             Self::Files => "F",
-            Self::Preview => "",
+            Self::File(_) => "",
             Self::Diff => "D",
             Self::PullRequest => "P",
             Self::Device(_) => "M",
@@ -90,25 +91,11 @@ impl Surface {
         }
     }
 
-    fn id(self) -> SharedString {
+    pub(super) fn id(self) -> SharedString {
         match self {
+            Self::File(id) => format!("file-{id}").into(),
             Self::Device(slot) if slot > 1 => format!("device-{slot}").into(),
             _ => self.label().to_lowercase().replace(' ', "-").into(),
-        }
-    }
-
-    /// Where its focus handle is kept.
-    fn index(self) -> usize {
-        match self {
-            Self::Browser => 0,
-            Self::Terminal => 1,
-            Self::Files => 2,
-            Self::Preview => 3,
-            Self::Diff => 4,
-            Self::PullRequest => 5,
-            Self::Subagents => 6,
-            Self::SideChat => 7,
-            Self::Device(slot) => 8 + usize::from(slot.saturating_sub(1)),
         }
     }
 
@@ -122,11 +109,12 @@ impl Surface {
 #[derive(Default)]
 pub(super) struct Tabs {
     open: bool,
-    all: Vec<Surface>,
-    active: Option<Surface>,
+    pub(super) all: Vec<Surface>,
+    pub(super) active: Option<Surface>,
     maximized: bool,
-    /// The file of the [`Surface::Preview`] tab.
-    pub(super) file: Option<PathBuf>,
+    /// The file of each [`Surface::File`] tab.
+    pub(super) files: HashMap<u32, file_tabs::FileTab>,
+    pub(super) next_file: u32,
 }
 
 impl Tabs {
@@ -209,8 +197,8 @@ pub(super) struct RightPanel {
     /// The list of surfaces shown while the panel has no tab.
     launcher: FocusHandle,
     highlighted: Option<usize>,
-    /// Of each surface's tab, by [`Surface::index`].
-    tab_focus: [FocusHandle; 8 + MAX_DEVICE_TABS as usize],
+    /// Of each surface's tab that was ever opened.
+    tab_focus: HashMap<Surface, FocusHandle>,
     /// A dialog is open, as of the last frame.
     dialog: bool,
 }
@@ -223,7 +211,7 @@ impl RightPanel {
             strip: ScrollHandle::new(),
             launcher: cx.focus_handle(),
             highlighted: None,
-            tab_focus: std::array::from_fn(|_| cx.focus_handle().tab_stop(true)),
+            tab_focus: HashMap::new(),
             dialog: false,
         }
     }
@@ -258,7 +246,7 @@ impl Render for DraggedTab {
 
 impl Workspace {
     /// The open chat's tabs, while the chat is on screen and shows its panel.
-    fn shown_tabs(&self) -> Option<&Tabs> {
+    pub(super) fn shown_tabs(&self) -> Option<&Tabs> {
         let open = self.open.as_ref().filter(|_| self.page() == Panel::Chat)?;
         self.right
             .tabs
@@ -321,6 +309,10 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let leaving_side = self.surface() == Some(Surface::SideChat);
+        self.right
+            .tab_focus
+            .entry(surface)
+            .or_insert_with(|| cx.focus_handle().tab_stop(true));
         let Some(tabs) = self.tabs_mut() else { return };
         let surface = tabs.show(surface);
         let ix = tabs.all.iter().position(|tab| *tab == surface);
@@ -361,6 +353,51 @@ impl Workspace {
         }
     }
 
+    /// Moves the file tabs of `from`, or of files below it, to `to`: in every chat that
+    /// works in `root`, and among the closed tabs.
+    pub(super) fn rename_file_tabs(
+        &mut self,
+        root: &std::path::Path,
+        from: &str,
+        to: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let (open, engine) = (&self.open, &self.engine);
+        let in_root = |thread: &ThreadId| match open {
+            Some(open) if open.thread.id == *thread => open.workdir == root,
+            _ => engine.workdir_of(thread).is_ok_and(|dir| dir == root),
+        };
+        let chats: HashSet<ThreadId> = self
+            .right
+            .tabs
+            .keys()
+            .chain(self.keys.closed.iter().map(|(thread, ..)| thread))
+            .chain(open.as_ref().map(|open| &open.thread.id))
+            .chain(self.drafts.keys())
+            .chain(self.spare_drafts.keys())
+            .filter(|thread| in_root(thread))
+            .cloned()
+            .collect();
+        for thread in &chats {
+            if let Some(tabs) = self.right.tabs.get_mut(thread) {
+                for tab in tabs.files.values_mut() {
+                    file_tabs::moved(&mut tab.path, root, from, to);
+                }
+            }
+        }
+        for (thread, _, file) in &mut self.keys.closed {
+            if let Some(file) = file
+                && chats.contains(thread)
+            {
+                file_tabs::moved(file, root, from, to);
+            }
+        }
+        self.rename_comments(&chats, root, from, to, cx);
+        self.ensure_surface(window, cx);
+        cx.notify();
+    }
+
     /// Makes the view behind the surface on screen, if it isn't there yet.
     /// Views belong to the open chat, so a visit to another one drops them.
     pub(super) fn ensure_surface(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -374,8 +411,13 @@ impl Workspace {
                 self.terminal_open = false;
                 self.ensure_terminal(window, cx);
             }
-            Some(Surface::Files) => self.ensure_explorer(window, cx),
-            Some(Surface::Preview) => self.ensure_preview(window, cx),
+            Some(Surface::Files) => {
+                self.ensure_explorer(window, cx);
+                if let Some((explorer, _)) = &self.file_explorer {
+                    explorer.update(cx, |explorer, cx| explorer.close_file(cx));
+                }
+            }
+            Some(Surface::File(id)) => self.ensure_file_tab(id, window, cx),
             Some(Surface::Diff) => self.ensure_review(window, cx),
             Some(Surface::PullRequest) => self.ensure_prs(window, cx),
             Some(Surface::Device(slot)) => self.ensure_devices(slot, window, cx),
@@ -454,26 +496,40 @@ impl Workspace {
         }
         tabs.retain(keep);
         let now = tabs.active;
+        let closed: Vec<_> = closed
+            .into_iter()
+            .map(|tab| {
+                let file = match tab {
+                    Surface::File(id) => tabs.files.remove(&id).map(|file| file.path),
+                    _ => None,
+                };
+                (tab, file)
+            })
+            .collect();
+        if let Some((explorer, _)) = &self.file_explorer {
+            for path in closed.iter().filter_map(|(_, file)| file.as_deref()) {
+                explorer.update(cx, |files, cx| files.forget(path, cx));
+            }
+        }
         if now.is_none() {
             // Its last tab is gone, so there is nothing to slide out.
             self.motion.dock = Default::default();
         }
-        let file = tabs.file.clone();
         // These start afresh, except that `reviews` and `pull_requests` keep
         // the views holding text the user typed.
-        for tab in &closed {
+        for (tab, _) in &closed {
             match tab {
                 Surface::Diff => self.review = None,
                 Surface::PullRequest => self.pr_view = None,
-                Surface::Preview => self.preview_view = None,
                 Surface::Device(slot) => self.devices.close(&(thread.clone(), *slot)),
                 _ => {}
             }
         }
-        self.keys.closed.extend(closed.into_iter().map(|tab| {
-            let file = file.clone().filter(|_| tab == Surface::Preview);
-            (thread.clone(), tab, file)
-        }));
+        self.keys.closed.extend(
+            closed
+                .into_iter()
+                .map(|(tab, file)| (thread.clone(), tab, file)),
+        );
         self.ensure_surface(window, cx);
         if was != now {
             self.focus_content(window, cx);
@@ -604,10 +660,10 @@ impl Workspace {
             Surface::Browser => self
                 .browser_target(cx)
                 .and_then(|url| crate::browser_view::host(&url)),
-            Surface::Preview => self
-                .preview_view
-                .as_ref()
-                .and_then(|(view, _)| view.read(cx).file_name()),
+            Surface::File(id) => self.file_tab(id).and_then(|tab| {
+                let name = tab.path.file_name()?.to_string_lossy();
+                Some(name.into_owned().into())
+            }),
             Surface::PullRequest => self
                 .open
                 .as_ref()
@@ -667,13 +723,8 @@ impl Workspace {
                     .map(|(view, _)| view.clone().into_any_element()),
             ),
             Some(Surface::Terminal) => view(self.render_terminal(cx)),
-            Some(Surface::Files) => view(
+            Some(Surface::Files | Surface::File(_)) => view(
                 self.file_explorer
-                    .as_ref()
-                    .map(|(view, _)| view.clone().into_any_element()),
-            ),
-            Some(Surface::Preview) => view(
-                self.preview_view
                     .as_ref()
                     .map(|(view, _)| view.clone().into_any_element()),
             ),
@@ -822,6 +873,14 @@ impl Workspace {
         let theme = cx.theme();
         let title = self.surface_title(tab, cx);
         let active = tabs.active == Some(tab);
+        let (icon, preview, unsaved) = match tab {
+            Surface::File(id) => (
+                crate::file_explorer::file_icon(&title),
+                tabs.files.get(&id).is_some_and(|file| file.preview),
+                self.file_tab_unsaved(id, cx),
+            ),
+            _ => (tab.icon(), false, false),
+        };
         let hover = SharedString::from(format!("panel-tab-group-{}", tab.id()));
         let (line, ring) = (theme.primary, theme.ring);
         let (accent, foreground) = (theme.accent, theme.foreground);
@@ -836,7 +895,9 @@ impl Workspace {
             .role(gpui_kit::Role::Tab)
             .aria_label(title.clone())
             .aria_selected(active)
-            .track_focus(&self.right.tab_focus[tab.index()])
+            .when_some(self.right.tab_focus.get(&tab), |this, focus| {
+                this.track_focus(focus)
+            })
             .on_key_down(cx.listener(move |this, event: &KeyDownEvent, window, cx| {
                 this.tab_key(tab, event, window, cx)
             }))
@@ -873,7 +934,7 @@ impl Workspace {
                             .items_center()
                             .justify_center()
                             .group_hover(hover.clone(), |style| style.invisible())
-                            .child(Icon::new(tab.icon()).size(px(12.))),
+                            .child(Icon::new(icon).size(px(12.))),
                     )
                     .child(
                         div()
@@ -904,14 +965,32 @@ impl Workspace {
                 div()
                     .min_w_0()
                     .truncate()
-                    .when(tab == Surface::Preview, |this| this.italic())
+                    .when(preview, |this| this.italic())
                     .child(title),
             )
+            .when(unsaved, |this| {
+                this.child(
+                    div()
+                        .id("panel-tab-unsaved")
+                        .test_support()
+                        .aria_label("Unsaved changes")
+                        .flex_none()
+                        .size(px(6.))
+                        .rounded_full()
+                        .bg(foreground),
+                )
+            })
             // Else the title bar behind takes a drag or a double click as its own.
             .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
-            .on_click(cx.listener(move |this, _, window, cx| {
+            .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
                 cx.stop_propagation();
-                this.open_surface(tab, window, cx)
+                if let (Surface::File(id), true) = (tab, event.click_count() > 1)
+                    && let Some(tabs) = this.tabs_mut()
+                {
+                    tabs.keep(id);
+                }
+                this.open_surface(tab, window, cx);
+                this.focus_file(window, cx);
             }))
             .on_mouse_down(
                 MouseButton::Middle,
@@ -931,6 +1010,12 @@ impl Workspace {
                 }
                 cx.notify();
             }))
+    }
+
+    fn focus_tab(&self, tab: Surface, window: &mut Window, cx: &mut App) {
+        if let Some(focus) = self.right.tab_focus.get(&tab) {
+            focus.focus(window, cx);
+        }
     }
 
     /// The keys of a focused tab: the arrows, Home and End move between the
@@ -964,7 +1049,7 @@ impl Workspace {
             "delete" | "backspace" => {
                 self.close_surface(tab, window, cx);
                 if let Some(next) = self.surface() {
-                    self.right.tab_focus[next.index()].focus(window, cx);
+                    self.focus_tab(next, window, cx);
                 }
                 return cx.stop_propagation();
             }
@@ -972,7 +1057,7 @@ impl Workspace {
         };
         cx.stop_propagation();
         self.open_surface(all[to], window, cx);
-        self.right.tab_focus[all[to].index()].focus(window, cx);
+        self.focus_tab(all[to], window, cx);
     }
 
     /// The surfaces to open, while the panel has no tab.
@@ -1319,7 +1404,8 @@ mod tests {
             all: all.to_vec(),
             active: Some(active),
             maximized: true,
-            file: None,
+            files: HashMap::new(),
+            next_file: 0,
         }
     }
 
@@ -1419,7 +1505,10 @@ mod tests {
         let (owner, window, ids, dirs) = window_with_chats(cx, &["One", "Two"]);
         let file = dirs[1].path().join("notes.md");
         std::fs::write(&file, "Hello").unwrap();
-        let title = |app: &App| owner.read(app).surface_title(Surface::Preview, app);
+        let title = |app: &App| {
+            let owner = owner.read(app);
+            owner.surface_title(owner.surface().unwrap(), app)
+        };
         cx.update_window(window, |_, window, app| {
             owner.update(app, |view, cx| {
                 view.open_preview(Some(file.clone()), window, cx);
@@ -1428,7 +1517,8 @@ mod tests {
             });
             assert_eq!(title(app), "notes.md");
             owner.update(app, |view, cx| {
-                view.close_surface(Surface::Preview, window, cx)
+                let tab = view.surface().unwrap();
+                view.close_surface(tab, window, cx)
             });
             window.render_frame(app);
             // Not from a page over the chat.
@@ -1441,9 +1531,13 @@ mod tests {
             window.press(&main_key("shift-t"), app);
             window.render_frame(app);
             assert_eq!(title(app), "notes.md");
-            let preview = owner.read(app).preview_view.as_ref().unwrap().0.clone();
-            preview.update(app, |_, cx| {
-                cx.emit(PreviewEvent::Picked(dirs[1].path().join("other.md")))
+            // The next file picked in the tree takes the preview tab.
+            let explorer = owner.read(app).file_explorer.as_ref().unwrap().0.clone();
+            explorer.update(app, |_, cx| {
+                cx.emit(crate::file_explorer::FileExplorerEvent::Open {
+                    rel: "other.md".into(),
+                    kept: false,
+                })
             });
         })
         .unwrap();
@@ -1512,7 +1606,7 @@ mod tests {
             window.render_frame(app);
             assert_eq!(owner.read(app).surface(), Some(Device(1)));
 
-            let focus = owner.read(app).right.tab_focus[Device(1).index()].clone();
+            let focus = owner.read(app).right.tab_focus[&Device(1)].clone();
             focus.focus(window, app);
             window.render_frame(app);
             window.press("left", app);
@@ -1529,6 +1623,65 @@ mod tests {
             assert!(owner.read(app).right.menu.is_some());
         })
         .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn the_strip_keeps_the_keyboard_for_delete_and_the_arrows(cx: &mut gpui_kit::TestAppContext) {
+        use super::super::shortcuts::tests::window_with_chats;
+        use gpui_kit::test::TestWindowExt as _;
+        let (owner, window, _ids, _dirs) = window_with_chats(cx, &["One"]);
+        let dir = cx.read(|app| owner.read(app).open.as_ref().unwrap().workdir.clone());
+        for name in ["a.txt", "b.txt", "c.txt"] {
+            std::fs::write(dir.join(name), "old").unwrap();
+        }
+        let mut step = |act: &dyn Fn(&mut Window, &mut App)| {
+            cx.update_window(window, |_, window, app| {
+                window.render_frame(app);
+                act(window, app);
+            })
+            .unwrap();
+            cx.run_until_parked();
+        };
+        let focus_of = |app: &App, ix: usize| {
+            let view = owner.read(app);
+            let tab = view.shown_tabs().unwrap().all[ix];
+            view.right.tab_focus[&tab].clone()
+        };
+        step(&|window, app| {
+            owner.update(app, |view, cx| {
+                for name in ["a.txt", "b.txt", "c.txt"] {
+                    view.open_file_tab(name.as_ref(), true, window, cx);
+                }
+            });
+        });
+        step(&|_, _| {});
+        step(&|window, app| focus_of(app, 2).focus(window, app));
+        for key in ["left", "right", "delete"] {
+            step(&|window, app| window.press(key, app));
+            step(&|_, _| {});
+            step(&|_, _| {});
+        }
+        step(&|window, app| {
+            assert!(focus_of(app, 1).is_focused(window), "the next tab");
+            window.press("delete", app);
+        });
+        step(&|_, _| {});
+        step(&|window, app| {
+            assert!(focus_of(app, 0).is_focused(window));
+            // Enter goes into the file.
+            window.press("enter", app);
+        });
+        step(&|_, _| {});
+        step(&|_, _| {});
+        step(&|window, app| window.input("typed ", app));
+        cx.executor()
+            .advance_clock(std::time::Duration::from_millis(600));
+        cx.run_until_parked();
+        let read = |name: &str| std::fs::read_to_string(dir.join(name)).unwrap();
+        assert_eq!(
+            [read("a.txt"), read("b.txt"), read("c.txt")],
+            ["typed old", "old", "old"]
+        );
     }
 
     #[gpui_kit::test]
