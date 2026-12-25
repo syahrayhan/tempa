@@ -8,6 +8,8 @@ pub(super) enum Group {
     Sidebar,
     Confirmations,
     Terminal,
+    Transcription,
+    SpeechServices,
     Theme,
     Motion,
     Type,
@@ -92,6 +94,16 @@ impl Group {
                 SettingsTab::General,
                 "Terminal",
                 "terminal shell zsh bash fish",
+            ),
+            Self::Transcription => (
+                SettingsTab::Voice,
+                "Transcription",
+                "voice input dictation dictate microphone speech to text transcribe audio apple shortcut hold toggle",
+            ),
+            Self::SpeechServices => (
+                SettingsTab::Voice,
+                "Cloud services",
+                "speech api key openai openrouter elevenlabs whisper scribe custom compatible dictation",
             ),
             Self::Theme => (
                 SettingsTab::Appearance,
@@ -383,6 +395,13 @@ impl Group {
                 "Chat column width (px)",
             ],
             Self::Background => &["Background image"],
+            Self::Transcription => &["Transcribe with", "Dictation shortcut"],
+            Self::SpeechServices => &[
+                "OpenAI",
+                "OpenRouter",
+                "ElevenLabs",
+                "Custom (OpenAI-compatible)",
+            ],
             Self::Composer => &[
                 "Send shortcut",
                 "Show / menu",
@@ -550,6 +569,8 @@ impl Group {
         Self::Sidebar,
         Self::Confirmations,
         Self::Terminal,
+        Self::Transcription,
+        Self::SpeechServices,
         Self::Theme,
         Self::Motion,
         Self::Type,
@@ -661,6 +682,12 @@ impl Group {
                 mono_font_size => "Monospace font size",
                 chat_width => "Chat width",
             },
+            Self::Transcription => {
+                if current.voice.shortcut != default.voice.shortcut {
+                    current.voice.shortcut = default.voice.shortcut;
+                    labels.push("Dictation shortcut");
+                }
+            }
             Self::Composer => restore! {
                 send_shortcut => "Send shortcut",
                 show_slash_menu => "Show / menu",

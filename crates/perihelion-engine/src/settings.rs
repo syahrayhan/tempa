@@ -543,6 +543,12 @@ pub fn merge_settings(
             merged.insert(key, value);
         }
     }
+    // The dictation services are the engine's too; the rest of `voice` is not.
+    if let Some(services) = serde_json::to_value(&current.voice.services).ok()
+        && let Some(voice) = merged.get_mut("voice")
+    {
+        voice["services"] = services;
+    }
     serde_json::from_value(serde_json::Value::Object(merged)).unwrap_or_else(|_| current.clone())
 }
 

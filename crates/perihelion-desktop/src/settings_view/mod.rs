@@ -541,6 +541,7 @@ pub struct SettingsView {
     appearance: appearance::AppearancePanel,
     // Text generation
     writing: writing::WritingPanel,
+    voice: voice::VoicePanel,
     panel_animations: panel_animations::PanelAnimations,
     // Threads
     /// "Terminal shell", saved as it is typed.
@@ -832,6 +833,7 @@ impl SettingsView {
             _registry_search_changed: registry_search_changed,
             appearance,
             writing,
+            voice: voice::VoicePanel::new(window, cx),
             panel_animations,
             terminal_shell,
             _terminal_shell_changed: terminal_shell_changed,
