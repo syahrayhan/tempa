@@ -58,7 +58,6 @@ use crate::file_explorer::{FileExplorerEvent, FileExplorerView};
 use crate::notifications::NoticeKind;
 use crate::onboarding::{OnboardingEvent, OnboardingView};
 use crate::pr_view::{PrLayout, PrView, PrViewEvent};
-use crate::preview_view::{PreviewEvent, PreviewView};
 use crate::review_comment::{CommentBox, PendingComments};
 use crate::review_view::{
     ANOTHER_GIT_STEP, GitBusy, ReviewEvent, ReviewView, ViewChange, git_busy, release_git,
@@ -418,7 +417,6 @@ pub struct Workspace {
     /// Pull request views, kept as `reviews` are.
     pull_requests: Vec<(PathBuf, Entity<PrView>)>,
     devices: devices::DeviceTabs,
-    preview_view: Option<(Entity<PreviewView>, Subscription)>,
     /// The browser pane beside the chat, created when first opened.
     browser: Option<(Entity<BrowserView>, Subscription)>,
     right: right_panel::RightPanel,
@@ -520,6 +518,7 @@ pub struct Workspace {
     /// A chat is being created.
     creating: bool,
     notice: Option<SharedString>,
+    link_menu: Option<file_links::LinkMenu>,
     /// Bumped when the open thread changes, so late background results are dropped.
     revision: usize,
     /// The saved preferences, kept current by the settings view and toggles.
@@ -652,6 +651,8 @@ pub use devices::stop_devices_on_quit;
 mod discover;
 mod drafts;
 mod drag;
+mod file_links;
+mod file_tabs;
 mod focus;
 mod folders;
 mod git;
@@ -669,7 +670,7 @@ mod missing_folder;
 mod move_project;
 mod multitask;
 mod needs_you;
-mod open_in;
+pub(crate) mod open_in;
 mod panels;
 mod plan;
 mod proactive;
@@ -1008,7 +1009,6 @@ impl Workspace {
             pr_view: None,
             pull_requests: Vec::new(),
             devices: Default::default(),
-            preview_view: None,
             browser: None,
             right: right_panel::RightPanel::new(cx),
             columns: sidebar.columns(cx),
@@ -1070,6 +1070,7 @@ impl Workspace {
             archiving_merged: HashSet::new(),
             creating: false,
             notice: startup_notice,
+            link_menu: None,
             revision: 0,
             window_handle: window.window_handle(),
             attached_files: Vec::new(),
@@ -1445,7 +1446,6 @@ impl Workspace {
         self.panel = Panel::Chat;
         self.review = None;
         self.pr_view = None;
-        self.preview_view = None;
         self.memories.clear();
         self.editing_memory = None;
         self.renaming_thread = None;

@@ -551,9 +551,7 @@ impl Workspace {
                                             text.clone(),
                                         )
                                         .selectable(true)
-                                        .on_link_click(
-                                            crate::links::on_click(Workspace::link_opener(cx)),
-                                        ),
+                                        .on_link_click(Workspace::link_click(cx)),
                                     )
                                     .into_any_element(),
                                 SideEntry::Note(text) => div()

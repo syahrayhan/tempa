@@ -8,7 +8,7 @@ const END_LEN: usize = 22;
 const CENTRAL_FILE_LEN: usize = 46;
 const MAX_END_SEARCH: u64 = END_LEN as u64 + u16::MAX as u64;
 const MAX_DIRECTORY_BYTES: usize = 1024 * 1024;
-const MAX_NAMES: usize = 120;
+const MAX_NAMES: usize = 10_000;
 const MAX_NAME_CHARS: usize = 240;
 type ZipResult<T> = Result<T, &'static str>;
 const INVALID: &str = "Invalid or incomplete ZIP directory.";
@@ -132,6 +132,30 @@ fn directory(mut data: &[u8], total: usize, offset: u32) -> ZipResult<Archive> {
     Ok(Archive { total, entries })
 }
 
+/// What `folder` (`""` for the top, else ending in `/`) holds: its folders' names, then
+/// its files. Folders exist by the names below them, listed or not.
+pub(super) fn children<'a>(entries: &'a [Entry], folder: &str) -> (Vec<&'a str>, Vec<&'a Entry>) {
+    let mut folders = std::collections::BTreeSet::new();
+    let mut files = Vec::new();
+    for entry in entries {
+        let Some(rest) = entry
+            .name
+            .strip_prefix(folder)
+            .filter(|rest| !rest.is_empty())
+        else {
+            continue;
+        };
+        match rest.split_once('/') {
+            Some((name, _)) => {
+                folders.insert(name);
+            }
+            None => files.push(entry),
+        }
+    }
+    files.sort_by(|a, b| a.name.cmp(&b.name));
+    (folders.into_iter().collect(), files)
+}
+
 fn display_name(name: &[u8]) -> String {
     // Neither path normalization nor interpreting legacy name encodings can
     // make this a filesystem path: only a bounded, inert label leaves here.
@@ -197,6 +221,20 @@ mod tests {
         assert_eq!(zip.entries[2].name, "encrypted�<text>");
         assert_eq!(zip.entries[2].unpacked, 500_000_000);
         assert!(zip.entries[2].encrypted);
+    }
+
+    #[test]
+    fn folders_come_from_the_names_below_them() {
+        let names: &[&[u8]] = &[b"a/b/one", b"a/two", b"a/", b"top", b"../up"];
+        let zip = read_archive(&mut Cursor::new(archive(names, b""))).unwrap();
+        let list = |folder| {
+            let (folders, files) = children(&zip.entries, folder);
+            let files: Vec<_> = files.iter().map(|entry| entry.name.as_str()).collect();
+            (folders, files)
+        };
+        assert_eq!(list(""), (vec!["..", "a"], vec!["top"]));
+        assert_eq!(list("a/"), (vec!["b"], vec!["a/two"]));
+        assert_eq!(list("a/b/"), (vec![], vec!["a/b/one"]));
     }
 
     #[test]

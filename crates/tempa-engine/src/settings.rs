@@ -189,6 +189,32 @@ pub struct DiffView {
     pub hide_tests: bool,
 }
 
+/// How the file surface was left, for the next file that opens.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct FileViewSettings {
+    /// The file tree shows beside an open file.
+    pub explorer_open: bool,
+    pub explorer_width: u32,
+    pub render_markdown: bool,
+    pub render_html: bool,
+    pub render_table: bool,
+    pub render_mermaid: bool,
+}
+
+impl Default for FileViewSettings {
+    fn default() -> Self {
+        Self {
+            explorer_open: true,
+            explorer_width: 256,
+            render_markdown: false,
+            render_html: true,
+            render_table: true,
+            render_mermaid: true,
+        }
+    }
+}
+
 settings_enum! {
     /// Colours of added and removed lines.
     DiffColors {
@@ -557,6 +583,7 @@ pub struct AppSettings {
     pub chat_width: u16,
     pub default_diff_layout: DiffLayout,
     pub diff_view: DiffView,
+    pub file_view: FileViewSettings,
     pub diff_colors: DiffColors,
     /// Leave whitespace-only edits out of the diff pane until its toggle says otherwise.
     pub diff_ignore_whitespace: bool,
@@ -725,6 +752,7 @@ impl Default for AppSettings {
             chat_width: 736,
             default_diff_layout: DiffLayout::default(),
             diff_view: DiffView::default(),
+            file_view: FileViewSettings::default(),
             diff_colors: DiffColors::default(),
             diff_ignore_whitespace: true,
             diff_files_collapsed: true,
@@ -1838,6 +1866,11 @@ mod tests {
             mono_font_size: 13,
             chat_width: 900,
             default_diff_layout: DiffLayout::Split,
+            file_view: FileViewSettings {
+                explorer_width: 320,
+                render_markdown: true,
+                ..Default::default()
+            },
             diff_view: DiffView {
                 scope: DiffViewScope::LatestTurn,
                 file_tree: true,
