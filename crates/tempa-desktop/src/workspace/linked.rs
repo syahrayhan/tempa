@@ -385,7 +385,7 @@ mod tests {
             assert_eq!(item.url, "https://github.com/o/r/pull/7");
             assert_eq!(super::label(&item), "#7 Fix it");
             view.toggle_watch(id, &item.url, cx);
-            assert_eq!(view.watch_candidates(), [id.clone()]);
+            assert_eq!(view.watch_candidates(), std::slice::from_ref(id));
             view.settle_thread(id, true, cx);
             assert!(view.watch_candidates().is_empty());
             view.toggle_watch(id, &item.url, cx);
