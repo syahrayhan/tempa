@@ -18,7 +18,10 @@ const SETTINGS_BACKUP_KEY: &str = "app_settings_corrupt_backup";
 const PROVIDERS_BACKUP_KEY: &str = "custom_providers_corrupt_backup";
 
 /// How tool permission requests from an agent are handled.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+/// Declared from the strictest to the loosest, which is how modes compare.
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
+)]
 #[serde(rename_all = "kebab-case")]
 pub enum RuntimeMode {
     /// Prompt the user for every permission request.
@@ -51,8 +54,8 @@ impl RuntimeMode {
 
     pub fn label(self) -> &'static str {
         match self {
-            RuntimeMode::ApprovalRequired => "Approval",
-            RuntimeMode::AutoAcceptEdits => "Auto-edits",
+            RuntimeMode::ApprovalRequired => "Supervised",
+            RuntimeMode::AutoAcceptEdits => "Auto-accept edits",
             RuntimeMode::Auto => "Auto",
             RuntimeMode::FullAccess => "Full access",
         }
@@ -60,10 +63,10 @@ impl RuntimeMode {
 
     pub fn description(self) -> &'static str {
         match self {
-            RuntimeMode::ApprovalRequired => "Ask before running tools or editing files",
-            RuntimeMode::AutoAcceptEdits => "Auto-approve file edits; ask for commands",
-            RuntimeMode::Auto => "Auto-approve standard tool requests",
-            RuntimeMode::FullAccess => "Auto-approve all agent permission requests",
+            RuntimeMode::ApprovalRequired => "Ask before commands and file changes.",
+            RuntimeMode::AutoAcceptEdits => "Auto-approve edits, ask before other actions.",
+            RuntimeMode::Auto => "Supported providers approve routine actions; others still ask.",
+            RuntimeMode::FullAccess => "Allow commands and edits without prompts.",
         }
     }
 
@@ -1871,6 +1874,18 @@ mod tests {
                 },
             )
             .unwrap();
+        engine
+            .store()
+            .save_spare_composer_drafts(
+                &thread.id,
+                &[crate::SavedComposerDraft {
+                    text: "Waiting".into(),
+                    ..Default::default()
+                }],
+            )
+            .unwrap();
+        let spares = || engine.store().spare_composer_drafts(&thread.id).unwrap();
+        assert_eq!(spares().len(), 1);
         assert!(
             engine
                 .store()
@@ -1889,6 +1904,7 @@ mod tests {
                 .unwrap()
                 .is_none()
         );
+        assert!(spares().is_empty());
         assert!(engine.store().get_thread(&thread.id).unwrap().is_some());
     }
 

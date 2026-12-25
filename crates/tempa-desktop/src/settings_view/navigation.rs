@@ -30,6 +30,7 @@ pub(super) enum Group {
     Runtime,
     Login,
     OwnTools,
+    ToolApprovals,
     Mcp,
     Threads,
     Rules,
@@ -193,6 +194,11 @@ impl Group {
                 SettingsTab::Tools,
                 "Tempa tools",
                 "share history search manage chats threads agents start message",
+            ),
+            Self::ToolApprovals => (
+                SettingsTab::Tools,
+                "Always allowed tools",
+                "always allow in this project approval revoke reset chats tool",
             ),
             Self::Mcp => (
                 SettingsTab::Tools,
@@ -466,6 +472,7 @@ impl Group {
         Self::Generators,
         Self::Login,
         Self::OwnTools,
+        Self::ToolApprovals,
         Self::Mcp,
         Self::Threads,
         Self::Rules,

@@ -23,6 +23,7 @@ mod registry;
 mod row_layout;
 mod snooze_options;
 mod tabs;
+mod tool_approvals;
 mod unfinished;
 mod usage_access;
 mod writing;

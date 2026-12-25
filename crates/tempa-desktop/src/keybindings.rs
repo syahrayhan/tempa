@@ -8,14 +8,14 @@ use gpui_kit::{
 };
 
 use crate::workspace::{
-    ChangeTheme, CloseTab, CloseWindow, CopyPullRequest, CopyPullRequestNumber, CycleAppearance,
-    FocusNextArea, FocusPreviousArea, JumpThread1, JumpThread2, JumpThread3, JumpThread4,
-    JumpThread5, JumpThread6, JumpThread7, JumpThread8, JumpThread9, KEY_CONTEXT, MinimizeWindow,
-    NavigateBack, NavigateForward, NewChat, NewLocalChat, NewPanelTab, NewScratchChat, NextThread,
-    OpenCommandPalette, OpenSettings, OpenUsage, PreviousThread, QuitApp, RecentThreadNext,
-    RecentThreadPrevious, ReopenClosedPanel, StopTurn, ToggleAppearance, ToggleBrowser,
-    ToggleDetails, ToggleDiff, ToggleFileExplorer, TogglePanelSize, ToggleRightPanel,
-    ToggleSideChat, ToggleSidebar, ToggleTerminal, UndoThreadAction, ZoomWindow,
+    ChangeTheme, CloseTab, CloseWindow, ComposerMode, CopyPullRequest, CopyPullRequestNumber,
+    CycleAppearance, FocusNextArea, FocusPreviousArea, JumpThread1, JumpThread2, JumpThread3,
+    JumpThread4, JumpThread5, JumpThread6, JumpThread7, JumpThread8, JumpThread9, KEY_CONTEXT,
+    MinimizeWindow, NavigateBack, NavigateForward, NewChat, NewLocalChat, NewPanelTab,
+    NewScratchChat, NextThread, OpenCommandPalette, OpenSettings, OpenUsage, PreviousThread,
+    QuitApp, RecentThreadNext, RecentThreadPrevious, ReopenClosedPanel, StopTurn, ToggleAppearance,
+    ToggleBrowser, ToggleDetails, ToggleDiff, ToggleFileExplorer, TogglePanelSize,
+    ToggleRightPanel, ToggleSideChat, ToggleSidebar, ToggleTerminal, UndoThreadAction, ZoomWindow,
 };
 
 pub(crate) type Overrides = BTreeMap<String, Option<String>>;
@@ -130,6 +130,12 @@ pub(crate) const SHORTCUTS: &[Shortcut] = &[
         label: "Toggle Appearance",
         default: "mod-shift-l",
         action: &ToggleAppearance,
+    },
+    Shortcut {
+        id: "composer.mode",
+        label: "Composer: Mode",
+        default: "mod-shift-a",
+        action: &ComposerMode,
     },
     Shortcut {
         id: "thread.next",

@@ -151,6 +151,7 @@ impl Engine {
         let store = Store::open(data_dir.join("tempa.db"))?;
         let engine = Engine::with_store(store, data_dir, Secrets::Keychain);
         engine.recover_interrupted_runs()?;
+        engine.write_chat_modes()?;
         crate::text_generation::sweep_runs(data_dir);
         Ok(engine)
     }
@@ -761,6 +762,9 @@ impl Engine {
             let mut launch = self.validated_account_launch(choice)?;
             // Added here so secret values never sit in an `AgentChoice`.
             self.apply_provider_env(choice, &mut launch)?;
+            if options.asks_first {
+                crate::opencode_rules::make_opencode_ask(&mut launch, workdir)?;
+            }
             let result = AgentConnection::spawn(launch, workdir.to_path_buf(), options)?;
             if let Some(lease) = use_profile {
                 lease.track_process(result.0.weak_process());

@@ -73,10 +73,12 @@ impl Engine {
                 return None;
             }
         };
+        let launch = mcp.get_or_insert_with(|| self.mcp_launch());
+        self.name_caller_chat(&mut launch.servers, thread_id);
         match connection.restore_session(
             &native,
             workdir.to_path_buf(),
-            &mcp.get_or_insert_with(|| self.mcp_launch()).servers,
+            &launch.servers,
             RESTORE_TIMEOUT,
         ) {
             Ok(how) => {
