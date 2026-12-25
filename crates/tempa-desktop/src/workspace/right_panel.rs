@@ -368,18 +368,21 @@ impl Workspace {
             Some(open) if open.thread.id == *thread => open.workdir == root,
             _ => engine.workdir_of(thread).is_ok_and(|dir| dir == root),
         };
-        let chats: Vec<ThreadId> = self
+        let chats: HashSet<ThreadId> = self
             .right
             .tabs
             .keys()
             .chain(self.keys.closed.iter().map(|(thread, ..)| thread))
+            .chain(open.as_ref().map(|open| &open.thread.id))
+            .chain(self.drafts.keys())
+            .chain(self.spare_drafts.keys())
             .filter(|thread| in_root(thread))
             .cloned()
             .collect();
         for thread in &chats {
             if let Some(tabs) = self.right.tabs.get_mut(thread) {
                 for tab in tabs.files.values_mut() {
-                    file_tabs::moved(&mut tab.path, from, to);
+                    file_tabs::moved(&mut tab.path, root, from, to);
                 }
             }
         }
@@ -387,9 +390,10 @@ impl Workspace {
             if let Some(file) = file
                 && chats.contains(thread)
             {
-                file_tabs::moved(file, from, to);
+                file_tabs::moved(file, root, from, to);
             }
         }
+        self.rename_comments(&chats, root, from, to, cx);
         self.ensure_surface(window, cx);
         cx.notify();
     }

@@ -23,11 +23,20 @@ impl FileTab {
     }
 }
 
-/// Renames `path` when it is `from` or lies below it.
-pub(super) fn moved(path: &mut PathBuf, from: &str, to: &str) {
-    let Ok(rest) = path.strip_prefix(from) else {
+/// Renames `path`, under `root`, when it is `from` or lies below it.
+pub(super) fn moved(path: &mut PathBuf, root: &std::path::Path, from: &str, to: &str) {
+    let folded = |part: std::path::Component| part.as_os_str().to_string_lossy().to_lowercase();
+    let mut parts = path.components();
+    let below = std::path::Path::new(from).components().all(|from| {
+        parts
+            .next()
+            .is_some_and(|part| folded(part) == folded(from))
+    });
+    // Another case names the same file only if nothing is left under it.
+    if !below || (!path.starts_with(from) && root.join(&path).exists()) {
         return;
-    };
+    }
+    let rest = parts.as_path();
     *path = if rest.as_os_str().is_empty() {
         PathBuf::from(to)
     } else {
@@ -474,5 +483,117 @@ mod tests {
             std::fs::read_to_string(dir.join("moved/x.txt")).unwrap(),
             "typed old"
         );
+    }
+
+    #[gpui_kit::test]
+    fn a_tab_opened_with_another_case_follows_a_rename(cx: &mut gpui_kit::TestAppContext) {
+        use super::super::shortcuts::tests::window_with_chats;
+        use gpui_kit::test::TestWindowExt as _;
+        let (owner, window, _ids, _dirs) = window_with_chats(cx, &["One"]);
+        let dir = cx.read(|app| owner.read(app).open.as_ref().unwrap().workdir.clone());
+        std::fs::create_dir(dir.join("sub")).unwrap();
+        std::fs::write(dir.join("sub/a.txt"), "old").unwrap();
+        // Only where the disk ignores case.
+        if !dir.join("SUB/A.TXT").exists() {
+            return;
+        }
+        let mut step = |act: &dyn Fn(&mut Window, &mut App)| {
+            cx.update_window(window, |_, window, app| {
+                window.render_frame(app);
+                act(window, app);
+            })
+            .unwrap();
+            cx.run_until_parked();
+        };
+        step(&|window, app| {
+            owner.update(app, |view, cx| {
+                view.open_file_tab(std::path::Path::new("SUB/A.TXT"), true, window, cx)
+            });
+        });
+        step(&|window, app| {
+            let explorer = owner.read(app).file_explorer.as_ref().unwrap().0.clone();
+            explorer.update(app, |files, cx| {
+                files.rename_as_typed("sub", "moved", window, cx)
+            });
+        });
+        step(&|_, app| {
+            let tabs = owner.read(app).shown_tabs().unwrap();
+            let files: Vec<_> = tabs.files.values().map(FileTab::rel).collect();
+            assert_eq!(files, ["moved/A.TXT"]);
+        });
+    }
+
+    #[gpui_kit::test]
+    fn unsent_comments_follow_a_renamed_folder(cx: &mut gpui_kit::TestAppContext) {
+        use super::super::shortcuts::tests::window_with_chats;
+        use crate::review_comment::ReviewComment;
+        use gpui_kit::test::TestWindowExt as _;
+        let (owner, window, ids, _dirs) = window_with_chats(cx, &["One", "Two"]);
+        let dir = cx.read(|app| owner.read(app).open.as_ref().unwrap().workdir.clone());
+        std::fs::create_dir(dir.join("sub")).unwrap();
+        std::fs::write(dir.join("sub/a.txt"), "one\ntwo\n").unwrap();
+        let mut step = |act: &dyn Fn(&mut Window, &mut App)| {
+            cx.update_window(window, |_, window, app| {
+                window.render_frame(app);
+                act(window, app);
+            })
+            .unwrap();
+            cx.run_until_parked();
+        };
+        step(&|window, app| {
+            owner.update(app, |view, cx| {
+                view.open_surface(Surface::Files, window, cx);
+                let comment = ReviewComment::on_file("sub/a.txt", "one\ntwo", 1, 1, "here");
+                view.review_comments
+                    .update(cx, |list, _| list.extend(comment));
+                view.file_box.update(cx, |comment_box, cx| {
+                    let anchor = ReviewComment::file_anchor("sub/a.txt", "one\ntwo", 2, 2);
+                    comment_box.open(anchor, window, cx)
+                });
+                let parked = drafts::ComposerDraft {
+                    comments: ReviewComment::on_file("sub/a.txt", "one", 1, 1, "parked")
+                        .into_iter()
+                        .collect(),
+                    ..Default::default()
+                };
+                view.drafts.insert(ids[1].clone(), parked);
+            });
+        });
+        // The second chat works in the same folder for this test.
+        let same_folder = cx.read(|app| {
+            let view = owner.read(app);
+            view.engine.workdir_of(&ids[1]).unwrap() == dir
+        });
+        let mut step = |act: &dyn Fn(&mut Window, &mut App)| {
+            cx.update_window(window, |_, window, app| {
+                window.render_frame(app);
+                act(window, app);
+            })
+            .unwrap();
+            cx.run_until_parked();
+        };
+        step(&|window, app| {
+            let explorer = owner.read(app).file_explorer.as_ref().unwrap().0.clone();
+            explorer.update(app, |files, cx| {
+                files.rename_as_typed("sub", "moved", window, cx)
+            });
+        });
+        step(&|_, app| {
+            let view = owner.read(app);
+            let comment = &view.review_comments.read(app)[0];
+            assert_eq!(
+                (comment.path.as_str(), comment.section_id.as_str()),
+                ("moved/a.txt", "file:moved/a.txt")
+            );
+            let anchor = view.file_box.read(app).anchor.as_ref().unwrap();
+            assert_eq!(anchor.path, "moved/a.txt");
+            let parked = &view.drafts[&ids[1]].comments[0];
+            let expected = if same_folder {
+                "moved/a.txt"
+            } else {
+                "sub/a.txt"
+            };
+            assert_eq!(parked.path, expected);
+        });
     }
 }
