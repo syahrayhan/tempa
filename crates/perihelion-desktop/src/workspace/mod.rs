@@ -1614,7 +1614,7 @@ impl Workspace {
             items: view.items,
             linked_repos: Default::default(),
             runs: view.runs,
-            transcript: transcript::Index::default(),
+            transcript: transcript::Index::new(self.settings.tool_calls),
             sessions: view.sessions,
             changes: Vec::new(),
             branches: Vec::new(),

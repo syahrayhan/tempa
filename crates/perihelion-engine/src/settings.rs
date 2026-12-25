@@ -644,6 +644,8 @@ pub struct AppSettings {
     pub interaction_mode: InteractionMode,
     pub send_shortcut: SendShortcut,
     pub streaming_mode: StreamingMode,
+    /// "Tool calls in chat".
+    pub tool_calls: crate::ToolCallVisibility,
     pub quit_shortcut: QuitShortcut,
     /// Executable name or full path of the shell for new terminals, without
     /// arguments. Blank, or not found, uses the login shell. A project's own
@@ -873,6 +875,7 @@ impl Default for AppSettings {
             interaction_mode: InteractionMode::default(),
             send_shortcut: SendShortcut::default(),
             streaming_mode: StreamingMode::default(),
+            tool_calls: Default::default(),
             quit_shortcut: QuitShortcut::default(),
             terminal_shell: String::new(),
             use_devices: false,

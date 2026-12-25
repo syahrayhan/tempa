@@ -123,6 +123,7 @@ mod theme_palettes;
 mod theme_vscode;
 mod threads;
 mod tool_approvals;
+mod tool_calls;
 mod tour;
 mod trackers;
 mod turn;
@@ -317,6 +318,7 @@ pub use theme_palettes::{
 };
 pub use threads::{Isolation, ThreadReadChunk, ThreadView};
 pub use tool_approvals::{McpRequest, ToolApproval};
+pub use tool_calls::{ToolCallVisibility, hidden_items};
 pub use tour::tour_prompt;
 pub use turn::{TurnPlan, UserMessageContext};
 pub use watch::{WATCH_FAILURE_LIMIT, WATCH_WAKE_LIMIT, WatchWake};

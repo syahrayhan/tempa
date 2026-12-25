@@ -15,6 +15,7 @@ pub(super) enum Group {
     Portable,
     Composer,
     FollowUps,
+    ChatActivity,
     Diffs,
     PullRequests,
     Keybindings,
@@ -127,6 +128,11 @@ impl Group {
                 SettingsTab::Chat,
                 "Follow-ups",
                 "queue follow-ups steer busy",
+            ),
+            Self::ChatActivity => (
+                SettingsTab::Chat,
+                "Activity",
+                "tool calls hide show commands edits searches zen quiet noise thinking successful",
             ),
             Self::Diffs => (
                 SettingsTab::Diffs,
@@ -391,6 +397,7 @@ impl Group {
                 "Recover unsent drafts",
             ],
             Self::FollowUps => &["Queue follow-ups"],
+            Self::ChatActivity => &["Tool calls in chat"],
             Self::Diffs => &[
                 "Diff colors",
                 "Hide whitespace changes",
@@ -558,6 +565,7 @@ impl Group {
         Self::Portable,
         Self::Composer,
         Self::FollowUps,
+        Self::ChatActivity,
         Self::Diffs,
         Self::PullRequests,
         Self::Keybindings,
@@ -669,6 +677,7 @@ impl Group {
                 rich_text_composer => "Rich text composer",
             },
             Self::FollowUps => restore! { queue_follow_ups => "Queue follow-ups" },
+            Self::ChatActivity => restore! { tool_calls => "Tool calls in chat" },
             Self::Diffs => restore! {
                 diff_colors => "Diff colors",
                 diff_ignore_whitespace => "Hide whitespace changes",

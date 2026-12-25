@@ -19,7 +19,7 @@ use gpui_kit::{
 };
 use perihelion_engine::{
     DiffColors, DiffLayout, InteractionMode, ProjectOrder, QuitShortcut, RuleAction, RuntimeMode,
-    SendShortcut, StreamingMode, parse_permission_rules,
+    SendShortcut, StreamingMode, ToolCallVisibility, parse_permission_rules,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -371,9 +371,25 @@ impl SettingsView {
             |s, v| s.queue_follow_ups = v,
             cx,
         )];
+        let calls = ToolCallVisibility::ALL.map(|mode| (mode.label(), mode));
+        let calls = self.segmented(
+            "tool-calls",
+            "Tool calls in chat",
+            &calls,
+            s.tool_calls,
+            |this, v, _, cx| this.set(cx, |s| s.tool_calls = v),
+            cx,
+        );
+        let activity = vec![setting_row(
+            &look,
+            "Tool calls in chat",
+            Some("Hide the commands, edits, and searches agents run. Hide successful keeps failures. Zen shows only final answers. Approvals, questions, and errors always show.".into()),
+            calls,
+        )];
         vec![
             self.section(&look, Group::Composer, composer),
             self.section(&look, Group::FollowUps, follow_ups),
+            self.section(&look, Group::ChatActivity, activity),
         ]
     }
 

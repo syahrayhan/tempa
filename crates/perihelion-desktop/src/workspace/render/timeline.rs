@@ -605,14 +605,14 @@ impl Workspace {
     /// The summary row of a folded run of trace steps; a click opens or folds it.
     pub(super) fn render_trace_header(
         &self,
-        steps: &[Item],
+        steps: &[&Item],
         first: usize,
         folded: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let key = steps[0].id.clone();
-        let failures = trace_failures(steps);
-        let summary = trace_summary(steps);
+        let failures = trace_failures(steps.iter().copied());
+        let summary = trace_summary(steps.iter().copied());
         let icon = if steps
             .iter()
             .any(|step| step.kind == ItemKind::CommandExecution)
