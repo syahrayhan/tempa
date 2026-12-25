@@ -146,12 +146,11 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         // Already looking at an empty chat of this project: just refocus it.
-        if self.open.as_ref().is_some_and(|open| {
-            open.project.id == *project_id
-                && open.items.is_empty()
-                && open.running.is_none()
-                && self.listed(&open.thread.id).is_some()
-        }) && self.current_draft(cx).label().is_none()
+        if self
+            .open
+            .as_ref()
+            .is_some_and(|open| open.project.id == *project_id && self.open_is_new(open))
+            && self.current_draft(cx).label().is_none()
         {
             self.panel = Panel::Chat;
             self.composer
