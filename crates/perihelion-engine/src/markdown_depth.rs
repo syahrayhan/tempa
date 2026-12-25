@@ -77,8 +77,9 @@ pub fn shallow(text: &str) -> Cow<'_, str> {
 
 /// Whether `text` may nest deeper than [`MAX_DEPTH`].
 pub(crate) fn is_deep(text: &str) -> bool {
-    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
-    let (plain, copied) = counts(text, false);
+    // The parser drops one byte order mark itself and reads a second one as a
+    // letter, so only the count is given the text without.
+    let (plain, copied) = counts(text.strip_prefix('\u{feff}').unwrap_or(text), false);
     plain + copied > MAX_DEPTH
         && (plain > MAX_BOUND
             || text.len() > MAX_PARSED
@@ -125,12 +126,15 @@ fn has_long_tag(text: &str) -> bool {
 /// parses all of it.
 ///
 /// No end of a text is over the limit when [`counts`] of all its ends is not.
-/// That count never leaves a line out for being code, takes the markers of a
-/// line from wherever they stand and lets emphasis go on behind a heading, which
-/// an end that starts inside it does not see. Its other numbers cannot be larger for an
-/// end than for the whole: a paragraph, an HTML block or a value that the end
-/// starts in the middle of has less before it, not more. The cut may let one
-/// `_` count that stood inside a word, for which one is added.
+/// That count takes the markers of a line from wherever they stand and lets
+/// emphasis go on behind a heading, which an end that starts inside it does not
+/// see. It leaves out the lines of a code block only when every end has that
+/// block too: the kit starts at one of the blocks, so never inside, and no
+/// fence before it stands where an end could take it for another one. Its other
+/// numbers cannot be larger for an end than for the whole: a paragraph, an HTML
+/// block or a value that the end starts in the middle of has less before it, not
+/// more. The cut may let one `_` count that stood inside a word, for which one
+/// is added.
 pub fn parsed_whole(text: Cow<'_, str>) -> Cow<'_, str> {
     static KEY: LazyLock<RandomState> = LazyLock::new(RandomState::new);
     if tail_bound(&text) <= MAX_DEPTH {
@@ -276,13 +280,14 @@ fn counts(text: &str, ends: bool) -> (usize, usize) {
         // Only a block at the top level is surely one, and surely ends where it
         // seems to: its lines count for nothing.
         if let Some(found) = opening(line)
-            && !(ends || lost || html || math || unsure || brackets != 0)
+            && !(lost || html || math || unsure || brackets != 0)
         {
             (fence, marks, value) = (Some(found), 0, Value::None);
             continue;
         }
         let fenced = |text: &str| text.starts_with("```") || text.starts_with("~~~");
-        lost |= fenced(content) || (footnote && (line.contains("```") || line.contains("~~~")));
+        lost |= fenced(content)
+            || ((footnote || ends) && (line.contains("```") || line.contains("~~~")));
         let heading = is_heading(line);
         if heading || starts_item(line) || is_empty_quote(line) {
             marks = 0;
@@ -861,6 +866,18 @@ mod tests {
     }
 
     #[test]
+    fn a_second_byte_order_mark_is_a_letter() {
+        let stars = "*a ".repeat(400) + &"a* ".repeat(400);
+        for before in ["<div> ", "```\n", "    "] {
+            for marks in 1..=3 {
+                let text = "\u{feff}".repeat(marks) + before + &stars;
+                // With one it is a block of HTML or code.
+                assert_eq!(is_deep(&text), marks > 1, "{marks} {before:?}");
+            }
+        }
+    }
+
+    #[test]
     fn links_in_a_formula_in_a_link_are_counted() {
         let text = "[$[www.]()$]()";
         assert_eq!((bound(text), exact(text)), (3, 3));
@@ -885,7 +902,8 @@ mod tests {
         for text in [
             format!("    {}x", "> ".repeat(400)),
             format!("[a]: u\n\"x {stars}\"\n"),
-            format!("```\n{}x\n```", "> ".repeat(400)),
+            // An end that starts behind the four spaces has the fences swapped.
+            format!("    ```\na\n\n```\n{}x\n```", "> ".repeat(400)),
             format!("a{}x", "- ".repeat(400)),
             format!("\u{feff}    {}x", "> ".repeat(400)),
             // From inside the heading on, both halves are one paragraph.
@@ -901,11 +919,17 @@ mod tests {
             assert!(!parsed_whole(Cow::Borrowed(&longer)).starts_with(&*marked));
             assert!(!is_deep(&marked));
         }
-        let ordinary = "- **a** `b`\n\n```rust\n    let x = a < b;\n```\n".repeat(200);
-        assert!(matches!(
-            parsed_whole(Cow::Borrowed(&ordinary)),
-            Cow::Borrowed(_)
-        ));
+        let page = "First words.\n\n```html\n".to_owned() + &"<p>a</p>\n".repeat(200);
+        for ordinary in [
+            "- **a** `b`\n\n```rust\n    let x = a < b;\n```\n".repeat(200),
+            page.clone(),
+            page + "```\n\n~~~rust\n" + &"let x: Vec<Option<U>>;\n".repeat(200) + "~~~\n",
+        ] {
+            assert!(matches!(
+                parsed_whole(Cow::Borrowed(&ordinary)),
+                Cow::Borrowed(_)
+            ));
+        }
     }
 
     #[test]
@@ -1066,7 +1090,7 @@ mod tests {
             "<a x=\"", "\">", "![", "~~~", "<div>", "</div>", "<br:x>", "<svg>", "<td>", "<?",
             "<!--", "-->", "$$", "[^a]: ", "# ", "\t", "\r", "&lt;", "&#62;", "<li>", "<dd>",
             "</p>", "<table>", "href=", "\"", "'", ">", "<", "</x>", "<style>", "<math>", "</b>",
-            "$ ", " $", "=", "<p>", "<a x='", "&#32;",
+            "$ ", " $", "=", "<p>", "<a x='", "&#32;", "\n```\n", "\n~~~\n", "\n    ", "\n\n    ",
         ];
         const PAIRS: &[(&str, &str)] = &[
             ("*a ", " a*"),
@@ -1114,17 +1138,25 @@ mod tests {
             }
             let (bound, exact) = (bound(&text), exact(&text));
             assert!(bound >= exact, "{bound} < {exact}: {text:?}");
-            // No end of it counts more, or is deeper.
-            let whole = tail_bound(&text);
-            for cut in [0, 1, 2, 3].map(|_| next(text.len() + 1)) {
-                let cut = text.floor_char_boundary(cut);
-                let end = &text[cut..];
-                let (plain, copied) = counts(end, true);
-                let (count, exact) = (plain + copied, super::exact(end));
+            // In pieces, as a reply comes in: the kit parses it from one of the
+            // blocks it had, and that is never deeper than the count.
+            let (mut start, mut end) = (0, 0);
+            while end < text.len() {
+                end = text.ceil_char_boundary((end + 1 + next(text.len())).min(text.len()));
+                let (whole, tail) = (tail_bound(&text[..end]), &text[start..end]);
+                let exact = super::exact(tail);
                 assert!(
-                    whole >= count.max(exact),
-                    "{whole} < {count} {exact}: {cut} {text:?}"
+                    whole >= exact,
+                    "{whole} < {exact}: {start} {:?}",
+                    &text[..end]
                 );
+                let Some(Node::Root(root)) = parse(tail, true) else {
+                    break;
+                };
+                if !root.children.is_empty() {
+                    let block = &root.children[next(root.children.len())];
+                    start += block.position().unwrap().start.offset;
+                }
             }
             over += usize::from(exact > MAX_DEPTH);
         }

@@ -106,6 +106,14 @@ License or the Apache License 2.0. Each definition's own licence is in
 The images in `crates/perihelion-desktop/assets/providers/` are trademarks of their
 owners. Perihelion shows them only to say which agent a chat talks to.
 
+## html5minify
+
+`crates/perihelion-engine/src/markdown_depth/html5minify.rs` is the HTML
+minifier of [GPUI Kit](https://github.com/longbridge/gpui-kit), under the Apache
+License 2.0 (see `LICENSE`), without the parts Perihelion does not call. GPUI Kit
+forked it from [html5minify](https://github.com/martingallagher/html5minify) by
+Martin Gallagher, under the MIT License.
+
 ## syntect
 
 `vendor/syntect` is a copy of [syntect](https://github.com/trishume/syntect)
