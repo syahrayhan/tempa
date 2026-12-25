@@ -37,7 +37,7 @@ impl SettingsView {
                 &look,
                 "provider-update-checks",
                 "Provider update checks",
-                "Check installed agent CLIs for newer versions when you open Providers. Nothing is installed.",
+                "Check installed agent CLIs for newer versions. Nothing is installed unless you click Update or turn on automatic updates.",
                 s.check_provider_releases,
                 |s, v| s.check_provider_releases = v,
                 cx,

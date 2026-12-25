@@ -903,3 +903,33 @@ fn publishing_commits_a_written_message_and_keeps_its_own_when_none_comes() {
     // The server is gone now.
     assert_eq!(publish("three\n"), "Second line");
 }
+
+#[cfg(unix)]
+#[test]
+fn writing_text_counts_as_an_agent_at_work() {
+    let f = fixture();
+    let wait = format!(
+        "i=0; while [ ! -f '{}' ] && [ $i -lt 200 ]; do sleep 0.05; i=$((i+1)); done",
+        f.path("go").display()
+    );
+    f.stand_in("codex", r#"{"title":"Search box"}"#, &wait);
+    let id = f.chat("codex", Isolation::ProjectRoot);
+    f.engine
+        .store()
+        .modify_thread(&id, |thread| thread.status = tempa_core::ThreadStatus::Idle)
+        .unwrap();
+    assert!(!f.engine.agents_busy());
+    let busy = std::thread::scope(|scope| {
+        let writing = scope.spawn(|| f.engine.write_title(&id, "hi"));
+        let deadline = Instant::now() + std::time::Duration::from_secs(10);
+        while !f.path("runs").exists() && Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let busy = f.engine.agents_busy();
+        std::fs::write(f.path("go"), "").unwrap();
+        writing.join().unwrap().unwrap();
+        busy
+    });
+    assert!(busy);
+    assert!(!f.engine.agents_busy());
+}
