@@ -157,7 +157,8 @@ impl Workspace {
                 _ => failed.push((pick, "its agent isn't set up".to_owned())),
             }
         }
-        // The modes of the press, whatever is picked while the worktrees are made.
+        // The modes of the press, not those the composer shows next. A permission
+        // mode picked in a new chat itself counts: it is that chat's own.
         let (mode, interaction) = (self.runtime_mode, self.interaction_mode);
         // The saved draft stays until the chats start, so quitting keeps the
         // message. A restart only puts it in the composer; nothing sends it.
