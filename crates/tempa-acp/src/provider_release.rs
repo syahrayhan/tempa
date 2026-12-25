@@ -103,7 +103,9 @@ enum Source {
     Npm {
         prefix: String,
     },
-    Pnpm,
+    Pnpm {
+        home: PathBuf,
+    },
     Bun {
         root: PathBuf,
     },
@@ -135,6 +137,22 @@ fn npm_prefix(canonical: &str, package: &str) -> Option<String> {
         } else {
             prefix.to_owned()
         }
+    })
+}
+
+/// `…/pnpm`, from the path of one of pnpm's global installs.
+fn pnpm_home(path: &str) -> Option<PathBuf> {
+    let lower = path.to_ascii_lowercase();
+    [
+        "/.local/share/pnpm/",
+        "/library/pnpm/",
+        "/local/share/pnpm/",
+        "/pnpm/global/",
+    ]
+    .iter()
+    .find_map(|marker| {
+        let end = lower.find(marker)? + marker.find("pnpm")? + "pnpm".len();
+        Some(PathBuf::from(&path[..end]))
     })
 }
 
@@ -203,18 +221,8 @@ fn source(vendor: Vendor, found: &Path, canonical: &Path, home: Option<&Path>) -
             root: root.to_owned(),
         };
     }
-    if paths.iter().any(|p| {
-        let p = p.to_lowercase();
-        [
-            "/.local/share/pnpm/",
-            "/library/pnpm/",
-            "/local/share/pnpm/",
-            "/pnpm/global/",
-        ]
-        .iter()
-        .any(|marker| p.contains(marker))
-    }) {
-        return Source::Pnpm;
+    if let Some(home) = paths.iter().find_map(|path| pnpm_home(path)) {
+        return Source::Pnpm { home };
     }
     if any("/yarn/global/node_modules/") || any("/yarn/data/global/node_modules/") {
         return manual(format!("yarn global add {latest}"));
@@ -249,6 +257,7 @@ fn invocation(
     vendor: Vendor,
     source: &Source,
     allow_builds: bool,
+    release: Option<&Version>,
 ) -> Option<(&'static str, Vec<String>)> {
     let package = vendor.npm_package().unwrap_or_default();
     let latest = format!("{package}@latest");
@@ -265,13 +274,16 @@ fn invocation(
                 &latest,
             ]),
         ),
-        Source::Pnpm => {
+        Source::Pnpm { .. } => {
+            // pnpm takes `@latest` to be the newest release old enough for its
+            // `minimumReleaseAge`, and reports success; an exact one installs.
+            let spec = release.map_or_else(|| latest.clone(), |v| format!("{package}@{v}"));
             let allow = format!("--allow-build={package}");
             let mut list = vec!["add", "-g"];
             if allow_builds {
                 list.push(&allow);
             }
-            list.push(&latest);
+            list.push(&spec);
             ("pnpm", args(&list))
         }
         Source::Bun { .. } => ("bun", args(&["i", "-g", &latest])),
@@ -301,14 +313,19 @@ fn shown(program: &str, args: &[String]) -> String {
 
 /// The command to copy, and the one Tempa may run itself when its program is
 /// found and, for Homebrew, owns the keg.
-fn plan(vendor: Vendor, cli: &Path, source: &Source) -> (Option<String>, Option<UpdateCommand>) {
+fn plan(
+    vendor: Vendor,
+    cli: &Path,
+    source: &Source,
+    release: Option<&Version>,
+) -> (Option<String>, Option<UpdateCommand>) {
     if let Source::Manual(command) = source {
         return (command.clone(), None);
     }
-    let allow_builds = *source == Source::Pnpm
+    let allow_builds = matches!(source, Source::Pnpm { .. })
         && probe(resolve_program("pnpm").as_deref(), "--version")
             .is_some_and(|out| pnpm_allows_builds(&out));
-    let Some((name, args)) = invocation(vendor, source, allow_builds) else {
+    let Some((name, args)) = invocation(vendor, source, allow_builds, release) else {
         return (None, None);
     };
     let command = shown(name, &args);
@@ -326,6 +343,7 @@ fn plan(vendor: Vendor, cli: &Path, source: &Source) -> (Option<String>, Option<
     };
     let env = match source {
         Source::Bun { root } => vec![("BUN_INSTALL", root.clone())],
+        Source::Pnpm { home } => vec![("PNPM_HOME", home.clone())],
         Source::Native {
             codex_home: Some(home),
         } => vec![("CODEX_HOME", home.clone())],
@@ -356,6 +374,43 @@ pub struct UpdateFailure {
 /// shortcut: one limit for every installer; raise it when a slow link needs it.
 const UPDATE_TIMEOUT: Duration = Duration::from_secs(10 * 60);
 
+fn lock_path(program: &Path) -> PathBuf {
+    let name = program.file_name().unwrap_or_default().to_string_lossy();
+    // shortcut: the temporary folder is one user's on macOS; where it is shared,
+    // a second user cannot open the file and is told so.
+    std::env::temp_dir().join(format!("tempa-update-{name}.lock"))
+}
+
+/// Holds this installer for one copy of Tempa; the system lets go of the lock
+/// when the file closes or the process ends.
+fn lock_installer(
+    program: &Path,
+    cancel: &Cancel,
+    progress: &dyn Fn(String),
+) -> std::io::Result<std::fs::File> {
+    let file = std::fs::File::options()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(lock_path(program))?;
+    let mut said = false;
+    loop {
+        match file.try_lock() {
+            Ok(()) => return Ok(file),
+            Err(std::fs::TryLockError::WouldBlock) => {}
+            Err(std::fs::TryLockError::Error(error)) => return Err(error),
+        }
+        if cancel.cancelled() {
+            return Err(std::io::ErrorKind::Interrupted.into());
+        }
+        if !said {
+            progress("Waiting for another copy of Tempa to finish updating".into());
+            said = true;
+        }
+        std::thread::sleep(Duration::from_millis(200));
+    }
+}
+
 /// Runs an update command to its end, away from the UI thread. `Ok` means the
 /// command exited cleanly; the caller reads the version again to know more.
 pub fn run_update(
@@ -370,7 +425,9 @@ pub fn run_update(
         .env("PATH", login_path())
         .current_dir(std::env::temp_dir())
         .stdin(Stdio::null());
-    match run_cancellable(&mut cmd, UPDATE_TIMEOUT, cancel, progress) {
+    let outcome = lock_installer(&update.program, cancel, progress)
+        .and_then(|_held| run_cancellable(&mut cmd, UPDATE_TIMEOUT, cancel, progress));
+    match outcome {
         Ok(out) if out.status.success() => Ok(()),
         Ok(out) => failed(
             format!("The update command failed ({}).", out.status),
@@ -593,11 +650,12 @@ pub fn check(vendor: Vendor, cli: &Path) -> ReleaseCheck {
         ),
         _ => true,
     };
-    let (command, update) = plan(vendor, &trusted, &found);
+    let release = latest(vendor, &found, latest_channel);
+    let (command, update) = plan(vendor, &trusted, &found, release.as_ref());
     ReleaseCheck {
         latest_channel,
         installed,
-        release: latest(vendor, &found, latest_channel),
+        release,
         command,
         update,
     }
@@ -658,7 +716,7 @@ mod tests {
     fn command(vendor: Vendor, on_path: &str, real: &str) -> Option<String> {
         match found(vendor, on_path, real) {
             Source::Manual(command) => command,
-            source => invocation(vendor, &source, true).map(|(p, a)| shown(p, &a)),
+            source => invocation(vendor, &source, true, None).map(|(p, a)| shown(p, &a)),
         }
     }
 
@@ -781,7 +839,8 @@ mod tests {
                 plan(
                     Vendor::Claude,
                     Path::new(path),
-                    &found(Vendor::Claude, path, path)
+                    &found(Vendor::Claude, path, path),
+                    None,
                 )
                 .1
                 .is_none()
@@ -835,5 +894,67 @@ mod tests {
                 .message,
             "Update cancelled."
         );
+    }
+
+    /// pnpm holds `@latest` back by its minimum release age and says it worked.
+    #[test]
+    fn pnpm_installs_the_release_that_was_found_in_its_own_home() {
+        let source = found(
+            Vendor::Codex,
+            "/Users/example/Library/pnpm/codex",
+            "/Users/example/Library/pnpm/global/5/x/bin/codex.js",
+        );
+        let release = version("2.3.4");
+        let (program, args) =
+            invocation(Vendor::Codex, &source, false, release.as_ref()).expect("pnpm");
+        assert_eq!(shown(program, &args), "pnpm add -g @openai/codex@2.3.4");
+        assert_eq!(
+            source,
+            Source::Pnpm {
+                home: "/Users/example/Library/pnpm".into()
+            }
+        );
+        let (_, update) = plan(Vendor::Codex, Path::new("/x/codex"), &source, None);
+        if let Some(update) = update {
+            assert_eq!(
+                update.env,
+                [("PNPM_HOME", PathBuf::from("/Users/example/Library/pnpm"))]
+            );
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_second_copy_waits_for_the_installer() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().expect("tempdir");
+        let marker = dir.path().join("ran");
+        // A name of its own, so that no real installer's lock is touched.
+        let program = dir
+            .path()
+            .join(format!("fake-installer-{}", std::process::id()));
+        std::fs::write(
+            &program,
+            format!("#!/bin/sh\ntouch '{}'\n", marker.display()),
+        )
+        .expect("script");
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o700)).expect("mode");
+        let update = UpdateCommand {
+            program: program.clone(),
+            args: Vec::new(),
+            env: Vec::new(),
+        };
+        let other = std::fs::File::create(lock_path(&program)).expect("lock file");
+        other.lock().expect("the other copy holds it");
+        std::thread::scope(|scope| {
+            let running = scope.spawn(|| run_update(&update, &Cancel::default(), &|_| {}));
+            std::thread::sleep(Duration::from_millis(600));
+            let ran_early = marker.exists();
+            other.unlock().expect("unlock");
+            running.join().expect("thread").expect("ran after it");
+            assert!(!ran_early, "both installed at once");
+        });
+        assert!(marker.exists());
+        let _ = std::fs::remove_file(lock_path(&program));
     }
 }
