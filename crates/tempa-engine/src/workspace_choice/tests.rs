@@ -317,3 +317,57 @@ fn changes_asked_for_come_along() {
     let dir = PathBuf::from(made.thread.worktree_path.unwrap());
     assert!(dir.join("note.txt").exists());
 }
+
+#[test]
+fn picking_a_branch_moves_an_unstarted_thread_to_the_checkout_that_has_it() {
+    let (_tmp, engine, project) = demo();
+    let root = PathBuf::from(&project.root_path);
+    let main = git(&root, &["branch", "--show-current"]);
+    git(&root, &["branch", "side"]);
+    let first = engine
+        .create_thread(&project.id, "first", Isolation::Worktree)
+        .unwrap();
+    let held = first.branch.clone().unwrap();
+    let thread = engine
+        .create_thread(&project.id, "second", Isolation::ProjectRoot)
+        .unwrap();
+    let (default, elsewhere) = engine.branch_marks(&thread.id).unwrap();
+    assert_eq!(default.as_deref(), Some(main.as_str()));
+    assert_eq!(elsewhere, std::slice::from_ref(&held));
+
+    engine.pick_branch(&thread.id, &held).unwrap();
+    assert!(matches!(
+        engine.workspace_choice(&thread.id).unwrap(),
+        WorkspaceChoice::Existing { .. }
+    ));
+    engine.pick_branch(&thread.id, &main).unwrap();
+    assert_eq!(
+        engine.workspace_choice(&thread.id).unwrap(),
+        WorkspaceChoice::Current
+    );
+    engine.pick_branch(&thread.id, "side").unwrap();
+    assert_eq!(git(&root, &["branch", "--show-current"]), "side");
+}
+
+#[test]
+fn worktrees_for_several_models_start_from_the_picked_base() {
+    let (_tmp, engine, project) = demo();
+    let root = PathBuf::from(&project.root_path);
+    git(&root, &["checkout", "-q", "-b", "picked"]);
+    commit_file(&root, "picked.txt");
+    git(&root, &["checkout", "-q", "main"]);
+    let source = waiting(&engine, &project);
+    let choice = WorkspaceChoice::NewWorktree {
+        base: Some("picked".into()),
+        from_origin: false,
+    };
+    engine.set_workspace_choice(&source.id, choice).unwrap();
+
+    let other = engine
+        .create_worktree_thread(&project.id, "Fix · One", Some(&source.id))
+        .unwrap();
+    let dir = PathBuf::from(other.worktree_path.unwrap());
+    assert!(dir.join("picked.txt").exists());
+    // The chat they come from still waits.
+    assert_eq!(base_of(&engine, &source).as_deref(), Some("picked"));
+}

@@ -95,6 +95,35 @@ impl Engine {
         Ok(thread)
     }
 
+    /// A thread in a worktree made now, from the base picked in the chat
+    /// `from` when that one still waits for its own.
+    pub(crate) fn create_thread_like(
+        &self,
+        project_id: &ProjectId,
+        title: &str,
+        from: Option<&ThreadId>,
+    ) -> Result<Thread> {
+        let picked = match from {
+            Some(from) => self.pending(from)?.filter(|pending| !pending.carry),
+            None => None,
+        };
+        let Some(mut pending) = picked else {
+            return self.create_thread_from(project_id, title, Isolation::Worktree, from);
+        };
+        let thread = self.create_thread_from(project_id, title, Isolation::ProjectRoot, from)?;
+        pending.making = None;
+        let made = self
+            .save_pending(&thread.id, &pending)
+            .and_then(|()| self.make_workspace(&thread.id, &Arc::default()));
+        match made {
+            Ok(made) => Ok(made.map_or(thread, |made| made.thread)),
+            Err(error) => {
+                let _ = self.delete_thread(&thread.id, true);
+                Err(error)
+            }
+        }
+    }
+
     /// Whether the project is a git repository with a commit to start from.
     fn can_have_worktree(&self, project: &Project) -> bool {
         !self.is_scratch_project(project)
@@ -226,6 +255,60 @@ impl Engine {
             thread.updated_at = now_ms();
         })?;
         Ok(())
+    }
+
+    /// What the branch menu's pick does. A thread that has not started moves
+    /// to the checkout that already has the branch; otherwise the branch is
+    /// checked out where the thread works. Blocking: it runs git.
+    pub fn pick_branch(&self, thread_id: &ThreadId, name: &str) -> Result<()> {
+        let thread = self.thread_of(thread_id)?;
+        if self.inner.store.list_items(thread_id)?.is_empty() {
+            let project = self.project_of(&thread.project_id)?;
+            let repo = tempa_git::Repo::discover(&project.root_path)?;
+            let real = |dir: &Path| dir.canonicalize().unwrap_or_else(|_| dir.to_path_buf());
+            let workdir = real(&self.workdir(&thread)?);
+            let holder = repo
+                .list_worktrees()?
+                .into_iter()
+                .find(|wt| wt.branch.as_deref() == Some(name));
+            match holder {
+                Some(holder) if real(&holder.path) != workdir => {
+                    let choice = if holder.is_main {
+                        WorkspaceChoice::Current
+                    } else {
+                        WorkspaceChoice::Existing {
+                            path: holder.path.to_string_lossy().into_owned(),
+                            branch: None,
+                        }
+                    };
+                    return self.set_workspace_choice(thread_id, choice);
+                }
+                // The default branch, picked from a worktree, is the checkout's.
+                None if thread.worktree_path.is_some()
+                    && repo.default_branch().is_ok_and(|default| default == name) =>
+                {
+                    self.set_workspace_choice(thread_id, WorkspaceChoice::Current)?;
+                }
+                _ => {}
+            }
+        }
+        self.checkout_branch(thread_id, name)
+    }
+
+    /// The marks the branch menu puts on branches: the default one, and those
+    /// another worktree has checked out.
+    pub fn branch_marks(&self, thread_id: &ThreadId) -> Result<(Option<String>, Vec<String>)> {
+        let workdir = self.workdir_of(thread_id)?;
+        let repo = tempa_git::Repo::discover(&workdir)?;
+        let real = |dir: &Path| dir.canonicalize().unwrap_or_else(|_| dir.to_path_buf());
+        let own = real(&workdir);
+        let held = repo
+            .list_worktrees()?
+            .into_iter()
+            .filter(|wt| real(&wt.path) != own)
+            .filter_map(|wt| wt.branch)
+            .collect();
+        Ok((repo.default_branch().ok(), held))
     }
 
     /// The worktree of the project's latest other thread, for "Previous
