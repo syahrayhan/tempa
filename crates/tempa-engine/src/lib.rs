@@ -150,7 +150,7 @@ pub use provider_instance::{
 };
 pub use references::{ChatExcerpt, ChatReferencePreview, REFERENCE_DIVIDER};
 pub use secrets::EnvVar;
-pub use skills::Skill;
+pub use skills::{Skill, skill_instructions};
 
 pub use accounts::{
     MANAGED_PROVIDERS, MULTI_ACCOUNT_PROVIDERS, ProviderAccount, ProviderProfileUse, instances,
