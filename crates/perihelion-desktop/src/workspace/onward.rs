@@ -504,9 +504,33 @@ mod tests {
             assert!(view.creating && view.stand_in.is_none());
             view.remove_project(asked.clone(), window, cx);
         });
-        owner.read_with(cx, |view, _| {
+        let left = owner.read_with(cx, |view, _| {
             let open = view.open.as_ref().unwrap();
             assert!(open.project.id != asked && !view.creating);
+            open.project.id.clone()
+        });
+        // The same when it was only asked for, and no other chat is there.
+        let folder = tempfile::tempdir().unwrap();
+        after(cx, at, |view, window, cx| {
+            let gone = view.engine.add_project(folder.path()).unwrap().id;
+            for blank in view.unsent.clone() {
+                view.engine.delete_thread(&blank, false).unwrap();
+            }
+            let last = view
+                .engine
+                .create_thread(&gone, "Last", Isolation::ProjectRoot)
+                .unwrap();
+            view.reload_projects();
+            view.open_thread(&last.id, window, cx);
+            view.engine.archive_thread(&last.id, false).unwrap();
+            view.thread_removed(&last.id, window, cx);
+            assert!(view.stand_in.is_some());
+            view.new_chat_isolated(&gone, Isolation::ProjectRoot, window, cx);
+            view.remove_project(gone, window, cx);
+        });
+        owner.read_with(cx, |view, _| {
+            assert_eq!(view.open.as_ref().unwrap().project.id, left);
+            assert!(!view.creating && view.asked.is_none());
         });
     }
 
