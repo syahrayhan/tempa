@@ -385,15 +385,16 @@ impl Workspace {
                 });
                 state.update(cx, |state, cx| state.set_text(&text, cx));
                 open.transcript.note_markdown(row, &state, cx);
-                this.child(
-                    inline_media::assistant_markdown(&state, cx)
-                        .on_link_click(Workspace::link_click(cx)),
-                )
-                .children(self.ask_in_side_chat_action(
-                    item,
-                    state.read(cx).selected_text(),
-                    cx,
-                ))
+                let view = inline_media::assistant_markdown(&state, cx)
+                    .on_link_click(Workspace::link_click(cx));
+                let run = (!streaming)
+                    .then(|| (text.clone(), Workspace::command_runner(&open.thread.id, cx)));
+                this.child(code_block::with_bar(view, run))
+                    .children(self.ask_in_side_chat_action(
+                        item,
+                        state.read(cx).selected_text(),
+                        cx,
+                    ))
             })
             .when(!streaming && !text.is_empty(), |this| {
                 this.child(

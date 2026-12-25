@@ -242,6 +242,10 @@ impl Workspace {
                     if (this.open.as_ref()).is_some_and(|open| open.thread.id == thread.id) {
                         this.interaction_mode = interaction;
                     }
+                    // What was picked there meanwhile is for the next message.
+                    if let Some(run) = this.last_runs.get_mut(&thread.id) {
+                        run.interaction = interaction;
+                    }
                     let mut message = draft.clone();
                     rebase_attachments(&mut message, &from, &workdir);
                     let (images, _) = split_images(&message.files, &workdir);

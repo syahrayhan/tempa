@@ -721,6 +721,7 @@ mod checks;
 mod ci;
 mod clone_jobs;
 mod close_guard;
+mod code_block;
 mod compare;
 mod composer_attachments;
 mod conflicts;

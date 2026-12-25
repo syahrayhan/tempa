@@ -642,6 +642,17 @@ fn the_saved_message_stays_until_the_several_chats_start(cx: &mut TestAppContext
 
 #[gpui_kit::test]
 fn a_chat_made_for_a_model_is_taken_until_its_message_is_sent(cx: &mut TestAppContext) {
+    send_to_two_models_in_plan(false, cx);
+}
+
+#[gpui_kit::test]
+fn a_mode_picked_in_a_chat_made_for_a_model_is_for_the_next_message(cx: &mut TestAppContext) {
+    send_to_two_models_in_plan(true, cx);
+}
+
+/// Opens the first new chat while the second is made; `leave` picks Build
+/// there and goes back.
+fn send_to_two_models_in_plan(leave: bool, cx: &mut TestAppContext) {
     let fake = Fake::new(cx);
     commit(fake.folder.path());
     let (other, _) = add_other(&fake, cx);
@@ -688,11 +699,18 @@ fn a_chat_made_for_a_model_is_taken_until_its_message_is_sent(cx: &mut TestAppCo
             ws.open_thread(&made, w, cx);
             assert!(!ws.send(w, cx));
             assert_eq!(ws.interaction_mode, InteractionMode::Plan);
+            if leave {
+                ws.set_interaction_mode(InteractionMode::Default, cx);
+                ws.open_thread(&fake.thread, w, cx);
+            }
         });
     })
     .unwrap();
     fake.wait(cx, |ws| ws.preparing.is_empty() && ws.last_runs.len() == 2);
-    fake.act(cx, |ws, _, _| {
+    fake.act(cx, |ws, w, cx| {
+        if leave {
+            ws.open_thread(&made, w, cx);
+        }
         let picked = &ws.agents[ws.agent_ix];
         assert_eq!(picked.provider_scope(), ws.last_runs[&made].scope);
         for run in ws.last_runs.values() {
