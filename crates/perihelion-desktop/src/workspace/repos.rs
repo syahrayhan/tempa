@@ -69,6 +69,17 @@ impl Workspace {
         cx.notify();
     }
 
+    /// `text` about a git step in the chat's own checkout, led by the
+    /// project's name when the chat has other repositories too.
+    pub(super) fn in_main_repository(&self, text: String) -> String {
+        match self.review_repositories().first() {
+            Some((name, path)) if self.open.as_ref().is_some_and(|open| open.workdir == *path) => {
+                format!("{name}: {text}")
+            }
+            _ => text,
+        }
+    }
+
     /// The repositories the review panel can switch between for the open
     /// chat: its own checkout first, then the linked ones.
     pub(super) fn review_repositories(&self) -> Vec<(SharedString, PathBuf)> {
@@ -85,7 +96,13 @@ impl Workspace {
             .find(|entry| entry.project.id == open.thread.project_id)
             .map(|entry| entry.project.name.clone())
             .unwrap_or_else(|| "This project".to_owned());
-        std::iter::once((SharedString::from(main), open.workdir.clone()))
+        // A plain project folder is not a repository to review.
+        let own = open
+            .workdir
+            .ancestors()
+            .any(|dir| dir.join(".git").exists());
+        own.then(|| (SharedString::from(main), open.workdir.clone()))
+            .into_iter()
             .chain(
                 repos
                     .into_iter()

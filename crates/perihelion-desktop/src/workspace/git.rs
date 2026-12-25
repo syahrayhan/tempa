@@ -133,10 +133,11 @@ impl Workspace {
                 match result {
                     Ok(output) => {
                         let line = output.lines().find(|line| !line.trim().is_empty());
-                        this.notice = Some(match line {
-                            Some(line) => format!("Pushed. {}", line.trim()).into(),
+                        let told = match line {
+                            Some(line) => format!("Pushed. {}", line.trim()),
                             None => "Pushed.".into(),
-                        });
+                        };
+                        this.notice = Some(this.in_main_repository(told).into());
                         this.refresh_side_data(cx);
                     }
                     Err(error) => this.fail("Couldn't push", error),
@@ -289,12 +290,15 @@ impl Workspace {
                 this.publishing.remove(&thread_id);
                 match result {
                     Ok(Some(url)) => {
-                        this.notice = Some(format!("Pull request created: {url}").into());
+                        let told = format!("Pull request created: {url}");
+                        this.notice = Some(this.in_main_repository(told).into());
                         if this.settings.open_pr_in_browser {
                             let _ = crate::links::open_url(&url, cx);
                         }
                     }
-                    Ok(None) => this.notice = Some("Pushed.".into()),
+                    Ok(None) => {
+                        this.notice = Some(this.in_main_repository("Pushed.".into()).into())
+                    }
                     Err(error) => this.fail("Couldn't finish the git step", error),
                 }
                 // An earlier step may have worked even if a later one failed.
