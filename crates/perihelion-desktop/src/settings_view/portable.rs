@@ -1,0 +1,691 @@
+//! Explicit local transfer for a typed, versioned UI-only settings allowlist.
+use super::*;
+use gpui_kit::component::input::Textarea;
+use gpui_kit::{
+    ClipboardItem,
+    component::{Disableable as _, ThemeMode},
+};
+use perihelion_engine::{CustomTheme, DiffLayout};
+use serde::{Deserialize, Serialize};
+
+/// The shortcuts of the first version that could export a preset, with their keys then.
+const FIRST_KEYS: [(&str, &str); 9] = [
+    ("chat.new", "mod-n"),
+    ("app.commandPalette", "mod-k"),
+    ("app.settings", "mod-,"),
+    ("view.sidebar", "mod-\\"),
+    ("view.files", "mod-b"),
+    ("view.terminal", "mod-j"),
+    ("view.browser", "mod-shift-b"),
+    ("view.sideChat", "mod-;"),
+    ("view.appearance", "mod-shift-l"),
+];
+const PRESET_MAX_BYTES: usize = 8192;
+/// Stands for any theme of the user's own when comparing; never exported.
+const CUSTOM: &str = "custom";
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct PortablePreset {
+    version: u8,
+    theme_preset: String,
+    /// The theme each mode shows. Older versions wrote only `theme_preset`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    theme_light: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    theme_dark: Option<String>,
+    dark_mode: bool,
+    font_size: u16,
+    mono_font_size: u16,
+    always_reduce_motion: bool,
+    chat_width: u16,
+    default_diff_layout: DiffLayout,
+    keybindings: crate::keybindings::Overrides,
+}
+
+impl PortablePreset {
+    fn from_settings(settings: &AppSettings, custom: &[CustomTheme], cx: &App) -> Self {
+        let shown = |dark| {
+            let id = theme::theme_for(settings, custom, dark);
+            if id.starts_with(theme::CUSTOM_PREFIX) {
+                CUSTOM.to_owned()
+            } else {
+                theme::ThemePreset::from_id(id).id().to_owned()
+            }
+        };
+        let keys = crate::keybindings::effective(&settings.keybindings, cx);
+        Self {
+            version: 1,
+            theme_preset: shown(settings.dark_mode),
+            theme_light: Some(shown(false)),
+            theme_dark: Some(shown(true)),
+            dark_mode: settings.dark_mode,
+            font_size: settings.font_size.clamp(11, 20),
+            mono_font_size: settings.mono_font_size.clamp(10, 18),
+            always_reduce_motion: settings.always_reduce_motion,
+            chat_width: settings.chat_width.clamp(640, 1200),
+            default_diff_layout: settings.default_diff_layout,
+            keybindings: crate::keybindings::SHORTCUTS
+                .iter()
+                .filter_map(|shortcut| {
+                    let effective = keys[shortcut.id];
+                    (effective != shortcut.default_chord())
+                        .then(|| (shortcut.id.to_owned(), effective.map(str::to_owned)))
+                })
+                .collect(),
+        }
+    }
+
+    /// What leaves the device: custom themes stay local, so the default theme
+    /// stands in for one.
+    fn shared(mut self) -> Self {
+        let halves = [&mut self.theme_light, &mut self.theme_dark];
+        for id in halves.into_iter().flatten().chain([&mut self.theme_preset]) {
+            if id == CUSTOM {
+                *id = theme::ThemePreset::default().id().to_owned();
+            }
+        }
+        self
+    }
+
+    fn decode(raw: &str, cx: &App) -> Result<Self, &'static str> {
+        if raw.len() > PRESET_MAX_BYTES {
+            return Err("The preset is too large.");
+        }
+        // Do not echo any untrusted text (including unknown fields) to UI or logs.
+        let mut preset: Self = serde_json::from_str(raw).map_err(
+            |_| "Invalid Perihelion preset. Use a JSON preset exported from Perihelion.",
+        )?;
+        if preset.version != 1 {
+            return Err("This preset version is not supported.");
+        }
+        // The default theme of older versions.
+        if preset.theme_preset == "perihelion-forge" {
+            preset.theme_preset = theme::ThemePreset::PerihelionForge.id().to_owned();
+        }
+        if !theme::ThemePreset::all()
+            .iter()
+            .any(|theme| theme.id() == preset.theme_preset)
+        {
+            return Err("The preset has an unsupported theme.");
+        }
+        let theme = theme::ThemePreset::from_id(&preset.theme_preset);
+        if !theme.has_both_modes() && preset.dark_mode != theme.default_mode().is_dark() {
+            return Err("The preset's theme and color mode don't match.");
+        }
+        for (dark, half) in [
+            (false, &mut preset.theme_light),
+            (true, &mut preset.theme_dark),
+        ] {
+            let has = |id: &str| {
+                theme::ThemePreset::all()
+                    .iter()
+                    .any(|theme| theme.id() == id)
+                    && {
+                        let (light, night) = theme::theme_modes(id, &[]);
+                        if dark { night } else { light }
+                    }
+            };
+            match half {
+                Some(id) if !has(id) => return Err("The preset has an unsupported theme."),
+                Some(_) => {}
+                // An older preset: its theme where it has the mode.
+                None => {
+                    let id = if has(&preset.theme_preset) {
+                        preset.theme_preset.clone()
+                    } else {
+                        theme::ThemePreset::default().id().to_owned()
+                    };
+                    *half = Some(id);
+                }
+            }
+        }
+        if !(11..=20).contains(&preset.font_size)
+            || !(10..=18).contains(&preset.mono_font_size)
+            || !(640..=1200).contains(&preset.chat_width)
+        {
+            return Err("The preset contains an unsupported font size or chat width.");
+        }
+        let keys = crate::keybindings::effective(&preset.keybindings, cx);
+        // An export names the shortcuts that give up their key for its choices. Which
+        // ones do depends on the defaults of the version that wrote it.
+        let named = |defaults: &[(&str, &str)]| {
+            defaults.iter().all(|(id, key)| {
+                preset.keybindings.contains_key(*id)
+                    || !preset
+                        .keybindings
+                        .values()
+                        .any(|chord| chord.as_deref() == Some(key))
+            })
+        };
+        let current: Vec<_> = crate::keybindings::SHORTCUTS
+            .iter()
+            .map(|item| (item.id, item.default))
+            .collect();
+        if !named(&current) && !named(&FIRST_KEYS) {
+            return Err("The preset contains a reserved, invalid, or conflicting shortcut.");
+        }
+        for (id, chord) in &preset.keybindings {
+            let Some(&effective) = keys.get(id.as_str()) else {
+                return Err("The preset contains an unknown shortcut action.");
+            };
+            if effective != chord.as_deref() {
+                return Err("The preset contains a reserved, invalid, or conflicting shortcut.");
+            }
+        }
+        preset.keybindings.retain(|id, chord| {
+            !crate::keybindings::SHORTCUTS
+                .iter()
+                .any(|action| action.id == id && chord.as_deref() == action.default_chord())
+        });
+        Ok(preset)
+    }
+
+    fn apply(&self, settings: &mut AppSettings) {
+        // A single-mode theme is picked for its mode, never as the base theme.
+        let preset = theme::ThemePreset::from_id(&self.theme_preset);
+        settings.theme_preset = if preset.has_both_modes() {
+            preset
+        } else {
+            theme::ThemePreset::default()
+        }
+        .id()
+        .to_owned();
+        settings.dark_mode = self.dark_mode;
+        // The preset names its mode, so the system's must not replace it.
+        settings.follow_system_appearance = false;
+        let base = settings.theme_preset.clone();
+        let own = |half: &Option<String>| half.clone().filter(|id| *id != base);
+        settings.theme_light = own(&self.theme_light);
+        settings.theme_dark = own(&self.theme_dark);
+        settings.font_size = self.font_size;
+        settings.mono_font_size = self.mono_font_size;
+        settings.always_reduce_motion = self.always_reduce_motion;
+        settings.chat_width = self.chat_width;
+        settings.default_diff_layout = self.default_diff_layout;
+        settings.keybindings.retain(|id, _| {
+            !crate::keybindings::SHORTCUTS
+                .iter()
+                .any(|action| action.id == id)
+        });
+        settings.keybindings.extend(self.keybindings.clone());
+    }
+
+    fn changes(&self, before: &Self, cx: &App) -> Vec<String> {
+        let mut rows = Vec::new();
+        macro_rules! summarize {
+            ($field:ident, $label:literal, $display:expr) => {
+                if before.$field != self.$field {
+                    let display = $display;
+                    rows.push(format!(
+                        "{}: {} → {}",
+                        $label,
+                        display(&before.$field),
+                        display(&self.$field)
+                    ));
+                }
+            };
+        }
+        let name = |id: &Option<String>| match id.as_deref() {
+            Some(CUSTOM) | None => "Custom theme",
+            Some(id) => theme::ThemePreset::from_id(id).label(),
+        };
+        summarize!(theme_light, "Light theme", name);
+        summarize!(theme_dark, "Dark theme", name);
+        summarize!(dark_mode, "Color mode", |mode: &bool| if *mode {
+            "Dark"
+        } else {
+            "Light"
+        });
+        summarize!(font_size, "Interface font size", |v: &u16| *v);
+        summarize!(mono_font_size, "Monospace font size", |v: &u16| *v);
+        summarize!(chat_width, "Chat width", |v: &u16| *v);
+        summarize!(always_reduce_motion, "Reduced motion", |v: &bool| if *v {
+            "Always reduce"
+        } else {
+            "Follow system"
+        });
+        summarize!(
+            default_diff_layout,
+            "Default diff layout",
+            |v: &DiffLayout| v.label()
+        );
+        // What each action ends up with: a choice also takes its key from another action.
+        let (old, new) = (
+            crate::keybindings::effective(&before.keybindings, cx),
+            crate::keybindings::effective(&self.keybindings, cx),
+        );
+        for action in crate::keybindings::SHORTCUTS {
+            let show = |chord: Option<&str>| {
+                chord.map_or_else(
+                    || "Unassigned".to_owned(),
+                    crate::keybindings::display_chord,
+                )
+            };
+            let (old, new) = (show(old[action.id]), show(new[action.id]));
+            if old != new {
+                rows.push(format!("{}: {old} → {new}", action.label));
+            }
+        }
+        rows
+    }
+}
+
+struct Preview {
+    target: PortablePreset,
+    before: PortablePreset,
+    /// Whether the mode followed the system, which a preset does not say.
+    followed_system: bool,
+    changes: Vec<String>,
+}
+
+pub(super) struct PortablePanel {
+    input: Entity<TextareaState>,
+    preview: Option<Preview>,
+}
+
+impl PortablePanel {
+    pub(super) fn new(window: &mut Window, cx: &mut Context<SettingsView>) -> Self {
+        Self {
+            input: cx.new(|cx| {
+                TextareaState::new(window, cx)
+                    .auto_grow(3, 6)
+                    .placeholder("Paste Perihelion preset JSON")
+            }),
+            preview: None,
+        }
+    }
+}
+
+impl PortablePanel {
+    /// Whether a pasted preset waits to be applied.
+    pub(super) fn typed(&self, cx: &App) -> bool {
+        self.preview.is_some() || !self.input.read(cx).value().trim().is_empty()
+    }
+}
+
+impl SettingsView {
+    fn preview_portable(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.portable.preview = None;
+        self.status = None;
+        let result = (|| {
+            let target = PortablePreset::decode(&self.portable.input.read(cx).value(), cx)?;
+            let latest = self
+                .engine
+                .settings()
+                .map_err(|_| "Could not read local settings.")?;
+            let custom = self.engine.custom_themes().unwrap_or_default();
+            let before = PortablePreset::from_settings(&latest, &custom, cx);
+            let mut changes = target.changes(&before, cx);
+            // The preset names a mode, which ends following the system.
+            if latest.follow_system_appearance {
+                changes.retain(|row| !row.starts_with("Color mode: "));
+                let mode = if target.dark_mode { "Dark" } else { "Light" };
+                changes.insert(0, format!("Color mode: System → {mode}"));
+            }
+            Ok::<_, &'static str>(Preview {
+                target,
+                before,
+                followed_system: latest.follow_system_appearance,
+                changes,
+            })
+        })();
+        match result {
+            Ok(preview) => {
+                self.notice = None;
+                // Clear the paste buffer after parsing; keep only the typed, allowlisted preview.
+                self.portable
+                    .input
+                    .update(cx, |input, cx| input.set_value("", window, cx));
+                self.portable.preview = Some(preview);
+            }
+            Err(error) => self.notice = Some(error.into()),
+        }
+        cx.notify();
+    }
+
+    fn apply_portable(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(preview) = self
+            .portable
+            .preview
+            .take()
+            .filter(|preview| !preview.changes.is_empty())
+        else {
+            return;
+        };
+        let result = (|| {
+            let latest = self
+                .engine
+                .settings()
+                .map_err(|_| "Could not read local settings.")?;
+            let custom = self.engine.custom_themes().unwrap_or_default();
+            if PortablePreset::from_settings(&latest, &custom, cx) != preview.before
+                || latest.follow_system_appearance != preview.followed_system
+            {
+                return Err(
+                    "Settings changed since the preview. Paste the preset again to review changes.",
+                );
+            }
+            // Preserve every non-allowlisted field from current persistence. The preview
+            // decoded the target; without today's defaults it would not pass again.
+            let latest = self
+                .engine
+                .update_settings(|latest| preview.target.apply(latest))
+                .map_err(|_| "Could not save the preset.")?;
+            self.settings = latest.clone();
+            self.saved_settings = latest;
+            crate::motion_preference::choose(self.settings.always_reduce_motion, cx);
+            let mode = if self.settings.dark_mode {
+                ThemeMode::Dark
+            } else {
+                ThemeMode::Light
+            };
+            theme::apply_settings(&self.settings, &custom, mode, Some(window), cx);
+            theme::apply_typography(self.settings.font_size, self.settings.mono_font_size, cx);
+            cx.emit(SettingsEvent::KeybindingsChanged(
+                self.settings.keybindings.clone(),
+            ));
+            cx.emit(SettingsEvent::PortableAppearanceChanged(Box::new(
+                self.settings.clone(),
+            )));
+            Ok::<_, &'static str>(())
+        })();
+        match result {
+            Ok(()) => {
+                self.notice = None;
+                self.status = Some("Preset applied on this device.".into());
+            }
+            Err(error) => self.notice = Some(error.into()),
+        }
+        cx.notify();
+    }
+
+    pub(super) fn render_portable(&self, cx: &mut Context<Self>) -> AnyElement {
+        let look = self.look(cx);
+        let preview = self.portable.preview.as_ref();
+        let mut body = v_flex().p_4().gap_2()
+            .child(div().text_sm().child("Move appearance and workspace shortcuts between Perihelion installs. Does not include account, project, permission, or provider data. Custom themes stay local."))
+            .child(h_flex().child(Button::new("copy-portable-preferences").outline().small().label("Copy preset JSON").on_click(cx.listener(|this, _, _, cx| {
+                let custom = this.engine.custom_themes().unwrap_or_default();
+                let result = this.engine.settings().ok().and_then(|latest| serde_json::to_string_pretty(&PortablePreset::from_settings(&latest, &custom, cx).shared()).ok());
+                match result {
+                    Some(json) => {
+                        cx.write_to_clipboard(ClipboardItem::new_string(json));
+                        this.status = Some("Preset copied. Paste into a local file to keep it.".into());
+                        this.notice = None;
+                    }
+                    None => this.notice = Some("Could not read local settings.".into()),
+                }
+                cx.notify();
+            }))));
+        if let Some(preview) = preview {
+            body = body.child(div().font_semibold().child("Review changes"));
+            if preview.changes.is_empty() {
+                body = body.child(div().text_sm().child("These preferences already match."));
+            } else {
+                body = body.children(
+                    preview
+                        .changes
+                        .iter()
+                        .map(|line| div().text_sm().child(line.clone())),
+                );
+            }
+            body = body.child(
+                h_flex()
+                    .flex_wrap()
+                    .gap_2()
+                    .child(
+                        Button::new("apply-portable-preferences")
+                            .primary()
+                            .small()
+                            .label("Apply preset")
+                            .disabled(preview.changes.is_empty())
+                            .on_click(
+                                cx.listener(|this, _, window, cx| this.apply_portable(window, cx)),
+                            ),
+                    )
+                    .child(
+                        Button::new("cancel-portable-preferences")
+                            .ghost()
+                            .small()
+                            .label("Cancel")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.portable.preview = None;
+                                cx.notify();
+                            })),
+                    ),
+            );
+        } else {
+            body = body.child(Textarea::new(&self.portable.input).p_1()).child(
+                h_flex().child(
+                    Button::new("preview-portable-preferences")
+                        .outline()
+                        .small()
+                        .label("Preview import")
+                        .on_click(
+                            cx.listener(|this, _, window, cx| this.preview_portable(window, cx)),
+                        ),
+                ),
+            );
+        }
+        section_with_action(
+            &look,
+            Group::Portable.title(),
+            None,
+            card(&look, vec![body.into_any_element()]),
+        )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui_kit::{base::Root, test::TestWindowExt as _};
+
+    #[gpui_kit::test]
+    fn preset_uses_only_the_ui_allowlist_and_rejects_conflicts(cx: &mut gpui_kit::TestAppContext) {
+        cx.update(|app| {
+            let mut settings = AppSettings {
+                custom_title_instructions: "PRIVATE_TITLE".into(),
+                permission_rules: "PRIVATE_RULE".into(),
+                default_provider_id: Some("PRIVATE_PROVIDER".into()),
+                ..AppSettings::default()
+            };
+            settings.custom_theme_colors.accent = "PRIVATE_COLOR".into();
+            settings.keybindings.insert(
+                "PRIVATE_UNSUPPORTED_ACTION".into(),
+                Some("PRIVATE_UNSUPPORTED_CHORD".into()),
+            );
+            settings.keybindings.insert("chat.new".into(), None);
+            let preset = PortablePreset::from_settings(&settings, &[], app);
+            let json = serde_json::to_string(&preset).unwrap();
+            assert!(!json.contains("PRIVATE"));
+            assert_eq!(PortablePreset::decode(&json, app).unwrap(), preset);
+            let mut unknown = serde_json::to_value(&preset).unwrap();
+            unknown["permission_rules"] = "PRIVATE_RULE".into();
+            assert!(PortablePreset::decode(&unknown.to_string(), app).is_err());
+            assert!(PortablePreset::decode(&"x".repeat(PRESET_MAX_BYTES + 1), app).is_err());
+            for invalid in ["mod-q", "mod-b", "malformed"] {
+                let mut invalid_preset = preset.clone();
+                invalid_preset
+                    .keybindings
+                    .insert("chat.new".into(), Some(invalid.into()));
+                assert!(
+                    PortablePreset::decode(&serde_json::to_string(&invalid_preset).unwrap(), app)
+                        .is_err()
+                );
+            }
+            // Older versions had other defaults: `mod-d` was free, `mod-\\` the sidebar's.
+            for (key, gave_up) in [("mod-d", None), ("mod-\\", Some("view.sidebar"))] {
+                let mut older = preset.clone();
+                older
+                    .keybindings
+                    .insert("chat.new".into(), Some(key.into()));
+                older
+                    .keybindings
+                    .extend(gave_up.map(|id| (id.to_owned(), None)));
+                let older = serde_json::to_string(&older).unwrap();
+                assert!(PortablePreset::decode(&older, app).is_ok(), "{key}");
+            }
+            let mut future = preset.clone();
+            future.version = 2;
+            assert!(PortablePreset::decode(&serde_json::to_string(&future).unwrap(), app).is_err());
+            let mut target = preset;
+            target.chat_width = 920;
+            let mut expect = settings.clone();
+            expect.chat_width = 920;
+            expect.follow_system_appearance = false;
+            // Importing stops following the system's appearance.
+            settings.follow_system_appearance = true;
+            target.apply(&mut settings);
+            assert_eq!(settings, expect);
+        });
+    }
+
+    #[gpui_kit::test]
+    fn settings_preset_previews_without_writing_and_applies_only_when_confirmed(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        let data = tempfile::tempdir().unwrap();
+        let engine = Engine::open(data.path()).unwrap();
+        let before = AppSettings {
+            permission_rules: "private value".into(),
+            ..AppSettings::default()
+        };
+        engine.save_settings(&before).unwrap();
+        cx.update(gpui_kit::init);
+        let mut opened = None;
+        let mut preset = String::new();
+        let handle = cx.open_window(gpui_kit::size(px(1200.), px(2900.)), |window, app| {
+            let view = app.new(|cx| {
+                let mut view = SettingsView::new_unprobed(engine.clone(), None, window, cx);
+                view.open_group(Group::Portable, window, cx);
+                view
+            });
+            opened = Some(view.clone());
+            let input = view.read(app).portable.input.clone();
+            let mut target = PortablePreset::from_settings(&before, &[], app);
+            target.always_reduce_motion = true;
+            target.chat_width = 920;
+            // The first version named the browser's shortcut to free `mod-shift-b`; it is
+            // today's default, so the preview leaves it out.
+            target.keybindings.extend([
+                ("view.files".to_owned(), Some("mod-shift-b".to_owned())),
+                ("view.browser".to_owned(), Some("mod-shift-j".to_owned())),
+            ]);
+            preset = serde_json::to_string(&target).unwrap();
+            input.update(app, |input, cx| input.set_value(preset.clone(), window, cx));
+            Root::new(view, window, app)
+        });
+        let view = opened.unwrap();
+        cx.run_until_parked();
+        cx.update_window(handle.into(), |_, window, app| {
+            window.render_frame(app);
+            window.click("copy-portable-preferences", app);
+            let copy = app
+                .read_from_clipboard()
+                .and_then(|item| item.text())
+                .unwrap();
+            assert!(!copy.contains("private"));
+            assert_eq!(
+                PortablePreset::decode(&copy, app).unwrap().chat_width,
+                before.chat_width
+            );
+            window.render_frame(app);
+            window.click("preview-portable-preferences", app);
+            let changes = &view.read(app).portable.preview.as_ref().unwrap().changes;
+            // The preset names a mode, so the system's no longer decides.
+            assert!(
+                changes[0].starts_with("Color mode: System → "),
+                "{changes:?}"
+            );
+            // `mod-shift-b` is another action's today, which loses it.
+            assert!(
+                changes.iter().any(|row| row.ends_with("→ Unassigned")),
+                "{changes:?}"
+            );
+            assert_eq!(engine.settings().unwrap(), before);
+            assert!(!app.reduce_motion());
+            // Applying ends "System", so a change of it since the preview is refused.
+            let mut fixed = before.clone();
+            fixed.follow_system_appearance = false;
+            engine.save_settings(&fixed).unwrap();
+            window.render_frame(app);
+            window.click("apply-portable-preferences", app);
+            assert_eq!(engine.settings().unwrap(), fixed);
+            engine.save_settings(&before).unwrap();
+            view.update(app, |view, cx| {
+                view.portable
+                    .input
+                    .update(cx, |input, cx| input.set_value(preset, window, cx));
+                view.preview_portable(window, cx);
+            });
+            window.render_frame(app);
+            window.click("apply-portable-preferences", app);
+            assert!(app.reduce_motion());
+            let mut after = before.clone();
+            after.chat_width = 920;
+            after.always_reduce_motion = true;
+            after.follow_system_appearance = false;
+            after
+                .keybindings
+                .insert("view.files".into(), Some("mod-shift-b".into()));
+            assert_eq!(engine.settings().unwrap(), after);
+        })
+        .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn a_preset_carries_the_theme_of_each_mode(cx: &mut gpui_kit::TestAppContext) {
+        cx.update(|app| {
+            let of = |settings: &AppSettings, app: &App| {
+                PortablePreset::from_settings(settings, &[], app)
+            };
+            let mut one_dark = AppSettings::default();
+            theme::pick_theme(&mut one_dark, &[], "one-dark", None);
+            let mine = of(&one_dark, app).shared();
+            assert_eq!(mine.theme_dark.as_deref(), Some("one-dark"));
+            assert_eq!(mine.theme_light.as_deref(), Some("perihelion"));
+            let perihelion = of(&AppSettings::default(), app);
+            assert_eq!(
+                perihelion.changes(&mine, app),
+                ["Dark theme: One Dark → Perihelion"]
+            );
+            let mut applied = one_dark.clone();
+            PortablePreset::decode(&serde_json::to_string(&mine).unwrap(), app)
+                .unwrap()
+                .apply(&mut applied);
+            assert_eq!(applied.theme_preset, "perihelion");
+            assert_eq!(applied.theme_dark.as_deref(), Some("one-dark"));
+
+            // A preset written before the themes were paired.
+            let old = r#"{"version":1,"theme_preset":"one-dark","dark_mode":true,
+                "font_size":16,"mono_font_size":13,"always_reduce_motion":false,
+                "chat_width":736,"default_diff_layout":"unified","keybindings":{}}"#
+                .replace(
+                    r#""unified""#,
+                    &serde_json::to_string(&DiffLayout::default()).unwrap(),
+                );
+            let old = PortablePreset::decode(&old, app).unwrap();
+            assert_eq!(old.theme_dark.as_deref(), Some("one-dark"));
+            assert_eq!(old.theme_light.as_deref(), Some("perihelion"));
+
+            // A custom theme stays local and is still reported as replaced.
+            let custom = [CustomTheme {
+                id: "mine".into(),
+                name: "PRIVATE".into(),
+                dark: Some(perihelion_engine::default_theme_colors(true)),
+                ..CustomTheme::default()
+            }];
+            let mut own = AppSettings::default();
+            theme::pick_theme(&mut own, &custom, "custom:mine", None);
+            let before = PortablePreset::from_settings(&own, &custom, app);
+            assert_eq!(
+                perihelion.changes(&before, app),
+                ["Dark theme: Custom theme → Perihelion"]
+            );
+            let exported = serde_json::to_string(&before.shared()).unwrap();
+            assert!(!exported.contains("custom") && !exported.contains("mine\""));
+        });
+    }
+}

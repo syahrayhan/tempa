@@ -1,6 +1,6 @@
-# Contributing to Tempa
+# Contributing to Perihelion
 
-Thank you for your interest in contributing to **Tempa**!
+Thank you for your interest in contributing to **Perihelion**!
 
 ## Development Setup
 
@@ -16,12 +16,12 @@ cargo test --workspace
 3. Run the desktop app in development mode:
 
 ```bash
-cargo run --bin tempa
+cargo run --bin perihelion
 ```
 
 ## Workspace Guidelines
 
-- Keep `tempa-engine` and lower crates (`tempa-core`, `tempa-acp`, `tempa-git`, `tempa-store`, `tempa-handoff`, `tempa-memory`, `tempa-terminal`) strictly UI-independent.
+- Keep `perihelion-engine` and lower crates (`perihelion-core`, `perihelion-acp`, `perihelion-git`, `perihelion-store`, `perihelion-handoff`, `perihelion-memory`, `perihelion-terminal`) strictly UI-independent.
 - Never block the GPUI UI thread with disk walks, git operations, or external CLI invocations—use `cx.background_spawn` with revision guards.
 - Never force-push or destructively discard uncommitted work without explicit user confirmation.
 - Write unit or integration tests for every behavioral change.

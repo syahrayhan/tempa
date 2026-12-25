@@ -1,0 +1,301 @@
+//! The pull requests and issues linked to a chat: by hand, by the branch's pull request, or
+//! by the issue a chat started from. They are of the host the chat's `origin` is on, and may
+//! be of other repositories there.
+
+use std::path::Path;
+
+use perihelion_acp::McpServerSpec;
+use perihelion_core::ThreadId;
+use perihelion_git::{ItemRef, RepoId, origin_repo};
+use serde::{Deserialize, Serialize};
+
+use crate::engine::{Engine, is_git_repo};
+use crate::error::{Error, Result};
+
+/// One pull request or issue linked to a chat.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LinkedItem {
+    pub url: String,
+    pub number: u64,
+    pub issue: bool,
+    /// As the host named it when it was linked; empty when not read.
+    #[serde(default)]
+    pub title: String,
+}
+
+#[derive(Default, Serialize, Deserialize)]
+struct LinkRecord {
+    #[serde(default)]
+    items: Vec<LinkedItem>,
+    /// Links the user removed, so the branch does not put them back.
+    #[serde(default)]
+    removed: Vec<String>,
+}
+
+/// How many removed links are remembered per chat.
+const REMOVED_MEMORY: usize = 100;
+
+pub(crate) fn link_key(thread_id: &ThreadId) -> String {
+    format!("linked:{thread_id}")
+}
+
+fn tool_repo_key(thread_id: &ThreadId) -> String {
+    format!("tool_repo:{thread_id}")
+}
+
+/// Whether two specs start the same server; its environment also names the calling chat.
+pub(crate) fn same_server(a: &McpServerSpec, b: &McpServerSpec) -> bool {
+    a.name == b.name && a.command == b.command && a.args == b.args && a.url == b.url
+}
+
+/// What `input` (a web address, or `12` / `#12`) names, on the host of `origin`.
+fn resolve(origin: &RepoId, input: &str) -> Result<ItemRef> {
+    let input = input.trim();
+    let item = match input.trim_start_matches('#').parse::<u64>() {
+        Ok(number) => ItemRef {
+            repo: origin.clone(),
+            number,
+            issue: false,
+        },
+        Err(_) => ItemRef::parse(input).ok_or_else(|| {
+            Error::Invalid(
+                "enter a pull request or issue number, or its web address on GitHub or GitLab"
+                    .into(),
+            )
+        })?,
+    };
+    if !item.repo.domain.eq_ignore_ascii_case(&origin.domain) {
+        return Err(Error::Invalid(format!(
+            "this chat's repository is on {}; link pull requests and issues of that host",
+            origin.domain
+        )));
+    }
+    Ok(item)
+}
+
+impl Engine {
+    /// Gives a chat on GitHub or GitLab Perihelion's own MCP server, for its pull
+    /// request and issue tools, when chat sharing has not handed it out
+    /// already. Runs `git`, so call it off the UI thread.
+    pub fn offer_forge_tools(&self, servers: &mut Vec<McpServerSpec>, chat: &ThreadId) {
+        if let Some(own) = self.builtin_mcp()
+            && !servers.iter().any(|server| same_server(server, &own))
+            && self.origin_of(chat).is_ok()
+        {
+            servers.push(own);
+        }
+    }
+
+    /// The repository `chat`'s forge tools act on, as "domain/owner/name"; `None` until
+    /// they were handed to it.
+    pub(crate) fn tool_repo(&self, chat: &ThreadId) -> Result<Option<String>> {
+        Ok(self.inner.store.get_setting(&tool_repo_key(chat))?)
+    }
+
+    /// Keeps `origin` as the repository of `chat`'s forge tools, unless one is kept already,
+    /// and returns the kept one: a remote changed later redirects nothing.
+    pub(crate) fn pin_tool_repo(&self, chat: &ThreadId, origin: &RepoId) -> Result<String> {
+        if let Some(kept) = self.tool_repo(chat)? {
+            return Ok(kept);
+        }
+        let slug = origin.slug();
+        self.inner.store.set_setting(&tool_repo_key(chat), &slug)?;
+        Ok(slug)
+    }
+
+    pub(crate) fn forget_tool_repo(&self, chat: &ThreadId) -> Result<()> {
+        self.inner.store.delete_setting(&tool_repo_key(chat))?;
+        Ok(())
+    }
+
+    fn link_record(&self, thread_id: &ThreadId) -> Result<LinkRecord> {
+        Ok(self
+            .inner
+            .store
+            .get_setting(&link_key(thread_id))?
+            .and_then(|json| serde_json::from_str(&json).ok())
+            .unwrap_or_default())
+    }
+
+    fn save_link_record(&self, thread_id: &ThreadId, record: &LinkRecord) -> Result<()> {
+        let json = serde_json::to_string(record)
+            .map_err(|e| Error::Invalid(format!("couldn't save the link: {e}")))?;
+        self.inner.store.set_setting(&link_key(thread_id), &json)?;
+        Ok(())
+    }
+
+    /// The pull requests and issues linked to `thread_id`, oldest link first.
+    pub fn linked_items(&self, thread_id: &ThreadId) -> Result<Vec<LinkedItem>> {
+        Ok(self.link_record(thread_id)?.items)
+    }
+
+    /// The repository `thread_id`'s `origin` names.
+    pub(crate) fn origin_of(&self, thread_id: &ThreadId) -> Result<RepoId> {
+        let dir = self.workdir(&self.thread_of(thread_id)?)?;
+        is_git_repo(&dir)
+            .then(|| origin_repo(Path::new(&dir)))
+            .flatten()
+            .ok_or_else(|| {
+                let why = perihelion_git::origin_alias_refusal(Path::new(&dir));
+                Error::Invalid(
+                    why.unwrap_or_else(|| "this chat has no GitHub or GitLab remote".into()),
+                )
+            })
+    }
+
+    /// Links what `input` names to `thread_id`, because someone asked. Blocking (runs `git`).
+    pub fn link_item(&self, thread_id: &ThreadId, input: &str, title: &str) -> Result<LinkedItem> {
+        // A Linear or Jira address needs no repository.
+        if let Some(linked) = self.link_tracker_issue(thread_id, input, title) {
+            return linked;
+        }
+        let item = resolve(&self.origin_of(thread_id)?, input)?;
+        self.add_link(thread_id, &item, title, true)
+    }
+
+    /// Records the link. Without `asked`, a link the user removed stays removed.
+    pub(crate) fn add_link(
+        &self,
+        thread_id: &ThreadId,
+        item: &ItemRef,
+        title: &str,
+        asked: bool,
+    ) -> Result<LinkedItem> {
+        let linked = LinkedItem {
+            url: ItemRef::url(&item.repo, item.number, item.issue),
+            number: item.number,
+            issue: item.issue,
+            title: title.trim().to_owned(),
+        };
+        self.add_item(thread_id, linked, asked)
+    }
+
+    pub(crate) fn add_item(
+        &self,
+        thread_id: &ThreadId,
+        linked: LinkedItem,
+        asked: bool,
+    ) -> Result<LinkedItem> {
+        let url = linked.url.clone();
+        let mut record = self.link_record(thread_id)?;
+        if let Some(known) = record.items.iter_mut().find(|known| known.url == url) {
+            if !linked.title.is_empty() && known.title != linked.title {
+                known.title = linked.title;
+                let known = known.clone();
+                self.save_link_record(thread_id, &record)?;
+                return Ok(known);
+            }
+            return Ok(known.clone());
+        }
+        if !asked && record.removed.contains(&url) {
+            return Ok(linked);
+        }
+        record.removed.retain(|removed| *removed != url);
+        record.items.push(linked.clone());
+        self.save_link_record(thread_id, &record)?;
+        Ok(linked)
+    }
+
+    /// Links the pull request at `url`, found on the chat's branch or opened by it.
+    pub(crate) fn auto_link(&self, thread_id: &ThreadId, url: &str, title: &str) {
+        let Some(item) = ItemRef::parse(url) else {
+            return;
+        };
+        if let Err(error) = self.add_link(thread_id, &item, title, false) {
+            log::warn!("couldn't link {url} to {thread_id}: {error}");
+        }
+    }
+
+    /// Removes a link and any watch on it.
+    pub fn unlink_item(&self, thread_id: &ThreadId, url: &str) -> Result<()> {
+        let mut record = self.link_record(thread_id)?;
+        record.items.retain(|item| item.url != url);
+        if !record.removed.iter().any(|removed| removed == url) {
+            record.removed.push(url.to_owned());
+        }
+        let extra = record.removed.len().saturating_sub(REMOVED_MEMORY);
+        record.removed.drain(..extra);
+        self.unwatch(thread_id, url);
+        self.save_link_record(thread_id, &record)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use perihelion_git::repo_of_remote;
+
+    #[test]
+    fn links_stay_on_the_chats_host() {
+        let origin = repo_of_remote("git@github.com:o/r.git").unwrap();
+        assert_eq!(resolve(&origin, "#4").unwrap().repo.path, "o/r");
+        let other = resolve(&origin, "https://github.com/a/b/issues/9").unwrap();
+        assert!(other.issue && other.repo.path == "a/b");
+        assert!(resolve(&origin, "https://gitlab.com/a/b/-/issues/9").is_err());
+        assert!(resolve(&origin, "--repo").is_err());
+    }
+
+    #[test]
+    fn a_chat_on_a_forge_gets_perihelions_server_for_its_tools() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = tempfile::tempdir().unwrap();
+        let engine = Engine::open(dir.path()).unwrap();
+        let project = engine.add_project(folder.path()).unwrap();
+        let chat = engine
+            .create_thread(&project.id, "t", crate::Isolation::ProjectRoot)
+            .unwrap();
+        let own = perihelion_acp::McpServerSpec {
+            name: "perihelion".into(),
+            command: "perihelion".into(),
+            ..Default::default()
+        };
+        engine.set_builtin_mcp(Some(own));
+        let mut servers = Vec::new();
+        engine.offer_forge_tools(&mut servers, &chat.id);
+        assert!(servers.is_empty());
+        for args in [
+            vec!["init", "-q"],
+            vec!["remote", "add", "origin", "git@github.com:o/r.git"],
+        ] {
+            let done = std::process::Command::new("git")
+                .args(args)
+                .current_dir(folder.path())
+                .status()
+                .unwrap();
+            assert!(done.success());
+        }
+        engine.offer_forge_tools(&mut servers, &chat.id);
+        engine.offer_forge_tools(&mut servers, &chat.id);
+        engine.name_caller_chat(&mut servers, &chat.id);
+        assert_eq!(servers.len(), 1);
+        assert_eq!(servers[0].env.len(), 1);
+        // A restore offered and named them already; the turn does both again.
+        engine.offer_forge_tools(&mut servers, &chat.id);
+        engine.name_caller_chat(&mut servers, &chat.id);
+        assert_eq!(servers.len(), 1);
+        assert_eq!(servers[0].env.len(), 1);
+        let claude = engine
+            .agents()
+            .into_iter()
+            .find(|choice| choice.provider == "claude-code")
+            .unwrap();
+        assert!(engine.hands_own_server(&claude, folder.path(), &servers));
+    }
+
+    #[test]
+    fn a_removed_link_stays_removed_until_asked_for() {
+        let dir = tempfile::tempdir().unwrap();
+        let engine = Engine::in_memory(dir.path()).unwrap();
+        let id = ThreadId::from("t".to_owned());
+        let url = "https://github.com/o/r/pull/1";
+        engine.auto_link(&id, url, "One");
+        engine.auto_link(&id, url, "One");
+        assert_eq!(engine.linked_items(&id).unwrap().len(), 1);
+        engine.unlink_item(&id, url).unwrap();
+        engine.auto_link(&id, url, "One");
+        assert!(engine.linked_items(&id).unwrap().is_empty());
+        let item = ItemRef::parse(url).unwrap();
+        engine.add_link(&id, &item, "One", true).unwrap();
+        assert_eq!(engine.linked_items(&id).unwrap().len(), 1);
+    }
+}
