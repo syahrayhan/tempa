@@ -7,7 +7,7 @@ use perihelion_engine::LinkedRepo;
 
 use super::*;
 
-const SUBMODULES_NOTICE: &str = "Checking out submodules…";
+pub(super) const SUBMODULES_NOTICE: &str = "Checking out submodules…";
 
 /// The project's linked repositories and the ones the chat leaves out, kept
 /// with the open chat so that drawing it asks the store nothing.

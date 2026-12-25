@@ -190,8 +190,8 @@ impl Workspace {
             let published = task.await;
             let _ = this.update(cx, |this, cx| {
                 match published {
-                    Ok(()) => this.notice = Some("Repository published.".into()),
-                    Err(error) => this.fail("Publish failed", error),
+                    Ok(()) => this.succeed("Repository published."),
+                    Err(error) => this.fail_and_keep("Publish failed", error),
                 }
                 cx.notify();
             });

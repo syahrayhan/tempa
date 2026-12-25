@@ -155,6 +155,7 @@ pub fn init_with_settings(settings: &AppSettings, cx: &mut App) {
     render::permission_menu::init(cx);
     clone_jobs::init(cx);
     usage_page::init(cx);
+    toasts::init(cx);
     crate::review_view::init(cx);
     app_menu::init(cx);
     cx.bind_keys([KeyBinding::new(
@@ -433,7 +434,6 @@ struct WorkspaceMotion {
     split: motion::Surface<()>,
     palette: motion::Surface<()>,
     model_picker: motion::Surface<()>,
-    notice: motion::Surface<SharedString>,
     permission: motion::Surface<(ThreadId, String)>,
 }
 
@@ -634,7 +634,9 @@ pub struct Workspace {
     archiving_merged: HashSet<ThreadId>,
     /// A chat is being created.
     creating: bool,
+    /// What the last action said. Heard by [`Self::toasts`] each frame.
     notice: Option<SharedString>,
+    toasts: toasts::Toasts,
     link_menu: Option<file_links::LinkMenu>,
     /// A popover, menu, list or dialog is open, as of the frame being drawn;
     /// `None` before the first one. See [`Self::note_popups`].
@@ -887,6 +889,7 @@ mod thread_find;
 mod thread_repos;
 pub(crate) mod thread_row;
 mod threads;
+mod toasts;
 mod transcript;
 mod turn;
 mod undo;
@@ -1298,6 +1301,7 @@ impl Workspace {
             archiving_merged: HashSet::new(),
             creating: false,
             notice: startup_notice,
+            toasts: toasts::Toasts::new(cx),
             link_menu: None,
             popup_open: None,
             revision: 0,
@@ -1412,10 +1416,6 @@ impl Workspace {
         })
         .detach();
         this
-    }
-
-    fn fail(&mut self, context: &str, error: impl std::fmt::Display) {
-        self.notice = Some(format!("{context}: {error}").into());
     }
 
     fn latest_thread_id(&self) -> Option<ThreadId> {

@@ -645,7 +645,7 @@ impl Workspace {
                     Err(error) => {
                         let reason = error.to_string();
                         this.ask_about_scripts_again(&thread_id, &error, cx);
-                        this.fail("Couldn't start the turn", error);
+                        this.fail_about(&thread_id, "Couldn't start the turn", error);
                         // Offer another folder when the worktree stays gone.
                         if restore && !retry_folder.is_dir() {
                             this.missing_folder = Some(thread_id.clone());
@@ -1348,7 +1348,7 @@ impl Workspace {
             self.remember_config(key, &config);
         }
         if let Some(notice) = notice {
-            self.notice = Some(notice.into());
+            self.notice_about(&thread_id, notice);
         }
         if !in_turn {
             if let AgentEvent::Error { message } = &event {
@@ -1359,7 +1359,7 @@ impl Workspace {
                 if told && plan_hold::is_mode_failure(message) {
                     return;
                 }
-                self.notice = Some(message.clone().into());
+                self.error_about(&thread_id, message.clone());
                 cx.notify();
             } else if matches!(
                 event,

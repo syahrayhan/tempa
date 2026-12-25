@@ -104,14 +104,14 @@ impl Workspace {
             let _ = this.update(cx, |this, cx| {
                 match result {
                     Ok(branch) => {
-                        this.notice = Some(format!("Switched to {branch}.").into());
+                        this.succeed(format!("Switched to {branch}."));
                         if this.revision == revision {
                             this.reload_open_thread();
                             this.refresh_side_data(cx);
                         }
                         this.reload_projects();
                     }
-                    Err(error) => this.fail("Couldn't switch branch", error),
+                    Err(error) => this.fail_and_keep("Couldn't switch branch", error),
                 }
                 cx.notify();
             });
@@ -138,10 +138,10 @@ impl Workspace {
                             Some(line) => format!("Pushed. {}", line.trim()),
                             None => "Pushed.".into(),
                         };
-                        this.notice = Some(format!("{named}{told}").into());
+                        this.succeed(format!("{named}{told}"));
                         this.refresh_side_data(cx);
                     }
-                    Err(error) => this.fail(&format!("{named}Couldn't push"), error),
+                    Err(error) => this.fail_and_keep(&format!("{named}Couldn't push"), error),
                 }
                 cx.notify();
             });
@@ -182,14 +182,14 @@ impl Workspace {
             let _ = this.update(cx, |this, cx| {
                 match result {
                     Ok(name) => {
-                        this.notice = Some(format!("Created and switched to {name}.").into());
+                        this.succeed(format!("Created and switched to {name}."));
                         if this.revision == revision {
                             this.reload_open_thread();
                             this.refresh_side_data(cx);
                         }
                         this.reload_projects();
                     }
-                    Err(error) => this.fail("Couldn't create the branch", error),
+                    Err(error) => this.fail_and_keep("Couldn't create the branch", error),
                 }
                 cx.notify();
             });
@@ -211,12 +211,12 @@ impl Workspace {
             let _ = this.update(cx, |this, cx| {
                 match result {
                     Ok(()) => {
-                        this.notice = Some("Fetched origin.".into());
+                        this.succeed("Fetched origin.");
                         if this.revision == revision {
                             this.refresh_side_data(cx);
                         }
                     }
-                    Err(error) => this.fail("Couldn't fetch", error),
+                    Err(error) => this.fail_and_keep("Couldn't fetch", error),
                 }
                 cx.notify();
             });
@@ -292,16 +292,14 @@ impl Workspace {
                 this.publishing.remove(&thread_id);
                 match result {
                     Ok(Some(url)) => {
-                        this.notice =
-                            Some(format!("{repository}Pull request created: {url}").into());
+                        this.succeed(format!("{repository}Pull request created: {url}"));
                         if this.settings.open_pr_in_browser {
                             let _ = crate::links::open_url(&url, cx);
                         }
                     }
-                    Ok(None) => this.notice = Some(format!("{repository}Pushed.").into()),
-                    Err(error) => {
-                        this.fail(&format!("{repository}Couldn't finish the git step"), error)
-                    }
+                    Ok(None) => this.succeed(format!("{repository}Pushed.")),
+                    Err(error) => this
+                        .fail_and_keep(&format!("{repository}Couldn't finish the git step"), error),
                 }
                 // An earlier step may have worked even if a later one failed.
                 if this.revision == revision {

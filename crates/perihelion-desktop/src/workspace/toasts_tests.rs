@@ -1,0 +1,324 @@
+use super::*;
+use gpui_kit::{TestAppContext, base::Root, size, test::TestWindowExt as _};
+
+/// A window with two chats, the first one open.
+struct Fixture {
+    owner: Entity<Workspace>,
+    window: AnyWindowHandle,
+    chats: Vec<ThreadId>,
+    _dirs: [tempfile::TempDir; 2],
+}
+
+impl Fixture {
+    fn new(cx: &mut TestAppContext) -> Self {
+        let data = tempfile::tempdir().unwrap();
+        let folder = tempfile::tempdir().unwrap();
+        let engine = Engine::in_memory(data.path()).unwrap();
+        engine.complete_onboarding().unwrap();
+        let project = engine.add_project(folder.path()).unwrap();
+        let chats = ["One", "Two"]
+            .map(|title| {
+                engine
+                    .create_thread(&project.id, title, Isolation::ProjectRoot)
+                    .unwrap()
+                    .id
+            })
+            .to_vec();
+        cx.update(|app| {
+            gpui_kit::init(app);
+            super::super::init(app);
+        });
+        let mut owner = None;
+        let frame = cx.open_window(size(px(1200.), px(780.)), |window, app| {
+            let entity = app.new(|cx| Workspace::new(engine, data.path().into(), window, cx));
+            owner = Some(entity.clone());
+            Root::new(entity, window, app)
+        });
+        let this = Self {
+            owner: owner.unwrap(),
+            window: frame.into(),
+            chats,
+            _dirs: [data, folder],
+        };
+        this.with(cx, |view, window, cx| {
+            window.activate_window();
+            let first = this.chats[0].clone();
+            view.open_thread(&first, window, cx);
+            view.notice = None;
+        });
+        cx.run_until_parked();
+        this
+    }
+
+    fn with<R>(
+        &self,
+        cx: &mut TestAppContext,
+        act: impl FnOnce(&mut Workspace, &mut Window, &mut Context<Workspace>) -> R,
+    ) -> R {
+        cx.update_window(self.window, |_, window, app| {
+            self.owner.update(app, |view, cx| {
+                cx.notify();
+                act(view, window, cx)
+            })
+        })
+        .unwrap()
+    }
+
+    /// Draws a frame, which is when the lines are heard.
+    fn draw<R>(&self, cx: &mut TestAppContext, act: impl FnOnce(&mut Window, &mut App) -> R) -> R {
+        cx.run_until_parked();
+        cx.update_window(self.window, |_, window, app| {
+            window.render_frame(app);
+            act(window, app)
+        })
+        .unwrap()
+    }
+
+    fn say(&self, cx: &mut TestAppContext, line: Option<&str>) {
+        let line = line.map(|line| SharedString::from(line.to_owned()));
+        self.with(cx, |view, _, _| view.notice = line);
+        self.draw(cx, |_, _| ());
+    }
+
+    /// The words of the toasts on screen, the front one first.
+    fn toasts(&self, cx: &mut TestAppContext) -> Vec<String> {
+        self.draw(cx, |_, _| ());
+        cx.update(|app| {
+            let view = self.owner.read(app);
+            view.toasts
+                .shown(view.open_id().as_ref())
+                .into_iter()
+                .rev()
+                .filter(|(_, _, status)| *status != ToastTransitionStatus::Ending)
+                .map(|(_, toast, _)| toast.said.to_string())
+                .collect()
+        })
+    }
+
+    fn pass(&self, cx: &mut TestAppContext, time: Duration) {
+        // A frame first, so the time of a new toast starts now.
+        self.draw(cx, |_, _| ());
+        cx.executor().advance_clock(time);
+        cx.run_until_parked();
+    }
+}
+
+const SECOND: Duration = Duration::from_secs(1);
+
+#[gpui_kit::test]
+fn a_new_toast_goes_in_front_and_none_takes_back_only_its_own(cx: &mut TestAppContext) {
+    let t = Fixture::new(cx);
+    t.say(cx, Some("First"));
+    t.say(cx, Some("Second"));
+    assert_eq!(t.toasts(cx), ["Second", "First"]);
+    let notice = t.with(cx, |view, _, _| view.notice.clone());
+    assert_eq!(notice.as_deref(), Some("Second"));
+
+    t.say(cx, None);
+    assert_eq!(t.toasts(cx), ["First"]);
+
+    // Progress gives way to what comes of it.
+    t.say(cx, Some("Pushing…"));
+    t.say(cx, Some("Pushed."));
+    assert_eq!(t.toasts(cx), ["Pushed.", "First"]);
+    // Said again, it comes to the front instead of standing twice.
+    t.say(cx, Some("First"));
+    assert_eq!(t.toasts(cx), ["First", "Pushed."]);
+}
+
+#[gpui_kit::test]
+fn the_time_runs_but_not_under_the_pointer(cx: &mut TestAppContext) {
+    let t = Fixture::new(cx);
+    t.say(cx, Some("Saved to project memory"));
+    t.pass(cx, SECOND * 4);
+    assert_eq!(t.toasts(cx).len(), 1);
+    t.pass(cx, SECOND * 3);
+    assert!(t.toasts(cx).is_empty());
+    let notice = t.with(cx, |view, _, _| view.notice.clone());
+    assert_eq!(notice, None, "so the same words make a toast again");
+
+    t.say(cx, Some("Saved to project memory"));
+    t.pass(cx, SECOND);
+    let id = t.with(cx, |view, _, _| view.toasts.next);
+    let toast = SharedString::from(format!("toast-{id}"));
+    t.draw(cx, |window, app| window.hover(toast.clone(), app));
+    t.pass(cx, SECOND * 30);
+    assert_eq!(t.toasts(cx).len(), 1);
+    t.draw(cx, |window, app| window.hover("new-chat", app));
+    t.pass(cx, SECOND * 7);
+    assert!(t.toasts(cx).is_empty());
+}
+
+#[gpui_kit::test]
+fn an_error_goes_after_five_seconds_unless_it_is_to_stay(cx: &mut TestAppContext) {
+    let t = Fixture::new(cx);
+    t.with(cx, |view, _, _| {
+        view.fail("Couldn't link it", "no such issue")
+    });
+    let (kind, title, description) = t.draw(cx, |_, app| {
+        let view = t.owner.read(app);
+        let (_, toast) = view.toasts.front(view.open_id().as_ref()).unwrap();
+        (toast.kind, toast.title.clone(), toast.description.clone())
+    });
+    assert_eq!(kind, Kind::Error);
+    assert_eq!(title, "Couldn't link it");
+    assert_eq!(description.as_deref(), Some("no such issue"));
+    t.pass(cx, SECOND * 7);
+    assert!(t.toasts(cx).is_empty());
+
+    // A git step that worked stays longer.
+    t.with(cx, |view, _, _| view.succeed("Pushed."));
+    t.pass(cx, SECOND * 8);
+    assert_eq!(t.toasts(cx), ["Pushed."]);
+    t.pass(cx, SECOND * 4);
+    assert!(t.toasts(cx).is_empty());
+
+    t.with(cx, |view, _, _| {
+        view.fail_and_keep("Couldn't push", "rejected")
+    });
+    t.pass(cx, SECOND * 60);
+    assert_eq!(t.toasts(cx), ["Couldn't push: rejected"]);
+}
+
+#[gpui_kit::test]
+fn escape_and_the_cross_close_a_toast(cx: &mut TestAppContext) {
+    let t = Fixture::new(cx);
+    t.say(cx, Some("First"));
+    t.say(cx, Some("Second"));
+    t.pass(cx, SECOND);
+    let id = t.with(cx, |view, _, _| view.toasts.next);
+    t.draw(cx, |window, app| {
+        window.click(SharedString::from(format!("toast-close-{id}")), app)
+    });
+    assert_eq!(t.toasts(cx), ["First"]);
+    assert_eq!(t.with(cx, |view, _, _| view.notice.clone()), None);
+
+    // F6 reaches the toast, and Escape closes it.
+    t.with(cx, |view, window, cx| view.focus_content(window, cx));
+    let front = t.draw(cx, |window, app| {
+        for _ in 0..6 {
+            window.press("f6", app);
+            window.render_frame(app);
+            if t.owner.read(app).focused_area(window, app) == Some(focus::Area::Toasts) {
+                return true;
+            }
+        }
+        false
+    });
+    assert!(front);
+    t.draw(cx, |window, app| window.press("escape", app));
+    assert!(t.toasts(cx).is_empty());
+}
+
+#[gpui_kit::test]
+fn a_long_error_is_clamped_and_copied_whole(cx: &mut TestAppContext) {
+    let t = Fixture::new(cx);
+    let reason = "the remote rejected the push ".repeat(12);
+    t.with(cx, |view, _, _| view.fail("Couldn't push", &reason));
+    t.pass(cx, SECOND);
+    let id = t.with(cx, |view, _, _| view.toasts.next);
+    let more = SharedString::from(format!("toast-more-{id}"));
+    let short = t.draw(cx, |window, _| {
+        window
+            .find(SharedString::from(format!("toast-{id}")))
+            .bounds()
+    });
+    t.draw(cx, |window, app| window.click(more.clone(), app));
+    let long = t.draw(cx, |window, _| {
+        window
+            .find(SharedString::from(format!("toast-{id}")))
+            .bounds()
+    });
+    assert!(long.size.height > short.size.height);
+    t.draw(cx, |window, app| {
+        window.click(SharedString::from(format!("toast-copy-{id}")), app)
+    });
+    let copied = cx.read_from_clipboard().and_then(|item| item.text());
+    assert_eq!(copied.as_deref(), Some(reason.as_str()));
+}
+
+#[gpui_kit::test]
+fn a_toast_about_one_chat_is_not_shown_in_another(cx: &mut TestAppContext) {
+    let t = Fixture::new(cx);
+    let [first, second] = [t.chats[0].clone(), t.chats[1].clone()];
+    t.with(cx, |view, _, _| {
+        view.notice_about(&first, "The turn stopped")
+    });
+    assert_eq!(t.toasts(cx), ["The turn stopped"]);
+    t.with(cx, |view, window, cx| view.open_thread(&second, window, cx));
+    assert!(t.toasts(cx).is_empty());
+    let first = t.chats[0].clone();
+    t.with(cx, |view, window, cx| view.open_thread(&first, window, cx));
+    assert_eq!(t.toasts(cx), ["The turn stopped"]);
+}
+
+#[gpui_kit::test]
+fn a_toast_with_something_to_press_stays(cx: &mut TestAppContext) {
+    let t = Fixture::new(cx);
+    t.say(cx, Some(super::super::thread_repos::SUBMODULES_NOTICE));
+    t.pass(cx, SECOND * 60);
+    assert_eq!(t.toasts(cx).len(), 1);
+    t.draw(cx, |window, _| {
+        assert!(window.try_find("stop-submodules").is_some())
+    });
+}
+
+#[gpui_kit::test]
+fn a_toast_dragged_away_goes(cx: &mut TestAppContext) {
+    let t = Fixture::new(cx);
+    t.say(cx, Some("First"));
+    t.pass(cx, SECOND);
+    let id = t.with(cx, |view, _, _| view.toasts.next);
+    let toast = SharedString::from(format!("toast-{id}"));
+    let drag = |cx: &mut TestAppContext, by: Point<Pixels>| {
+        t.draw(cx, |window, app| {
+            let from = window.find(toast.clone()).bounds().center();
+            window.drag(from, from + by, app);
+        });
+        t.toasts(cx).len()
+    };
+    // Back to the left is no way out, and neither is a small move.
+    assert_eq!(drag(cx, point(px(-200.), px(0.))), 1);
+    assert_eq!(drag(cx, point(px(20.), px(0.))), 1);
+    assert_eq!(drag(cx, point(px(120.), px(0.))), 0);
+}
+
+#[gpui_kit::test]
+fn what_settings_says_is_a_toast(cx: &mut TestAppContext) {
+    let t = Fixture::new(cx);
+    t.with(cx, |view, window, cx| view.open_settings(window, cx));
+    t.draw(cx, |_, app| {
+        let (view, _) = t.owner.read(app).settings_view.as_ref().unwrap();
+        view.clone().update(app, |view, cx| {
+            *view.toast_lines()[0] = Some("Couldn't save settings: disk full".into());
+            cx.notify();
+        });
+    });
+    t.draw(cx, |_, _| ());
+    let said = |cx: &mut TestAppContext| {
+        cx.update(|app| {
+            let view = t.owner.read(app);
+            view.toasts
+                .front(view.open_id().as_ref())
+                .map(|(_, toast)| (toast.kind, toast.said.to_string()))
+        })
+    };
+    let expected = (Kind::Error, "Couldn't save settings: disk full".to_owned());
+    assert_eq!(said(cx), Some(expected));
+    t.pass(cx, SECOND * 7);
+    assert_eq!(said(cx), None);
+    t.draw(cx, |_, app| {
+        let (view, _) = t.owner.read(app).settings_view.as_ref().unwrap();
+        view.clone()
+            .update(app, |view, _| assert_eq!(*view.toast_lines()[0], None));
+    });
+}
+
+#[test]
+fn a_line_says_its_own_kind() {
+    assert_eq!(kind_of("Couldn't save the setting: no"), Kind::Error);
+    assert_eq!(kind_of("Fetching origin…"), Kind::Loading);
+    assert_eq!(kind_of("Not sent: the agent is at work."), Kind::Warning);
+    assert_eq!(kind_of("Goal cleared."), Kind::Info);
+    assert_eq!(parts_of(Kind::Info, "Goal: ship it"), None);
+}

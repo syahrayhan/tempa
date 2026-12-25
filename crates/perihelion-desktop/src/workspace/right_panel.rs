@@ -767,14 +767,12 @@ impl Workspace {
     }
 
     /// The panel with its tabs, or `None` while it is closed.
-    /// `notice` is for a panel that covers the chat, where it is shown otherwise.
     pub(super) fn render_right_panel(
         &self,
-        notice: Option<AnyElement>,
         window: &Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        Some(self.render_tabs(self.shown_tabs()?, notice, window, cx))
+        Some(self.render_tabs(self.shown_tabs()?, window, cx))
     }
 
     /// The docked panel as it was, for the moment it takes to slide out. A
@@ -798,16 +796,10 @@ impl Workspace {
         {
             return None;
         }
-        Some(self.render_tabs(tabs, None, window, cx))
+        Some(self.render_tabs(tabs, window, cx))
     }
 
-    fn render_tabs(
-        &self,
-        tabs: &Tabs,
-        notice: Option<AnyElement>,
-        window: &Window,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
+    fn render_tabs(&self, tabs: &Tabs, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let view = |view: Option<AnyElement>| view.unwrap_or_else(|| div().into_any_element());
         let content = match tabs.active {
             None => self.render_launcher(cx),
@@ -887,7 +879,6 @@ impl Workspace {
                 header,
                 window,
             ))
-            .children(notice)
             .child(
                 div()
                     .flex_1()
@@ -1825,7 +1816,7 @@ mod tests {
                 assert_eq!(view.surface(), Some(Surface::Files));
             });
             window.render_frame(app);
-            assert!(window.try_find("notice-brand").is_some());
+            assert!(window.try_find("toasts").is_some());
             owner.update(app, |view, cx| view.toggle_terminal(window, cx));
             assert!(owner.read(app).terminal_open);
             assert!(!owner.read(app).right_panel_maximized());

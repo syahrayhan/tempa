@@ -13,6 +13,8 @@ pub(super) enum Area {
     Composer,
     Dock,
     Terminal,
+    /// The toasts, while one is up.
+    Toasts,
 }
 
 /// The focus handles of the window's areas and of the sidebar's lines.
@@ -22,7 +24,7 @@ pub(super) struct Areas {
     pub(super) dock: FocusHandle,
     pub(super) terminal: FocusHandle,
     /// What had the focus in each area when F6 left it, by [`Area`].
-    last: [Option<FocusHandle>; 5],
+    last: [Option<FocusHandle>; 6],
     /// Each line of the sidebar's list by element id, with its place there.
     rows: RefCell<HashMap<SharedString, (FocusHandle, usize)>>,
     /// The line the keyboard is on, itself or through one of its buttons.
@@ -102,6 +104,7 @@ impl Workspace {
         match area {
             Area::Sidebar => self.sidebar_open,
             Area::Dock => self.right_panel_shown(),
+            Area::Toasts => self.toasts.any(self.open_id().as_ref()),
             _ if self.chat_covered(window) => false,
             Area::Conversation => true,
             Area::Composer => self.panel == Panel::Chat && self.open.is_some(),
@@ -129,6 +132,7 @@ impl Workspace {
             Area::Composer => self.composer.read(cx).focus_handle(cx),
             Area::Dock => self.areas.dock.clone(),
             Area::Terminal => self.areas.terminal.clone(),
+            Area::Toasts => self.toasts.focus.clone(),
         }
     }
 
@@ -136,7 +140,7 @@ impl Workspace {
     /// so it is asked first.
     pub(super) fn focused_area(&self, window: &Window, cx: &App) -> Option<Area> {
         use Area::*;
-        [Composer, Sidebar, Dock, Terminal, Conversation]
+        [Composer, Sidebar, Dock, Terminal, Conversation, Toasts]
             .into_iter()
             .find(|area| {
                 self.area_shown(*area, window)
@@ -155,7 +159,7 @@ impl Workspace {
             return;
         }
         use Area::*;
-        let areas: Vec<Area> = [Sidebar, Conversation, Composer, Dock, Terminal]
+        let areas: Vec<Area> = [Sidebar, Conversation, Composer, Dock, Terminal, Toasts]
             .into_iter()
             .filter(|area| self.area_shown(*area, window))
             .collect();
@@ -193,6 +197,12 @@ impl Workspace {
             && let Some(terminal) = self.active_terminal_view()
         {
             terminal.read(cx).focus_handle().focus(window, cx);
+            return;
+        }
+        if area == Area::Toasts
+            && let Some(toast) = self.toasts.front_focus(self.open_id().as_ref())
+        {
+            toast.focus(window, cx);
             return;
         }
         handle.focus(window, cx);

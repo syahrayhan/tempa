@@ -189,7 +189,6 @@ impl<Key: Eq> Surface<Key> {
 pub(crate) enum Edge {
     Left,
     Right,
-    Top,
     Bottom,
 }
 
@@ -246,7 +245,6 @@ impl SurfaceFrame {
                 point(last.right() - thickness, last.top()),
                 size(thickness, last.size.height),
             ),
-            Edge::Top => Bounds::new(last.origin, size(last.size.width, thickness)),
             Edge::Bottom => Bounds::new(
                 point(last.left(), last.bottom() - thickness),
                 size(last.size.width, thickness),

@@ -985,59 +985,6 @@ impl Workspace {
             .children(self.render_details_card(open, cx))
     }
 
-    /// The dismissible banner for `self.notice`, shown over every panel.
-    fn render_notice(
-        &self,
-        notice: SharedString,
-        frame: &crate::motion::SurfaceFrame,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let palette = theme::palette(cx);
-        h_flex()
-            .relative()
-            .opacity(frame.opacity())
-            .flex_none()
-            .mx_4()
-            .mt_2()
-            .px_3p5()
-            .py_2()
-            .gap_2p5()
-            .rounded(cx.theme().radius)
-            .border_1()
-            .border_color(cx.theme().border)
-            .bg(palette.inset)
-            .text_xs()
-            .text_color(palette.text_secondary)
-            .child(
-                div()
-                    .id("notice-brand")
-                    .test_support()
-                    .flex_none()
-                    .child(img(theme::logo_image(20.)).size(px(20.))),
-            )
-            .child(div().flex_1().min_w_0().child(notice.clone()))
-            .children(crate::working_copy::notice_button(&notice, cx))
-            .children(self.stop_submodules_button(&notice, cx))
-            .child(
-                Button::new("dismiss-notice")
-                    .ghost()
-                    .xsmall()
-                    .icon(IconName::X)
-                    .accessibility_label("Dismiss")
-                    .on_click(
-                        cx.listener(|this, event: &gpui_kit::ClickEvent, window, cx| {
-                            this.notice = None;
-                            if matches!(event, gpui_kit::ClickEvent::Keyboard(_)) {
-                                this.focus_content(window, cx);
-                            }
-                            cx.notify();
-                        }),
-                    ),
-            )
-            .child(frame.capture())
-            .into_any_element()
-    }
-
     pub(super) fn render_memory(&self, cx: &mut Context<Self>) -> AnyElement {
         let palette = theme::palette(cx);
         let mono = cx.theme().mono_font_family.clone();
@@ -1419,6 +1366,7 @@ impl Render for Workspace {
         self.settle_right_panel(window, cx);
         self.settle_visuals(window, cx);
         self.note_popups(window, cx);
+        self.sync_toasts(window, cx);
         self.sync_browser_visibility(cx);
         self.sync_history_swipe();
         self.sync_attachment_previews(window, cx);
@@ -1494,16 +1442,11 @@ impl Render for Workspace {
             .flatten();
         // The panel is a column beside the chat, takes the chat's place, or
         // lies over it in a narrow window.
-        let notice_frame = self.motion.notice.frame(self.notice.clone(), window, cx);
-        let mut notice = self
-            .notice
-            .clone()
-            .map(|notice| self.render_notice(notice, &notice_frame, cx));
-        let mut panel =
-            self.render_right_panel(notice.take_if(|_| self.chat_covered(window)), window, cx);
+        let mut panel = self.render_right_panel(window, cx);
         let maximized = panel.take_if(|_| self.right_panel_maximized());
+        let floats = self.right_panel_floats(window);
         let floating = panel
-            .take_if(|_| self.right_panel_floats(window))
+            .take_if(|_| floats)
             .map(|panel| self.render_floating_panel(panel, window, cx));
         let right_dock = panel;
         self.place_sidebar(right_dock.is_some(), window, cx);
@@ -1598,7 +1541,6 @@ impl Render for Workspace {
                 .min_h_0()
                 .overflow_hidden()
                 .child(main_header)
-                .children(notice)
                 .child(
                     div().flex_1().min_h_0().child(
                         v_resizable("perihelion-terminal-split")
@@ -1794,7 +1736,6 @@ impl Render for Workspace {
                     .children(leaving_dock)
                     .children(leaving_sidebar)
                     .children(split_frame.seam(Edge::Left, accent))
-                    .children(notice_frame.seam(Edge::Top, accent))
                     .children(model_frame.seam(Edge::Bottom, accent))
                     .children(floating)
                     .children(floating_device)
@@ -1807,7 +1748,13 @@ impl Render for Workspace {
                     .children(self.render_recent_switcher(cx))
                     .children(self.render_link_menu())
                     .children(self.render_full_visual(cx))
-                    .children(self.render_palette_overlay(palette_frame, window, cx)),
+                    .children(self.render_palette_overlay(palette_frame, window, cx))
+                    // Over everything but dialogs, left of a native page.
+                    .children(self.render_toasts(
+                        if browser && !floats { dock_w } else { px(0.) },
+                        window,
+                        cx,
+                    )),
             )
     }
 }
@@ -1996,13 +1943,12 @@ mod motion_tests {
                 this.notice = Some("Motion notice fixture".into());
                 cx.notify();
             });
+            // Without motion it is in place in its first frame.
+            app.set_reduce_motion(true);
             window.render_frame(app);
-            let brand = window.find("notice-brand");
-            assert!(brand.visible());
-            assert_eq!(brand.bounds().size, size(px(20.), px(20.)));
-            window.click("dismiss-notice", app);
-            assert!(window.try_find("notice-brand").is_none());
-            assert!(window.try_find("dismiss-notice").is_none());
+            assert!(window.find("toast-1").visible());
+            window.click("toast-close-1", app);
+            app.set_reduce_motion(false);
             assert!(ws.read(app).notice.is_none());
 
             crate::motion::alert(window, app, |alert, _, _| {

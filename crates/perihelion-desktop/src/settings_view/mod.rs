@@ -1206,78 +1206,11 @@ impl SettingsView {
             .into_any_element()
     }
 
-    fn render_banner(
-        &self,
-        id: &'static str,
-        text: SharedString,
-        is_error: bool,
-        on_dismiss: fn(&mut Self),
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let palette = theme::palette(cx);
-        let theme = cx.theme();
-        let (text_color, border_color, bg) = if is_error {
-            (
-                theme.danger,
-                theme.danger.opacity(0.4),
-                theme.danger.opacity(0.08),
-            )
-        } else {
-            (theme.muted_foreground, theme.border, palette.surface)
-        };
-        h_flex()
-            .px_4()
-            .py_2()
-            .gap_2p5()
-            .items_center()
-            .rounded(theme.radius_lg)
-            .border_1()
-            .border_color(border_color)
-            .bg(bg)
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .text_xs()
-                    .text_color(text_color)
-                    .child(text),
-            )
-            .child(
-                Button::new(id)
-                    .ghost()
-                    .small()
-                    .label("×")
-                    .accessibility_label("Dismiss")
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        on_dismiss(this);
-                        cx.notify();
-                    })),
-            )
-            .into_any_element()
+    /// What went wrong and what happened, which the window shows as toasts.
+    pub(crate) fn toast_lines(&mut self) -> [&mut Option<SharedString>; 2] {
+        [&mut self.notice, &mut self.status]
     }
 
-    fn render_banners(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let mut banners = Vec::new();
-        if let Some(notice) = self.notice.clone() {
-            banners.push(self.render_banner(
-                "banner-notice-dismiss",
-                notice,
-                true,
-                |this| this.notice = None,
-                cx,
-            ));
-        }
-        if let Some(status) = self.status.clone() {
-            banners.push(self.render_banner(
-                "banner-status-dismiss",
-                status,
-                false,
-                |this| this.status = None,
-                cx,
-            ));
-        }
-        banners
-    }
     fn search_results(&self, cx: &App) -> Vec<Found> {
         Group::search(&read_text(&self.search, cx))
     }
@@ -1506,7 +1439,6 @@ impl Render for SettingsView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.move_panel_preview(window, cx);
         self.clear_saved_tracker_form(window, cx);
-        let banners = self.render_banners(cx);
         if let Some(size) = self.settings.browser_viewport.size() {
             self.browser_size.sync(size, window, cx);
         }
@@ -1514,7 +1446,6 @@ impl Render for SettingsView {
             return v_flex()
                 .w_full()
                 .gap_3()
-                .children(banners)
                 .child(self.render_agents_section(cx))
                 .child(self.render_auth_terminal_section(cx))
                 .into_any_element();
@@ -1561,10 +1492,6 @@ impl Render for SettingsView {
                     .min_w_0()
                     .h_full()
                     .child(self.render_header(&look, cx))
-                    // Notices stay visible even when an invalid form is far down the page.
-                    .when(!banners.is_empty(), |col| {
-                        col.child(v_flex().gap_1().px_6().pt_3().children(banners))
-                    })
                     .child(
                         div()
                             .id(SharedString::from(format!("settings-{}", self.tab.label())))
