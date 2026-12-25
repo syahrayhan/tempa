@@ -81,7 +81,8 @@ pub(super) fn with_citations(mut prompt: String, references: &[ChatReference]) -
         .iter()
         .filter_map(|reference| {
             let citation = reference.quote.as_ref()?;
-            Some(Entry {
+            // The block says each id is in the text above.
+            prompt.contains(&marker(citation)).then(|| Entry {
                 id: citation.id.clone(),
                 citation: Wire {
                     version: 1,
@@ -234,20 +235,28 @@ impl Workspace {
         });
     }
 
-    /// A marker pasted from the composer brings its chip along.
-    pub(super) fn paste_citations(&mut self, text: &str, cx: &mut Context<Self>) {
-        let pasted: Vec<_> = self
-            .cites_made
-            .iter()
-            .filter(|r| r.quote.as_ref().is_some_and(|c| text.contains(&marker(c))))
+    /// The chips follow the markers, as T3's follow its inline links: a marker deleted
+    /// by hand takes its quote along, one pasted or undone back brings it again.
+    pub(super) fn sync_cites(&mut self, cx: &mut Context<Self>) {
+        let text = self.composer.read(cx).value().to_string();
+        let marked = |r: &ChatReference| {
+            (r.quote.as_ref()).is_none_or(|citation| text.contains(&marker(citation)))
+        };
+        let (kept, dropped): (Vec<_>, Vec<_>) = std::mem::take(&mut self.attached_references)
+            .into_iter()
+            .partition(marked);
+        self.attached_references = kept;
+        // A draft brought its quotes along, so this may be the only copy.
+        for reference in dropped {
+            self.cites_made.retain(|r| !r.same(&reference));
+            self.cites_made.push(reference);
+        }
+        let back: Vec<_> = (self.cites_made.iter())
+            .filter(|r| marked(r) && !self.attached_references.iter().any(|a| a.same(r)))
             .cloned()
             .collect();
-        for reference in pasted {
-            // The one attached may carry a newer comment.
-            let id = reference.quote.as_ref().map(|c| &c.id);
-            if !(self.attached_references.iter()).any(|r| r.quote.as_ref().map(|c| &c.id) == id) {
-                self.attach_pointer(reference, cx);
-            }
+        for reference in back {
+            self.attach_pointer(reference, cx);
         }
     }
 
@@ -406,7 +415,9 @@ mod tests {
                 comment: text,
             },
         );
-        for words in ["[assistant-quote-1] why?", ""] {
+        let unmarked = with_references("why?".to_owned(), std::slice::from_ref(&cite));
+        assert_eq!(unmarked, "why?");
+        for words in ["[assistant-quote-1] why?", "[assistant-quote-1]"] {
             let sent = with_references(words.to_owned(), std::slice::from_ref(&cite));
             assert_eq!(sent.matches(OPEN).count(), 1);
             assert_eq!(sent.matches(CLOSE).count(), 1);
@@ -510,15 +521,29 @@ mod tests {
             let ws = view.read(app);
             assert!(ws.attached_references.is_empty());
             assert_eq!(ws.composer.read(app).value(), "Why ");
-            // Pasting the marker back brings the chip and its comment.
-            view.update(app, |ws, ctx| {
-                ws.paste_citations(&format!("see {first}"), ctx)
-            });
+        });
+        // Pasting the marker back brings the chip and its comment.
+        step(&mut |w, app| {
+            let composer = view.read(app).composer.clone();
+            composer.update(app, |editor, cx| editor.replace(first.clone(), w, cx));
+        });
+        step(&mut |w, app| {
             let ws = view.read(app);
             assert_eq!(
                 ws.attached_references[0].quote.as_ref().unwrap().comment,
                 "too short?"
             );
+            // Deleting it by hand takes the quote along.
+            let composer = ws.composer.clone();
+            composer.update(app, |editor, cx| {
+                editor.set_selected_range(0..editor.value().len(), cx);
+                editor.replace("Why ", w, cx);
+            });
+        });
+        step(&mut |_, app| {
+            let ws = view.read(app);
+            assert!(ws.attached_references.is_empty());
+            assert_eq!(ws.current_draft(app).prompt(), "Why ".trim_end());
         });
         // The shortcut cites what is selected now, here as after a restart.
         step(&mut |w, app| {

@@ -1037,6 +1037,7 @@ impl Workspace {
                     // The slash and `@` menus follow the text.
                     InputEvent::Change => {
                         this.composer_word_changed(cx);
+                        this.sync_cites(cx);
                         this.schedule_composer_draft_save(cx);
                         cx.notify()
                     }

@@ -395,7 +395,6 @@ impl Workspace {
     }
 
     pub(super) fn paste_chat_reference(&mut self, text: &str, cx: &mut Context<Self>) -> bool {
-        self.paste_citations(text, cx);
         let link = text.trim().strip_prefix(THREAD_LINK);
         if let Some(source) = link.and_then(copied_thread_id) {
             return self.reference_chat(&source, cx);
