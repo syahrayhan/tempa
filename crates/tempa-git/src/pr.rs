@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::git::{Git, absolute, run_keeping_tail, run_with_input};
+use crate::pr_detail::RepoId;
 use crate::{Error, Result};
 
 /// The hosting service behind the `origin` remote.
@@ -510,6 +511,63 @@ pub fn list_open_prs(dir: &Path, limit: usize) -> Result<Vec<PullRequestInfo>> {
     Ok(prs)
 }
 
+/// Pull requests of `repo` in `state` (`open`, `closed`, `merged` or `all`), narrowed to
+/// what the host matches for `query`.
+pub fn search_prs(
+    dir: &Path,
+    repo: &RepoId,
+    state: &str,
+    query: &str,
+    limit: usize,
+) -> Result<Vec<PullRequestInfo>> {
+    let dir = absolute(dir)?;
+    let limit = limit.to_string();
+    let slug = format!("{}/{}", repo.domain, repo.path);
+    let github = repo.host == PrHost::GitHub;
+    let (program, mut args) = if github {
+        (
+            "gh",
+            vec![
+                "pr".into(),
+                "list".into(),
+                "-R".into(),
+                slug,
+                format!("--state={state}"),
+                format!("--limit={limit}"),
+                "--json".into(),
+                "number,title,url,state,isDraft,headRefName,baseRefName,headRefOid".into(),
+            ],
+        )
+    } else {
+        let mut args: Vec<String> = ["mr", "list", "-F", "json", "-R"].map(String::from).into();
+        args.push(format!("https://{slug}"));
+        args.push(format!("--per-page={limit}"));
+        match state {
+            "closed" => args.push("--closed".into()),
+            "merged" => args.push("--merged".into()),
+            "all" => args.push("--all".into()),
+            _ => {}
+        }
+        ("glab", args)
+    };
+    if !query.is_empty() {
+        args.push(format!("--search={query}"));
+    }
+    let out = run_cli(&dir, program, &args)?
+        .ok_or_else(|| Error::InvalidInput(format!("`{program}` CLI not found on PATH")))?;
+    if out.code != Some(0) {
+        return Err(cli_failed(program, &args[..2].join(" "), &out));
+    }
+    if out.stdout.is_empty() {
+        return Ok(Vec::new());
+    }
+    if github {
+        parse_github_pr_list(&out.stdout)
+    } else {
+        parse_gitlab_mr_list(&out.stdout)
+    }
+}
+
 /// Last `http(s)://` token in `text`, which is where `gh` and `glab` print the new PR's URL.
 fn extract_url(text: &str) -> Option<String> {
     text.lines()
@@ -526,6 +584,17 @@ fn extract_url(text: &str) -> Option<String> {
 /// # Errors
 /// [`Error::InvalidInput`] when the host is unsupported, the CLI is missing, or it fails.
 pub fn create_pr(dir: &Path, title: &str, body: &str, draft: bool) -> Result<String> {
+    create_pr_into(dir, None, title, body, draft)
+}
+
+/// [`create_pr`] against `base`, or the repository's default branch.
+pub fn create_pr_into(
+    dir: &Path,
+    base: Option<&str>,
+    title: &str,
+    body: &str,
+    draft: bool,
+) -> Result<String> {
     if title.trim().is_empty() {
         return Err(Error::InvalidInput("empty PR title".to_string()));
     }
@@ -558,6 +627,14 @@ pub fn create_pr(dir: &Path, title: &str, body: &str, draft: bool) -> Result<Str
     };
     if draft {
         args.push("--draft".to_string());
+    }
+    if let Some(base) = base {
+        let flag = if program == "gh" {
+            "--base"
+        } else {
+            "--target-branch"
+        };
+        args.push(format!("{flag}={base}"));
     }
     let out = run_cli_with_timeout(&dir, program, &args, crate::git::NETWORK_TIMEOUT)?
         .ok_or_else(|| Error::InvalidInput(format!("`{program}` CLI not found on PATH")))?;

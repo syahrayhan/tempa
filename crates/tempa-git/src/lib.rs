@@ -77,9 +77,9 @@ pub use patch::{
     revert_hunk, split_patch_sections, without_whitespace_changes,
 };
 pub use pr::{
-    PrCheck, PrHost, PullRequestInfo, checkout_pr, create_pr, current_pr, detect_pr_host,
-    list_open_prs, parse_github_pr, parse_github_pr_checks, parse_github_pr_list, parse_gitlab_mr,
-    pr_checks, pr_comment, pr_host_from_url, pr_number_from_url,
+    PrCheck, PrHost, PullRequestInfo, checkout_pr, create_pr, create_pr_into, current_pr,
+    detect_pr_host, list_open_prs, parse_github_pr, parse_github_pr_checks, parse_github_pr_list,
+    parse_gitlab_mr, pr_checks, pr_comment, pr_host_from_url, pr_number_from_url, search_prs,
 };
 pub use pr_actions::{PrAction, run_pr_change};
 pub use pr_activity::{PrActivity, PrNote, PrReview, PrThread, pr_activity};
@@ -90,8 +90,9 @@ pub use pr_detail::{
 };
 pub use pr_diff::{OmittedPatch, PrDiff, pr_diff};
 pub use pr_review::{
-    DraftComment, Posted, ReviewError, ReviewResult, ReviewSubmission, Verdict, line_draft,
-    moved_drafts, pr_collaborators, pr_labels, reply_to_thread, submit_review,
+    DraftComment, Posted, ReviewError, ReviewResult, ReviewSubmission, Verdict,
+    check_review_thread, line_draft, moved_drafts, pr_collaborators, pr_labels, reply_to_thread,
+    submit_review,
 };
 pub use publish::{init_repository, publish_repository, scaffold_repository};
 pub use repo::{Repo, Worktree, repair_worktrees};

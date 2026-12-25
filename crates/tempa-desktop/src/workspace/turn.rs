@@ -433,6 +433,7 @@ impl Workspace {
                         } else {
                             Default::default()
                         };
+                    engine.offer_forge_tools(&mut mcp.servers, &planned);
                     engine.name_caller_chat(&mut mcp.servers, &planned);
                     // Set when this turn opens or restores a session.
                     let own_server = (needs_connection

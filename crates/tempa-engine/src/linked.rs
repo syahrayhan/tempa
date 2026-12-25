@@ -5,6 +5,7 @@
 use std::path::Path;
 
 use serde::{Deserialize, Serialize};
+use tempa_acp::McpServerSpec;
 use tempa_core::ThreadId;
 use tempa_git::{ItemRef, RepoId, origin_repo};
 
@@ -64,6 +65,18 @@ fn resolve(origin: &RepoId, input: &str) -> Result<ItemRef> {
 }
 
 impl Engine {
+    /// Gives a chat on GitHub or GitLab Tempa's own MCP server, for its pull
+    /// request and issue tools, when chat sharing has not handed it out
+    /// already. Runs `git`, so call it off the UI thread.
+    pub fn offer_forge_tools(&self, servers: &mut Vec<McpServerSpec>, chat: &ThreadId) {
+        if let Some(own) = self.builtin_mcp()
+            && !servers.contains(&own)
+            && self.origin_of(chat).is_ok()
+        {
+            servers.push(own);
+        }
+    }
+
     fn link_record(&self, thread_id: &ThreadId) -> Result<LinkRecord> {
         Ok(self
             .inner
@@ -171,6 +184,42 @@ mod tests {
         assert!(other.issue && other.repo.path == "a/b");
         assert!(resolve(&origin, "https://gitlab.com/a/b/-/issues/9").is_err());
         assert!(resolve(&origin, "--repo").is_err());
+    }
+
+    #[test]
+    fn a_chat_on_a_forge_gets_tempas_server_for_its_tools() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = tempfile::tempdir().unwrap();
+        let engine = Engine::open(dir.path()).unwrap();
+        let project = engine.add_project(folder.path()).unwrap();
+        let chat = engine
+            .create_thread(&project.id, "t", crate::Isolation::ProjectRoot)
+            .unwrap();
+        let own = tempa_acp::McpServerSpec {
+            name: "tempa".into(),
+            command: "tempa".into(),
+            ..Default::default()
+        };
+        engine.set_builtin_mcp(Some(own));
+        let mut servers = Vec::new();
+        engine.offer_forge_tools(&mut servers, &chat.id);
+        assert!(servers.is_empty());
+        for args in [
+            vec!["init", "-q"],
+            vec!["remote", "add", "origin", "git@github.com:o/r.git"],
+        ] {
+            let done = std::process::Command::new("git")
+                .args(args)
+                .current_dir(folder.path())
+                .status()
+                .unwrap();
+            assert!(done.success());
+        }
+        engine.offer_forge_tools(&mut servers, &chat.id);
+        engine.offer_forge_tools(&mut servers, &chat.id);
+        engine.name_caller_chat(&mut servers, &chat.id);
+        assert_eq!(servers.len(), 1);
+        assert_eq!(servers[0].env.len(), 1);
     }
 
     #[test]
