@@ -709,6 +709,7 @@ mod agent_requests;
 mod archive;
 mod background;
 mod background_activity;
+pub(crate) use background_activity::background_work;
 mod board;
 mod browser;
 mod checks;
@@ -798,6 +799,7 @@ mod turn;
 mod undo;
 #[cfg(test)]
 mod unsaved_tests;
+mod update_button;
 mod usage_overview;
 mod usage_page;
 mod usage_prices;
@@ -1254,6 +1256,7 @@ impl Workspace {
         this.start_provider_health(cx);
         this.start_cleanup(cx);
         this.ensure_model_list(cx);
+        this.watch_updates(cx);
         cx.spawn(async move |this, cx| {
             cx.background_spawn(async {
                 read_local_offset();

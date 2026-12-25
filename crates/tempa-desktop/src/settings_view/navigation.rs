@@ -19,6 +19,7 @@ pub(super) enum Group {
     PullRequests,
     Keybindings,
     Providers,
+    AgentUpdates,
     Accounts,
     UsageAccess,
     Generators,
@@ -55,6 +56,7 @@ pub(super) enum Group {
     About,
     Licenses,
     Archived,
+    AppUpdates,
 }
 
 /// Where a search result leads.
@@ -143,6 +145,11 @@ impl Group {
                 SettingsTab::Providers,
                 "Providers",
                 "built-in installed available missing demo agent provider check for provider updates CLI login sign in out accounts ChatGPT Codex OpenAI usage quota limits resets remaining subscription",
+            ),
+            Self::AgentUpdates => (
+                SettingsTab::Providers,
+                "Agent updates",
+                "cli version release upgrade update all npm pnpm bun homebrew automatic",
             ),
             Self::Accounts => (
                 SettingsTab::Providers,
@@ -319,6 +326,11 @@ impl Group {
                 "Archived threads",
                 "archive restore unarchive reopen deleted history projects chats",
             ),
+            Self::AppUpdates => (
+                SettingsTab::About,
+                "Updates",
+                "upgrade release download stable nightly channel new version",
+            ),
             Self::About => (
                 SettingsTab::About,
                 "App Information",
@@ -394,6 +406,7 @@ impl Group {
                 "Search engine",
             ],
             Self::Providers => &["Status"],
+            Self::AgentUpdates => &["Update all providers", "Automatically update provider CLIs"],
             Self::Accounts => &["Terminal account"],
             Self::Overrides => &["Binary path", "Launch arguments", "Command"],
             Self::Runtime => &["Auto-compact window", "Hidden skills"],
@@ -449,6 +462,7 @@ impl Group {
             Self::Licenses => &["Open source licenses"],
             Self::Processes => &["Running processes"],
             Self::Diagnostics => &["Collect local operation diagnostics"],
+            Self::AppUpdates => &["Version", "Check for Tempa updates", "Update track"],
             _ => &[],
         }
     }
@@ -514,6 +528,7 @@ impl Group {
         Self::PullRequests,
         Self::Keybindings,
         Self::Providers,
+        Self::AgentUpdates,
         Self::Accounts,
         Self::Overrides,
         Self::Environment,
@@ -550,6 +565,7 @@ impl Group {
         Self::About,
         Self::Licenses,
         Self::Archived,
+        Self::AppUpdates,
     ];
 
     /// Puts the interface preferences of this section back to their defaults

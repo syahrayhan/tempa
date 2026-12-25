@@ -562,6 +562,14 @@ impl AppSettings {
     }
 }
 
+/// Which releases of Tempa to be told about.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum UpdateTrack {
+    Stable,
+    Nightly,
+}
+
 /// Application-wide user preferences persisted in SQLite `kv`. Every field
 /// falls back to its default, so older saved JSON still loads.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -735,8 +743,14 @@ pub struct AppSettings {
     /// Hold the system's sleep inhibitor while agents work.
     pub keep_awake: bool,
     // Integrations
-    /// Check vendor CLI release metadata when visiting Providers. Never installs updates.
+    /// Ask which agent CLIs have a newer release. Never installs by itself.
     pub check_provider_releases: bool,
+    /// Install those releases too, when no agent is at work.
+    pub auto_update_providers: bool,
+    /// Ask GitHub whether a newer Tempa was published.
+    pub check_app_updates: bool,
+    /// The releases to follow; `None` follows the running build.
+    pub update_track: Option<UpdateTrack>,
     /// Rules that free disk space; all off unless turned on.
     pub cleanup: crate::CleanupRules,
     pub provider_overrides: Vec<ProviderOverride>,
@@ -858,12 +872,15 @@ impl Default for AppSettings {
             notify_only_in_background: false,
             notification_sound: true,
             power_profile: PowerProfile::default(),
+            check_provider_releases: true,
+            auto_update_providers: false,
+            check_app_updates: true,
+            update_track: None,
             provider_health_secs: None,
             pause_when_locked: None,
             pause_when_low_power: None,
             pause_when_on_battery: None,
             keep_awake: true,
-            check_provider_releases: false,
             cleanup: Default::default(),
             provider_overrides: Vec::new(),
             provider_env: BTreeMap::new(),
