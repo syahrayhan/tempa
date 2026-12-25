@@ -11,6 +11,8 @@ mod linear;
 mod tests;
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -74,6 +76,8 @@ pub struct TrackerCredential {
     pub site: String,
     /// Jira only.
     pub email: String,
+    /// Set it to give up while the key is checked: nothing is saved then.
+    pub cancelled: Arc<AtomicBool>,
 }
 
 /// A Linear team or Jira project.
@@ -266,7 +270,12 @@ fn checked(kind: TrackerKind, credential: &TrackerCredential) -> Result<TrackerC
             return Err(invalid("Enter the Jira account's email."));
         }
     }
-    Ok(TrackerCredential { token, site, email })
+    Ok(TrackerCredential {
+        token,
+        site,
+        email,
+        cancelled: credential.cancelled.clone(),
+    })
 }
 
 fn who(kind: TrackerKind, credential: &TrackerCredential) -> Result<Who> {
@@ -325,6 +334,9 @@ impl Engine {
         // Asked before the lock, so a slow answer holds nothing up.
         let who = who(kind, &credential)?;
         let _writing = self.secrets_write();
+        if credential.cancelled.load(Ordering::SeqCst) {
+            return Err(invalid("Connecting was cancelled."));
+        }
         let mut state = self.tracker_state()?;
         let old = match replace {
             Some(id) => Some(
@@ -548,13 +560,23 @@ impl Engine {
     }
 
     /// The account and key a pasted issue address names, when its workspace or site
-    /// is connected.
-    pub fn tracker_of_url(&self, url: &str) -> Option<(String, String)> {
+    /// is connected. Of several such accounts, the one `project` reads.
+    pub fn tracker_of_url(
+        &self,
+        url: &str,
+        project: Option<&ProjectId>,
+    ) -> Option<(String, String)> {
         let link = parse_issue_url(url)?;
-        let account = self.tracker_accounts().ok()?.into_iter().find(|account| {
+        let state = self.tracker_state().ok()?;
+        let bound = project.and_then(|project| state.bindings.get(project.as_str()));
+        let mut reaching = state.accounts.iter().filter(|account| {
             account.kind == link.kind && account.site.eq_ignore_ascii_case(&link.site)
-        })?;
-        Some((account.id, link.key))
+        });
+        let first = reaching.clone().next()?;
+        let account = reaching
+            .find(|account| bound.is_some_and(|bound| bound.account == account.id))
+            .unwrap_or(first);
+        Some((account.id.clone(), link.key))
     }
 
     /// Links the tracker issue at `input` to the chat; `None` when `input` is not the
@@ -566,7 +588,7 @@ impl Engine {
         title: &str,
     ) -> Option<Result<LinkedItem>> {
         let link = parse_issue_url(input)?;
-        if self.tracker_of_url(input).is_none() {
+        if self.tracker_of_url(input, None).is_none() {
             let name = link.kind.name();
             return Some(Err(invalid(format!(
                 "Connect {name} for {} in Settings to link this issue.",

@@ -104,8 +104,8 @@ impl Workspace {
         if !self.settings.pull_request_links_open_in_app {
             return false;
         }
-        if self.open.is_some()
-            && let Some((account, key)) = self.engine.tracker_of_url(url)
+        if let Some(open) = &self.open
+            && let Some((account, key)) = self.engine.tracker_of_url(url, Some(&open.project.id))
         {
             self.show_tracker_issue(account, key, window, cx);
             return true;

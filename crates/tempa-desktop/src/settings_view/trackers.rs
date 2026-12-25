@@ -2,6 +2,8 @@
 //! for a new one, and which teams or projects each project reads.
 
 use std::collections::HashMap;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Sizable as _, button::ButtonVariants as _, h_flex,
@@ -37,6 +39,8 @@ pub(super) struct TrackerPanel {
     scopes: HashMap<String, Scopes>,
     form: Option<Form>,
     busy: bool,
+    /// Set to give up on the key being checked.
+    connecting: Option<Arc<AtomicBool>>,
     /// What the last connect, disconnect or binding said.
     error: Option<SharedString>,
     /// The fields are emptied when next drawn, as that needs the window.
@@ -58,6 +62,7 @@ impl TrackerPanel {
             scopes: HashMap::new(),
             form: None,
             busy: false,
+            connecting: None,
             error: None,
             saved: false,
             _load: Task::ready(()),
@@ -146,6 +151,11 @@ impl SettingsView {
     }
 
     fn show_tracker_form(&mut self, form: Option<Form>, cx: &mut Context<Self>) {
+        // Leaving a form gives up on what it was checking.
+        if let Some(cancelled) = self.trackers.connecting.take() {
+            cancelled.store(true, Ordering::SeqCst);
+            self.trackers.busy = false;
+        }
         self.trackers.form = form;
         self.trackers.error = None;
         // Nothing typed for one form is carried to the next.
@@ -160,10 +170,13 @@ impl SettingsView {
         if self.trackers.busy {
             return;
         }
+        let cancelled = Arc::<AtomicBool>::default();
+        self.trackers.connecting = Some(cancelled.clone());
         let credential = TrackerCredential {
             token: read_text(&self.trackers.key, cx),
             site: read_text(&self.trackers.site, cx),
             email: read_text(&self.trackers.email, cx),
+            cancelled: cancelled.clone(),
         };
         self.trackers.busy = true;
         self.trackers.error = None;
@@ -175,19 +188,38 @@ impl SettingsView {
                     engine.connect_tracker(sent.kind, &credential, sent.replace.as_deref())
                 })
                 .await;
+            let result = result.map(drop).map_err(|error| error.to_string());
             let _ = this.update(cx, |this, cx| {
-                this.trackers.busy = false;
-                match result {
-                    Ok(_) => {
-                        this.show_tracker_form(None, cx);
-                        this.refresh_trackers(cx);
-                    }
-                    Err(error) => this.trackers.error = Some(error.to_string().into()),
-                }
-                cx.notify();
+                this.tracker_connected(&cancelled, result, cx);
             });
         })
         .detach();
+        cx.notify();
+    }
+
+    /// Takes in how checking a key ended.
+    fn tracker_connected(
+        &mut self,
+        cancelled: &AtomicBool,
+        result: Result<(), String>,
+        cx: &mut Context<Self>,
+    ) {
+        // Given up on: the form on screen is left as it is.
+        if cancelled.load(Ordering::SeqCst) {
+            // Saved a moment before Cancel: the list says so.
+            if result.is_ok() {
+                self.refresh_trackers(cx);
+            }
+            return;
+        }
+        self.trackers.busy = false;
+        match result {
+            Ok(()) => {
+                self.show_tracker_form(None, cx);
+                self.refresh_trackers(cx);
+            }
+            Err(error) => self.trackers.error = Some(error.into()),
+        }
         cx.notify();
     }
 
@@ -501,6 +533,9 @@ impl SettingsView {
 
 #[cfg(test)]
 mod tests {
+    use gpui_kit::{TestAppContext, base::Root, size};
+    use tempa_engine::Engine;
+
     use super::*;
 
     #[test]
@@ -518,5 +553,37 @@ mod tests {
             "Engineering, OPS"
         );
         assert_eq!(bound_label(&[], &known), "Not bound");
+    }
+
+    #[gpui_kit::test]
+    fn cancel_gives_up_and_a_late_answer_changes_nothing(cx: &mut TestAppContext) {
+        let data = tempfile::tempdir().unwrap();
+        let engine = Engine::in_memory(data.path()).unwrap();
+        cx.update(gpui_kit::init);
+        let mut view = None;
+        cx.open_window(size(px(900.), px(740.)), |window, app| {
+            let settings = app.new(|cx| SettingsView::new_unprobed(engine, None, window, cx));
+            view = Some(settings.clone());
+            Root::new(settings, window, app)
+        });
+        let form = |kind| Form {
+            kind,
+            replace: None,
+        };
+        view.unwrap().update(cx, |view, cx| {
+            view.show_tracker_form(Some(form(TrackerKind::Jira)), cx);
+            let checking = Arc::<AtomicBool>::default();
+            view.trackers.connecting = Some(checking.clone());
+            view.trackers.busy = true;
+            view.show_tracker_form(None, cx);
+            assert!(checking.load(Ordering::SeqCst) && !view.trackers.busy);
+            view.show_tracker_form(Some(form(TrackerKind::Linear)), cx);
+            view.trackers.saved = false;
+            for answer in [Ok(()), Err("late".to_owned())] {
+                view.tracker_connected(&checking, answer, cx);
+                assert!(view.trackers.form == Some(form(TrackerKind::Linear)));
+                assert!(view.trackers.error.is_none() && !view.trackers.saved);
+            }
+        });
     }
 }

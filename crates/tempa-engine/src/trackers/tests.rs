@@ -216,6 +216,7 @@ fn only_an_atlassian_site_over_https_gets_a_jira_token() {
         token: KEY.into(),
         site: "evil.test".into(),
         email: "kim@example.com".into(),
+        ..TrackerCredential::default()
     };
     // Refused before anything is sent: there is no fake server here.
     assert!(
@@ -244,6 +245,7 @@ fn a_jira_account_lists_reads_and_changes_its_bound_project() {
         token: "jira-secret".into(),
         site: "acme".into(),
         email: "kim@example.com".into(),
+        ..TrackerCredential::default()
     };
     let account = f
         .engine
@@ -322,12 +324,12 @@ fn a_pasted_address_links_and_starts_a_chat() {
         .connect_tracker(TrackerKind::Linear, &key_only(KEY), None)
         .unwrap();
     assert_eq!(
-        f.engine.tracker_of_url(url),
+        f.engine.tracker_of_url(url, None),
         Some((account.id.clone(), "ENG-7".to_owned()))
     );
     assert_eq!(
         f.engine
-            .tracker_of_url("https://linear.app/other/issue/ENG-7"),
+            .tracker_of_url("https://linear.app/other/issue/ENG-7", None),
         None
     );
     let linked = f.engine.link_item(&chat.id, url, "Crash").unwrap();
@@ -378,6 +380,7 @@ fn an_edit_never_overwrites_a_newer_one() {
         token: "jira-secret".into(),
         site: "acme".into(),
         email: "kim@example.com".into(),
+        ..TrackerCredential::default()
     };
     let account = f
         .engine
@@ -404,4 +407,87 @@ fn an_edit_never_overwrites_a_newer_one() {
     let writes: Vec<&String> = requests.iter().filter(|r| !r.starts_with("GET ")).collect();
     assert_eq!(writes.len(), 1);
     assert!(writes[0].ends_with(r#"{"fields":{"summary":"Printer jams"}}"#));
+}
+
+fn jira_credential() -> TrackerCredential {
+    TrackerCredential {
+        token: "jira-secret".into(),
+        site: "acme".into(),
+        email: "kim@example.com".into(),
+        ..TrackerCredential::default()
+    }
+}
+
+#[test]
+fn jira_is_asked_again_only_after_a_400_and_never_guesses_who_reads_a_comment() {
+    let f = fixture();
+    let status = |status| (status, String::new(), "{}".to_owned());
+    let requests = fake(vec![
+        ok(json!({"accountId":"a1","displayName":"Kim"})),
+        status("429 Too Many Requests"),
+        status("400 Bad Request"),
+        ok(json!({"issues":[]})),
+        ok(json!({"fields":{}})),
+    ]);
+    let account = f
+        .engine
+        .connect_tracker(TrackerKind::Jira, &jira_credential(), None)
+        .unwrap();
+    f.engine
+        .bind_tracker(&f.project, &account.id, vec!["OPS".into()])
+        .unwrap();
+    let search = || {
+        f.engine
+            .tracker_issues(&f.project, IssueState::Open, "7", 10)
+    };
+    let error = search().unwrap_err().to_string();
+    assert!(error.contains("rate-limiting"), "{error}");
+    assert!(search().unwrap().is_empty());
+    let comment = TrackerAction::Comment {
+        body: "Private".into(),
+        reply_to_customer: false,
+    };
+    let error = f
+        .engine
+        .change_tracker_issue(&account.id, "OPS-3", &comment)
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("nothing was posted"), "{error}");
+    assert_eq!(requests.lock().unwrap().len(), 5);
+}
+
+#[test]
+fn a_link_is_read_with_the_account_the_project_is_bound_to() {
+    let f = fixture();
+    fake(vec![viewer("u1"), viewer("u2")]);
+    let connect = |key| {
+        f.engine
+            .connect_tracker(TrackerKind::Linear, &key_only(key), None)
+            .unwrap()
+    };
+    let [first, second] = [connect(KEY), connect("lin_api_other")];
+    let url = "https://linear.app/acme/issue/ENG-7";
+    let read_with = |project| f.engine.tracker_of_url(url, project).unwrap().0;
+    assert_eq!(read_with(Some(&f.project)), first.id);
+    f.engine
+        .bind_tracker(&f.project, &second.id, vec!["ENG".into()])
+        .unwrap();
+    assert_eq!(read_with(Some(&f.project)), second.id);
+    assert_eq!(read_with(None), first.id);
+}
+
+#[test]
+fn a_key_given_up_on_while_it_is_checked_is_not_saved() {
+    let f = fixture();
+    fake(vec![viewer("u1")]);
+    let credential = key_only(KEY);
+    credential
+        .cancelled
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    assert!(
+        f.engine
+            .connect_tracker(TrackerKind::Linear, &credential, None)
+            .is_err()
+    );
+    assert!(f.engine.tracker_accounts().unwrap().is_empty());
 }

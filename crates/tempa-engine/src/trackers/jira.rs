@@ -5,7 +5,7 @@ use serde_json::{Value, json};
 use tempa_git::{IssueComment, IssueState};
 
 use super::adf;
-use super::http::{Auth, send};
+use super::http::{Auth, Refused, request};
 use super::{
     TrackerAction, TrackerIssue, TrackerIssueDetail, TrackerKind, TrackerScope, TrackerState, Who,
     text,
@@ -24,12 +24,17 @@ pub(super) struct Site<'a> {
 
 impl Site<'_> {
     fn call(&self, method: &str, path: &str, body: Option<&Value>) -> Result<Value, String> {
+        self.request(method, path, body)
+            .map_err(|refused| refused.message)
+    }
+
+    fn request(&self, method: &str, path: &str, body: Option<&Value>) -> Result<Value, Refused> {
         let url = format!("https://{}{path}", self.site);
         let auth = Auth::Basic {
             user: self.email,
             token: self.token,
         };
-        send("Jira", method, &url, &auth, body)
+        request("Jira", method, &url, &auth, body)
     }
 
     fn get(&self, path: &str) -> Result<Value, String> {
@@ -144,13 +149,14 @@ pub(super) fn list(
             "maxResults": limit.min(PAGE),
             "fields": ["summary", "status", "labels"],
         });
-        site.call("POST", "/rest/api/3/search/jql", Some(&body))
+        site.request("POST", "/rest/api/3/search/jql", Some(&body))
     };
-    // Jira refuses the whole query over a key that names no issue.
-    let reply = search(true).or_else(|error| match query.is_empty() {
-        true => Err(error),
-        false => search(false),
-    })?;
+    // Jira refuses the whole query, with a 400, over a key that names no issue.
+    let reply = search(true).or_else(|refused| match refused.status {
+        400 if !query.is_empty() => search(false),
+        _ => Err(refused),
+    });
+    let reply = reply.map_err(|refused| refused.message)?;
     Ok(items(&reply, "issues")
         .map(|value| issue_from(site.site, account, value))
         .collect())
@@ -247,7 +253,10 @@ pub(super) fn change(site: &Site<'_>, key: &str, action: &TrackerAction) -> Resu
         } => {
             // Asked now, so a reply never becomes public through a stale page.
             let issue = site.get(&format!("{path}?fields=project"))?;
-            let service_desk = issue["fields"]["project"]["projectTypeKey"] == "service_desk";
+            let kind = issue["fields"]["project"]["projectTypeKey"].as_str();
+            let service_desk = kind.ok_or(
+                "Jira didn't say what kind of project this is, so nothing was posted: a customer could have read the comment.",
+            )? == "service_desk";
             let comment = comment_body(body, service_desk, *reply_to_customer);
             site.call("POST", &format!("{path}/comment"), Some(&comment))
         }

@@ -38,6 +38,19 @@ thread_local! {
         const { std::cell::RefCell::new(None) };
 }
 
+/// Why a request failed, as a sentence for the user that never holds the key.
+pub(super) struct Refused {
+    /// The HTTP status, 0 when there was no answer.
+    pub status: u16,
+    pub message: String,
+}
+
+impl From<String> for Refused {
+    fn from(message: String) -> Self {
+        Self { status: 0, message }
+    }
+}
+
 /// Sends `body` (or nothing) to `url` and returns the JSON answer, `Null` for an
 /// empty one. Errors are sentences for the user and never hold the key.
 pub(super) fn send(
@@ -47,9 +60,22 @@ pub(super) fn send(
     auth: &Auth<'_>,
     body: Option<&Value>,
 ) -> Result<Value, String> {
+    request(service, method, url, auth, body).map_err(|refused| refused.message)
+}
+
+/// [`send`], keeping the status of a refusal.
+pub(super) fn request(
+    service: &str,
+    method: &str,
+    url: &str,
+    auth: &Auth<'_>,
+    body: Option<&Value>,
+) -> Result<Value, Refused> {
     let secret = auth.secret();
     if secret.chars().any(char::is_control) {
-        return Err("The key has characters that can't be sent.".to_owned());
+        return Err("The key has characters that can't be sent."
+            .to_owned()
+            .into());
     }
     #[cfg(test)]
     let fake = FAKE.with_borrow(Clone::clone);
@@ -99,7 +125,7 @@ pub(super) fn send(
         ANSWER_BYTES,
     )?;
     if !out.status.success() {
-        return Err(format!("Couldn't reach {service}. Check your connection."));
+        return Err(format!("Couldn't reach {service}. Check your connection.").into());
     }
     let text = String::from_utf8_lossy(&out.stdout);
     let (body, status) = text.rsplit_once('\n').unwrap_or(("", &text));
@@ -113,7 +139,7 @@ pub(super) fn send(
             reply.ok_or_else(|| format!("{service} returned a reply Tempa couldn't read."))?;
         // GraphQL refuses with a 200 and a list of errors.
         return match said(&reply, secret).filter(|_| reply.get("errors").is_some()) {
-            Some(said) => Err(format!("{service}: {said}")),
+            Some(said) => Err(format!("{service}: {said}").into()),
             None => Ok(reply),
         };
     }
@@ -125,10 +151,11 @@ pub(super) fn send(
         429 => "is rate-limiting requests",
         _ => "refused the request",
     };
-    Err(match reply.and_then(|reply| said(&reply, secret)) {
+    let message = match reply.and_then(|reply| said(&reply, secret)) {
         Some(said) if status != 401 => format!("{service} {reason}: {said}"),
         _ => format!("{service} {reason} (HTTP {status})."),
-    })
+    };
+    Err(Refused { status, message })
 }
 
 /// The first reason a refusal names: Linear's GraphQL errors, or Jira's messages.

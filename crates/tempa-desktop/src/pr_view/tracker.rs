@@ -29,6 +29,7 @@ pub(super) struct Tracked {
     /// Whose bindings the page lists.
     pub(super) project: Option<ProjectId>,
     pub(super) issues: Vec<TrackerIssue>,
+    pub(super) loading: bool,
     pub(super) error: Option<SharedString>,
     /// The issue beside the list, as its account and key.
     pub(super) shown: Option<(String, String)>,

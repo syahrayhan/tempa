@@ -107,17 +107,37 @@ impl PrView {
         let dir = self.worktree.clone();
         let state = self.issue_state;
         let query = self.issue_search.read(cx).value().to_string();
-        let (engine, project) = (self.engine.clone(), self.tracked.project.clone());
+        // Read apart, so a tracker that hangs holds back none of the repository's issues.
+        if let Some(project) = self.tracked.project.clone() {
+            self.tracked.loading = true;
+            let (engine, query) = (self.engine.clone(), query.clone());
+            cx.spawn(async move |this, cx| {
+                let tracked = cx
+                    .background_spawn(async move {
+                        engine.tracker_issues(&project, state, &query, ISSUE_LIMIT)
+                    })
+                    .await;
+                let _ = this.update(cx, |this, cx| {
+                    if this.issues_revision != revision {
+                        return;
+                    }
+                    this.tracked.loading = false;
+                    match tracked {
+                        Ok(issues) => {
+                            this.tracked.issues = issues;
+                            this.tracked.error = None;
+                        }
+                        Err(error) => this.tracked.error = Some(error.to_string().into()),
+                    }
+                    cx.notify();
+                });
+            })
+            .detach();
+        }
         self._issues_task = cx.spawn(async move |this, cx| {
-            let (result, tracked) = cx
+            let result = cx
                 .background_spawn(async move {
-                    let tracked = project.map_or_else(
-                        || Ok(Vec::new()),
-                        |project| engine.tracker_issues(&project, state, &query, ISSUE_LIMIT),
-                    );
-                    let listed = tempa_git::list_issues(&dir, state, &query, ISSUE_LIMIT)
-                        .map_err(error_text);
-                    (listed, tracked)
+                    tempa_git::list_issues(&dir, state, &query, ISSUE_LIMIT).map_err(error_text)
                 })
                 .await;
             let _ = this.update(cx, |this, cx| {
@@ -126,13 +146,6 @@ impl PrView {
                 }
                 this.issues_loading = false;
                 this.issues_loaded = true;
-                match tracked {
-                    Ok(issues) => {
-                        this.tracked.issues = issues;
-                        this.tracked.error = None;
-                    }
-                    Err(error) => this.tracked.error = Some(error.to_string().into()),
-                }
                 match result {
                     Ok(issues) => {
                         this.issues = issues;
@@ -366,7 +379,7 @@ impl PrView {
                 _ => "No issues match.",
             };
             return self.render_empty(
-                self.issues_loading,
+                self.issues_loading || self.tracked.loading,
                 "Loading issues\u{2026}",
                 self.tracked.error.clone().or(self.issues_error.clone()),
                 hint,
