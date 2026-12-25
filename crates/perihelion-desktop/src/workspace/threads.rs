@@ -40,8 +40,11 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         if self.creating {
-            // Now the user asks for the one that is being made.
-            self.stand_in = None;
+            if self.stand_in.is_some() {
+                self.asked = Some(Box::new(move |this, window, cx| {
+                    this.create_chat_inner(context, prepare, isolation, carry, window, cx)
+                }));
+            }
             return;
         }
         self.creating = true;
@@ -79,18 +82,22 @@ impl Workspace {
                 this.creating = false;
                 this.reload_projects();
                 let stand_in = this.stand_in.take();
+                if let Ok((thread, Some(_))) = &result {
+                    this.thread_models.insert(
+                        thread.id.clone(),
+                        ChatModelChoice {
+                            agent_id: "codex@unresolved-project-default".into(),
+                            model: None,
+                            options: Default::default(),
+                        },
+                    );
+                }
+                if let Some(ask) = this.asked.take() {
+                    // The chat nobody asked for waits as the next new one there.
+                    return ask(this, window, cx);
+                }
                 match result {
                     Ok((thread, defaults_error)) => {
-                        if defaults_error.is_some() {
-                            this.thread_models.insert(
-                                thread.id.clone(),
-                                ChatModelChoice {
-                                    agent_id: "codex@unresolved-project-default".into(),
-                                    model: None,
-                                    options: Default::default(),
-                                },
-                            );
-                        }
                         if let Some(pick) = this.carried_pick.take() {
                             this.thread_models.insert(thread.id.clone(), pick);
                         }
@@ -104,7 +111,15 @@ impl Workspace {
                         } else {
                             this.open_thread(&thread.id, window, cx);
                             this.fall_back(window, cx);
-                            this.land_moving_draft(window, cx);
+                            let there =
+                                |entry: &ProjectEntry| entry.project.id == thread.project_id;
+                            if this.open.is_none() && !this.projects.iter().any(there) {
+                                // Its project was removed meanwhile.
+                                this.go_home(window, cx);
+                            }
+                            if !this.creating {
+                                this.land_moving_draft(window, cx);
+                            }
                         }
                         if this.open.as_ref().is_none_or(|o| o.thread.id != thread.id) {
                             return cx.notify();
@@ -263,10 +278,12 @@ impl Workspace {
                 return;
             };
             let _ = this.update_in(cx, |this, window, cx| {
-                if this.creating {
+                if this.creating && this.stand_in.is_none() {
                     return;
                 }
-                this.moving_draft = draft;
+                if draft.is_some() {
+                    this.moving_draft = draft;
+                }
                 this.create_chat(
                     "Couldn't open the folder",
                     move |engine| Ok(engine.add_project(&path)?.id),

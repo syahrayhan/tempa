@@ -11,6 +11,9 @@ pub(super) enum Onward {
     NewIn(ProjectId),
 }
 
+/// Makes a new chat.
+pub(super) type Asked = Box<dyn FnOnce(&mut Workspace, &mut Window, &mut Context<Workspace>)>;
+
 /// A new chat that is being made though the user did not ask for one.
 pub(super) struct StandIn {
     pub(super) project: ProjectId,
@@ -179,6 +182,10 @@ impl Workspace {
             self.save_chat_pick();
             self.stand_in(project, None, window, cx);
             if self.creating && self.current_draft(cx).is_empty() {
+                // With the words from a chat that was archived just before.
+                if let Some(from) = self.moving_draft.take().filter(|from| *from != id) {
+                    self.hand_draft_on(&from, &id, window, cx);
+                }
                 self.moving_draft = Some(id);
             }
             return;
@@ -455,6 +462,52 @@ mod tests {
                 assert_eq!(view.drafts[&ids[0]].text, "Not sent yet");
             });
         }
+    }
+
+    #[gpui_kit::test]
+    fn a_new_chat_asked_for_meanwhile_is_of_the_project_asked_for(cx: &mut TestAppContext) {
+        let (owner, window, ids, _dirs) = window_with_chats(cx, &["One", "Two"]);
+        let at = (&owner, window);
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().to_path_buf();
+        // Words typed for the new chat, then a second chat archived as well.
+        let title = after(cx, at, |view, window, cx| {
+            for id in &ids {
+                view.open_thread(id, window, cx);
+                view.engine.archive_thread(id, false).unwrap();
+                view.thread_removed(id, window, cx);
+                if *id == ids[0] {
+                    let composer = view.composer.clone();
+                    composer.update(cx, |state, cx| state.set_value("First words", window, cx));
+                }
+            }
+            assert!(view.creating && view.stand_in.is_some());
+            view.create_chat(
+                "",
+                move |engine| Ok(engine.add_project(&path)?.id),
+                window,
+                cx,
+            );
+        });
+        assert_eq!(title, UNTITLED);
+        let asked = owner.read_with(cx, |view, cx| {
+            let open = view.open.as_ref().unwrap();
+            let folder = folder.path().file_name().unwrap();
+            assert!(std::path::Path::new(&open.project.root_path).ends_with(folder));
+            assert_eq!(view.composer.read(cx).value(), "First words");
+            assert!(view.drafts.is_empty());
+            open.project.id.clone()
+        });
+        // Its project removed before the chat is made: another one's is shown.
+        after(cx, at, |view, window, cx| {
+            view.new_chat_isolated(&asked, Isolation::ProjectRoot, window, cx);
+            assert!(view.creating && view.stand_in.is_none());
+            view.remove_project(asked.clone(), window, cx);
+        });
+        owner.read_with(cx, |view, _| {
+            let open = view.open.as_ref().unwrap();
+            assert!(open.project.id != asked && !view.creating);
+        });
     }
 
     #[gpui_kit::test]
