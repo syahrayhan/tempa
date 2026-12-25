@@ -194,6 +194,38 @@ pub struct ModelFilter {
 }
 
 impl ModelFilter {
+    /// Adds `model`, of one agent or of any, to the list of counted or left-out
+    /// models. A blank or listed one changes nothing.
+    pub fn add(&mut self, include: bool, provider: Option<UsageProvider>, model: &str) {
+        let selector = ModelSelector {
+            provider: provider.map(|p| p.id().into()),
+            model: model.trim().into(),
+        };
+        if selector.model.is_empty() {
+            return;
+        }
+        let list = if include {
+            self.include.get_or_insert_default()
+        } else {
+            &mut self.exclude
+        };
+        if !list.contains(&selector) {
+            list.push(selector);
+        }
+    }
+
+    pub fn remove(&mut self, include: bool, selector: &ModelSelector) {
+        if !include {
+            self.exclude.retain(|held| held != selector);
+        } else if let Some(list) = &mut self.include {
+            list.retain(|held| held != selector);
+            // An empty list of counted models would count nothing.
+            if list.is_empty() {
+                self.include = None;
+            }
+        }
+    }
+
     /// Excludes every name of a model row.
     pub fn hide(&mut self, provider: UsageProvider, models: &[String]) {
         for model in models {
@@ -399,6 +431,20 @@ mod tests {
         assert_eq!(settings.retention_days, 92);
         assert_eq!(settings.unasked(), UsageProvider::ALL);
         assert!(!settings.allowed(UsageProvider::Claude));
+    }
+
+    #[test]
+    fn a_model_is_counted_or_left_out_once_and_an_emptied_list_counts_all() {
+        let mut filter = ModelFilter::default();
+        filter.add(true, Some(UsageProvider::Codex), " gpt-5 ");
+        filter.add(true, Some(UsageProvider::Codex), "gpt-5");
+        filter.add(false, None, "   ");
+        assert!(filter.exclude.is_empty());
+        let counted = filter.include.clone().unwrap();
+        assert_eq!(counted.len(), 1);
+        assert_eq!(counted[0].provider.as_deref(), Some("codex"));
+        filter.remove(true, &counted[0]);
+        assert_eq!(filter.include, None);
     }
 
     #[test]
