@@ -255,3 +255,108 @@ fn a_long_conversation_keeps_its_first_request_and_the_latest_messages() {
     assert_eq!(messages[0].1, "first");
     assert_eq!(messages.last().unwrap().1, "m300");
 }
+
+/// The imported chat of `id`, its history holding "Fix the login".
+fn imported(fixture: &Fixture, provider: &str, id: &str) -> ThreadId {
+    fixture.import(&fixture.scan().projects);
+    format!("import-{provider}-{id}").into()
+}
+
+/// What the agent of `provider` is sent for the next message.
+fn next_prompt(
+    fixture: &Fixture,
+    thread: &ThreadId,
+    provider: &str,
+    model: Option<&str>,
+    alive: bool,
+) -> crate::TurnPlan {
+    let mut agent = fixture
+        .engine
+        .agents()
+        .into_iter()
+        .find(|a| a.provider == provider)
+        .unwrap();
+    if let Some(model) = model {
+        agent.model = model.to_owned();
+    }
+    fixture
+        .engine
+        .begin_turn(thread, &agent, "And now?", alive)
+        .unwrap()
+}
+
+#[test]
+fn an_imported_claude_chat_hands_its_history_to_the_first_turn() {
+    let fixture = Fixture::new();
+    let repo = fixture.repo("app");
+    fixture.claude(&repo, "aaaa-1", "Fix the login");
+    let thread = imported(&fixture, "claude-code", "aaaa-1");
+    fixture
+        .engine
+        .add_provider_account("claude-code", "test")
+        .unwrap();
+    let plan = next_prompt(&fixture, &thread, "claude-code", None, false);
+    assert!(plan.handoff.is_some());
+    assert!(
+        plan.prompt_text.contains("Fix the login"),
+        "{}",
+        plan.prompt_text
+    );
+}
+
+/// A Codex rollout in `repo` that says "Fix the login".
+fn codex(fixture: &Fixture, repo: &Path, id: &str) {
+    fixture.write(
+        &format!(".codex/sessions/2026/01/01/rollout-{id}.jsonl"),
+        &[
+            serde_json::json!({"type":"session_meta","payload":{"id":id,"cwd":repo}}),
+            serde_json::json!({"type":"event_msg",
+                "payload":{"type":"user_message","message":"Fix the login"}}),
+        ],
+    );
+}
+
+#[test]
+fn a_resumed_codex_session_is_not_sent_its_own_history() {
+    let fixture = Fixture::new();
+    codex(&fixture, &fixture.repo("app"), "cccc-1");
+    let thread = imported(&fixture, "codex", "cccc-1");
+    let plan = next_prompt(&fixture, &thread, "codex", None, true);
+    assert!(plan.handoff.is_none());
+    assert!(!plan.needs_new_native_session);
+    assert!(
+        !plan.prompt_text.contains("Fix the login"),
+        "{}",
+        plan.prompt_text
+    );
+}
+
+#[test]
+fn another_codex_model_or_a_lost_session_gets_the_imported_history() {
+    for (model, alive) in [(Some("another-model"), true), (None, false)] {
+        let fixture = Fixture::new();
+        codex(&fixture, &fixture.repo("app"), "cccc-1");
+        let thread = imported(&fixture, "codex", "cccc-1");
+        let plan = next_prompt(&fixture, &thread, "codex", model, alive);
+        assert!(plan.handoff.is_some(), "{model:?} {alive}");
+        assert!(
+            plan.prompt_text.contains("Fix the login"),
+            "{}",
+            plan.prompt_text
+        );
+    }
+}
+
+#[test]
+fn a_fork_of_an_imported_chat_is_told_what_was_said() {
+    let fixture = Fixture::new();
+    codex(&fixture, &fixture.repo("app"), "cccc-1");
+    let thread = imported(&fixture, "codex", "cccc-1");
+    let fork = fixture.engine.fork_thread(&thread, None, "Fork").unwrap();
+    let plan = next_prompt(&fixture, &fork.id, "codex", None, false);
+    assert!(
+        plan.prompt_text.contains("Fix the login"),
+        "{}",
+        plan.prompt_text
+    );
+}

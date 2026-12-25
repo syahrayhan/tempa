@@ -36,6 +36,9 @@ const MAX_MESSAGES: usize = 200;
 /// One pass over one project.
 const MAX_SESSIONS_PER_PASS: usize = 100;
 const MAX_BYTES_PER_PASS: u64 = 4 * 1024 * 1024 * 1024;
+/// The turn imported messages count as: before the chat's first own turn, and
+/// inside what a handoff covers.
+const IMPORTED_ORDINAL: u32 = 1;
 
 /// An agent whose history can be imported.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -936,7 +939,8 @@ impl Engine {
             account_id: None,
             model: model.cloned().unwrap_or_default(),
             native_session_id: Some(session.id.clone()),
-            last_completed_run_ordinal: 0,
+            // A resumed session has these messages; only another one needs them.
+            last_completed_run_ordinal: IMPORTED_ORDINAL,
             context_window: None,
             used_tokens: None,
             cost_micros: None,
@@ -951,7 +955,7 @@ impl Engine {
                 id: ItemId::generate(),
                 thread_id: id.clone(),
                 run_id: None,
-                run_ordinal: 0,
+                run_ordinal: IMPORTED_ORDINAL,
                 session_id: provider_session.as_ref().map(|s| s.id.clone()),
                 kind,
                 text,
