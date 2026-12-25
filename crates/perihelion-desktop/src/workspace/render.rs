@@ -99,7 +99,10 @@ impl Workspace {
 
         match item.kind {
             ItemKind::UserMessage => self.render_prompt(open, item, roomy, toggle, window, cx),
-            ItemKind::AssistantMessage => self.render_reply(open, item, row, window, cx),
+            ItemKind::AssistantMessage => match perihelion_engine::html_render_of(item) {
+                Some(visual) => self.render_visual(open, item, visual, cx),
+                None => self.render_reply(open, item, row, window, cx),
+            },
             ItemKind::Reasoning
             | ItemKind::CommandExecution
             | ItemKind::ToolCall
@@ -1401,6 +1404,7 @@ impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         use crate::motion::Edge;
         self.settle_right_panel(window, cx);
+        self.settle_visuals(window, cx);
         self.note_popups(window, cx);
         self.sync_browser_visibility(cx);
         self.sync_history_swipe();
@@ -1784,6 +1788,7 @@ impl Render for Workspace {
                     // An overlay added here also goes in `overlay_open`.
                     .children(self.render_recent_switcher(cx))
                     .children(self.render_link_menu())
+                    .children(self.render_full_visual(cx))
                     .children(self.render_palette_overlay(palette_frame, window, cx)),
             )
     }

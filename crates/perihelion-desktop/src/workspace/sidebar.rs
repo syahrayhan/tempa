@@ -1596,6 +1596,7 @@ impl Workspace {
         let (rename_owner, rename_id) = (owner.clone(), thread_id.clone());
         let (title_owner, title_id) = (owner.clone(), thread_id.clone());
         let copy_id = thread_id.to_string();
+        let link = format!("{}{thread_id}", super::references::THREAD_LINK);
         let (link_owner, link_id) = (owner.clone(), thread_id.clone());
         let (fork_owner, fork_id) = (owner.clone(), thread_id.clone());
         let (split_owner, split_id) = (owner.clone(), thread_id.clone());
@@ -1661,6 +1662,11 @@ impl Workspace {
             .item(
                 context_menu::command("Copy thread ID").on_click(move |_, _, cx| {
                     cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(copy_id.clone()));
+                }),
+            )
+            .item(
+                context_menu::command("Copy link").on_click(move |_, _, cx| {
+                    cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(link.clone()));
                 }),
             )
             .item(

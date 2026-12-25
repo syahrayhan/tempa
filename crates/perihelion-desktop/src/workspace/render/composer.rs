@@ -19,8 +19,9 @@ impl Workspace {
             controls.primary = Primary::Stop;
             controls.show_follow_ups = false;
         }
-        // Comments alone are a message.
-        controls.has_draft |= !self.review_comments.read(cx).is_empty();
+        // Comments or attached references alone are a message.
+        controls.has_draft |=
+            !self.review_comments.read(cx).is_empty() || !self.attached_references.is_empty();
         let busy = controls.primary != Primary::Send;
         let mut hint = controls.hint(
             !self.attached_files.is_empty(),
@@ -90,6 +91,7 @@ impl Workspace {
             })
             .child(self.render_primary_action(open, &controls, hint, cx));
 
+        let drop_line = cx.theme().primary;
         let input = v_flex()
             .id("composer")
             .key_context("PerihelionComposer")
@@ -98,6 +100,10 @@ impl Workspace {
             .border_1()
             .border_color(cx.theme().input)
             .bg(palette.surface)
+            .drag_over::<gpui_kit::ExternalPaths>(move |style, _, _, _| {
+                style.border_color(drop_line)
+            })
+            .drag_over::<drag::DraggedThread>(move |style, _, _, _| style.border_color(drop_line))
             .when_some(self.render_pending_attachments(cx), |this, attachments| {
                 this.child(div().px_3().pt_3().child(attachments))
             })

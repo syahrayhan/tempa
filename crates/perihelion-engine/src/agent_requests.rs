@@ -225,6 +225,7 @@ impl Engine {
             .find(|item| {
                 item.run_id.as_ref() == Some(&run.id)
                     && item.kind == ItemKind::AssistantMessage
+                    && crate::html_render::html_render_of(item).is_none()
                     && !item.text.trim().is_empty()
             })
             .map(|item| item.text);

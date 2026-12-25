@@ -283,6 +283,7 @@ impl Workspace {
             || self.link_menu.is_some()
             || self.right.covers_browser()
             || self.popup_open == Some(true)
+            || self.visuals.full.is_some()
     }
 
     /// Looks for an open popover, menu, list or dialog, once before each frame.

@@ -544,7 +544,10 @@ fn view_pr(dir: &Path, host: PrHost, target: &[&str]) -> Result<Option<PullReque
                 "--json",
                 "number,title,url,state,isDraft,headRefName,baseRefName,headRefOid",
             ],
-            &["no pull requests found"],
+            &[
+                "no pull requests found",
+                "could not resolve to a pullrequest",
+            ],
         ),
         PrHost::GitLab => (
             "glab",
@@ -570,6 +573,17 @@ fn view_pr(dir: &Path, host: PrHost, target: &[&str]) -> Result<Option<PullReque
         return Ok(None);
     }
     Err(cli_failed(program, &args[..2].join(" "), &out))
+}
+
+/// Pull request `number` of `repo`, `None` when the host has no CLI here.
+pub fn pr_of_number(dir: &Path, repo: &RepoId, number: u64) -> Result<Option<PullRequestInfo>> {
+    let dir = absolute(dir)?;
+    let slug = format!("{}/{}", repo.domain, repo.path);
+    let target = match repo.host {
+        PrHost::GitHub => slug,
+        _ => format!("https://{slug}"),
+    };
+    view_pr(&dir, repo.host, &[&number.to_string(), "-R", &target])
 }
 
 /// CI checks of the current branch's pull request (GitHub only).

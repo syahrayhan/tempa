@@ -475,6 +475,7 @@ pub struct Workspace {
     devices: devices::DeviceTabs,
     /// The browser tabs agents drive.
     agent_browsers: agent_browser::AgentBrowsers,
+    visuals: visuals::Visuals,
     /// The browser pane beside the chat, created when first opened.
     browser: Option<(Entity<BrowserView>, Subscription)>,
     right: right_panel::RightPanel,
@@ -634,6 +635,8 @@ pub struct Workspace {
     find_input: Entity<InputState>,
     thread_find: Option<thread_find::Finder>,
     reference_picker: Option<references::ReferencePicker>,
+    /// The pull requests `#` in the composer offers.
+    pulls: pull_mentions::PullMentions,
     /// The checkout's files for `@` suggestions, and the checkout they list.
     mention_files: Option<(PathBuf, Rc<Vec<String>>)>,
     /// The checkout whose files are being listed.
@@ -728,6 +731,7 @@ mod agent_commands;
 mod agent_images;
 mod agent_requests;
 mod archive;
+mod at_mentions;
 mod background;
 mod background_activity;
 pub(crate) use background_activity::background_work;
@@ -789,6 +793,7 @@ mod project_icon;
 mod project_overrides;
 mod prompt_history;
 mod publish_repository;
+mod pull_mentions;
 mod queue;
 mod recent_threads;
 pub(crate) use recent_threads::{RecentThreadNext, RecentThreadPrevious};
@@ -844,6 +849,8 @@ pub(crate) use usage_page::{
 mod usage_prices;
 mod util;
 mod view_position;
+mod visuals;
+pub use visuals::remove_visual_copies;
 #[cfg(test)]
 mod welcome_tests;
 mod workspace_choice;
@@ -1137,6 +1144,7 @@ impl Workspace {
             pull_requests: Vec::new(),
             devices: Default::default(),
             agent_browsers: Default::default(),
+            visuals: Default::default(),
             browser: None,
             right: right_panel::RightPanel::new(cx),
             columns: sidebar.columns(cx),
@@ -1233,6 +1241,7 @@ impl Workspace {
             find_input,
             thread_find: None,
             reference_picker: None,
+            pulls: Default::default(),
             mention_files: None,
             mention_loading: None,
             suggestion_menu: Default::default(),

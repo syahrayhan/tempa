@@ -5,6 +5,7 @@
 //! `GPUI_KIT_DRIVER=stdin cargo run -p perihelion-desktop --features driver --example workspace < script.txt`
 //! Set `PERIHELION_THEME=light` for the light theme, and `PERIHELION_PR=ready` for a pull request on the
 //! opened chat's branch (see `pr_fixture` for the other states).
+//! Set `PERIHELION_PAGE=page.html` for a visual reply with that page in the sample chat.
 
 mod pr_fixture;
 
@@ -275,6 +276,20 @@ fn seed(engine: &Engine, root: &Path) -> ThreadId {
         };
         for item in &items {
             store.insert_item(item).expect("insert item");
+        }
+        if chat.title.starts_with("Sync offline")
+            && let Ok(page) = std::env::var("PERIHELION_PAGE")
+        {
+            let page = std::fs::read_to_string(page).expect("read PERIHELION_PAGE");
+            // A page is published by a turn that is running.
+            let finish = |status| store.finish_run(&run_id, status, at).expect("set the run");
+            finish(RunStatus::Running);
+            let detail = json!({"html_render": {"title": "Page", "height": 240}});
+            store
+                .insert_html_render(&thread_id, "Visual: Page", detail, &page)
+                .expect("publish the page")
+                .expect("a running turn");
+            finish(RunStatus::Completed);
         }
     }
     opened.expect("the sample chat exists")
