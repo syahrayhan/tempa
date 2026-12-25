@@ -338,16 +338,19 @@ impl Workspace {
 
     fn render_workspace_row(&self, open: &OpenThread, cx: &mut Context<Self>) -> AnyElement {
         let worktree = open.thread.worktree_path.is_some();
+        let waiting = matches!(open.workspace, WorkspaceChoice::NewWorktree { .. });
         let folder = open.workdir.clone();
         row(
             "details-folder",
-            if worktree {
+            if worktree || waiting {
                 IconName::FolderGit2
             } else {
                 IconName::Folder
             },
             if worktree {
                 "Worktree"
+            } else if waiting {
+                "New worktree"
             } else {
                 "Local checkout"
             },

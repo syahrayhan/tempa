@@ -6,6 +6,7 @@ mod composer_controls;
 #[cfg(test)]
 mod compound_rows_test;
 pub(super) mod context_menu;
+pub(super) mod context_strip;
 pub(super) mod details_card;
 pub(super) mod draft_hero;
 mod model_picker;
@@ -952,7 +953,12 @@ impl Workspace {
                             .when(!blank, |lane| {
                                 lane.children(self.render_composer_extras(open, cx))
                             })
-                            .child(self.render_composer(open, cx))
+                            .child(
+                                v_flex()
+                                    .gap_1()
+                                    .child(self.render_composer(open, cx))
+                                    .children(self.render_context_strip(open, cx)),
+                            )
                             .when(blank, |lane| {
                                 lane.children(self.render_composer_extras(open, cx))
                             }),
@@ -1709,6 +1715,7 @@ impl Render for Workspace {
                 this.surface_key(Surface::SideChat, window, cx)
             }))
             .map(|root| self.on_shortcuts(root, cx))
+            .map(|root| self.strip_actions(root, cx))
             .child(
                 div()
                     .relative()
