@@ -192,6 +192,14 @@ fn main() {
     };
 
     let app = gpui_kit::application().with_assets(gpui_kit::assets::AllAssets);
+    // Web pages dropped on the Dock icon or chosen with "Open With". macOS sends them before
+    // there is a window, so they wait in a channel.
+    let (opened, pages) = async_channel::unbounded();
+    app.on_open_urls(move |urls| {
+        for page in urls.iter().filter_map(|url| workspace::opened_page(url)) {
+            let _ = opened.try_send(page);
+        }
+    });
     // Closing the window leaves Perihelion running, as Mac apps do; clicking the
     // Dock icon then opens it again.
     app.on_reopen({
@@ -235,7 +243,18 @@ fn main() {
             cx,
         );
         perihelion_desktop::zoom::install(&engine, cx);
-        open_main_window(engine, data_dir, cx);
+        open_main_window(engine.clone(), data_dir.clone(), cx);
+        cx.spawn(async move |cx| {
+            while let Ok(page) = pages.recv().await {
+                cx.update(|cx| {
+                    if cx.windows().is_empty() {
+                        open_main_window(engine.clone(), data_dir.clone(), cx);
+                    }
+                    workspace::show_opened_page(page, cx);
+                });
+            }
+        })
+        .detach();
     });
 }
 
@@ -254,11 +273,16 @@ fn open_main_window(engine: Engine, data_dir: PathBuf, cx: &mut App) {
         }),
         ..TitleBar::window_options()
     };
-    gpui_kit::open_window(options, cx, move |window, cx| {
+    let opening = gpui_kit::open_window(options, cx, move |window, cx| {
         cx.new(|cx| {
             window_place::keep(engine.clone(), window, cx);
             Workspace::new(engine, data_dir, window, cx)
         })
+    });
+    cx.spawn(async move |cx| {
+        let (window, view) = opening.await?;
+        cx.update(|cx| workspace::take_opened_pages(window, &view, cx));
+        anyhow::Ok(())
     })
     .detach_and_log_err(cx);
     cx.activate(true);

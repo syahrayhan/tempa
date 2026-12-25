@@ -791,12 +791,14 @@ mod multitask;
 mod needs_you;
 mod next_prompt;
 pub(crate) mod open_in;
+mod opened_pages;
 mod panels;
 mod plan;
 mod proactive;
 pub(crate) use app_menu::{
     About, BringAllToFront, CheckForUpdates, Hide, HideOthers, ShowAll, ToggleFullScreen,
 };
+pub use opened_pages::{opened_page, show_opened_page, take_opened_pages};
 mod processes;
 mod project_actions;
 mod project_defaults;
