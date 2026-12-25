@@ -22,6 +22,14 @@ struct Choice<T> {
     apply: fn(&mut ProjectDefaults, T),
 }
 
+/// The methods of "Default merge method" and what each is called.
+pub(crate) const MERGE_METHODS: [(&str, &str); 4] = [
+    ("Last selected", ""),
+    ("Merge", "merge"),
+    ("Squash and merge", "squash"),
+    ("Rebase and merge", "rebase"),
+];
+
 fn on_off(value: bool) -> &'static str {
     if value { "On" } else { "Off" }
 }
@@ -261,6 +269,32 @@ impl Editor {
             rows.extend(cleanup_rows(rules, cx));
         }
         rows.push(choice(auto_pull, cx));
+        let from = MERGE_METHODS
+            .iter()
+            .find(|(_, name)| *name == inherited.merge_method)
+            .map_or("Last selected", |(label, _)| label);
+        let merge_method = Choice {
+            id: "project-merge-method",
+            title: "Default merge method",
+            note: format!(
+                "Pull requests in this project start with this method, unless one was picked for the repository. {}",
+                source_note(
+                    draft.merge_method.as_deref(),
+                    from,
+                    Source::Settings.label()
+                )
+            ),
+            options: std::iter::once((format!("Inherit ({from})"), None))
+                .chain(MERGE_METHODS.map(|(label, name)| (label.to_owned(), Some(name.to_owned()))))
+                .collect(),
+            current: draft.merge_method.clone(),
+            reset: draft
+                .merge_method
+                .as_ref()
+                .map(|_| (|d: &mut ProjectDefaults| d.merge_method = None) as fn(&mut _)),
+            apply: |d, value| d.merge_method = value,
+        };
+        rows.push(choice(merge_method, cx));
 
         let mut providers: Vec<(String, String)> = Vec::new();
         for agent in agents {

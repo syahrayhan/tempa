@@ -33,6 +33,8 @@ pub struct ProjectDefaults {
     pub cleanup: Option<crate::ProjectCleanup>,
     /// Whether the default branch is pulled by itself; None follows Settings.
     pub auto_pull: Option<bool>,
+    /// The project's merge method, "" for "Last selected"; None follows Settings.
+    pub merge_method: Option<String>,
     /// Providers no new turn of this project starts on.
     pub disabled_providers: Vec<String>,
 }

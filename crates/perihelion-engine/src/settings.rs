@@ -778,6 +778,9 @@ pub struct AppSettings {
     /// Keep a clean default branch current after a fetch; a project may say
     /// otherwise.
     pub auto_pull: bool,
+    /// "merge", "squash" or "rebase" for new pull requests; empty reuses the
+    /// last one picked.
+    pub merge_method: String,
     /// Collect running chats in a "Working" section of the sidebar.
     pub working_section: bool,
     /// List chats under collapsible project folders instead of one flat list.
@@ -953,6 +956,7 @@ impl Default for AppSettings {
             add_project_base: String::new(),
             clone_into_host_folders: false,
             auto_pull: false,
+            merge_method: String::new(),
             working_section: true,
             project_folders: false,
             start_worktree_from_remote: false,

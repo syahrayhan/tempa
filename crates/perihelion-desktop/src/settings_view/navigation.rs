@@ -529,7 +529,7 @@ impl Group {
             Self::Wifi => &["Pair", "Connect"],
             Self::Titles => &["Text generation model", "Thread title instructions"],
             Self::Trackers => &["Linear", "Jira Cloud"],
-            Self::Repositories => &["Automatically pull"],
+            Self::Repositories => &["Automatically pull", "Default merge method"],
             Self::Writing => &[
                 "Source control writer model",
                 "Commit and pull request writing",
@@ -828,7 +828,10 @@ impl Group {
                 streaming_mode => "Response streaming",
                 suggest_next_prompt => "Suggest next prompt",
             },
-            Self::Repositories => restore! { auto_pull => "Automatically pull" },
+            Self::Repositories => restore! {
+                auto_pull => "Automatically pull",
+                merge_method => "Default merge method",
+            },
             Self::Writing => restore! {
                 remove_agent_credits_on_merge => "Remove agent credits when merging",
             },

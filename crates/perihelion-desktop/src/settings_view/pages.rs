@@ -6,6 +6,7 @@ use super::{
 };
 use crate::motion::Button;
 use crate::theme;
+use crate::workspace::project_overrides::MERGE_METHODS;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
     ActiveTheme as _, Sizable as _,
@@ -729,7 +730,22 @@ impl SettingsView {
             |s, v| s.remove_agent_credits_on_merge = v,
             cx,
         ));
-        let repositories = vec![self.switch_row(
+        let method = self.pick(
+            "merge-method",
+            "Default merge method",
+            MERGE_METHODS
+                .iter()
+                .map(|&(label, name)| (label.into(), name))
+                .collect(),
+            MERGE_METHODS
+                .iter()
+                .map(|&(_, name)| name)
+                .find(|name| *name == self.settings.merge_method)
+                .unwrap_or_default(),
+            |this, v, _, cx| this.set(cx, |s| s.merge_method = v.into()),
+            cx,
+        );
+        let mut repositories = vec![self.switch_row(
             &look,
             "auto-pull",
             "Automatically pull",
@@ -738,6 +754,12 @@ impl SettingsView {
             |s, v| s.auto_pull = v,
             cx,
         )];
+        repositories.push(setting_row(
+            &look,
+            "Default merge method",
+            Some("Pull requests start with the method picked last for their repository, else with this one.".into()),
+            method,
+        ));
         vec![
             self.section(&look, Group::Git, tools),
             self.section(&look, Group::Repositories, repositories),

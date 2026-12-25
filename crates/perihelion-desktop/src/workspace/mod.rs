@@ -804,7 +804,7 @@ mod project_actions;
 mod project_defaults;
 mod project_filter;
 mod project_icon;
-mod project_overrides;
+pub(crate) mod project_overrides;
 mod prompt_history;
 mod publish_repository;
 mod pull_mentions;
