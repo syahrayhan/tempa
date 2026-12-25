@@ -526,6 +526,42 @@ impl SettingsView {
         });
     }
 
+    /// Saves what the provider fields hold, for a close or quit that leaves no
+    /// field to do it. Says what would still be lost.
+    pub(crate) fn commit_forms(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<&'static str> {
+        let shown = self.instance.provider.clone();
+        let scopes: Vec<String> = shown
+            .into_iter()
+            .chain(self.page.drafts.keys().cloned())
+            .collect();
+        for scope in scopes {
+            if self.form_is_removed(&scope) {
+                continue;
+            }
+            self.with_forms(&scope, window, cx, |this, window, cx| {
+                this.save_name(cx);
+                if this.instance.override_typed(cx) {
+                    this.save_override(window, cx);
+                }
+                if read_text(&this.instance.compact, cx) != this.instance.loaded.compact {
+                    this.save_compact_window(window, cx);
+                }
+                this.save_env_if_ready(window, cx);
+            });
+        }
+        if !self.page.saving_env.is_empty() {
+            Some("Environment variables are still being saved.")
+        } else if self.instance.typed(cx) || !self.page.drafts.is_empty() {
+            Some("Text typed in Settings isn't saved and will be lost.")
+        } else {
+            None
+        }
+    }
+
     /// Runs `act` with the forms of `scope` as the shown ones.
     fn with_forms(
         &mut self,
@@ -556,6 +592,38 @@ impl SettingsView {
                 self.page.drafts.insert(scope.to_owned(), draft);
             }
         }
+    }
+
+    /// Leaves `text` in the display name of `scope`, the field still focused.
+    #[cfg(test)]
+    pub(crate) fn type_display_name(
+        &mut self,
+        scope: &str,
+        text: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.tab = crate::settings_view::SettingsTab::Providers;
+        self.refresh_agents();
+        self.show_provider(scope, cx);
+        self.sync_provider_page(window, cx);
+        self.instance.name.update(cx, |input, cx| {
+            input.focus(window, cx);
+            input.set_value(text, window, cx);
+        });
+    }
+
+    /// Leaves `text` in the model id field, not added.
+    #[cfg(test)]
+    pub(crate) fn type_model_id(
+        &mut self,
+        text: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.instance
+            .model
+            .update(cx, |input, cx| input.set_value(text, window, cx));
     }
 
     fn save_name(&mut self, cx: &mut Context<Self>) {

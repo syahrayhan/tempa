@@ -14,7 +14,7 @@ use tempa_acp::{
     app_release::{AppRelease, Unreachable, is_nightly},
     provider_release::{ReleaseCheck, UpdateCommand, UpdateFailure, Vendor},
 };
-use tempa_engine::{AppSettings, Engine, HostPower, UpdateTrack};
+use tempa_engine::{AppSettings, Engine, HostPower, ProviderAccount, UpdateTrack};
 
 /// The first look waits out the app's start; later ones follow this pace.
 const FIRST_LOOK: Duration = Duration::from_secs(15);
@@ -206,16 +206,19 @@ fn overridden(settings: &AppSettings, vendor: Vendor) -> bool {
     })
 }
 
-/// Whether nothing uses this CLI: the provider and every account of it are off.
-pub(crate) fn unused(engine: &Engine, settings: &AppSettings, vendor: Vendor) -> bool {
+/// Whether nothing uses this CLI: every instance its provider has is off.
+/// `accounts` may hold those of other providers too.
+pub(crate) fn unused(settings: &AppSettings, vendor: Vendor, accounts: &[ProviderAccount]) -> bool {
     let id = provider_id(vendor);
-    settings.is_off(id)
-        && engine.provider_accounts(id).is_ok_and(|accounts| {
-            let mut scopes = accounts
-                .iter()
-                .map(|account| tempa_core::provider_scope(id, Some(&account.id)));
-            scopes.all(|scope| settings.is_off(&scope))
-        })
+    let own: Vec<_> = accounts
+        .iter()
+        .filter(|a| a.provider_id == id)
+        .cloned()
+        .collect();
+    tempa_engine::instances(id, &own).all(|account| {
+        let account = account.map(|a| a.id.as_str());
+        settings.is_off(&tempa_core::provider_scope(id, account))
+    })
 }
 
 /// Whether one window runs an agent right now.
@@ -289,8 +292,10 @@ pub fn watch(engine: &Engine, cx: &mut App) {
 
 impl Updates {
     fn eligible(&self, vendor: Vendor) -> bool {
+        let accounts = self.engine.provider_accounts(provider_id(vendor));
         self.engine.settings().is_ok_and(|settings| {
-            !overridden(&settings, vendor) && !unused(&self.engine, &settings, vendor)
+            !overridden(&settings, vendor)
+                && !accounts.is_ok_and(|accounts| unused(&settings, vendor, &accounts))
         })
     }
 
@@ -312,12 +317,16 @@ impl Updates {
     }
 
     /// Agents that are behind, updating or failed, in a fixed order.
-    pub(crate) fn pending(&self, settings: &AppSettings) -> Vec<(Vendor, &Agent)> {
+    pub(crate) fn pending(
+        &self,
+        settings: &AppSettings,
+        accounts: &[ProviderAccount],
+    ) -> Vec<(Vendor, &Agent)> {
         VENDORS
             .into_iter()
             .filter_map(|v| Some((v, self.agents.get(&v)?)))
             .filter(|(v, a)| (a.behind() || a.busy()) && !overridden(settings, *v))
-            .filter(|(v, a)| a.busy() || !unused(&self.engine, settings, *v))
+            .filter(|(v, a)| a.busy() || !unused(settings, *v, accounts))
             .collect()
     }
 
@@ -801,7 +810,7 @@ pub(crate) mod tests {
         updates.read_with(cx, |this, _| {
             assert_eq!(this.agent(Vendor::Codex).expect("codex").run, Run::Updated);
             assert!(
-                this.pending(&this.engine.settings().expect("settings"))
+                this.pending(&this.engine.settings().expect("settings"), &[])
                     .is_empty()
             );
         });
@@ -836,7 +845,7 @@ pub(crate) mod tests {
         updates.update(cx, |this, cx| {
             this.update(Vendor::Codex, false, cx);
             assert!(
-                this.pending(&this.engine.settings().expect("settings"))
+                this.pending(&this.engine.settings().expect("settings"), &[])
                     .is_empty()
             );
         });
@@ -848,7 +857,8 @@ pub(crate) mod tests {
         let pending = |cx: &mut TestAppContext| {
             updates.read_with(cx, |this, _| {
                 let settings = this.engine.settings().expect("settings");
-                this.pending(&settings).len()
+                let accounts = this.engine.provider_accounts("codex").expect("accounts");
+                this.pending(&settings, &accounts).len()
             })
         };
         assert_eq!(pending(cx), 1);
@@ -987,7 +997,7 @@ pub(crate) mod tests {
         assert!(ran.lock().expect("ran").is_empty());
         updates.read_with(cx, |this, _| {
             assert!(
-                this.pending(&this.engine.settings().expect("settings"))
+                this.pending(&this.engine.settings().expect("settings"), &[])
                     .is_empty()
             )
         });
@@ -1212,5 +1222,20 @@ pub(crate) mod tests {
             assert!(!agent.updatable());
         });
         assert_eq!(ran.lock().expect("ran").len(), 2);
+    }
+
+    #[gpui_kit::test]
+    fn a_cli_that_runs_on_accounts_is_left_alone_when_all_of_them_are_off(cx: &mut TestAppContext) {
+        let data = tempfile::tempdir().expect("tempdir");
+        let engine = Engine::open(data.path()).expect("engine");
+        let updates = cx.update(|cx| shared(&engine, cx));
+        let account = engine
+            .add_provider_account("claude-code", "Work")
+            .expect("account");
+        updates.read_with(cx, |this, _| assert!(this.eligible(Vendor::Claude)));
+        // Its terminal row is not listed once it has an account.
+        let scope = tempa_core::provider_scope("claude-code", Some(&account.id));
+        engine.set_instance_enabled(&scope, false).expect("off");
+        updates.read_with(cx, |this, _| assert!(!this.eligible(Vendor::Claude)));
     }
 }

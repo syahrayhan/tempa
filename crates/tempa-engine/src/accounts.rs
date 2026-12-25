@@ -51,6 +51,23 @@ pub fn supports_accounts(provider: &str) -> bool {
     MULTI_ACCOUNT_PROVIDERS.contains(&provider)
 }
 
+/// The instances `provider` has: its own sign-in, `None`, and each account. An
+/// agent that runs only on accounts has its own sign-in only until it has one.
+pub fn instances<'a>(
+    provider: &str,
+    accounts: &'a [ProviderAccount],
+) -> impl Iterator<Item = Option<&'a ProviderAccount>> {
+    let accounts = if supports_accounts(provider) {
+        accounts
+    } else {
+        &[]
+    };
+    let own = !is_managed_provider(provider) || accounts.is_empty();
+    own.then_some(None)
+        .into_iter()
+        .chain(accounts.iter().map(Some))
+}
+
 /// Providers using the new guided named workflow. The existing Antigravity
 /// flow does not use these settings, leases, or launch policies.
 pub fn supported_named_provider(provider: &str) -> bool {
@@ -664,6 +681,11 @@ impl Engine {
                 .map_err(|e| Error::io("checking the isolated account directory", e))?;
         }
         self.reject_managed_account_override(provider, id)?;
+        // A variable that can't be read does not hold the sign-out back: the
+        // folder alone says which login ends.
+        let vars = self
+            .instance_env(&tempa_core::provider_scope(provider, Some(id)))
+            .unwrap_or_default();
         tempa_acp::logout(
             provider,
             &cli,
@@ -671,7 +693,7 @@ impl Engine {
                 dir: Some(&dir),
                 mode: tempa_acp::AuthMode::OfficialCli,
             },
-            &[],
+            &vars,
         )
         .map_err(|e| Error::io("signing out the isolated provider account", e))?;
         self.remove_account_with_fallback(provider, id, Some(preferred))
@@ -803,14 +825,15 @@ impl Engine {
             .cloned()
             .ok_or_else(|| Error::not_found("account", id))?;
         let dir = self.provider_account_dir(&account)?;
-        // Before the account goes: a secret that can't be deleted keeps it.
-        self.forget_account_settings(&tempa_core::provider_scope(provider, Some(id)))?;
         match std::fs::remove_dir_all(&dir) {
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
                 return Err(Error::io(format!("removing {}", dir.display()), e));
             }
             _ => {}
         }
+        // After the folder, which must not leave an account without its
+        // settings, and before the account: a secret that stays keeps it.
+        self.forget_account_settings(&tempa_core::provider_scope(provider, Some(id)))?;
         book.accounts
             .retain(|a| !(a.provider_id == provider && a.id == id));
         book.pending_supported
@@ -1361,5 +1384,24 @@ mod tests {
         assert_eq!(opencode[1].id, format!("opencode@{}", o1.id));
         assert_eq!(opencode[1].label, "OpenCode (Side)");
         assert!(env_of(opencode[1], "XDG_CONFIG_HOME").is_some());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_account_whose_folder_stays_keeps_its_settings() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let (_temp, engine) = engine();
+        let work = engine.add_provider_account("codex", "Work").unwrap();
+        let scope = tempa_core::provider_scope("codex", Some(&work.id));
+        engine.set_instance_name(&scope, "Kept").unwrap();
+        let dir = engine.provider_account_dir(&work).unwrap();
+        let parent = dir.parent().unwrap();
+        let mode = |mode| std::fs::set_permissions(parent, std::fs::Permissions::from_mode(mode));
+        mode(0o500).unwrap();
+        let removed = engine.remove_provider_account("codex", &work.id);
+        mode(0o700).unwrap();
+        assert!(removed.is_err());
+        assert_eq!(engine.settings().unwrap().name_of(&scope), Some("Kept"));
     }
 }

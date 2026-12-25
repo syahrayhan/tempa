@@ -165,18 +165,12 @@ impl Engine {
         } else {
             None
         };
-        // The terminal login runs with what the user set for the agent, as its
-        // chats do: a `CODEX_HOME` there is another account.
-        let env = match dir {
-            Some(_) => Vec::new(),
-            None => match self.provider_env(provider) {
-                Ok(env) => env,
-                Err(_) => {
-                    return ProviderUsage::Unavailable {
-                        reason: "The variables set for this agent in Settings can't be read.",
-                    };
-                }
-            },
+        // Each login runs with what the user set for it, as its chats do: a
+        // `CODEX_HOME` on the terminal's is another account.
+        let Ok(env) = self.instance_env(&scope) else {
+            return ProviderUsage::Unavailable {
+                reason: "The variables set for this agent in Settings can't be read.",
+            };
         };
         #[cfg(unix)]
         let guard = match dir.as_ref() {
@@ -196,7 +190,7 @@ impl Engine {
                 claude_probe(claude_command(dir, cli, env), SLOW_TIMEOUT)
             }
             (UsageProvider::Antigravity, Some(dir)) => {
-                limits::antigravity(&self.inner.agy, dir, cli, SLOW_TIMEOUT)
+                limits::antigravity(&self.inner.agy, dir, cli, &env, SLOW_TIMEOUT)
             }
             (UsageProvider::Antigravity, None) => ProviderUsage::Unsupported,
             (UsageProvider::OpenCode, dir) => {

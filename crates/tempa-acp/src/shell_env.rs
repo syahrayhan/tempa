@@ -8,7 +8,7 @@ use std::collections::HashMap;
 use std::ffi::{OsStr, OsString};
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output, Stdio};
+use std::process::{Child, Command, ExitStatus, Output, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError, mpsc};
 use std::thread;
@@ -282,6 +282,35 @@ impl Cancel {
 
     pub fn cancelled(&self) -> bool {
         self.stop.load(Ordering::SeqCst)
+    }
+
+    /// Waits for `child`, which leads its own process group, and ends it with
+    /// all it started once cancelled or after `timeout`.
+    pub(crate) fn wait(&self, child: &mut Child, timeout: Duration) -> io::Result<ExitStatus> {
+        self.running.store(child.id(), Ordering::SeqCst);
+        let deadline = Instant::now() + timeout;
+        let outcome = loop {
+            match child.try_wait() {
+                Ok(Some(status)) => break Ok(status),
+                Ok(None) if !self.cancelled() && Instant::now() < deadline => {
+                    thread::sleep(Duration::from_millis(50));
+                }
+                failed => {
+                    end_tree(child.id(), QUIT_GRACE);
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    break Err(failed
+                        .err()
+                        .unwrap_or_else(|| io::ErrorKind::TimedOut.into()));
+                }
+            }
+        };
+        // The child is reaped: its id may be reused from here on.
+        self.running.store(0, Ordering::SeqCst);
+        if self.cancelled() {
+            return Err(io::ErrorKind::Interrupted.into());
+        }
+        outcome
     }
 }
 

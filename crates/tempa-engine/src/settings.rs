@@ -1181,11 +1181,9 @@ impl Engine {
         let Some(provider) = crate::UsageProvider::from_id(id) else {
             return self.settings();
         };
-        let others: Vec<String> = self
-            .provider_accounts(id)?
-            .iter()
-            .map(|account| tempa_core::provider_scope(id, Some(&account.id)))
-            .chain([id.to_owned()])
+        let accounts = self.provider_accounts(id)?;
+        let others: Vec<String> = crate::instances(id, &accounts)
+            .map(|account| tempa_core::provider_scope(id, account.map(|a| a.id.as_str())))
             .filter(|other| other != scope)
             .collect();
         self.update_settings(|s| {

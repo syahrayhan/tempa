@@ -1,7 +1,10 @@
 //! Guided account entry points for Codex and Claude Code only. Existing
 //! provider cards, including the Antigravity account flow, are kept separate.
 
+use std::sync::Arc;
+
 use super::*;
+use crate::settings_view::KeySignIn;
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::input::InputState;
 use tempa_engine::supported_named_provider;
@@ -10,9 +13,21 @@ pub(super) const CLAUDE_SETUP_URL: &str = "https://code.claude.com/docs/en/setup
 
 impl SettingsView {
     pub(in crate::settings_view) fn auth_running(&self, cx: &Context<Self>) -> bool {
-        self.auth_terminal
-            .as_ref()
-            .is_some_and(|active| active.cancelling || active.view.read(cx).is_alive())
+        self.auth_starting.is_some()
+            || !self.key_sign_ins.is_empty()
+            || self
+                .auth_terminal
+                .as_ref()
+                .is_some_and(|active| active.cancelling || active.view.read(cx).is_alive())
+    }
+
+    /// Ends the API-key sign-in of the account `id`, if one runs. The result
+    /// closes once its CLI has ended.
+    pub(super) fn cancel_key_sign_in(&mut self, id: &str) -> Option<async_channel::Receiver<()>> {
+        let sign_in = self.key_sign_ins.get(id)?;
+        sign_in.cancel.cancel();
+        self.status = None;
+        Some(sign_in.ended.clone())
     }
 
     /// Whether the named accounts of `scope` are blocked by a binary path or
@@ -156,17 +171,37 @@ impl SettingsView {
             }
         };
         self.status = Some("Signing in to Codex…".into());
-        self.key_sign_ins.insert(account.id.clone());
+        let cancel = Arc::new(tempa_acp::Cancel::default());
+        let (running, ended) = async_channel::bounded::<()>(1);
+        self.key_sign_ins.insert(
+            account.id.clone(),
+            KeySignIn {
+                cancel: cancel.clone(),
+                ended,
+            },
+        );
+        let engine = self.engine.clone();
         cx.spawn(async move |this, cx| {
             let probe = target.clone();
+            let cancelled = cancel.clone();
             let result = cx
                 .background_spawn(async move {
+                    // Dropped last: whoever waits for the end finds the
+                    // account free.
+                    let _running = running;
                     let _lease = lease;
-                    tempa_acp::codex_api_key_login(&cli, &target.profile(), &key)
+                    let vars = login_vars(&engine, &target)
+                        .map_err(|reason| format!("Couldn't sign in: {reason}."))?;
+                    tempa_acp::codex_api_key_login(&cli, &target.profile(), &vars, &key, &cancel)
                 })
                 .await;
             let _ = this.update(cx, |this, cx| {
                 this.key_sign_ins.remove(&account.id);
+                // Cancelled: what it ended with is nobody's answer.
+                if cancelled.cancelled() {
+                    cx.notify();
+                    return;
+                }
                 match result {
                     Ok(()) => {
                         this.notice = None;
@@ -261,6 +296,8 @@ impl SettingsView {
         cx.emit(SettingsEvent::AccountStatusChanged(
             super::AccountStatus::Acted(Some(account.provider_id.clone())),
         ));
+        let key_sign_in = self.cancel_key_sign_in(&account.id);
+        self.auth_starting.take_if(|(starting, _)| *starting == key);
         let engine = self.engine.clone();
         let cli = self.known_cli(&account.provider_id);
         let preferred: Vec<_> = self
@@ -281,6 +318,10 @@ impl SettingsView {
         let finish_key = key.clone();
         self.signing_out.insert(key.clone());
         let task = cx.spawn_in(window, async move |this, cx| {
+            // It holds the account until its CLI has ended.
+            if let Some(ended) = key_sign_in {
+                let _ = ended.recv().await;
+            }
             let provider = account.provider_id.clone();
             let id = account.id.clone();
             let result = cx

@@ -241,20 +241,17 @@ impl SettingsView {
             let accounts = self
                 .accounts
                 .get(&agent.id)
-                .filter(|_| !agent.offline && supports_accounts(&agent.id))
+                .filter(|_| !agent.offline)
                 .map_or(&[][..], Vec::as_slice);
             let held = self.page.loaded.as_ref() == Some(&agent.id)
                 || self.page.drafts.contains_key(&agent.id);
-            if accounts.is_empty() || !is_managed_provider(&agent.id) || held {
+            if held && instances(&agent.id, accounts).all(|account| account.is_some()) {
                 rows.push(Instance {
                     agent,
                     account: None,
                 });
             }
-            rows.extend(accounts.iter().map(|account| Instance {
-                agent,
-                account: Some(account),
-            }));
+            rows.extend(instances(&agent.id, accounts).map(|account| Instance { agent, account }));
         }
         rows
     }

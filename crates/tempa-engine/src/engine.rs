@@ -705,26 +705,16 @@ impl Engine {
                 }
             };
 
-            if managed {
-                if accounts.is_empty() {
-                    choices.push(build_choice(None, false));
-                } else {
-                    if let Ok(Some(active)) = self.active_provider_account(&preset.id)
-                        && let Some(pos) = accounts.iter().position(|a| a.id == active.id)
-                    {
-                        let first = accounts.remove(pos);
-                        accounts.insert(0, first);
-                    }
-                    let qualified = accounts.len() > 1;
-                    for account in accounts {
-                        choices.push(build_choice(Some(account), qualified));
-                    }
-                }
-            } else {
-                choices.push(build_choice(None, false));
-                for account in accounts {
-                    choices.push(build_choice(Some(account), true));
-                }
+            // An agent that runs on accounts offers the active one first.
+            if managed
+                && let Ok(Some(active)) = self.active_provider_account(&preset.id)
+                && let Some(pos) = accounts.iter().position(|a| a.id == active.id)
+            {
+                accounts[..=pos].rotate_right(1);
+            }
+            for account in crate::instances(&preset.id, &accounts) {
+                let qualified = account.is_some() && (!managed || accounts.len() > 1);
+                choices.push(build_choice(account.cloned(), qualified));
             }
         }
         if let Ok(custom) = self.custom_providers() {

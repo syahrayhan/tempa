@@ -263,15 +263,6 @@ impl Workspace {
     pub(super) fn sync_usage_access(&mut self, cx: &mut Context<Self>) -> Result<(), String> {
         let current = self.engine.settings().map_err(|e| e.to_string())?;
         let usage = current.usage;
-        // An instance switched off for usage since the last look.
-        let denied = current.instances.iter().any(|(scope, instance)| {
-            instance.usage_off
-                && !self
-                    .settings
-                    .instances
-                    .get(scope)
-                    .is_some_and(|before| before.usage_off)
-        });
         self.settings.instances = current.instances;
         let overview = &mut self.usage_overview;
         let revoked = UsageProvider::ALL.into_iter().any(|p| {
@@ -280,11 +271,13 @@ impl Workspace {
         });
         overview.page.settings = usage.clone();
         self.settings.usage = usage;
-        if revoked || denied {
+        if revoked {
             // Also discards a scan still running.
             overview.page.forget();
-            self.forget_refused_limits();
         }
+        // An instance switched off for usage may have come in already, with the
+        // settings another part of the app handed over.
+        self.forget_refused_limits();
         cx.notify();
         Ok(())
     }

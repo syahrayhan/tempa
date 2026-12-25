@@ -2,6 +2,9 @@
 //! accounts gets a named one, which ends in its sign-in; a local command is
 //! added as typed.
 
+use std::cell::Cell;
+use std::rc::Rc;
+
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::{Entity, Subscription};
@@ -44,6 +47,8 @@ pub(in crate::settings_view) struct Wizard {
     problem: Option<SharedString>,
     name: Entity<InputState>,
     key: Entity<InputState>,
+    /// Set once the dialog closes, for what it started and does not await.
+    pub(super) cancelled: Rc<Cell<bool>>,
     _enter: [Subscription; 3],
 }
 
@@ -79,6 +84,7 @@ impl SettingsView {
             problem: None,
             name,
             key,
+            cancelled: Default::default(),
             _enter,
         });
         // The dialog shows the page's notice; an older one is not about this.
@@ -110,14 +116,18 @@ impl SettingsView {
         let Some(wizard) = self.wizard.take() else {
             return;
         };
-        let signing_in = wizard.account.as_ref().is_some_and(|account| {
+        wizard.cancelled.set(true);
+        if let Some(account) = &wizard.account {
             let key = auth_key(&account.provider_id, Some(&account.id));
-            self.auth_terminal_target
+            if self
+                .auth_terminal_target
                 .as_ref()
                 .is_some_and(|t| t.key() == key)
-        });
-        if signing_in {
-            self.cancel_auth_terminal(cx);
+            {
+                self.cancel_auth_terminal(cx);
+            }
+            self.auth_starting.take_if(|(starting, _)| *starting == key);
+            self.cancel_key_sign_in(&account.id);
         }
         cx.notify();
     }
@@ -431,7 +441,6 @@ impl SettingsView {
                         Button::new("wizard-done")
                             .primary()
                             .label(if done { "Done" } else { "Skip for now" })
-                            .disabled(!done && self.auth_running(cx))
                             .on_click(
                                 cx.listener(|this, _, window, cx| this.finish_wizard(window, cx)),
                             ),
@@ -795,5 +804,178 @@ mod tests {
             assert!(this.auth_terminal.is_none(), "no process is left");
         });
         assert_eq!(engine.provider_accounts("opencode").unwrap().len(), 1);
+    }
+
+    fn opened(
+        engine: &tempa_engine::Engine,
+        cx: &mut TestAppContext,
+    ) -> (gpui_kit::Entity<SettingsView>, gpui_kit::AnyWindowHandle) {
+        cx.update(gpui_kit::init);
+        let mut view = None;
+        let frame = cx.open_window(size(px(1280.), px(800.)), |window, app| {
+            let entity = app.new(|cx| {
+                let mut this = SettingsView::new_unprobed(engine.clone(), None, window, cx);
+                this.tab = crate::settings_view::SettingsTab::Providers;
+                this.refresh_agents();
+                this
+            });
+            view = Some(entity.clone());
+            Root::new(entity, window, app)
+        });
+        cx.run_until_parked();
+        (view.unwrap(), frame.into())
+    }
+
+    fn until(cx: &mut TestAppContext, what: &str, done: impl Fn(&mut TestAppContext) -> bool) {
+        for _ in 0..500 {
+            cx.run_until_parked();
+            if done(cx) {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        panic!("{what}");
+    }
+
+    #[test]
+    fn a_sign_in_for_an_account_has_its_own_variables_but_no_other_login() {
+        let data = tempfile::tempdir().unwrap();
+        let engine = tempa_engine::Engine::in_memory(data.path()).unwrap();
+        let account = engine.add_provider_account("claude-code", "Work").unwrap();
+        let scope = tempa_core::provider_scope("claude-code", Some(&account.id));
+        let var = |name: &str| tempa_engine::EnvVar {
+            name: name.into(),
+            value: "set".into(),
+            ..Default::default()
+        };
+        let rows = [
+            "HTTPS_PROXY",
+            "CLAUDE_CONFIG_DIR",
+            "ANTHROPIC_API_KEY",
+            "HOME",
+        ];
+        engine
+            .set_provider_env(&scope, rows.map(var).to_vec())
+            .unwrap();
+        let target = super::super::AuthTarget {
+            provider: "claude-code".into(),
+            dir: engine.provider_account_dir(&account).ok(),
+            account: Some(account),
+        };
+        assert_eq!(
+            super::super::login_vars(&engine, &target).unwrap(),
+            [("HTTPS_PROXY".to_owned(), "set".to_owned())]
+        );
+    }
+
+    /// An engine with a Codex account, its page, and a `codex` that leaves a
+    /// mark when a key sign-in starts it.
+    #[cfg(unix)]
+    fn key_sign_in(
+        data: &std::path::Path,
+        cx: &mut TestAppContext,
+    ) -> (
+        tempa_engine::Engine,
+        tempa_engine::ProviderAccount,
+        gpui_kit::Entity<SettingsView>,
+        gpui_kit::AnyWindowHandle,
+    ) {
+        let cli = data.join("cli");
+        std::fs::write(
+            &cli,
+            format!(
+                "#!/bin/sh\ncase \"$*\" in *with-api-key*) : > '{}';; esac\n",
+                data.join("ran").display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let engine = tempa_engine::Engine::in_memory(data).unwrap();
+        let account = engine.add_provider_account("codex", "Work").unwrap();
+        let (view, frame) = opened(&engine, cx);
+        cx.update(|app| {
+            view.update(app, |this, _| {
+                this.auth.insert(
+                    "codex".into(),
+                    super::super::AuthProbe {
+                        cli: Some(cli),
+                        status: super::super::AuthStatus::SignedOut,
+                    },
+                );
+            });
+        });
+        (engine, account, view, frame)
+    }
+
+    #[cfg(unix)]
+    #[gpui_kit::test]
+    fn removing_an_account_ends_its_api_key_sign_in(cx: &mut TestAppContext) {
+        cx.executor().allow_parking();
+        let data = tempfile::tempdir().unwrap();
+        let (engine, account, view, frame) = key_sign_in(data.path(), cx);
+        cx.update_window(frame, |_, window, app| {
+            view.update(app, |this, cx| {
+                this.sign_in_codex_with_key(Some(account.clone()), "sk-test".into(), cx);
+                assert!(this.auth_running(cx), "the sign-in counts as running");
+                this.remove_account(account.clone(), window, cx);
+            });
+        })
+        .unwrap();
+        until(cx, "the account was not removed", |_| {
+            engine.provider_accounts("codex").unwrap().is_empty()
+        });
+        cx.update(|app| {
+            let this = view.read(app);
+            assert!(this.key_sign_ins.is_empty());
+            assert_eq!(this.notice, None);
+        });
+        assert!(!data.path().join("ran").exists(), "the CLI was started");
+    }
+
+    #[gpui_kit::test]
+    fn closing_the_dialog_while_a_manual_provider_is_added_adds_nothing(cx: &mut TestAppContext) {
+        let data = tempfile::tempdir().unwrap();
+        let engine = tempa_engine::Engine::in_memory(data.path()).unwrap();
+        let (view, frame) = opened(&engine, cx);
+        cx.update_window(frame, |_, window, app| {
+            view.update(app, |this, cx| {
+                this.open_wizard(true, true, window, cx);
+                for (input, text) in [(&this.new_label, "Mine"), (&this.new_program, "mock-acp")] {
+                    input.update(cx, |state, cx| state.set_value(text, window, cx));
+                }
+                this.add_custom_provider(window, cx);
+                this.close_wizard(cx);
+            });
+        })
+        .unwrap();
+        cx.run_until_parked();
+        assert!(engine.custom_providers().unwrap().is_empty());
+    }
+
+    #[cfg(unix)]
+    #[gpui_kit::test]
+    fn closing_the_dialog_cancels_an_api_key_sign_in(cx: &mut TestAppContext) {
+        cx.executor().allow_parking();
+        let data = tempfile::tempdir().unwrap();
+        let (engine, account, view, frame) = key_sign_in(data.path(), cx);
+        cx.update_window(frame, |_, window, app| {
+            view.update(app, |this, cx| {
+                this.open_wizard(false, false, window, cx);
+                this.wizard.as_mut().unwrap().account = Some(account.clone());
+                this.sign_in_codex_with_key(Some(account.clone()), "sk-test".into(), cx);
+                this.close_wizard(cx);
+            });
+        })
+        .unwrap();
+        until(cx, "the sign-in is still counted", |cx| {
+            cx.update(|app| view.read(app).key_sign_ins.is_empty())
+        });
+        cx.update(|app| {
+            let this = view.read(app);
+            assert_eq!(this.notice, None);
+            assert_eq!(this.status, None);
+        });
+        assert!(!data.path().join("ran").exists(), "the CLI was started");
+        assert_eq!(engine.provider_accounts("codex").unwrap().len(), 1);
     }
 }

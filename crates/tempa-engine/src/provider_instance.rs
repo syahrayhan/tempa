@@ -3,7 +3,7 @@
 
 use std::sync::MutexGuard;
 
-use tempa_acp::{AgentLaunch, PresetModel, named_account_denied};
+use tempa_acp::{AgentLaunch, PresetModel, isolation_vars, named_account_denied};
 
 use crate::engine::{AgentChoice, Engine};
 use crate::error::{Error, Result};
@@ -16,6 +16,15 @@ const COMPACT_WINDOW: std::ops::RangeInclusive<u32> = 100_000..=1_000_000;
 const COMPACT_WINDOW_VAR: &str = "CLAUDE_CODE_AUTO_COMPACT_WINDOW";
 /// Claude Code compacts this far below its window.
 const COMPACT_RESERVE: u32 = 33_000;
+/// A CLI finds its login and configuration under these.
+const HOME_VARS: [&str; 4] = ["HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA"];
+
+/// The variables a Tempa account of `provider` never takes from Settings: they
+/// would move it to another login or folder, or its traffic elsewhere.
+fn account_denied(provider: &str) -> impl Iterator<Item = String> {
+    let fixed = named_account_denied(provider).chain(HOME_VARS);
+    isolation_vars(provider).chain(fixed.map(str::to_owned))
+}
 
 fn scope(provider: &str) -> String {
     format!("env/{provider}")
@@ -81,6 +90,14 @@ impl AppSettings {
             owner,
             self.provider_env.get(owner).map_or(&[], Vec::as_slice),
         )
+    }
+
+    /// The user's name for the model `id` as `scope` lists it.
+    pub fn model_name_of(&self, scope: &str, id: &str) -> Option<&str> {
+        [scope, scope_provider(scope)]
+            .into_iter()
+            .find_map(|scope| self.instances.get(scope)?.model_names.get(id))
+            .map(String::as_str)
     }
 
     /// The model ids the user added that `scope` lists.
@@ -235,6 +252,18 @@ impl Engine {
         self.load_vars(&scope(owner), vars)
     }
 
+    /// [`Engine::provider_env`] as the CLI of `instance` runs with it: a Tempa
+    /// account gets none that would take it away from its own login. Blocks.
+    pub fn instance_env(&self, instance: &str) -> Result<Vec<(String, String)>> {
+        let mut vars = self.provider_env(instance)?;
+        let provider = scope_provider(instance);
+        if instance != provider {
+            let denied: Vec<String> = account_denied(provider).collect();
+            vars.retain(|(name, _)| !denied.contains(name));
+        }
+        Ok(vars)
+    }
+
     /// Adds the user's variables for this agent to a launch that is about to
     /// start. A Tempa account keeps the variables that point at its own folder,
     /// and never gets the ones that would change who or where it talks to.
@@ -253,7 +282,7 @@ impl Engine {
                 .env
                 .iter()
                 .map(|(name, _)| name.clone())
-                .chain(named_account_denied(&choice.provider).map(str::to_owned))
+                .chain(account_denied(&choice.provider))
                 .collect()
         } else {
             Vec::new()
@@ -324,12 +353,11 @@ impl Engine {
         let settings = self.settings().unwrap_or_default();
         for choice in choices {
             let scope = choice.provider_scope();
-            let names = settings.instances.get(&scope).map(|i| &i.model_names);
             for id in settings.custom_models_of(&scope) {
                 if !choice.models.iter().any(|m| &m.id == id) {
                     choice.models.push(PresetModel {
                         id: id.clone(),
-                        label: names.and_then(|n| n.get(id)).unwrap_or(id).clone(),
+                        label: settings.model_name_of(&scope, id).unwrap_or(id).to_owned(),
                     });
                 }
             }
@@ -837,5 +865,28 @@ mod tests {
             .set_agent_usage_access(crate::UsageProvider::OpenCode, true)
             .unwrap();
         assert!(reads(&work) && reads("opencode"));
+    }
+
+    #[test]
+    fn a_model_an_account_inherits_keeps_the_name_given_on_the_provider() {
+        let (_dir, engine) = engine();
+        let work = engine.add_provider_account("codex", "Work").unwrap();
+        engine
+            .set_custom_models("codex", vec!["gpt-own".into()])
+            .unwrap();
+        engine
+            .update_provider_settings("codex", |settings| {
+                settings.change_instance("codex", |i| {
+                    i.model_names.insert("gpt-own".into(), "Mine".into());
+                });
+            })
+            .unwrap();
+        let choices = engine.workspace_agents();
+        let account = choices
+            .iter()
+            .find(|c| c.account_id() == Some(work.id.as_str()))
+            .unwrap();
+        let model = account.models.iter().find(|m| m.id == "gpt-own").unwrap();
+        assert_eq!(model.label, "Mine");
     }
 }

@@ -73,10 +73,10 @@ impl SettingsView {
             })
             .collect();
         models.extend(custom.iter().map(|id| {
-            let name = instance.and_then(|i| i.model_names.get(id));
+            let name = self.settings.model_name_of(scope, id);
             Model {
                 id: id.clone(),
-                name: name.unwrap_or(id).clone(),
+                name: name.unwrap_or(id).to_owned(),
                 custom: true,
             }
         }));

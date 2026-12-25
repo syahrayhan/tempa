@@ -312,7 +312,7 @@ impl Workspace {
                     .map(|(_, live)| live)
                     .filter(|_| allowed);
                 let mut blocks = Vec::new();
-                if let Some(origin) = verified {
+                if let Some(origin) = verified.filter(|_| allowed) {
                     if let Some(snapshot) = self
                         .usage_overview
                         .codex
@@ -334,7 +334,9 @@ impl Workspace {
                     choice.provider.clone(),
                     choice.account_id().map(str::to_owned),
                 );
-                if let Some((at, reading)) = self.usage_overview.readings.get(&key) {
+                if let Some((at, reading)) =
+                    self.usage_overview.readings.get(&key).filter(|_| allowed)
+                {
                     let source = match reading {
                         ProviderUsage::Reported { source, .. } => (*source).to_owned(),
                         _ => format!("{} limits", choice.provider),
@@ -1469,5 +1471,69 @@ printf '{"id":2,"result":{"rateLimits":{"primary":{"usedPercent":11}}}}\n'
             assert!(overview.codex.contains_key(&account));
             assert!(overview.wanted.is_empty() && overview.checking.is_empty());
         });
+    }
+
+    #[gpui_kit::test]
+    fn an_instance_switched_off_for_usage_shows_no_limits(cx: &mut gpui_kit::TestAppContext) {
+        use gpui_kit::{base::Root, size};
+        let data = tempfile::tempdir().unwrap();
+        let engine = Engine::open(data.path()).unwrap();
+        let work = engine.add_provider_account("codex", "Work").unwrap();
+        cx.update(gpui_kit::init);
+        let mut workspace = None;
+        let window = cx.open_window(size(px(720.), px(580.)), |w, app| {
+            let entity = app.new(|cx| Workspace::new(engine.clone(), data.path().into(), w, cx));
+            workspace = Some(entity.clone());
+            Root::new(entity, w, app)
+        });
+        let workspace = workspace.unwrap();
+        cx.run_until_parked();
+        let key: LimitsKey = ("codex".into(), Some(work.id.clone()));
+        cx.update_window(window.into(), |_, _, app| {
+            workspace.update(app, |this, cx| {
+                this.agents = engine.workspace_agents();
+                this.agents
+                    .retain(|c| c.account_id() == Some(work.id.as_str()));
+                this.agents[0].available = true;
+                engine
+                    .update_usage_settings(|usage| {
+                        usage.access.insert("codex".into(), true);
+                    })
+                    .unwrap();
+                this.settings = engine.settings().unwrap();
+                let now = OffsetDateTime::now_utc();
+                let reading = ProviderUsage::Reported {
+                    source: "Codex account usage",
+                    windows: vec![UsageWindow {
+                        label: "Session".into(),
+                        amount: UsageAmount::UsedPercent(25.),
+                        window_minutes: Some(300),
+                        resets_at: None,
+                    }],
+                };
+                this.usage_overview
+                    .readings
+                    .insert(key.clone(), (now, reading));
+                let shown = |this: &Workspace| {
+                    this.usage_rows(&[], now).iter().any(|row| {
+                        row.blocks
+                            .iter()
+                            .any(|b| b.lines.iter().any(|l| l.contains("25% used")))
+                    })
+                };
+                assert!(shown(this));
+                // Settings hands its instances over before the sync.
+                let scope = tempa_core::provider_scope("codex", Some(&work.id));
+                engine.set_instance_usage_access(&scope, false).unwrap();
+                this.settings.instances = engine.settings().unwrap().instances;
+                assert!(!shown(this), "not drawn");
+                this.sync_usage_access(cx).unwrap();
+                assert!(
+                    !this.usage_overview.readings.contains_key(&key),
+                    "forgotten"
+                );
+            });
+        })
+        .unwrap();
     }
 }

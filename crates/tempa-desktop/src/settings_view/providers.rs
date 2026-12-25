@@ -34,8 +34,8 @@ use tempa_acp::{
     resolve_program,
 };
 use tempa_engine::{
-    AgentChoice, CustomProviderConfig, ProviderAccount, is_managed_provider, literal_args,
-    supported_named_provider, supports_accounts,
+    AgentChoice, CustomProviderConfig, ProviderAccount, instances, is_managed_provider,
+    literal_args, supported_named_provider, supports_accounts,
 };
 
 use super::{
@@ -108,17 +108,14 @@ fn cli_program<'a>(preset: &'a AgentPreset, binary_override: Option<&'a str>) ->
     }
 }
 
-/// What the user set for the agent, which its terminal login runs with; a Tempa
-/// account gets none of it. Blocks: the Keychain may ask first.
+/// What the user set for the instance, which its CLI runs with as its chats do.
+/// Blocks: the Keychain may ask first.
 fn login_vars(
     engine: &tempa_engine::Engine,
     target: &AuthTarget,
 ) -> Result<Vec<(String, String)>, &'static str> {
-    if target.account.is_some() {
-        return Ok(Vec::new());
-    }
     engine
-        .provider_env(&target.provider)
+        .instance_env(&target.scope())
         .map_err(|_| "the variables set for this agent can't be read")
 }
 
@@ -143,15 +140,12 @@ fn sign_out_job(
         Ok(vars) => vars,
         Err(reason) => return SignOut::Failed(reason.to_owned()),
     };
-    if target.account.is_none() {
-        let settings = match engine.settings() {
-            Ok(settings) => settings,
-            Err(error) => return SignOut::Failed(error.to_string()),
-        };
-        let now = settings.provider_env.get(&target.provider);
-        if now.map_or(&[][..], Vec::as_slice) != shown {
-            return SignOut::OtherLogin;
-        }
+    let settings = match engine.settings() {
+        Ok(settings) => settings,
+        Err(error) => return SignOut::Failed(error.to_string()),
+    };
+    if settings.env_of(&target.scope()).1 != shown {
+        return SignOut::OtherLogin;
     }
     match logout(&target.provider, cli, &target.profile(), &vars) {
         Ok(()) => SignOut::Done,
@@ -360,6 +354,8 @@ impl SettingsView {
             enabled: true,
             registry: None,
         };
+        // The dialog that asked, if one did: closing it takes the answer back.
+        let dialog = self.wizard.as_ref().map(|w| w.cancelled.clone());
         // Off the UI thread: it waits for the Keychain when that is busy.
         let engine = self.engine.clone();
         self.adding_provider = Some(cx.spawn_in(window, async move |this, cx| {
@@ -368,6 +364,13 @@ impl SettingsView {
                 .await;
             let _ = this.update_in(cx, |this, window, cx| {
                 this.adding_provider = None;
+                if dialog.is_some_and(|cancelled| cancelled.get()) {
+                    if let Ok(id) = result {
+                        this.remove_custom_provider(&id, cx);
+                    }
+                    cx.notify();
+                    return;
+                }
                 match result {
                     Ok(id) => {
                         this.custom_provider_added(window, cx);
@@ -641,12 +644,10 @@ impl SettingsView {
         if self.confirm_signout.as_deref() == Some(key.as_str()) {
             self.confirm_signout = None;
         }
-        let vars = match target.account {
-            Some(_) => None,
-            None => self.settings.provider_env.get(&target.provider).cloned(),
-        };
-        self.probed_vars
-            .insert(key.clone(), vars.unwrap_or_default());
+        self.probed_vars.insert(
+            key.clone(),
+            self.settings.env_of(&target.scope()).1.to_vec(),
+        );
         let probed_account = target.account.clone();
         let provider = target.provider.clone();
         let scope = target.scope();
@@ -827,23 +828,36 @@ impl SettingsView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if target.account.is_some() || !self.settings.provider_env.contains_key(&target.provider) {
+        if self.settings.env_of(&target.scope()).1.is_empty() {
             return self.start_cli_terminal(target, command, window, cx);
         }
+        if self.auth_running(cx) {
+            self.notice = Some("Finish or cancel the current sign-in first.".into());
+            cx.notify();
+            return;
+        }
         let (engine, job) = (self.engine.clone(), target.clone());
-        cx.spawn_in(window, async move |this, cx| {
+        let key = target.key();
+        // Kept, so that cancelling the sign-in keeps the CLI from starting.
+        let task = cx.spawn_in(window, async move |this, cx| {
             let vars = cx
                 .background_spawn(async move { login_vars(&engine, &job) })
                 .await;
-            let _ = this.update_in(cx, |this, window, cx| match vars {
-                Ok(vars) => this.start_cli_terminal(target, command.with_vars(&vars), window, cx),
-                Err(reason) => {
-                    this.notice = Some(format!("Couldn't start the CLI: {reason}.").into());
-                    cx.notify();
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.auth_starting = None;
+                match vars {
+                    Ok(vars) => {
+                        this.start_cli_terminal(target, command.with_vars(&vars), window, cx)
+                    }
+                    Err(reason) => {
+                        this.notice = Some(format!("Couldn't start the CLI: {reason}.").into());
+                        cx.notify();
+                    }
                 }
             });
-        })
-        .detach();
+        });
+        self.auth_starting = Some((key, task));
+        cx.notify();
     }
 
     /// Makes `account` the one new connections of its provider run on.
@@ -893,8 +907,14 @@ impl SettingsView {
         let cli = self.known_cli(&account.provider_id);
         let remove_key = key.clone();
         self.signing_out.insert(key.clone());
+        let key_sign_in = self.cancel_key_sign_in(&account.id);
+        self.auth_starting.take_if(|(starting, _)| *starting == key);
         let engine = self.engine.clone();
         let task = cx.spawn_in(window, async move |this, cx| {
+            // It holds the account until its CLI has ended.
+            if let Some(ended) = key_sign_in {
+                let _ = ended.recv().await;
+            }
             let job = target.clone();
             let (signed_out, removed) = cx
                 .background_spawn(async move {
@@ -902,7 +922,11 @@ impl SettingsView {
                         Ok(())
                     } else {
                         match &cli {
-                            Some(cli) => logout(&job.provider, cli, &job.profile(), &[]),
+                            Some(cli) => {
+                                // The folder alone says which login ends.
+                                let vars = login_vars(&engine, &job).unwrap_or_default();
+                                logout(&job.provider, cli, &job.profile(), &vars)
+                            }
                             None => Err(std::io::Error::new(
                                 std::io::ErrorKind::NotFound,
                                 "the CLI was not found",
