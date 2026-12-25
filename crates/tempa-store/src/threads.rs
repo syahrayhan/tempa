@@ -116,6 +116,17 @@ impl Store {
         })
     }
 
+    /// Stores the thread's branch and nothing else of it.
+    pub fn set_thread_branch(&self, id: &ThreadId, branch: &str) -> Result<()> {
+        self.with_conn(|conn| {
+            let changed = conn.execute(
+                "UPDATE threads SET branch = ?2 WHERE id = ?1",
+                params![id.as_str(), branch],
+            )?;
+            expect_changed(changed, "thread", id.as_str())
+        })
+    }
+
     /// Puts the thread in another project, at that project's root.
     pub fn move_thread(&self, id: &ThreadId, project_id: &ProjectId) -> Result<()> {
         self.with_conn(|conn| {

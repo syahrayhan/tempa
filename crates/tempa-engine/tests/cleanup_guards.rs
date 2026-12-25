@@ -137,3 +137,62 @@ fn no_git_step_starts_in_a_folder_being_removed() {
     drop(claim);
     fx.engine.create_branch(&thread.id, "other", None).unwrap();
 }
+
+#[test]
+fn turning_the_merge_rule_off_during_a_cleanup_stops_it() {
+    let fx = Fixture::new();
+    let (_, dir) = worktree(&fx, "Merged");
+    rules(
+        &fx,
+        CleanupRules {
+            worktree_on_merge: true,
+            ..Default::default()
+        },
+    );
+    let head = git(&dir, &["rev-parse", "HEAD"]).trim().to_owned();
+    let pr = |_: &std::path::Path| {
+        Ok(Some(PullRequestInfo {
+            host: PrHost::GitHub,
+            number: 1,
+            url: "https://example.invalid/pr/1".into(),
+            title: "Done".into(),
+            state: "MERGED".into(),
+            is_draft: false,
+            head_branch: "work".into(),
+            base_branch: "main".into(),
+            head_sha: head.clone(),
+        }))
+    };
+    let now = now_ms() + LATER;
+    let plan = fx
+        .engine
+        .plan_cleanup(CleanupScope::Rules, &[], now, &pr)
+        .unwrap();
+    assert_eq!(plan.candidates.len(), 1);
+
+    rules(&fx, CleanupRules::default());
+    let mut report = plan.report;
+    fx.engine
+        .remove_candidate(&plan.candidates[0], &[], now, &mut report)
+        .unwrap();
+    assert!(dir.is_dir(), "{report:?}");
+}
+
+#[test]
+fn what_was_removed_is_saved_before_the_cleanup_ends() {
+    let fx = Fixture::new();
+    worktree(&fx, "One");
+    worktree(&fx, "Two");
+    rules(&fx, inactive());
+    let now = now_ms() + LATER;
+    let plan = fx
+        .engine
+        .plan_cleanup(CleanupScope::Rules, &[], now, &|_| Ok(None))
+        .unwrap();
+    let mut report = plan.report;
+    fx.engine
+        .remove_candidate(&plan.candidates[0], &[], now, &mut report)
+        .unwrap();
+    // The window closes here: nothing calls `finish_cleanup`.
+    assert_eq!(fx.engine.last_cleanup().unwrap(), Some(report));
+}

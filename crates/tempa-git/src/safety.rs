@@ -103,6 +103,7 @@ fn status(dir: &Path, args: &[&str]) -> Result<String> {
             .config("core.fsmonitor=false")
             .config("core.untrackedCache=false")
             .config("status.renames=false")
+            .config("core.fileMode=true")
             .args(args)
             .run()?
             .text(),
@@ -172,7 +173,7 @@ pub fn worktree_safety(dir: &Path, default_branch: &str) -> Result<WorktreeSafet
     let ignored = status(dir, &["--ignored", "--untracked-files=normal"])?
         .lines()
         .filter_map(|line| line.strip_prefix("!! "))
-        .any(|path| !path.trim_end_matches('/').ends_with("node_modules"));
+        .any(|path| Path::new(path).file_name() != Some("node_modules".as_ref()));
     let pushed = !text(&["branch", "--remotes", "--contains", "HEAD"])?
         .trim()
         .is_empty();

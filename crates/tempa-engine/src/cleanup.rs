@@ -419,6 +419,8 @@ impl Engine {
             let entry = remove(dir, bytes, &facts.owners, wanted.rule, title.clone());
             let failed = entry.outcome == CleanupOutcome::Failed;
             report.add(entry);
+            // Saved as it goes: the cleanup may not get to its end.
+            self.save_report(report, now);
             if failed {
                 break;
             }
@@ -461,11 +463,25 @@ impl Engine {
                 });
             }
         }
-        report.finished_at = now;
-        if let Ok(json) = serde_json::to_string(&report) {
-            self.inner.store.set_setting(REPORT_KEY, &json)?;
-        }
+        self.save_report(&mut report, now);
         Ok(report)
+    }
+
+    /// Stores `report` as the last cleanup's. A failure does not stop the
+    /// cleanup.
+    fn save_report(&self, report: &mut CleanupReport, now: TimestampMs) {
+        report.finished_at = now;
+        let saved = serde_json::to_string(report)
+            .map_err(|error| error.to_string())
+            .and_then(|json| {
+                self.inner
+                    .store
+                    .set_setting(REPORT_KEY, &json)
+                    .map_err(|error| error.to_string())
+            });
+        if let Err(error) = saved {
+            log::warn!("couldn't save the cleanup report: {error}");
+        }
     }
 
     /// Texts that may name a capture still to be sent.
@@ -550,7 +566,7 @@ impl Engine {
                 .then(|| wanted("No chat uses it."))
                 .flatten();
         }
-        if merged_head.is_some() {
+        if merged_head.is_some() && rules.worktree_on_merge {
             return wanted("Its pull request is merged.");
         }
         if using.is_empty() {
@@ -663,9 +679,9 @@ impl Engine {
             if thread.branch.as_deref() == Some(branch.as_str()) {
                 continue;
             }
-            let mut thread = thread.clone();
-            thread.branch = Some(branch.clone());
-            if let Err(error) = self.inner.store.update_thread(&thread) {
+            // The branch alone: the chat may have been renamed or archived
+            // since it was read.
+            if let Err(error) = self.inner.store.set_thread_branch(&thread.id, &branch) {
                 log::warn!("couldn't store the branch of {}: {error}", thread.id);
             }
         }
@@ -980,5 +996,40 @@ fn old_files(
             reason,
             bytes,
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::Isolation;
+
+    #[test]
+    fn storing_the_branch_leaves_what_changed_meanwhile() {
+        let tmp = tempfile::tempdir().unwrap();
+        let engine = Engine::in_memory(&tmp.path().join("data")).unwrap();
+        let project = engine
+            .create_demo_project(&tmp.path().join("demo"))
+            .unwrap();
+        let thread = engine
+            .create_thread(&project.id, "Before", Isolation::Worktree)
+            .unwrap();
+        let dir = PathBuf::from(thread.worktree_path.clone().unwrap());
+        engine.create_branch(&thread.id, "moved", None).unwrap();
+        engine.checkout_branch(&thread.id, "moved").unwrap();
+        let mut stored = engine.thread_of(&thread.id).unwrap();
+        stored.branch = thread.branch.clone();
+        engine.store().update_thread(&stored).unwrap();
+
+        let facts = engine.cleanup_facts().unwrap();
+        // Renamed while git looked at the worktree.
+        engine.rename_thread(&thread.id, "After").unwrap();
+        engine.remember_branch(&Group { dirs: vec![dir] }, &facts);
+
+        let now = engine.thread_of(&thread.id).unwrap();
+        assert_eq!(
+            (now.title.as_str(), now.branch.as_deref()),
+            ("After", Some("moved"))
+        );
     }
 }
