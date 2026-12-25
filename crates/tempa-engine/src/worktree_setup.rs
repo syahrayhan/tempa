@@ -270,6 +270,7 @@ impl Engine {
         choice: &AgentChoice,
         workdir: &Path,
     ) -> Result<(AgentConnection, Receiver<AgentEvent>)> {
+        self.check_agent_on(thread_id, choice)?;
         let thread = self.thread_of(thread_id);
         // The project's other repositories are open to the agent's file
         // requests too.

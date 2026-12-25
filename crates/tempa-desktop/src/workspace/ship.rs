@@ -277,7 +277,7 @@ impl Workspace {
         let Ok(workdir) = self.engine.workdir(&thread) else {
             return false;
         };
-        let Some((choice, model)) = self.agent_for(hint) else {
+        let Some((choice, model)) = self.agent_for(&thread.project_id, hint) else {
             return false;
         };
         let target = TurnTarget {

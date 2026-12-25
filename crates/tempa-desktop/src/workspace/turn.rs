@@ -409,6 +409,8 @@ impl Workspace {
                 .map(composer_attachments::AttachmentSelection::from_draft);
             let outcome = cx
                 .background_spawn(async move {
+                    // Refused before anything is made for it.
+                    engine.check_agent_on(&planned, &turn_choice)?;
                     if restore {
                         engine.restore_worktree(&planned)?;
                     }
@@ -1546,7 +1548,8 @@ impl Workspace {
             .models
             .iter()
             .any(|m| m.id != "default" && !custom.is_some_and(|c| c.contains(&m.id)));
-        if preset_has_models || !choice.available || choice.needs_account {
+        if preset_has_models || !choice.available || choice.needs_account || self.off_here(&choice)
+        {
             return;
         }
         self.probing_models.insert(provider.clone());
@@ -2072,7 +2075,7 @@ impl Workspace {
         let choices: Vec<(String, String)> = self
             .agents
             .iter()
-            .filter(|agent| agent.available)
+            .filter(|agent| agent.available && !self.off_here(agent))
             .map(|agent| (agent.id.clone(), agent.label.to_string()))
             .collect();
         if query.is_empty() {

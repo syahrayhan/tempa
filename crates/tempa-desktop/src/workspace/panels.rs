@@ -740,7 +740,9 @@ impl Workspace {
                         .position(|agent| agent.provider == provider)
                 })
             })
-            .or_else(|| self.agents.iter().position(|agent| agent.available))
+            .or_else(|| {
+                (self.agents.iter()).position(|agent| agent.available && !self.off_here(agent))
+            })
             .unwrap_or(0);
         if self.blocked_named_scope.is_some() {
             self.agent_ix = usize::MAX;

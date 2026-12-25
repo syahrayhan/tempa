@@ -255,6 +255,18 @@ impl Workspace {
             return false;
         }
 
+        // Also for a side agent that already runs: the project may have turned
+        // its provider off since.
+        if let Some(choice) = supported
+            .as_ref()
+            .or_else(|| self.agents.get(self.agent_ix))
+            && let Err(error) = self.engine.check_agent_on(&thread_id, choice)
+        {
+            self.notice = Some(error.to_string().into());
+            cx.notify();
+            return false;
+        }
+
         // A running side agent answers follow-ups in the same session.
         if let Some(chat) = self.side_chats.get_mut(&thread_id)
             && chat.connection.is_some()

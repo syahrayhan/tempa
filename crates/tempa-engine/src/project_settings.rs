@@ -7,6 +7,7 @@ use std::path::{Component, Path, PathBuf};
 use serde::{Deserialize, Serialize};
 use tempa_core::{ProjectId, ThreadId};
 
+use crate::engine::AgentChoice;
 use crate::engine::{Engine, canonical, worktree_dirs};
 use crate::error::{Error, Result};
 use crate::threads::Isolation;
@@ -177,14 +178,28 @@ impl Engine {
         })
     }
 
-    /// Whether `provider` is turned off for the project of `thread_id`.
-    pub(crate) fn provider_turned_off(&self, thread_id: &ThreadId, provider: &str) -> Result<bool> {
+    /// The providers turned off for `project`.
+    ///
+    /// # Errors
+    /// When the project defaults cannot be read.
+    pub fn providers_off(&self, project: &ProjectId) -> Result<Vec<String>> {
+        Ok(self.project_defaults(project)?.disabled_providers)
+    }
+
+    /// Refuses `choice` when its provider is turned off for the project of
+    /// `thread_id`. Everything that starts an agent asks this first.
+    ///
+    /// # Errors
+    /// When the provider is off, or the project cannot be read.
+    pub fn check_agent_on(&self, thread_id: &ThreadId, choice: &AgentChoice) -> Result<()> {
         let project = self.thread_of(thread_id)?.project_id;
-        Ok(self
-            .project_defaults(&project)?
-            .disabled_providers
-            .iter()
-            .any(|off| off == provider))
+        if self.providers_off(&project)?.contains(&choice.provider) {
+            return Err(Error::Invalid(format!(
+                "{} is turned off for this project. Choose another provider, or turn it on in Project defaults.",
+                choice.label
+            )));
+        }
+        Ok(())
     }
 
     /// The folder new worktrees go in.

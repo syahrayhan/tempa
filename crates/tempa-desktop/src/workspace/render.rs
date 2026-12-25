@@ -566,7 +566,7 @@ impl Workspace {
                 .agents
                 .iter()
                 .enumerate()
-                .filter(|(_, agent)| can_compare(agent))
+                .filter(|(_, agent)| can_compare(agent) && !self.off_here(agent))
                 .map(|(ix, agent)| {
                     let picked = picks.contains(&agent.id);
                     let id = agent.id.clone();

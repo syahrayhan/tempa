@@ -363,17 +363,15 @@ fn composer_scopes(engine: &Engine, agents: &[AgentChoice]) -> HashSet<String> {
 
 /// The agent a chat starts on: the default from settings when installed,
 /// else the first installed online agent, else any installed one.
-fn default_agent_ix(settings: &AppSettings, agents: &[AgentChoice]) -> usize {
+fn default_agent_ix(settings: &AppSettings, agents: &[AgentChoice], off: &[String]) -> usize {
+    let on = |agent: &AgentChoice| agent.available && !off.contains(&agent.provider);
     settings
         .default_provider_id
         .as_deref()
         .and_then(|id| default_agent_position(id, agents))
-        .or_else(|| {
-            agents
-                .iter()
-                .position(|agent| agent.available && !agent.offline)
-        })
-        .or_else(|| agents.iter().position(|agent| agent.available))
+        .filter(|&ix| on(&agents[ix]))
+        .or_else(|| agents.iter().position(|agent| on(agent) && !agent.offline))
+        .or_else(|| agents.iter().position(on))
         .unwrap_or(0)
 }
 
@@ -421,6 +419,8 @@ pub struct Workspace {
     agents: Vec<AgentChoice>,
     // Menu eligibility is cached outside render; a click revalidates its exact account.
     composer_scopes: HashSet<String>,
+    /// Providers the open chat's project turned off.
+    off_providers: Vec<String>,
     agent_ix: usize,
     /// A missing named Codex or Claude binding is not permission to use another account.
     blocked_named_scope: Option<String>,
@@ -1042,7 +1042,7 @@ impl Workspace {
         ];
         let agents = engine.workspace_agents();
         let composer_scopes = composer_scopes(&engine, &agents);
-        let agent_ix = default_agent_ix(&settings, &agents);
+        let agent_ix = default_agent_ix(&settings, &agents, &[]);
         let review_comments: PendingComments = cx.new(|_| Vec::new());
         let diff_box = CommentBox::new(review_comments.clone(), window, cx);
         let file_box = CommentBox::new(review_comments.clone(), window, cx);
@@ -1065,6 +1065,7 @@ impl Workspace {
             data_dir,
             agents,
             composer_scopes,
+            off_providers: Vec::new(),
             agent_ix,
             blocked_named_scope: None,
             projects: Vec::new(),
@@ -1428,7 +1429,11 @@ impl Workspace {
         // just left, not even its agent. Start from the saved defaults, then
         // let the chat's own pick, session or project default replace them.
         self.blocked_named_scope = None;
-        self.agent_ix = default_agent_ix(&self.settings, &self.agents);
+        self.off_providers = self
+            .engine
+            .providers_off(&view.thread.project_id)
+            .unwrap_or_default();
+        self.agent_ix = default_agent_ix(&self.settings, &self.agents, &self.off_providers);
         self.selected_model = None;
         self.selected_options.clear();
         let mut skip_project_model_probe = false;

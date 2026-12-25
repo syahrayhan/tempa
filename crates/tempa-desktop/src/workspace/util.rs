@@ -874,6 +874,7 @@ pub(super) fn default_compare_picks(
     agents: &[AgentChoice],
     current: usize,
     limit: usize,
+    off: &[String],
 ) -> Vec<String> {
     let mut picks: Vec<&AgentChoice> = Vec::new();
     let ordered = agents.get(current).into_iter().chain(
@@ -887,7 +888,10 @@ pub(super) fn default_compare_picks(
         if picks.len() >= limit {
             break;
         }
-        if can_compare(agent) && !picks.iter().any(|p| p.provider == agent.provider) {
+        if can_compare(agent)
+            && !off.contains(&agent.provider)
+            && !picks.iter().any(|p| p.provider == agent.provider)
+        {
             picks.push(agent);
         }
     }
@@ -933,16 +937,16 @@ mod tests {
             agent("antigravity", "antigravity", true),
         ];
         assert_eq!(
-            default_compare_picks(&agents, 1, 3),
+            default_compare_picks(&agents, 1, 3, &[]),
             vec!["codex", "claude", "antigravity"]
         );
         assert_eq!(
-            default_compare_picks(&agents, 0, 2),
+            default_compare_picks(&agents, 0, 2, &[]),
             vec!["claude", "codex"]
         );
         // Only installed agents count; one is not enough to compare.
         let lonely = vec![agent("claude", "claude", true), agent("x", "x", false)];
-        assert_eq!(default_compare_picks(&lonely, 0, 3), vec!["claude"]);
+        assert_eq!(default_compare_picks(&lonely, 0, 3, &[]), vec!["claude"]);
     }
 
     #[test]

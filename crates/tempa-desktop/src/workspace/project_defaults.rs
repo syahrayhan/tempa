@@ -43,7 +43,13 @@ impl Editor {
             .engine
             .save_project_defaults(&self.project.id, &self.draft)
         {
-            Ok(()) => window.close_dialog(cx),
+            Ok(()) => {
+                window.close_dialog(cx);
+                owner.update(cx, |ws, cx| {
+                    ws.reload_off_providers();
+                    cx.notify();
+                });
+            }
             Err(error) => {
                 self.error = Some(error.to_string());
                 cx.notify();
@@ -53,6 +59,20 @@ impl Editor {
 }
 
 impl Workspace {
+    /// The one filter for agents the open project turned off: every list of
+    /// agents to pick from goes through it.
+    pub(super) fn off_here(&self, agent: &AgentChoice) -> bool {
+        self.off_providers.contains(&agent.provider)
+    }
+
+    pub(super) fn reload_off_providers(&mut self) {
+        self.off_providers = self
+            .open
+            .as_ref()
+            .and_then(|open| self.engine.providers_off(&open.project.id).ok())
+            .unwrap_or_default();
+    }
+
     /// Use only existing exact Codex/Claude evidence. No provider process
     /// or auth probe is started by opening or saving Project defaults.
     pub(super) fn verified_project_profiles(&self) -> impl Iterator<Item = &AgentChoice> {
@@ -71,7 +91,8 @@ impl Workspace {
 
     pub(super) fn project_default_is_available(&self, default: &ProjectChatDefault) -> bool {
         self.verified_project_profiles().any(|choice| {
-            choice.provider == default.provider
+            !self.off_here(choice)
+                && choice.provider == default.provider
                 && choice.account_id() == Some(default.account_id.as_str())
                 && default.model.as_ref().is_none_or(|model| {
                     self.project_models(choice)
@@ -154,7 +175,11 @@ impl Render for Editor {
         };
         let ws = owner.read(cx);
         let (engine, cleanup, agents) = (ws.engine.clone(), ws.settings.cleanup, ws.agents.clone());
-        let accounts: Vec<_> = ws.verified_project_profiles().cloned().collect();
+        let accounts: Vec<_> = ws
+            .verified_project_profiles()
+            .filter(|c| !self.draft.disabled_providers.contains(&c.provider))
+            .cloned()
+            .collect();
         let selected = self.draft.chat.as_ref().and_then(|d| {
             accounts
                 .iter()
@@ -550,7 +575,10 @@ mod tests {
                         assert!(ws.selected_model.is_none());
                         assert!(!ws.start_turn("must not send".to_owned(), Vec::new(), window, cx));
                         assert!(!ws.ask_side_question("must not send from side".into(), cx));
-                        assert!(ws.agent_for(None).is_none(), "no implicit agent");
+                        assert!(
+                            ws.agent_for(&project.id, None).is_none(),
+                            "no implicit agent"
+                        );
                         assert!(ws.live.is_empty() && ws.side_chats.is_empty());
                         assert!(ws.probing_models.is_empty() && ws.terminals.is_empty());
                     };
@@ -567,7 +595,7 @@ mod tests {
                     .unwrap();
                 assert!(!ws.start_turn("now unavailable".to_owned(), Vec::new(), window, cx));
                 assert!(!ws.ask_side_question("now unavailable".into(), cx));
-                assert!(ws.agent_for(None).is_none());
+                assert!(ws.agent_for(&project.id, None).is_none());
                 assert!(ws.live.is_empty() && ws.preparing.is_empty());
                 assert!(engine.store().list_items(&new_chat.id).unwrap().is_empty());
                 ws.known_configs
