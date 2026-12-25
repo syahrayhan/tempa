@@ -635,6 +635,7 @@ impl Workspace {
                     }
                     Err(error) => {
                         let reason = error.to_string();
+                        this.ask_about_scripts_again(&thread_id, &error, cx);
                         this.fail("Couldn't start the turn", error);
                         // Offer another folder when the worktree stays gone.
                         if restore && !retry_folder.is_dir() {

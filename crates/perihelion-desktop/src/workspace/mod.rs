@@ -597,6 +597,8 @@ pub struct Workspace {
     strip: render::context_strip::Strip,
     /// Threads whose turn is being planned or whose agent is starting.
     preparing: HashSet<ThreadId>,
+    /// Those of `preparing` whose files are being put back.
+    rewinding: HashSet<ThreadId>,
     awake: perihelion_engine::KeepAwake,
     /// Chats whose checks the ship and CI watches are waiting for.
     ship_waiting: HashSet<ThreadId>,
@@ -665,6 +667,7 @@ pub struct Workspace {
     interrupted: HashMap<ThreadId, perihelion_engine::InterruptedTurn>,
     /// Projects whose unapproved scripts card was put off for this session.
     scripts_put_off: HashSet<ProjectId>,
+    scripts_read: scripts::ScriptsRead,
     /// New worktree threads whose setup script waits for the user to allow it.
     setup_waiting: HashSet<ThreadId>,
     /// The open picker of an agent's earlier sessions.
@@ -755,6 +758,7 @@ mod ci;
 mod clone_jobs;
 mod close_guard;
 mod code_block;
+mod code_workspace;
 mod compare;
 mod composer_attachments;
 mod composer_limits;
@@ -1253,6 +1257,7 @@ impl Workspace {
             usage_overview: usage_overview::UsageOverview::new(&settings),
             strip: render::context_strip::Strip::new(window, cx),
             preparing: HashSet::new(),
+            rewinding: HashSet::new(),
             awake: Default::default(),
             ship_waiting: HashSet::new(),
             ci_waiting: HashSet::new(),
@@ -1295,6 +1300,7 @@ impl Workspace {
             resumes: HashMap::new(),
             interrupted: HashMap::new(),
             scripts_put_off: HashSet::new(),
+            scripts_read: Default::default(),
             setup_waiting: HashSet::new(),
             importer: None,
             unseen_saved: unseen.clone(),
