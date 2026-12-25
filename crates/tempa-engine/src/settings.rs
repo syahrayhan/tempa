@@ -451,6 +451,18 @@ where
     Ok(serde_json::from_value(value).unwrap_or_default())
 }
 
+/// An entry that is no text is dropped alone, and the rest of the map stays.
+fn text_entries<'de, D>(deserializer: D) -> Result<BTreeMap<String, String>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let map: BTreeMap<String, serde_json::Value> = or_default(deserializer)?;
+    Ok(map
+        .into_iter()
+        .filter_map(|(key, value)| Some((key, value.as_str()?.to_owned())))
+        .collect())
+}
+
 fn default_true() -> bool {
     true
 }
@@ -652,7 +664,7 @@ pub struct AppSettings {
     pub confirm_delete: bool,
     pub custom_title_instructions: String,
     /// The accent colour of each account, `#rrggbb` by `provider@account`.
-    #[serde(deserialize_with = "or_default")]
+    #[serde(deserialize_with = "text_entries")]
     pub account_colors: BTreeMap<String, String>,
     /// Optional sidebar links the user turned off: `pullRequests`, `usage`.
     #[serde(deserialize_with = "or_default")]
@@ -1790,6 +1802,17 @@ mod tests {
         let settings = engine.settle_threads(&[thread.id.as_str()], true).unwrap();
         assert!(settings.pinned_threads.is_empty());
         assert!(settings.settle_marks[thread.id.as_str()].settled);
+    }
+
+    #[test]
+    fn one_bad_account_colour_drops_alone() {
+        let settings: AppSettings =
+            serde_json::from_str(r##"{"account_colors":{"codex@a":"#2563eb","codex@b":7}}"##)
+                .unwrap();
+        assert_eq!(
+            settings.account_colors,
+            BTreeMap::from([("codex@a".to_owned(), "#2563eb".to_owned())])
+        );
     }
 
     #[test]

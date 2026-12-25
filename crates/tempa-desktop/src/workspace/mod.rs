@@ -1238,7 +1238,7 @@ impl Workspace {
                 .map(|choice| choice.agent_id);
             let provider = picked.or_else(|| {
                 let id = thread.active_session_id.as_ref()?;
-                Some(store.get_session(id).ok()??.provider)
+                Some(store.get_session(id).ok()??.provider_scope())
             });
             if let Some(provider) = provider {
                 providers.insert(thread.id.clone(), provider);

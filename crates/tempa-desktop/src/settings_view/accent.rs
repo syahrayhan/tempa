@@ -1,18 +1,26 @@
 //! The accent colour of each account, shown as a dot on its provider's mark.
 
 use std::collections::HashMap;
+use std::time::Duration;
 
 use gpui_kit::component::Colorize as _;
 use gpui_kit::component::color_picker::{ColorPicker, ColorPickerEvent, ColorPickerState};
-use gpui_kit::{Entity, Subscription};
+use gpui_kit::{Entity, Subscription, Task};
 use tempa_engine::ProviderAccount;
 
 use super::*;
 use crate::workspace::account_accent;
 
-/// One picker for each account, by its `provider@account`.
+/// How long a colour stays put before it is saved.
+const SETTLE: Duration = Duration::from_millis(300);
+
 #[derive(Default)]
-pub(super) struct AccentPickers(HashMap<String, (Entity<ColorPickerState>, Subscription)>);
+pub(super) struct AccentPickers {
+    /// One picker for each account, by its `provider@account`.
+    pickers: HashMap<String, (Entity<ColorPickerState>, Subscription)>,
+    /// A drag picks a colour at every step: only where it stops is saved.
+    save: Option<Task<()>>,
+}
 
 fn scope(account: &ProviderAccount) -> String {
     tempa_core::provider_scope(&account.provider_id, Some(&account.id))
@@ -29,7 +37,7 @@ impl SettingsView {
             .map(|account| scope(&account))
             .collect::<Vec<_>>();
         for scope in accounts {
-            if self.accents.0.contains_key(&scope) {
+            if self.accents.pickers.contains_key(&scope) {
                 continue;
             }
             let saved = account_accent(&self.settings, &scope);
@@ -46,19 +54,26 @@ impl SettingsView {
                 let hex = color.map(|color| color.to_hex());
                 this.set_account_color(&key, hex, cx);
             });
-            self.accents.0.insert(scope, (picker, picked));
+            self.accents.pickers.insert(scope, (picker, picked));
         }
     }
 
     fn set_account_color(&mut self, scope: &str, hex: Option<String>, cx: &mut Context<Self>) {
-        self.set(cx, |settings| match hex {
+        match hex {
             Some(hex) => {
-                settings.account_colors.insert(scope.to_owned(), hex);
+                self.settings.account_colors.insert(scope.to_owned(), hex);
             }
             None => {
-                settings.account_colors.remove(scope);
+                self.settings.account_colors.remove(scope);
             }
-        });
+        }
+        cx.notify();
+        // Holds the view, so closing Settings at once loses nothing.
+        let view = cx.entity();
+        self.accents.save = Some(cx.spawn(async move |_, cx| {
+            cx.background_executor().timer(SETTLE).await;
+            view.update(cx, |this, cx| this.save_settings(cx));
+        }));
     }
 
     pub(super) fn accent_row(
@@ -68,7 +83,7 @@ impl SettingsView {
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let scope = scope(account);
-        let (picker, _) = self.accents.0.get(&scope)?;
+        let (picker, _) = self.accents.pickers.get(&scope)?;
         let name = format!("Accent color for {}", account.label);
         let chosen = self.settings.account_colors.contains_key(&scope);
         let row = h_flex()
@@ -104,6 +119,37 @@ impl SettingsView {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use gpui_kit::TestAppContext;
+
+    #[gpui_kit::test]
+    fn a_colour_is_saved_once_it_settles(cx: &mut TestAppContext) {
+        let data = tempfile::tempdir().unwrap();
+        let engine = Engine::in_memory(data.path()).unwrap();
+        cx.update(gpui_kit::init);
+        let saved = engine.clone();
+        let window =
+            cx.add_window(|window, cx| SettingsView::new_unprobed(engine, None, window, cx));
+        let stored = || {
+            saved
+                .settings()
+                .unwrap()
+                .account_colors
+                .get("codex@a")
+                .cloned()
+        };
+        for hex in ["#111111", "#222222"] {
+            window
+                .update(cx, |this, _, cx| {
+                    this.set_account_color("codex@a", Some(hex.into()), cx)
+                })
+                .unwrap();
+            cx.run_until_parked();
+            assert_eq!(stored(), None);
+        }
+        cx.executor().advance_clock(SETTLE);
+        cx.run_until_parked();
+        assert_eq!(stored().as_deref(), Some("#222222"));
+    }
 
     #[test]
     fn only_a_readable_colour_of_that_account_is_drawn() {

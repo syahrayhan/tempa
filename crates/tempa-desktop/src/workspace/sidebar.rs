@@ -1820,4 +1820,40 @@ mod tests {
         assert_eq!(working_label(134_000), "2m");
         assert_eq!(working_label(3_900_000), "1h 5m");
     }
+
+    #[gpui_kit::test]
+    fn a_chat_with_no_saved_pick_keeps_its_account(cx: &mut gpui_kit::TestAppContext) {
+        use super::super::shortcuts::tests::window_with_chats;
+        let (owner, _window, ids, _dirs) = window_with_chats(cx, &["One"]);
+        cx.update(|app| {
+            owner.update(app, |this, _| {
+                let session = tempa_core::ProviderSession {
+                    id: tempa_core::ProviderSessionId::generate(),
+                    thread_id: ids[0].clone(),
+                    provider: "codex".into(),
+                    account_id: Some("work".into()),
+                    model: "default".into(),
+                    native_session_id: None,
+                    last_completed_run_ordinal: 0,
+                    context_window: None,
+                    used_tokens: None,
+                    cost_micros: None,
+                    native_cost_micros: None,
+                    cost_currency: None,
+                    created_at: 0,
+                };
+                this.engine.store().upsert_session(&session).unwrap();
+                this.thread_models.remove(&ids[0]);
+                for thread in this
+                    .projects
+                    .iter_mut()
+                    .flat_map(|entry| &mut entry.threads)
+                {
+                    thread.active_session_id = Some(session.id.clone());
+                }
+                this.reload_row_details();
+                assert_eq!(this.thread_providers[&ids[0]], "codex@work");
+            })
+        });
+    }
 }
