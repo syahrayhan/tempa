@@ -306,18 +306,21 @@ pub fn restore_checkpoint(worktree: &Path, id: &str) -> Result<()> {
     // Write before deleting: a write that fails then has cost no file. Only
     // what stands in the way of a written path goes first, so that a file can
     // turn into a directory and vice versa, or change the case of its name.
-    let written: BTreeSet<String> = to_write
+    // The disk says which names are one file to it, whatever their case or
+    // Unicode form.
+    let id = |rel: &str| file_id(&root.join(rel));
+    let written: Vec<_> = to_write
         .iter()
-        .map(|path| String::from_utf8_lossy(path).to_lowercase())
+        .map(|path| String::from_utf8_lossy(path))
         .collect();
     let folders: BTreeSet<&str> = written.iter().flat_map(|path| parents(path)).collect();
+    let folders: BTreeSet<_> = folders.into_iter().filter_map(id).collect();
+    let written: BTreeSet<_> = written.iter().filter_map(|path| id(path)).collect();
+    // shortcut: a folder renamed only in case keeps the new case, as git writes
+    // into the folder that is there; rename folders first if that matters.
     let (first, last): (Vec<_>, Vec<_>) = to_delete.into_iter().partition(|rel| {
-        let rel = rel.to_lowercase();
-        // A name that is not ASCII may be a written one spelled another way.
-        !rel.is_ascii()
-            || written.contains(&rel)
-            || folders.contains(rel.as_str())
-            || parents(&rel).any(|parent| written.contains(parent))
+        id(rel).is_some_and(|own| written.contains(&own) || folders.contains(&own))
+            || parents(rel).any(|parent| id(parent).is_some_and(|own| written.contains(&own)))
     });
     for rel in &first {
         delete(&root, rel)?;
@@ -339,6 +342,21 @@ pub fn restore_checkpoint(worktree: &Path, id: &str) -> Result<()> {
         delete(&root, rel)?;
     }
     Ok(())
+}
+
+/// Which file `path` names: two spellings the disk takes for one give the same.
+#[cfg(unix)]
+fn file_id(path: &Path) -> Option<(u64, u64)> {
+    use std::os::unix::fs::MetadataExt as _;
+    fs::symlink_metadata(path)
+        .ok()
+        .map(|meta| (meta.dev(), meta.ino()))
+}
+
+/// Which file `path` names: Windows gives back the names as they are stored.
+#[cfg(not(unix))]
+fn file_id(path: &Path) -> Option<std::path::PathBuf> {
+    fs::canonicalize(path).ok()
 }
 
 /// The folders `path`, with `/` between names, lies in.

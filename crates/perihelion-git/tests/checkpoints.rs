@@ -409,6 +409,7 @@ fn a_restore_that_cannot_write_deletes_nothing() {
     let id = create_checkpoint(&t.root, "c").unwrap().id;
     t.write("locked/a.txt", "after\n");
     t.write("new.txt", "made since\n");
+    t.write("né.txt", "made since\n");
     let locked = t.path("locked");
     let mode = |mode| std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(mode));
     mode(0o555).unwrap();
@@ -416,6 +417,7 @@ fn a_restore_that_cannot_write_deletes_nothing() {
     mode(0o755).unwrap();
     assert!(failed.is_err());
     assert!(t.path("new.txt").exists(), "nothing is deleted");
+    assert!(t.path("né.txt").exists(), "nor what is not ASCII");
 
     restore_checkpoint(&t.root, &id).unwrap();
     assert!(!t.path("new.txt").exists());
@@ -431,6 +433,7 @@ fn a_restore_turns_files_into_folders_and_back() {
     t.write("file", "a file\n");
     t.write("folder/inside.txt", "inside\n");
     t.write("Case.txt", "case\n");
+    t.write("Été.txt", "summer\n");
     let id = create_checkpoint(&t.root, "c").unwrap().id;
     std::fs::remove_file(t.path("file")).unwrap();
     std::fs::remove_dir_all(t.path("folder")).unwrap();
@@ -438,9 +441,12 @@ fn a_restore_turns_files_into_folders_and_back() {
     t.write("file/now.txt", "a folder\n");
     t.write("folder", "a file\n");
     t.write("case.txt", "other case\n");
+    std::fs::remove_file(t.path("Été.txt")).unwrap();
+    t.write("été.txt", "other summer\n");
     restore_checkpoint(&t.root, &id).unwrap();
     let read = |path: &str| std::fs::read_to_string(t.path(path)).unwrap();
     assert_eq!(read("file"), "a file\n");
     assert_eq!(read("folder/inside.txt"), "inside\n");
     assert_eq!(read("Case.txt"), "case\n");
+    assert_eq!(read("Été.txt"), "summer\n");
 }
