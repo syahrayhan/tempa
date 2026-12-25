@@ -448,6 +448,7 @@ impl Group {
                 "Monospace font size (px)",
                 "Chat column width (px)",
                 "Composer context",
+                "Effort display",
             ],
             Self::Background => &["Background image"],
             Self::Transcription => &["Transcribe with", "Raw audio", "Dictation shortcut"],
@@ -766,6 +767,7 @@ impl Group {
                 mono_font_size => "Monospace font size",
                 chat_width => "Chat width",
                 composer_context => "Composer context",
+                effort_bars => "Effort display",
             },
             Self::Transcription => {
                 if current.voice.shortcut != default.voice.shortcut {

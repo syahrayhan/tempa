@@ -634,6 +634,8 @@ pub struct AppSettings {
     pub chat_width: u16,
     /// Keep the workspace and branch line under the composer of a started thread.
     pub composer_context: bool,
+    /// The effort in the composer as bars rather than its name.
+    pub effort_bars: bool,
     pub default_diff_layout: DiffLayout,
     pub diff_view: DiffView,
     pub file_view: FileViewSettings,
@@ -884,6 +886,7 @@ impl Default for AppSettings {
             panel_animation_ms: 0,
             chat_width: 736,
             composer_context: false,
+            effort_bars: false,
             default_diff_layout: DiffLayout::default(),
             diff_view: DiffView::default(),
             file_view: FileViewSettings::default(),
@@ -2225,6 +2228,7 @@ mod tests {
             quit_shortcut: QuitShortcut::DoublePress,
             show_slash_menu: false,
             open_file_links_in_panel: true,
+            effort_bars: true,
             show_skills_in_slash_menu: false,
             resize_image_attachments: false,
             queue_follow_ups: true,
