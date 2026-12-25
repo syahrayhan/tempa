@@ -550,10 +550,10 @@ fn actions(engine: &Engine, context: &PaletteContext, current: Option<&Project>)
         out.push(Item::new(Row::new(title, icon, run), words));
     };
     add(
-        "Run onboarding setup wizard".into(),
+        "Welcome page".into(),
         IconName::Rocket,
         Run::Emit(PaletteEvent::OpenOnboarding),
-        &["setup"],
+        &["setup", "onboarding"],
     );
     let settings = engine.settings().unwrap_or_default();
     let links = [

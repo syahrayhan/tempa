@@ -21,6 +21,7 @@ pub use report::{
     ModelTotals, Period, ProviderTotals, Savings, UsageRange, UsageReport, UsageTotals,
     format_percent, format_tokens, format_usd, usage_report,
 };
+pub(crate) use scan::lines;
 pub use scan::{SourceState, UsageSource};
 
 use crate::error::Result;

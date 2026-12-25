@@ -84,7 +84,8 @@ impl Drop for RunDir {
     }
 }
 
-fn run(
+/// Runs `command` with `input` on stdin, bounded in time and output.
+pub(crate) fn run(
     who: &str,
     command: &mut Command,
     input: Option<Vec<u8>>,
@@ -108,7 +109,7 @@ fn run(
 }
 
 /// The first line of `text`, short enough for a notice.
-fn brief(text: &str) -> String {
+pub(crate) fn brief(text: &str) -> String {
     let line = text.trim().lines().next().unwrap_or_default();
     line.chars().filter(|c| !c.is_control()).take(300).collect()
 }
@@ -430,7 +431,7 @@ pub(super) fn base_url(url: &str) -> Result<String, String> {
 }
 
 /// A string of a `curl` configuration file.
-fn quoted(text: &str) -> String {
+pub(crate) fn quoted(text: &str) -> String {
     format!("\"{}\"", text.replace('\\', "\\\\").replace('"', "\\\""))
 }
 

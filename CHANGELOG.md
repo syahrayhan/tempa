@@ -8,6 +8,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- Type `@` in the composer to add another chat by its title, a project's folder or a model. A chat can also be dragged there from the sidebar.
+- Type `#` to pick a pull request of the repository. Its chip opens the pull request.
+- Type `:skill-name` to write a skill's instructions into the message.
+- "Copy link" for a chat; pasting the link in the composer adds that chat.
+- Connect Linear and Jira Cloud accounts in Settings → Source control, and choose the teams or projects each project shows. Keys are kept in the system keychain only.
+- Issues of Linear and Jira appear beside those of GitHub and GitLab: search, open, comment, edit and change their state.
+- Start a chat from a Linear or Jira issue, or link one to a chat by pasting its address.
+- The Welcome page shows the state of each agent, installs Claude Code, Codex and Antigravity, signs in, and offers "Set up all" and "Add to PATH". Open it again from Help, the command palette or Settings → About.
+- Bring in projects and their conversations from the histories of Claude Code, Codex and Pi. Their files are only read.
 - Agents can open web pages in tabs of Tempa's browser, read them, click, type and take screenshots (macOS). You see it happen, and "Take control" stops the agent until you release it. Values of password, card and one-time code fields are hidden from the agent, which gets no screenshot while the page shows one; fields in another site's frame are not covered. A page it drives can't open a file dialog. Settings → Browser → "Agent browser access" turns it off, also per project.
 - A tab an agent opens floats over the chat. Settings → Browser → "Auto-show floating preview" turns this off.
 - Stash what you typed with `Cmd+S` (`Ctrl+S` elsewhere), with its attachments, review comments and reply, and bring it back in any chat.

@@ -40,6 +40,7 @@ mod browser;
 mod check;
 mod ci_fix;
 mod cleanup;
+mod cli_path;
 mod compare;
 mod composer_text;
 mod conflicts;
@@ -53,6 +54,7 @@ mod file_copy;
 mod file_link;
 pub mod file_log;
 mod fork;
+mod history_import;
 mod history_swipe;
 mod import;
 mod interrupted;
@@ -121,6 +123,7 @@ mod theme_vscode;
 mod threads;
 mod tool_approvals;
 mod tour;
+mod trackers;
 mod turn;
 mod untrusted;
 mod usage;
@@ -151,6 +154,10 @@ pub use provider_instance::{
 pub use references::{ChatExcerpt, ChatReferencePreview, REFERENCE_DIVIDER};
 pub use secrets::EnvVar;
 pub use skills::{Skill, skill_instructions};
+pub use trackers::{
+    TrackerAccount, TrackerAction, TrackerBinding, TrackerCredential, TrackerIssue,
+    TrackerIssueDetail, TrackerKind, TrackerScope, TrackerState, jira_host, tracker_url_key,
+};
 
 pub use accounts::{
     MANAGED_PROVIDERS, MULTI_ACCOUNT_PROVIDERS, ProviderAccount, ProviderProfileUse, instances,
@@ -169,6 +176,7 @@ pub use cleanup::{
     CleanupCandidate, CleanupEntry, CleanupOutcome, CleanupPlan, CleanupReport, CleanupRules,
     CleanupScope, FolderUse, KeepWhen, LocalCommits, PrOf, ProjectCleanup, RemovalClaim,
 };
+pub use cli_path::CliPath;
 pub use compare::{
     CandidateStatus, CompareCandidate, Comparison, ComparisonPick, MAX_COMPARE_AGENTS,
     MIN_COMPARE_AGENTS,
@@ -187,6 +195,9 @@ pub use error::{Error, Result};
 pub use file_copy::copy_file_over;
 pub use file_link::{FileLink, is_web_link, parse_file_link};
 pub use fork::MergeBack;
+pub use history_import::{
+    FoundProject, HistoryHomes, HistoryScan, HistorySource, ImportReport, LeftOut,
+};
 pub use history_swipe::{
     HistorySwipe, SwipeDirection, SwipePhase, SwipeProgress, is_momentum_tail,
 };
