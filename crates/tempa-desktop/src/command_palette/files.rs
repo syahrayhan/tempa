@@ -220,7 +220,7 @@ impl CommandPaletteView {
                     return;
                 };
                 match files {
-                    Ok(files) => search.files = Some(Arc::new(files)),
+                    Ok((files, _)) => search.files = Some(Arc::new(files)),
                     Err(_) => search.files = Some(Arc::default()),
                 }
                 // Nothing was listed until now, so no highlighted row moves.
@@ -316,7 +316,7 @@ impl CommandPaletteView {
                         this.groups = groups;
                     }
                     Err(error) => {
-                        search.status = if regex && tempa_git::is_bad_pattern(&error) {
+                        search.status = if regex && tempa_git::pattern_error(&error).is_some() {
                             "Invalid regular expression".into()
                         } else {
                             "Couldn't search this folder. Try again.".into()

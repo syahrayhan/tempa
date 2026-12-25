@@ -2,7 +2,7 @@
 //! checkpoints.
 //!
 //! Everything shells out to the system `git` binary (no libgit2). Each call runs
-//! `git -C <dir> -c core.quotepath=off ...` with `GIT_TERMINAL_PROMPT=0` and `LC_ALL=C`,
+//! `git -C <dir> -c core.quotepath=off ...` with `GIT_TERMINAL_PROMPT=0` and `LC_ALL=C` (the content search reads letters as UTF-8),
 //! never through a shell, and with paths passed as separate arguments after `--` (and literal
 //! pathspecs). Failures are reported as [`Error`], carrying git's stderr. The API is
 //! synchronous; call it from a background executor.
@@ -81,8 +81,8 @@ pub use pr_detail::{
 pub use publish::{init_repository, publish_repository, scaffold_repository};
 pub use repo::{Repo, Worktree, repair_worktrees};
 pub use search::{
-    ContentMatches, ContentQuery, LineMatch, MAX_MATCHES, is_bad_pattern, list_files,
-    search_contents,
+    ContentMatches, ContentQuery, LineMatch, MAX_FILES, MAX_MATCHES, PatternError, list_files,
+    pattern_error, search_contents,
 };
 pub use spotlight::{SpotlightRecord, spotlight_off, spotlight_on};
 pub use sync::{
