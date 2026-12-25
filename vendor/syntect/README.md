@@ -1,0 +1,27 @@
+# syntect 5.3.0, patched
+
+A copy of [syntect](https://github.com/trishume/syntect) 5.3.0 (MIT, see
+`LICENSE.txt`), used through `[patch.crates-io]` in the workspace's `Cargo.toml`
+by Tempa and by GPUI Kit.
+
+## Why
+
+`ParseState::parse_line` of 5.3.0 never returns for some lines, such as
+`a /* c */` with the JavaScript syntax `two-face` ships. That would freeze the
+window, or lose a background thread for good.
+
+## What differs
+
+- `src/parsing/parser.rs`: the `set` guard of upstream's pull request
+  [#706](https://github.com/trishume/syntect/pull/706), plus a limit on matches
+  in a row that consume nothing, which ends every other loop.
+- `src/dumps.rs`: the syntaxes that come with syntect are left out, Tempa uses
+  the ones of `two-face`.
+- `Cargo.toml`: only the features Tempa builds.
+
+Compare with `diff -r` against the published 5.3.0 to check.
+
+## When to remove it
+
+When a released syntect has the guard and `two-face` ships syntaxes in its
+format. Upstream's main branch has both the guard and a new format.

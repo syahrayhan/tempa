@@ -1,6 +1,7 @@
 [workspace]
 resolver = "3"
 members = ["crates/*"]
+exclude = ["vendor"]
 # The mock agent binary lives in tempa-acp; building it by default keeps the
 # offline demo agent next to the app binary.
 default-members = ["crates/tempa-desktop", "crates/tempa-acp"]
@@ -30,6 +31,10 @@ async-channel = "2"
 log = "0.4"
 jiff = "1"
 tempfile = "3"
+
+# Released versions loop without end on ordinary JavaScript; see vendor/syntect/README.md.
+[patch.crates-io]
+syntect = { path = "vendor/syntect" }
 
 # Debug builds of the UI are unusably slow without optimizing the renderer.
 [profile.dev.package]
