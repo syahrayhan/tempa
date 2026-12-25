@@ -1757,7 +1757,11 @@ impl Render for Workspace {
                     .children(self.render_palette_overlay(palette_frame, window, cx))
                     // Over everything but dialogs, left of a native page.
                     .children(self.render_toasts(
-                        if browser && !floats { dock_w } else { px(0.) },
+                        if self.surface().is_some_and(Surface::is_native) && !floats {
+                            dock_w
+                        } else {
+                            px(0.)
+                        },
                         window,
                         cx,
                     )),

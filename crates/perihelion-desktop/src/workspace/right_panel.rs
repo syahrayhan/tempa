@@ -38,6 +38,16 @@ pub(super) enum Surface {
 }
 
 impl Surface {
+    /// Drawn by the system, above everything of ours.
+    pub(super) fn is_native(self) -> bool {
+        matches!(
+            self,
+            Self::Browser | Self::Device(_) | Self::AgentBrowser(_)
+        )
+    }
+}
+
+impl Surface {
     /// The surfaces a new tab can open, in the order they are offered.
     const OFFERED: [Self; 8] = [
         Self::Browser,

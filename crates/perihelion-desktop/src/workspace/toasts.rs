@@ -456,7 +456,7 @@ impl Workspace {
             self.toasts.hear(source, line.as_ref(), cx);
         }
         self.count_toasts(window, cx);
-        let native = matches!(self.surface(), Some(Surface::Browser | Surface::Device(_)));
+        let native = self.surface().is_some_and(Surface::is_native);
         // T3's browser view is part of its page and its toasts lie over it.
         // Ours is above everything, so only a toast that leaves by itself may
         // take its place for that long.
@@ -467,7 +467,10 @@ impl Workspace {
                 .any(|(_, toast, status)| {
                     *status != ToastTransitionStatus::Ending && toast.left.get().is_some()
                 });
-        self.toasts.over_page = native && self.chat_covered(window) && passing;
+        // A visual in full screen is such a view over the whole window.
+        let under = self.visuals.full.is_some() || native && self.chat_covered(window);
+        self.toasts.over_page = under && passing;
+        self.show_full_visual(!self.toasts.over_page, cx);
     }
 
     /// Settings and the sign-in panel of the Welcome screen.

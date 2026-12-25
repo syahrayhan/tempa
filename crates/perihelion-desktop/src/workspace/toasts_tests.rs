@@ -503,3 +503,39 @@ fn only_a_toast_that_goes_by_itself_hides_a_maximized_page(cx: &mut TestAppConte
     t.pass(cx, SECOND * 7);
     assert!(!t.over_page(cx));
 }
+
+#[gpui_kit::test]
+fn a_toast_is_not_left_under_a_native_view(cx: &mut TestAppContext) {
+    let t = Fixture::new(cx);
+    // A device docked beside the chat: the toast stands left of it.
+    t.open_panel(cx, Surface::Device(0), false);
+    t.say(cx, Some("First"));
+    t.pass(cx, SECOND);
+    let id = t.with(cx, |view, _, _| view.toasts.next);
+    let toast = t.draw(cx, |window, _| {
+        window
+            .find(SharedString::from(format!("toast-{id}")))
+            .bounds()
+    });
+    let dock = px(1200.) - toast.right();
+    assert!(dock > px(200.), "{dock:?}");
+
+    // A visual in full screen is a native page over the whole window.
+    let chat = t.chats[0].clone();
+    t.with(cx, |view, window, cx| {
+        view.focus_content(window, cx);
+        view.open_full_visual(chat, ItemId::generate(), "Page".into(), window, cx);
+    });
+    assert!(t.over_page(cx));
+    t.with(cx, |view, window, cx| view.close_full_visual(window, cx));
+    assert!(!t.over_page(cx));
+
+    // An agent's browser tab that fills the window.
+    let chat = t.chats[0].clone();
+    let slot = t.with(cx, |view, window, cx| {
+        view.close_right_panel(window, cx);
+        view.new_agent_tab(&chat, window, cx).unwrap()
+    });
+    t.open_panel(cx, Surface::AgentBrowser(slot), true);
+    assert!(t.over_page(cx));
+}

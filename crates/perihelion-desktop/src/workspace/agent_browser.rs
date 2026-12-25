@@ -692,7 +692,7 @@ impl Workspace {
             .collect()
     }
 
-    fn new_agent_tab(
+    pub(super) fn new_agent_tab(
         &mut self,
         chat: &ThreadId,
         window: &mut Window,
