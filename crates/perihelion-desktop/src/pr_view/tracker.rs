@@ -31,6 +31,9 @@ pub(super) struct Tracked {
     pub(super) issues: Vec<TrackerIssue>,
     pub(super) loading: bool,
     pub(super) error: Option<SharedString>,
+    /// Keeps the tracker read from answering.
+    #[cfg(test)]
+    pub(super) hold: bool,
     /// The issue beside the list, as its account and key.
     pub(super) shown: Option<(String, String)>,
     /// The shown issue, and others left with something typed in them.
@@ -46,6 +49,29 @@ struct Editing {
     /// What the tracker held when the edit started.
     was_title: String,
     was_body: String,
+    /// What the title box held for `was_title`: it drops tabs.
+    boxed_title: String,
+}
+
+impl Editing {
+    /// The title to send: the tracker's own while the box was not changed.
+    fn title(&self, cx: &App) -> String {
+        let typed = self.title.read(cx).value();
+        match *typed == self.boxed_title {
+            true => self.was_title.clone(),
+            false => typed.to_string(),
+        }
+    }
+
+    fn action(&self, cx: &App) -> TrackerAction {
+        let body = self.body.as_ref();
+        TrackerAction::Edit {
+            title: self.title(cx),
+            body: body.map(|body| body.read(cx).value().to_string()),
+            was_title: self.was_title.clone(),
+            was_body: self.was_body.clone(),
+        }
+    }
 }
 
 pub(super) struct Pane {
@@ -86,7 +112,7 @@ impl Pane {
         let typed = !value.trim().is_empty() && !self.was_posted(&value);
         typed
             || self.editing.as_ref().is_some_and(|editing| {
-                *editing.title.read(cx).value() != editing.was_title
+                editing.title(cx) != editing.was_title
                     || editing
                         .body
                         .as_ref()
@@ -101,12 +127,15 @@ impl Pane {
         let Some(editing) = &mut self.editing else {
             return;
         };
-        let same = *editing.title.read(cx).value() == title
+        let same = editing.title(cx) == title
             && (editing.body.as_ref().zip(body.as_ref()))
                 .is_none_or(|(input, sent)| *input.read(cx).value() == *sent);
         if same {
             self.editing = None;
             return;
+        }
+        if title != editing.was_title {
+            editing.boxed_title.clone_from(&title);
         }
         // The next save starts from what the tracker holds now.
         let held = self.detail.as_ref();
@@ -271,7 +300,9 @@ impl PrView {
             text.update(cx, |state, cx| state.set_value(body, window, cx));
             text
         });
+        let boxed_title = name.read(cx).value().to_string();
         pane.editing = Some(Editing {
+            boxed_title,
             title: name,
             body: text,
             was_title: detail.info.title.clone(),
@@ -399,9 +430,12 @@ impl PrView {
             .children(error.map(|e| div().text_sm().text_color(cx.theme().danger).child(e)));
         let Some(detail) = detail else {
             let text = if busy { "Loading issue\u{2026}" } else { "" };
+            let column = column.child(div().text_sm().text_color(muted).child(text));
+            // A save whose read failed keeps what was typed since on screen.
+            let boxes = editing.map(|editing| self.edit_boxes(&editing, busy, cx));
             return Some(
                 column
-                    .child(div().text_sm().text_color(muted).child(text))
+                    .children(boxes.into_iter().flatten())
                     .into_any_element(),
             );
         };
@@ -431,57 +465,9 @@ impl PrView {
                 ),
             );
         }
-        if let Some(Editing {
-            title: name,
-            body: text,
-            was_title,
-            was_body,
-        }) = editing
-        {
-            let newer = detail.body != was_body;
-            column = column.child(Input::new(&name).id("tracker-title"));
-            column = match &text {
-                Some(text) => column.child(Textarea::new(text)),
-                None => column.child(div().text_xs().text_color(muted).child(
-                    "This description has formatting Perihelion can't write back, so only the title changes here.",
-                )),
-            };
-            column = column.child(
-                h_flex()
-                    .gap_2()
-                    .child(
-                        Button::new("tracker-issue-save")
-                            .primary()
-                            .xsmall()
-                            .label("Save")
-                            .accessibility_label("Save")
-                            .disabled(busy)
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                let title = name.read(cx).value().to_string();
-                                let body = text.as_ref().map(|t| t.read(cx).value().to_string());
-                                let edit = TrackerAction::Edit {
-                                    title,
-                                    body,
-                                    was_title: was_title.clone(),
-                                    was_body: was_body.clone(),
-                                };
-                                this.change_tracker_issue(Some(edit), cx);
-                            })),
-                    )
-                    .child(
-                        Button::new("tracker-issue-cancel")
-                            .ghost()
-                            .xsmall()
-                            .label("Cancel")
-                            .accessibility_label("Cancel")
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                if let Some(pane) = this.shown_tracker_pane() {
-                                    pane.editing = None;
-                                }
-                                cx.notify();
-                            })),
-                    ),
-            );
+        if let Some(editing) = editing {
+            let newer = detail.body != editing.was_body;
+            column = column.children(self.edit_boxes(&editing, busy, cx));
             // Changed by someone else: shown under the boxes, which keep what was typed.
             if newer {
                 let now = format!("Description now in {}:", info.kind.name());
@@ -558,6 +544,56 @@ impl PrView {
                 })
                 .into_any_element(),
         )
+    }
+
+    /// The boxes of an edit with Save and Cancel.
+    fn edit_boxes(&self, editing: &Editing, busy: bool, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let muted = cx.theme().muted_foreground;
+        let text = match &editing.body {
+            Some(text) => Textarea::new(text).into_any_element(),
+            None => div()
+                .text_xs()
+                .text_color(muted)
+                .child(
+                    "This description has formatting Perihelion can't write back, so only the title changes here.",
+                )
+                .into_any_element(),
+        };
+        let sent = editing.clone();
+        let buttons = h_flex()
+            .gap_2()
+            .child(
+                Button::new("tracker-issue-save")
+                    .primary()
+                    .xsmall()
+                    .label("Save")
+                    .accessibility_label("Save")
+                    .disabled(busy)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        let edit = sent.action(cx);
+                        this.change_tracker_issue(Some(edit), cx);
+                    })),
+            )
+            .child(
+                Button::new("tracker-issue-cancel")
+                    .ghost()
+                    .xsmall()
+                    .label("Cancel")
+                    .accessibility_label("Cancel")
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        if let Some(pane) = this.shown_tracker_pane() {
+                            pane.editing = None;
+                        }
+                        cx.notify();
+                    })),
+            );
+        vec![
+            Input::new(&editing.title)
+                .id("tracker-title")
+                .into_any_element(),
+            text,
+            buttons.into_any_element(),
+        ]
     }
 
     fn tracker_actions(
@@ -834,6 +870,56 @@ mod tests {
                 // A repository issue takes the column back.
                 view.show_issue(None, 3, window, cx);
                 assert!(view.tracked.shown.is_none() && view.has_unsaved_text(cx));
+            });
+        })
+        .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn boxes_typed_into_stay_when_the_read_after_a_save_fails(cx: &mut TestAppContext) {
+        let (view, window, _data) = open(cx);
+        cx.update_window(window.into(), |_, window, app| {
+            view.update(app, |view, cx| {
+                view.set_layout(PrLayout::Page, cx);
+                view.show_tracker_issue("a".into(), "OPS-3".into(), window, cx);
+                view.shown_tracker_pane().unwrap().detail = Some(read("old"));
+                view.start_tracker_edit(window, cx);
+                let pane = view.shown_tracker_pane().unwrap();
+                let of = pane.comment.entity_id();
+                let editing = pane.editing.clone().unwrap();
+                let edit = editing.action(cx);
+                let text = editing.body.unwrap();
+                text.update(cx, |s, cx| s.set_value("more", window, cx));
+                view.tracker_answered(of, Some(edit), Ok(()), Err("offline".into()), cx);
+            });
+            window.render_frame(app);
+            assert!(window.try_find("tracker-issue-save").is_some());
+        })
+        .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn a_title_the_box_cannot_hold_is_not_rewritten(cx: &mut TestAppContext) {
+        let (view, window, _data) = open(cx);
+        cx.update_window(window.into(), |_, window, app| {
+            view.update(app, |view, cx| {
+                view.show_tracker_issue("a".into(), "OPS-3".into(), window, cx);
+                let mut detail = read("old");
+                detail.info.title = "Printer\tjams".into();
+                view.shown_tracker_pane().unwrap().detail = Some(detail);
+                view.start_tracker_edit(window, cx);
+                assert!(!view.has_unsaved_text(cx));
+                let editing = view.shown_tracker_pane().unwrap().editing.clone().unwrap();
+                let TrackerAction::Edit {
+                    title, was_title, ..
+                } = editing.action(cx)
+                else {
+                    unreachable!()
+                };
+                assert_eq!(
+                    (title.as_str(), was_title.as_str()),
+                    ("Printer\tjams", "Printer\tjams")
+                );
             });
         })
         .unwrap();

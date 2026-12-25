@@ -491,3 +491,46 @@ fn a_key_given_up_on_while_it_is_checked_is_not_saved() {
     );
     assert!(f.engine.tracker_accounts().unwrap().is_empty());
 }
+
+#[test]
+fn a_key_given_up_on_while_it_is_saved_is_not_kept() {
+    let f = fixture();
+    fake(vec![viewer("u1")]);
+    let credential = key_only(KEY);
+    crate::secrets::tests::DURING_WRITE.set(Some(credential.cancelled.clone()));
+    let error = f
+        .engine
+        .connect_tracker(TrackerKind::Linear, &credential, None)
+        .unwrap_err();
+    crate::secrets::tests::DURING_WRITE.set(None);
+    assert!(error.to_string().contains("cancelled"), "{error}");
+    assert!(f.engine.tracker_accounts().unwrap().is_empty());
+    assert_eq!(f.engine.fake_secret_count(), 0);
+}
+
+#[test]
+fn an_edit_the_tracker_already_holds_counts_as_saved() {
+    let f = fixture();
+    let requests = fake(vec![
+        ok(json!({"accountId":"a1","displayName":"Kim"})),
+        ok(json!({"key":"OPS-3","fields":{"summary":"Printer jams",
+            "description": adf::from_markdown("* one"),
+            "status":{"name":"Open","statusCategory":{"key":"new"}}}})),
+        ok(json!({"comments":[]})),
+    ]);
+    let account = f
+        .engine
+        .connect_tracker(TrackerKind::Jira, &jira_credential(), None)
+        .unwrap();
+    let edit = TrackerAction::Edit {
+        title: "Printer jams".into(),
+        body: Some("* one".into()),
+        was_title: "Printer".into(),
+        was_body: "It jams.".into(),
+    };
+    f.engine
+        .change_tracker_issue(&account.id, "OPS-3", &edit)
+        .unwrap();
+    // The two reads and the account; nothing was written.
+    assert_eq!(requests.lock().unwrap().len(), 3);
+}

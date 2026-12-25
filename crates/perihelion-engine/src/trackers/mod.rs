@@ -372,6 +372,11 @@ impl Engine {
             ..EnvVar::default()
         };
         let secret = self.store_vars(&scope, VarKind::Env, &before, vec![token])?;
+        // Writing may wait for the user (a keychain prompt), who can give up meanwhile.
+        if old.is_none() && credential.cancelled.load(Ordering::SeqCst) {
+            self.drop_secrets(&scope, &secret, &before);
+            return Err(invalid("Connecting was cancelled."));
+        }
         let account = TrackerAccount {
             id,
             kind,
@@ -512,23 +517,33 @@ impl Engine {
     }
 
     /// Reads issue `key` again and refuses an edit that would overwrite a newer one.
-    fn check_tracker_edit(&self, account: &str, key: &str, action: &TrackerAction) -> Result<()> {
+    /// True when the tracker already holds what is being sent: an earlier save whose
+    /// answer was lost, so there is nothing left to write.
+    fn check_tracker_edit(&self, account: &str, key: &str, action: &TrackerAction) -> Result<bool> {
         let TrackerAction::Edit {
+            title,
             body,
             was_title,
             was_body,
-            ..
         } = action
         else {
-            return Ok(());
+            return Ok(false);
         };
         let now = self.tracker_issue(account, key)?;
+        let jira = now.info.kind == TrackerKind::Jira;
+        // Jira hands Markdown back in its own words.
+        let holds = |sent: &String| {
+            now.body == *sent || jira && now.body == adf::to_markdown(&adf::from_markdown(sent))
+        };
         let why = if now.info.title != *was_title || now.body != *was_body {
+            if now.info.title == *title && body.as_ref().is_none_or(holds) {
+                return Ok(true);
+            }
             "This issue was changed since you started editing"
         } else if body.is_some() && !now.body_editable {
             "The description now has formatting Perihelion can't write back"
         } else {
-            return Ok(());
+            return Ok(false);
         };
         Err(invalid(format!(
             "{why}, so nothing was saved. Copy what you want to keep, then Cancel and Edit again."
@@ -552,7 +567,9 @@ impl Engine {
             }
             _ => {}
         }
-        self.check_tracker_edit(account, &key, action)?;
+        if self.check_tracker_edit(account, &key, action)? {
+            return Ok(());
+        }
         self.with_tracker(account, |account, secret| match account.kind {
             TrackerKind::Linear => linear::change(secret, &key, action),
             TrackerKind::Jira => jira::change(&site_of(account, secret), &key, action),

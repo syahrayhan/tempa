@@ -122,6 +122,18 @@ impl PrView {
         cx.notify();
     }
 
+    fn show_issue_state(&mut self, state: IssueState, cx: &mut Context<Self>) {
+        if self.issue_state != state {
+            // Rows of the other state would stay under a failed read.
+            self.issues.clear();
+            self.tracked.issues.clear();
+            self.issues_error = None;
+            self.tracked.error = None;
+        }
+        self.issue_state = state;
+        self.load_issues(cx);
+    }
+
     pub(super) fn load_issues(&mut self, cx: &mut Context<Self>) {
         self.issues_revision += 1;
         let revision = self.issues_revision;
@@ -133,9 +145,15 @@ impl PrView {
         if let Some(project) = self.tracked.project.clone() {
             self.tracked.loading = true;
             let (engine, query) = (self.engine.clone(), query.clone());
+            #[cfg(test)]
+            let hold = self.tracked.hold;
             cx.spawn(async move |this, cx| {
                 let tracked = cx
                     .background_spawn(async move {
+                        #[cfg(test)]
+                        if hold {
+                            std::future::pending::<()>().await;
+                        }
                         engine.tracker_issues(&project, state, &query, ISSUE_LIMIT)
                     })
                     .await;
@@ -344,10 +362,7 @@ impl PrView {
                     .label(label)
                     .accessibility_label(format!("{label} issues"))
                     .selected(self.issue_state == state)
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.issue_state = state;
-                        this.load_issues(cx);
-                    }))
+                    .on_click(cx.listener(move |this, _, _, cx| this.show_issue_state(state, cx)))
             })))
             .into_any_element()
     }
@@ -673,7 +688,42 @@ fn badge(text: &str, fg: Hsla, bg: Hsla) -> AnyElement {
 
 #[cfg(test)]
 mod tests {
+    use super::super::tests::open;
     use super::*;
+    use gpui_kit::TestAppContext;
+    use perihelion_core::ProjectId;
+
+    #[gpui_kit::test]
+    fn the_repositorys_issues_do_not_wait_for_a_tracker(cx: &mut TestAppContext) {
+        let (view, _window, _data) = open(cx);
+        view.update(cx, |view, cx| {
+            view.set_project(ProjectId::from("p"));
+            view.tracked.hold = true;
+            view.load_issues(cx);
+        });
+        cx.run_until_parked();
+        view.update(cx, |view, _| {
+            assert!(view.issues_loaded && !view.issues_loading);
+            assert!(view.tracked.loading);
+        });
+    }
+
+    #[gpui_kit::test]
+    fn another_state_starts_without_the_rows_of_the_last(cx: &mut TestAppContext) {
+        let (view, _window, _data) = open(cx);
+        view.update(cx, |view, cx| {
+            view.issues = vec![perihelion_git::IssueInfo {
+                host: PrHost::GitHub,
+                number: 1,
+                title: "Old".into(),
+                url: String::new(),
+                labels: Vec::new(),
+                body: String::new(),
+            }];
+            view.show_issue_state(IssueState::Closed, cx);
+            assert!(view.issues.is_empty());
+        });
+    }
 
     #[test]
     fn host_labels_and_support() {
