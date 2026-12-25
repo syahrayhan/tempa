@@ -35,6 +35,7 @@ mod publish;
 mod repo;
 mod spotlight;
 mod sync;
+mod writing;
 
 pub use branch::{
     BranchInfo, checkout_branch, comparison_refs, create_branch, is_protected_branch,
@@ -63,7 +64,7 @@ pub use commit::{
 };
 pub use error::{Error, Result};
 pub use feedback::{FeedbackItem, FeedbackKind, parse_github_feedback, pr_feedback};
-pub use git::{cancellable, is_git_available, is_ignored};
+pub use git::{cancellable, is_git_available, is_ignored, run_with_input};
 pub use issues::{IssueInfo, list_open_issues, parse_github_issue_list, parse_gitlab_issue_list};
 pub use log::{COMMIT_LIMIT, CommitInfo, branch_commits, commit_diff};
 pub use patch::{
@@ -93,4 +94,8 @@ pub use spotlight::{SpotlightRecord, spotlight_off, spotlight_on};
 pub use sync::{
     BaseMerge, conflicted_files, files_with_conflict_markers, finish_merge, merge_base_in,
     merge_in_progress,
+};
+pub use writing::{
+    ChangeContext, commit_context, is_secret_path, pull_request_template, range_context,
+    recent_commit_subjects, rename_unpushed_branch, unpushed,
 };

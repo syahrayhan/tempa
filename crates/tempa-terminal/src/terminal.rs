@@ -467,6 +467,20 @@ impl Terminal {
         self.inner.alive.load(Ordering::SeqCst)
     }
 
+    /// Whether the shell runs a program right now, not only shows its prompt.
+    pub fn runs_program(&self) -> bool {
+        #[cfg(unix)]
+        {
+            let front = lock(&self.inner.master).process_group_leader();
+            self.is_alive()
+                && front.is_some_and(|front| u32::try_from(front).ok() != self.inner.pid)
+        }
+        // shortcut: Windows has no foreground process to ask for, so nothing
+        // counts as running there; look for child processes when it matters.
+        #[cfg(not(unix))]
+        false
+    }
+
     /// Whether the application enabled application cursor keys (DECCKM).
     /// Pass the result to [`encode_key`](crate::encode_key).
     pub fn app_cursor_mode(&self) -> bool {

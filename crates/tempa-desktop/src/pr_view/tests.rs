@@ -408,6 +408,26 @@ fn a_new_pull_request_is_locked_while_it_is_created(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn the_create_form_offers_generate_and_create_stops_it(cx: &mut TestAppContext) {
+    let (view, window, _data) = open(cx);
+    update(window, cx, |window, app| {
+        let writer = crate::writer::Writer::new(&view.read(app).engine, &"chat".into());
+        view.update(app, |view, cx| view.set_writer(writer, cx));
+        deliver(&view, loaded(Load::Missing, None), app);
+        window.render_frame(app);
+        assert!(window.try_find("pr-write").is_some());
+        let cancel: Arc<AtomicBool> = Arc::default();
+        view.update(app, |view, cx| {
+            view.generating = Some(cancel.clone());
+            view.type_title("Add a line", window, cx);
+        });
+        window.render_frame(app);
+        window.click("pr-create", app);
+        assert!(cancel.load(Ordering::Relaxed));
+    });
+}
+
+#[gpui_kit::test]
 fn only_the_comment_that_was_sent_is_cleared(cx: &mut TestAppContext) {
     let (view, window, _data) = open(cx);
     update(window, cx, |window, app| {

@@ -22,11 +22,14 @@ mod summary;
 #[cfg(test)]
 mod tests;
 mod timeline;
+mod writing;
 
 use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::rc::Rc;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use gpui_kit::component::{
@@ -51,6 +54,7 @@ use time::OffsetDateTime;
 
 use crate::review_view::{ANOTHER_GIT_STEP, git_busy, release_git};
 use crate::theme;
+use crate::writer::{Writer, confirm_replace};
 use confirm::{ARMED_FOR, Confirm, ConfirmKey};
 
 /// How long after an unknown merge state the pull request is read again, and how often at most.
@@ -233,6 +237,10 @@ pub struct PrView {
     form_open: bool,
     title_input: Entity<InputState>,
     body_input: Entity<TextareaState>,
+    /// Writes the form's text; `None` while that is off.
+    writer: Option<Writer>,
+    /// Stops the text "Generate" is writing.
+    generating: Option<Arc<AtomicBool>>,
     draft: bool,
     creating: bool,
     /// Outcome of the last action: `(about which PR, is_error, text)`.
@@ -417,6 +425,8 @@ impl PrView {
             form_open: false,
             title_input,
             body_input,
+            writer: None,
+            generating: None,
             draft: false,
             creating: false,
             status: None,
@@ -482,6 +492,7 @@ impl PrView {
     /// Whether dropping this view would lose something the user typed or a step it runs.
     pub(crate) fn holds_state(&self, cx: &App) -> bool {
         self.creating
+            || self.generating.is_some()
             || self.pending.is_some()
             || self.checking_out.is_some()
             || !self.editors.is_empty()

@@ -1,7 +1,9 @@
 //! Shared motion that does not delay input, focus or layout.
 
 mod row;
+mod slide;
 pub(crate) use row::Row;
+pub(crate) use slide::{MAX_PANEL_MS, Slide, panel_time};
 
 use std::{
     cell::Cell,
@@ -19,7 +21,7 @@ use gpui_kit::{
         dialog::{AlertDialog, DialogEntrance, DialogId},
         menu::DropdownMenu,
     },
-    div, fill, point, px, size,
+    div, fill, point, px, relative, size,
 };
 
 const PRESS: Duration = Duration::from_millis(40);
@@ -386,6 +388,7 @@ impl Button {
     forward!(label(value: impl Into<SharedString>));
     forward!(outline());
     forward!(toggled(value: bool));
+    forward!(track_focus(value: &gpui_kit::FocusHandle));
     forward!(tooltip(value: impl Into<SharedString>));
 }
 

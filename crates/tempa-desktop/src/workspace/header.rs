@@ -63,7 +63,7 @@ impl Workspace {
             .toggled(self.sidebar_open)
             .accessibility_label("Toggle sidebar")
             .tooltip_with_action("Toggle sidebar", &ToggleSidebar, Some(KEY_CONTEXT))
-            .on_click(cx.listener(|this, _, _, cx| this.toggle_sidebar(cx)))
+            .on_click(cx.listener(|this, _, window, cx| this.toggle_sidebar(window, cx)))
     }
 
     fn history_buttons(&self, cx: &mut Context<Self>) -> Div {

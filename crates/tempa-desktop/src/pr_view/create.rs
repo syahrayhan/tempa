@@ -181,6 +181,25 @@ impl PrView {
                     )
                     .child(div().text_sm().child("Draft"))
                     .child(div().flex_1())
+                    .when(self.writer.is_some(), |this| {
+                        let writing = self.generating.is_some();
+                        this.child(
+                            Button::new("pr-write")
+                                .ghost()
+                                .small()
+                                .label(if writing { "Cancel" } else { "Generate" })
+                                .accessibility_label(if writing {
+                                    "Cancel writing the pull request"
+                                } else {
+                                    "Generate a title and description"
+                                })
+                                .tooltip("Write the title and description from the branch")
+                                .disabled(creating)
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.generate_text(window, cx)
+                                })),
+                        )
+                    })
                     .child(
                         Button::new("pr-create")
                             .primary()
@@ -218,6 +237,8 @@ impl PrView {
             cx.notify();
             return;
         }
+        // What "Generate" still writes is not what goes out.
+        self.stop_generating();
         self.creating = true;
         self.status = None;
         // Detached: the folder is freed even when this view is gone.

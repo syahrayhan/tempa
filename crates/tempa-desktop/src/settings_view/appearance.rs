@@ -1534,12 +1534,15 @@ impl SettingsView {
             None,
             card(
                 &look,
-                vec![setting_row(
-                    &look,
-                    "Reduced motion",
-                    Some("Use your system setting or reduce animations in Tempa only.".into()),
-                    motion,
-                )],
+                vec![
+                    setting_row(
+                        &look,
+                        "Reduced motion",
+                        Some("Use your system setting or reduce animations in Tempa only.".into()),
+                        motion,
+                    ),
+                    self.render_panel_animations(&look, cx),
+                ],
             ),
         );
 

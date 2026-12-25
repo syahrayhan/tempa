@@ -225,15 +225,14 @@ impl Engine {
                 }
             }
         }
-        if let Ok(mut thread) = self.thread_of(thread_id)
-            && thread.status == ThreadStatus::Running
-        {
-            thread.status = match before {
-                ThreadStatus::Running | ThreadStatus::NeedsApproval => ThreadStatus::Idle,
-                other => other,
-            };
-            let _ = store.update_thread(&thread);
-        }
+        let _ = store.modify_thread(thread_id, |thread| {
+            if thread.status == ThreadStatus::Running {
+                thread.status = match before {
+                    ThreadStatus::Running | ThreadStatus::NeedsApproval => ThreadStatus::Idle,
+                    other => other,
+                };
+            }
+        });
     }
 
     fn begin_turn_inner(
@@ -295,10 +294,11 @@ impl Engine {
             finished_at: None,
         };
         store.insert_run(&run)?;
-        thread.status = ThreadStatus::Running;
-        thread.active_session_id = Some(session.id.clone());
-        thread.updated_at = started;
-        store.update_thread(&thread)?;
+        thread = store.modify_thread(thread_id, |thread| {
+            thread.status = ThreadStatus::Running;
+            thread.active_session_id = Some(session.id.clone());
+            thread.updated_at = started;
+        })?;
 
         let mut new_items = Vec::new();
         let reply = context.reply_to.clone();

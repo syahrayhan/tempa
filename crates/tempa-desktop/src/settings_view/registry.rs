@@ -361,6 +361,7 @@ impl SettingsView {
             });
             let observed = cx.observe(&view, |_, _, cx| cx.notify());
             self.show_auth_terminal = false;
+            self.page.reveal_sign_in();
             self.auth_terminal_target = None;
             self.auth_terminal = Some(super::AuthTerminal {
                 label: method.name.clone().into(),
@@ -373,10 +374,10 @@ impl SettingsView {
                 _profile_use: None,
             });
             let note = if dropped.is_empty() {
-                format!("Finish {} in the terminal below.", method.name)
+                format!("Finish {} in the sign-in terminal.", method.name)
             } else {
                 format!(
-                    "Finish {} in the terminal below. Left out for safety: {}.",
+                    "Finish {} in the sign-in terminal. Left out for safety: {}.",
                     method.name,
                     dropped.join(", ")
                 )
@@ -451,18 +452,15 @@ impl SettingsView {
 
         let header = h_flex()
             .gap_2()
+            .flex_wrap()
             .items_center()
             .child(
-                v_flex()
+                div()
                     .flex_1()
                     .min_w_0()
-                    .child(div().text_sm().font_medium().child("ACP Registry"))
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(muted)
-                            .child("Agents published on the open ACP Registry. Add one and it shows up next to the built-in agents."),
-                    ),
+                    .text_xs()
+                    .text_color(muted)
+                    .child("Agents published on the open ACP Registry. Add one and it shows up next to the built-in agents."),
             )
             .child(div().text_xs().text_color(muted).child(summary))
             .child(
@@ -513,7 +511,7 @@ impl SettingsView {
             .into_any_element()
     }
 
-    fn render_registry_row(
+    pub(super) fn render_registry_row(
         &self,
         entry: &RegistryEntry,
         look: &Look,
