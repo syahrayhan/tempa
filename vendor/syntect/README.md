@@ -14,7 +14,10 @@ window, or lose a background thread for good.
 
 - `src/parsing/parser.rs`: the `set` guard of upstream's pull request
   [#706](https://github.com/trishume/syntect/pull/706), plus a limit on matches
-  in a row that consume nothing, which ends every other loop.
+  at one place that consume nothing, which ends every other loop.
+- `src/parsing/regex.rs`: `without_compiling`, for the UI thread: it parses only
+  with patterns that are compiled already. Compiling one happens on first use and
+  takes up to a tenth of a second.
 - `src/dumps.rs`: the syntaxes that come with syntect are left out, Tempa uses
   the ones of `two-face`.
 - `Cargo.toml`: only the features Tempa builds.
