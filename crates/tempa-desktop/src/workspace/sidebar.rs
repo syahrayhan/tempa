@@ -1587,6 +1587,7 @@ impl Workspace {
         let (rename_owner, rename_id) = (owner.clone(), thread_id.clone());
         let (title_owner, title_id) = (owner.clone(), thread_id.clone());
         let copy_id = thread_id.to_string();
+        let (link_owner, link_id) = (owner.clone(), thread_id.clone());
         let (fork_owner, fork_id) = (owner.clone(), thread_id.clone());
         let (split_owner, split_id) = (owner.clone(), thread_id.clone());
         let (archive_owner, archive_id) = (owner.clone(), thread_id.clone());
@@ -1670,6 +1671,13 @@ impl Workspace {
         } else {
             menu
         };
+        let menu = menu.item(
+            context_menu::command("Link pull request or issue…").on_click(move |_, window, cx| {
+                let _ = link_owner.update(cx, |this, cx| {
+                    this.open_link_dialog(link_id.clone(), window, cx)
+                });
+            }),
+        );
         menu.separator()
             .item(
                 context_menu::command("Archive thread").on_click(move |_, window, cx| {

@@ -2,40 +2,49 @@
 
 use super::*;
 use tempa_core::TimestampMs;
+use tempa_engine::resume_at;
 
 /// The message sent once the limit lifts.
 pub(super) const RESUME_PROMPT: &str =
     "Continue where you left off. The usage limit that stopped you has reset.";
-/// Wait when the provider gave no reset time; doubles on each retry.
-const FIRST_WAIT_MS: i64 = 15 * 60_000;
-/// Longest wait between tries.
-const MAX_WAIT_MS: i64 = 2 * 60 * 60_000;
-/// Margin after a stated reset time, for clocks that disagree a little.
-const RESET_MARGIN_MS: i64 = 60_000;
-/// Tries before Tempa leaves it to the user.
-pub(super) const MAX_RESUMES: u32 = 6;
 
-/// A thread waiting to continue after a limit.
+/// A chat stopped on a limit.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct PendingResume {
-    /// When Tempa sends the message.
-    pub at: TimestampMs,
-    /// Tries so far, from 0.
-    pub attempt: u32,
+    /// When Tempa sends the message; `None` while it waits for the user.
+    pub at: Option<TimestampMs>,
+    /// When the provider said the limit lifts, if it said.
+    pub resets_at: Option<TimestampMs>,
+    /// The retry wait used so far, when the provider gave no reset time.
+    pub retry: usize,
+    /// Stops that followed each other with no finished turn between them.
+    pub tries: usize,
     /// What the agent said, for the card.
     pub message: String,
     /// The message went into the queue; the card hides.
     pub fired: bool,
 }
 
-/// How long to wait before try number `attempt` (from 0).
-pub(super) fn resume_delay(resets_at: Option<TimestampMs>, now: TimestampMs, attempt: u32) -> i64 {
-    match resets_at {
-        Some(at) => (at - now).max(0) + RESET_MARGIN_MS,
-        None => FIRST_WAIT_MS
-            .saturating_mul(1_i64 << attempt.min(16))
-            .min(MAX_WAIT_MS),
-    }
+/// Tries in a row before Tempa leaves it to the user: a provider that keeps
+/// naming a short wait would otherwise be asked for ever.
+const MAX_TRIES: usize = 6;
+
+/// The longest the timer sleeps before it looks at the wall clock again, which
+/// runs on while the machine sleeps.
+const CLOCK_CHECK_MS: u64 = 30_000;
+
+/// How long the timer sleeps next: never past a look at the wall clock, and
+/// not at all once the time has come.
+fn next_step(left: u64, now: TimestampMs, at: TimestampMs) -> Option<u64> {
+    (left > 0 && now < at).then(|| left.min(CLOCK_CHECK_MS))
+}
+
+/// The retry wait a new stop starts from: the next one when the try Tempa
+/// just made came back without a reset time, else the first.
+fn next_retry(previous: Option<&PendingResume>) -> usize {
+    previous
+        .filter(|previous| previous.fired && previous.resets_at.is_none())
+        .map_or(0, |previous| previous.retry + 1)
 }
 
 /// "in 3 minutes", "in about 2 hours", for the card.
@@ -49,8 +58,9 @@ pub(super) fn wait_label(ms: i64) -> String {
 }
 
 impl Workspace {
-    /// After a turn ends: plans a resume when it stopped on a limit. Returns
-    /// whether it did stop on one, so the after-turn check can skip it.
+    /// After a turn ends: notes a stop on a limit, and plans the resume when
+    /// the setting asks for it. Returns whether it did stop on one, so the
+    /// after-turn check can skip it.
     pub(super) fn handle_usage_limit(
         &mut self,
         thread_id: &ThreadId,
@@ -64,70 +74,93 @@ impl Workspace {
             }
         };
         let Some(hit) = hit else {
+            // A try that failed before it could work is offered again.
+            let failed = matches!(
+                self.engine.store().latest_run(thread_id),
+                Ok(Some(run)) if run.status == tempa_core::RunStatus::Failed
+            );
+            if failed && self.resume_failed(thread_id, cx) {
+                return true;
+            }
             // A turn that got through ends the retries.
             self.resumes.remove(thread_id);
             return false;
         };
         // Waiting follow-ups would only hit the same limit.
         self.queue.pause(thread_id.clone());
-        if !self.settings.resume_after_limit {
-            self.notify_thread(
-                thread_id,
-                NoticeKind::Failed,
-                "stopped on a usage limit",
-                cx,
-            );
-            return true;
-        }
-        let attempt = self
+        let now = now_ms();
+        let resets_at = hit.resets_at.filter(|at| *at > now);
+        let retry = next_retry(self.resumes.get(thread_id));
+        let tries = self
             .resumes
             .get(thread_id)
-            .map_or(0, |previous| previous.attempt + 1);
-        if attempt >= MAX_RESUMES {
-            self.resumes.remove(thread_id);
-            self.notify_thread(
-                thread_id,
-                NoticeKind::Failed,
-                "is still stopped on a usage limit",
-                cx,
-            );
-            self.notice = Some(
-                format!(
-                    "Tempa tried to continue {MAX_RESUMES} times; the limit hasn't lifted yet."
-                )
-                .into(),
-            );
-            cx.notify();
-            return true;
-        }
-        let now = now_ms();
-        let delay = resume_delay(hit.resets_at, now, attempt);
-        let at = now + delay;
+            .filter(|previous| previous.fired)
+            .map_or(0, |previous| previous.tries + 1);
+        let at = (self.settings.resume_after_limit && tries < MAX_TRIES)
+            .then(|| resume_at(resets_at, now, retry))
+            .flatten();
         self.resumes.insert(
             thread_id.clone(),
             PendingResume {
-                at,
-                attempt,
+                at: None,
+                resets_at,
+                retry,
+                tries,
                 message: hit.message,
                 fired: false,
             },
         );
-        self.notify_thread(
-            thread_id,
-            NoticeKind::Other,
-            &format!("hit a usage limit; Tempa continues {}", wait_label(delay)),
-            cx,
-        );
+        if self.settings.snooze_until_limit_reset
+            && let Some(resets_at) = resets_at
+        {
+            match self
+                .engine
+                .snooze_thread(thread_id.as_str(), Some(resets_at))
+            {
+                Ok(settings) => self.settings = settings,
+                Err(error) => self.fail("Couldn't snooze the thread", error),
+            }
+        }
+        let said = match at {
+            Some(at) => {
+                self.schedule_resume(thread_id, at, cx);
+                format!(
+                    "hit a usage limit; Tempa continues {}",
+                    wait_label(at - now)
+                )
+            }
+            None => "stopped on a usage limit".to_owned(),
+        };
+        self.notify_thread(thread_id, NoticeKind::Failed, &said, cx);
+        cx.notify();
+        true
+    }
+
+    /// Plans the resume of a stopped chat at `at`.
+    pub(super) fn schedule_resume(
+        &mut self,
+        thread_id: &ThreadId,
+        at: TimestampMs,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(resume) = self.resumes.get_mut(thread_id) else {
+            return;
+        };
+        resume.at = Some(at);
+        let delay = (at - now_ms()).max(0) as u64;
         let id = thread_id.clone();
         cx.spawn(async move |this, cx| {
-            cx.background_executor()
-                .timer(Duration::from_millis(delay as u64))
-                .await;
+            let mut left = delay;
+            while let Some(step) = next_step(left, now_ms(), at) {
+                cx.background_executor()
+                    .timer(Duration::from_millis(step))
+                    .await;
+                left -= step;
+            }
             let _ = this.update(cx, |this, cx| this.resume_after_limit(&id, Some(at), cx));
         })
         .detach();
         cx.notify();
-        true
     }
 
     /// Sends the resume message now, or when `planned` is given, only if
@@ -141,41 +174,104 @@ impl Workspace {
         let Some(resume) = self.resumes.get_mut(thread_id) else {
             return;
         };
-        if resume.fired || planned.is_some_and(|at| at != resume.at) {
+        if resume.fired || planned.is_some_and(|at| resume.at != Some(at)) {
             return;
         }
         resume.fired = true;
-        let id = self
-            .queue
-            .push(thread_id.clone(), RESUME_PROMPT.to_string());
-        self.queue.move_to_front(id);
-        self.queue.resume(thread_id);
-        let on_screen = self
-            .open
-            .as_ref()
-            .is_some_and(|open| open.thread.id == *thread_id);
-        if on_screen {
-            self.dispatch_queued_soon(cx);
+        // Starting a turn needs the window, which a timer does not have.
+        let handle = self.window_handle;
+        let this = cx.entity();
+        let id = thread_id.clone();
+        cx.defer(move |cx| {
+            let _ = handle.update(cx, |_, window, cx| {
+                this.update(cx, |this, cx| this.send_resume(&id, window, cx))
+            });
+        });
+        cx.notify();
+    }
+
+    /// Starts the resume turn with the chat's own agent, account, model and
+    /// modes, on screen or not.
+    fn send_resume(&mut self, thread_id: &ThreadId, window: &mut Window, cx: &mut Context<Self>) {
+        // A turn of the user's own got there first.
+        if self.thread_busy(thread_id) {
+            return;
+        }
+        let started = self.resume_turn(thread_id).is_some_and(|(target, choice)| {
+            let prompt = RESUME_PROMPT.to_owned();
+            self.launch_turn(target, choice, prompt, Vec::new(), window, cx)
+        });
+        if started {
+            // Follow-ups held by the limit go after this turn.
+            self.queue.resume(thread_id);
         } else {
-            self.notify_thread(
-                thread_id,
-                NoticeKind::Other,
-                "can continue: its usage limit has reset",
-                cx,
-            );
+            self.resume_failed(thread_id, cx);
         }
         cx.notify();
     }
 
-    /// Drops the planned resume for the open thread.
-    pub(super) fn cancel_resume(&mut self, cx: &mut Context<Self>) {
+    /// The try that was on its way did not start: the card comes back with
+    /// "Resume now" and what waits behind it keeps waiting. False when none was.
+    pub(super) fn resume_failed(&mut self, thread_id: &ThreadId, cx: &mut Context<Self>) -> bool {
+        let Some(resume) = self.resumes.get_mut(thread_id).filter(|r| r.fired) else {
+            return false;
+        };
+        resume.fired = false;
+        resume.at = None;
+        self.queue.pause(thread_id.clone());
+        self.notify_thread(
+            thread_id,
+            NoticeKind::Failed,
+            "couldn't continue after its usage limit",
+            cx,
+        );
+        cx.notify();
+        true
+    }
+
+    /// Where the resume turn runs and with what; `None` when the chat or the
+    /// agent it ran on is not there to use.
+    fn resume_turn(&self, thread_id: &ThreadId) -> Option<(TurnTarget, AgentChoice)> {
+        let run = self.last_runs.get(thread_id)?;
+        let thread = self.engine.store().get_thread(thread_id).ok()??;
+        let workdir = self.engine.workdir(&thread).ok()?;
+        let choice = self.agents.iter().find(|agent| {
+            agent.provider_scope() == run.scope && composer_pick_allowed(&self.engine, agent)
+        })?;
+        // Effort and the like may have been changed since the stop.
+        let options = self
+            .saved_chat_pick(thread_id)
+            .filter(|pick| pick.agent_id == run.scope)
+            .map_or_else(
+                || run.options.clone(),
+                |pick| pick.options.into_iter().collect(),
+            );
+        let target = TurnTarget {
+            thread_id: thread_id.clone(),
+            workdir,
+            model: run.model.clone(),
+            options,
+        };
+        Some((target, choice.clone()))
+    }
+
+    /// Another agent, account or model was picked for the open chat: its
+    /// planned resume is not what the user wants any more.
+    pub(super) fn drop_resume(&mut self) {
         if let Some(open) = &self.open {
             self.resumes.remove(&open.thread.id);
         }
+    }
+
+    /// Drops the planned resume of a chat; "Resume now" stays.
+    pub(super) fn cancel_resume(&mut self, thread_id: &ThreadId, cx: &mut Context<Self>) {
+        if let Some(resume) = self.resumes.get_mut(thread_id) {
+            resume.at = None;
+        }
         cx.notify();
     }
 
-    /// The card above the composer while the open thread waits on a limit.
+    /// The card above the composer while the open chat is stopped on a limit.
     pub(super) fn render_resume(
         &self,
         open: &OpenThread,
@@ -186,13 +282,66 @@ impl Workspace {
             return None;
         }
         let palette = theme::palette(cx);
-        let when = wait_label(resume.at - now_ms());
-        let text = format!("Stopped on a usage limit. Tempa continues {when}.");
+        let now = now_ms();
+        let resets_at = resume.resets_at.filter(|at| *at > now);
+        let text = match (resume.at, resets_at, resume.resets_at) {
+            (None, _, _) if resume.tries >= MAX_TRIES => {
+                format!("Tempa tried {MAX_TRIES} times; resume it yourself")
+            }
+            (Some(at), _, Some(_)) => format!("Resumes {}", wait_label(at - now)),
+            (Some(at), _, None) => format!("Retries {}", wait_label(at - now)),
+            (None, Some(reset), _) => format!("Resets {}", wait_label(reset - now)),
+            (None, None, Some(_)) => "The limit has reset".to_owned(),
+            (None, None, None) => "Reset time unavailable; retry manually".to_owned(),
+        };
+        let id = open.thread.id.clone();
+        let button = |name: &'static str, label: &'static str| {
+            Button::new(name).ghost().xsmall().label(label)
+        };
+        let mut actions = vec![button("resume-now", "Resume now").on_click(cx.listener({
+            let id = id.clone();
+            move |this, _, _, cx| this.resume_after_limit(&id, None, cx)
+        }))];
+        if resume.at.is_some() {
+            actions.push(
+                button("resume-cancel", "Cancel auto-resume").on_click(cx.listener({
+                    let id = id.clone();
+                    move |this, _, _, cx| this.cancel_resume(&id, cx)
+                })),
+            );
+        } else if let Some(reset) = resets_at {
+            actions.push(
+                button("resume-at-reset", "Resume at reset").on_click(cx.listener({
+                    let id = id.clone();
+                    move |this, _, _, cx| {
+                        if let Some(at) = resume_at(Some(reset), now_ms(), 0) {
+                            this.schedule_resume(&id, at, cx);
+                        }
+                    }
+                })),
+            );
+        }
+        if let Some(reset) = resets_at {
+            let snoozed = self
+                .settings
+                .snooze_marks
+                .get(id.as_str())
+                .is_some_and(|mark| mark.until == Some(reset));
+            actions.push(if snoozed {
+                button("resume-wake", "Wake now")
+                    .on_click(cx.listener(move |this, _, _, cx| this.wake_thread(&id, cx)))
+            } else {
+                button("resume-snooze", "Snooze until reset").on_click(
+                    cx.listener(move |this, _, _, cx| this.snooze_thread(&id, Some(reset), cx)),
+                )
+            });
+        }
         Some(
             h_flex()
                 .px_3()
                 .py_1p5()
                 .gap_2()
+                .flex_wrap()
                 .text_xs()
                 .rounded(cx.theme().radius)
                 .border_1()
@@ -206,8 +355,12 @@ impl Workspace {
                 .child(
                     v_flex()
                         .flex_1()
-                        .min_w_0()
-                        .child(div().truncate().child(text))
+                        .min_w(px(200.))
+                        .child(
+                            div()
+                                .truncate()
+                                .child(format!("Usage limit reached. {text}.")),
+                        )
                         .child(
                             div()
                                 .truncate()
@@ -215,25 +368,7 @@ impl Workspace {
                                 .child(resume.message.clone()),
                         ),
                 )
-                .child(
-                    Button::new("resume-now")
-                        .ghost()
-                        .xsmall()
-                        .label("Continue now")
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            if let Some(id) = this.open.as_ref().map(|open| open.thread.id.clone())
-                            {
-                                this.resume_after_limit(&id, None, cx);
-                            }
-                        })),
-                )
-                .child(
-                    Button::new("resume-cancel")
-                        .ghost()
-                        .xsmall()
-                        .label("Don't continue")
-                        .on_click(cx.listener(|this, _, _, cx| this.cancel_resume(cx))),
-                )
+                .children(actions)
                 .into_any_element(),
         )
     }
@@ -244,14 +379,31 @@ mod tests {
     use super::*;
 
     #[test]
-    fn waits_follow_the_reset_time_or_back_off() {
-        let now = 1_000_000;
-        assert_eq!(resume_delay(Some(now + 600_000), now, 0), 660_000);
-        assert_eq!(resume_delay(Some(now - 5), now, 3), RESET_MARGIN_MS);
-        assert_eq!(resume_delay(None, now, 0), FIRST_WAIT_MS);
-        assert_eq!(resume_delay(None, now, 1), 2 * FIRST_WAIT_MS);
-        assert_eq!(resume_delay(None, now, 5), MAX_WAIT_MS);
-        assert_eq!(resume_delay(None, now, 60), MAX_WAIT_MS);
+    fn only_a_try_that_came_back_without_a_reset_time_moves_to_the_next_wait() {
+        let mut pending = PendingResume {
+            at: None,
+            resets_at: None,
+            retry: 1,
+            tries: 0,
+            message: String::new(),
+            fired: true,
+        };
+        assert_eq!(next_retry(None), 0);
+        assert_eq!(next_retry(Some(&pending)), 2);
+        pending.resets_at = Some(1);
+        assert_eq!(next_retry(Some(&pending)), 0);
+        pending.resets_at = None;
+        pending.fired = false;
+        assert_eq!(next_retry(Some(&pending)), 0);
+    }
+
+    #[test]
+    fn the_timer_fires_once_the_wall_clock_is_there_whatever_it_had_left() {
+        assert_eq!(next_step(600_000, 0, 600_000), Some(CLOCK_CHECK_MS));
+        assert_eq!(next_step(5_000, 0, 5_000), Some(5_000));
+        // The machine slept past it.
+        assert_eq!(next_step(600_000, 600_000, 600_000), None);
+        assert_eq!(next_step(0, 0, 600_000), None);
     }
 
     #[test]

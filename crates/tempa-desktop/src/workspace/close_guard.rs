@@ -56,28 +56,8 @@ impl Workspace {
         view.update(cx, |view, cx| view.commit_forms(window, cx))
     }
 
-    /// Quits, after asking where a typed setting would be lost.
-    pub(super) fn quit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(why) = self.commit_settings(window, cx) else {
-            cx.quit();
-            return;
-        };
-        crate::motion::alert(window, cx, move |alert, _, _| {
-            alert
-                .title("Quit Tempa?")
-                .description(why)
-                .confirm()
-                .ok_text("Quit")
-                .ok_variant(ButtonVariant::Danger)
-                .on_ok(|_, _, cx| {
-                    cx.quit();
-                    true
-                })
-        });
-    }
-
     /// Whether the window can close now. Otherwise the user is asked.
-    fn may_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+    pub(super) fn may_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let running = !self.git_busy.read(cx).is_empty();
         let typed = self
             .reviews
@@ -90,9 +70,15 @@ impl Workspace {
         // Elsewhere than macOS, closing the last window quits (see `main.rs`).
         let quits = !cfg!(target_os = "macos");
         let unsaved = self.commit_settings(window, cx);
-        let Some(why) = close_warning(running, typed, pr_text, unsaved, quits) else {
+        let why: Vec<_> = self
+            .unsent_warning("close")
+            .into_iter()
+            .chain(close_warning(running, typed, pr_text, unsaved, quits))
+            .collect();
+        if why.is_empty() {
             return true;
-        };
+        }
+        let why = why.join(" ");
         crate::motion::alert(window, cx, move |alert, _, _| {
             alert
                 .title("Close the window?")
@@ -106,6 +92,43 @@ impl Workspace {
                 })
         });
         false
+    }
+
+    /// What `leaving` now would do to a message still on its way.
+    fn unsent_warning(&self, leaving: &str) -> Option<String> {
+        (!self.sending_draft.is_empty()).then(|| {
+            format!(
+                "A message is still being sent to several models. If you {leaving} now, some \
+                 chats may not start and the message may be lost."
+            )
+        })
+    }
+
+    /// Quits, after asking when a message is still on its way or a typed setting would be lost.
+    pub(super) fn quit_when_safe(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let unsaved = self.commit_settings(window, cx).map(str::to_owned);
+        let why: Vec<_> = self
+            .unsent_warning("quit")
+            .into_iter()
+            .chain(unsaved)
+            .collect();
+        if why.is_empty() {
+            cx.quit();
+            return;
+        }
+        let why = why.join(" ");
+        crate::motion::alert(window, cx, move |alert, _, _| {
+            alert
+                .title("Quit Tempa?")
+                .description(why.clone())
+                .confirm()
+                .ok_text("Quit")
+                .ok_variant(ButtonVariant::Danger)
+                .on_ok(|_, _, cx| {
+                    cx.quit();
+                    true
+                })
+        });
     }
 }
 

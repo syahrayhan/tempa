@@ -261,7 +261,13 @@ impl Workspace {
                 label: command.name().to_owned(),
                 description: command.description().to_owned(),
                 pick: Pick::Command(command),
-            });
+            })
+            // T3's other name for the side chat; the list keeps one of the two.
+            .chain(std::iter::once(Suggestion {
+                label: "/side".to_owned(),
+                description: SlashCommand::Btw.description().to_owned(),
+                pick: Pick::Command(SlashCommand::Btw),
+            }));
         let agent = agent
             .into_iter()
             .map(|command| (format!("/{}", command.name), command.description))

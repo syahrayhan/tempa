@@ -1262,11 +1262,7 @@ impl Workspace {
             .get(cwd)?
             .iter()
             .enumerate()
-            .map(|(ix, view)| {
-                view.read(cx)
-                    .label()
-                    .unwrap_or_else(|| format!("Shell {}", ix + 1).into())
-            })
+            .map(|(ix, shell)| self.terminal_label(ix, shell, cx))
             .collect();
         Some(
             v_flex()
@@ -1308,7 +1304,7 @@ impl Workspace {
                                         .tooltip("Close this shell")
                                         .on_click(
                                             cx.listener(move |this, _, window, cx| {
-                                                this.close_terminal_tab(ix, window, cx)
+                                                this.ask_close_terminal(ix, window, cx)
                                             }),
                                         ),
                                     )

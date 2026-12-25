@@ -119,7 +119,7 @@ tempa
 | `Cmd+B` | `Ctrl+B` | Toggle Sidebar |
 | `Cmd+Option+B` | `Ctrl+Alt+B` | Toggle the panel beside the chat |
 | `Cmd+Option+E` | `Ctrl+Alt+E` | Maximize or restore the panel |
-| `Cmd+T` / `Cmd+W` | `Ctrl+T` / – | Open / close a tab of the panel |
+| `Cmd+T` / `Cmd+W` | `Ctrl+T` / `Ctrl+W` | Open / close a tab of the panel |
 | `Cmd+D` | `Ctrl+D` | Toggle the changes |
 | `Cmd+\` | `Ctrl+\` | Toggle File Explorer |
 | `Cmd+J` | `Ctrl+J` | Toggle Multi-Tab Terminal |
@@ -127,7 +127,7 @@ tempa
 | `Cmd+Shift+B` | `Ctrl+Shift+B` | Toggle Thread Details |
 | `Cmd+;` | `Ctrl+;` | Show / hide the side chat (`/btw`) |
 | `Cmd+,` | `Ctrl+,` | Open Settings |
-| `Cmd+Shift+L` | `Ctrl+Shift+L` | Toggle Light / Dark Mode |
+| `Cmd+Option+Shift+A` | `Ctrl+Alt+Shift+A` | Cycle System / Light / Dark |
 | `Cmd+Q` | `Ctrl+Q` | Quit (supports Double-Press guard) |
 
 ---

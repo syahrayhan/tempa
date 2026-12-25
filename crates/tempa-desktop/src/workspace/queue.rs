@@ -129,6 +129,12 @@ impl FollowUpQueue {
         }
     }
 
+    /// Drops the follow-ups and pauses of chats that are gone.
+    pub fn forget(&mut self, gone: impl Fn(&ThreadId) -> bool) {
+        self.items.retain(|item| !gone(&item.thread_id));
+        self.paused.retain(|id| !gone(id));
+    }
+
     pub fn pause(&mut self, thread_id: ThreadId) {
         self.paused.insert(thread_id);
     }
@@ -194,7 +200,7 @@ impl Workspace {
     pub(super) fn steer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let mut draft = self.current_draft(cx);
         draft.boxes.clear();
-        if !self.check_reply_draft(&draft, cx) {
+        if self.holding_send() || !self.check_reply_draft(&draft, cx) {
             return;
         }
         let Some(open) = &self.open else { return };

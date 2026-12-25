@@ -4,6 +4,7 @@ use crate::keybindings::{self, SHORTCUTS, Shortcut};
 use gpui_kit::base::Disableable as _;
 use gpui_kit::component::kbd::Kbd;
 use gpui_kit::{FocusHandle, Focusable as _, Keystroke, Role};
+use tempa_engine::SendShortcut;
 
 pub(super) struct KeyboardEditor {
     search: Entity<InputState>,
@@ -19,26 +20,39 @@ pub(super) struct Recording {
     problem: Option<String>,
 }
 
-/// The groups of the page and the id prefixes they hold. The last one takes
-/// every other shortcut.
+/// T3's groups of the page and the id prefixes they hold, in its order. The
+/// last one takes every other shortcut.
 const GROUPS: &[(&str, &[&str])] = &[
     (
         "Navigation",
         &[
             "navigation",
-            "view",
+            "sidebar",
             "rightPanel",
-            "threadPanel",
-            "workspace",
+            "commandPalette",
+            "filePicker",
+            "projectSearch",
+            "editor",
         ],
     ),
     ("Threads", &["thread", "chat", "pullRequest"]),
+    ("Composer", &["composer", "modelPicker"]),
+    ("Terminal", &["terminal"]),
     ("Preview & diff", &["preview", "diff"]),
     ("Appearance", &["theme", "appearance"]),
     ("Other", &[]),
 ];
 
 fn group_of(id: &str) -> usize {
+    // Ids kept from before they followed T3's, grouped under T3's.
+    let id = match id {
+        "view.sidebar" => "sidebar",
+        "view.terminal" => "terminal",
+        "view.browser" => "preview",
+        "app.commandPalette" => "commandPalette",
+        "rightPanel.reopen" => "view",
+        id => id,
+    };
     let prefix = id.split('.').next().unwrap_or(id);
     GROUPS
         .iter()
@@ -225,6 +239,18 @@ impl SettingsView {
             };
             found[group_of(item.id)].1.push(row);
         }
+        for (id, label, chord) in composer_keys(self.settings.send_shortcut) {
+            let listed = query.split_whitespace().all(|term| {
+                [id, label, chord.as_str()]
+                    .iter()
+                    .any(|text| text.to_ascii_lowercase().contains(term))
+            });
+            if listed {
+                found[group_of(id)]
+                    .1
+                    .push(composer_key_row(id, label, chord, &look));
+            }
+        }
         found.retain(|(_, rows)| !rows.is_empty());
         let find = card(
             &look,
@@ -338,6 +364,12 @@ impl SettingsView {
                                 )
                             }),
                     )
+                    .children(item.place.when().map(|when| {
+                        div()
+                            .text_xs()
+                            .text_color(look.muted)
+                            .child(format!("When: {when}"))
+                    }))
                     .when(!assigned, |column| {
                         column.child(
                             div().text_xs().text_color(look.muted).child(
@@ -430,6 +462,77 @@ impl SettingsView {
             )
             .into_any_element()
     }
+}
+
+/// The composer's own send keys. They follow Settings → Send shortcut and
+/// cannot be recorded here.
+fn composer_keys(send: SendShortcut) -> [(&'static str, &'static str, String); 3] {
+    let main = keybindings::primary_label();
+    let modifier_sends = send == SendShortcut::CmdEnter;
+    let chord = if modifier_sends {
+        format!("{main}+Shift+Enter")
+    } else {
+        format!("{main}+Enter")
+    };
+    [
+        (
+            "composer.sendAlternate",
+            "Composer: Opposite Queue or Steer Action",
+            chord.clone(),
+        ),
+        (
+            "composer.sendBackground",
+            "Composer: Start in Background",
+            chord.clone(),
+        ),
+        (
+            "composer.sendAndNextThread",
+            "Composer: Send and Go to Next Thread",
+            chord,
+        ),
+    ]
+}
+
+fn composer_key_row(
+    id: &'static str,
+    label: &'static str,
+    chord: String,
+    look: &Look,
+) -> AnyElement {
+    h_flex()
+        .px_4()
+        .py_3()
+        .gap_2()
+        .items_center()
+        .child(
+            v_flex()
+                .flex_1()
+                .min_w_0()
+                .gap_1()
+                .child(div().text_sm().font_medium().child(label))
+                .child(
+                    div()
+                        .font_family(look.mono.clone())
+                        .text_xs()
+                        .text_color(look.muted)
+                        .child(id),
+                )
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(look.muted)
+                        .child("Follows the send shortcut"),
+                ),
+        )
+        .child(
+            div()
+                .text_xs()
+                .font_family(look.mono.clone())
+                .text_color(look.fg)
+                .px_2()
+                .child(chord),
+        )
+        .into_any_element()
 }
 
 #[derive(Clone, Copy)]
@@ -546,7 +649,7 @@ mod tests {
                     .problem
                     .as_ref()
                     .unwrap()
-                    .contains("Toggle Terminal")
+                    .contains("Terminal: Toggle")
             );
             w.press(&primary("v"), app);
             assert!(
@@ -667,7 +770,7 @@ mod tests {
             assert_eq!(chosen["chat.new"], Some("mod-n"));
             assert_eq!(chosen["view.sidebar"], Some("mod-b"));
             assert_eq!(chosen["view.terminal"], Some("mod-j"));
-            assert_eq!(chosen["view.appearance"], Some("mod-shift-l"));
+            assert_eq!(chosen["view.appearance"], None);
             assert!(!chosen.contains_key("permission.allow"));
             keybindings::install(&both, app);
             keybindings::install(&both, app);
@@ -683,7 +786,7 @@ mod tests {
                 .unwrap();
             let reset =
                 keybindings::validate(new_chat, new_chat.default, &assigned, app).unwrap_err();
-            assert!(reset.contains("Toggle Sidebar"));
+            assert!(reset.contains("Sidebar: Toggle"));
         });
     }
 }

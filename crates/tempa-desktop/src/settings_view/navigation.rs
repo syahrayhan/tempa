@@ -234,7 +234,7 @@ impl Group {
             Self::UsageLimits => (
                 SettingsTab::Threads,
                 "Usage limits",
-                "continue resume rate limit reset",
+                "continue resume rate limit reset snooze until limits reset",
             ),
             Self::Settle => (
                 SettingsTab::Threads,
@@ -360,6 +360,7 @@ impl Group {
             Self::Confirmations => &[
                 "Archive confirmation",
                 "Delete confirmation",
+                "Terminal close confirmation",
                 "Quit shortcut",
             ],
             Self::Terminal => &["Terminal shell"],
@@ -382,6 +383,7 @@ impl Group {
                 "Diff layout",
                 "Open the changes panel proactively",
                 "Git actions",
+                "Open pull requests in Tempa",
             ],
             Self::PullRequests => &["Open new pull requests in the browser"],
             Self::OwnTools => &[
@@ -430,6 +432,7 @@ impl Group {
                 "Source control writer model",
                 "Commit and pull request writing",
                 "Follow pull request templates",
+                "Remove agent credits when merging",
             ],
             Self::NewWorktrees => &["Start from remote", "Worktree branch naming"],
             Self::Cleanup => &[
@@ -600,6 +603,7 @@ impl Group {
             Self::Confirmations => restore! {
                 confirm_archive => "Archive confirmation",
                 confirm_delete => "Delete confirmation",
+                confirm_terminal_close => "Terminal close confirmation",
                 quit_shortcut => "Quit shortcut",
             },
             Self::Terminal => restore! { terminal_shell => "Terminal shell" },
@@ -636,11 +640,15 @@ impl Group {
                 default_diff_layout => "Diff layout",
                 open_changes_proactively => "Open the changes panel proactively",
                 show_git_actions => "Git actions",
+                pull_request_links_open_in_app => "Open pull requests in Tempa",
             },
             Self::PullRequests => restore! {
                 open_pr_in_browser => "Open new pull requests in the browser",
             },
             Self::Threads => restore! { streaming_mode => "Response streaming" },
+            Self::Writing => restore! {
+                remove_agent_credits_on_merge => "Remove agent credits when merging",
+            },
             Self::Snooze => restore! { snooze_presets => "Snooze options" },
             Self::Titles => {
                 // The user's own instructions stay, as every prompt does.

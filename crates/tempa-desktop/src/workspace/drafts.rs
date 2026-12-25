@@ -151,7 +151,7 @@ impl Workspace {
     }
 
     pub(super) fn persist_composer_draft(&self, id: &ThreadId, draft: &ComposerDraft) {
-        if !self.settings.recover_composer_drafts {
+        if !self.settings.recover_composer_drafts || self.sending_draft.contains(id) {
             return;
         }
         let draft = saved_form(id, draft);
@@ -162,7 +162,8 @@ impl Workspace {
     }
 
     pub(super) fn restore_composer_draft(&self, id: &ThreadId, items: &[Item]) -> ComposerDraft {
-        if !self.settings.recover_composer_drafts {
+        // A message on its way is still on disk: showing it could send it twice.
+        if !self.settings.recover_composer_drafts || self.sending_draft.contains(id) {
             return ComposerDraft::default();
         }
         let saved = match self.engine.store().saved_composer_draft(id) {
@@ -301,6 +302,17 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // What this chat holds now moves to the next draft; a message that
+        // failed stays behind.
+        if self.creating && self.moving_draft.as_ref() == Some(id) {
+            self.spare_drafts
+                .entry(id.clone())
+                .or_default()
+                .push_back(draft);
+            self.persist_spare_drafts(id);
+            cx.notify();
+            return;
+        }
         if self.open.as_ref().is_some_and(|open| &open.thread.id == id) {
             if self.current_draft(cx).is_empty() {
                 self.apply_composer_draft(draft, false, window, cx);

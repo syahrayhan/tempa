@@ -15,13 +15,15 @@ mod confirm;
 mod create;
 mod drafts;
 mod header;
+mod issue;
 mod list;
 mod pickers;
 mod review;
 mod summary;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 mod timeline;
+mod views;
 mod writing;
 
 use std::cell::Cell;
@@ -34,7 +36,7 @@ use std::time::{Duration, Instant};
 
 use gpui_kit::component::{
     ActiveTheme as _, Sizable as _, h_flex,
-    input::{InputState, TextareaState},
+    input::{InputEvent, InputState, TextareaState},
     spinner::Spinner,
     text::TextViewState,
     v_flex,
@@ -47,8 +49,8 @@ use gpui_kit::{
 };
 use tempa_engine::{Engine, PrDrafts, PrRef};
 use tempa_git::{
-    IssueInfo, MergeMethod, Mergeability, PrAction, PrActivity, PrDetail, PrHost, PrState,
-    PrimaryControl, PullRequestInfo, RepoId, primary_control,
+    IssueInfo, IssueState, MergeMethod, Mergeability, PrAction, PrActivity, PrDetail, PrHost,
+    PrState, PrimaryControl, PullRequestInfo, RepoId, primary_control,
 };
 use time::OffsetDateTime;
 
@@ -92,6 +94,8 @@ pub enum PrViewEvent {
     OpenPage,
     /// A change was asked of the host for this pull request.
     Changed(u64),
+    /// The user asked to link this pull request or issue to the open chat.
+    LinkToThread { url: String, title: String },
 }
 
 /// Which pull request is on screen.
@@ -179,6 +183,9 @@ pub struct PrView {
     worktree: PathBuf,
     layout: PrLayout,
     target: PrTarget,
+    /// The repository of a numbered target: the one the row or link that opened it names,
+    /// else the one it was first read from. Reading it again never resolves another.
+    repository: Option<RepoId>,
     host: Option<PrHost>,
     /// The PR of the checked-out branch.
     branch: Option<PullRequestInfo>,
@@ -231,6 +238,18 @@ pub struct PrView {
     issues_error: Option<SharedString>,
     /// Whether the issues of this worktree were read at least once.
     issues_loaded: bool,
+    /// What the Issues tab lists: its state and the words searched for.
+    issue_state: IssueState,
+    issue_search: Entity<InputState>,
+    /// The issue shown beside the list.
+    issue: Option<issue::Pane>,
+    /// A comment was posted, so its box is cleared at the next draw.
+    /// Issues left with something typed in them, by number.
+    parked_issues: Vec<issue::Pane>,
+    _issue_search: Subscription,
+
+    /// The list's filter, saved views and closing several.
+    views: views::Views,
 
     /// PR number being checked out.
     checking_out: Option<u64>,
@@ -305,8 +324,9 @@ fn host_supported(host: PrHost) -> bool {
     matches!(host, PrHost::GitHub | PrHost::GitLab)
 }
 
-/// Reads the branch's pull request and the one asked for. Blocking.
-fn read(engine: &Engine, dir: &std::path::Path, target: PrTarget) -> Loaded {
+/// Reads the branch's pull request and the one asked for, of `known` when its repository is
+/// settled. Blocking.
+fn read(engine: &Engine, dir: &std::path::Path, target: PrTarget, known: Option<RepoId>) -> Loaded {
     let host = tempa_git::detect_pr_host(dir);
     let branch = tempa_git::current_pr(dir).map_err(error_text);
     let number = match target {
@@ -317,8 +337,18 @@ fn read(engine: &Engine, dir: &std::path::Path, target: PrTarget) -> Loaded {
             .and_then(|pr| pr.as_ref())
             .map(|pr| pr.number),
     };
+    // The branch's pull request names its repository itself.
+    let known = known.or_else(|| {
+        let pr = branch.as_ref().ok()?.as_ref()?;
+        (target == PrTarget::Branch)
+            .then(|| RepoId::from_pr_url(&pr.url))
+            .flatten()
+    });
     let detail = match number {
-        Some(number) => match tempa_git::pr_detail(dir, number) {
+        Some(number) => match known.as_ref().map_or_else(
+            || tempa_git::pr_detail(dir, number),
+            |repository| tempa_git::pr_detail_in(dir, Some(repository), number),
+        ) {
             Ok(detail) => Load::Ready(detail),
             Err(tempa_git::Error::PrNotFound(_)) => Load::Missing,
             Err(error) => Load::Failed(error_text(error).into()),
@@ -375,11 +405,18 @@ impl PrView {
                 let _ = view.update(cx, |this, cx| this.disarm(cx));
             }
         });
+        let issue_search = cx.new(|cx| InputState::new(window, cx).placeholder("Search issues"));
+        let _issue_search = cx.subscribe(&issue_search, |this, _, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::PressEnter { .. }) {
+                this.load_issues(cx);
+            }
+        });
         let mut this = Self {
             engine,
             worktree,
             layout,
             target: PrTarget::Branch,
+            repository: None,
             host: None,
             branch: None,
             detail: Load::Loading,
@@ -415,6 +452,12 @@ impl PrView {
             issues_loading: false,
             issues_error: None,
             issues_loaded: false,
+            issue_state: IssueState::Open,
+            issue_search,
+            issue: None,
+            parked_issues: Vec::new(),
+            _issue_search,
+            views: views::Views::new(window, cx),
             checking_out: None,
             form_open: false,
             title_input,
@@ -465,15 +508,44 @@ impl PrView {
 
     /// Shows another pull request.
     pub fn show(&mut self, target: PrTarget, cx: &mut Context<Self>) {
-        if self.target == target {
-            return;
-        }
-        self.target = target;
+        self.retarget(target, None, cx);
+    }
+
+    /// Shows pull request `number` of `repository`, as the row or link opened names it.
+    pub(crate) fn show_of(
+        &mut self,
+        repository: Option<RepoId>,
+        number: u64,
+        cx: &mut Context<Self>,
+    ) {
+        self.retarget(PrTarget::Number(number), repository, cx);
+    }
+
+    fn retarget(&mut self, target: PrTarget, named: Option<RepoId>, cx: &mut Context<Self>) {
         let wanted = match target {
             PrTarget::Number(number) => Some(number),
             PrTarget::Branch => self.branch.as_ref().map(|pr| pr.number),
         };
-        if wanted.is_none() || wanted != self.shown_number() {
+        let on_screen = match &self.detail {
+            Load::Ready(detail) if Some(detail.info.number) == wanted => {
+                Some(detail.repository.clone())
+            }
+            _ => None,
+        };
+        // The same number in another repository is another pull request.
+        let elsewhere = named.as_ref().is_some_and(|named| {
+            let held = on_screen.as_ref().or(self.repository.as_ref());
+            held.is_some_and(|held| !held.same(named))
+        });
+        if self.target == target && !elsewhere {
+            return;
+        }
+        self.target = target;
+        self.repository = match target {
+            PrTarget::Number(_) => named.or(on_screen),
+            PrTarget::Branch => None,
+        };
+        if wanted.is_none() || wanted != self.shown_number() || elsewhere {
             self.reset_reading();
             self.detail = Load::Loading;
             self.refresh_error = None;
@@ -481,6 +553,10 @@ impl PrView {
         }
         self.confirm.disarm();
         cx.notify();
+    }
+
+    fn issue_panes(&self) -> impl Iterator<Item = &issue::Pane> {
+        self.issue.iter().chain(&self.parked_issues)
     }
 
     /// Whether dropping this view would lose something the user typed or a step it runs.
@@ -503,6 +579,7 @@ impl PrView {
                 .any(|input| !input.read(cx).value().is_empty())
             || !self.title_input.read(cx).value().is_empty()
             || !self.body_input.read(cx).value().is_empty()
+            || self.issue_panes().any(|pane| pane.holds_state(cx))
     }
 
     /// Whether something the user typed would be lost with the window. Saved drafts stay.
@@ -518,6 +595,7 @@ impl PrView {
                 .values()
                 .any(|(shared, _)| shared.read(cx).has_unsaved_text())
             || typed(&self.body_input)
+            || self.issue_panes().any(|pane| pane.has_unsaved_text(cx))
             || !self.title_input.read(cx).value().trim().is_empty()
             || self
                 .editors
@@ -657,9 +735,10 @@ impl PrView {
             self.detail = Load::Loading;
         }
         let (engine, dir, target) = (self.engine.clone(), self.worktree.clone(), self.target);
+        let known = self.repository.clone();
         self._load_task = cx.spawn(async move |this, cx| {
             let loaded = cx
-                .background_spawn(async move { read(&engine, &dir, target) })
+                .background_spawn(async move { read(&engine, &dir, target, known) })
                 .await;
             let _ = this.update(cx, |this, cx| this.apply(revision, loaded, cx));
         });
@@ -685,6 +764,9 @@ impl PrView {
         self.branch = loaded.branch;
         match loaded.detail {
             Load::Ready(detail) => {
+                if matches!(self.target, PrTarget::Number(_)) {
+                    self.repository = Some(detail.repository.clone());
+                }
                 self.merge_pick = match &self.picked {
                     Some((repository, method)) if *repository == detail.repository => Some(*method),
                     _ => loaded.pick,
@@ -710,7 +792,9 @@ impl PrView {
     fn show_detail(&mut self, detail: PrDetail, cx: &mut Context<Self>) {
         let number = detail.info.number;
         let previous = match &self.detail {
-            Load::Ready(old) => Some((old.info.number, old.updated_at.clone())),
+            Load::Ready(old) if old.repository == detail.repository => {
+                Some((old.info.number, old.updated_at.clone()))
+            }
             _ => None,
         };
         let same = previous.as_ref().is_some_and(|(old, _)| *old == number);
@@ -741,6 +825,9 @@ impl PrView {
             self.settle(cx);
         }
         self.ensure_shared(&detail.repository, number, cx);
+        if self.seen_head.is_none() {
+            self.seen_head = Some((number, detail.info.head_sha.clone()));
+        }
         self.detail = Load::Ready(detail);
         self.refresh_error = None;
         self.check_drafts(cx);
@@ -758,10 +845,18 @@ impl PrView {
 
     /// Takes the drafts of pull request `number` and listens to them.
     fn ensure_shared(&mut self, repository: &RepoId, number: u64, cx: &mut Context<Self>) {
-        if self.shared.contains_key(&number) {
-            return;
-        }
         let key = PrDrafts::key(repository, number);
+        if let Some((shared, _)) = self.shared.get(&number) {
+            if shared.read(cx).is_of(&key) {
+                return;
+            }
+            // Another repository's pull request of this number: nothing made for that one,
+            // the boxes or the head last seen, goes to this one.
+            self.composers.remove(&number);
+            self.line_boxes.remove(&number);
+            self.editors.retain(|(of, _), _| *of != number);
+            self.seen_head = None;
+        }
         let shared = drafts::shared(&key, &self.engine, cx);
         let changed = cx.observe(&shared, |_, _, cx| cx.notify());
         let submit = cx.subscribe(&shared, move |this, shared, event: &drafts::Submit, cx| {
@@ -856,12 +951,22 @@ impl PrView {
         }
         let comment = typed.is_some();
         let dir = self.worktree.clone();
+        let engine = self.engine.clone();
         let task = cx.spawn(async move |this, cx| {
             let (done, failed) = cx
                 .background_spawn(async move {
+                    let remove_credits = engine
+                        .settings()
+                        .is_ok_and(|settings| settings.remove_agent_credits_on_merge);
                     let mut done = Vec::new();
                     for action in actions {
-                        match tempa_git::run_pr_change(&dir, &repository, number, &action) {
+                        match tempa_git::run_pr_change_with(
+                            &dir,
+                            &repository,
+                            number,
+                            &action,
+                            remove_credits,
+                        ) {
                             Ok(()) => done.push(action),
                             Err(error) => return (done, Some((action, error))),
                         }
@@ -1060,7 +1165,7 @@ impl PrView {
         }
     }
 
-    fn checkout(&mut self, number: u64, cx: &mut Context<Self>) {
+    fn checkout(&mut self, repository: RepoId, number: u64, cx: &mut Context<Self>) {
         if self.busy(cx) {
             return;
         }
@@ -1081,7 +1186,7 @@ impl PrView {
         cx.spawn(async move |this, cx| {
             let result = cx
                 .background_spawn(async move {
-                    tempa_git::checkout_pr(&worktree, number).map_err(error_text)
+                    tempa_git::checkout_pr(&worktree, &repository, number).map_err(error_text)
                 })
                 .await;
             release_git(&busy, &claimed, cx);
@@ -1327,7 +1432,12 @@ impl Render for PrView {
         let column = self.render_column(window, cx);
         let content = match self.layout {
             PrLayout::Panel => column,
-            PrLayout::Page => self.render_page(column, cx),
+            PrLayout::Page => {
+                let issue = (self.tab == list::ListTab::Issues)
+                    .then(|| self.render_issue(window, cx))
+                    .flatten();
+                self.render_page(issue.unwrap_or(column), cx)
+            }
         };
         v_flex()
             .id("pr-view")

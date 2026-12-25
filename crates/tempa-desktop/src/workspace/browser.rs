@@ -107,6 +107,19 @@ impl Workspace {
         if self.open_file_link(url, window, cx) {
             return;
         }
+        if !default_browser && self.open_forge_link(url, window, cx) {
+            return;
+        }
+        self.open_web_link(url, default_browser, window, cx);
+    }
+
+    pub(super) fn open_web_link(
+        &mut self,
+        url: &str,
+        default_browser: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         // The embedded browser exists on macOS only, and belongs to a thread.
         if cfg!(target_os = "macos")
             && self.open.is_some()
@@ -181,7 +194,12 @@ impl Workspace {
 
     /// Adds `text` to the end of the composer, on its own paragraph, and
     /// focuses it so the user can edit before sending.
-    fn append_to_composer(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn append_to_composer(
+        &mut self,
+        text: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let current = self.composer.read(cx).value().to_string();
         let joined = if current.trim().is_empty() {
             text.to_owned()

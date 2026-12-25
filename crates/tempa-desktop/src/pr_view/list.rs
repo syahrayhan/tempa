@@ -5,17 +5,19 @@ use gpui_kit::component::{
     ActiveTheme as _, Selectable as _, Sizable as _, StyledExt as _,
     button::ButtonVariants as _,
     h_flex,
+    input::Input,
     list::ListItem,
     resizable::{h_resizable, resizable_panel},
     spinner::Spinner,
     v_flex,
 };
 use gpui_kit::{
-    AnyElement, AppContext as _, Context, Hsla, InteractiveElement as _, IntoElement,
-    ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _, div,
-    prelude::FluentBuilder as _, px,
+    AnyElement, AppContext as _, Context, Hsla, InteractiveElement as _, IntoElement, MouseButton,
+    MouseMoveEvent, ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _,
+    div, prelude::FluentBuilder as _, px,
 };
-use tempa_git::PrHost;
+use tempa_engine::{PrListFilter, PrListState};
+use tempa_git::{IssueState, ItemRef, PrHost, RepoId};
 
 use super::{PrTarget, PrView, PrViewEvent, error_text, host_supported};
 use crate::motion::Button;
@@ -47,9 +49,10 @@ fn host_label(host: PrHost) -> &'static str {
 }
 
 /// What the PR list shows when it is empty.
-fn empty_list_hint(host: Option<PrHost>) -> &'static str {
+fn empty_list_hint(host: Option<PrHost>, filtered: bool) -> &'static str {
     match host {
         Some(h) if !host_supported(h) => super::create::UNSUPPORTED,
+        _ if filtered => "No pull requests match.",
         _ => {
             "No open pull requests. If you expected some, check that `gh` or `glab` is installed and signed in."
         }
@@ -61,15 +64,15 @@ impl PrView {
         if self.tab == ListTab::Issues {
             self.load_issues(cx);
         }
+        self.load_views();
         self.list_revision += 1;
         let revision = self.list_revision;
         self.list_loading = true;
         let dir = self.worktree.clone();
+        let filter = self.views.filter.clone();
         self._list_task = cx.spawn(async move |this, cx| {
             let result = cx
-                .background_spawn(async move {
-                    tempa_git::list_open_prs(&dir, LIST_LIMIT).map_err(error_text)
-                })
+                .background_spawn(async move { super::views::read_list(&dir, &filter, LIST_LIMIT) })
                 .await;
             let _ = this.update(cx, |this, cx| {
                 if this.list_revision != revision {
@@ -97,15 +100,17 @@ impl PrView {
         cx.notify();
     }
 
-    fn load_issues(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn load_issues(&mut self, cx: &mut Context<Self>) {
         self.issues_revision += 1;
         let revision = self.issues_revision;
         self.issues_loading = true;
         let dir = self.worktree.clone();
+        let state = self.issue_state;
+        let query = self.issue_search.read(cx).value().to_string();
         self._issues_task = cx.spawn(async move |this, cx| {
             let result = cx
                 .background_spawn(async move {
-                    tempa_git::list_open_issues(&dir, ISSUE_LIMIT).map_err(error_text)
+                    tempa_git::list_issues(&dir, state, &query, ISSUE_LIMIT).map_err(error_text)
                 })
                 .await;
             let _ = this.update(cx, |this, cx| {
@@ -241,7 +246,10 @@ impl PrView {
                         Button::new("pr-tab-prs")
                             .ghost()
                             .xsmall()
-                            .label(format!("Open PRs ({})", self.prs.len()))
+                            .label(match self.views.filter.state {
+                                PrListState::Open => format!("Open PRs ({})", self.prs.len()),
+                                _ => format!("PRs ({})", self.prs.len()),
+                            })
                             .selected(tab == ListTab::PullRequests)
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.show_tab(ListTab::PullRequests, cx)
@@ -253,13 +261,44 @@ impl PrView {
                             .xsmall()
                             .label(issue_label)
                             .selected(tab == ListTab::Issues)
-                            .tooltip("Open issues; start a thread from one")
+                            .tooltip("Issues of this repository")
                             .on_click(
                                 cx.listener(|this, _, _, cx| this.show_tab(ListTab::Issues, cx)),
                             ),
                     ),
             )
+            .child(match tab {
+                ListTab::PullRequests => self.pr_filters(cx),
+                ListTab::Issues => self.issue_filters(cx),
+            })
             .child(div().flex_1().min_h_0().child(body))
+            .into_any_element()
+    }
+
+    fn issue_filters(&self, cx: &mut Context<Self>) -> AnyElement {
+        let states = [
+            ("issue-state-open", "Open", IssueState::Open),
+            ("issue-state-closed", "Closed", IssueState::Closed),
+            ("issue-state-all", "All", IssueState::All),
+        ];
+        v_flex()
+            .flex_none()
+            .px_3()
+            .py_2()
+            .gap_1p5()
+            .child(Input::new(&self.issue_search).id("issue-search"))
+            .child(h_flex().gap_1().children(states.map(|(id, label, state)| {
+                Button::new(id)
+                    .ghost()
+                    .xsmall()
+                    .label(label)
+                    .accessibility_label(format!("{label} issues"))
+                    .selected(self.issue_state == state)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.issue_state = state;
+                        this.load_issues(cx);
+                    }))
+            })))
             .into_any_element()
     }
 
@@ -310,7 +349,7 @@ impl PrView {
                 Some(h) if !host_supported(h) => {
                     "Issues are only supported for GitHub and GitLab remotes."
                 }
-                _ => "No open issues.",
+                _ => "No issues match.",
             };
             return self.render_empty(
                 self.issues_loading,
@@ -326,8 +365,18 @@ impl PrView {
         let rows = self.issues.iter().enumerate().map(|(ix, issue)| {
             let number = issue.number;
             let url = issue.url.clone();
+            let shown = self
+                .issue
+                .as_ref()
+                .is_some_and(|pane| pane.number == number);
             let start = issue.clone();
+            let repository = ItemRef::parse(&issue.url).map(|item| item.repo);
             h_flex()
+                .id(("issue-row", ix))
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.show_issue(repository.clone(), number, window, cx)
+                }))
+                .when(shown, |row| row.bg(cx.theme().list_active))
                 .w_full()
                 .min_w_0()
                 .px_3p5()
@@ -415,22 +464,29 @@ impl PrView {
                 self.list_loading,
                 "Loading pull requests\u{2026}",
                 self.list_error.clone(),
-                empty_list_hint(self.host),
+                empty_list_hint(self.host, self.views.filter != PrListFilter::default()),
                 cx,
             );
         }
-        let rows = self.prs.iter().map(|pr| {
+        let rows = self.prs.iter().enumerate().map(|(ix, pr)| {
             let number = pr.number;
-            ListItem::new(SharedString::from(format!("pr-row:{number}")))
-                .selected(shown == Some(number))
+            let open = pr.state == "OPEN";
+            let swept = self.views.swept(&pr.url);
+            let close = (open && (self.views.speed || swept))
+                .then(|| self.close_button(ix, number, pr.url.clone(), cx));
+            let item = ListItem::new(SharedString::from(format!("pr-row:{number}")))
+                .selected(shown == Some(number) || swept)
                 .px_3p5()
                 .py_2p5()
                 .w_full()
                 .min_w_0()
                 .accessibility_label(format!("#{number} {}", pr.title))
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.show(PrTarget::Number(number), cx);
-                }))
+                .on_click({
+                    let repository = RepoId::from_pr_url(&pr.url);
+                    cx.listener(move |this, _, _, cx| {
+                        this.show_of(repository.clone(), number, cx);
+                    })
+                })
                 .child(
                     v_flex()
                         .w_full()
@@ -457,7 +513,18 @@ impl PrView {
                                         .truncate()
                                         .child(pr.title.clone()),
                                 )
-                                .when(pr.is_draft, |this| {
+                                .when(!open, |this| {
+                                    this.child(badge(
+                                        if pr.state == "MERGED" {
+                                            "Merged"
+                                        } else {
+                                            "Closed"
+                                        },
+                                        palette.text_secondary,
+                                        palette.inset,
+                                    ))
+                                })
+                                .when(pr.is_draft && open, |this| {
                                     this.child(badge(
                                         "Draft",
                                         palette.text_secondary,
@@ -473,12 +540,41 @@ impl PrView {
                                 .text_color(muted)
                                 .child(format!("{} \u{2192} {}", pr.head_branch, pr.base_branch)),
                         ),
-                )
+                );
+            h_flex()
+                .id(("pr-row-line", ix))
+                .w_full()
+                .min_w_0()
+                .items_center()
+                .on_mouse_move(cx.listener(move |this, _, _, cx| this.drag_sweep(ix, cx)))
+                .child(div().flex_1().min_w_0().child(item))
+                .children(close)
         });
+        let rows: Vec<_> = rows.collect();
         v_flex()
             .id("pr-list")
             .size_full()
             .overflow_y_scroll()
+            .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _, cx| {
+                if this.views.speed != event.modifiers.shift {
+                    this.views.speed = event.modifiers.shift;
+                    cx.notify();
+                }
+            }))
+            .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
+                if !hovered && this.views.speed {
+                    this.views.speed = false;
+                    cx.notify();
+                }
+            }))
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, _, window, cx| this.finish_sweep(window, cx)),
+            )
+            .on_mouse_up_out(
+                MouseButton::Left,
+                cx.listener(|this, _, window, cx| this.finish_sweep(window, cx)),
+            )
             .children(rows)
             .into_any_element()
     }
@@ -507,7 +603,8 @@ mod tests {
         assert_eq!(host_label(PrHost::GitHub), "GitHub");
         assert!(host_supported(PrHost::GitLab));
         assert!(!host_supported(PrHost::Bitbucket));
-        assert!(empty_list_hint(Some(PrHost::Forgejo)).contains("only supported"));
-        assert!(empty_list_hint(Some(PrHost::GitHub)).contains("`gh`"));
+        assert!(empty_list_hint(Some(PrHost::Forgejo), false).contains("only supported"));
+        assert!(empty_list_hint(Some(PrHost::GitHub), false).contains("`gh`"));
+        assert!(empty_list_hint(Some(PrHost::GitHub), true).contains("match"));
     }
 }

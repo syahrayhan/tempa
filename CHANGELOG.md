@@ -8,6 +8,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- Link several pull requests and issues to a chat, by hand or by branch. Watch a linked pull request to wake the agent on failed checks, comments, reviews, conflicts and the merge.
+- Agents can list, read, open, update, comment on, review and merge pull requests, read CI logs, and manage issues, only in the chat's own repository and under the chat's permissions.
+- Search, filter, comment on, edit, close and reopen issues of GitHub and GitLab.
+- Links to pull requests, issues and commits open inside Tempa; `Cmd`-click opens the browser.
+- Filter and sort the pull request list, save such views, and close several pull requests at once.
+- Settings → Providers shows every account as its own row, with its own name, on/off switch, path, arguments, environment, models and usage access. A field saves when you leave it, and Escape puts the old value back.
+- The models of a provider can be filtered, hidden, reordered and given your own names.
+- "Add provider" goes step by step: pick the agent, name the account, sign in.
+- Settings → Source control → "Remove agent credits when merging".
+- Repositories whose remote uses a host alias of `~/.ssh/config` work with pull requests and issues.
+- Keyboard shortcuts depend on what has the focus: `Cmd+N` opens a shell in the terminal and a chat elsewhere. "Toggle appearance" no longer has a key.
+- Closing a terminal asks first while its shell runs. Settings → General → "Terminal close confirmation" turns this off.
+- New shortcuts for the model picker, effort, queued messages, settle, pin, terminals, the browser and the favorite editor. Settings → Keybindings lists every one, also those that were fixed before.
 - Code is coloured by its language: in replies, in diffs and in the file editor, for about 200 languages. A theme you import brings its own code colours.
 - Code blocks in replies show their language or file name, copy with one click, and run a one-line shell command in the chat's terminal.
 - Update Codex, Claude Code and Antigravity from Settings → Providers, one at a time or all at once.
@@ -108,8 +121,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - ReviewView per-file staging/unstaging, staged commits, and checkpoint diff scope; File Explorer New Folder, Rename, and Delete; PR panel inline comments and squash-merge; Device panel Android AVD detection/boot and screenshot cleanup; Terminal Clear/Restart; Memory search filter; async Command Palette search over messages and memories; notification sounds, power profiles, and thread snoozing.
 - macOS packaging: `scripts/bundle-macos.sh` reads the version from `Cargo.toml`, validates `Info.plist` with `plutil -lint`, optionally code-signs via `CODESIGN_IDENTITY`, and builds `Tempa-<version>-<arch>.dmg` with a SHA-256 checksum.
 - Release workflow that builds the DMG on version tags and publishes it to GitHub Releases.
+- `Cmd+Enter` (`Ctrl+Enter` elsewhere) starts a new chat in the background and leaves an empty draft for the next one; in an existing idle chat it sends and opens the next chat. With the send shortcut on `Cmd+Enter` it is `Cmd+Shift+Enter`.
+- `Shift`-click in a new chat's model picker picks several models: each gets the message in its own chat and worktree.
+- When a turn stops at a usage limit, the composer offers Resume now, resume at the reset and Snooze until reset. Settings has "Snooze until limits reset".
+- `/side`, "Ask in side chat" for text selected in a reply, "Add to chat" on a side chat answer, and "Fork from this response".
 
 ### Changed
+- The Git actions in the thread details are hidden until you turn them on in Settings or in the row's menu.
+- In a clone of a fork, the pull request page, its issues and checkouts all use the repository `gh` or `glab` treats as the base.
 - The permissions of a chat sit beside the model picker while they differ from your default, and open their own small menu. In a narrow composer only the icon shows.
 - The command palette has a new look, with groups, shortcuts at the right and a footer. Moving a chat from it asks first.
 - Deleting a chat keeps a worktree that holds another repository, and asks first when commits on no branch would be lost, also with "Delete confirmation" off.
@@ -128,7 +147,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Custom colour overrides now live in a "My colors" theme, and preset export and import include the light and dark themes. Older versions of Tempa cannot read the new preset files.
 - The diff opens on the whole branch instead of only uncommitted changes. Edit, stage, unstage and revert moved to the "…" menu of each file, checkpoints to the "…" menu of the panel, and the commit row is hidden until you turn on "Git actions" there.
 - Changes, pull requests, devices and file previews open beside the chat instead of replacing it.
-- Shortcuts: `Cmd+B` shows the sidebar, `Cmd+\` the files, `Cmd+Shift+J` the browser and `Cmd+Shift+B` the thread details (`Ctrl` elsewhere). New: `Cmd+Option+B` for the panel, `Cmd+Option+E` to maximize it, `Cmd+T` for a new tab and `Cmd+D` for the changes. `Cmd+W` closes the open tab first, then the window.
+- Shortcuts: `Cmd+B` shows the sidebar, `Cmd+\` the files, `Cmd+Shift+J` the browser and `Cmd+Shift+B` the thread details (`Ctrl` elsewhere). New: `Cmd+Option+B` for the panel, `Cmd+Option+E` to maximize it, `Cmd+T` for a new tab and `Cmd+D` for the changes. `Cmd+W` closes the open tab and no longer the window.
 - A new chat opens on one question, "What should we build in <project>?", with the composer under it in the middle of the window. The project in the question is a menu: picking another one, or adding a folder, takes the message you were writing along. The starter prompts are gone.
 - New default look, ported from [T3 Code](https://github.com/pingdotgg/t3code) (MIT, see `THIRD_PARTY_NOTICES.md`): black and near-white palettes, larger text, chats as cards in one list, and a header per column in place of the window title bar. The previous look stays available as the Tempa Forge theme. The Projects / Recent / Status switch is gone; "Group chats by project" in Settings brings folders back.
 - Composer, laid out like T3 Code's: one card with the text on top and attach, model and a round Send button below. The model button opens one popup with the agents down the left, a search over every agent's models, stars for favorites, the model's effort and other options on the right, and the permission mode along the bottom. It stays open while you set things up.
@@ -172,6 +191,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Deleting recovered text asks first, and half-written copies can be deleted.
 - "Latest turn" shows the turn of the open chat, and settings no longer reset after a failed read.
 - Merging a pull request only merges the commit that was on screen, and "Merge PR" on GitLab no longer queues the merge instead of merging.
+- Changing the default permission mode no longer changes chats that already exist, and follow-ups Tempa sends for you run in their own chat's mode.
+- Agent, model and permission picks made while the next chat is being created go to that chat, not to the message just sent.
+- A message going to several models can no longer be sent a second time, and closing or quitting asks first while it is on its way.
+- A resume that cannot start after a usage limit is offered again, and its queued follow-ups keep waiting.
+- Undoing an archive brings back the chat's queued follow-ups.
 
 ## [0.1.0]
 
