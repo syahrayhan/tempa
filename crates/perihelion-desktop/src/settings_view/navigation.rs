@@ -13,6 +13,7 @@ pub(super) enum Group {
     Recognition,
     Dictionary,
     TranscriptCleanup,
+    Microphone,
     Theme,
     Motion,
     Type,
@@ -122,6 +123,11 @@ impl Group {
                 SettingsTab::Voice,
                 "Transcript cleanup",
                 "punctuation correction cue instructions text generation skip",
+            ),
+            Self::Microphone => (
+                SettingsTab::Voice,
+                "Microphone",
+                "input device priority test loopback record playback",
             ),
             Self::Theme => (
                 SettingsTab::Appearance,
@@ -432,6 +438,7 @@ impl Group {
                 "Cleanup instructions",
                 "Correction cue",
             ],
+            Self::Microphone => &["Microphone", "Test microphone"],
             Self::Composer => &[
                 "Send shortcut",
                 "Show / menu",
@@ -604,6 +611,7 @@ impl Group {
         Self::Recognition,
         Self::Dictionary,
         Self::TranscriptCleanup,
+        Self::Microphone,
         Self::Theme,
         Self::Motion,
         Self::Type,

@@ -1,5 +1,8 @@
 //! Settings → Voice: where dictated audio is turned into text, and how.
 
+use std::cell::Cell;
+use std::time::Duration;
+
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
     Disableable as _, Sizable as _,
@@ -12,14 +15,17 @@ use gpui_kit::{
     AnyElement, AppContext as _, Context, Entity, IntoElement as _, ParentElement as _,
     SharedString, Styled as _, Subscription, Window, div, px,
 };
-use perihelion_engine::{CloudKind, CustomWord, Destination, MAX_WORDS, ShortcutMode};
+use perihelion_engine::{
+    Access, Capture, CloudKind, CustomWord, Destination, MAX_WORDS, Microphone, SAMPLE_RATE,
+    ShortcutMode, pick_microphone, wav,
+};
 
 use super::pages::SettingsTab;
 use super::{
     Group, Look, Sections, SettingsEvent, SettingsView, labeled_field, read_text, setting_row,
 };
 use crate::motion::Button;
-use crate::voice;
+use crate::voice::{self, Sound};
 
 /// Spoken languages offered besides auto, by ISO 639-1 code.
 const LANGUAGES: [(&str, &str); 20] = [
@@ -44,6 +50,22 @@ const LANGUAGES: [(&str, &str); 20] = [
     ("uk", "Ukrainian"),
     ("vi", "Vietnamese"),
 ];
+
+const TEST_SAMPLES: usize = SAMPLE_RATE as usize * 10;
+const TICK: Duration = Duration::from_millis(100);
+
+/// The microphone test: ten seconds held in memory, then played back.
+#[derive(Default)]
+enum MicTest {
+    #[default]
+    Idle,
+    Starting,
+    Recording {
+        capture: Box<dyn Capture>,
+        samples: Vec<i16>,
+    },
+    Playing(Box<dyn Sound>),
+}
 
 /// The fields that add a dictionary entry.
 struct WordForm {
@@ -76,6 +98,12 @@ pub(super) struct VoicePanel {
     instructions: Entity<TextareaState>,
     cue: Entity<InputState>,
     _saves: [Subscription; 2],
+    connected: Vec<Microphone>,
+    test: MicTest,
+    /// Counts tests, so a stopped one's late steps are dropped.
+    tests: u64,
+    /// Counts draws of this page, so a test stops once it is no longer shown.
+    drawn: Cell<u64>,
 }
 
 impl VoicePanel {
@@ -125,6 +153,10 @@ impl VoicePanel {
             instructions,
             cue,
             _saves: saves,
+            connected: Vec::new(),
+            test: MicTest::Idle,
+            tests: 0,
+            drawn: Cell::new(0),
         }
     }
 
@@ -596,6 +628,251 @@ impl SettingsView {
         ]
     }
 
+    /// Reads which microphones are connected.
+    pub(super) fn refresh_microphones(&mut self, cx: &mut Context<Self>) {
+        let devices = voice::devices(cx);
+        cx.spawn(async move |this, cx| {
+            let connected = cx
+                .background_spawn(async move { devices.microphones() })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.voice.connected = connected;
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// The priority list as shown: the saved ones first, then the others.
+    fn microphone_order(&self) -> Vec<Microphone> {
+        let mut order = self.settings.voice.microphones.clone();
+        let rest = self.voice.connected.iter();
+        order.extend(
+            rest.filter(|c| !self.settings.voice.microphones.iter().any(|m| m.id == c.id))
+                .cloned(),
+        );
+        order
+    }
+
+    fn set_microphones(&mut self, order: Vec<Microphone>, cx: &mut Context<Self>) {
+        self.set(cx, |s| s.voice.microphones = order);
+    }
+
+    fn stop_microphone_test(&mut self, cx: &mut Context<Self>) {
+        self.voice.tests += 1;
+        self.voice.test = MicTest::Idle;
+        cx.notify();
+    }
+
+    fn test_microphone(&mut self, cx: &mut Context<Self>) {
+        self.stop_microphone_test(cx);
+        self.voice.error = None;
+        self.voice.test = MicTest::Starting;
+        let test = self.voice.tests;
+        let devices = voice::devices(cx);
+        let priority = self.settings.voice.microphones.clone();
+        cx.spawn(async move |this, cx| {
+            let opened = cx
+                .background_spawn(async move {
+                    match devices.microphone_access() {
+                        Access::Granted => {
+                            let connected = devices.microphones();
+                            devices.open(pick_microphone(&priority, &connected))
+                        }
+                        Access::Denied => Err("Microphone access is off.".to_owned()),
+                        Access::Unavailable(why) => Err(why),
+                    }
+                })
+                .await;
+            let started = this.update(cx, |this, cx| {
+                if this.voice.tests != test {
+                    return false;
+                }
+                cx.notify();
+                match opened {
+                    Ok(capture) => {
+                        this.voice.test = MicTest::Recording {
+                            capture,
+                            samples: Vec::new(),
+                        };
+                        true
+                    }
+                    Err(error) => {
+                        this.voice.test = MicTest::Idle;
+                        this.voice.error = Some(error.into());
+                        false
+                    }
+                }
+            });
+            if !matches!(started, Ok(true)) {
+                return;
+            }
+            let mut drawn = None;
+            loop {
+                cx.background_executor().timer(TICK).await;
+                let more = this.update(cx, |this, cx| this.tick_microphone_test(test, drawn, cx));
+                match more {
+                    Ok(Some(seen)) => drawn = Some(seen),
+                    _ => return,
+                }
+            }
+        })
+        .detach();
+    }
+
+    /// Moves the test on; `None` once it ended, else the draws seen so far.
+    fn tick_microphone_test(
+        &mut self,
+        test: u64,
+        drawn: Option<u64>,
+        cx: &mut Context<Self>,
+    ) -> Option<u64> {
+        if self.voice.tests != test {
+            return None;
+        }
+        // Leaving the page releases the microphone and stops the playback.
+        let seen = self.voice.drawn.get();
+        if drawn == Some(seen) {
+            self.stop_microphone_test(cx);
+            return None;
+        }
+        cx.notify();
+        match &mut self.voice.test {
+            MicTest::Recording { capture, samples } => {
+                if let Err(error) = capture.read(samples) {
+                    self.stop_microphone_test(cx);
+                    self.voice.error = Some(error.into());
+                    return None;
+                }
+                if samples.len() >= TEST_SAMPLES {
+                    self.play_microphone_test(cx);
+                }
+            }
+            MicTest::Playing(sound) => {
+                if sound.word().is_none() {
+                    self.stop_microphone_test(cx);
+                    return None;
+                }
+            }
+            MicTest::Idle | MicTest::Starting => return None,
+        }
+        Some(seen)
+    }
+
+    /// Releases the microphone and plays what it heard.
+    fn play_microphone_test(&mut self, cx: &mut Context<Self>) {
+        let MicTest::Recording { samples, .. } = std::mem::take(&mut self.voice.test) else {
+            return;
+        };
+        let heard = wav(&samples[..samples.len().min(TEST_SAMPLES)]);
+        match voice::devices(cx).play(&heard) {
+            Ok(sound) => self.voice.test = MicTest::Playing(sound),
+            Err(error) => self.voice.error = Some(error.into()),
+        }
+        cx.notify();
+    }
+
+    fn microphone_rows(&self, look: &Look, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        self.voice.drawn.set(self.voice.drawn.get() + 1);
+        let refresh = Button::new("refresh-microphones")
+            .outline()
+            .small()
+            .label("Refresh microphones")
+            .on_click(cx.listener(|this, _, _, cx| this.refresh_microphones(cx)));
+        let mut rows = vec![setting_row(
+            look,
+            "Microphone",
+            Some("Voice input uses the first connected microphone in this list.".into()),
+            refresh,
+        )];
+        let order = self.microphone_order();
+        let connected = |id: &str| self.voice.connected.iter().any(|c| c.id == id);
+        rows.extend(order.iter().enumerate().map(|(ix, microphone)| {
+            let present = connected(&microphone.id);
+            let line = if present {
+                microphone.label.clone()
+            } else {
+                format!("{} — not connected", microphone.label)
+            };
+            let up = (ix > 0).then(|| {
+                Button::new(("microphone-up", ix))
+                    .ghost()
+                    .xsmall()
+                    .icon(IconName::ChevronUp)
+                    .accessibility_label(format!("Move {} up", microphone.label))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        let mut order = this.microphone_order();
+                        if ix < order.len() {
+                            order.swap(ix - 1, ix);
+                            this.set_microphones(order, cx);
+                        }
+                    }))
+            });
+            let forget = (!present).then(|| {
+                Button::new(("microphone-forget", ix))
+                    .ghost()
+                    .xsmall()
+                    .icon(IconName::Close)
+                    .accessibility_label(format!("Remove {}", microphone.label))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        let mut order = this.settings.voice.microphones.clone();
+                        if ix < order.len() {
+                            order.remove(ix);
+                            this.set_microphones(order, cx);
+                        }
+                    }))
+            });
+            h_flex()
+                .px_4()
+                .py_1()
+                .gap_2()
+                .child(div().flex_1().min_w_0().text_sm().child(line))
+                .children(up)
+                .children(forget)
+                .into_any_element()
+        }));
+        let (label, note): (&str, &str) = match &self.voice.test {
+            MicTest::Idle => (
+                "Test microphone",
+                "Records ten seconds, then plays them back. Nothing is saved or sent.",
+            ),
+            MicTest::Starting => ("Stop", "Starting the microphone…"),
+            MicTest::Recording { .. } => ("Stop and play", "Recording. Say something."),
+            MicTest::Playing(_) => ("Stop", "Playing what was heard."),
+        };
+        let test = Button::new("test-microphone")
+            .outline()
+            .small()
+            .label(label)
+            .on_click(cx.listener(|this, _, _, cx| match this.voice.test {
+                MicTest::Idle => this.test_microphone(cx),
+                MicTest::Recording { .. } => this.play_microphone_test(cx),
+                MicTest::Starting | MicTest::Playing(_) => this.stop_microphone_test(cx),
+            }));
+        rows.push(setting_row(
+            look,
+            "Test microphone",
+            Some(note.into()),
+            test,
+        ));
+        if let Some(error) = self
+            .voice
+            .error
+            .as_ref()
+            .filter(|_| self.voice.editing.is_none())
+        {
+            rows.push(
+                div()
+                    .px_4()
+                    .py_2()
+                    .text_xs()
+                    .child(error.clone())
+                    .into_any_element(),
+            );
+        }
+        rows
+    }
+
     pub(super) fn voice_page(&self, cx: &mut Context<Self>) -> Sections {
         let look = self.look(cx);
         let transcription = self.transcription_rows(&look, cx);
@@ -604,12 +881,14 @@ impl SettingsView {
         let mut dictionary = self.dictionary(&look, false, cx);
         dictionary.extend(self.dictionary(&look, true, cx));
         let transcripts = self.transcript_rows(&look, cx);
+        let microphones = self.microphone_rows(&look, cx);
         vec![
             self.section(&look, Group::Transcription, transcription),
             self.section(&look, Group::SpeechServices, services),
             self.section(&look, Group::Recognition, recognition),
             self.section(&look, Group::Dictionary, dictionary),
             self.section(&look, Group::TranscriptCleanup, transcripts),
+            self.section(&look, Group::Microphone, microphones),
         ]
     }
 }
@@ -666,5 +945,60 @@ mod tests {
         assert_eq!(voice.words[0].aliases, ["peri helion"]);
         assert!(voice.project_words.is_empty());
         assert_eq!(voice.services.len(), 1, "saving kept the engine's service");
+    }
+
+    #[gpui_kit::test]
+    fn the_microphone_test_plays_back_and_releases_the_device(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let engine = Engine::in_memory(dir.path()).unwrap();
+        engine
+            .update_settings(|s| {
+                s.voice.microphones = vec![Microphone {
+                    id: "usb".into(),
+                    label: "USB".into(),
+                }];
+            })
+            .unwrap();
+        let fake = crate::voice::fake::Fake::default();
+        cx.update(|app| {
+            gpui_kit::init(app);
+            crate::voice::install(Arc::new(fake.clone()), app);
+        });
+        let (view, cx) =
+            cx.add_window_view(|window, cx| SettingsView::new(engine.clone(), None, window, cx));
+        cx.update(|window, app| {
+            view.update(app, |view, cx| view.show_voice(window, cx));
+        });
+        cx.run_until_parked();
+        let state = || {
+            let state = fake.0.lock().unwrap();
+            (state.open, state.speaking, state.opened.clone())
+        };
+        cx.update(|_, app| view.update(app, |view, cx| view.test_microphone(cx)));
+        cx.run_until_parked();
+        assert_eq!(state(), (1, 0, vec![Some("usb".to_owned())]));
+        cx.executor().advance_clock(TICK * 3);
+        cx.run_until_parked();
+        assert_eq!(state().0, 1, "shown, so still recording");
+        cx.update(|_, app| view.update(app, |view, cx| view.play_microphone_test(cx)));
+        cx.run_until_parked();
+        assert_eq!((state().0, state().1), (0, 1));
+
+        cx.update(|_, app| view.update(app, |view, cx| view.test_microphone(cx)));
+        cx.run_until_parked();
+        cx.update(|window, app| {
+            view.update(app, |view, cx| {
+                view.select_tab(SettingsTab::General, window, cx)
+            });
+        });
+        for _ in 0..3 {
+            cx.executor().advance_clock(TICK);
+            cx.run_until_parked();
+        }
+        assert_eq!(
+            (state().0, state().1),
+            (0, 0),
+            "leaving the page released it"
+        );
     }
 }
