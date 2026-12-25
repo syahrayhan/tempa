@@ -74,7 +74,8 @@ pub(crate) use shortcuts::{
     JumpThread5, JumpThread6, JumpThread7, JumpThread8, JumpThread9, NavigateBack, NavigateForward,
     NextThread, OpenUsage, PreviousThread, ReopenClosedPanel, StopTurn, UndoThreadAction,
 };
-pub(crate) use util::{local_clock, short_path};
+pub(crate) use turn::kept_models;
+pub(crate) use util::{favorite_key, local_clock, short_path};
 
 gpui_kit::actions!(
     tempa,

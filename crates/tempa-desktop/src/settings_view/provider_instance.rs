@@ -6,8 +6,8 @@ use std::collections::HashSet;
 use crate::motion::Button;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
-    Disableable as _, Sizable as _, button::ButtonVariants as _, h_flex, input::Escape,
-    input::Input, input::InputEvent, input::InputState, switch::Switch, v_flex,
+    Sizable as _, button::ButtonVariants as _, h_flex, input::Escape, input::Input,
+    input::InputEvent, input::InputState, switch::Switch, v_flex,
 };
 use gpui_kit::test::TestSupportExt as _;
 use gpui_kit::{
@@ -158,6 +158,14 @@ pub(super) struct ProviderInstancePanel {
     pub(super) override_args: Entity<InputState>,
     pub(super) env: VarRows,
     pub(super) model: Entity<InputState>,
+    pub(super) model_name: Entity<InputState>,
+    pub(super) filter: Entity<InputState>,
+    /// The fields for a new custom model are open.
+    pub(super) adding: bool,
+    /// The custom model whose name is being edited.
+    pub(super) editing: Option<String>,
+    /// `(id, name)` of the models the agent has of itself.
+    pub(super) catalog: Vec<(String, String)>,
     compact: Entity<InputState>,
     pub(super) name: Entity<InputState>,
     pub(super) loaded: Loaded,
@@ -202,9 +210,32 @@ impl ProviderInstancePanel {
         let override_args =
             cx.new(|cx| InputState::new(window, cx).placeholder("Extra args (e.g. --verbose)"));
         let compact = cx.new(|cx| InputState::new(window, cx).placeholder("Agent default"));
-        let _saves = [&name, &override_path, &override_args, &compact]
+        let mut _saves: Vec<Subscription> = [&name, &override_path, &override_args, &compact]
             .map(|input| watch(input, window, cx))
             .into();
+        let model = cx.new(|cx| InputState::new(window, cx).placeholder("Model id"));
+        let model_name =
+            cx.new(|cx| InputState::new(window, cx).placeholder("Display name (optional)"));
+        let filter = cx.new(|cx| InputState::new(window, cx).placeholder("Filter models"));
+        for input in [&model, &model_name] {
+            _saves.push(
+                cx.subscribe_in(input, window, |this, _, event, window, cx| {
+                    if !matches!(event, InputEvent::PressEnter { .. }) {
+                        return;
+                    }
+                    if this.instance.editing.is_some() {
+                        this.save_model_edit(window, cx);
+                    } else {
+                        this.save_custom_models(None, window, cx);
+                    }
+                }),
+            );
+        }
+        _saves.push(cx.subscribe_in(&filter, window, |_, _, event, _, cx| {
+            if matches!(event, InputEvent::Change) {
+                cx.notify();
+            }
+        }));
         Self {
             name,
             _saves,
@@ -213,7 +244,12 @@ impl ProviderInstancePanel {
             override_path,
             override_args,
             env: VarRows::default(),
-            model: cx.new(|cx| InputState::new(window, cx).placeholder("Model id")),
+            model,
+            model_name,
+            filter,
+            adding: false,
+            editing: None,
+            catalog: Vec::new(),
             compact,
             loaded: Loaded::default(),
         }
@@ -253,6 +289,7 @@ impl ProviderInstancePanel {
             || self.provider.is_some() && read_text(&self.name, cx) != self.loaded.name
             || self.provider.is_some()
                 && (!read_text(&self.model, cx).is_empty()
+                    || !read_text(&self.model_name, cx).is_empty()
                     || self.env_typed(cx)
                     || read_text(&self.compact, cx) != self.loaded.compact)
     }
@@ -567,6 +604,18 @@ impl SettingsView {
     ) {
         let forms = &self.instance;
         let loaded = &forms.loaded;
+        let focused =
+            |input: &Entity<InputState>| input.read(cx).focus_handle(cx).is_focused(window);
+        if focused(&forms.filter) && !forms.filter.read(cx).value().is_empty() {
+            let filter = forms.filter.clone();
+            filter.update(cx, |state, cx| state.set_value("", window, cx));
+            return cx.notify();
+        }
+        let open =
+            forms.adding || forms.editing.is_some() || !forms.model.read(cx).value().is_empty();
+        if open && (focused(&forms.model) || focused(&forms.model_name)) {
+            return self.close_model_form(window, cx);
+        }
         let mut fields = vec![
             (&forms.name, loaded.name.clone()),
             (&forms.override_path, loaded.path.clone()),
@@ -595,6 +644,30 @@ impl SettingsView {
         }
     }
 
+    /// What the agent behind `scope` offers of itself: the list it last
+    /// reported there, then its built-in one.
+    fn catalog_of(&self, scope: &str) -> Vec<(String, String)> {
+        let provider = tempa_engine::scope_provider(scope);
+        let mut models = crate::workspace::kept_models(&self.engine, scope);
+        let builtin = tempa_acp::presets()
+            .into_iter()
+            .filter(|preset| preset.id == provider)
+            .flat_map(|preset| preset.models)
+            .map(|m| (m.id, m.label))
+            .chain(
+                self.custom_providers
+                    .iter()
+                    .filter(|c| c.id == provider)
+                    .map(|c| (c.default_model.clone(), c.default_model.clone())),
+            );
+        for (id, name) in builtin {
+            if id != "default" && !models.iter().any(|(known, _)| *known == id) {
+                models.push((id, name));
+            }
+        }
+        models
+    }
+
     /// Loads the saved values of `provider` into the form.
     pub(super) fn select_instance(
         &mut self,
@@ -606,6 +679,11 @@ impl SettingsView {
         self.instance.env = VarRows::new(&vars, true, window, cx);
         self.instance.loaded.env = vars;
         self.instance.provider = Some(provider.to_owned());
+        self.instance.catalog = self.catalog_of(provider);
+        let hint = super::provider_models::id_hint(tempa_engine::scope_provider(provider));
+        self.instance
+            .model
+            .update(cx, |s, cx| s.set_placeholder(hint, window, cx));
         let name = self.saved_name(provider);
         self.instance.loaded.name.clone_from(&name);
         self.instance
@@ -762,7 +840,7 @@ impl SettingsView {
 
     /// Saves the selected agent's own model ids, adding the typed one or
     /// dropping `remove`.
-    fn save_custom_models(
+    pub(super) fn save_custom_models(
         &mut self,
         remove: Option<&str>,
         window: &mut Window,
@@ -773,20 +851,37 @@ impl SettingsView {
         };
         self.catch_up(window, cx);
         let mut models = self.settings.custom_models_of(&provider).to_vec();
+        let typed = read_text(&self.instance.model, cx);
+        let name = read_text(&self.instance.model_name, cx);
         match remove {
             Some(id) => models.retain(|m| m != id),
-            None => models.push(self.instance.model.read(cx).value().to_string()),
+            None => {
+                if let Some(problem) = self.model_id_problem(&provider, &typed) {
+                    self.notice = Some(problem.into());
+                    cx.notify();
+                    return;
+                }
+                models.push(typed.clone());
+            }
         }
         match self.engine.set_custom_models(&provider, models) {
             Ok(saved) => {
-                if remove.is_none() {
-                    self.instance
-                        .model
-                        .update(cx, |s, cx| s.set_value("", window, cx));
-                }
                 let all = saved.custom_models;
                 self.adopt_saved(|s| s.custom_models.clone_from(&all), cx);
                 self.notice = None;
+                if remove.is_none() {
+                    self.close_model_form(window, cx);
+                    if !name.is_empty() && name != typed {
+                        let named = self.engine.set_instance(&provider, |i| {
+                            i.model_names.insert(typed, name);
+                        });
+                        if let Err(error) = named {
+                            self.notice =
+                                Some(format!("Couldn't save the model's name: {error}").into());
+                        }
+                    }
+                }
+                self.adopt_instances(cx);
                 self.refresh_agents();
                 cx.emit(SettingsEvent::ProvidersChanged);
             }
@@ -796,72 +891,6 @@ impl SettingsView {
             }
         }
         cx.notify();
-    }
-
-    pub(super) fn render_custom_models(&self, look: &Look, cx: &mut Context<Self>) -> AnyElement {
-        let models = self
-            .instance
-            .provider
-            .as_ref()
-            .map(|p| self.settings.custom_models_of(p));
-        v_flex()
-            .gap_2()
-            .child(div().text_sm().child("Custom models"))
-            .child(
-                div().text_xs().text_color(look.muted).child(
-                    "Add a model id the agent does not list. It appears in the model picker.",
-                ),
-            )
-            .children(models.into_iter().flatten().enumerate().map(|(ix, model)| {
-                let id = model.clone();
-                h_flex()
-                    .gap_2()
-                    .items_center()
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .text_sm()
-                            .font_family(look.mono.clone())
-                            .child(model.clone()),
-                    )
-                    .child(
-                        Button::new(SharedString::from(format!("custom-model-remove-{ix}")))
-                            .ghost()
-                            .small()
-                            .icon(IconName::Trash)
-                            .disabled(self.form_removed())
-                            .accessibility_label(format!("Remove model {model}"))
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                this.save_custom_models(Some(&id), window, cx)
-                            })),
-                    )
-            }))
-            .child(
-                h_flex()
-                    .gap_2()
-                    .child(
-                        div().flex_1().min_w_0().child(
-                            Input::new(&self.instance.model)
-                                .aria_label("Custom model id")
-                                .px_3()
-                                .h(theme::layout::input_h()),
-                        ),
-                    )
-                    .child(
-                        Button::new("custom-model-add")
-                            .outline()
-                            .small()
-                            .label("Add custom model")
-                            .disabled(self.form_removed())
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.save_custom_models(None, window, cx)
-                            })),
-                    ),
-            )
-            .children(self.removed_reason(look))
-            .into_any_element()
     }
 
     fn save_compact_window(&mut self, window: &mut Window, cx: &mut Context<Self>) {

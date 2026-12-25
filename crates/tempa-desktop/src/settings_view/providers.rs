@@ -457,7 +457,7 @@ impl SettingsView {
     }
 
     /// Takes over the per-instance settings the engine just changed.
-    pub(super) fn adopt_instances(&mut self, cx: &mut Context<Self>) {
+    pub(in crate::settings_view) fn adopt_instances(&mut self, cx: &mut Context<Self>) {
         if let Ok(saved) = self.engine.settings() {
             self.adopt_saved(
                 |s| {

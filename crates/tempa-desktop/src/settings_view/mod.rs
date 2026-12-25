@@ -16,6 +16,7 @@ mod panel_animations;
 mod portable;
 mod processes;
 mod provider_instance;
+mod provider_models;
 mod provider_updates;
 mod provider_usage;
 pub(crate) use provider_usage::VerifiedCodex;

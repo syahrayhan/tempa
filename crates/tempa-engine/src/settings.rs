@@ -418,6 +418,12 @@ pub struct InstanceSettings {
     pub off: bool,
     /// The user's name for it; `None` is the default one.
     pub name: Option<String>,
+    /// Model ids the picker leaves out.
+    pub hidden_models: Vec<String>,
+    /// Model ids in the user's order; others follow as the agent lists them.
+    pub model_order: Vec<String>,
+    /// The user's names for the models they added, by id.
+    pub model_names: BTreeMap<String, String>,
 }
 
 /// Overrides the launch of a built-in provider.

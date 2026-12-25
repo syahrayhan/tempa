@@ -8,7 +8,7 @@ use tempa_acp::{AgentLaunch, PresetModel, named_account_denied};
 use crate::engine::{AgentChoice, Engine};
 use crate::error::{Error, Result};
 use crate::secrets::{EnvVar, VarKind};
-use crate::settings::{AppSettings, ProviderOverride};
+use crate::settings::{AppSettings, InstanceSettings, ProviderOverride};
 
 /// The window sizes Claude Code takes.
 const COMPACT_WINDOW: std::ops::RangeInclusive<u32> = 100_000..=1_000_000;
@@ -283,6 +283,12 @@ impl Engine {
             }
         }
         self.update_provider_settings(instance, |s| {
+            if let Some(own) = s.instances.get_mut(instance) {
+                own.model_names.retain(|id, _| unique.contains(id));
+                if *own == InstanceSettings::default() {
+                    s.instances.remove(instance);
+                }
+            }
             if instance == scope_provider(instance) && unique.is_empty() {
                 s.custom_models.remove(instance);
             } else {
@@ -295,11 +301,13 @@ impl Engine {
     pub(crate) fn add_custom_models(&self, choices: &mut [AgentChoice]) {
         let settings = self.settings().unwrap_or_default();
         for choice in choices {
-            for id in settings.custom_models_of(&choice.provider_scope()) {
+            let scope = choice.provider_scope();
+            let names = settings.instances.get(&scope).map(|i| &i.model_names);
+            for id in settings.custom_models_of(&scope) {
                 if !choice.models.iter().any(|m| &m.id == id) {
                     choice.models.push(PresetModel {
                         id: id.clone(),
-                        label: id.clone(),
+                        label: names.and_then(|n| n.get(id)).unwrap_or(id).clone(),
                     });
                 }
             }

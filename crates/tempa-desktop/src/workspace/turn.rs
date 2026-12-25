@@ -2080,6 +2080,13 @@ pub(super) fn catalog_scope(choice: &AgentChoice) -> String {
     format!("catalog:{}", choice.provider_scope())
 }
 
+/// The models last reported for the instance `scope`, from the store.
+pub(crate) fn kept_models(engine: &Engine, scope: &str) -> Vec<(String, String)> {
+    let key = model_cache_key(&format!("catalog:{scope}"));
+    let stored = engine.store().get_setting(&key).ok().flatten();
+    listed_models(stored.and_then(|raw| serde_json::from_str::<SessionConfig>(&raw).ok()))
+}
+
 /// Store key for the model options reported by one origin.
 fn model_cache_key(provider: &str) -> String {
     format!("model_cache_v2:{provider}")

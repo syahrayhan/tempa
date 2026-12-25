@@ -1065,7 +1065,7 @@ impl SettingsView {
         let models = div()
             .px_4()
             .py_3()
-            .child(self.render_custom_models(look, cx))
+            .child(self.render_models(look, cx))
             .into_any_element();
         sections.push(flat_section(look, Group::Models, vec![models]));
         let mut runtime = Vec::new();
