@@ -1,0 +1,395 @@
+//! What comes into the app from outside: `perihelion://` links, and later the
+//! command line. All of it is untrusted: it decides what is shown, never what
+//! is sent or run.
+
+use std::path::Path;
+
+use gpui_kit::{Global, WeakEntity};
+use perihelion_engine::{DeepLink, LinkedPrompt};
+
+use super::util::starts_like_command;
+use super::*;
+
+/// Something for the app's window.
+pub enum Incoming {
+    /// A `perihelion://` link.
+    Link(String),
+}
+
+/// The window it goes to, and what arrived before there was one.
+#[derive(Default)]
+struct Inbox {
+    pending: Vec<Incoming>,
+    window: Option<(AnyWindowHandle, WeakEntity<Workspace>)>,
+}
+
+impl Global for Inbox {}
+
+/// Hands `what` to the app's window, or keeps it until there is one.
+pub fn receive(what: Incoming, cx: &mut App) {
+    cx.default_global::<Inbox>().pending.push(what);
+    cx.defer(flush);
+}
+
+/// `view`'s window takes what comes in from now on.
+pub fn take_incoming(window: AnyWindowHandle, view: &Entity<Workspace>, cx: &mut App) {
+    cx.default_global::<Inbox>().window = Some((window, view.downgrade()));
+    // The window is still being built.
+    cx.defer(flush);
+}
+
+fn flush(cx: &mut App) {
+    let inbox = cx.default_global::<Inbox>();
+    if inbox.pending.is_empty() {
+        return;
+    }
+    let Some((window, view)) = inbox.window.clone() else {
+        return;
+    };
+    let Some(view) = view.upgrade() else {
+        return;
+    };
+    // A window that is closing keeps them for the next one.
+    let _ = window.update(cx, |_, window, cx| {
+        for what in std::mem::take(&mut cx.default_global::<Inbox>().pending) {
+            view.update(cx, |view, cx| view.take(what, window, cx));
+        }
+        window.activate_window();
+        cx.activate(true);
+    });
+}
+
+impl Workspace {
+    fn take(&mut self, what: Incoming, window: &mut Window, cx: &mut Context<Self>) {
+        match what {
+            Incoming::Link(link) => self.open_deep_link(&link, window, cx),
+        }
+        cx.notify();
+    }
+
+    pub(super) fn open_deep_link(
+        &mut self,
+        link: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match perihelion_engine::parse_deep_link(link) {
+            Err(reason) => self.notice = Some(reason.into()),
+            Ok(DeepLink::NewChat {
+                prompt,
+                project: None,
+            }) => {
+                if let Some(project) = self.home_project().or_else(|| self.scratch_project()) {
+                    self.linked_chat(project, prompt, window, cx);
+                }
+            }
+            Ok(DeepLink::NewChat {
+                prompt,
+                project: Some(path),
+            }) => self.open_linked_folder(path, prompt, window, cx),
+            Ok(DeepLink::Project { path }) => self.open_linked_folder(path, None, window, cx),
+            Ok(DeepLink::Chat { thread, prompt }) => {
+                if self.listed(&thread).is_none() {
+                    // A chat made by another process since the last look.
+                    self.reload_projects();
+                }
+                if self.listed(&thread).is_none() {
+                    self.notice = Some("This link names a chat that is not here.".into());
+                    return;
+                }
+                // A visit starts what waits in the queue; a link must not.
+                self.open_thread_inner(&thread, false, window, cx);
+                if let Some(prompt) = prompt {
+                    self.fill_linked_prompt(&thread, prompt, window, cx);
+                }
+            }
+        }
+    }
+
+    /// Shows the project at `path`. A folder that is not a project is only added
+    /// when the user says so: a link may not make a folder trusted.
+    fn open_linked_folder(
+        &mut self,
+        path: PathBuf,
+        prompt: Option<LinkedPrompt>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        cx.spawn_in(window, async move |this, cx| {
+            let found = cx
+                .background_spawn(async move {
+                    path.canonicalize()
+                        .ok()
+                        .filter(|folder| folder.is_dir())
+                        .ok_or(path)
+                })
+                .await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                match found {
+                    Err(path) => {
+                        this.notice =
+                            Some(format!("There is no folder at {}.", path.display()).into())
+                    }
+                    Ok(folder) => match this.project_at(&folder) {
+                        Some(project) => this.linked_chat(project, prompt, window, cx),
+                        None => this.ask_to_add(folder, prompt, window, cx),
+                    },
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// The listed project whose folder is `folder`, which is canonical.
+    fn project_at(&self, folder: &Path) -> Option<ProjectId> {
+        self.projects
+            .iter()
+            .filter(|entry| !entry.meta.archived)
+            .find(|entry| Path::new(&entry.project.root_path) == folder)
+            .map(|entry| entry.project.id.clone())
+    }
+
+    fn ask_to_add(
+        &mut self,
+        folder: PathBuf,
+        prompt: Option<LinkedPrompt>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let owner = cx.entity().downgrade();
+        crate::motion::alert(window, cx, move |alert, _, _| {
+            let (owner, folder, prompt) = (owner.clone(), folder.clone(), prompt.clone());
+            alert
+                .title("Add this folder as a project?")
+                .description(format!(
+                    "A link asks to open {}. Add it only if you know this folder: agents \
+                     work in it, and its Git settings are read.",
+                    folder.display()
+                ))
+                .confirm()
+                .ok_text("Add project")
+                .on_ok(move |_, window, cx| {
+                    let _ = owner.update(cx, |this, cx| {
+                        this.add_linked_folder(folder.clone(), prompt.clone(), window, cx)
+                    });
+                    true
+                })
+        });
+    }
+
+    fn add_linked_folder(
+        &mut self,
+        folder: PathBuf,
+        prompt: Option<LinkedPrompt>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let engine = self.engine.clone();
+        cx.spawn_in(window, async move |this, cx| {
+            let added = cx
+                .background_spawn(async move { engine.add_project(&folder) })
+                .await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                match added {
+                    Ok(project) => {
+                        this.reload_projects();
+                        this.linked_chat(project.id, prompt, window, cx);
+                    }
+                    Err(error) => this.fail("Couldn't add the project", error),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// A new chat in `project`, with `prompt` in its composer.
+    fn linked_chat(
+        &mut self,
+        project: ProjectId,
+        prompt: Option<LinkedPrompt>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(prompt) = prompt else {
+            return self.new_thread(&project, window, cx);
+        };
+        let on_screen = self
+            .open
+            .as_ref()
+            .filter(|open| open.project.id == project && self.open_is_new(open))
+            .filter(|_| self.current_draft(cx).label().is_none())
+            .map(|open| open.thread.id.clone());
+        if let Some(thread) = on_screen.or_else(|| self.empty_idle_thread(&project)) {
+            self.open_thread_inner(&thread, false, window, cx);
+            return self.fill_linked_prompt(&thread, prompt, window, cx);
+        }
+        let engine = self.engine.clone();
+        cx.spawn_in(window, async move |this, cx| {
+            let made = cx
+                .background_spawn(async move {
+                    let isolation = engine.default_isolation(&project);
+                    let thread = engine
+                        .create_unstarted_thread(&project, UNTITLED, isolation, false, None)?;
+                    if let Err(error) = engine.snapshot_new_chat_project_default(&thread) {
+                        log::warn!("couldn't apply chat defaults: {error}");
+                    }
+                    Ok::<_, perihelion_engine::Error>(thread)
+                })
+                .await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                match made {
+                    Ok(thread) => {
+                        this.reload_projects();
+                        this.open_thread_inner(&thread.id, false, window, cx);
+                        this.fill_linked_prompt(&thread.id, prompt, window, cx);
+                    }
+                    Err(error) => this.fail("Couldn't create the chat", error),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Puts a linked prompt in the composer of `thread`, never over what is
+    /// written there, and never sends it.
+    fn fill_linked_prompt(
+        &mut self,
+        thread: &ThreadId,
+        prompt: LinkedPrompt,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let LinkedPrompt { mut text, hidden } = prompt;
+        // Sent by the user it would count as typed, and run.
+        if starts_like_command(&text) {
+            text = format!("Prompt from a link:\n{text}");
+        }
+        let draft = ComposerDraft {
+            text,
+            ..ComposerDraft::default()
+        };
+        // A chat with an unsent message keeps it, and this one waits beside it.
+        let waits = !self.current_draft(cx).is_empty();
+        self.recover_draft(thread, draft, window, cx);
+        self.composer
+            .update(cx, |state, cx| state.focus(window, cx));
+        let added = if waits {
+            "This chat already has a draft. The linked prompt is kept beside it."
+        } else {
+            "Prompt added from a link. Read it before you send."
+        };
+        self.notice = Some(
+            if hidden == 0 {
+                added.to_owned()
+            } else {
+                format!(
+                    "This prompt had hidden characters, it may be malicious. Perihelion removed \
+                     {hidden} of them. {added}"
+                )
+            }
+            .into(),
+        );
+        cx.notify();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui_kit::base::Root;
+    use gpui_kit::{TestAppContext, size};
+
+    struct Fixture {
+        owner: Entity<Workspace>,
+        window: AnyWindowHandle,
+        chat: ThreadId,
+        folder: tempfile::TempDir,
+        _data: tempfile::TempDir,
+    }
+
+    fn fixture(cx: &mut TestAppContext) -> Fixture {
+        let data = tempfile::tempdir().unwrap();
+        let folder = tempfile::tempdir().unwrap();
+        let engine = Engine::in_memory(data.path()).unwrap();
+        let project = engine.add_project(folder.path()).unwrap();
+        let chat = engine
+            .create_thread(&project.id, "First", Isolation::ProjectRoot)
+            .unwrap()
+            .id;
+        cx.update(|app| {
+            gpui_kit::init(app);
+            super::super::init(app);
+        });
+        let mut owner = None;
+        let frame = cx.open_window(size(px(1200.), px(780.)), |window, app| {
+            let entity = app.new(|cx| Workspace::new(engine, data.path().into(), window, cx));
+            owner = Some(entity.clone());
+            Root::new(entity, window, app)
+        });
+        cx.run_until_parked();
+        Fixture {
+            owner: owner.unwrap(),
+            window: frame.into(),
+            chat,
+            folder,
+            _data: data,
+        }
+    }
+
+    fn follow(cx: &mut TestAppContext, fixture: &Fixture, link: &str) {
+        cx.update_window(fixture.window, |_, window, app| {
+            fixture
+                .owner
+                .update(app, |view, cx| view.open_deep_link(link, window, cx));
+        })
+        .unwrap();
+        cx.run_until_parked();
+    }
+
+    /// The composer's text and how many messages the open chat holds.
+    fn composer(cx: &mut TestAppContext, fixture: &Fixture) -> (String, usize) {
+        fixture.owner.read_with(cx, |view, app| {
+            (
+                view.composer.read(app).value().to_string(),
+                view.open.as_ref().map_or(0, |open| open.items.len()),
+            )
+        })
+    }
+
+    #[gpui_kit::test]
+    fn a_link_fills_the_composer_and_sends_nothing(cx: &mut TestAppContext) {
+        let fixture = fixture(cx);
+        follow(cx, &fixture, "perihelion://new?prompt=Fix%20the%20build");
+        assert_eq!(composer(cx, &fixture), ("Fix the build".to_owned(), 0));
+
+        // What is written stays.
+        follow(
+            cx,
+            &fixture,
+            &format!("perihelion://chat/{}?prompt=other", fixture.chat),
+        );
+        assert_eq!(composer(cx, &fixture), ("Fix the build".to_owned(), 0));
+        // A command does not stay a command.
+        follow(cx, &fixture, "perihelion://new?prompt=%2Fclear");
+        let (text, sent) = composer(cx, &fixture);
+        assert_eq!((text.as_str(), sent), ("Prompt from a link:\n/clear", 0));
+    }
+
+    #[gpui_kit::test]
+    fn a_link_to_an_unknown_folder_adds_nothing_by_itself(cx: &mut TestAppContext) {
+        let fixture = fixture(cx);
+        let other = fixture.folder.path().join("inner");
+        std::fs::create_dir(&other).unwrap();
+        follow(
+            cx,
+            &fixture,
+            &format!("perihelion://project?path={}", other.display()),
+        );
+        fixture.owner.read_with(cx, |view, _| {
+            assert_eq!(view.projects.len(), 1);
+        });
+    }
+}

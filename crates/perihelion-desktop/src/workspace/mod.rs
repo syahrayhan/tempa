@@ -776,6 +776,8 @@ pub(crate) use history_swipe::scrolls_sideways;
 mod identity;
 pub(crate) use identity::{account_accent, provider_mark};
 mod import;
+mod incoming;
+pub use incoming::{Incoming, receive, take_incoming};
 mod inline_media;
 pub(crate) use identity::project_tile;
 pub(crate) use inline_media::assistant_markdown;

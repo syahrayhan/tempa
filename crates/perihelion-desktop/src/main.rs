@@ -194,6 +194,15 @@ fn main() {
     };
 
     let app = gpui_kit::application().with_assets(gpui_kit::assets::AllAssets);
+    // Links arrive before there is a window, so they wait in a channel.
+    let (links, opened) = async_channel::unbounded();
+    app.on_open_urls(move |urls| {
+        for url in urls {
+            if url.starts_with(&format!("{}:", perihelion_engine::LINK_SCHEME)) {
+                let _ = links.try_send(workspace::Incoming::Link(url));
+            }
+        }
+    });
     // Closing the window leaves Perihelion running, as Mac apps do; clicking the
     // Dock icon then opens it again.
     app.on_reopen({
@@ -238,7 +247,18 @@ fn main() {
             settings.mono_font_size,
             cx,
         );
-        open_main_window(engine, data_dir, cx);
+        open_main_window(engine.clone(), data_dir.clone(), cx);
+        cx.spawn(async move |cx| {
+            while let Ok(what) = opened.recv().await {
+                cx.update(|cx| {
+                    if cx.windows().is_empty() {
+                        open_main_window(engine.clone(), data_dir.clone(), cx);
+                    }
+                    workspace::receive(what, cx);
+                });
+            }
+        })
+        .detach();
     });
 }
 
@@ -255,7 +275,9 @@ fn open_main_window(engine: Engine, data_dir: PathBuf, cx: &mut App) {
         ..TitleBar::window_options()
     };
     gpui_kit::open_window(options, cx, move |window, cx| {
-        cx.new(|cx| Workspace::at_home(engine, data_dir, window, cx))
+        let view = cx.new(|cx| Workspace::at_home(engine, data_dir, window, cx));
+        workspace::take_incoming(window.window_handle(), &view, cx);
+        view
     })
     .detach_and_log_err(cx);
     cx.activate(true);

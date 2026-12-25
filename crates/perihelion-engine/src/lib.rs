@@ -44,6 +44,7 @@ mod cli_path;
 mod compare;
 mod composer_text;
 mod conflicts;
+mod deep_link;
 mod demo;
 mod devices;
 pub mod diagnostics;
@@ -140,6 +141,7 @@ pub use agent_browser::{
     SNAPSHOT_TEXT, agent_url, cut, page_block, page_json, page_url_allowed, parse_browser_request,
 };
 pub use bridge::{Bridge, BridgeCall, BridgeCalls, BridgeReply, BridgeSession};
+pub use deep_link::{DeepLink, LINK_PROMPT_MAX, LINK_SCHEME, LinkedPrompt, parse_deep_link};
 pub use mcp_config::{McpLaunch, replaced_by};
 pub use mcp_import::FoundMcpServer;
 pub use pr_drafts::PrDrafts;
