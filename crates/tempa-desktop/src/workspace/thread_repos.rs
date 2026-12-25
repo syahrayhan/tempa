@@ -81,11 +81,14 @@ impl Workspace {
             return;
         }
         let engine = self.engine.clone();
+        let in_use = self.folders_in_use(cx);
         let (id, root) = (id.clone(), root.to_owned());
         let busy = self.git_busy.clone();
         cx.spawn(async move |this, cx| {
             let done = cx
-                .background_spawn(async move { engine.set_thread_repo(&id, &root, included) })
+                .background_spawn(
+                    async move { engine.set_thread_repo(&id, &root, included, &in_use) },
+                )
                 .await;
             release_git(&busy, &workdir, cx);
             let _ = this.update(cx, |this, cx| {

@@ -178,12 +178,14 @@ impl Engine {
     ///
     /// # Errors
     /// When git cannot make the worktree, or when taking it away would lose
-    /// something that exists only there.
+    /// something that exists only there, or another chat or one of `in_use`
+    /// is in it.
     pub fn set_thread_repo(
         &self,
         thread_id: &ThreadId,
         root_path: &str,
         included: bool,
+        in_use: &[PathBuf],
     ) -> Result<Option<String>> {
         let thread = self.thread_of(thread_id)?;
         let repo = self
@@ -220,6 +222,17 @@ impl Engine {
                 if !tempa_git::is_removable(&dir)? {
                     return Err(Error::Invalid(format!(
                         "{} holds work that exists only there.",
+                        dir.display()
+                    )));
+                }
+                let real = dir.canonicalize().unwrap_or_else(|_| dir.clone());
+                if self.used_by_another(thread_id, vec![dir.clone()])?
+                    || in_use
+                        .iter()
+                        .any(|path| path.starts_with(&dir) || path.starts_with(&real))
+                {
+                    return Err(Error::Invalid(format!(
+                        "Another chat or a terminal is using {}.",
                         dir.display()
                     )));
                 }
@@ -465,19 +478,29 @@ mod thread_tests {
         std::fs::write(dir.join("note"), "only here").unwrap();
         assert!(
             engine
-                .set_thread_repo(&thread.id, &api.root_path, false)
+                .set_thread_repo(&thread.id, &api.root_path, false, &[])
                 .is_err()
         );
         assert!(dir.join("note").exists());
         std::fs::remove_file(dir.join("note")).unwrap();
 
+        // A terminal in it, or a fork of the chat, keeps the folder.
+        let terminal = [dir.clone()];
+        let drop =
+            |in_use: &[PathBuf]| engine.set_thread_repo(&thread.id, &api.root_path, false, in_use);
+        assert!(drop(&terminal).is_err());
+        let fork = engine.fork_thread(&thread.id, None, "fork").unwrap();
+        assert!(drop(&[]).is_err());
+        assert!(dir.is_dir());
+        engine.delete_thread(&fork.id, false).unwrap();
+
         engine
-            .set_thread_repo(&thread.id, &api.root_path, false)
+            .set_thread_repo(&thread.id, &api.root_path, false, &[])
             .unwrap();
         assert!(!dir.exists());
         assert!(engine.thread_repos(&thread).unwrap().is_empty());
         engine
-            .set_thread_repo(&thread.id, &api.root_path, true)
+            .set_thread_repo(&thread.id, &api.root_path, true, &[])
             .unwrap();
         assert!(dir.is_dir());
         assert_eq!(engine.thread_repos(&thread).unwrap()[0].path, dir);

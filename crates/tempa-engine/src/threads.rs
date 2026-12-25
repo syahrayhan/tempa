@@ -351,23 +351,26 @@ impl Engine {
     /// Whether another live thread works in one of `thread`'s worktrees: a
     /// fork, or a chat of any project that was given that folder.
     pub fn shares_worktree(&self, thread: &Thread) -> Result<bool> {
+        self.used_by_another(&thread.id, self.thread_worktrees(thread)?)
+    }
+
+    /// Whether a live thread other than `thread_id` has one of `dirs`, or a
+    /// folder in one, as its own: as its workdir or a linked repository.
+    pub(crate) fn used_by_another(&self, thread_id: &ThreadId, dirs: Vec<PathBuf>) -> Result<bool> {
         // A chosen folder is stored without links in its path.
         let real = |dir: PathBuf| dir.canonicalize().unwrap_or(dir);
-        let dirs: Vec<PathBuf> = self
-            .thread_worktrees(thread)?
-            .into_iter()
-            .map(real)
-            .collect();
+        let dirs: Vec<PathBuf> = dirs.into_iter().map(real).collect();
         if dirs.is_empty() {
             return Ok(false);
         }
         for project in self.inner.store.list_projects()? {
             for other in self.inner.store.list_threads(&project.id)? {
-                if other.id == thread.id || other.status == ThreadStatus::Archived {
+                if other.id == *thread_id || other.status == ThreadStatus::Archived {
                     continue;
                 }
-                let folder = real(self.workdir(&other)?);
-                if dirs.iter().any(|dir| folder.starts_with(dir)) {
+                let linked = self.thread_repos(&other)?.into_iter().map(|repo| repo.path);
+                let mut folders = linked.chain([self.workdir(&other)?]).map(real);
+                if folders.any(|folder| dirs.iter().any(|dir| folder.starts_with(dir))) {
                     return Ok(true);
                 }
             }
