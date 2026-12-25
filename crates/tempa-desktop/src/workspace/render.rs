@@ -9,6 +9,7 @@ pub(super) mod context_menu;
 pub(super) mod details_card;
 pub(super) mod draft_hero;
 mod model_picker;
+mod permission_menu;
 mod timeline;
 mod transcript_actions;
 

@@ -101,6 +101,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Release workflow that builds the DMG on version tags and publishes it to GitHub Releases.
 
 ### Changed
+- The permissions of a chat sit beside the model picker while they differ from your default, and open their own small menu. In a narrow composer only the icon shows.
 - Deleting a chat keeps a worktree that holds another repository, and asks first when commits on no branch would be lost, also with "Delete confirmation" off.
 - New installs fetch from git every 30 seconds in the background; saved settings stay as they are.
 - Tempa stops continuing a chat by itself after three restarts in a row.

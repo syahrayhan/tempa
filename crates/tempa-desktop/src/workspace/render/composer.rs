@@ -22,7 +22,6 @@ impl Workspace {
             cfg!(target_os = "macos"),
         );
         let planning = self.interaction_mode == InteractionMode::Plan;
-        let mode = self.runtime_mode;
 
         let left = h_flex()
             .flex_none()
@@ -51,33 +50,14 @@ impl Workspace {
                             this.set_interaction_mode(InteractionMode::Default, cx)
                         })),
                 )
-            })
-            .when(
-                mode != RuntimeMode::default() && self.has_usable_agent(),
-                |row| {
-                    row.child(
-                        Button::new("runtime-mode-chip")
-                            .custom(timeline::quiet(cx))
-                            .small()
-                            .icon(permission_icon(mode))
-                            .label(mode.label())
-                            .accessibility_label(format!("Permissions: {}", mode.label()))
-                            .tooltip(format!(
-                                "Permissions: {}. {}",
-                                mode.label(),
-                                mode.description()
-                            ))
-                            .on_click(cx.listener(|this, _, _, cx| this.open_model_menu(cx))),
-                    )
-                },
-            );
+            });
 
         let right = h_flex()
             .flex_1()
             .min_w_0()
             .justify_end()
             .gap_1p5()
-            .child(self.model_picker(busy, cx))
+            .child(self.picker_and_permissions(busy, cx))
             .when(controls.show_follow_ups && controls.has_draft, |row| {
                 row.child(
                     Button::new("steer")

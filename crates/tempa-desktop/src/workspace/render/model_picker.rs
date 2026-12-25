@@ -751,7 +751,7 @@ mod tests {
     }
 
     #[gpui_kit::test]
-    fn each_chat_keeps_its_mode_and_a_shortcut_opens_the_picker(cx: &mut gpui_kit::TestAppContext) {
+    fn each_chat_keeps_its_mode_and_a_shortcut_opens_the_menu(cx: &mut gpui_kit::TestAppContext) {
         use gpui_kit::{base::Root, test::TestWindowExt as _};
         let data = tempfile::tempdir().unwrap();
         let folder = tempfile::tempdir().unwrap();
@@ -793,7 +793,7 @@ mod tests {
                 "ctrl"
             };
             w.press(&format!("{main}-shift-a"), app);
-            assert!(workspace.read(app).model_menu_open);
+            assert!(workspace.read(app).composer_menu_open());
         })
         .unwrap();
     }
