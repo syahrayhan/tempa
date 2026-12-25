@@ -373,6 +373,53 @@ fn a_project_turns_cleanup_off_or_sets_its_own_rules() {
     assert!(!clean.exists());
 }
 
+#[test]
+fn a_repository_two_projects_share_takes_the_stricter_cleanup() {
+    let fx = Fixture::new();
+    let api = fx.data_dir.with_file_name("api");
+    std::fs::create_dir_all(&api).unwrap();
+    git(&api, &["init", "-q"]);
+    git(
+        &api,
+        &[
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@example.com",
+            "commit",
+            "-qm",
+            "init",
+            "--allow-empty",
+        ],
+    );
+    let other = fx.engine.add_project(&api).unwrap();
+    fx.engine.link_repo(&fx.project.id, &api).unwrap();
+    rules(
+        &fx,
+        CleanupRules {
+            worktree_unchanged: true,
+            ..Default::default()
+        },
+    );
+    let off = ProjectDefaults {
+        cleanup: Some(ProjectCleanup::Off),
+        ..Default::default()
+    };
+    fx.engine.save_project_defaults(&other.id, &off).unwrap();
+    let clean = archived(&fx, "Clean");
+
+    let report = fx.engine.storage_cleanup(&[], now_ms() + LATER).unwrap();
+    assert_eq!(report.removed, 0, "{:?}", report.entries);
+    assert!(clean.exists());
+
+    let inherited = ProjectDefaults::default();
+    fx.engine
+        .save_project_defaults(&other.id, &inherited)
+        .unwrap();
+    fx.engine.storage_cleanup(&[], now_ms() + LATER).unwrap();
+    assert!(!clean.exists());
+}
+
 #[cfg(unix)]
 #[test]
 fn a_worktree_made_by_hand_where_tempas_was_is_never_removed() {

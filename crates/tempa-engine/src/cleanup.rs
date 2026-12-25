@@ -244,29 +244,62 @@ struct Facts {
     roots: Vec<PathBuf>,
     /// Chats a message from another agent waits for.
     messaged: HashSet<ThreadId>,
-    /// Which project each repository and linked repository belongs to.
-    project_roots: HashMap<PathBuf, ProjectId>,
+    /// Which projects each repository belongs to, as their own or linked.
+    project_roots: HashMap<PathBuf, Vec<ProjectId>>,
     /// Projects with their own cleanup.
     overrides: HashMap<ProjectId, ProjectCleanup>,
 }
 
 impl Facts {
-    /// The worktree rules for `group`: its project's, else Settings'.
+    /// The worktree rules for `group`: its project's, else Settings'. A
+    /// repository several projects share takes the strictest of theirs.
     fn rules(&self, group: &Group, settings: &AppSettings) -> CleanupRules {
-        let project = using(group, self)
-            .first()
-            .map(|thread| thread.project_id.clone())
-            .or_else(|| {
-                let root = self.owners.get(&canonical(&group.dirs[0]))?;
-                self.project_roots.get(root).cloned()
-            });
-        match project.and_then(|id| self.overrides.get(&id)) {
-            None => settings.cleanup,
-            Some(ProjectCleanup::Off) => CleanupRules {
-                keep_when: settings.cleanup.keep_when,
-                ..CleanupRules::default()
+        let of_repositories = group.dirs.iter().flat_map(|dir| {
+            self.owners
+                .get(&canonical(dir))
+                .and_then(|root| self.project_roots.get(root))
+                .into_iter()
+                .flatten()
+        });
+        let own = (using(group, self).iter().map(|thread| &thread.project_id))
+            .chain(of_repositories)
+            .filter_map(|id| self.overrides.get(id));
+        let mut strictest: Option<CleanupRules> = None;
+        for own in own {
+            let ProjectCleanup::Custom(rules) = own else {
+                return CleanupRules {
+                    keep_when: settings.cleanup.keep_when,
+                    ..CleanupRules::default()
+                };
+            };
+            strictest = Some(strictest.map_or(*rules, |other| other.stricter(rules)));
+        }
+        strictest.unwrap_or(settings.cleanup)
+    }
+}
+
+impl CleanupRules {
+    /// What removes a worktree only when both `self` and `other` would, and
+    /// keeps what either keeps.
+    fn stricter(self, other: &Self) -> Self {
+        let longer = |a: Option<u32>, b: Option<u32>| a.zip(b).map(|(a, b)| a.max(b));
+        Self {
+            worktree_on_delete: self.worktree_on_delete && other.worktree_on_delete,
+            worktree_on_merge: self.worktree_on_merge && other.worktree_on_merge,
+            worktree_after_days: longer(self.worktree_after_days, other.worktree_after_days),
+            worktree_settled_after_days: longer(
+                self.worktree_settled_after_days,
+                other.worktree_settled_after_days,
+            ),
+            worktree_unchanged: self.worktree_unchanged && other.worktree_unchanged,
+            keep_when: match (self.keep_when, other.keep_when) {
+                (KeepWhen::UncommittedChanges, KeepWhen::UncommittedChanges) => {
+                    KeepWhen::UncommittedChanges
+                }
+                _ => KeepWhen::AnyLocalFiles,
             },
-            Some(ProjectCleanup::Custom(rules)) => *rules,
+            // Old files are Settings' alone.
+            ..self
         }
     }
 }
@@ -616,9 +649,14 @@ impl Engine {
         let mut project_roots = HashMap::new();
         let mut overrides = HashMap::new();
         for project in &projects {
-            project_roots.insert(PathBuf::from(&project.root_path), project.id.clone());
+            let mut belongs = |root: &str| {
+                let projects: &mut Vec<ProjectId> =
+                    project_roots.entry(PathBuf::from(root)).or_default();
+                projects.push(project.id.clone());
+            };
+            belongs(&project.root_path);
             for repo in self.linked_repos(&project.id)? {
-                project_roots.insert(PathBuf::from(repo.root_path), project.id.clone());
+                belongs(&repo.root_path);
             }
             // Unreadable defaults say nothing is known about its rules: keep.
             if let Some(own) = self
