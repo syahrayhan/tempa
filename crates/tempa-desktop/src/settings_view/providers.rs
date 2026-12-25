@@ -498,13 +498,8 @@ impl SettingsView {
         cx.notify();
     }
 
-    /// Saves the override form for the selected provider; `reset` removes it.
-    pub(super) fn save_override(
-        &mut self,
-        reset: bool,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    /// Saves the binary path and arguments typed; emptied ones are the default.
+    pub(super) fn save_override(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(id) = self.instance.override_provider.clone() else {
             self.notice = Some("Select a provider first.".into());
             cx.notify();
@@ -513,12 +508,8 @@ impl SettingsView {
         self.catch_up(window, cx);
         let typed_path = read_text(&self.instance.override_path, cx);
         let typed_args = read_text(&self.instance.override_args, cx);
-        let path = (!reset && !typed_path.is_empty()).then_some(typed_path);
-        let extra_args: Vec<String> = typed_args
-            .split_whitespace()
-            .filter(|_| !reset)
-            .map(str::to_owned)
-            .collect();
+        let path = (!typed_path.is_empty()).then_some(typed_path);
+        let extra_args: Vec<String> = typed_args.split_whitespace().map(str::to_owned).collect();
         // The settings here change only once it is saved: what failed stays
         // typed, and unsaved.
         match self.engine.set_provider_override(&id, path, extra_args) {

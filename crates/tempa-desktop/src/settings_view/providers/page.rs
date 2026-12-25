@@ -53,13 +53,15 @@ pub(in crate::settings_view) struct ProviderPage {
     /// An agent id or [`ADD`]; `None` is the first row.
     picked: Option<String>,
     /// The agent whose forms are shown.
-    loaded: Option<String>,
+    pub(in crate::settings_view) loaded: Option<String>,
     /// The unsaved forms of the agents that are not shown.
     pub(in crate::settings_view) drafts: HashMap<String, ProviderInstancePanel>,
     /// Agents removed elsewhere that keep their row for their unsaved forms.
     removed: HashSet<String>,
     /// Agents whose environment is being written.
     pub(in crate::settings_view) saving_env: HashSet<String>,
+    /// Those of them to write again once that is done.
+    pub(in crate::settings_view) env_again: HashSet<String>,
     /// The row the keyboard moved to on a narrow page, to scroll into view.
     reveal_row: Option<(String, Rc<Cell<bool>>)>,
     rows: HashMap<String, FocusHandle>,
@@ -990,7 +992,7 @@ impl SettingsView {
             }
         }
         let field = |input, label: &'static str| {
-            div().w(px(240.)).child(
+            div().id(label).test_support().w(px(240.)).child(
                 Input::new(input)
                     .aria_label(label)
                     .px_3()
@@ -1010,31 +1012,6 @@ impl SettingsView {
                 Some("Extra arguments the agent starts with.".into()),
                 field(&self.instance.override_args, "Launch arguments"),
             ));
-            rows.push(
-                h_flex()
-                    .px_4()
-                    .py_2()
-                    .gap_2()
-                    .child(
-                        Button::new("override-save")
-                            .primary()
-                            .small()
-                            .label("Save override")
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.save_override(false, window, cx)
-                            })),
-                    )
-                    .child(
-                        Button::new("override-reset")
-                            .outline()
-                            .small()
-                            .label("Reset override")
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.save_override(true, window, cx)
-                            })),
-                    )
-                    .into_any_element(),
-            );
         } else if let Some(provider) = self.custom_providers.iter().find(|c| c.id == agent.id) {
             let id = provider.id.clone();
             let command = format!("{} {}", provider.program, provider.args.join(" "));
@@ -1093,7 +1070,7 @@ impl SettingsView {
         sections.push(flat_section(look, Group::Models, vec![models]));
         let mut runtime = Vec::new();
         if agent.id == "claude-code" {
-            runtime.push(self.render_compact_window(look, cx));
+            runtime.push(self.render_compact_window(look));
         }
         if !self.settings.hidden_skills.is_empty() {
             runtime.push(self.render_hidden_skills(look, cx));
@@ -1182,7 +1159,11 @@ impl SettingsView {
             Some(row) => self.agent_sections(&row, &detail_look, cx),
             None => self.add_sections(&detail_look, cx),
         };
-        let detail = v_flex().gap_6().py_4().children(sections);
+        let detail = v_flex()
+            .gap_6()
+            .py_4()
+            .on_action(cx.listener(Self::restore_field))
+            .children(sections);
         let list = self.render_provider_list(&shown, look, cx);
         let narrow = self.page.narrow.clone();
         let reached = look.target.as_ref().map(|t| t.reached.clone());
@@ -1543,7 +1524,7 @@ mod tests {
         frame(window, cx, |w, _| {
             assert!(w.try_find("add-custom-provider").is_some());
             assert!(w.try_find("registry-refresh").is_some());
-            assert!(w.try_find("override-save").is_none());
+            assert!(w.try_find("Binary path").is_none());
         });
     }
 
@@ -1601,7 +1582,7 @@ mod tests {
         });
         settle(window, cx);
         frame(window, cx, |w, app| {
-            assert!(w.find("compact-window-save").visible());
+            assert!(w.find("compact-window").visible());
             view.update(app, |this, cx| {
                 this.open_group(Group::Registry, w, cx);
                 assert_eq!(this.shown_id(), ADD);
@@ -1658,7 +1639,7 @@ mod tests {
         });
         settle(window, cx);
         frame(window, cx, |w, _| {
-            assert!(w.find("compact-window-save").visible());
+            assert!(w.find("compact-window").visible());
         });
     }
 
@@ -1745,7 +1726,11 @@ mod tests {
         });
         settle(window, cx);
         frame(window, cx, |w, app| {
-            w.click("instance-env-save", app);
+            // Leaving a field of a removed provider saves nothing.
+            view.update(app, |this, cx| {
+                this.instance.env.focus_first(w, cx);
+            });
+            w.blur(app);
             w.click("custom-model-add", app);
         });
         settle(window, cx);

@@ -6,12 +6,14 @@ use std::collections::HashSet;
 use crate::motion::Button;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
-    Disableable as _, Sizable as _, button::ButtonVariants as _, h_flex, input::Input,
-    input::InputEvent, input::InputState, switch::Switch, v_flex,
+    Disableable as _, Sizable as _, button::ButtonVariants as _, h_flex, input::Escape,
+    input::Input, input::InputEvent, input::InputState, switch::Switch, v_flex,
 };
+use gpui_kit::test::TestSupportExt as _;
 use gpui_kit::{
-    AnyElement, App, AppContext as _, Context, Entity, IntoElement as _, ParentElement as _,
-    SharedString, Styled as _, Subscription, Window, div, prelude::FluentBuilder as _, px,
+    AnyElement, App, AppContext as _, Context, Entity, Focusable as _, InteractiveElement as _,
+    IntoElement as _, ParentElement as _, SharedString, Styled as _, Subscription, Window, div,
+    prelude::FluentBuilder as _, px,
 };
 use tempa_engine::{AppSettings, EnvMerge, EnvVar, merge_env_rows};
 
@@ -25,6 +27,21 @@ pub(super) struct VarRow {
     sensitive: bool,
     /// The row has a saved, hidden value; leaving it blank keeps that.
     saved: bool,
+    _saves: [Subscription; 2],
+}
+
+/// A provider's field is saved when it is left, as in T3 Code. Inputs of other
+/// forms are not found among the providers', so nothing is saved for them.
+fn watch(
+    input: &Entity<InputState>,
+    window: &mut Window,
+    cx: &mut Context<SettingsView>,
+) -> Subscription {
+    cx.subscribe_in(input, window, |this, input, event, window, cx| {
+        if matches!(event, InputEvent::Blur | InputEvent::PressEnter { .. }) {
+            this.commit_field(input, window, cx);
+        }
+    })
 }
 
 /// An editable list of environment variables or headers.
@@ -61,12 +78,37 @@ impl VarRow {
         let (text_name, text_value) = (var.name.clone(), var.value.clone());
         name.update(cx, |state, cx| state.set_value(text_name, window, cx));
         value.update(cx, |state, cx| state.set_value(text_value, window, cx));
+        let _saves = [watch(&name, window, cx), watch(&value, window, cx)];
         Self {
             name,
             value,
             sensitive: var.sensitive,
             saved,
+            _saves,
         }
+    }
+
+    /// Takes over `var` as it is saved, in the same inputs so that the keyboard
+    /// stays where it is.
+    fn show(&mut self, var: &EnvVar, window: &mut Window, cx: &mut Context<SettingsView>) {
+        self.saved = var.sensitive && var.value.is_empty();
+        self.sensitive = var.sensitive;
+        for (input, text) in [(&self.name, &var.name), (&self.value, &var.value)] {
+            if input.read(cx).value() != text.as_str() {
+                let text = text.clone();
+                input.update(cx, |state, cx| state.set_value(text, window, cx));
+            }
+        }
+        let (masked, saved) = (var.sensitive, self.saved);
+        self.value.update(cx, |state, cx| {
+            state.set_masked(masked, window, cx);
+            let hint = if saved {
+                "Saved. Leave blank to keep it"
+            } else {
+                "Value"
+            };
+            state.set_placeholder(hint, window, cx);
+        });
     }
 }
 
@@ -119,7 +161,7 @@ pub(super) struct ProviderInstancePanel {
     compact: Entity<InputState>,
     pub(super) name: Entity<InputState>,
     pub(super) loaded: Loaded,
-    _saves: Subscription,
+    _saves: Vec<Subscription>,
 }
 
 /// The saved values the forms were loaded with: "edited" is measured against
@@ -155,24 +197,24 @@ fn follow(
 impl ProviderInstancePanel {
     pub(super) fn new(window: &mut Window, cx: &mut Context<SettingsView>) -> Self {
         let name = cx.new(|cx| InputState::new(window, cx));
-        // Saved when the field is left, as in T3 Code.
-        let saves = cx.subscribe_in(&name, window, |this, input, event, _, cx| {
-            if matches!(event, InputEvent::Blur | InputEvent::PressEnter { .. }) {
-                this.save_name(input, cx);
-            }
-        });
+        let override_path =
+            cx.new(|cx| InputState::new(window, cx).placeholder("Binary path (blank = default)"));
+        let override_args =
+            cx.new(|cx| InputState::new(window, cx).placeholder("Extra args (e.g. --verbose)"));
+        let compact = cx.new(|cx| InputState::new(window, cx).placeholder("Agent default"));
+        let _saves = [&name, &override_path, &override_args, &compact]
+            .map(|input| watch(input, window, cx))
+            .into();
         Self {
             name,
-            _saves: saves,
+            _saves,
             provider: None,
             override_provider: None,
-            override_path: cx
-                .new(|cx| InputState::new(window, cx).placeholder("Binary path (blank = default)")),
-            override_args: cx
-                .new(|cx| InputState::new(window, cx).placeholder("Extra args (e.g. --verbose)")),
+            override_path,
+            override_args,
             env: VarRows::default(),
             model: cx.new(|cx| InputState::new(window, cx).placeholder("Model id")),
-            compact: cx.new(|cx| InputState::new(window, cx).placeholder("Agent default")),
+            compact,
             loaded: Loaded::default(),
         }
     }
@@ -188,23 +230,41 @@ impl ProviderInstancePanel {
                     .eq(self.loaded.args.split_whitespace()))
     }
 
-    /// Whether a form holds something that is not saved yet.
-    pub(super) fn typed(&self, cx: &App) -> bool {
+    fn env_typed(&self, cx: &App) -> bool {
         let parts = |vars: &[EnvVar]| -> Vec<(String, String, bool)> {
             vars.iter()
                 .map(|v| (v.name.clone(), v.value.clone(), v.sensitive))
                 .collect()
         };
+        parts(&self.env.read(cx)) != parts(&self.loaded.env)
+    }
+
+    /// Whether every variable typed can be saved: a half typed row waits.
+    fn env_complete(&self, cx: &App) -> bool {
+        self.env
+            .read(cx)
+            .iter()
+            .all(|v| !v.name.is_empty() && (!v.sensitive || !v.value.is_empty() || v.keep_saved))
+    }
+
+    /// Whether a form holds something that is not saved yet.
+    pub(super) fn typed(&self, cx: &App) -> bool {
         self.override_typed(cx)
             || self.provider.is_some() && read_text(&self.name, cx) != self.loaded.name
             || self.provider.is_some()
                 && (!read_text(&self.model, cx).is_empty()
-                    || parts(&self.env.read(cx)) != parts(&self.loaded.env)
+                    || self.env_typed(cx)
                     || read_text(&self.compact, cx) != self.loaded.compact)
     }
 }
 
 impl VarRows {
+    #[cfg(test)]
+    pub(super) fn focus_first(&self, window: &mut Window, cx: &mut Context<SettingsView>) {
+        let value = self.0[0].value.clone();
+        value.update(cx, |state, cx| state.focus(window, cx));
+    }
+
     pub(super) fn is_empty(&self) -> bool {
         self.0.is_empty()
     }
@@ -225,7 +285,20 @@ impl VarRows {
             .into_iter()
             .filter_map(|from| match from {
                 EnvMerge::Ours(ix) => rows[ix].take(),
-                EnvMerge::Theirs(ix) => Some(VarRow::new(&saved[ix], true, window, cx)),
+                EnvMerge::Theirs(ix) => {
+                    let var = &saved[ix];
+                    let same = rows.iter().position(|row| {
+                        row.as_ref()
+                            .is_some_and(|r| r.name.read(cx).value().trim() == var.name)
+                    });
+                    match same.and_then(|at| rows[at].take()) {
+                        Some(mut row) => {
+                            row.show(var, window, cx);
+                            Some(row)
+                        }
+                        None => Some(VarRow::new(var, true, window, cx)),
+                    }
+                }
             })
             .collect();
     }
@@ -300,6 +373,9 @@ impl SettingsView {
                                                 state.set_masked(on, window, cx)
                                             });
                                         }
+                                        if set == RowSet::Provider {
+                                            this.save_env_if_ready(window, cx);
+                                        }
                                         cx.notify();
                                     })),
                             )
@@ -310,10 +386,13 @@ impl SettingsView {
                             .small()
                             .icon(IconName::Trash)
                             .accessibility_label(format!("Remove row {}", ix + 1))
-                            .on_click(cx.listener(move |this, _, _, cx| {
+                            .on_click(cx.listener(move |this, _, window, cx| {
                                 let rows = this.var_rows(set);
                                 if ix < rows.0.len() {
                                     rows.0.remove(ix);
+                                }
+                                if set == RowSet::Provider {
+                                    this.save_env_if_ready(window, cx);
                                 }
                                 cx.notify();
                             })),
@@ -369,32 +448,92 @@ impl SettingsView {
         self.settings.name_of(scope).unwrap_or_default().to_owned()
     }
 
-    /// Saves the display name typed in `input`, whose row may no longer be the
-    /// one shown.
-    fn save_name(&mut self, input: &Entity<InputState>, cx: &mut Context<Self>) {
+    /// Saves what was typed in `input`, on the row it was typed for, which may
+    /// no longer be the one shown.
+    fn commit_field(
+        &mut self,
+        input: &Entity<InputState>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let holds = |f: &ProviderInstancePanel| {
+            [&f.name, &f.override_path, &f.override_args, &f.compact].contains(&input)
+                || f.env
+                    .0
+                    .iter()
+                    .any(|r| r.name == *input || r.value == *input)
+        };
         let mut forms = std::iter::once(&self.instance).chain(self.page.drafts.values());
-        let Some((scope, saved)) = forms
-            .find(|f| f.name == *input)
-            .and_then(|f| Some((f.provider.clone()?, f.loaded.name.clone())))
-        else {
+        let Some(scope) = forms.find(|f| holds(f)).and_then(|f| f.provider.clone()) else {
             return;
         };
-        let typed = read_text(input, cx);
-        if typed == saved || self.form_is_removed(&scope) {
+        if self.form_is_removed(&scope) {
+            return;
+        }
+        let input = input.clone();
+        self.with_forms(&scope, window, cx, |this, window, cx| {
+            let forms = &this.instance;
+            if forms.name == input {
+                this.save_name(cx);
+            } else if forms.compact == input {
+                if read_text(&forms.compact, cx) != forms.loaded.compact {
+                    this.save_compact_window(window, cx);
+                }
+            } else if forms.override_path == input || forms.override_args == input {
+                if forms.override_typed(cx) {
+                    this.save_override(window, cx);
+                }
+            } else {
+                this.save_env_if_ready(window, cx);
+            }
+        });
+    }
+
+    /// Runs `act` with the forms of `scope` as the shown ones.
+    fn with_forms(
+        &mut self,
+        scope: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        act: impl FnOnce(&mut Self, &mut Window, &mut Context<Self>),
+    ) {
+        if self.instance.provider.as_deref() == Some(scope) {
+            return act(self, window, cx);
+        }
+        let Some(draft) = self.page.drafts.remove(scope) else {
+            return;
+        };
+        let current = std::mem::replace(&mut self.instance, draft);
+        let shown = self.page.loaded.replace(scope.to_owned());
+        // The row on screen keeps its place while another one's forms stand in.
+        let mut held = Some(current);
+        if let (Some(id), Some(current)) = (&shown, held.take_if(|_| shown.is_some())) {
+            self.page.drafts.insert(id.clone(), current);
+        }
+        act(self, window, cx);
+        let current = held.or_else(|| shown.as_ref().and_then(|id| self.page.drafts.remove(id)));
+        self.page.loaded = shown;
+        if let Some(current) = current {
+            let draft = std::mem::replace(&mut self.instance, current);
+            if draft.typed(cx) {
+                self.page.drafts.insert(scope.to_owned(), draft);
+            }
+        }
+    }
+
+    fn save_name(&mut self, cx: &mut Context<Self>) {
+        let Some(scope) = self.instance.provider.clone() else {
+            return;
+        };
+        let typed = read_text(&self.instance.name, cx);
+        if typed == self.instance.loaded.name {
             return;
         }
         match self.engine.set_instance_name(&scope, &typed) {
             Ok(_) => {
                 self.notice = None;
-                let forms =
-                    std::iter::once(&mut self.instance).chain(self.page.drafts.values_mut());
-                if let Some(forms) = forms.into_iter().find(|f| f.name == *input) {
-                    forms.loaded.name = typed;
-                }
+                self.instance.loaded.name = typed;
                 self.adopt_instances(cx);
-                if self.page.drafts.get(&scope).is_some_and(|d| !d.typed(cx)) {
-                    self.page.drafts.remove(&scope);
-                }
                 self.refresh_agents();
                 cx.emit(SettingsEvent::ProvidersChanged);
             }
@@ -403,6 +542,57 @@ impl SettingsView {
             }
         }
         cx.notify();
+    }
+
+    fn save_env_if_ready(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.instance.env_typed(cx) || !self.instance.env_complete(cx) {
+            return;
+        }
+        match &self.instance.provider {
+            // A field left while a save runs: it is written after it.
+            Some(id) if self.page.saving_env.contains(id) => {
+                self.page.env_again.insert(id.clone());
+            }
+            _ => self.save_instance_env(window, cx),
+        }
+    }
+
+    /// Escape in an edited field puts the saved text back; anywhere else it is
+    /// left to close Settings.
+    pub(super) fn restore_field(
+        &mut self,
+        _: &Escape,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let forms = &self.instance;
+        let loaded = &forms.loaded;
+        let mut fields = vec![
+            (&forms.name, loaded.name.clone()),
+            (&forms.override_path, loaded.path.clone()),
+            (&forms.override_args, loaded.args.clone()),
+            (&forms.compact, loaded.compact.clone()),
+        ];
+        for (ix, row) in forms.env.0.iter().enumerate() {
+            let typed = row.name.read(cx).value();
+            let named = loaded.env.iter().find(|v| v.name == typed.trim());
+            let at = loaded.env.get(ix);
+            fields.push((&row.name, at.map(|v| v.name.clone()).unwrap_or_default()));
+            fields.push((
+                &row.value,
+                named.or(at).map(|v| v.value.clone()).unwrap_or_default(),
+            ));
+        }
+        let focused = fields
+            .into_iter()
+            .find(|(input, _)| input.read(cx).focus_handle(cx).is_focused(window));
+        match focused {
+            Some((input, saved)) if input.read(cx).value() != saved.as_str() => {
+                input.update(cx, |state, cx| state.set_value(saved, window, cx));
+                cx.notify();
+            }
+            _ => cx.propagate(),
+        }
     }
 
     /// Loads the saved values of `provider` into the form.
@@ -552,8 +742,12 @@ impl SettingsView {
                         this.notice = None;
                         this.status = Some("Environment saved. New agent sessions use it.".into());
                         this.reload_env(&provider, &submitted, window, cx);
+                        if this.page.env_again.remove(&provider) {
+                            this.with_forms(&provider, window, cx, Self::save_env_if_ready);
+                        }
                     }
                     Err(error) => {
+                        this.page.env_again.remove(&provider);
                         this.status = None;
                         this.notice = Some(error.to_string().into());
                         // It can be refused because the provider is gone.
@@ -708,27 +902,13 @@ impl SettingsView {
         cx.notify();
     }
 
-    pub(super) fn render_compact_window(&self, look: &Look, cx: &mut Context<Self>) -> AnyElement {
-        let control = h_flex()
-            .gap_2()
-            .items_center()
-            .child(
-                div().w(px(140.)).child(
-                    Input::new(&self.instance.compact)
-                        .aria_label("Auto-compact window in tokens")
-                        .px_3()
-                        .h(theme::layout::input_h()),
-                ),
-            )
-            .child(
-                Button::new("compact-window-save")
-                    .outline()
-                    .small()
-                    .label("Save window")
-                    .on_click(
-                        cx.listener(|this, _, window, cx| this.save_compact_window(window, cx)),
-                    ),
-            );
+    pub(super) fn render_compact_window(&self, look: &Look) -> AnyElement {
+        let control = div().id("compact-window").test_support().w(px(140.)).child(
+            Input::new(&self.instance.compact)
+                .aria_label("Auto-compact window in tokens")
+                .px_3()
+                .h(theme::layout::input_h()),
+        );
         setting_row(
             look,
             "Auto-compact window",
@@ -792,9 +972,8 @@ impl SettingsView {
     }
 
     pub(super) fn render_environment(&self, look: &Look, cx: &mut Context<Self>) -> AnyElement {
-        let provider = self.instance.provider.as_ref();
-        let saving = provider.is_some_and(|id| self.page.saving_env.contains(id));
         let hint = "Variables are added when the agent starts. Sensitive values are kept in the macOS Keychain and are not shown again.";
+        let waits = !self.instance.env_complete(cx) && self.instance.env_typed(cx);
         v_flex()
             .gap_3()
             .px_4()
@@ -808,18 +987,14 @@ impl SettingsView {
                 look,
                 cx,
             ))
-            .child(
-                h_flex().child(
-                    Button::new("instance-env-save")
-                        .primary()
-                        .small()
-                        .label("Save environment")
-                        .disabled(saving || self.form_removed())
-                        .on_click(
-                            cx.listener(|this, _, window, cx| this.save_instance_env(window, cx)),
-                        ),
-                ),
-            )
+            .when(waits, |section| {
+                section.child(
+                    div()
+                        .text_xs()
+                        .text_color(look.muted)
+                        .child("Not saved yet: each variable needs a name and a value."),
+                )
+            })
             .children(self.removed_reason(look))
             .into_any_element()
     }
@@ -948,7 +1123,7 @@ mod tests {
         cx.update_window(window, |_, window, app| {
             view.update(app, |this, cx| {
                 this.save_instance_env(window, cx);
-                this.save_override(false, window, cx);
+                this.save_override(window, cx);
             });
         })
         .unwrap();
@@ -1040,7 +1215,7 @@ mod tests {
                     .update(cx, |s, cx| s.set_value("--mine", window, cx));
                 // The write fails.
                 save("not json");
-                this.save_override(false, window, cx);
+                this.save_override(window, cx);
                 assert!(this.notice.is_some());
 
                 save(&good);
@@ -1110,6 +1285,51 @@ mod tests {
             .unwrap();
         cx.run_until_parked();
         assert_eq!(label(), "Kept");
+    }
+
+    #[gpui_kit::test]
+    fn leaving_a_field_saves_it_and_escape_restores_it(cx: &mut gpui_kit::TestAppContext) {
+        use gpui_kit::test::TestWindowExt as _;
+        let (_data, engine, view, window) = on_page("codex", cx);
+        cx.update(|app| {
+            view.update(app, |this, cx| {
+                this.tab = crate::settings_view::SettingsTab::Providers;
+                cx.notify();
+            })
+        });
+        cx.update_window(window, |_, window, _| window.activate_window())
+            .unwrap();
+        cx.run_until_parked();
+        let saved_args = || {
+            let settings = engine.settings().unwrap();
+            settings.override_of("codex").map(|o| o.extra_args.clone())
+        };
+        let typed =
+            |text: &'static str, key: Option<&'static str>, cx: &mut gpui_kit::TestAppContext| {
+                cx.update_window(window, |_, window, app| {
+                    window.render_frame(app);
+                    let input = view.read(app).instance.override_args.clone();
+                    input.update(app, |state, cx| {
+                        state.focus(window, cx);
+                        state.set_value(text, window, cx);
+                    });
+                    window.render_frame(app);
+                    if let Some(key) = key {
+                        window.press(key, app);
+                    }
+                    window.render_frame(app);
+                    read_text(&input, app)
+                })
+                .unwrap()
+            };
+        typed("--one", Some("enter"), cx);
+        cx.run_until_parked();
+        assert_eq!(saved_args(), Some(vec!["--one".to_owned()]));
+        assert_eq!(typed("--two", Some("escape"), cx), "--one");
+        // Emptied is the default again.
+        typed("", Some("enter"), cx);
+        cx.run_until_parked();
+        assert_eq!(saved_args(), None);
     }
 
     #[gpui_kit::test]
