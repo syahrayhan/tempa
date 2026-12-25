@@ -2,7 +2,7 @@
 //! and `AddUsageLimitSourceDialog`.
 
 use gpui_kit::component::WindowExt as _;
-use gpui_kit::component::input::{Input, InputState};
+use gpui_kit::component::input::{Input, InputEvent, InputState};
 use perihelion_engine::{LimitSource, LimitSourceKind};
 
 use super::*;
@@ -144,37 +144,53 @@ impl SettingsView {
         let error = cx.new(|_| None::<String>);
         let owner = cx.entity().downgrade();
         let address = url.clone();
+        let save = {
+            let (owner, url, label) = (owner.clone(), url.clone(), label.clone());
+            let (token, error) = (token.clone(), error.clone());
+            let done = std::rc::Rc::new(std::cell::Cell::new(false));
+            // Whether the dialog may close. A second press as it closes adds nothing.
+            move |window: &mut Window, cx: &mut App| {
+                if done.get() {
+                    return false;
+                }
+                let text = |state: &Entity<InputState>| state.read(cx).value().to_string();
+                let (url, label, token) = (text(&url), text(&label), text(&token));
+                let saved = owner.update(cx, |this, cx| {
+                    let added = this.engine.add_limit_source(kind, &label, &url, &token);
+                    let failed = added.as_ref().err().map(ToString::to_string);
+                    if failed.is_none() {
+                        this.sources_changed(added, cx);
+                    }
+                    failed
+                });
+                let Ok(Some(failed)) = saved else {
+                    done.set(true);
+                    return true;
+                };
+                error.update(cx, |error, _| *error = Some(failed));
+                window.refresh();
+                false
+            }
+        };
+        // Enter in a field saves.
+        let entering = [&url, &label, &token].map(|input| {
+            let entered = save.clone();
+            window.subscribe(input, cx, move |_, event, window, cx| {
+                if matches!(event, InputEvent::PressEnter { .. }) && entered(window, cx) {
+                    window.close_dialog(cx);
+                }
+            })
+        });
         window.open_dialog(cx, move |dialog, _, cx| {
+            // They hold the key: gone with the dialog.
+            let _ = &entering;
             let field = |title: &'static str, state: &Entity<InputState>| {
                 v_flex()
                     .gap_1()
                     .child(div().font_medium().child(title))
                     .child(Input::new(state).small())
             };
-            let save = {
-                let (owner, url, label) = (owner.clone(), url.clone(), label.clone());
-                let (token, error) = (token.clone(), error.clone());
-                // Whether the dialog may close.
-                move |window: &mut Window, cx: &mut App| {
-                    let text = |state: &Entity<InputState>| state.read(cx).value().to_string();
-                    let (url, label, token) = (text(&url), text(&label), text(&token));
-                    let saved = owner.update(cx, |this, cx| {
-                        let added = this.engine.add_limit_source(kind, &label, &url, &token);
-                        let failed = added.as_ref().err().map(ToString::to_string);
-                        if failed.is_none() {
-                            this.sources_changed(added, cx);
-                        }
-                        failed
-                    });
-                    let Ok(Some(failed)) = saved else {
-                        return true;
-                    };
-                    error.update(cx, |error, _| *error = Some(failed));
-                    window.refresh();
-                    false
-                }
-            };
-            let entered = save.clone();
+            let save = save.clone();
             dialog
                 .title(if http {
                     "Add an HTTP quota source"
@@ -182,7 +198,6 @@ impl SettingsView {
                     "Add a CLIProxyAPI hub"
                 })
                 .w(px(460.))
-                .on_ok(move |_, window, cx| entered(window, cx))
                 .child(
                     v_flex()
                         .gap_3()
@@ -248,7 +263,10 @@ mod tests {
     fn enter_saves_a_source_and_a_refused_one_stays_open(cx: &mut TestAppContext) {
         let data = tempfile::tempdir().unwrap();
         let engine = Engine::in_memory(data.path()).unwrap();
-        cx.update(gpui_kit::init);
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            crate::motion::init(cx);
+        });
         let mut view = None;
         let window = cx.open_window(gpui_kit::size(px(800.), px(700.)), |window, cx| {
             let settings = cx.new(|cx| SettingsView::new(engine.clone(), None, window, cx));
@@ -285,5 +303,20 @@ mod tests {
         let sources = engine.settings().unwrap().usage.limit_sources;
         assert_eq!(sources.len(), 1);
         assert_eq!(sources[0].url, "https://quota.example.com/");
+
+        // With the focus on Cancel, Enter leaves the form and saves nothing.
+        frame!(|w, app| view.update(app, |view, cx| {
+            view.add_usage_source(LimitSourceKind::Http, w, cx)
+        }));
+        frame!(|w, app| w.input("https://other.example.com", app));
+        for _ in 0..3 {
+            frame!(|w, app| w.press("tab", app));
+        }
+        frame!(|w, app| w.press("enter", app));
+        cx.update_window(window.into(), |_, w, app| {
+            assert!(!w.has_active_dialog(app));
+        })
+        .unwrap();
+        assert_eq!(engine.settings().unwrap().usage.limit_sources.len(), 1);
     }
 }

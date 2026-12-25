@@ -276,8 +276,8 @@ fn accounts_that_mask_alike_are_told_apart() {
         [
             "Codex · ma…@x.io",
             "Codex · mi…@x.io",
-            "Codex · al…@x.io",
-            "Codex · ali…@x.io",
+            "Codex · a…@x.io",
+            "Codex · a…@x.io (2)",
             "Codex · z…@x.io",
             "Codex · z…@x.io (2)",
             "Claude Code · m…@x.io",

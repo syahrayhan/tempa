@@ -521,8 +521,8 @@ impl Hub {
 
 /// What each pooled account is called: its agent and its address with only the
 /// host and the first letter left. Two that would look alike show as much more
-/// of the name as tells them apart, and then a number: a reset credit is spent
-/// by what the row says.
+/// of the name as tells them apart, never all of it, and then a number: a reset
+/// credit is spent by what the row says.
 fn labels(accounts: &[&Value]) -> Vec<String> {
     let parts: Vec<(&str, Option<String>)> = accounts
         .iter()
@@ -552,7 +552,8 @@ fn labels(accounts: &[&Value]) -> Vec<String> {
                                 })
                         })
                     };
-                    let shown = (1..24).find(|n| !alike(*n)).unwrap_or(1);
+                    let most = name.chars().count().min(24);
+                    let shown = (1..most).find(|n| !alike(*n)).unwrap_or(1);
                     format!("{agent} · {}…@{host}", start(&name, shown))
                 }
                 (None, Some(_)) => format!("{agent} · account"),

@@ -391,7 +391,10 @@ mod tests {
         engine
             .add_limit_source(LimitSourceKind::Hub, "Hub", &url, "key")
             .unwrap();
-        cx.update(gpui_kit::init);
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            crate::motion::init(cx);
+        });
         let mut workspace = None;
         let window = cx.open_window(size(px(900.), px(800.)), |w, app| {
             let entity = app.new(|cx| Workspace::new(engine.clone(), data.path().into(), w, cx));
@@ -438,6 +441,14 @@ mod tests {
             );
         })
         .unwrap();
+        // The question opens on Cancel: Enter spends nothing.
+        frame!(|w, app| w.press("enter", app));
+        cx.update_window(window.into(), |_, w, app| {
+            assert!(!w.has_active_dialog(app));
+        })
+        .unwrap();
+        assert!(spent.lock().unwrap().is_empty(), "Cancel had the focus");
+        frame!(|w, app| w.click("use-reset-1-0", app));
         frame!(|w, app| w.click("ok", app));
         assert_eq!(spent.lock().unwrap().len(), 1);
         cx.update(|app| {
