@@ -76,6 +76,7 @@ pub(crate) struct Git<'a> {
     stdin: Option<Vec<u8>>,
     ok_codes: Vec<i32>,
     timeout: Duration,
+    limit: u64,
 }
 
 impl<'a> Git<'a> {
@@ -95,7 +96,14 @@ impl<'a> Git<'a> {
             stdin: None,
             ok_codes: vec![0],
             timeout: DEFAULT_TIMEOUT,
+            limit: u64::MAX,
         }
+    }
+
+    /// Keeps at most about `bytes` of the output, for text of any size.
+    pub fn limit(mut self, bytes: u64) -> Self {
+        self.limit = bytes;
+        self
     }
 
     /// Overrides the default 60 s time limit.
@@ -164,18 +172,18 @@ impl<'a> Git<'a> {
 
         log::trace!("git {described}");
         let out =
-            run_with_input(&mut cmd, self.stdin, self.timeout, u64::MAX).map_err(|e| {
-                match e.kind() {
-                    io::ErrorKind::NotFound => Error::GitNotFound,
-                    io::ErrorKind::TimedOut => Error::Io(io::Error::new(
-                        io::ErrorKind::TimedOut,
-                        format!(
-                            "`git {described}` timed out after {}s",
-                            self.timeout.as_secs_f32()
-                        ),
-                    )),
-                    _ => Error::Io(e),
-                }
+            run_with_input(&mut cmd, self.stdin, self.timeout, self.limit).map_err(|e| match e
+                .kind()
+            {
+                io::ErrorKind::NotFound => Error::GitNotFound,
+                io::ErrorKind::TimedOut => Error::Io(io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    format!(
+                        "`git {described}` timed out after {}s",
+                        self.timeout.as_secs_f32()
+                    ),
+                )),
+                _ => Error::Io(e),
             })?;
         let code = out.status.code();
         match code {
@@ -257,8 +265,8 @@ pub(crate) fn run_keeping_tail(
 }
 
 /// [`run_command_with_timeout`] that also feeds `input` to the child's stdin from a thread and
-/// keeps at most `limit` + 1 bytes of each output.
-pub(crate) fn run_with_input(
+/// keeps at most `limit` + 1 bytes of each output. Stops when [`cancellable`] says so.
+pub fn run_with_input(
     cmd: &mut Command,
     input: Option<Vec<u8>>,
     timeout: Duration,

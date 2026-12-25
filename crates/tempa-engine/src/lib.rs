@@ -73,6 +73,7 @@ mod repos;
 mod resume;
 mod review_feedback;
 mod rewind;
+mod row_layout;
 mod schedule;
 mod scratch;
 mod secrets;
@@ -85,6 +86,7 @@ mod skills;
 mod snooze;
 mod spec;
 mod spotlight;
+mod text_generation;
 mod theme_color;
 mod theme_file;
 mod theme_palettes;
@@ -104,7 +106,7 @@ pub use pr_prompts::{
     fix_check_prompt, fix_findings_prompt, fix_note_prompt, fix_thread_prompt, has_findings,
     resolve_conflicts_prompt,
 };
-pub use provider_instance::literal_args;
+pub use provider_instance::{EnvMerge, literal_args, merge_env_rows};
 pub use references::{ChatExcerpt, ChatReferencePreview, REFERENCE_DIVIDER};
 pub use secrets::EnvVar;
 pub use skills::Skill;
@@ -167,15 +169,17 @@ pub use repos::{LinkedRepo, ThreadRepo, repos_note};
 pub use resume::RESTORE_TIMEOUT;
 pub use review_feedback::{FeedbackBatch, review_prompt};
 pub use rewind::Rewind;
+pub use row_layout::{
+    RowForm, RowItem, RowLayout, RowLine, RowPlace, RowToken, ShownLines, StoredRowLayout,
+};
 pub use schedule::{WorkflowSchedule, WorkflowScheduler};
 pub use scratch::SCRATCH_PROJECT_NAME;
 pub use settings::{
     AppSettings, BrowserAppearance, BrowserLinkTarget, BrowserSearchEngine, CustomProviderConfig,
     CustomThemeColors, DiffColors, DiffLayout, DiffView, DiffViewScope, FileViewSettings,
     InteractionMode, McpServerConfig, PowerProfile, ProjectOrder, ProviderOverride, QuitShortcut,
-    RuntimeMode, SendShortcut, SettleMark, SidebarDensity, StreamingMode, WORKFLOW_ARGS,
-    WorkflowConfig, is_settled, match_workflow, merge_settings, normalize_trigger,
-    workflows_matching,
+    RuntimeMode, SendShortcut, SettleMark, StreamingMode, WORKFLOW_ARGS, WorkflowConfig,
+    is_settled, match_workflow, merge_settings, normalize_trigger, workflows_matching,
 };
 pub use ship::{MAX_CONFLICT_ROUNDS, MAX_FEEDBACK_ROUNDS, MAX_SHIP_FIXES, ShipState, ShipStep};
 pub use side_chat::{SIDE_CHAT_RULES, side_chat_allows, side_chat_mode, side_chat_permission};
@@ -187,6 +191,10 @@ pub use spec::{
 };
 pub use spotlight::Spotlight;
 pub use tempa_store::{SavedComposerDraft, SearchHit};
+pub use text_generation::{
+    BranchNaming, FALLBACK_TIMEOUT, GeneratorKind, TextGenerationSettings, TextGenerator,
+    TextModel, WRITE_TIMEOUT, WritingStyle, WrittenBranch,
+};
 pub use theme_color::{
     ThemeColors, default_theme_colors, normalize_color, readable_color, update_theme_color,
     vivid_theme_colors,

@@ -123,6 +123,7 @@ fn main() {
         }
     });
     engine.start_local_diagnostics();
+    engine.use_agent_writers();
     engine.set_builtin_mcp(builtin_mcp_spec(&data_dir));
     let mut settings = engine.settings().unwrap_or_default();
     if let Err(error) = tempa_desktop::theme::adopt_older_settings(&engine, &mut settings) {
