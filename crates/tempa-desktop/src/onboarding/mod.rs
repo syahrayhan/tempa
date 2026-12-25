@@ -1,12 +1,16 @@
-//! Optional first run: open a project, try the offline demo, or connect an agent.
-//! Permissions stay opt-in; the local setup controls are available on demand.
+//! The Welcome page: the agents on this computer, the projects their histories
+//! name and the first-run preferences. Nothing is installed, signed in or read
+//! before a press.
 
 mod access;
+mod agents;
 mod art;
+mod projects;
 #[cfg(test)]
 mod tests;
 
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
@@ -41,12 +45,30 @@ pub enum OnboardingEvent {
     ProvidersChanged,
     /// The sign-in panel moved or probed a sign-in.
     AccountStatusChanged(AccountStatus),
+    /// Projects and their conversations were imported.
+    ProjectsImported,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Step {
-    Start,
-    SignIn,
+type Env = dyn Fn(&str) -> Option<String> + Send + Sync;
+
+/// Where the page looks on this computer; tests point it at temporary folders
+/// and fake installers.
+struct Computer {
+    home: Option<PathBuf>,
+    var: Arc<Env>,
+    install: Arc<agents::Installer>,
+}
+
+impl Computer {
+    fn this_one() -> Self {
+        Self {
+            home: std::env::home_dir(),
+            var: Arc::new(|name| std::env::var(name).ok()),
+            install: Arc::new(|command, cancel, progress| {
+                tempa_acp::provider_release::run_update(command, true, cancel, progress)
+            }),
+        }
+    }
 }
 
 struct Look {
@@ -152,6 +174,36 @@ fn section(
         .into_any_element()
 }
 
+fn muted(look: &Look, text: impl Into<SharedString>) -> Div {
+    div().text_xs().text_color(look.muted).child(text.into())
+}
+
+fn chevron(open: bool) -> IconName {
+    if open {
+        IconName::ChevronDown
+    } else {
+        IconName::ChevronRight
+    }
+}
+
+/// T3 Code's Welcome sections: the name on the left, its rows beside it.
+fn labelled(title: &'static str, body: AnyElement) -> AnyElement {
+    h_flex()
+        .items_start()
+        .gap_4()
+        .child(
+            div()
+                .w(px(72.))
+                .flex_none()
+                .pt_2()
+                .text_sm()
+                .font_semibold()
+                .child(title),
+        )
+        .child(div().flex_1().min_w_0().child(body))
+        .into_any_element()
+}
+
 /// A bordered card whose rows are split by hairlines.
 fn card(look: &Look, rows: Vec<AnyElement>) -> AnyElement {
     let border = look.border;
@@ -194,10 +246,10 @@ fn row(
         .into_any_element()
 }
 
-/// The first-run wizard.
+/// The Welcome page.
 pub struct OnboardingView {
     engine: Engine,
-    step: Step,
+    computer: Computer,
     show_access: bool,
     animate_mark: bool,
     settings: AppSettings,
@@ -213,17 +265,23 @@ pub struct OnboardingView {
     /// Each of [`TOOLS`]: `None` while looking, then where it was found.
     tools: Vec<Option<Option<PathBuf>>>,
     _tools_task: Task<()>,
-    /// The provider sign-in, shared with Settings → Providers. Built when
-    /// the sign-in step first opens.
-    sign_in: Option<(Entity<SettingsView>, Subscription)>,
+    /// The provider sign-in, shared with Settings → Providers.
+    panel: Option<(Entity<SettingsView>, [Subscription; 2])>,
+    setup: agents::Setup,
+    projects: projects::Projects,
+    /// "Also show my usage stats from these agents".
+    include_usage: bool,
     #[cfg(test)]
     skip_provider_probes: bool,
+    /// Stands in for the panel's agents when probes are skipped.
+    #[cfg(test)]
+    test_agents: Vec<crate::settings_view::WelcomeAgent>,
 }
 
 impl EventEmitter<OnboardingEvent> for OnboardingView {}
 
 impl OnboardingView {
-    pub fn new(engine: Engine, _window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(engine: Engine, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let settings = engine.settings().unwrap_or_default();
         let agents = engine.agents();
         let tools_task = cx.spawn(async move |this, cx| {
@@ -235,9 +293,11 @@ impl OnboardingView {
                 cx.notify();
             });
         });
+        // Deferred, so a test can turn the probes off first.
+        cx.defer_in(window, Self::look_around);
         Self {
             engine,
-            step: Step::Start,
+            computer: Computer::this_one(),
             show_access: false,
             animate_mark: true,
             settings,
@@ -248,27 +308,63 @@ impl OnboardingView {
             folder_tasks: Vec::new(),
             tools: vec![None; TOOLS.len()],
             _tools_task: tools_task,
-            sign_in: None,
+            panel: None,
+            setup: Default::default(),
+            projects: Default::default(),
+            include_usage: true,
             #[cfg(test)]
             skip_provider_probes: false,
+            #[cfg(test)]
+            test_agents: Vec::new(),
         }
     }
 
-    fn go(&mut self, step: Step, window: &mut Window, cx: &mut Context<Self>) {
-        self.step = step;
-        self.animate_mark = false;
-        self.status = None;
-        if step == Step::SignIn {
-            self.agents = self.engine.agents();
+    /// Asks the installed CLIs about their logins and whether `tempa` can be
+    /// put on `PATH`.
+    fn look_around(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.can_probe_providers() {
+            return;
         }
-        if step == Step::SignIn && self.sign_in.is_none() && self.can_probe_providers() {
-            let view = cx.new(|cx| SettingsView::sign_in_panel(self.engine.clone(), window, cx));
-            let subscription = cx.subscribe(&view, |this, _, event: &SettingsEvent, cx| {
-                this.on_sign_in_event(event, cx)
+        let panel = cx.new(|cx| SettingsView::sign_in_panel(self.engine.clone(), window, cx));
+        let events = cx.subscribe(&panel, |this, _, event: &SettingsEvent, cx| {
+            this.on_sign_in_event(event, cx)
+        });
+        let changes = cx.observe(&panel, |this, _, cx| {
+            this.advance(cx);
+            cx.notify();
+        });
+        self.panel = Some((panel, [events, changes]));
+        let Some(home) = self.computer.home.clone() else {
+            return;
+        };
+        let var = self.computer.var.clone();
+        cx.spawn(async move |this, cx| {
+            let plan = cx
+                .background_spawn(async move {
+                    // An AppImage runs from a folder that is gone once it quits.
+                    let exe = var("APPIMAGE")
+                        .map(PathBuf::from)
+                        .or_else(|| std::env::current_exe().ok())?;
+                    tempa_engine::CliPath::plan(&exe, &home, tempa_acp::login_path(), &|name| {
+                        var(name)
+                    })
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.setup.path = plan;
+                cx.notify();
             });
-            self.sign_in = Some((view, subscription));
-        }
-        cx.notify();
+        })
+        .detach();
+    }
+
+    /// For the workspace's tests: no probes, and an install that only ends.
+    #[cfg(test)]
+    pub(crate) fn fake_install(&mut self, cx: &mut Context<Self>) {
+        self.skip_provider_probes = true;
+        self.computer.home = None;
+        self.computer.install = Arc::new(|_, _, _| Ok(()));
+        self.queue_install("codex", cx);
     }
 
     pub(crate) fn on_sign_in_event(&mut self, event: &SettingsEvent, cx: &mut Context<Self>) {
@@ -590,16 +686,16 @@ impl OnboardingView {
         h_flex()
             .px_6()
             .py_3()
-            .justify_between()
+            .justify_end()
             .items_center()
             .border_b_1()
             .border_color(look.border)
-            .child(div().text_sm().font_medium().child("Tempa setup"))
             .child(
                 Button::new("onboarding-skip")
                     .ghost()
                     .small()
                     .label("Skip setup")
+                    .disabled(self.importing())
                     .on_click(
                         cx.listener(|this, _, _, cx| this.leave(OnboardingEvent::Finish, cx)),
                     ),
@@ -607,41 +703,75 @@ impl OnboardingView {
             .into_any_element()
     }
 
-    fn project_actions(&self, cx: &mut Context<Self>) -> AnyElement {
+    /// Open a folder or the demo on the left, T3 Code's start buttons on the
+    /// right.
+    fn footer(&self, ready: bool, look: &Look, cx: &mut Context<Self>) -> AnyElement {
+        let importing = self.importing();
+        let selected = self.selected_projects();
+        let start = match selected {
+            _ if importing => "Importing…".to_owned(),
+            0 => "Start".to_owned(),
+            1 => "Import 1 project and start".to_owned(),
+            n => format!("Import {n} projects and start"),
+        };
         h_flex()
+            .w_full()
+            .max_w(px(780.))
+            .mx_auto()
+            .px_6()
+            .py_3()
             .flex_wrap()
             .gap_2()
+            .items_center()
             .child(
                 Button::new("open-folder")
-                    .primary()
+                    .outline()
                     .icon(IconName::FolderOpen)
                     .label("Open a project…")
+                    .disabled(importing)
                     .on_click(
                         cx.listener(|this, _, _, cx| this.leave(OnboardingEvent::OpenFolder, cx)),
                     ),
             )
             .child(
                 Button::new("open-demo")
-                    .outline()
+                    .ghost()
                     .icon(IconName::Play)
                     .label("Try offline demo")
+                    .disabled(importing)
                     .on_click(
                         cx.listener(|this, _, _, cx| this.leave(OnboardingEvent::OpenDemo, cx)),
                     ),
             )
-            .when(self.step == Step::Start, |d| {
+            .child(div().flex_1().text_color(look.muted))
+            .when(!ready, |d| {
                 d.child(
-                    Button::new("onboarding-connect")
+                    Button::new("welcome-start-without")
                         .ghost()
-                        .icon(IconName::Plug)
-                        .label("Connect an agent")
-                        .on_click(cx.listener(|this, _, w, cx| this.go(Step::SignIn, w, cx))),
+                        .label("Start without an agent")
+                        .disabled(importing)
+                        .on_click(
+                            cx.listener(|this, _, _, cx| this.leave(OnboardingEvent::Finish, cx)),
+                        ),
                 )
             })
+            .child(
+                Button::new("welcome-start")
+                    .primary()
+                    .label(start)
+                    .disabled(!ready || importing)
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        if this.selected_projects() > 0 {
+                            this.import_selected(cx);
+                        } else {
+                            this.leave(OnboardingEvent::Finish, cx);
+                        }
+                    })),
+            )
             .into_any_element()
     }
 
-    fn render_start(&self, look: &Look, cx: &mut Context<Self>) -> AnyElement {
+    fn access_section(&self, look: &Look, cx: &mut Context<Self>) -> AnyElement {
         let expanded = self.show_access;
         let access = Button::new("onboarding-access")
             .w_full()
@@ -650,49 +780,59 @@ impl OnboardingView {
             .px_3()
             .py_2()
             .aria_expanded(expanded)
-            .icon(if expanded {
-                IconName::ChevronDown
-            } else {
-                IconName::ChevronRight
-            })
+            .icon(chevron(expanded))
             .label("Access and approvals (optional)")
             .on_click(cx.listener(|this, _, _, cx| {
                 this.show_access = !this.show_access;
                 cx.notify();
             }));
         v_flex()
-            .gap_5()
-            .child(art::heat_bend(self.animate_mark && !cx.reduce_motion()))
-            .child(
-                v_flex()
-                    .gap_1()
-                    .child(div().text_2xl().font_semibold().child("Start working in Tempa"))
-                    .child(div().text_sm().text_color(look.secondary).child(
-                        "Open a project to get started, or try the demo without an account.",
-                    )),
-            )
-            .child(self.project_actions(cx))
-            .child(
-                v_flex()
-                    .gap_1()
-                    .text_xs()
-                    .text_color(look.muted)
-                    .child("Git chats can use isolated worktrees. Without Git, files are edited in place.")
-                    .child(format!("Agent mode: {}. You can change it per chat.", self.settings.runtime_mode.label())),
-            )
-            .child(
-                v_flex()
-                    .rounded(look.radius)
-                    .border_1()
-                    .border_color(look.border)
-                    .bg(look.surface)
-                    .child(access)
-                    .when(expanded, |d| {
-                        d.child(div().p_3().border_t_1().border_color(look.border)
-                            .child(self.render_access(look, cx)))
-                    }),
-            )
+            .rounded(look.radius)
+            .border_1()
+            .border_color(look.border)
+            .bg(look.surface)
+            .child(access)
+            .when(expanded, |d| {
+                d.child(
+                    div()
+                        .p_3()
+                        .border_t_1()
+                        .border_color(look.border)
+                        .child(self.render_access(look, cx)),
+                )
+            })
             .into_any_element()
+    }
+
+    fn default_agent(&self, look: &Look, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let selected = self.settings.default_provider_id.as_deref();
+        let choices: Vec<_> = self
+            .agents
+            .iter()
+            .filter(|a| !a.offline && a.available && !a.needs_account)
+            .map(|agent| {
+                let id = agent.id.clone();
+                let active = selected == Some(id.as_str());
+                Button::new(SharedString::from(format!("default-agent-{id}")))
+                    .small()
+                    .when(active, |b| b.primary().icon(IconName::Check))
+                    .when(!active, |b| b.outline())
+                    .label(agent.label.clone())
+                    .on_click(cx.listener(move |this, _, _, cx| this.pick_agent(id.clone(), cx)))
+            })
+            .collect();
+        (!choices.is_empty()).then(|| {
+            section(
+                look,
+                "Default agent for new chats",
+                Some("You can pick a different agent in any chat."),
+                h_flex()
+                    .gap_2()
+                    .flex_wrap()
+                    .children(choices)
+                    .into_any_element(),
+            )
+        })
     }
 
     fn render_approvals(&self, look: &Look, cx: &mut Context<Self>) -> AnyElement {
@@ -734,53 +874,37 @@ impl OnboardingView {
             ),
         )
     }
-
-    fn render_sign_in(&self, look: &Look, cx: &mut Context<Self>) -> AnyElement {
-        let selected = self.settings.default_provider_id.as_deref();
-        let defaults = h_flex()
-            .gap_2()
-            .flex_wrap()
-            .children(
-                self.agents
-                    .iter()
-                    .filter(|a| a.available && !a.needs_account)
-                    .map(|agent| {
-                        let id = agent.id.clone();
-                        let active = selected == Some(id.as_str());
-                        Button::new(SharedString::from(format!("default-agent-{id}")))
-                            .small()
-                            .when(active, |b| b.primary().icon(IconName::Check))
-                            .when(!active, |b| b.outline())
-                            .label(agent.label.clone())
-                            .on_click(
-                                cx.listener(move |this, _, _, cx| this.pick_agent(id.clone(), cx)),
-                            )
-                    }),
-            )
-            .into_any_element();
-        v_flex().gap_4()
-            .child(Button::new("onboarding-back").ghost().small().icon(IconName::ArrowLeft).label("Back")
-                .on_click(cx.listener(|this, _, window, cx| this.go(Step::Start, window, cx))))
-            .child(v_flex().gap_1()
-                .child(div().text_2xl().font_semibold().child("Connect an agent"))
-                .child(div().text_sm().text_color(look.secondary).child("Optional. Add a local coding agent now, or find these same controls in Settings → Providers.")))
-            .child(self.project_actions(cx))
-            .child(v_flex().gap_1().text_xs().text_color(look.muted)
-                .child("Claude Code and Antigravity use separate Tempa accounts. Codex can use a named ChatGPT account or your terminal login; OpenCode uses its configured providers.")
-                .when(cfg!(target_os="macos"), |d| d.child("Claude Code can ask for Keychain access during sign-in.")))
-            .children(self.sign_in.as_ref().map(|(view,_)| view.clone()))
-            .when(self.agents.iter().any(|a| a.available && !a.needs_account), |d| d.child(section(look,"Default agent for new chats",Some("You can pick a different agent in any chat."),defaults)))
-            .into_any_element()
-    }
 }
 
 impl Render for OnboardingView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let look = Look::new(cx);
-        let body = match self.step {
-            Step::Start => self.render_start(&look, cx),
-            Step::SignIn => self.render_sign_in(&look, cx),
+        let ready = self
+            .welcome_agents(cx)
+            .iter()
+            .filter(|agent| agent.state.usable())
+            .count();
+        let headline = match ready {
+            0 => "Set up your agents. Install, sign in, paste a code.".to_owned(),
+            1 => "You're set. 1 agent ready.".to_owned(),
+            n => format!("You're set. {n} agents ready."),
         };
+        let body = v_flex()
+            .w_full()
+            .max_w(px(780.))
+            .mx_auto()
+            .px_6()
+            .py_6()
+            .gap_6()
+            .child(art::heat_bend(self.animate_mark && !cx.reduce_motion()))
+            .child(div().text_2xl().font_semibold().child(headline))
+            .child(labelled("Agents", self.render_agents(&look, cx)))
+            .child(labelled(
+                "Projects",
+                self.render_projects(ready > 0, &look, cx),
+            ))
+            .children(self.default_agent(&look, cx))
+            .child(self.access_section(&look, cx));
         v_flex()
             .id("onboarding")
             .size_full()
@@ -810,20 +934,19 @@ impl Render for OnboardingView {
             })
             .child(
                 div()
-                    .id(("onboarding-scroll", self.step as usize))
+                    .id("onboarding-scroll")
                     .flex_1()
                     .min_h_0()
                     .w_full()
                     .overflow_y_scroll()
-                    .child(
-                        v_flex()
-                            .w_full()
-                            .max_w(px(780.))
-                            .mx_auto()
-                            .px_6()
-                            .py_6()
-                            .child(body),
-                    ),
+                    .child(body),
+            )
+            .child(
+                div()
+                    .w_full()
+                    .border_t_1()
+                    .border_color(look.border)
+                    .child(self.footer(ready > 0, &look, cx)),
             )
     }
 }

@@ -25,7 +25,11 @@ impl Prompt {
     pub(super) fn schema(&self) -> Value {
         let mut properties = serde_json::Map::new();
         for (name, kind) in self.fields {
-            properties.insert((*name).to_owned(), json!({ "type": kind }));
+            let schema = match *kind {
+                "stops" => super::guide::stops_schema(),
+                kind => json!({ "type": kind }),
+            };
+            properties.insert((*name).to_owned(), schema);
         }
         json!({
             "type": "object",
@@ -344,6 +348,7 @@ pub(super) fn answer(text: &str, fields: &[(&str, &str)]) -> Option<Value> {
             .iter()
             .all(|(name, kind)| match *kind {
                 "boolean" => *name == "needsRefinement" || value[*name].is_boolean(),
+                "stops" => value[*name].is_array(),
                 _ => value[*name].is_string(),
             })
             .then_some(value)
@@ -352,7 +357,7 @@ pub(super) fn answer(text: &str, fields: &[(&str, &str)]) -> Option<Value> {
 
 /// Characters that show nothing or reorder what is around them. The two
 /// joiners stay: emoji and some scripts are written with them.
-fn unseen(c: char) -> bool {
+pub(super) fn unseen(c: char) -> bool {
     matches!(
         c,
         '\u{ad}'

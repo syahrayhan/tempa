@@ -9,9 +9,9 @@ use gpui_kit::component::{
     v_flex,
 };
 use gpui_kit::{
-    AnyElement, App, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement,
-    ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _, Task, Window,
-    div, prelude::FluentBuilder as _,
+    AnyElement, App, AppContext as _, Context, Entity, EntityId, InteractiveElement as _,
+    IntoElement, ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _,
+    Task, Window, div, prelude::FluentBuilder as _,
 };
 use tempa_git::{IssueAction, IssueDetail, RepoId};
 
@@ -30,20 +30,27 @@ pub(super) struct Pane {
     /// The title and body boxes while the issue is edited.
     pub(super) editing: Option<(Entity<InputState>, Entity<TextareaState>)>,
     busy: bool,
-    /// The comment in the box was posted; it is emptied when next drawn.
-    posted: bool,
+    /// The comment that was posted; a box still holding it is emptied when next drawn.
+    posted: Option<String>,
     _task: Task<()>,
 }
 
 impl Pane {
     /// Whether dropping the pane would lose something typed or a step it runs.
     pub(super) fn holds_state(&self, cx: &App) -> bool {
-        let typed = !self.posted && !self.comment.read(cx).value().is_empty();
+        let value = self.comment.read(cx).value();
+        let typed = !value.is_empty() && !self.was_posted(&value);
         typed || self.editing.is_some() || self.busy
     }
 
+    /// Whether the comment box only waits to be emptied.
+    fn was_posted(&self, value: &str) -> bool {
+        self.posted.as_deref() == Some(value)
+    }
+
     pub(super) fn has_unsaved_text(&self, cx: &App) -> bool {
-        let typed = !self.posted && !self.comment.read(cx).value().trim().is_empty();
+        let value = self.comment.read(cx).value();
+        let typed = !value.trim().is_empty() && !self.was_posted(&value);
         typed
             || self.editing.as_ref().is_some_and(|(title, body)| {
                 self.detail.as_ref().is_some_and(|detail| {
@@ -65,6 +72,7 @@ impl PrView {
         cx: &mut Context<Self>,
     ) {
         self.tab = super::list::ListTab::Issues;
+        self.tracked.shown = None;
         if !self.issues_loaded && !self.issues_loading {
             self.load_issues(cx);
         }
@@ -100,7 +108,7 @@ impl PrView {
             comment,
             editing: None,
             busy: false,
-            posted: false,
+            posted: None,
             _task: Task::ready(()),
         });
         self.change_issue(None, cx);
@@ -175,35 +183,56 @@ impl PrView {
                 })
                 .await;
             let _ = this.update(cx, move |this, cx| {
-                let done = changed.is_ok() && action.is_some();
-                // Another issue may be shown by now.
-                let mut panes = this.issue.iter_mut().chain(&mut this.parked_issues);
-                let Some(pane) = panes.find(|pane| pane.comment.entity_id() == of) else {
-                    return;
-                };
-                pane.busy = false;
-                pane.repository = pane.repository.take().or(repository);
-                match detail {
-                    Ok(detail) => pane.detail = Some(detail),
-                    Err(error) => pane.error = Some(error.into()),
-                }
-                if let Err(error) = changed {
-                    // What was typed stays in its box.
-                    pane.error = Some(error.into());
-                }
-                if done {
-                    if matches!(action, Some(IssueAction::Edit { .. })) {
-                        pane.editing = None;
-                    }
-                    if matches!(action, Some(IssueAction::Comment(_))) {
-                        pane.posted = true;
-                    }
-                    // The list may show the old title or state.
-                    this.load_issues(cx);
-                }
-                cx.notify();
+                this.issue_answered(of, action, repository, changed, detail, cx);
             });
         });
+        cx.notify();
+    }
+
+    /// Takes in what came of `action` and the read after it, for the pane whose
+    /// comment box is `of`.
+    fn issue_answered(
+        &mut self,
+        of: EntityId,
+        action: Option<IssueAction>,
+        repository: Option<RepoId>,
+        changed: Result<(), String>,
+        detail: Result<IssueDetail, String>,
+        cx: &mut Context<Self>,
+    ) {
+        let done = changed.is_ok() && action.is_some();
+        // Another issue may be shown by now.
+        let mut panes = self.issue.iter_mut().chain(&mut self.parked_issues);
+        let Some(pane) = panes.find(|pane| pane.comment.entity_id() == of) else {
+            return;
+        };
+        pane.busy = false;
+        pane.repository = pane.repository.take().or(repository);
+        match detail {
+            Ok(detail) => pane.detail = Some(detail),
+            Err(error) => pane.error = Some(error.into()),
+        }
+        if let Err(error) = changed {
+            // What was typed stays in its box.
+            pane.error = Some(error.into());
+        }
+        if done {
+            match action {
+                // Boxes typed into since the save stay open.
+                Some(IssueAction::Edit { title, body }) => {
+                    let same = pane.editing.as_ref().is_some_and(|(name, text)| {
+                        *name.read(cx).value() == title && *text.read(cx).value() == body
+                    });
+                    if same {
+                        pane.editing = None;
+                    }
+                }
+                Some(IssueAction::Comment(body)) => pane.posted = Some(body),
+                _ => {}
+            }
+            // The list may show the old title or state.
+            self.load_issues(cx);
+        }
         cx.notify();
     }
 
@@ -213,8 +242,10 @@ impl PrView {
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         // Clearing the box needs the window, which the answer does not have.
+        // Text typed while the comment was sent stays.
         if let Some(pane) = &mut self.issue
-            && std::mem::take(&mut pane.posted)
+            && let Some(sent) = pane.posted.take()
+            && *pane.comment.read(cx).value() == sent
         {
             pane.comment
                 .update(cx, |state, cx| state.set_value("", window, cx));
@@ -415,9 +446,12 @@ impl PrView {
 
 #[cfg(test)]
 mod tests {
+    use super::super::PrLayout;
     use super::super::tests::open;
     use gpui_kit::component::WindowExt as _;
-    use gpui_kit::{AppContext as _, TestAppContext};
+    use gpui_kit::component::input::{InputState, TextareaState};
+    use gpui_kit::{AppContext as _, Context, TestAppContext, test::TestWindowExt as _};
+    use tempa_git::IssueAction;
 
     #[gpui_kit::test]
     fn what_was_typed_stays_with_its_issue(cx: &mut TestAppContext) {
@@ -432,6 +466,50 @@ mod tests {
                 view.show_issue(None, 1, window, cx);
                 let comment = &view.issue.as_ref().unwrap().comment;
                 assert_eq!(*comment.read(cx).value(), *"half");
+            });
+        })
+        .unwrap();
+    }
+
+    /// Says the host took `action` and could not be read after it.
+    fn answer(view: &mut super::PrView, action: IssueAction, cx: &mut Context<super::PrView>) {
+        let of = view.issue.as_ref().unwrap().comment.entity_id();
+        let offline = Err("offline".into());
+        view.issue_answered(of, Some(action), None, Ok(()), offline, cx);
+    }
+
+    #[gpui_kit::test]
+    fn what_is_typed_while_a_request_runs_is_kept(cx: &mut TestAppContext) {
+        let (view, window, _data) = open(cx);
+        cx.update_window(window.into(), |_, window, app| {
+            view.update(app, |view, cx| {
+                view.set_layout(PrLayout::Page, cx);
+                view.show_issue(None, 1, window, cx);
+                let comment = view.issue.as_ref().unwrap().comment.clone();
+                let name = cx.new(|cx| InputState::new(window, cx));
+                let text = cx.new(|cx| TextareaState::new(window, cx));
+                name.update(cx, |s, cx| s.set_value("Slow 2", window, cx));
+                view.issue.as_mut().unwrap().editing = Some((name, text));
+                comment.update(cx, |s, cx| s.set_value("sent and more", window, cx));
+                assert!(view.has_unsaved_text(cx), "while it is being posted");
+                answer(view, IssueAction::Comment("sent".into()), cx);
+                let (title, body) = ("Slow".into(), String::new());
+                answer(view, IssueAction::Edit { title, body }, cx);
+                assert!(view.issue.as_ref().unwrap().editing.is_some());
+                let (title, body) = ("Slow 2".into(), String::new());
+                answer(view, IssueAction::Edit { title, body }, cx);
+                assert!(view.issue.as_ref().unwrap().editing.is_none());
+            });
+            window.render_frame(app);
+            view.update(app, |view, cx| {
+                let comment = view.issue.as_ref().unwrap().comment.clone();
+                assert_eq!(*comment.read(cx).value(), *"sent and more");
+                answer(view, IssueAction::Comment("sent and more".into()), cx);
+            });
+            window.render_frame(app);
+            view.update(app, |view, cx| {
+                let comment = &view.issue.as_ref().unwrap().comment;
+                assert_eq!(*comment.read(cx).value(), *"");
             });
         })
         .unwrap();

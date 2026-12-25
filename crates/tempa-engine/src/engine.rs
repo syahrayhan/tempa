@@ -43,6 +43,9 @@ pub(crate) struct Inner {
     pub(crate) secrets: crate::secrets::Secrets,
     /// Stand-ins for the CLIs that write text, in tests.
     pub(crate) writer_clis: Mutex<HashMap<&'static str, PathBuf>>,
+    /// Review guides being written or that failed.
+    pub(crate) guides: Mutex<HashMap<String, crate::text_generation::guide::Job>>,
+    pub(crate) guide_turns: crate::text_generation::guide::Turns,
     /// The name this process claims scheduled runs under, locked while it lives.
     pub(crate) task_owner: OnceLock<Option<(String, std::fs::File)>>,
     /// Titles, branch names and commit texts being written now.
@@ -333,6 +336,13 @@ impl Engine {
         ))
     }
 
+    /// [`Engine::in_memory`] with its database in the file `db`, for a test that watches it.
+    #[cfg(test)]
+    pub(crate) fn on_file(data_dir: &Path, db: &Path) -> Result<Engine> {
+        let secrets = Secrets::Memory(Mutex::default());
+        Ok(Engine::with_store(Store::open(db)?, data_dir, secrets))
+    }
+
     fn with_store(store: Store, data_dir: &Path, secrets: Secrets) -> Engine {
         Engine {
             inner: Arc::new(Inner {
@@ -350,6 +360,8 @@ impl Engine {
                 writer_clis: Mutex::default(),
                 task_owner: OnceLock::new(),
                 writing: Default::default(),
+                guides: Mutex::default(),
+                guide_turns: Default::default(),
                 agent_writers: AtomicBool::new(false),
                 builtin_mcp: Mutex::new(None),
                 watches: Mutex::default(),
@@ -442,17 +454,6 @@ impl Engine {
             )));
         }
         let root_path = root.to_string_lossy().into_owned();
-        if let Some(existing) = self
-            .inner
-            .store
-            .list_projects()?
-            .into_iter()
-            .find(|p| p.root_path == root_path)
-        {
-            // Adding the folder again brings an archived project back.
-            self.set_project_archived(&existing.id, false)?;
-            return Ok(existing);
-        }
         let name = root
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
@@ -463,7 +464,12 @@ impl Engine {
             root_path,
             created_at: now_ms(),
         };
-        self.inner.store.upsert_project(&project)?;
+        let (project, added) = self.inner.store.find_or_insert_project(&project)?;
+        if !added {
+            // Adding the folder again brings an archived project back.
+            self.set_project_archived(&project.id, false)?;
+            return Ok(project);
+        }
         // So the first chat already covers the repositories inside.
         if let Err(error) = self
             .scan_repositories(&project.id)

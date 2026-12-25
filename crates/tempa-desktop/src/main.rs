@@ -161,6 +161,7 @@ fn main() {
             let engine = engine.clone();
             move |_| {
                 engine.stop_usage_reads();
+                engine.stop_review_guides();
                 std::future::ready(())
             }
         })

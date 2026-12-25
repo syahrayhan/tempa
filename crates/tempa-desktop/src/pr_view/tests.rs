@@ -16,6 +16,8 @@ use tempa_git::{
 };
 
 use super::*;
+use gpui_kit::component::WindowExt as _;
+use tempa_git::{LayerState, PrStack, StackLayer};
 
 const NUMBER: u64 = 7;
 
@@ -76,6 +78,9 @@ fn loaded(detail: Load<PrDetail>, branch: Option<PullRequestInfo>) -> Loaded {
         branch,
         detail,
         pick: None,
+        form_repo: None,
+        guides: false,
+        stack: Ok(None),
     }
 }
 
@@ -169,6 +174,64 @@ fn each_state_draws_its_controls(cx: &mut TestAppContext) {
         window.render_frame(app);
         assert!(window.try_find("pr-retry").is_some());
         assert!(window.try_find("pr-create").is_none());
+    });
+}
+
+#[gpui_kit::test]
+fn a_stacked_pull_request_merges_as_a_stack_only(cx: &mut TestAppContext) {
+    let (view, window, _data) = open(cx);
+    let layer = |number, draft| StackLayer {
+        number,
+        title: format!("Layer {number}"),
+        branch: format!("layer-{number}"),
+        head: "a".repeat(40),
+        state: LayerState::Open,
+        draft,
+    };
+    let found = |draft| PrStack {
+        number: 4,
+        base: "main".into(),
+        layers: vec![layer(NUMBER - 1, draft), layer(NUMBER, false)],
+    };
+    let answer = |stack| {
+        let mut answer = loaded(Load::Ready(detail(NUMBER, "a")), Some(info(NUMBER, "a")));
+        answer.stack = stack;
+        answer
+    };
+    let ask = |window: &mut Window, app: &mut App| {
+        view.update(app, |view, cx| {
+            view.ask_stack(NUMBER, super::stack::Act::Merge, window, cx)
+        });
+        window.render_frame(app);
+        window.has_active_dialog(app)
+    };
+    update(window, cx, |window, app| {
+        deliver(&view, answer(Ok(Some(found(true)))), app);
+        window.render_frame(app);
+        assert!(window.try_find("pr-stack").is_some());
+        assert!(window.try_find("pr-stack-merge").is_some());
+        assert!(window.try_find("pr-merge").is_none());
+        // A draft below: nothing to ask about.
+        assert!(!ask(window, app));
+
+        deliver(&view, answer(Ok(Some(found(false)))), app);
+        window.render_frame(app);
+        assert!(ask(window, app));
+        // Asking sends nothing.
+        assert!(!view.read(app).busy(app));
+        window.close_dialog(app);
+
+        // The stack could not be read again: what was found stays, and nothing merges.
+        deliver(&view, answer(Err("boom".into())), app);
+        window.render_frame(app);
+        assert!(window.try_find("pr-stack").is_some());
+        assert!(window.try_find("pr-merge").is_none());
+        assert!(!ask(window, app));
+
+        deliver(&view, answer(Ok(None)), app);
+        window.render_frame(app);
+        assert!(window.try_find("pr-stack").is_none());
+        assert!(window.try_find("pr-merge").is_some());
     });
 }
 
@@ -1654,6 +1717,12 @@ fn a_box_written_for_one_repository_is_not_shown_for_another(cx: &mut TestAppCon
         view.update(app, |view, cx| {
             let comment = view.composer(NUMBER, window, cx);
             comment.update(cx, |state, cx| state.set_value("for o/r", window, cx));
+            view.edit(NUMBER, true, "Half a title".into(), window, cx);
+            show_diff(view, false, cx);
+            let range = DiffLineRange::new("src/a.rs", DiffSide::Original, 1, 1);
+            view.open_line_box(range, window, cx);
+            let input = view.line_boxes[&NUMBER].input.clone();
+            input.update(cx, |state, cx| state.set_value("Why?", window, cx));
         });
         let mut other = detail(NUMBER, "b");
         other.repository = RepoId::from_pr_url("https://github.com/up/r/pull/1").unwrap();
@@ -1662,6 +1731,154 @@ fn a_box_written_for_one_repository_is_not_shown_for_another(cx: &mut TestAppCon
             let comment = view.composer(NUMBER, window, cx);
             assert_eq!(*comment.read(cx).value(), *"");
             assert_eq!(view.seen_head, Some((NUMBER, "b".into())));
+            assert_eq!(editor_text(view, NUMBER, true, cx), None);
+            assert!(!view.line_boxes.contains_key(&NUMBER));
+            // It waits, and closing the window would still lose it.
+            assert!(view.has_unsaved_text(cx) && view.holds_state(cx));
         });
+        deliver(&view, loaded(Load::Ready(detail(NUMBER, "a")), None), app);
+        let view = view.read(app);
+        assert_eq!(
+            editor_text(view, NUMBER, true, app).as_deref(),
+            Some("Half a title")
+        );
+        assert_eq!(view.line_boxes[&NUMBER].input.read(app).value(), "Why?");
+    });
+}
+
+#[gpui_kit::test]
+fn the_branchs_pull_request_replaces_another_repositorys_of_its_number(cx: &mut TestAppContext) {
+    let (view, window, _data) = open(cx);
+    update(window, cx, |_, app| {
+        deliver(
+            &view,
+            loaded(Load::Ready(detail(NUMBER, "a")), Some(info(NUMBER, "a"))),
+            app,
+        );
+        let mut other = detail(NUMBER, "b");
+        other.repository = RepoId::from_pr_url("https://github.com/up/r/pull/1").unwrap();
+        view.update(app, |view, cx| {
+            view.show_of(Some(other.repository.clone()), NUMBER, cx);
+        });
+        deliver(
+            &view,
+            loaded(Load::Ready(other), Some(info(NUMBER, "a"))),
+            app,
+        );
+        view.update(app, |view, cx| {
+            view.show(PrTarget::Branch, cx);
+            assert!(matches!(view.detail, Load::Loading));
+        });
+    });
+}
+
+fn guide_of(head: &str) -> tempa_engine::ReviewGuide {
+    let stop = |title: &str, excerpts, files| tempa_engine::GuideStop {
+        title: title.into(),
+        summary: "Read `a` first.".into(),
+        attention: None,
+        excerpts,
+        files,
+        notes: vec![tempa_engine::GuideNote {
+            path: "src/a.rs".into(),
+            line: 1,
+            title: "Name".into(),
+            body: "It changed.".into(),
+        }],
+        questions: vec!["Why b?".into()],
+    };
+    tempa_engine::ReviewGuide {
+        head: head.into(),
+        written_at: 1,
+        writer: "Claude".into(),
+        stops: vec![
+            stop(
+                "The change",
+                vec![tempa_engine::Excerpt {
+                    path: "src/a.rs".into(),
+                    old_side: false,
+                    start: 1,
+                    end: 1,
+                    caption: String::new(),
+                }],
+                Vec::new(),
+            ),
+            stop(
+                "Other files",
+                Vec::new(),
+                vec![tempa_engine::GuideFile {
+                    path: "src/a.rs".into(),
+                    note: String::new(),
+                }],
+            ),
+        ],
+    }
+}
+
+#[gpui_kit::test]
+fn the_guide_tab_walks_the_stops_and_keeps_line_comments(cx: &mut TestAppContext) {
+    let (view, window, _data) = open(cx);
+    let on = |head: &str| {
+        let mut on = loaded(Load::Ready(detail(NUMBER, head)), None);
+        on.guides = true;
+        on
+    };
+    update(window, cx, |_, app| deliver(&view, on("a"), app));
+    cx.run_until_parked();
+    update(window, cx, |window, app| {
+        view.update(app, |view, cx| {
+            show_diff(view, false, cx);
+            view.reading.tab = DetailTab::Guide;
+            view.guide.focus.focus(window, cx);
+        });
+        window.render_frame(app);
+        // None is saved yet.
+        assert!(window.try_find("pr-guide-write").is_some());
+        view.update(app, |view, cx| {
+            view.guide.take(Some(guide_of("a")), None);
+            cx.notify();
+        });
+        window.render_frame(app);
+    });
+    // The lines of the first stop are cut out of the diff.
+    cx.run_until_parked();
+    update(window, cx, |window, app| {
+        window.render_frame(app);
+        let rows = view.read(app).guide.excerpts[0].as_ref().map(|cut| cut.1);
+        assert_eq!(rows, Some(3));
+        assert!(window.try_find("pr-guide-rewrite").is_none());
+        view.update(app, |view, cx| {
+            let range = DiffLineRange::new("src/a.rs", DiffSide::Modified, 1, 1);
+            view.open_line_box(range, window, cx);
+            let input = view.line_boxes[&NUMBER].input.clone();
+            input.update(cx, |state, cx| state.set_value("Why?", window, cx));
+            view.guide.focus.focus(window, cx);
+        });
+        window.render_frame(app);
+        window.click("pr-line-review", app);
+        window.render_frame(app);
+        assert_eq!(shared_of(&view, app).read(app).drafts.comments.len(), 1);
+        view.update(app, |view, cx| view.guide.focus.focus(window, cx));
+        window.render_frame(app);
+        window.press("j", app);
+        assert_eq!(view.read(app).guide.stop, 1);
+        assert!(view.read(app).guide.seen.contains(&0));
+        window.render_frame(app);
+        window.press("k", app);
+        assert_eq!(view.read(app).guide.stop, 0);
+        // A push since it was written.
+        deliver(&view, on("b"), app);
+    });
+    cx.run_until_parked();
+    update(window, cx, |window, app| {
+        view.update(app, |view, cx| {
+            view.guide.take(Some(guide_of("a")), None);
+            cx.notify();
+        });
+        window.render_frame(app);
+        assert!(window.try_find("pr-guide-rewrite").is_some());
+        // Turned off in Settings, the tab goes.
+        deliver(&view, loaded(Load::Ready(detail(NUMBER, "b")), None), app);
+        assert_eq!(view.read(app).reading.tab, DetailTab::Summary);
     });
 }

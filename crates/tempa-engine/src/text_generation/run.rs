@@ -4,7 +4,7 @@
 //! standard input. Both stop when [`tempa_git::cancellable`] says so.
 
 use std::fs::File;
-use std::io;
+use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::Duration;
@@ -64,7 +64,7 @@ impl RunDir {
     }
 
     /// An empty folder inside, where the program runs.
-    fn empty(&self) -> Result<PathBuf, String> {
+    pub(super) fn empty(&self) -> Result<PathBuf, String> {
         let dir = self.0.join("empty");
         std::fs::create_dir_all(&dir)
             .map_err(|e| format!("Couldn't make a folder for the request: {e}."))?;
@@ -73,7 +73,13 @@ impl RunDir {
 
     fn write(&self, name: &str, text: &str) -> Result<PathBuf, String> {
         let path = self.0.join(name);
-        std::fs::write(&path, text).map_err(|e| format!("Couldn't write the request: {e}."))?;
+        let mut file = std::fs::OpenOptions::new();
+        file.write(true).create_new(true);
+        #[cfg(unix)]
+        std::os::unix::fs::OpenOptionsExt::mode(&mut file, 0o600);
+        file.open(&path)
+            .and_then(|mut file| file.write_all(text.as_bytes()))
+            .map_err(|e| format!("Couldn't write the request: {e}."))?;
         Ok(path)
     }
 }
@@ -84,7 +90,8 @@ impl Drop for RunDir {
     }
 }
 
-fn run(
+/// Runs `command` with `input` on stdin, bounded in time and output.
+pub(crate) fn run(
     who: &str,
     command: &mut Command,
     input: Option<Vec<u8>>,
@@ -107,8 +114,20 @@ fn run(
     Ok(out)
 }
 
+/// What a program said on failing. It can quote a gateway address or a key it was given, so those
+/// are hidden; before the cut, which could leave the start of one.
+pub(super) fn said(text: &str, launch: &AgentLaunch, settings: &Value) -> String {
+    let mut hidden = private_values(launch, settings);
+    // Longest first: a value can be the start of another.
+    hidden.sort_by_key(|value| std::cmp::Reverse(value.len()));
+    let text = hidden
+        .iter()
+        .fold(text.to_owned(), |text, value| text.replace(value, "***"));
+    brief(&text)
+}
+
 /// The first line of `text`, short enough for a notice.
-fn brief(text: &str) -> String {
+pub(crate) fn brief(text: &str) -> String {
     let line = text.trim().lines().next().unwrap_or_default();
     line.chars().filter(|c| !c.is_control()).take(300).collect()
 }
@@ -135,7 +154,127 @@ pub(super) fn claude(
     timeout: Duration,
 ) -> Result<Value, String> {
     let dir = RunDir::new(root)?;
-    let mut command = command(cli, launch, &dir.empty()?);
+    let cwd = dir.empty()?;
+    claude_in(cli, launch, &cwd, None, model, prompt, timeout)
+}
+
+/// One run of Claude Code that can read the files of `cwd` and nothing else: no other tool, no
+/// settings file that could allow more, and `dontAsk` refuses what would have to be asked. `dir`
+/// keeps the user's own settings for the run; `cwd` must not hold it.
+pub(super) fn claude_reading(
+    cli: &Path,
+    launch: &AgentLaunch,
+    dir: &RunDir,
+    cwd: &Path,
+    model: &str,
+    prompt: &Prompt,
+    timeout: Duration,
+) -> Result<Value, String> {
+    let settings = reading_settings(launch)?;
+    let file = dir.write("settings.json", &settings.to_string())?;
+    let reading = Some((file.as_path(), &settings));
+    claude_in(cli, launch, cwd, reading, model, prompt, timeout)
+}
+
+/// The user's Claude settings for a run that reads files, as T3's `investigationSettings` keeps
+/// them: sign-in, backend and `env` as they are, of the permissions only the deny rules, and no
+/// hooks. A missing file is no settings; a broken one stops the run.
+pub(super) fn reading_settings(launch: &AgentLaunch) -> Result<Value, String> {
+    // What the program will see: the launch's own value, else one it inherits.
+    let var = |name: &str| {
+        let set = launch.env.iter().rev().find(|(key, _)| key == name);
+        set.map(|(_, value)| value.into())
+            .or_else(|| {
+                (!launch.env_remove.iter().any(|removed| removed == name))
+                    .then(|| std::env::var_os(name))
+                    .flatten()
+            })
+            .filter(|value| !value.is_empty())
+            .map(PathBuf::from)
+    };
+    let dir = var("CLAUDE_CONFIG_DIR").or_else(|| {
+        var("HOME")
+            .or_else(std::env::home_dir)
+            .map(|home| home.join(".claude"))
+    });
+    // Claude Code would look for it in the copy of the pull request, which could bring its own.
+    if dir.as_ref().is_some_and(|dir| dir.is_relative()) {
+        return Err(
+            "CLAUDE_CONFIG_DIR must be a full path to write a review guide with Claude Code."
+                .to_owned(),
+        );
+    }
+    let mut settings = match dir.map(|dir| dir.join("settings.json")) {
+        None => json!({}),
+        Some(path) => {
+            let broken = |why: String| {
+                format!(
+                    "Claude Code's settings file {why}, so no guide was written: {}.",
+                    path.display()
+                )
+            };
+            match std::fs::read_to_string(&path) {
+                Ok(text) => {
+                    let text = text.trim_start_matches('\u{feff}');
+                    // The line only: the file can hold keys.
+                    let parsed: Value = serde_json::from_str(&crate::mcp_import::plain_json(text))
+                        .map_err(|e| broken(format!("isn't valid JSON (line {})", e.line())))?;
+                    if !parsed.is_object() {
+                        return Err(broken("isn't a JSON object".to_owned()));
+                    }
+                    parsed
+                }
+                Err(e) if e.kind() == io::ErrorKind::NotFound => json!({}),
+                Err(e) => return Err(broken(format!("can't be read ({})", e.kind()))),
+            }
+        }
+    };
+    let deny = settings["permissions"]["deny"]
+        .as_array()
+        .filter(|deny| !deny.is_empty())
+        .cloned();
+    if let Some(map) = settings.as_object_mut() {
+        map.remove("permissions");
+        if let Some(deny) = deny {
+            map.insert("permissions".to_owned(), json!({ "deny": deny }));
+        }
+        map.insert("disableAllHooks".to_owned(), json!(true));
+    }
+    Ok(settings)
+}
+
+/// What an error must not repeat, line by line: the variables the agent was given, and of its
+/// settings `env` and the helper commands. Short ones are switches such as `1` or `true`, which
+/// would only spoil the message.
+fn private_values<'a>(launch: &'a AgentLaunch, settings: &'a Value) -> Vec<&'a str> {
+    let helpers = [
+        "apiKeyHelper",
+        "awsAuthRefresh",
+        "awsCredentialExport",
+        "otelHeadersHelper",
+    ];
+    let env = settings["env"].as_object().into_iter().flatten();
+    env.map(|(_, value)| value)
+        .chain(helpers.map(|name| &settings[name]))
+        .filter_map(Value::as_str)
+        .chain(launch.env.iter().map(|(_, value)| value.as_str()))
+        .flat_map(str::lines)
+        .map(str::trim)
+        .filter(|value| value.len() >= 8)
+        .collect()
+}
+
+fn claude_in(
+    cli: &Path,
+    launch: &AgentLaunch,
+    cwd: &Path,
+    // The settings file of a run that reads, and what it says; none gives no tool at all.
+    reading: Option<(&Path, &Value)>,
+    model: &str,
+    prompt: &Prompt,
+    timeout: Duration,
+) -> Result<Value, String> {
+    let mut command = command(cli, launch, cwd);
     command.args(["-p", "--output-format", "json", "--json-schema"]);
     command
         .arg(prompt.schema().to_string())
@@ -143,17 +282,28 @@ pub(super) fn claude(
     if !model.contains("haiku") {
         command.args(["--effort", EFFORT]);
     }
+    command.arg("--settings");
+    match reading {
+        Some((file, _)) => command.arg(file),
+        None => command.arg(r#"{"disableAllHooks":true}"#),
+    };
     command.args([
-        "--settings",
-        r#"{"disableAllHooks":true}"#,
         "--tools",
-        "",
+        if reading.is_some() {
+            "Read,Grep,Glob"
+        } else {
+            ""
+        },
         "--disable-slash-commands",
         "--no-session-persistence",
         "--strict-mcp-config",
         "--permission-mode",
         "dontAsk",
     ]);
+    if reading.is_some() {
+        // No settings file is loaded by itself: a project's could allow anything.
+        command.args(["--setting-sources", ""]);
+    }
     let out = run(
         "Claude Code",
         &mut command,
@@ -175,7 +325,11 @@ pub(super) fn claude(
             || String::from_utf8_lossy(&out.stderr).into_owned(),
             str::to_owned,
         );
-        return Err(format!("Claude Code failed: {}", brief(&detail)));
+        let settings = reading.map_or(&Value::Null, |(_, settings)| settings);
+        return Err(format!(
+            "Claude Code failed: {}",
+            said(&detail, launch, settings)
+        ));
     }
     messages
         .iter()
@@ -364,7 +518,7 @@ pub(super) fn codex(
     if !out.status.success() {
         return Err(format!(
             "Codex failed: {}",
-            brief(&String::from_utf8_lossy(&out.stderr))
+            said(&String::from_utf8_lossy(&out.stderr), launch, &Value::Null)
         ));
     }
     if !codex_used_no_tool(&out.stdout) {
@@ -430,7 +584,7 @@ pub(super) fn base_url(url: &str) -> Result<String, String> {
 }
 
 /// A string of a `curl` configuration file.
-fn quoted(text: &str) -> String {
+pub(crate) fn quoted(text: &str) -> String {
     format!("\"{}\"", text.replace('\\', "\\\\").replace('"', "\\\""))
 }
 

@@ -145,6 +145,10 @@ impl Engine {
 
     /// Links what `input` names to `thread_id`, because someone asked. Blocking (runs `git`).
     pub fn link_item(&self, thread_id: &ThreadId, input: &str, title: &str) -> Result<LinkedItem> {
+        // A Linear or Jira address needs no repository.
+        if let Some(linked) = self.link_tracker_issue(thread_id, input, title) {
+            return linked;
+        }
         let item = resolve(&self.origin_of(thread_id)?, input)?;
         self.add_link(thread_id, &item, title, true)
     }
@@ -157,14 +161,23 @@ impl Engine {
         title: &str,
         asked: bool,
     ) -> Result<LinkedItem> {
-        let url = ItemRef::url(&item.repo, item.number, item.issue);
-        let mut record = self.link_record(thread_id)?;
         let linked = LinkedItem {
-            url: url.clone(),
+            url: ItemRef::url(&item.repo, item.number, item.issue),
             number: item.number,
             issue: item.issue,
             title: title.trim().to_owned(),
         };
+        self.add_item(thread_id, linked, asked)
+    }
+
+    pub(crate) fn add_item(
+        &self,
+        thread_id: &ThreadId,
+        linked: LinkedItem,
+        asked: bool,
+    ) -> Result<LinkedItem> {
+        let url = linked.url.clone();
+        let mut record = self.link_record(thread_id)?;
         if let Some(known) = record.items.iter_mut().find(|known| known.url == url) {
             if !linked.title.is_empty() && known.title != linked.title {
                 known.title = linked.title;

@@ -1207,6 +1207,7 @@ fn refresh_menus(cx: &App) {
             MenuItem::action("Minimize", MinimizeWindow),
             MenuItem::action("Zoom", ZoomWindow),
         ]),
+        Menu::new("Help").items([MenuItem::action("Welcome Page", OpenWelcome)]),
     ]);
 }
 
