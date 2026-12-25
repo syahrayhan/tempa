@@ -69,6 +69,63 @@ pub fn parse_patch(patch: &str) -> Vec<FilePatch> {
     parse_raw(patch).into_iter().map(|f| f.file).collect()
 }
 
+/// A patch with only the lines `start` to `end` of one file of `section` and `context` lines
+/// around them, numbered as in `section`. `old_side` says the numbers are of the old version.
+/// `None` when no hunk has those lines.
+pub fn excerpt_patch(
+    section: &str,
+    old_side: bool,
+    start: u32,
+    end: u32,
+    context: usize,
+) -> Option<String> {
+    let header = &section[..=section.find("\n@@ ")?];
+    let file = parse_patch(section).into_iter().next()?;
+    file.hunks.iter().find_map(|hunk| {
+        // A side with no lines names the line before the hunk.
+        let mut old = hunk.old_start + u32::from(hunk.old_lines == 0);
+        let mut new = hunk.new_start + u32::from(hunk.new_lines == 0);
+        let rows: Vec<(u32, u32, bool)> = hunk
+            .lines
+            .iter()
+            .map(|line| {
+                let has_old = line.kind != DiffLineKind::Add;
+                let has_new = line.kind != DiffLineKind::Remove;
+                let wanted = if old_side { old } else { new };
+                let on_side = if old_side { has_old } else { has_new };
+                let row = (old, new, on_side && (start..=end).contains(&wanted));
+                old += u32::from(has_old);
+                new += u32::from(has_new);
+                row
+            })
+            .collect();
+        let first = rows.iter().position(|row| row.2)?.saturating_sub(context);
+        let last = (rows.iter().rposition(|row| row.2)? + context).min(rows.len() - 1);
+        let shown = &hunk.lines[first..=last];
+        let count = |other: DiffLineKind| shown.iter().filter(|l| l.kind != other).count() as u32;
+        let (old_lines, new_lines) = (count(DiffLineKind::Add), count(DiffLineKind::Remove));
+        let (old, new, _) = rows[first];
+        let mut patch = format!(
+            "{header}@@ -{},{old_lines} +{},{new_lines} @@\n",
+            old - u32::from(old_lines == 0),
+            new - u32::from(new_lines == 0),
+        );
+        for (ix, line) in shown.iter().enumerate() {
+            patch.push(match line.kind {
+                DiffLineKind::Add => '+',
+                DiffLineKind::Remove => '-',
+                DiffLineKind::Context => ' ',
+            });
+            patch.push_str(&line.text);
+            patch.push('\n');
+            if hunk.unterminated.contains(&(first + ix)) {
+                patch.push_str("\\ No newline at end of file\n");
+            }
+        }
+        Some(patch)
+    })
+}
+
 /// A parsed file plus where its lines are in the patch, to rebuild single-hunk patches.
 struct RawFile {
     file: FilePatch,
@@ -723,5 +780,27 @@ index 444..0000000
         // Lines that only look like headers stay what they are.
         let dashes = "diff --git a/a b/a\n@@ -1 +1 @@\n--- x\n+++ x\n";
         assert_eq!(without_whitespace_changes(dashes), dashes);
+    }
+
+    #[test]
+    fn an_excerpt_keeps_the_numbers_of_the_lines_it_cuts_out() {
+        let section = "diff --git a/a.rs b/a.rs\n--- a/a.rs\n+++ b/a.rs\n\
+                       @@ -10,5 +10,5 @@ fn a()\n one\n two\n-three\n+THREE\n four\n five\n";
+        let cut = excerpt_patch(section, false, 12, 12, 1).unwrap();
+        let hunk = &parse_patch(&cut)[0].hunks[0];
+        // One line around, the removed line it replaces with it.
+        assert_eq!((hunk.old_start, hunk.old_lines), (12, 2));
+        assert_eq!((hunk.new_start, hunk.new_lines), (12, 2));
+        let texts: Vec<&str> = hunk.lines.iter().map(|line| line.text.as_str()).collect();
+        assert_eq!(texts, ["three", "THREE", "four"]);
+        // By the numbers of the old version.
+        let old = excerpt_patch(section, true, 12, 12, 0).unwrap();
+        assert_eq!(parse_patch(&old)[0].hunks[0].lines.len(), 1);
+        assert_eq!(excerpt_patch(section, false, 40, 41, 3), None);
+        // A new file has no old lines to number.
+        let added = "diff --git a/b b/b\nnew file mode 100644\n--- /dev/null\n+++ b/b\n\
+                     @@ -0,0 +1,3 @@\n+x\n+y\n+z\n";
+        let cut = excerpt_patch(added, false, 2, 2, 0).unwrap();
+        assert!(cut.ends_with("@@ -0,0 +2,1 @@\n+y\n"), "{cut}");
     }
 }

@@ -10,6 +10,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 - Agents can show charts, tables and mockups above their reply with `html_render` (macOS). A page runs apart from Tempa, your files and your sign-ins, and reaches public addresses only.
 - Visuals open full screen or in the browser, can be copied, and are found by "Find in thread".
+- Review guides (beta, off by default): Codex or Claude walks you through a pull request stop by stop, with the lines each stop is about and what to look at closely. Turn it on in Settings → Source control; agents can read and write guides too. They use your Claude Code settings (gateway, Bedrock, Vertex), and at most three are written at once.
+- GitHub stacks: a pull request shows its layer and the others, "Merge stack" merges it with every open layer below, and "Rebase stack" rebases the branches on GitHub without touching your checkout.
 - Connect Linear and Jira Cloud accounts in Settings → Source control, and choose the teams or projects each project shows. Keys are kept in the system keychain only.
 - Issues of Linear and Jira appear beside those of GitHub and GitLab: search, open, comment, edit and change their state.
 - Start a chat from a Linear or Jira issue, or link one to a chat by pasting its address.

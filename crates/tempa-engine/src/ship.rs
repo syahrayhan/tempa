@@ -22,6 +22,7 @@ use crate::ci_fix::{build_fix, failure_signature};
 use crate::conflicts::{BaseUpdate, merge_base};
 use crate::engine::{Engine, is_git_repo};
 use crate::error::{Error, Result};
+use crate::watch::conflict_event;
 
 /// How many CI fixes go to the agent before shipping stops and asks the user.
 pub const MAX_SHIP_FIXES: u32 = 3;
@@ -61,6 +62,9 @@ struct ShipRecord {
     /// Times merge conflicts went to the agent since shipping started.
     #[serde(default)]
     conflict_rounds: u32,
+    /// What a watch claims for the conflict last found, so that none tells it again.
+    #[serde(default)]
+    conflict: Option<String>,
     /// When Tempa last pushed the branch.
     #[serde(default)]
     pushed_at: TimestampMs,
@@ -354,6 +358,10 @@ impl Engine {
         record.conflict_rounds = record.conflict_rounds.saturating_add(1);
         record.note = "The agent is resolving merge conflicts with the base branch.".to_owned();
         self.mark_conflict_told(thread_id);
+        // Also for a watch added after this, such as the one the agent asks for now.
+        if let Some(event) = &record.conflict {
+            self.claim_event(event);
+        }
         self.save_ship_record(thread_id, &record)
     }
 
@@ -526,10 +534,13 @@ impl Engine {
             Decision::Conflicts => {
                 let base = status.pr.base_branch.clone();
                 match merge_base(&dir, &base, &branch) {
-                    Ok(BaseUpdate::Conflicts { prompt, .. }) => Ok(ShipStep::Conflicts {
-                        pr_number: number,
-                        prompt,
-                    }),
+                    Ok(BaseUpdate::Conflicts { prompt, .. }) => {
+                        record.conflict = Some(conflict_event(&status.pr.url, &status.head_sha));
+                        Ok(ShipStep::Conflicts {
+                            pr_number: number,
+                            prompt,
+                        })
+                    }
                     Ok(BaseUpdate::Merged { .. }) => match tempa_git::push_branch(&dir) {
                         Ok(_) => {
                             record.pushed_at = now_ms();

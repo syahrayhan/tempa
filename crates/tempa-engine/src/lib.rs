@@ -141,9 +141,9 @@ pub use mcp_import::FoundMcpServer;
 pub use pr_drafts::PrDrafts;
 pub use pr_prefs::choose_merge_method;
 pub use pr_prompts::{
-    PrRef, ReviewComments, ask_prompt, chat_lines_prompt, chat_note_prompt, chat_thread_prompt,
-    explain_prompt, fix_check_prompt, fix_findings_prompt, fix_note_prompt, fix_thread_prompt,
-    has_findings, resolve_conflicts_prompt,
+    PrRef, ReviewComments, ask_prompt, ask_stop_prompt, chat_lines_prompt, chat_note_prompt,
+    chat_thread_prompt, explain_prompt, fix_check_prompt, fix_findings_prompt, fix_note_prompt,
+    fix_thread_prompt, has_findings, resolve_conflicts_prompt,
 };
 pub use pr_timeline::{TimelineEvent, timeline};
 pub use pr_views::{PrListFilter, PrListSort, PrListState, SavedPrView};
@@ -154,6 +154,10 @@ pub use provider_instance::{
 pub use references::{ChatExcerpt, ChatReferencePreview, REFERENCE_DIVIDER};
 pub use secrets::EnvVar;
 pub use skills::Skill;
+pub use text_generation::guide::{
+    Attention, AttentionKind, Excerpt, GUIDES_OFF, GuideFile, GuideNote, GuideRun, GuideStop,
+    GuideTarget, ReviewGuide,
+};
 pub use trackers::{
     TrackerAccount, TrackerAction, TrackerBinding, TrackerCredential, TrackerIssue,
     TrackerIssueDetail, TrackerKind, TrackerScope, TrackerState, jira_host, tracker_url_key,

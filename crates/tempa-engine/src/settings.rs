@@ -724,6 +724,13 @@ pub struct AppSettings {
     pub hidden_navigation: Vec<String>,
     /// Who writes titles, branch names, commits and pull requests, and how.
     pub text_generation: crate::TextGenerationSettings,
+    /// "Review guides": pull requests get a Guide tab, written by an agent.
+    pub review_guides: bool,
+    /// The Claude or Codex choice that writes them; `None` follows the source control writer
+    /// model. Only [`crate::TextModel::Agent`] is ever used.
+    pub review_guide_model: Option<crate::TextModel>,
+    /// What to dwell on or skip, added to the guide's prompt.
+    pub review_guide_instructions: String,
     /// Model APIs added for that; see [`Engine::add_text_generator`].
     pub text_generators: Vec<crate::TextGenerator>,
     /// What the sidebar's rows show; read it with [`crate::RowLayout::resolve`].
@@ -900,6 +907,9 @@ impl Default for AppSettings {
             confirm_delete: true,
             confirm_terminal_close: true,
             custom_title_instructions: String::new(),
+            review_guides: false,
+            review_guide_model: None,
+            review_guide_instructions: String::new(),
             account_colors: BTreeMap::new(),
             hidden_navigation: Vec::new(),
             text_generation: Default::default(),
