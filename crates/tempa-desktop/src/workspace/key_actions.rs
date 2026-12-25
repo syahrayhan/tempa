@@ -69,9 +69,21 @@ impl Workspace {
             PickModel9 => |this, window, cx| this.jump_to_model(8, window, cx),
             // Effort is a column of the model picker.
             PickEffort => |this, window, cx| this.open_model_menu_from_key(window, cx),
-            LowerEffort => |this, _window, cx| this.step_effort(false, cx),
-            RaiseEffort => |this, _window, cx| this.step_effort(true, cx),
-            OpenFavoriteEditor => |this, _window, cx| this.open_favorite_editor(cx),
+            LowerEffort => |this, _window, cx| {
+                if this.panel == Panel::Chat {
+                    this.step_effort(false, cx)
+                }
+            },
+            RaiseEffort => |this, _window, cx| {
+                if this.panel == Panel::Chat {
+                    this.step_effort(true, cx)
+                }
+            },
+            OpenFavoriteEditor => |this, _window, cx| {
+                if this.panel == Panel::Chat {
+                    this.open_favorite_editor(cx)
+                }
+            },
             SettleThread => |this, _window, cx| this.toggle_open_settled(cx),
             PinThread => |this, _window, cx| {
                 if let Some(id) = this.open_thread_id() {
@@ -104,7 +116,7 @@ impl Workspace {
 
     fn close_active_terminal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let ix = self.active_terminal.get(&self.terminal_dir()).copied();
-        self.close_terminal_tab(ix.unwrap_or(0), window, cx);
+        self.ask_close_terminal(ix.unwrap_or(0), window, cx);
     }
 
     fn toggle_open_settled(&mut self, cx: &mut Context<Self>) {
@@ -140,6 +152,8 @@ impl Workspace {
     fn edit_last_queued(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let last = self
             .open_thread_id()
+            // Further on, the caret steps through the message.
+            .filter(|_| self.composer.read(cx).cursor() == 0)
             .and_then(|id| self.queue.for_thread(&id).last().map(|item| item.id));
         match last {
             Some(last) => self.edit_queued(last, window, cx),
@@ -150,8 +164,7 @@ impl Workspace {
 
     /// The other follow-up: while the agent works, Enter queues and this steers.
     fn send_alternate(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let empty = self.composer.read(cx).value().trim().is_empty();
-        if empty {
+        if self.current_draft(cx).is_empty() {
             // Off macOS this is also Ctrl+Enter, which sends the first queued one.
             if cfg!(target_os = "macos") || !self.send_first_queued(window, cx) {
                 cx.propagate();

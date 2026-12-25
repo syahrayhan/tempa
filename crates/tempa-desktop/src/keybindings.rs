@@ -935,7 +935,8 @@ const MAC_RESERVED: &[&str] = &[
 
 const TERMINAL_CONTEXT: &str = "TempaTerminal";
 const BROWSER_CONTEXT: &str = "TempaBrowser";
-const COMPOSER_CONTEXTS: [&str; 2] = ["TempaComposer > Textarea", "TempaComposer > Input"];
+/// The message box, and not the model picker's search inside the composer.
+const COMPOSER_CONTEXTS: [&str; 1] = ["TempaComposer > Input && !TempaModelPicker"];
 /// Where Find wins over a text field's own.
 const CHAT_CONTEXTS: [&str; 3] = ["TempaChat", "TempaChat > Input", "TempaChat > Textarea"];
 /// Toggles the sidebar; a shell steps back a letter with it.
@@ -1133,6 +1134,18 @@ fn bind(item: Shortcut, chord: &str, custom: bool, bindings: &mut Vec<KeyBinding
         }
         _ => {}
     }
+    // What T3 leaves to every text field but the message box.
+    if matches!(
+        item.id,
+        "composer.decreaseEffort" | "composer.increaseEffort"
+    ) || (item.id == "thread.steerQueuedMessage" && item.also.contains(&chord))
+    {
+        bindings.extend(guard(item, chord, "Input", cx));
+        // Equally deep, so the later one wins.
+        for context in COMPOSER_CONTEXTS {
+            bindings.extend(load(chord, item.action.boxed_clone(), context, cx));
+        }
+    }
     for context in item.place.keeps_its_keys() {
         bindings.extend(guard(item, chord, context, cx));
     }
@@ -1208,15 +1221,24 @@ mod tests {
     /// Runs on macOS and on Linux, each with its own defaults and main modifier.
     #[test]
     fn default_shortcuts_never_collide() {
+        let keys = |item: &Shortcut| -> Vec<String> {
+            let chords = item.default_chord().into_iter().chain(item.also.to_vec());
+            chords.map(native_chord).collect()
+        };
         for (ix, item) in SHORTCUTS.iter().enumerate() {
-            let Some(chord) = item.default_chord() else {
-                continue;
-            };
             for other in &SHORTCUTS[ix + 1..] {
+                // As in T3, an extra key is the terminal's own while that has the focus.
+                if [item, other]
+                    .iter()
+                    .any(|item| item.place == Place::Terminal)
+                    && item.default_chord() != other.default_chord()
+                {
+                    continue;
+                }
+                let shared = keys(item).into_iter().find(|key| keys(other).contains(key));
                 assert!(
-                    !item.place.overlaps(other.place)
-                        || other.default_chord().map(native_chord) != Some(native_chord(chord)),
-                    "{} and {} both take {chord}",
+                    !item.place.overlaps(other.place) || shared.is_none(),
+                    "{} and {} both take {shared:?}",
                     item.id,
                     other.id
                 );
@@ -1253,7 +1275,9 @@ mod tests {
             let window: &[&str] = &[KEY_CONTEXT];
             let terminal: &[&str] = &[KEY_CONTEXT, TERMINAL_CONTEXT];
             let browser: &[&str] = &[KEY_CONTEXT, BROWSER_CONTEXT];
-            let picker: &[&str] = &[KEY_CONTEXT, "TempaModelPicker", "Input"];
+            let picker: &[&str] = &[KEY_CONTEXT, "TempaComposer", "TempaModelPicker", "Input"];
+            let message: &[&str] = &[KEY_CONTEXT, "TempaComposer", "Input"];
+            let field: &[&str] = &[KEY_CONTEXT, "Input"];
             for (key, contexts, id) in [
                 ("mod-n", window, "chat.new"),
                 ("mod-n", terminal, "terminal.new"),
@@ -1265,12 +1289,35 @@ mod tests {
                 ("mod-1", window, "thread.jump.1"),
                 ("mod-1", picker, "modelPicker.jump.1"),
                 ("mod-shift-o", window, "chat.new"),
+                ("alt-up", message, "thread.editQueuedMessage"),
+                ("mod-shift-enter", field, "thread.steerQueuedMessage"),
+                ("ctrl-shift-,", window, "composer.decreaseEffort"),
+                ("ctrl-shift-,", message, "composer.decreaseEffort"),
             ] {
                 assert_eq!(resolved(key, contexts, app), Some(id), "{key} {contexts:?}");
             }
             // Nothing in Tempa splits a terminal, so the shell keeps the key.
             assert_eq!(resolved("mod-d", terminal, app), None);
             assert_eq!(resolved("mod-k", terminal, app), None);
+            // Another text field keeps what is meant for the message box.
+            for key in [
+                "alt-up",
+                "ctrl-enter",
+                "mod-enter",
+                "ctrl-shift-,",
+                "ctrl->",
+            ] {
+                for contexts in [picker, field] {
+                    assert_eq!(resolved(key, contexts, app), None, "{key} {contexts:?}");
+                }
+            }
+            #[cfg(target_os = "macos")]
+            for contexts in [window, message] {
+                assert_eq!(
+                    resolved("ctrl-enter", contexts, app),
+                    Some("thread.steerQueuedMessage")
+                );
+            }
         });
     }
 

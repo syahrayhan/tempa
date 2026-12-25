@@ -592,7 +592,8 @@ impl Workspace {
         }
     }
 
-    /// Closes the tab on show; without one, closes the window.
+    /// Closes the tab on show. Its key never closes the window: a second press, or
+    /// `Ctrl+W` meant for a word, would take the running work with it.
     pub(super) fn close_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.panel == Panel::Settings && self.palette.is_none() {
             return self.close_settings(window, cx);
@@ -603,7 +604,7 @@ impl Workspace {
         match self.surface() {
             Some(surface) => self.close_surface(surface, window, cx),
             None if self.right_panel_shown() => self.close_right_panel(window, cx),
-            None => self.close_window(window, cx),
+            None => {}
         }
     }
 
