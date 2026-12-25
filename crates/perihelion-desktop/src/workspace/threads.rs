@@ -527,6 +527,14 @@ impl Workspace {
 
     /// Settles a chat whose pull request merged or closed.
     pub(super) fn settle_for_pr(&mut self, thread_id: &ThreadId, number: u64, state: &str) {
+        let at_work = self
+            .projects
+            .iter()
+            .flat_map(|entry| &entry.threads)
+            .any(|thread| thread.id == *thread_id && self.terminal_at_work(thread));
+        if at_work {
+            return;
+        }
         match self.engine.settle_for_pr(thread_id, number, state) {
             Ok(Some(settings)) => {
                 self.settings = settings;

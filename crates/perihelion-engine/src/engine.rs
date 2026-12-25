@@ -1039,7 +1039,7 @@ impl Engine {
         }
         let pr = perihelion_git::current_pr(&dir)?;
         if let Some(pr) = &pr {
-            self.auto_link(thread_id, &pr.url, &pr.title);
+            self.auto_link_branch(thread_id, &pr.url, &pr.title);
         }
         Ok(pr)
     }

@@ -252,10 +252,10 @@ impl Workspace {
                 && perihelion_engine::is_settled(
                     thread,
                     self.settings.settle_marks.get(thread.id.as_str()).copied(),
-                    if keep_active {
+                    if self.terminal_at_work(thread) {
                         0
                     } else {
-                        self.settings.auto_settle_days
+                        self.engine.quiet_days(&self.settings, &thread.id)
                     },
                     now_ms(),
                 ),
@@ -272,6 +272,19 @@ impl Workspace {
                 .iter()
                 .any(|entry| entry.scratch && entry.project.id == thread.project_id),
         }
+    }
+
+    /// A program runs in a terminal of the chat's own worktree, so the chat
+    /// does not settle by itself.
+    // shortcut: chats in the project's folder share its terminals, so those do
+    // not hold them; per chat once terminals belong to a chat.
+    pub(super) fn terminal_at_work(&self, thread: &Thread) -> bool {
+        thread.worktree_path.as_deref().is_some_and(|folder| {
+            self.busy_terminals
+                .borrow()
+                .get(std::path::Path::new(folder))
+                .is_some_and(|busy| *busy > 0)
+        })
     }
 
     /// A new chat nothing was sent in. It is in no list of chats: what is

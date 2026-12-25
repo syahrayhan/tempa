@@ -27,6 +27,27 @@ pub(super) type PrOfThread =
 /// The provider and model of a thread's active session.
 pub(super) type SessionHint = Option<(String, String)>;
 
+/// The pull request that may settle `thread_id` now; asks the host, so it is
+/// blocking.
+fn ended_pr(
+    engine: &Engine,
+    thread_id: &ThreadId,
+    current_pr: PrOfThread,
+) -> perihelion_engine::Result<Option<(u64, String)>> {
+    let own_branch = engine
+        .store()
+        .get_thread(thread_id)?
+        .is_some_and(|thread| thread.worktree_path.is_some());
+    // Read first: it links the branch's pull request.
+    let branch = if own_branch {
+        current_pr(engine, thread_id)?
+    } else {
+        None
+    };
+    let branch = branch.as_ref().map(|pr| (pr.number, pr.state.as_str()));
+    engine.ended_pull_request(thread_id, branch)
+}
+
 impl Workspace {
     /// Starts the background loop that watches the CI of every thread with
     /// auto-fix on. It runs while the window lives.
@@ -111,14 +132,11 @@ impl Workspace {
                         }
                         // In the same task as the rest: one forge CLI at a time.
                         for thread_id in unsettled {
-                            match current_pr(&engine, &thread_id) {
-                                Ok(Some(pr))
-                                    if matches!(pr.state.as_str(), "MERGED" | "CLOSED") =>
-                                {
-                                    let ended = Found::Ended(pr.number, pr.state);
-                                    found.push((thread_id, ended, None));
+                            match ended_pr(&engine, &thread_id, current_pr) {
+                                Ok(Some((number, state))) => {
+                                    found.push((thread_id, Found::Ended(number, state), None));
                                 }
-                                Ok(_) => {}
+                                Ok(None) => {}
                                 Err(error) => log::debug!("PR check of {thread_id}: {error}"),
                             }
                         }
@@ -184,8 +202,15 @@ impl Workspace {
     /// Unsettled chats whose pull request may have ended unseen. A chat on
     /// screen is left to its own refresh, so it never moves while being read.
     fn pr_end_candidates(&self) -> Vec<ThreadId> {
-        self.ci_watch_candidates()
-            .into_iter()
+        // Without a worktree, a chat counts once a pull request is linked there.
+        self.projects
+            .iter()
+            .flat_map(|entry| entry.threads.iter())
+            .filter(|thread| !self.thread_busy(&thread.id))
+            .filter(|thread| {
+                thread.worktree_path.is_some() || self.engine.has_pull_request(&thread.id)
+            })
+            .map(|thread| thread.id.clone())
             .filter(|id| !self.on_screen(id))
             .filter(|id| !self.settings.settled_prs.contains_key(id.as_str()))
             .filter(|id| !self.engine.watched_threads().contains(id))
@@ -577,6 +602,33 @@ mod tests {
                 assert!(!view.settings.settle_marks.contains_key(ids[0].as_str()));
                 view.settle_ended_pr(&ids[1], 2, "CLOSED");
                 assert!(view.settings.settle_marks[ids[1].as_str()].settled);
+            });
+        });
+    }
+
+    #[gpui_kit::test]
+    fn a_terminal_at_work_in_the_chats_worktree_holds_it_back(cx: &mut TestAppContext) {
+        let (owner, _window, ids, dirs) = window_with_chats(cx, &["Open", "Quiet"]);
+        cx.update(|app| {
+            owner.update(app, |view, _| {
+                let mut thread = view.engine.store().get_thread(&ids[1]).unwrap().unwrap();
+                thread.worktree_path = Some(dirs[1].path().display().to_string());
+                thread.updated_at -= 30 * 86_400_000;
+                view.engine.store().update_thread(&thread).unwrap();
+                view.reload_projects();
+                assert!(view.thread_flags(&thread).settled);
+                view.busy_terminals
+                    .borrow_mut()
+                    .insert(dirs[1].path().to_path_buf(), 1);
+                assert!(!view.thread_flags(&thread).settled);
+                view.settle_for_pr(&ids[1], 4, "MERGED");
+                assert!(!view.settings.settle_marks.contains_key(ids[1].as_str()));
+                // Settled by hand, it stays so.
+                view.settings = view
+                    .engine
+                    .settle_threads(&[ids[1].as_str()], true)
+                    .unwrap();
+                assert!(view.thread_flags(&thread).settled);
             });
         });
     }

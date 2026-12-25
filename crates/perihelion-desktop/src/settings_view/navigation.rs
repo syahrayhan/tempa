@@ -283,7 +283,7 @@ impl Group {
             Self::Settle => (
                 SettingsTab::Threads,
                 "Auto-settle",
-                "settle inactive days archive merge pull request",
+                "settle inactive days archive merge pull request keep",
             ),
             Self::Titles => (
                 SettingsTab::Threads,
@@ -478,7 +478,13 @@ impl Group {
             ],
             Self::Snooze => &["Snooze options"],
             Self::UsageLimits => &["Resume after usage limits"],
-            Self::Settle => &["Auto-settle inactive threads", "Archive merged threads"],
+            Self::Settle => &[
+                "Auto-settle merged threads",
+                "Auto-settle inactive threads",
+                "Days of inactivity before auto-settle",
+                "Keep threads with a PR",
+                "Archive merged threads",
+            ],
             Self::Browser => &[
                 "Agent browser access",
                 "Auto-show floating preview",
@@ -578,6 +584,7 @@ impl Group {
             "Resume after usage limits" => "continue after usage limit",
             "Continue threads after restarts" => "continue interrupted turns",
             "Auto-settle inactive threads" => "settle quiet chats",
+            "Auto-settle merged threads" => "settle chats when a pull request merges or closes",
             "Archive merged threads" => "archive chats when a pull request merges",
             "Git fetch interval" => "auto-fetch interval",
             "Background activity" => "power profile balanced performance battery saver advanced",
@@ -818,7 +825,11 @@ impl Group {
                     labels.push("Text generation");
                 }
             }
-            Self::Settle => restore! { auto_settle_days => "Auto-settle inactive threads" },
+            Self::Settle => restore! {
+                auto_settle_merged => "Auto-settle merged threads",
+                auto_settle_days => "Auto-settle inactive threads",
+                settle_keep_pr => "Keep threads with a PR",
+            },
             Self::Browser => restore! {
                 browser_auto_float => "Auto-show floating preview",
                 browser_link_target => "Open links in",

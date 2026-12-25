@@ -2,6 +2,7 @@
 //! by the issue a chat started from. They are of the host the chat's `origin` is on, and may
 //! be of other repositories there.
 
+use std::collections::BTreeMap;
 use std::path::Path;
 
 use perihelion_acp::McpServerSpec;
@@ -30,6 +31,22 @@ struct LinkRecord {
     /// Links the user removed, so the branch does not put them back.
     #[serde(default)]
     removed: Vec<String>,
+    /// What settling needs to know of each linked pull request, by its address.
+    #[serde(default)]
+    pulls: BTreeMap<String, PullLink>,
+}
+
+/// One linked pull request, for settling.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub(crate) struct PullLink {
+    pub linked_at: i64,
+    /// Linked because the chat's branch has it, not opened or asked for here.
+    pub from_branch: bool,
+    /// "OPEN", "MERGED" or "CLOSED" as last read; empty before the first read.
+    pub state: String,
+    /// When it merged or closed; 0 when unknown.
+    pub ended_at: i64,
 }
 
 /// How many removed links are remembered per chat.
@@ -197,6 +214,10 @@ impl Engine {
         }
         record.removed.retain(|removed| *removed != url);
         record.items.push(linked.clone());
+        if !linked.issue {
+            let link = record.pulls.entry(url).or_default();
+            link.linked_at = perihelion_core::now_ms();
+        }
         self.save_link_record(thread_id, &record)?;
         Ok(linked)
     }
@@ -211,10 +232,54 @@ impl Engine {
         }
     }
 
+    /// [`Engine::auto_link`] for the pull request of the chat's branch.
+    pub(crate) fn auto_link_branch(&self, thread_id: &ThreadId, url: &str, title: &str) {
+        let known = |engine: &Self| engine.pull_links(thread_id).unwrap_or_default().len();
+        let before = known(self);
+        self.auto_link(thread_id, url, title);
+        if known(self) > before {
+            self.change_pull_link(thread_id, url, |link| link.from_branch = true);
+        }
+    }
+
+    /// The pull requests linked to `thread_id`, with what was last read of each.
+    pub(crate) fn pull_links(&self, thread_id: &ThreadId) -> Result<Vec<(LinkedItem, PullLink)>> {
+        let mut record = self.link_record(thread_id)?;
+        Ok(record
+            .items
+            .into_iter()
+            .filter(|item| !item.issue)
+            .map(|item| {
+                let link = record.pulls.remove(&item.url).unwrap_or_default();
+                (item, link)
+            })
+            .collect())
+    }
+
+    pub(crate) fn change_pull_link(
+        &self,
+        thread_id: &ThreadId,
+        url: &str,
+        change: impl FnOnce(&mut PullLink),
+    ) {
+        let saved = self.link_record(thread_id).and_then(|mut record| {
+            // Unlinked meanwhile: nothing to keep.
+            if !record.items.iter().any(|item| item.url == url) {
+                return Ok(());
+            }
+            change(record.pulls.entry(url.to_owned()).or_default());
+            self.save_link_record(thread_id, &record)
+        });
+        if let Err(error) = saved {
+            log::warn!("couldn't note {url} of {thread_id}: {error}");
+        }
+    }
+
     /// Removes a link and any watch on it.
     pub fn unlink_item(&self, thread_id: &ThreadId, url: &str) -> Result<()> {
         let mut record = self.link_record(thread_id)?;
         record.items.retain(|item| item.url != url);
+        record.pulls.remove(url);
         if !record.removed.iter().any(|removed| removed == url) {
             record.removed.push(url.to_owned());
         }

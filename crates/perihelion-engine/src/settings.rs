@@ -767,6 +767,10 @@ pub struct AppSettings {
     pub settled_prs: BTreeMap<String, u64>,
     /// Days without activity after which a chat settles by itself; 0 disables.
     pub auto_settle_days: u32,
+    /// Settle a chat when its pull request merges; a closed one always does.
+    pub auto_settle_merged: bool,
+    /// Quiet days do not settle a chat with a pull request.
+    pub settle_keep_pr: bool,
     /// Collect running chats in a "Working" section of the sidebar.
     pub working_section: bool,
     /// List chats under collapsible project folders instead of one flat list.
@@ -937,6 +941,8 @@ impl Default for AppSettings {
             keep_active: Vec::new(),
             settled_prs: BTreeMap::new(),
             auto_settle_days: 7,
+            auto_settle_merged: true,
+            settle_keep_pr: false,
             working_section: true,
             project_folders: false,
             start_worktree_from_remote: false,

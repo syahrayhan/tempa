@@ -31,6 +31,7 @@ mod providers;
 mod registry;
 mod row_layout;
 mod scheduled_tasks;
+mod settle_days;
 mod snooze_options;
 mod storage;
 mod tabs;
@@ -546,6 +547,7 @@ pub struct SettingsView {
     // Threads
     /// "Terminal shell", saved as it is typed.
     terminal_shell: Entity<InputState>,
+    settle_days: settle_days::SettleDays,
     _terminal_shell_changed: Subscription,
     /// "Custom search URL", saved as it is typed.
     browser_search_url: Entity<InputState>,
@@ -699,6 +701,7 @@ impl SettingsView {
                 }
             },
         );
+        let settle_days = settle_days::SettleDays::new(window, cx, settings.auto_settle_days);
         let terminal_shell = new_input(window, cx, "Login shell", &settings.terminal_shell);
         let terminal_shell_changed = cx.subscribe_in(
             &terminal_shell,
@@ -836,6 +839,7 @@ impl SettingsView {
             writing,
             voice: voice_panel,
             panel_animations,
+            settle_days,
             terminal_shell,
             _terminal_shell_changed: terminal_shell_changed,
             browser_search_url,
@@ -1057,6 +1061,8 @@ impl SettingsView {
             return;
         }
         clear_input(&self.terminal_shell.clone(), window, cx);
+        self.settle_days
+            .show(self.settings.auto_settle_days, window, cx);
         self.appearance.show_fonts(&self.settings, window, cx);
         self.writing.show(&self.settings, window, cx);
         self.panel_animations

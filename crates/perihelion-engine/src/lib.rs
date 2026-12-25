@@ -106,6 +106,7 @@ mod scheduled_tasks;
 mod scratch;
 mod secrets;
 mod settings;
+mod settle;
 mod sha256;
 mod ship;
 mod side_chat;

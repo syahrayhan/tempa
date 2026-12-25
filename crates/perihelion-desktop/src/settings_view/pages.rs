@@ -627,32 +627,6 @@ impl SettingsView {
                 cx,
             ),
         ];
-        let settle_days = self.segmented(
-            "auto-settle",
-            "Auto-settle inactive threads",
-            &[("Off", 0u32), ("3 days", 3), ("7 days", 7), ("14 days", 14)],
-            s.auto_settle_days,
-            |this, v, _, cx| this.set(cx, |s| s.auto_settle_days = v),
-            cx,
-        );
-        let settle = vec![
-            setting_row(
-                &look,
-                "Auto-settle inactive threads",
-                Some("Sidebar threads with no activity for this long settle automatically. Any new activity un-settles a thread.".into()),
-                settle_days,
-            ),
-            self.switch_row(
-                &look,
-                "archive-merged",
-                "Archive merged threads",
-                "Archive a thread when its pull request merges, and remove its clean worktree. The branch stays.",
-                s.archive_merged_chats,
-                |s, v| s.archive_merged_chats = v,
-                cx,
-            ),
-        ];
-
         let (parsed_rules, _) = parse_permission_rules(&s.permission_rules);
         let rules_badge = (!parsed_rules.is_empty())
             .then(|| SharedString::from(format!("{} rule(s)", parsed_rules.len())));
@@ -671,7 +645,7 @@ impl SettingsView {
             (Group::Rules, rules),
             self.section(&look, Group::Snooze, self.snooze_section(&look, cx)),
             self.section(&look, Group::UsageLimits, usage_limits),
-            self.section(&look, Group::Settle, settle),
+            self.section(&look, Group::Settle, self.settle_rows(&look, cx)),
             self.section(&look, Group::Titles, self.text_generation_rows(&look, cx)),
         ]
     }

@@ -72,9 +72,10 @@ impl Engine {
         })
     }
 
-    /// Settles a chat once when its pull request merged or closed. Only a chat
-    /// with a worktree of its own: the others share the project's branch.
-    /// `None` when nothing changed.
+    /// Settles a chat once when its pull request merged or closed. Without a
+    /// worktree of its own the branch is the project's, so only a pull request
+    /// opened or linked there counts. Another linked one that is open holds it
+    /// back. `None` when nothing changed.
     pub fn settle_for_pr(
         &self,
         id: &ThreadId,
@@ -85,17 +86,31 @@ impl Engine {
             return Ok(None);
         }
         let thread = self.thread_of(id)?;
-        if thread.worktree_path.is_none()
-            || matches!(
-                thread.status,
-                ThreadStatus::Running | ThreadStatus::NeedsApproval
-            )
-        {
+        if matches!(
+            thread.status,
+            ThreadStatus::Running | ThreadStatus::NeedsApproval
+        ) {
             return Ok(None);
         }
         let key = id.to_string();
         let settings = self.settings()?;
-        if settings.keep_active.contains(&key) || settings.settled_prs.get(&key) == Some(&number) {
+        if (state == "MERGED" && !settings.auto_settle_merged)
+            || settings.keep_active.contains(&key)
+            || settings.pinned_threads.contains(&key)
+            || settings.settled_prs.get(&key) == Some(&number)
+            || self.watches_any(id)
+        {
+            return Ok(None);
+        }
+        let links = self.pull_links(id)?;
+        let owned = thread.worktree_path.is_some()
+            || links
+                .iter()
+                .any(|(item, link)| item.number == number && !link.from_branch);
+        let open_beside = links.iter().any(|(item, link)| {
+            item.number != number && !matches!(link.state.as_str(), "MERGED" | "CLOSED")
+        });
+        if !owned || open_beside {
             return Ok(None);
         }
         let mark = SettleMark {
@@ -106,6 +121,8 @@ impl Engine {
             s.settled_prs.insert(key.clone(), number);
             s.settle_marks.insert(key.clone(), mark);
             s.thread_keys.remove(&key);
+            s.snoozed_threads.retain(|other| *other != key);
+            s.snooze_marks.remove(&key);
         })
         .map(Some)
     }
