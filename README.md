@@ -16,7 +16,7 @@
 
 ## What is Perihelion?
 
-**Perihelion** (Indonesian for *"forge"*) is a fast, native desktop workspace for forging software alongside AI coding agents.
+**Perihelion** (the point of an orbit nearest to its sun) is a fast, native desktop workspace for building software alongside AI coding agents. Until December 2026 it was called Tempa.
 
 Instead of wrapping a browser engine or locking you into a single model vendor, Perihelion is written end-to-end in **Rust** with GPU-accelerated **GPUI** rendering and speaks the open **Agent Client Protocol (ACP)** over stdio. Your projects, thread history, memories, checkpoints, and settings stay **local-first** on your machine in a single SQLite database.
 
@@ -86,7 +86,7 @@ This connects a ChatGPT account to the Codex agent. It doesn't import your ChatG
 - **Device Panel**: Detect iOS Simulators and Android devices/emulators, boot simulators, capture live screenshots directly inside Perihelion, and attach them to chat.
 - **Shared Code-Anchored Memory** (`perihelion-memory`): Store project rules and architectural notes anchored to tree-sitter AST symbols—Perihelion automatically flags stale memories when the underlying code changes.
 - **Command Palette & Global Search** (`Cmd+K`): Instant FTS5 search across all threads and messages plus quick workspace commands and workflow triggers.
-- **Themes, Typography & First-Run Onboarding**: A Welcome page that installs and signs in agents and brings in projects with their conversations, 7 built-in themes (led by **Perihelion Forge** dark OLED), custom hex color overrides, and live font/layout controls.
+- **Themes, Typography & First-Run Onboarding**: A Welcome page that installs and signs in agents and brings in projects with their conversations, 13 built-in themes, custom hex color overrides, and live font/layout controls.
 
 ---
 
@@ -203,7 +203,7 @@ Inspect prints counts, not message contents. Restore only creates a **new**, sep
 
 | Variable | Description |
 |---|---|
-| `PERIHELION_DATA_DIR` | Override the data directory. The default is `$HOME/Library/Application Support/Perihelion` on macOS and `$HOME/.local/share/perihelion` elsewhere. If `HOME` is unset, Perihelion uses the system temporary directory as the base. |
+| `PERIHELION_DATA_DIR` | Override the data directory. The default is `$HOME/Library/Application Support/Perihelion` on macOS and `$HOME/.local/share/perihelion` elsewhere. If `HOME` is unset, Perihelion uses the system temporary directory as the base. A folder with chats from when the app was called Tempa (`Tempa`, `tempa`) is used where it is. |
 | `PERIHELION_THEME` | Force `dark` or `light` color mode on startup |
 
 ### Project scripts (`perihelion.json`)
@@ -234,6 +234,8 @@ Scripts run through your login shell (`$SHELL -l -c`) in the thread's working di
 | `PERIHELION_WORKSPACE_PATH` | The thread's working directory (its worktree) |
 | `PERIHELION_WORKSPACE_NAME` | That directory's name |
 | `PERIHELION_BRANCH` | The thread's branch, when it has one |
+
+A `tempa.json` from when the app was called Tempa works as long as there is no `perihelion.json` beside it, and its scripts find the same values under `TEMPA_PORT` and so on.
 
 ---
 

@@ -594,7 +594,9 @@ fn hubs_of_a_live_owner_are_left_and_of_a_dead_one_reaped() {
     // Another Perihelion's, under the name one record had for all of them.
     std::fs::write(state.join("perihelion-hub.json"), record(owner.id())).unwrap();
     std::fs::write(state.join("perihelion-hub-1-1.json"), record(gone.id())).unwrap();
+    std::fs::write(state.join("tempa-hub-1-1.json"), record(gone.id())).unwrap();
     devices.start(&|_| {}).unwrap();
+    assert!(!state.join("tempa-hub-1-1.json").exists());
     assert_eq!(records(dir.path()).len(), 2, "{:?}", records(dir.path()));
     devices.stop();
     assert_eq!(records(dir.path()), ["perihelion-hub.json"]);

@@ -1004,11 +1004,27 @@ pub fn is_settled(
     auto_days > 0 && now - quiet_since > i64::from(auto_days) * 86_400_000
 }
 
+/// The id a theme has now, for one saved when the app was called Tempa.
+pub fn current_theme_id(id: &str) -> &str {
+    match id {
+        "tempa" => "perihelion",
+        "tempa-neutral" => "perihelion-neutral",
+        id => id,
+    }
+}
+
 impl AppSettings {
     /// Moves settings saved for the old default look to the new one. The old
     /// default theme has a new id now, so this happens once per install.
     fn adopt_redesign(mut self) -> Self {
-        if self.theme_preset == "perihelion-forge" {
+        for id in [&mut self.theme_light, &mut self.theme_dark]
+            .into_iter()
+            .flatten()
+            .chain([&mut self.theme_preset])
+        {
+            *id = current_theme_id(id).to_owned();
+        }
+        if self.theme_preset == "tempa-forge" {
             let new = Self::default();
             self.theme_preset = new.theme_preset;
             // The old theme was dark only, so a saved light choice never showed.
@@ -1966,7 +1982,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let engine = Engine::in_memory(dir.path()).unwrap();
         let old = AppSettings {
-            theme_preset: "perihelion-forge".into(),
+            theme_preset: "tempa-forge".into(),
             font_size: 13,
             mono_font_size: 14,
             chat_width: 760,
@@ -1989,6 +2005,13 @@ mod tests {
         };
         engine.save_settings(&chosen).unwrap();
         assert_eq!(engine.settings().unwrap(), chosen);
+        // Themes chosen when the app was called Tempa.
+        let raw = r#"{"theme_preset":"tempa-neutral","theme_light":"tempa","theme_dark":"ocean"}"#;
+        engine.inner.store.set_setting(SETTINGS_KEY, raw).unwrap();
+        let read = engine.settings().unwrap();
+        assert_eq!(read.theme_preset, "perihelion-neutral");
+        assert_eq!(read.theme_light.as_deref(), Some("perihelion"));
+        assert_eq!(read.theme_dark.as_deref(), Some("ocean"));
     }
 
     #[test]

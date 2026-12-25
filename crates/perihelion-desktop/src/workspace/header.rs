@@ -71,6 +71,7 @@ impl Workspace {
             .flex_none()
             .child(
                 icon_button("history-back", IconName::ArrowLeft)
+                    .w(px(24.))
                     .disabled(self.visited_before.is_empty())
                     .accessibility_label("Go back")
                     .tooltip("Go back")
@@ -80,6 +81,7 @@ impl Workspace {
             )
             .child(
                 icon_button("history-forward", IconName::ArrowRight)
+                    .w(px(24.))
                     .disabled(self.visited_after.is_empty())
                     .accessibility_label("Go forward")
                     .tooltip("Go forward")
@@ -95,25 +97,26 @@ impl Workspace {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let line = || h_flex().flex_none().h(px(28.));
+        // Close together: beside the traffic lights the name just fits a sidebar of the usual
+        // width. In a narrower one it goes to a second line, which is out of sight.
         let content = h_flex()
+            .flex_1()
+            .min_w_0()
+            .mr_neg_1()
             .child(self.sidebar_toggle(cx))
             .child(
-                h_flex()
+                line()
                     .flex_1()
                     .min_w_0()
                     .pl_1()
-                    .gap_1p5()
-                    .items_center()
+                    .flex_wrap()
+                    .content_start()
+                    .gap_x_1p5()
                     .overflow_hidden()
+                    .child(line().child(img(theme::logo_image(16.)).size(px(16.))))
                     .child(
-                        img(theme::logo_image())
-                            .size(px(16.))
-                            .flex_none()
-                            .rounded(px(4.)),
-                    )
-                    .child(
-                        div()
-                            .truncate()
+                        line()
                             .text_sm()
                             .font_medium()
                             .text_color(cx.theme().sidebar_foreground)
@@ -121,7 +124,13 @@ impl Workspace {
                     ),
             )
             .child(self.history_buttons(cx));
-        column_header("sidebar-header", true, false, content, window)
+        column_header(
+            "sidebar-header",
+            true,
+            false,
+            h_flex().child(content),
+            window,
+        )
     }
 
     /// The header above the chat: where you are on the left, what you can open

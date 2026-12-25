@@ -1928,3 +1928,14 @@ fn an_import_that_fails_leaves_neither_the_chat_nor_its_mode() {
             .is_none()
     );
 }
+
+#[test]
+fn a_database_from_when_the_app_was_called_tempa_is_used_in_place() {
+    let dir = tempfile::tempdir().unwrap();
+    let [now, old] = ["perihelion.db", "tempa.db"].map(|name| dir.path().join(name));
+    assert_eq!(crate::database_path(dir.path()), now);
+    std::fs::write(&old, "").unwrap();
+    assert_eq!(crate::database_path(dir.path()), old);
+    std::fs::write(&now, "").unwrap();
+    assert_eq!(crate::database_path(dir.path()), now);
+}

@@ -944,7 +944,7 @@ pub(crate) mod tests {
             this.check(Vendor::Codex, true, cx);
         });
         cx.run_until_parked();
-        let path = std::env::temp_dir().join(format!("perihelion-update-{name}.lock"));
+        let path = std::env::temp_dir().join(format!("tempa-update-{name}.lock"));
         let other = std::fs::File::create(&path).expect("lock file");
         other.lock().expect("the other copy holds it");
         let day = 86_400_000;

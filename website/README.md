@@ -10,7 +10,7 @@ Open it over HTTP, not from the file system: browsers do not load JavaScript mod
 
 ## The idea
 
-Space, lit by one ember-coloured star. *Perihelion* means forge, and the star takes its colours from the logo. It is the horizon behind the app window, the full disc behind it as you scroll, and then the sun that the agents orbit. Worktrees are flights that leave the same ground, `/ship` is an ascent, and the page ends at a sunrise. The pictures carry the theme; the words say what the app does.
+Space, lit by one ember-coloured star. *Perihelion* is the point of an orbit nearest to its sun, and the star takes its colours from the logo. It is the horizon behind the app window, the full disc behind it as you scroll, and then the sun that the agents orbit. Worktrees are flights that leave the same ground, `/ship` is an ascent, and the page ends at a sunrise. The pictures carry the theme; the words say what the app does.
 
 - `star.js` draws the star: one triangle, one 3D noise texture and one fragment shader in WebGL 2.
 - `main.js` moves it with the page, turns the orbit, and runs the tabs, the menu and the copy button. One frame loop drives the sky. It sleeps when the sky is out of view. On a machine that cannot keep up it lowers the resolution, then pauses the motion.
