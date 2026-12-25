@@ -362,6 +362,48 @@ fn a_new_worktree_branch_takes_the_name_until_it_is_pushed() {
         ],
     );
     assert_eq!(f.engine.rename_branch(&late, &written).unwrap(), None);
+
+    // A second worktree's `-2` is a placeholder; a worktree the user made is
+    // not one, whatever its branch is called.
+    let root = Path::new(&f.project.root_path);
+    let retake = |title: &str, dir: Option<&Path>| {
+        let id = f.chat("codex", Isolation::Worktree);
+        let thread = f.engine.thread_of(&id).unwrap();
+        let branch = format!("{}-2", thread.branch.unwrap());
+        match dir {
+            None => {
+                let dir = thread.worktree_path.unwrap();
+                git(Path::new(&dir), &["checkout", "-qb", &branch]);
+            }
+            Some(dir) => {
+                git(
+                    root,
+                    &[
+                        "worktree",
+                        "add",
+                        "-q",
+                        "-b",
+                        &branch,
+                        dir.to_str().unwrap(),
+                    ],
+                );
+            }
+        }
+        f.engine
+            .inner
+            .store
+            .modify_thread(&id, |thread| {
+                thread.branch = Some(branch.clone());
+                if let Some(dir) = dir {
+                    thread.worktree_path = Some(dir.to_str().unwrap().into());
+                }
+            })
+            .unwrap();
+        f.name_branch(&id, title)
+    };
+    assert!(retake("add a search box", None).is_some());
+    let mine = tempfile::tempdir().unwrap();
+    assert_eq!(retake("x", Some(&mine.path().join("mine"))), None);
 }
 
 #[cfg(unix)]

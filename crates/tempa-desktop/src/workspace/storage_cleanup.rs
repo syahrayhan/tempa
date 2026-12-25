@@ -181,7 +181,7 @@ impl Workspace {
     fn worktrees_that_go(&self, id: &ThreadId) -> tempa_engine::Result<Vec<PathBuf>> {
         match self.engine.store().get_thread(id)? {
             Some(thread) if !self.engine.shares_worktree(&thread)? => {
-                self.engine.thread_worktrees(&thread)
+                self.engine.made_thread_worktrees(&thread)
             }
             _ => Ok(Vec::new()),
         }

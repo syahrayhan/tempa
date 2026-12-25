@@ -313,6 +313,8 @@ struct OpenThread {
     scripts: Option<tempa_engine::WorktreeScripts>,
     /// Where the chat works, or will from its first message on.
     workspace: WorkspaceChoice,
+    /// Whether the chat can no longer move to another folder.
+    workspace_locked: bool,
     /// Whether `workdir` is inside a Git repository, once looked up.
     repository: Option<bool>,
     /// Whether the project has other repositories linked, which Changes can show.
@@ -1607,6 +1609,7 @@ impl Workspace {
                 .engine
                 .workspace_choice(thread_id)
                 .unwrap_or(WorkspaceChoice::Current),
+            workspace_locked: self.engine.workspace_locked(thread_id).unwrap_or(true),
             repository: None,
             linked_repositories: false,
         });

@@ -108,6 +108,10 @@ fn waiting_chat(
         .update_window(frame, |_, window, app| {
             view.update(app, |ws, cx| {
                 assert_eq!(ws.projects[0].threads[0].id, ids[0]);
+                ws.settings.recover_composer_drafts = true;
+                ws.engine
+                    .update_settings(|s| s.recover_composer_drafts = true)
+                    .unwrap();
                 let project = ws.projects[0].project.id.clone();
                 let thread = ws
                     .engine
@@ -205,12 +209,17 @@ fn send_without_a_base(stop: bool, cx: &mut TestAppContext) {
                 base: Some("base".into()),
                 from_origin: false,
             };
-            ws.engine.set_workspace_choice(&id, choice).unwrap();
+            ws.engine.set_workspace_choice(&id, choice, &[]).unwrap();
             git(dirs[1].path(), &["branch", "-D", "base"]);
             ws.composer
                 .update(cx, |state, cx| state.set_value("Fix it", window, cx));
             assert!(ws.send(window, cx));
             assert!(ws.making_open());
+            // Quitting now warns, and the message is still on disk.
+            assert_eq!(ws.composer.read(cx).value().as_str(), "");
+            assert_eq!(saved_text(ws, &id), "Fix it");
+            let warning = ws.unsent_warning("quit").unwrap_or_default();
+            assert!(warning.contains("still being sent"), "{warning}");
             if stop {
                 ws.stop(cx);
             }
@@ -221,6 +230,8 @@ fn send_without_a_base(stop: bool, cx: &mut TestAppContext) {
     cx.update_window(frame, |_, _, app| {
         let ws = view.read(app);
         assert!(!ws.making_open());
+        assert_eq!(ws.unsent_warning("quit"), None);
+        assert_eq!(saved_text(ws, &id), "Fix it");
         assert_eq!(ws.composer.read(app).value().as_str(), "Fix it");
         let notice = ws
             .notice
@@ -242,4 +253,151 @@ fn a_worktree_that_cannot_be_made_keeps_the_message(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn stopping_while_the_worktree_is_made_keeps_the_message(cx: &mut TestAppContext) {
     send_without_a_base(true, cx);
+}
+
+fn saved_text(ws: &Workspace, id: &ThreadId) -> String {
+    ws.engine
+        .store()
+        .saved_composer_draft(id)
+        .unwrap()
+        .map(|draft| draft.text)
+        .unwrap_or_default()
+}
+
+/// A message that quotes another chat: `launch_turn` refuses it, so no test
+/// here ever starts an agent.
+fn misquoted() -> TurnMessage {
+    TurnMessage::Composer(ComposerDraft {
+        text: "Fix it".into(),
+        reply: Some(reply::ReplyDraft {
+            thread: ThreadId::generate(),
+            source: tempa_core::ReplyContext {
+                source_id: tempa_core::ItemId::generate(),
+                source_created_at: 1,
+                author: tempa_core::Role::User,
+                excerpt: "other".into(),
+                truncated: false,
+            },
+        }),
+        ..Default::default()
+    })
+}
+
+/// Hands `misquoted` to the open chat with `send` and lets it finish.
+fn send_misquoted(
+    view: &Entity<Workspace>,
+    frame: gpui_kit::AnyWindowHandle,
+    stop: bool,
+    cx: &mut TestAppContext,
+) -> String {
+    cx.update_window(frame, |_, window, app| {
+        view.update(app, |ws, cx| {
+            let open = ws.open.as_ref().unwrap();
+            let target = TurnTarget {
+                thread_id: open.thread.id.clone(),
+                workdir: open.workdir.clone(),
+                model: None,
+                options: Vec::new(),
+            };
+            ws.agents.truncate(1);
+            ws.agents[0].available = true;
+            ws.agents[0].enabled = true;
+            ws.agents[0].needs_account = false;
+            let choice = ws.agents[0].clone();
+            if stop {
+                ws.make_then_launch(target, choice, misquoted(), Vec::new(), window, cx);
+                ws.stop(cx);
+            } else {
+                ws.launch_turn(target, choice, misquoted(), Vec::new(), window, cx);
+            }
+        });
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.read(|app| {
+        let notice = view.read(app).notice.as_ref();
+        notice.map(ToString::to_string).unwrap_or_default()
+    })
+}
+
+#[gpui_kit::test]
+fn the_worktree_of_a_message_that_did_not_go_is_used_again(cx: &mut TestAppContext) {
+    let (view, frame, _, dirs) = waiting_chat(cx);
+    for _ in 0..2 {
+        let notice = send_misquoted(&view, frame, false, cx);
+        assert!(notice.contains("different chat"), "{notice}");
+        assert_eq!(worktrees(dirs[1].path()), 2);
+    }
+}
+
+#[gpui_kit::test]
+fn stop_after_the_worktree_is_made_still_holds_the_message(cx: &mut TestAppContext) {
+    let (view, frame, id, _dirs) = waiting_chat(cx);
+    cx.update_window(frame, |_, window, app| {
+        view.update(app, |ws, cx| {
+            ws.choose_workspace(WorkspaceChoice::Current, window, cx)
+        });
+    })
+    .unwrap();
+    cx.run_until_parked();
+    let notice = send_misquoted(&view, frame, true, cx);
+    assert!(notice.contains("Stopped"), "{notice}");
+    cx.read(|app| assert_eq!(saved_text(view.read(app), &id), "Fix it"));
+}
+
+#[gpui_kit::test]
+fn a_workspace_that_cannot_be_read_sends_nowhere(cx: &mut TestAppContext) {
+    let (view, frame, id, dirs) = waiting_chat(cx);
+    cx.read(|app| {
+        let store = view.read(app).engine.store();
+        store.set_setting(&format!("workspace:{id}"), "{").unwrap();
+    });
+    let notice = send_misquoted(&view, frame, false, cx);
+    assert!(notice.contains("where the chat works"), "{notice}");
+    assert_eq!(worktrees(dirs[1].path()), 1);
+}
+
+#[gpui_kit::test]
+fn a_chat_with_a_session_or_the_user_s_worktree_says_so(cx: &mut TestAppContext) {
+    let (view, frame, id, dirs) = waiting_chat(cx);
+    let outside = tempfile::tempdir().unwrap();
+    let mine = outside.path().join("mine");
+    let path = mine.to_str().unwrap();
+    git(
+        dirs[1].path(),
+        &["worktree", "add", "-q", "-b", "mine", path],
+    );
+    cx.update_window(frame, |_, window, app| {
+        view.update(app, |ws, cx| {
+            let choice = WorkspaceChoice::Existing {
+                path: path.to_owned(),
+                branch: None,
+            };
+            ws.engine.set_workspace_choice(&id, choice, &[]).unwrap();
+            let note = sidebar::local_only_note(&ws.engine, &id).unwrap();
+            assert!(note.text.contains("did not make"), "{}", note.text);
+
+            ws.engine
+                .store()
+                .upsert_session(&tempa_core::ProviderSession {
+                    id: tempa_core::ProviderSessionId::generate(),
+                    thread_id: id.clone(),
+                    provider: "claude".into(),
+                    account_id: None,
+                    model: "m".into(),
+                    native_session_id: Some("native".into()),
+                    last_completed_run_ordinal: 0,
+                    context_window: None,
+                    used_tokens: None,
+                    cost_micros: None,
+                    native_cost_micros: None,
+                    cost_currency: None,
+                    created_at: 1,
+                })
+                .unwrap();
+            ws.open_thread(&id, window, cx);
+            assert!(!ws.workspace_open_to_change(ws.open.as_ref().unwrap()));
+        });
+    })
+    .unwrap();
 }

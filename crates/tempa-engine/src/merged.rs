@@ -47,7 +47,8 @@ impl Engine {
             return Ok(MergedCleanup::NotMerged);
         }
         let thread = self.thread_of(thread_id)?;
-        if thread.worktree_path.is_none() {
+        // The user's own worktree is not for Tempa to remove.
+        if thread.worktree_path.is_none() || self.users_worktree(thread_id)?.is_some() {
             return Ok(MergedCleanup::NoWorktree);
         }
         if matches!(

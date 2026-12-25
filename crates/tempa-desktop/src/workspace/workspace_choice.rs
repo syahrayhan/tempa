@@ -59,6 +59,13 @@ impl Workspace {
         self.preparing.insert(thread_id.clone());
         self.notice = Some("Preparing worktree…".into());
         self.watch_submodules(cx);
+        // The saved draft keeps the message until it is sent or back in the
+        // composer: the composer is cleared now, and quitting warns.
+        let from_composer = matches!(message, TurnMessage::Composer(_));
+        if from_composer {
+            self.flush_composer_draft(cx);
+            self.sending_draft.insert(thread_id.clone());
+        }
         cx.notify();
 
         let engine = self.engine.clone();
@@ -87,6 +94,9 @@ impl Workspace {
                 }
                 this.notice = None;
                 this.reload_projects();
+                if from_composer {
+                    this.release_sending_draft(&thread_id, cx);
+                }
                 match made {
                     Ok(made) => {
                         let mut target = target;
@@ -94,6 +104,8 @@ impl Workspace {
                         let mut images = images;
                         let unsent = draft_of(&message);
                         let mut after = None;
+                        // Stop counts until the turn starts.
+                        let stopped = stop.load(Ordering::Relaxed);
                         if let Some((made, workdir, scripts, warning)) = made {
                             target.workdir = workdir.clone();
                             if let TurnMessage::Composer(draft) | TurnMessage::Queued(draft) =
@@ -116,11 +128,26 @@ impl Workspace {
                             if let Some(warning) = warning {
                                 this.notice = Some(warning.into());
                             }
+                            if !made.kept.is_empty() {
+                                this.notice = Some(
+                                    format!(
+                                        "Kept {}: an interrupted attempt left work there. This \
+                                         chat has a new worktree.",
+                                        made.kept.join(", ")
+                                    )
+                                    .into(),
+                                );
+                            }
                             after = Some((scripts, workdir, shown));
                         }
                         let task = task_of(&message);
                         let notice = this.notice.take();
-                        let started = this.launch_turn(target, choice, message, images, window, cx);
+                        let started = if stopped {
+                            this.notice = Some("Stopped. Nothing was sent.".into());
+                            false
+                        } else {
+                            this.launch_turn(target, choice, message, images, window, cx)
+                        };
                         if this.notice.is_none() {
                             this.notice = notice;
                         }
@@ -175,7 +202,38 @@ impl Workspace {
     ) {
         if task.is_none() {
             self.recover_draft(thread_id, draft, window, cx);
+            if self
+                .open
+                .as_ref()
+                .is_some_and(|open| &open.thread.id == thread_id)
+            {
+                self.flush_composer_draft(cx);
+            }
         }
+    }
+
+    /// Ends the hold on a chat's saved draft and saves what the chat has now.
+    fn release_sending_draft(&mut self, thread_id: &ThreadId, cx: &mut Context<Self>) {
+        self.sending_draft.remove(thread_id);
+        if self
+            .open
+            .as_ref()
+            .is_some_and(|open| &open.thread.id == thread_id)
+        {
+            self.flush_composer_draft(cx);
+        } else {
+            let draft = self.drafts.get(thread_id).cloned().unwrap_or_default();
+            self.persist_composer_draft(thread_id, &draft);
+        }
+    }
+
+    /// Folders with a terminal open: no worktree goes from under one.
+    pub(super) fn terminal_folders(&self) -> Vec<PathBuf> {
+        self.terminals
+            .iter()
+            .filter(|(_, tabs)| !tabs.is_empty())
+            .map(|(dir, _)| dir.clone())
+            .collect()
     }
 
     /// Changes where the open chat, not started yet, will work.
@@ -185,9 +243,10 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let in_use = self.terminal_folders();
         self.change_workspace(
             "Couldn't change the workspace",
-            move |engine, thread_id| engine.set_workspace_choice(thread_id, choice),
+            move |engine, thread_id| engine.set_workspace_choice(thread_id, choice, &in_use),
             window,
             cx,
         );

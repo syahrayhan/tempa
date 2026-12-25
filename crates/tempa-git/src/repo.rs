@@ -244,6 +244,20 @@ impl Repo {
     }
 }
 
+/// The commits of local branch `name` that no other branch, tag or
+/// remote-tracking branch holds.
+pub fn only_on_branch(dir: &Path, name: &str) -> Result<usize> {
+    let full = format!("refs/heads/{name}");
+    let count = Git::new(dir, ["rev-list", "--count", &full, "--not"])
+        .arg(format!("--exclude={name}"))
+        .args(&["--branches", "--tags", "--remotes"])
+        .run()?
+        .text();
+    count
+        .parse()
+        .map_err(|_| Error::Parse(format!("not a commit count: {count:?}")))
+}
+
 /// Whether the remote-tracking branch `name` (`origin/x`) is there.
 pub fn remote_branch_exists(dir: &Path, name: &str) -> Result<bool> {
     let full = format!("refs/remotes/{name}");

@@ -477,6 +477,10 @@ impl Engine {
     /// deleted from the database; nothing on disk (the project directory or
     /// any thread worktree) is touched.
     pub fn remove_project(&self, project_id: &ProjectId) -> Result<()> {
+        // While the project is still known: what its chats half made goes.
+        for thread in self.inner.store.list_threads(project_id)? {
+            self.forget_workspace_choice(&thread)?;
+        }
         if self.inner.store.delete_project(project_id)? {
             self.forget_project_meta(project_id)?;
             self.sweep_kept_files();

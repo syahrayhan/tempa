@@ -150,12 +150,15 @@ impl Workspace {
 
     /// Whether this chat can have a worktree at all.
     fn offers_worktrees(&self, open: &OpenThread) -> bool {
-        !open.branches.is_empty() && !self.engine.is_scratch_project(&open.project)
+        // A waiting chat keeps the choice when the folder stops being a
+        // repository, so the project folder can be picked instead.
+        (!open.branches.is_empty() || matches!(open.workspace, WorkspaceChoice::NewWorktree { .. }))
+            && !self.engine.is_scratch_project(&open.project)
     }
 
     /// Whether the workspace can still change.
     fn workspace_open_to_change(&self, open: &OpenThread) -> bool {
-        self.is_blank(open) && self.several_models().is_none()
+        self.is_blank(open) && !open.workspace_locked && self.several_models().is_none()
     }
 
     /// Opens or closes a menu of the line, from a click or its shortcut.
@@ -289,12 +292,15 @@ impl Workspace {
                     self.choose_workspace(choice, window, cx);
                 }
                 _ if found.is_current => {}
-                _ if blank => self.change_workspace(
-                    "Couldn't switch branch",
-                    move |engine, id| engine.pick_branch(id, &found.name),
-                    window,
-                    cx,
-                ),
+                _ if blank => {
+                    let in_use = self.terminal_folders();
+                    self.change_workspace(
+                        "Couldn't switch branch",
+                        move |engine, id| engine.pick_branch(id, &found.name, &in_use),
+                        window,
+                        cx,
+                    )
+                }
                 // A started chat stays where it is, as the details card does.
                 _ => self.checkout(found.name, cx),
             },

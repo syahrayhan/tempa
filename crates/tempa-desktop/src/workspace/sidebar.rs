@@ -114,6 +114,15 @@ pub(super) struct CommitsNote {
 /// What to say about commits of the chat `id` that are only on a local branch,
 /// or only in its worktree. Blocking: it runs git.
 pub(super) fn local_only_note(engine: &Engine, id: &ThreadId) -> Option<CommitsNote> {
+    if let Ok(Some(dir)) = engine.users_worktree(id) {
+        return Some(CommitsNote {
+            text: format!(
+                "Tempa did not make the worktree at {}, so it stays on disk.",
+                dir.display()
+            ),
+            only_there: false,
+        });
+    }
     let commits = match engine.local_only_commits(id) {
         Ok(commits) => commits?,
         Err(error) => {

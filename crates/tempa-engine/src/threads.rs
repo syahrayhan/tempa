@@ -266,7 +266,8 @@ impl Engine {
         let remote = format!("origin/{}", repo.default_branch().ok()?);
         tempa_git::remote_branch_exists(root, &remote)
             .is_ok_and(|there| there)
-            .then_some(remote)
+            // Full, because a tag may have that name.
+            .then(|| format!("refs/remotes/{remote}"))
     }
 
     /// The project's threads, most recently updated first. Archived threads
@@ -306,7 +307,10 @@ impl Engine {
             && !self.shares_worktree(&thread)?
         {
             let main = Path::new(main);
-            self.remove_main_worktree(&thread, main)?;
+            // The user's own worktree is left as it is.
+            if self.is_made_worktree(main) {
+                self.remove_main_worktree(&thread, main)?;
+            }
             self.remove_linked_worktrees(&thread.project_id, main);
         }
         self.unwatch_all(thread_id);
@@ -370,7 +374,7 @@ impl Engine {
             .store
             .delete_setting(&crate::linked::link_key(thread_id))?;
         self.forget_tool_repo(thread_id)?;
-        self.forget_workspace_choice(&thread)?;
+        let half_made = self.forget_workspace_choice(&thread)?;
         // The chat's run checkpoints can't be rewound to any more.
         if self.is_repo(&thread)
             && let Ok(workdir) = self.workdir(&thread)
@@ -379,17 +383,19 @@ impl Engine {
                 crate::rewind::is_thread_checkpoint(&c.label, thread_id)
             });
         }
-        let mut kept = Vec::new();
+        let mut kept: Vec<PathBuf> = half_made.into_iter().map(PathBuf::from).collect();
         if remove_worktree
             && let Some(main) = &thread.worktree_path
             && !self.shares_worktree(&thread)?
         {
             let main = Path::new(main);
-            if let Err(error) = self.remove_main_worktree(&thread, main) {
+            if self.is_made_worktree(main)
+                && let Err(error) = self.remove_main_worktree(&thread, main)
+            {
                 log::warn!("kept worktree {}: {error}", main.display());
             }
             self.remove_linked_worktrees(&thread.project_id, main);
-            kept = self.thread_worktrees(&thread)?;
+            kept.extend(self.made_thread_worktrees(&thread)?);
         }
         self.inner.store.delete_thread(thread_id)?;
         self.sweep_kept_files();
@@ -426,9 +432,25 @@ impl Engine {
         Ok(false)
     }
 
+    /// The worktrees of `thread` that Tempa made: the only ones it removes.
+    pub fn made_thread_worktrees(&self, thread: &Thread) -> Result<Vec<PathBuf>> {
+        let mut dirs = self.thread_worktrees(thread)?;
+        dirs.retain(|dir| self.is_made_worktree(dir));
+        Ok(dirs)
+    }
+
+    /// The chat's worktree when Tempa did not make it, so it always stays.
+    pub fn users_worktree(&self, thread_id: &ThreadId) -> Result<Option<PathBuf>> {
+        let thread = self.thread_of(thread_id)?;
+        Ok(thread
+            .worktree_path
+            .map(PathBuf::from)
+            .filter(|dir| dir.is_dir() && !self.is_made_worktree(dir)))
+    }
+
     /// Removes `thread`'s worktree `main`, or fails when it holds something
     /// that exists only there.
-    fn remove_main_worktree(&self, thread: &Thread, main: &Path) -> Result<()> {
+    pub(crate) fn remove_main_worktree(&self, thread: &Thread, main: &Path) -> Result<()> {
         if !main.exists() {
             return Ok(());
         }

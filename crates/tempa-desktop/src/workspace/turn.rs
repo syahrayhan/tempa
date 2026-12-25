@@ -311,11 +311,17 @@ impl Workspace {
             return false;
         }
         // The first message of a chat that waits for a worktree makes it.
-        if matches!(
-            self.engine.workspace_choice(&target.thread_id),
-            Ok(WorkspaceChoice::NewWorktree { .. })
-        ) {
-            return self.make_then_launch(target, choice, message, images, window, cx);
+        match self.engine.workspace_choice(&target.thread_id) {
+            Ok(WorkspaceChoice::NewWorktree { .. }) => {
+                return self.make_then_launch(target, choice, message, images, window, cx);
+            }
+            Ok(_) => {}
+            // Unknown is not "the project folder".
+            Err(error) => {
+                self.fail("Couldn't read where the chat works", &error);
+                cx.notify();
+                return false;
+            }
         }
         let task = match &message {
             TurnMessage::Task(dispatch) => Some(dispatch.clone()),
