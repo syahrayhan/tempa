@@ -25,6 +25,8 @@ pub struct ProjectDefaults {
     pub submodules: Option<crate::Submodules>,
     /// Whether new branches start at the remote's default branch.
     pub start_from_remote: Option<bool>,
+    /// The project's own worktree cleanup; None follows Settings.
+    pub cleanup: Option<crate::ProjectCleanup>,
     /// Providers no new turn of this project starts on.
     pub disabled_providers: Vec<String>,
 }

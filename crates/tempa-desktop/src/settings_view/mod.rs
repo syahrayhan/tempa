@@ -406,7 +406,7 @@ fn new_input(
 }
 
 /// Binary-size text: bytes, KB or MB (GB past 1024 MB).
-fn format_bytes(bytes: u64) -> String {
+pub(crate) fn format_bytes(bytes: u64) -> String {
     const KB: f64 = 1024.0;
     let b = bytes as f64;
     if b < KB {

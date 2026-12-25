@@ -15,7 +15,7 @@ use std::sync::{MutexGuard, PoisonError};
 use std::time::{Duration, SystemTime};
 
 use serde::{Deserialize, Serialize};
-use tempa_core::{Thread, ThreadId, ThreadStatus, TimestampMs};
+use tempa_core::{ProjectId, Thread, ThreadId, ThreadStatus, TimestampMs};
 use tempa_git::{PullRequestInfo, WorktreeSafety};
 
 use crate::engine::{Engine, canonical, dir_size};
@@ -147,6 +147,25 @@ pub struct CleanupCandidate {
     scope: CleanupScope,
     /// `HEAD` of a merged pull request, which the host keeps.
     merged_head: Option<String>,
+    /// What asked for it to go.
+    pub rule: &'static str,
+    pub thread_title: Option<String>,
+}
+
+impl CleanupCandidate {
+    /// What removing it would free. Blocking: it walks the folders.
+    pub fn bytes(&self) -> u64 {
+        self.dirs.iter().map(|dir| dir_size(dir)).sum()
+    }
+}
+
+/// The automatic worktree cleanup of one project, in place of the Settings one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ProjectCleanup {
+    Off,
+    /// The worktree rules; captures and logs stay with Settings.
+    Custom(CleanupRules),
 }
 
 #[derive(Debug)]
@@ -225,6 +244,31 @@ struct Facts {
     roots: Vec<PathBuf>,
     /// Chats a message from another agent waits for.
     messaged: HashSet<ThreadId>,
+    /// Which project each repository and linked repository belongs to.
+    project_roots: HashMap<PathBuf, ProjectId>,
+    /// Projects with their own cleanup.
+    overrides: HashMap<ProjectId, ProjectCleanup>,
+}
+
+impl Facts {
+    /// The worktree rules for `group`: its project's, else Settings'.
+    fn rules(&self, group: &Group, settings: &AppSettings) -> CleanupRules {
+        let project = using(group, self)
+            .first()
+            .map(|thread| thread.project_id.clone())
+            .or_else(|| {
+                let root = self.owners.get(&canonical(&group.dirs[0]))?;
+                self.project_roots.get(root).cloned()
+            });
+        match project.and_then(|id| self.overrides.get(&id)) {
+            None => settings.cleanup,
+            Some(ProjectCleanup::Off) => CleanupRules {
+                keep_when: settings.cleanup.keep_when,
+                ..CleanupRules::default()
+            },
+            Some(ProjectCleanup::Custom(rules)) => *rules,
+        }
+    }
 }
 
 /// What a rule or "Remove unused" wants done with one worktree.
@@ -234,6 +278,54 @@ struct Wanted {
 }
 
 impl Engine {
+    /// Whether any rule, of Settings or of a project, removes worktrees.
+    fn cleans_worktrees(&self) -> Result<bool> {
+        if self.settings()?.cleanup.removes_worktrees() {
+            return Ok(true);
+        }
+        Ok(self.inner.store.list_projects()?.iter().any(|project| {
+            matches!(
+                self.project_defaults(&project.id).map(|d| d.cleanup),
+                Ok(Some(ProjectCleanup::Custom(rules))) if rules.removes_worktrees()
+            )
+        }))
+    }
+
+    /// Whether a cleanup by the rules would do anything at all.
+    pub fn cleanup_enabled(&self) -> bool {
+        self.settings().is_ok_and(|s| s.cleanup.any()) || self.cleans_worktrees().unwrap_or(false)
+    }
+
+    /// How many old captures and rotated logs the rules would delete now, and
+    /// what they take.
+    pub fn old_file_preview(&self, in_use: &[PathBuf], now: TimestampMs) -> Result<(usize, u64)> {
+        let files = self.expired_files(in_use, now)?;
+        let bytes = files
+            .iter()
+            .map(|(file, _)| std::fs::metadata(file).map_or(0, |meta| meta.len()))
+            .sum();
+        Ok((files.len(), bytes))
+    }
+
+    /// The captures and rotated logs the rules delete, with the rule's days.
+    fn expired_files(&self, in_use: &[PathBuf], now: TimestampMs) -> Result<Vec<(PathBuf, u32)>> {
+        let settings = self.settings()?;
+        let data = self.data_dir();
+        let mut files = Vec::new();
+        if let Some(days) = settings.cleanup.artifacts_after_days {
+            let held = self.held_captures(in_use)?;
+            let captures = old_files(&data.join("screenshots"), days, now, |name| {
+                name.ends_with(".png") && !held.iter().any(|text| text.contains(name))
+            });
+            files.extend(captures.into_iter().map(|file| (file, days)));
+        }
+        if let Some(days) = settings.cleanup.logs_after_days {
+            let logs = old_files(data, days, now, |name| name.ends_with(".log.1"));
+            files.extend(logs.into_iter().map(|file| (file, days)));
+        }
+        Ok(files)
+    }
+
     /// The report of the last cleanup.
     pub fn last_cleanup(&self) -> Result<Option<CleanupReport>> {
         Ok(self
@@ -354,12 +446,12 @@ impl Engine {
             ..Default::default()
         };
         let mut candidates = Vec::new();
-        if scope == CleanupScope::Unused || settings.cleanup.removes_worktrees() {
+        if scope == CleanupScope::Unused || self.cleans_worktrees()? {
             let facts = self.cleanup_facts()?;
             let in_use: Vec<PathBuf> = in_use.iter().map(|path| canonical(path)).collect();
             for group in groups(self.made_worktrees()) {
                 let merged_head = (scope == CleanupScope::Rules
-                    && settings.cleanup.worktree_on_merge)
+                    && facts.rules(&group, &settings).worktree_on_merge)
                     .then(|| merged_head(&group.dirs[0], &facts, pr_of))
                     .flatten();
                 let Some(wanted) = self.wanted(&settings, scope, &group, &facts, now, merged_head)
@@ -368,6 +460,8 @@ impl Engine {
                 };
                 match self.guard(&settings, &group, &facts, &wanted, &in_use, now) {
                     Ok(()) => candidates.push(CleanupCandidate {
+                        thread_title: title(&group, &facts),
+                        rule: wanted.rule,
                         dirs: group.dirs,
                         scope,
                         merged_head: wanted.merged_head,
@@ -448,19 +542,9 @@ impl Engine {
         in_use: &[PathBuf],
         now: TimestampMs,
     ) -> Result<CleanupReport> {
-        let settings = self.settings()?;
-        let data = self.data_dir();
         if !report.unused_only {
-            if let Some(days) = settings.cleanup.artifacts_after_days {
-                let held = self.held_captures(in_use)?;
-                old_files(&data.join("screenshots"), days, now, &mut report, |name| {
-                    name.ends_with(".png") && !held.iter().any(|text| text.contains(name))
-                });
-            }
-            if let Some(days) = settings.cleanup.logs_after_days {
-                old_files(data, days, now, &mut report, |name| {
-                    name.ends_with(".log.1")
-                });
+            for (file, days) in self.expired_files(in_use, now)? {
+                delete_old_file(file, days, &mut report);
             }
         }
         self.save_report(&mut report, now);
@@ -503,6 +587,21 @@ impl Engine {
 
     fn cleanup_facts(&self) -> Result<Facts> {
         let projects = self.inner.store.list_projects()?;
+        let mut project_roots = HashMap::new();
+        let mut overrides = HashMap::new();
+        for project in &projects {
+            project_roots.insert(PathBuf::from(&project.root_path), project.id.clone());
+            for repo in self.linked_repos(&project.id)? {
+                project_roots.insert(PathBuf::from(repo.root_path), project.id.clone());
+            }
+            // Unreadable defaults say nothing is known about its rules: keep.
+            if let Some(own) = self
+                .project_defaults(&project.id)
+                .map_or(Some(ProjectCleanup::Off), |d| d.cleanup)
+            {
+                overrides.insert(project.id.clone(), own);
+            }
+        }
         let mut threads: HashMap<PathBuf, Vec<Thread>> = HashMap::new();
         for project in &projects {
             for thread in self.inner.store.list_threads(&project.id)? {
@@ -538,6 +637,8 @@ impl Engine {
                 .collect(),
             threads,
             messaged,
+            project_roots,
+            overrides,
         })
     }
 
@@ -552,7 +653,7 @@ impl Engine {
         merged_head: Option<String>,
     ) -> Option<Wanted> {
         let using = using(group, facts);
-        let rules = &settings.cleanup;
+        let rules = facts.rules(group, settings);
         let wanted = |rule| {
             Some(Wanted {
                 rule,
@@ -663,7 +764,8 @@ impl Engine {
         // The merged head counts for the chat's own repository only.
         group.dirs.iter().enumerate().try_for_each(|(ix, dir)| {
             let merged_head = wanted.merged_head.as_deref().filter(|_| ix == 0);
-            may_remove(dir, &facts.owners, settings.cleanup.keep_when, merged_head)
+            let keep = facts.rules(group, settings).keep_when;
+            may_remove(dir, &facts.owners, keep, merged_head)
         })
     }
 
@@ -977,40 +1079,44 @@ fn modified(path: &Path) -> TimestampMs {
         .map_or(0, |since: Duration| since.as_millis() as TimestampMs)
 }
 
-/// Deletes the files directly in `dir` that `matches` names and that were not
-/// written to for `days`.
+fn delete_old_file(path: PathBuf, days: u32, report: &mut CleanupReport) {
+    let bytes = std::fs::metadata(&path).map_or(0, |meta| meta.len());
+    let (outcome, reason, bytes) = match std::fs::remove_file(&path) {
+        Ok(()) => (
+            CleanupOutcome::Removed,
+            format!("Older than {days} days."),
+            bytes,
+        ),
+        Err(error) => (CleanupOutcome::Failed, error.to_string(), 0),
+    };
+    report.add(CleanupEntry {
+        path,
+        thread_title: None,
+        outcome,
+        reason,
+        bytes,
+    });
+}
+
+/// The files directly in `dir` that `matches` names and that were not written
+/// to for `days`.
 fn old_files(
     dir: &Path,
     days: u32,
     now: TimestampMs,
-    report: &mut CleanupReport,
     matches: impl Fn(&str) -> bool,
-) {
-    for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
-        let path = entry.path();
-        let wanted = entry.file_type().is_ok_and(|kind| kind.is_file())
-            && matches(&entry.file_name().to_string_lossy())
-            && now - modified(&path) >= TimestampMs::from(days) * DAY_MS;
-        if !wanted {
-            continue;
-        }
-        let bytes = entry.metadata().map_or(0, |meta| meta.len());
-        let (outcome, reason, bytes) = match std::fs::remove_file(&path) {
-            Ok(()) => (
-                CleanupOutcome::Removed,
-                format!("Older than {days} days."),
-                bytes,
-            ),
-            Err(error) => (CleanupOutcome::Failed, error.to_string(), 0),
-        };
-        report.add(CleanupEntry {
-            path,
-            thread_title: None,
-            outcome,
-            reason,
-            bytes,
-        });
-    }
+) -> Vec<PathBuf> {
+    std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|entry| {
+            entry.file_type().is_ok_and(|kind| kind.is_file())
+                && matches(&entry.file_name().to_string_lossy())
+                && now - modified(&entry.path()) >= TimestampMs::from(days) * DAY_MS
+        })
+        .map(|entry| entry.path())
+        .collect()
 }
 
 #[cfg(test)]

@@ -6,7 +6,9 @@ use std::path::PathBuf;
 
 use common::{Fixture, git};
 use tempa_core::now_ms;
-use tempa_engine::{CleanupOutcome, CleanupRules, Isolation, KeepWhen};
+use tempa_engine::{
+    CleanupOutcome, CleanupRules, Isolation, KeepWhen, ProjectCleanup, ProjectDefaults,
+};
 
 const LATER: i64 = 2 * 60 * 60 * 1000;
 
@@ -307,4 +309,35 @@ fn captures_a_draft_or_queued_message_holds_are_kept() {
     assert!(draft.exists(), "an unsent draft holds it");
     assert!(queued.exists(), "an attachment holds it");
     assert!(!loose.exists());
+}
+
+#[test]
+fn a_project_turns_cleanup_off_or_sets_its_own_rules() {
+    let fx = Fixture::new();
+    let clean = archived(&fx, "Clean");
+    let own = |cleanup| {
+        let defaults = ProjectDefaults {
+            cleanup,
+            ..Default::default()
+        };
+        let id = fx.project.id.clone();
+        fx.engine.save_project_defaults(&id, &defaults).unwrap();
+    };
+    let unchanged = CleanupRules {
+        worktree_unchanged: true,
+        ..Default::default()
+    };
+    rules(&fx, unchanged);
+    own(Some(ProjectCleanup::Off));
+    let report = fx.engine.storage_cleanup(&[], now_ms() + LATER).unwrap();
+    assert_eq!(report.removed, 0);
+    assert!(clean.exists());
+
+    rules(&fx, CleanupRules::default());
+    assert!(!fx.engine.cleanup_enabled());
+    own(Some(ProjectCleanup::Custom(unchanged)));
+    assert!(fx.engine.cleanup_enabled());
+    let report = fx.engine.storage_cleanup(&[], now_ms() + LATER).unwrap();
+    assert_eq!(report.removed, 1);
+    assert!(!clean.exists());
 }

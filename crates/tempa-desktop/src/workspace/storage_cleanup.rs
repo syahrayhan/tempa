@@ -36,8 +36,8 @@ impl Workspace {
                 cx.background_executor().timer(wait).await;
                 wait = EVERY;
                 let due = this.update(cx, |this, cx| {
-                    if this.settings.cleanup.any() {
-                        this.run_cleanup(CleanupScope::Rules, cx);
+                    if this.engine.cleanup_enabled() {
+                        this.run_cleanup(CleanupScope::Rules, None, cx);
                     }
                 });
                 if due.is_err() {
@@ -48,7 +48,13 @@ impl Workspace {
         .detach();
     }
 
-    pub(super) fn run_cleanup(&mut self, scope: CleanupScope, cx: &mut Context<Self>) {
+    /// Runs the cleanup. `only` are the worktrees the user agreed to, by hand.
+    pub(super) fn run_cleanup(
+        &mut self,
+        scope: CleanupScope,
+        only: Option<std::collections::HashSet<PathBuf>>,
+        cx: &mut Context<Self>,
+    ) {
         let engine = self.engine.clone();
         let in_use = self.folders_in_use(cx);
         cx.spawn(async move |this, cx| {
@@ -65,7 +71,9 @@ impl Workspace {
                     candidates,
                 }) => {
                     let mut failed = None;
-                    for candidate in candidates {
+                    let agreed =
+                        |dirs: &[PathBuf]| only.as_ref().is_none_or(|only| only.contains(&dirs[0]));
+                    for candidate in candidates.into_iter().filter(|c| agreed(&c.dirs)) {
                         // The folders' use is read again and the folders are
                         // taken in one step, so nothing starts in between.
                         let Ok(hold) =
@@ -123,12 +131,7 @@ impl Workspace {
             };
             let result = result.map_err(|error| error.to_string());
             let _ = this.update(cx, |this, cx| {
-                if let Some((view, _)) = &this.settings_view {
-                    view.update(cx, |view, cx| view.show_cleanup(result, cx));
-                } else if let Err(error) = result {
-                    log::warn!("storage cleanup failed: {error}");
-                }
-                cx.notify();
+                this.show_cleanup(result, cx);
             });
         })
         .detach();
@@ -212,7 +215,7 @@ impl Workspace {
     /// Where an agent, a terminal, a review or the screen works right now, the
     /// folders of chats that still have something to send, and the files that
     /// unsent drafts and queued messages hold.
-    fn folders_in_use(&self, cx: &App) -> Vec<PathBuf> {
+    pub(super) fn folders_in_use(&self, cx: &App) -> Vec<PathBuf> {
         let terminals = self
             .terminals
             .iter()

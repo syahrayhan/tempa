@@ -621,10 +621,10 @@ impl Workspace {
                     SettingsEvent::OpenOnboarding => this.open_onboarding(window, cx),
                     SettingsEvent::RunWorkflow(id) => this.run_workflow(id.clone(), window, cx),
                     SettingsEvent::CleanUpNow => {
-                        this.run_cleanup(tempa_engine::CleanupScope::Rules, cx)
+                        this.preview_cleanup(tempa_engine::CleanupScope::Rules, window, cx)
                     }
                     SettingsEvent::RemoveUnused => {
-                        this.run_cleanup(tempa_engine::CleanupScope::Unused, cx)
+                        this.preview_cleanup(tempa_engine::CleanupScope::Unused, window, cx)
                     }
                     SettingsEvent::ReadProcesses => this.read_processes(cx),
                     SettingsEvent::RestoreArchived(id) => this.restore_thread(id, cx),
