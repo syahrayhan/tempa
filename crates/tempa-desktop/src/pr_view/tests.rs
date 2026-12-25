@@ -1447,3 +1447,18 @@ fn a_late_check_leaves_a_newer_comment_alone(cx: &mut TestAppContext) {
         });
     });
 }
+
+#[gpui_kit::test]
+fn a_comment_typed_on_an_issue_counts_as_unsaved_text(cx: &mut TestAppContext) {
+    let (view, window, _dir) = open(cx);
+    cx.update_window(window.into(), |_, window, app| {
+        view.update(app, |view, cx| view.show_issue(3, window, cx));
+        assert!(!view.read(app).has_unsaved_text(app));
+        let comment = view.read(app).issue.as_ref().unwrap().comment.clone();
+        // Only the page draws the box, so the text is set rather than typed.
+        comment.update(app, |state, cx| state.set_value("x", window, cx));
+        assert!(view.read(app).has_unsaved_text(app));
+        assert!(view.read(app).holds_state(app));
+    })
+    .unwrap();
+}

@@ -15,6 +15,7 @@ mod confirm;
 mod create;
 mod drafts;
 mod header;
+mod issue;
 mod list;
 mod pickers;
 mod review;
@@ -34,7 +35,7 @@ use std::time::{Duration, Instant};
 
 use gpui_kit::component::{
     ActiveTheme as _, Sizable as _, h_flex,
-    input::{InputState, TextareaState},
+    input::{InputEvent, InputState, TextareaState},
     spinner::Spinner,
     text::TextViewState,
     v_flex,
@@ -47,8 +48,8 @@ use gpui_kit::{
 };
 use tempa_engine::{Engine, PrDrafts, PrRef};
 use tempa_git::{
-    IssueInfo, MergeMethod, Mergeability, PrAction, PrActivity, PrDetail, PrHost, PrState,
-    PrimaryControl, PullRequestInfo, RepoId, primary_control,
+    IssueInfo, IssueState, MergeMethod, Mergeability, PrAction, PrActivity, PrDetail, PrHost,
+    PrState, PrimaryControl, PullRequestInfo, RepoId, primary_control,
 };
 use time::OffsetDateTime;
 
@@ -233,6 +234,14 @@ pub struct PrView {
     issues_error: Option<SharedString>,
     /// Whether the issues of this worktree were read at least once.
     issues_loaded: bool,
+    /// What the Issues tab lists: its state and the words searched for.
+    issue_state: IssueState,
+    issue_search: Entity<InputState>,
+    /// The issue shown beside the list.
+    issue: Option<issue::Pane>,
+    /// A comment was posted, so its box is cleared at the next draw.
+    posted_comment: bool,
+    _issue_search: Subscription,
 
     /// PR number being checked out.
     checking_out: Option<u64>,
@@ -377,6 +386,12 @@ impl PrView {
                 let _ = view.update(cx, |this, cx| this.disarm(cx));
             }
         });
+        let issue_search = cx.new(|cx| InputState::new(window, cx).placeholder("Search issues"));
+        let _issue_search = cx.subscribe(&issue_search, |this, _, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::PressEnter { .. }) {
+                this.load_issues(cx);
+            }
+        });
         let mut this = Self {
             engine,
             worktree,
@@ -417,6 +432,11 @@ impl PrView {
             issues_loading: false,
             issues_error: None,
             issues_loaded: false,
+            issue_state: IssueState::Open,
+            issue_search,
+            issue: None,
+            posted_comment: false,
+            _issue_search,
             checking_out: None,
             form_open: false,
             title_input,
@@ -505,6 +525,9 @@ impl PrView {
                 .any(|input| !input.read(cx).value().is_empty())
             || !self.title_input.read(cx).value().is_empty()
             || !self.body_input.read(cx).value().is_empty()
+            || self.issue.as_ref().is_some_and(|pane| {
+                !pane.comment.read(cx).value().is_empty() || pane.editing.is_some()
+            })
     }
 
     /// Whether something the user typed would be lost with the window. Saved drafts stay.
@@ -520,6 +543,15 @@ impl PrView {
                 .values()
                 .any(|(shared, _)| shared.read(cx).has_unsaved_text())
             || typed(&self.body_input)
+            || self.issue.as_ref().is_some_and(|pane| {
+                typed(&pane.comment)
+                    || pane.editing.as_ref().is_some_and(|(title, body)| {
+                        pane.detail.as_ref().is_some_and(|detail| {
+                            *title.read(cx).value() != detail.info.title
+                                || *body.read(cx).value() != detail.info.body
+                        })
+                    })
+            })
             || !self.title_input.read(cx).value().trim().is_empty()
             || self
                 .editors
@@ -1329,7 +1361,12 @@ impl Render for PrView {
         let column = self.render_column(window, cx);
         let content = match self.layout {
             PrLayout::Panel => column,
-            PrLayout::Page => self.render_page(column, cx),
+            PrLayout::Page => {
+                let issue = (self.tab == list::ListTab::Issues)
+                    .then(|| self.render_issue(window, cx))
+                    .flatten();
+                self.render_page(issue.unwrap_or(column), cx)
+            }
         };
         v_flex()
             .id("pr-view")

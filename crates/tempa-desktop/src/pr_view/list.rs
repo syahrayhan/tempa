@@ -5,6 +5,7 @@ use gpui_kit::component::{
     ActiveTheme as _, Selectable as _, Sizable as _, StyledExt as _,
     button::ButtonVariants as _,
     h_flex,
+    input::Input,
     list::ListItem,
     resizable::{h_resizable, resizable_panel},
     spinner::Spinner,
@@ -15,7 +16,7 @@ use gpui_kit::{
     ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _, div,
     prelude::FluentBuilder as _, px,
 };
-use tempa_git::PrHost;
+use tempa_git::{IssueState, PrHost};
 
 use super::{PrTarget, PrView, PrViewEvent, error_text, host_supported};
 use crate::motion::Button;
@@ -97,15 +98,17 @@ impl PrView {
         cx.notify();
     }
 
-    fn load_issues(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn load_issues(&mut self, cx: &mut Context<Self>) {
         self.issues_revision += 1;
         let revision = self.issues_revision;
         self.issues_loading = true;
         let dir = self.worktree.clone();
+        let state = self.issue_state;
+        let query = self.issue_search.read(cx).value().to_string();
         self._issues_task = cx.spawn(async move |this, cx| {
             let result = cx
                 .background_spawn(async move {
-                    tempa_git::list_open_issues(&dir, ISSUE_LIMIT).map_err(error_text)
+                    tempa_git::list_issues(&dir, state, &query, ISSUE_LIMIT).map_err(error_text)
                 })
                 .await;
             let _ = this.update(cx, |this, cx| {
@@ -253,13 +256,43 @@ impl PrView {
                             .xsmall()
                             .label(issue_label)
                             .selected(tab == ListTab::Issues)
-                            .tooltip("Open issues; start a thread from one")
+                            .tooltip("Issues of this repository")
                             .on_click(
                                 cx.listener(|this, _, _, cx| this.show_tab(ListTab::Issues, cx)),
                             ),
                     ),
             )
+            .when(tab == ListTab::Issues, |this| {
+                this.child(self.issue_filters(cx))
+            })
             .child(div().flex_1().min_h_0().child(body))
+            .into_any_element()
+    }
+
+    fn issue_filters(&self, cx: &mut Context<Self>) -> AnyElement {
+        let states = [
+            ("issue-state-open", "Open", IssueState::Open),
+            ("issue-state-closed", "Closed", IssueState::Closed),
+            ("issue-state-all", "All", IssueState::All),
+        ];
+        v_flex()
+            .flex_none()
+            .px_3()
+            .py_2()
+            .gap_1p5()
+            .child(Input::new(&self.issue_search).id("issue-search"))
+            .child(h_flex().gap_1().children(states.map(|(id, label, state)| {
+                Button::new(id)
+                    .ghost()
+                    .xsmall()
+                    .label(label)
+                    .accessibility_label(format!("{label} issues"))
+                    .selected(self.issue_state == state)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.issue_state = state;
+                        this.load_issues(cx);
+                    }))
+            })))
             .into_any_element()
     }
 
@@ -310,7 +343,7 @@ impl PrView {
                 Some(h) if !host_supported(h) => {
                     "Issues are only supported for GitHub and GitLab remotes."
                 }
-                _ => "No open issues.",
+                _ => "No issues match.",
             };
             return self.render_empty(
                 self.issues_loading,
@@ -326,8 +359,17 @@ impl PrView {
         let rows = self.issues.iter().enumerate().map(|(ix, issue)| {
             let number = issue.number;
             let url = issue.url.clone();
+            let shown = self
+                .issue
+                .as_ref()
+                .is_some_and(|pane| pane.number == number);
             let start = issue.clone();
             h_flex()
+                .id(("issue-row", ix))
+                .on_click(
+                    cx.listener(move |this, _, window, cx| this.show_issue(number, window, cx)),
+                )
+                .when(shown, |row| row.bg(cx.theme().list_active))
                 .w_full()
                 .min_w_0()
                 .px_3p5()

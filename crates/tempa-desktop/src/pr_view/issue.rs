@@ -1,0 +1,320 @@
+//! One issue beside the page's list: its text and comments, and commenting, editing, closing
+//! and reopening it. What the host returns is written by other people.
+
+use gpui_kit::component::{
+    ActiveTheme as _, Disableable as _, Sizable as _, StyledExt as _,
+    button::ButtonVariants as _,
+    h_flex,
+    input::{Input, InputState, Textarea, TextareaState},
+    v_flex,
+};
+use gpui_kit::{
+    AnyElement, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement,
+    ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _, Task, Window,
+    div, prelude::FluentBuilder as _,
+};
+use tempa_git::{IssueAction, IssueDetail};
+
+use super::{PrView, PrViewEvent, error_text};
+use crate::motion::Button;
+
+pub(super) struct Pane {
+    pub(super) number: u64,
+    /// `None` while it is read.
+    pub(super) detail: Option<IssueDetail>,
+    error: Option<SharedString>,
+    pub(super) comment: Entity<TextareaState>,
+    /// The title and body boxes while the issue is edited.
+    pub(super) editing: Option<(Entity<InputState>, Entity<TextareaState>)>,
+    busy: bool,
+    _task: Task<()>,
+}
+
+impl PrView {
+    /// Shows issue `number` of the repository on the page.
+    pub(crate) fn show_issue(&mut self, number: u64, window: &mut Window, cx: &mut Context<Self>) {
+        self.tab = super::list::ListTab::Issues;
+        if !self.issues_loaded && !self.issues_loading {
+            self.load_issues(cx);
+        }
+        if self
+            .issue
+            .as_ref()
+            .is_some_and(|pane| pane.number == number)
+        {
+            return cx.notify();
+        }
+        let comment = cx.new(|cx| {
+            TextareaState::new(window, cx)
+                .auto_grow(2, 8)
+                .placeholder("Write a comment")
+        });
+        self.issue = Some(Pane {
+            number,
+            detail: None,
+            error: None,
+            comment,
+            editing: None,
+            busy: false,
+            _task: Task::ready(()),
+        });
+        self.change_issue(None, cx);
+    }
+
+    /// Applies `action`, if any, to the shown issue and reads it again.
+    fn change_issue(&mut self, action: Option<IssueAction>, cx: &mut Context<Self>) {
+        let dir = self.worktree.clone();
+        let Some(pane) = &mut self.issue else { return };
+        if pane.busy {
+            return;
+        }
+        pane.busy = true;
+        pane.error = None;
+        let number = pane.number;
+        let sent = action.clone();
+        pane._task = cx.spawn(async move |this, cx| {
+            let (changed, detail) = cx
+                .background_spawn(async move {
+                    let Some(repo) = tempa_git::origin_repo(&dir) else {
+                        let missing = "This folder has no GitHub or GitLab remote.";
+                        return (Err(missing.to_string()), Err(missing.to_string()));
+                    };
+                    let changed = sent.map_or(Ok(()), |action| {
+                        tempa_git::change_issue(&dir, &repo, number, &action).map_err(error_text)
+                    });
+                    let detail = tempa_git::issue_detail(&dir, &repo, number).map_err(error_text);
+                    (changed, detail)
+                })
+                .await;
+            let _ = this.update(cx, move |this, cx| {
+                let done = changed.is_ok() && action.is_some();
+                // Another issue may be shown by now.
+                let Some(pane) = this.issue.as_mut().filter(|pane| pane.number == number) else {
+                    return;
+                };
+                pane.busy = false;
+                match detail {
+                    Ok(detail) => pane.detail = Some(detail),
+                    Err(error) => pane.error = Some(error.into()),
+                }
+                if let Err(error) = changed {
+                    // What was typed stays in its box.
+                    pane.error = Some(error.into());
+                }
+                if done {
+                    if matches!(action, Some(IssueAction::Edit { .. })) {
+                        pane.editing = None;
+                    }
+                    if matches!(action, Some(IssueAction::Comment(_))) {
+                        this.posted_comment = true;
+                    }
+                    // The list may show the old title or state.
+                    this.load_issues(cx);
+                }
+                cx.notify();
+            });
+        });
+        cx.notify();
+    }
+
+    pub(super) fn render_issue(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        // Clearing the box needs the window, which the answer does not have.
+        if std::mem::take(&mut self.posted_comment)
+            && let Some(pane) = &self.issue
+        {
+            pane.comment
+                .update(cx, |state, cx| state.set_value("", window, cx));
+        }
+        let pane = self.issue.as_ref()?;
+        let muted = cx.theme().muted_foreground;
+        let danger = cx.theme().danger;
+        let border = cx.theme().border;
+        let (number, busy) = (pane.number, pane.busy);
+        let error = pane.error.clone();
+        let comment = pane.comment.clone();
+        let editing = pane.editing.clone();
+        let detail = pane.detail.clone();
+        let mut column = v_flex()
+            .id("issue-detail")
+            .size_full()
+            .min_h_0()
+            .overflow_y_scroll()
+            .p_4()
+            .gap_3()
+            .children(error.map(|error| div().text_sm().text_color(danger).child(error)));
+        let Some(detail) = detail else {
+            let text = if busy { "Loading issue\u{2026}" } else { "" };
+            return Some(
+                column
+                    .child(div().text_sm().text_color(muted).child(text))
+                    .into_any_element(),
+            );
+        };
+        let (url, title) = (detail.info.url.clone(), detail.info.title.clone());
+        let state = if detail.closed { "Closed" } else { "Open" };
+        let start = detail.info.clone();
+        let link = (url.clone(), title.clone());
+        let actions = h_flex()
+            .flex_wrap()
+            .gap_2()
+            .child(
+                Button::new("issue-start-thread")
+                    .outline()
+                    .xsmall()
+                    .label("Start thread")
+                    .accessibility_label("Start thread")
+                    .on_click(cx.listener(move |_, _, _, cx| {
+                        cx.emit(PrViewEvent::StartFromIssue(start.clone()))
+                    })),
+            )
+            .child(
+                Button::new("issue-link")
+                    .outline()
+                    .xsmall()
+                    .label("Link to this thread")
+                    .accessibility_label("Link to this thread")
+                    .on_click(cx.listener(move |_, _, _, cx| {
+                        cx.emit(PrViewEvent::LinkToThread {
+                            url: link.0.clone(),
+                            title: link.1.clone(),
+                        })
+                    })),
+            )
+            .child({
+                let (title, body) = (detail.info.title.clone(), detail.info.body.clone());
+                Button::new("issue-edit")
+                    .ghost()
+                    .xsmall()
+                    .label("Edit")
+                    .accessibility_label("Edit issue")
+                    .disabled(busy || editing.is_some())
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        let name = cx.new(|cx| InputState::new(window, cx));
+                        let text = cx.new(|cx| TextareaState::new(window, cx).auto_grow(4, 16));
+                        name.update(cx, |s, cx| s.set_value(title.clone(), window, cx));
+                        text.update(cx, |s, cx| s.set_value(body.clone(), window, cx));
+                        if let Some(pane) = &mut this.issue {
+                            pane.editing = Some((name, text));
+                        }
+                        cx.notify();
+                    }))
+            })
+            .child({
+                let (label, action) = if detail.closed {
+                    ("Reopen issue", IssueAction::Reopen)
+                } else {
+                    ("Close issue", IssueAction::Close)
+                };
+                Button::new("issue-state")
+                    .ghost()
+                    .xsmall()
+                    .label(label)
+                    .accessibility_label(label)
+                    .disabled(busy)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.change_issue(Some(action.clone()), cx)
+                    }))
+            })
+            .child({
+                let url = url.clone();
+                Button::new("issue-browser")
+                    .ghost()
+                    .xsmall()
+                    .label("Open in browser")
+                    .accessibility_label("Open in browser")
+                    .on_click(move |_, _, cx| super::open_link(&url, cx))
+            });
+        column = column
+            .child(div().text_base().font_medium().child(title))
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(muted)
+                    .child(format!("#{number} \u{b7} {state} \u{b7} {}", detail.author)),
+            )
+            .child(actions);
+        if let Some((name, text)) = editing {
+            let (name_value, text_value) = (name.clone(), text.clone());
+            column = column
+                .child(Input::new(&name).id("issue-title"))
+                .child(Textarea::new(&text))
+                .child(
+                    h_flex()
+                        .gap_2()
+                        .child(
+                            Button::new("issue-save")
+                                .primary()
+                                .xsmall()
+                                .label("Save")
+                                .accessibility_label("Save")
+                                .disabled(busy)
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    let title = name_value.read(cx).value().to_string();
+                                    let body = text_value.read(cx).value().to_string();
+                                    this.change_issue(Some(IssueAction::Edit { title, body }), cx);
+                                })),
+                        )
+                        .child(
+                            Button::new("issue-cancel")
+                                .ghost()
+                                .xsmall()
+                                .label("Cancel")
+                                .accessibility_label("Cancel")
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    if let Some(pane) = &mut this.issue {
+                                        pane.editing = None;
+                                    }
+                                    cx.notify();
+                                })),
+                        ),
+                );
+        } else if !detail.info.body.trim().is_empty() {
+            column = column.child(self.markdown(format!("issue:{number}"), &detail.info.body, cx));
+        }
+        for (ix, each) in detail.comments.iter().enumerate() {
+            column = column.child(
+                v_flex()
+                    .gap_1()
+                    .pt_2()
+                    .border_t_1()
+                    .border_color(border)
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(muted)
+                            .child(format!("{} \u{b7} {}", each.author, each.at)),
+                    )
+                    .child(self.markdown(format!("issue:{number}:{ix}"), &each.body, cx)),
+            );
+        }
+        let value = comment.clone();
+        Some(
+            column
+                .child(Textarea::new(&comment))
+                .child(
+                    h_flex().justify_end().child(
+                        Button::new("issue-comment")
+                            .primary()
+                            .xsmall()
+                            .label("Comment")
+                            .accessibility_label("Comment")
+                            .disabled(busy)
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                let body = value.read(cx).value().to_string();
+                                if !body.trim().is_empty() {
+                                    this.change_issue(Some(IssueAction::Comment(body)), cx);
+                                }
+                            })),
+                    ),
+                )
+                .when(busy, |column| {
+                    column.child(div().text_xs().text_color(muted).child("Working\u{2026}"))
+                })
+                .into_any_element(),
+        )
+    }
+}

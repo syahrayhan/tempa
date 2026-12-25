@@ -105,6 +105,8 @@ impl Workspace {
             let _ = this.update_in(cx, |this, window, cx| {
                 if origin.as_ref() == Some(&item.repo) && !item.issue {
                     this.show_pr(item.number, window, cx);
+                } else if origin.as_ref() == Some(&item.repo) {
+                    this.show_issue(item.number, window, cx);
                 } else if let Err(reason) = crate::links::open_url(&url, cx) {
                     this.notice = Some(reason.into());
                 }
@@ -119,6 +121,15 @@ impl Workspace {
         self.open_surface(Surface::PullRequest, window, cx);
         if let Some((view, _)) = &self.pr_view {
             view.update(cx, |view, cx| view.show(PrTarget::Number(number), cx));
+        }
+    }
+
+    fn show_issue(&mut self, number: u64, window: &mut Window, cx: &mut Context<Self>) {
+        if self.panel != Panel::Prs {
+            self.open_prs(window, cx);
+        }
+        if let Some((view, _)) = &self.pr_view {
+            view.update(cx, |view, cx| view.show_issue(number, window, cx));
         }
     }
 
