@@ -101,7 +101,9 @@ impl Workspace {
             .and_then(|runs| runs.into_iter().find(|run| run.id == turn.run_id))
             .and_then(|run| store.get_session(&run.session_id).ok().flatten())
             .map(|session| (session.provider_scope(), session.model));
-        let Some((choice, model)) = hint.and_then(|hint| self.agent_for(Some(hint))) else {
+        let Some((choice, model)) =
+            hint.and_then(|hint| self.agent_for(&thread.project_id, Some(hint)))
+        else {
             self.notice =
                 Some("No agent is available to continue. Pick one in the composer.".into());
             cx.notify();

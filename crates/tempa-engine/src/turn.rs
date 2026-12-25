@@ -209,6 +209,7 @@ impl Engine {
         native_alive: bool,
         context: UserMessageContext,
     ) -> Result<TurnPlan> {
+        self.check_agent_on(thread_id, choice)?;
         self.ensure_current_account(choice)?;
         let _profile_use = self.use_agent_profile(choice)?;
         self.validated_account_launch(choice)?;

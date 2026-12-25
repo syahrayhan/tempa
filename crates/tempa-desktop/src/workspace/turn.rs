@@ -413,6 +413,9 @@ impl Workspace {
         // The agent must work in this thread's checkout whatever is on screen
         // by the time it starts, so the folder travels with the request.
         self.preparing.insert(thread_id.clone());
+        if restore {
+            self.watch_submodules(cx);
+        }
         // Follow the send now, not when async planning finishes: a later
         // marker click or wheel gesture must win, even as streaming starts.
         if follow_on_send && self.open.as_ref().is_some_and(|o| o.thread.id == thread_id) {
@@ -432,6 +435,8 @@ impl Workspace {
                 .map(composer_attachments::AttachmentSelection::from_draft);
             let outcome = cx
                 .background_spawn(async move {
+                    // Refused before anything is made for it.
+                    engine.check_agent_on(&planned, &turn_choice)?;
                     if restore {
                         engine.restore_worktree(&planned)?;
                     }
@@ -620,6 +625,9 @@ impl Workspace {
                             this.recover_draft(&thread_id, draft, window, cx);
                         }
                     }
+                }
+                if restore && let Some(warning) = this.engine.take_worktree_warnings(&thread_id) {
+                    this.notice = Some(warning.into());
                 }
                 cx.notify();
             });
@@ -1600,7 +1608,8 @@ impl Workspace {
             .models
             .iter()
             .any(|m| m.id != "default" && !custom.contains(&m.id));
-        if preset_has_models || !choice.available || choice.needs_account {
+        if preset_has_models || !choice.available || choice.needs_account || self.off_here(&choice)
+        {
             return;
         }
         self.probing_models.insert(provider.clone());
@@ -2126,7 +2135,7 @@ impl Workspace {
         let choices: Vec<(String, String)> = self
             .agents
             .iter()
-            .filter(|agent| agent.available)
+            .filter(|agent| agent.available && !self.off_here(agent))
             .map(|agent| (agent.id.clone(), agent.label.to_string()))
             .collect();
         if query.is_empty() {

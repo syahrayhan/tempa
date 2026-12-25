@@ -9,7 +9,7 @@ use gpui_kit::{
     AnyElement, Context, IntoElement as _, ParentElement as _, SharedString, Styled as _, div,
 };
 use tempa_core::now_ms;
-use tempa_engine::{CleanupOutcome, CleanupReport, CleanupRules, KeepWhen};
+use tempa_engine::{CleanupOutcome, CleanupReport, KeepWhen};
 
 const DAYS: [(&str, Option<u32>); 6] = [
     ("Off", None),
@@ -148,11 +148,11 @@ impl SettingsView {
             .outline()
             .small()
             .label(if self.cleaning {
-                "Deleting…"
+                "Working…"
             } else {
                 "Delete now"
             })
-            .disabled(self.cleaning || !rules.any())
+            .disabled(self.cleaning || !self.engine.cleanup_enabled())
             .on_click(cx.listener(|this, _, _, cx| {
                 this.cleaning = true;
                 cx.emit(SettingsEvent::CleanUpNow);
@@ -171,12 +171,18 @@ impl SettingsView {
                 Some("Delete inactive rotated log files after this many days. Current logs are kept.".into()),
                 logs,
             ),
-            setting_row(look, "Delete now", Some(run_summary(rules, self.last_cleanup.as_ref())), button),
+            setting_row(look, "Delete now", Some(run_summary(self.engine.cleanup_enabled(), self.last_cleanup.as_ref())), button),
         ];
         if let Some(report) = &self.last_cleanup {
             rows.extend(result_rows(report, look));
         }
         rows
+    }
+
+    /// The user looked at what would go and kept it.
+    pub(crate) fn cleanup_cancelled(&mut self, cx: &mut Context<Self>) {
+        self.cleaning = false;
+        cx.notify();
     }
 
     /// What a cleanup did, once it is done.
@@ -203,8 +209,8 @@ impl SettingsView {
     }
 }
 
-fn run_summary(rules: CleanupRules, report: Option<&CleanupReport>) -> SharedString {
-    if !rules.any() {
+fn run_summary(enabled: bool, report: Option<&CleanupReport>) -> SharedString {
+    if !enabled {
         return "Turn on a cleanup rule to use this.".into();
     }
     let Some(report) = report else {

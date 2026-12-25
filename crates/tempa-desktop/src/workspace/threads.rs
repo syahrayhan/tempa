@@ -43,28 +43,29 @@ impl Workspace {
             return;
         }
         self.creating = true;
+        self.watch_submodules(cx);
         cx.notify();
         let shown_pick = self.composer_pick();
+        let shown_chat = self
+            .open
+            .as_ref()
+            .map(|open| (open.thread.id.clone(), open.project.id.clone()));
         let engine = self.engine.clone();
-        let isolation = isolation.unwrap_or_else(|| {
-            self.engine
-                .settings()
-                .map(|settings| {
-                    if settings.default_worktree {
-                        Isolation::Worktree
-                    } else {
-                        Isolation::ProjectRoot
-                    }
-                })
-                .unwrap_or(Isolation::Worktree)
-        });
         cx.spawn_in(window, async move |this, cx| {
             let result = cx
                 .background_spawn(async move {
                     let project_id = prepare(&engine)?;
+                    let isolation =
+                        isolation.unwrap_or_else(|| engine.default_isolation(&project_id));
                     let (thread, carried) = if carry {
-                        let (thread, carried) =
-                            engine.create_thread_with_changes(&project_id, UNTITLED)?;
+                        let (thread, carried) = engine.create_thread_with_changes(
+                            &project_id,
+                            UNTITLED,
+                            shown_chat
+                                .as_ref()
+                                .filter(|(_, shown)| *shown == project_id)
+                                .map(|(chat, _)| chat),
+                        )?;
                         (thread, Some(carried))
                     } else {
                         (
@@ -78,14 +79,21 @@ impl Workspace {
                         None => None,
                     };
                     let defaults_error = engine.snapshot_new_chat_project_default(&thread).err();
-                    Ok::<_, tempa_engine::Error>((thread, scripts, carried, defaults_error))
+                    let warning = engine.take_worktree_warnings(&thread.id);
+                    Ok::<_, tempa_engine::Error>((
+                        thread,
+                        scripts,
+                        carried,
+                        defaults_error,
+                        warning,
+                    ))
                 })
                 .await;
             let _ = this.update_in(cx, |this, window, cx| {
                 this.creating = false;
                 this.reload_projects();
                 match result {
-                    Ok((thread, scripts, carried, defaults_error)) => {
+                    Ok((thread, scripts, carried, defaults_error, warning)) => {
                         if defaults_error.is_some() {
                             this.thread_models.insert(
                                 thread.id.clone(),
@@ -111,6 +119,9 @@ impl Workspace {
                         }
                         if let Some(carried) = carried {
                             this.notice = Some(carried_notice(carried, &thread).into());
+                        }
+                        if let Some(warning) = warning {
+                            this.notice = Some(warning.into());
                         }
                         if let Some(scripts) = &scripts {
                             this.start_setup(scripts, window, cx);

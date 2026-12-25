@@ -22,7 +22,6 @@ use crate::engine::Engine;
 use crate::error::{Error, Result};
 use crate::linked::LinkedItem;
 use crate::secrets::{EnvVar, VarKind};
-use crate::threads::Isolation;
 
 const STATE_KEY: &str = "issue_trackers";
 
@@ -561,11 +560,7 @@ impl Engine {
         key: &str,
     ) -> Result<(Thread, String)> {
         let detail = self.tracker_issue(account, key)?;
-        let isolation = if self.settings()?.default_worktree {
-            Isolation::Worktree
-        } else {
-            Isolation::ProjectRoot
-        };
+        let isolation = self.default_isolation(project);
         let info = &detail.info;
         let title = format!("{} {}", info.key, info.title.trim());
         let thread = self.create_thread(project, &title, isolation)?;

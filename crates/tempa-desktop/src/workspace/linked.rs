@@ -362,7 +362,7 @@ impl Workspace {
                 .cloned();
             let target = thread.and_then(|thread| {
                 let workdir = self.engine.workdir(&thread).ok()?;
-                let (choice, model) = self.agent_for(hint)?;
+                let (choice, model) = self.agent_for(&thread.project_id, hint)?;
                 Some((
                     TurnTarget {
                         thread_id: wake.thread.clone(),

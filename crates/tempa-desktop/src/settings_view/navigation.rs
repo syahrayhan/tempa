@@ -48,6 +48,7 @@ pub(super) enum Group {
     Writing,
     Trackers,
     NewWorktrees,
+    Branches,
     Cleanup,
     Updates,
     Activity,
@@ -284,14 +285,15 @@ impl Group {
             ),
             Self::Trackers => (
                 SettingsTab::SourceControl,
-                "Issue Trackers",
+                "Issue trackers",
                 "linear workspace jira site link connect api key token account team project binding issues",
             ),
             Self::NewWorktrees => (
                 SettingsTab::Worktrees,
-                "New worktrees",
-                "git branch remote origin start",
+                "Creation",
+                "git worktree new worktrees remote origin start",
             ),
+            Self::Branches => (SettingsTab::Worktrees, "Branches", "git worktree branch"),
             Self::Cleanup => (
                 SettingsTab::Worktrees,
                 "Cleanup",
@@ -441,7 +443,13 @@ impl Group {
                 "Follow pull request templates",
                 "Remove agent credits when merging",
             ],
-            Self::NewWorktrees => &["Start from remote", "Worktree branch naming"],
+            Self::NewWorktrees => &[
+                "Worktree location",
+                "Start from remote",
+                "Submodules",
+                "Fast worktree checkout",
+            ],
+            Self::Branches => &["Worktree branch naming"],
             Self::Cleanup => &[
                 "Unused worktrees",
                 "Delete worktrees with deleted threads",
@@ -502,6 +510,9 @@ impl Group {
                 "caffeinate sleep prevent stay awake power laptop lid inhibit"
             }
             "Start from remote" => "start worktrees from remote",
+            "Submodules" => "git submodule recursive top level skip",
+            "Worktree location" => "worktrees folder directory disk",
+            "Fast worktree checkout" => "apfs clone copy on write speed",
             "Delete now" => "storage cleanup run now results report removed kept failed",
             "Delete inactive worktrees" => "worktree cleanup retention days disk",
             "Thread title instructions" => "rename regenerate style prompt",
@@ -567,6 +578,7 @@ impl Group {
         Self::Writing,
         Self::Trackers,
         Self::NewWorktrees,
+        Self::Branches,
         Self::Cleanup,
         Self::Updates,
         Self::Activity,

@@ -274,6 +274,11 @@ impl Engine {
         } else {
             &settings.text_generation.model
         };
+        // A provider the project turned off writes nothing for it.
+        let off = match purpose.thread {
+            Some(id) => self.providers_off(&self.thread_of(id)?.project_id)?,
+            None => Vec::new(),
+        };
         let mut writers = Vec::new();
         match selection {
             TextModel::Off => {}
@@ -281,6 +286,7 @@ impl Engine {
                 let agents = self.workspace_agents();
                 if let Some(choice) = agents.iter().find(|a| a.id == *agent)
                     && self.can_write(choice)
+                    && !off.contains(&choice.provider)
                 {
                     let model = match model.as_str() {
                         "" => small_model(&choice.provider).unwrap_or_default(),
@@ -303,7 +309,7 @@ impl Engine {
                 let chat = purpose
                     .thread
                     .and_then(|id| self.chat_agent(id, &self.workspace_agents()))
-                    .filter(|c| self.can_write(c));
+                    .filter(|c| self.can_write(c) && !off.contains(&c.provider));
                 if let Some(choice) = chat
                     && let Some(small) = small_model(&choice.provider)
                 {

@@ -312,7 +312,7 @@ fn a_pasted_address_links_and_starts_a_chat() {
     fake(vec![viewer("u1"), ok(detail)]);
     let chat = f
         .engine
-        .create_thread(&f.project, "t", Isolation::ProjectRoot)
+        .create_thread(&f.project, "t", crate::Isolation::ProjectRoot)
         .unwrap();
     let url = "https://linear.app/acme/issue/eng-7/crash?x=1";
     let early = f.engine.link_item(&chat.id, url, "").unwrap_err();
@@ -336,7 +336,7 @@ fn a_pasted_address_links_and_starts_a_chat() {
     assert_eq!(tracker_url_key(&linked.url).as_deref(), Some("ENG-7"));
 
     f.engine
-        .update_settings(|settings| settings.default_worktree = false)
+        .update_settings(|settings| settings.default_worktree = Some(false))
         .unwrap();
     let (thread, prompt) = f
         .engine
