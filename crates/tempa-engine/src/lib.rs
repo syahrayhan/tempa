@@ -198,7 +198,7 @@ pub use limits::{LimitHit, limit_hit, resume_at};
 pub use linked::LinkedItem;
 pub use mcp_server::{MCP_SERVER_ARG, MCP_SERVER_NAME, serve_mcp, serve_mcp_as};
 pub use memory::{ContextPreamble, UsedMemory};
-pub use mentionable::{rank_chats, rank_models, rank_projects};
+pub use mentionable::{rank_chats, rank_models, rank_projects, rank_pulls};
 pub use merged::MergedCleanup;
 pub use multitask::{
     MAX_SUBTASKS, MIN_SUBTASKS, SUBTASKS_FENCE, Subtask, multitask_goal, multitask_prompt,

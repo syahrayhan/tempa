@@ -57,7 +57,7 @@ fn preview(prompt: &StashedPrompt) -> String {
     } else if comments > 0 {
         count(comments, "review comment")
     } else if !prompt.references.is_empty() {
-        count(prompt.references.len(), "attached chat")
+        count(prompt.references.len(), "attached reference")
     } else {
         "Quoted reply".into()
     }

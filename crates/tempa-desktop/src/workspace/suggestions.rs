@@ -5,6 +5,7 @@
 use std::ops::Range;
 
 use super::drag::DraggedThread;
+use super::pull_mentions;
 use super::*;
 use gpui_kit::{
     Bounds, MouseMoveEvent, Role,
@@ -29,6 +30,8 @@ pub(super) enum TriggerKind {
     Slash,
     Skill,
     Path,
+    /// `#`, the repository's pull requests.
+    Pull,
 }
 
 /// The word at the caret that asks for suggestions.
@@ -65,6 +68,19 @@ pub(super) fn trigger_at(text: &str, caret: usize) -> Option<Trigger> {
             query: query.to_owned(),
             range: start..caret,
         });
+    }
+    if let Some(hash) = before[start..].rfind('#').map(|at| start + at) {
+        let query = &before[hash + 1..];
+        // As T3 Code has it: `#`, `(#12`, never a Markdown heading's second `#`.
+        let opens = before[start..hash].chars().all(|c| c == '(');
+        let word = |c: char| c.is_alphanumeric() || c == '_' || c == '-';
+        if opens && query.chars().all(word) && !query.starts_with(['_', '-']) {
+            return Some(Trigger {
+                kind: TriggerKind::Pull,
+                query: query.to_owned(),
+                range: hash..caret,
+            });
+        }
     }
     let (at, query) = mentions::mention_query(before)?;
     Some(Trigger {
@@ -139,6 +155,7 @@ pub(super) enum Pick {
     Model(String),
     /// A project's folder.
     Project(String),
+    Pull(pull_mentions::PullPick),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -174,6 +191,7 @@ impl Suggestion {
             Pick::Chat(id) => format!("chat-{id}"),
             Pick::Model(written) => written.clone(),
             Pick::Project(path) => format!("project-{path}"),
+            Pick::Pull(pull) => format!("pull-{}", pull.number),
         }
         .into()
     }
@@ -231,6 +249,9 @@ impl Workspace {
                 }
             });
             return self.named_rows(&query).into_iter().chain(files).collect();
+        }
+        if trigger.kind == TriggerKind::Pull {
+            return self.pull_rows(&trigger.query);
         }
         let (agent, mut skills) = self.offered_by_agent();
         if !at_start && !self.takes_skills_anywhere() {
@@ -349,6 +370,7 @@ impl Workspace {
                         .as_ref()
                         .is_none_or(|(dir, _)| *dir != open.workdir)
             }
+            (Some(_), TriggerKind::Pull) => !self.pulls_are_for_open(),
             (Some(_), _) => !self.skills_are_current(),
         };
         if !missing {
@@ -358,6 +380,7 @@ impl Workspace {
         cx.defer(move |cx| {
             let _ = view.update(cx, |this, cx| match trigger.kind {
                 TriggerKind::Path => this.load_mention_files(false, cx),
+                TriggerKind::Pull => this.load_pulls(cx),
                 _ => this.load_skills(cx),
             });
         });
@@ -374,6 +397,10 @@ impl Workspace {
         match trigger {
             Some(trigger) if trigger.kind == TriggerKind::Path => {
                 self.load_mention_files(trigger.query.is_empty(), cx);
+            }
+            Some(trigger) if trigger.kind == TriggerKind::Pull => {
+                self.load_pulls(cx);
+                self.look_up_pulls(cx);
             }
             Some(_) => self.load_skills(cx),
             None => self.forget_skills(),
@@ -449,6 +476,12 @@ impl Workspace {
             Pick::Skill(skill) => format!("${}", skill.name),
             Pick::Path(path) | Pick::Project(path) => mention_ref(&path),
             Pick::Model(written) => written,
+            Pick::Pull(pull) => {
+                if self.reference_pull(pull, cx) {
+                    self.replace_composer_word(trigger.range, "", window, cx);
+                }
+                return;
+            }
             Pick::Chat(id) => {
                 if self.reference_chat(&id, cx) {
                     self.replace_composer_word(trigger.range, "", window, cx);
@@ -555,19 +588,20 @@ impl Workspace {
         let trigger = self.suggestion_trigger(cx)?;
         let rows = self.suggestions(&trigger, cx);
         let muted = cx.theme().muted_foreground;
-        let (label, empty) = match trigger.kind {
-            TriggerKind::Slash => ("Commands", "No matching command."),
+        let (label, empty): (_, SharedString) = match trigger.kind {
+            TriggerKind::Slash => ("Commands", "No matching command.".into()),
             TriggerKind::Skill if self.skills_loading() => {
-                ("Skills", "Searching workspace skills...")
+                ("Skills", "Searching workspace skills...".into())
             }
             TriggerKind::Skill => (
                 "Skills",
-                "No skills found. Try / to browse provider commands.",
+                "No skills found. Try / to browse provider commands.".into(),
             ),
             TriggerKind::Path if self.mention_loading.is_some() => {
-                ("Files and folders", "Searching workspace files...")
+                ("Files and folders", "Searching workspace files...".into())
             }
-            TriggerKind::Path => ("Files and folders", "No matching files or folders."),
+            TriggerKind::Path => ("Files and folders", "No matching files or folders.".into()),
+            TriggerKind::Pull => ("Pull requests", self.no_pulls(&trigger.query)),
         };
         let active = self.active_suggestion(&trigger, &rows, cx);
         let body = if rows.is_empty() {
@@ -647,6 +681,7 @@ impl Workspace {
             Pick::Path(path) if path.ends_with('/') => Some(IconName::Folder),
             Pick::Path(_) => Some(IconName::File),
             Pick::Chat(_) => Some(IconName::MessagesSquare),
+            Pick::Pull(pull) => Some(pull.icon()),
             Pick::Model(_) => Some(IconName::Bot),
             Pick::Project(_) => Some(IconName::Folder),
             _ => None,
@@ -771,6 +806,11 @@ mod tests {
         assert_eq!(at_end("(@src"), trigger(TriggerKind::Path, "src", 1..5));
         // A path, a finished word, an address and a line that is already named.
         for text in ["/usr/bin", "/plan ", "a@b", "@main.rs:12", "plain", ""] {
+            assert_eq!(at_end(text), None, "{text}");
+        }
+        assert_eq!(at_end("see #12"), trigger(TriggerKind::Pull, "12", 4..7));
+        assert_eq!(at_end("(#"), trigger(TriggerKind::Pull, "", 1..2));
+        for text in ["a#1", "##", "# ", "#-"] {
             assert_eq!(at_end(text), None, "{text}");
         }
         assert_eq!(at_end("run $de"), trigger(TriggerKind::Skill, "de", 4..7));

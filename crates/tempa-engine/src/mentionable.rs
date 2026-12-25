@@ -8,6 +8,7 @@ use crate::palette_search::{Query, SearchText, ThreadSubject, score_thread};
 const CHAT_ROWS: usize = 5;
 const PROJECT_ROWS: usize = 5;
 const MODEL_ROWS: usize = 8;
+const PULL_ROWS: usize = 12;
 
 /// The chats whose title matches `query`, best first, as places in `chats`, each a title
 /// and the time it was last active. Nothing for a bare `@`, which stays a file list.
@@ -85,6 +86,29 @@ pub fn rank_models(query: &str, models: &[(&str, &str, &str)]) -> Vec<usize> {
     Vec::new()
 }
 
+/// The pull requests the `#` word names, as places in `pulls`, each a number, the words it
+/// is found by and whether this chat links it. `pulls` come most recently updated first.
+/// Digits match numbers and words the rest; the exact number and linked ones lead.
+pub fn rank_pulls(query: &str, pulls: &[(u64, &str, bool)]) -> Vec<usize> {
+    let digits = query.chars().all(|c| c.is_ascii_digit());
+    let exact = query.parse::<u64>().ok();
+    let words: Vec<String> = query.split_whitespace().map(str::to_lowercase).collect();
+    let mut found: Vec<usize> = (0..pulls.len())
+        .filter(|&ix| {
+            let (number, text, _) = pulls[ix];
+            if digits {
+                Some(number) == exact || number.to_string().contains(query)
+            } else {
+                let text = text.to_lowercase();
+                words.iter().all(|word| text.contains(word))
+            }
+        })
+        .collect();
+    found.sort_by_key(|&ix| (Some(pulls[ix].0) != exact, !pulls[ix].2));
+    found.truncate(PULL_ROWS);
+    found
+}
+
 fn starts_a_word(text: &str, word: &str) -> bool {
     text.match_indices(word).any(|(at, _)| {
         !text[..at]
@@ -119,6 +143,22 @@ mod tests {
         assert_eq!(rank_projects("docs", &projects), [2]);
         assert!(rank_projects("work", &projects).is_empty());
         assert!(rank_projects("", &projects).is_empty());
+    }
+
+    #[test]
+    fn pull_requests_match_by_number_or_words_with_linked_ones_first() {
+        let pulls = [
+            (120, "Cache the login", false),
+            (12, "Fix the login", false),
+            (7, "Docs", true),
+        ];
+        assert_eq!(rank_pulls("", &pulls), [2, 0, 1]);
+        assert_eq!(rank_pulls("12", &pulls), [1, 0]);
+        assert_eq!(rank_pulls("0012", &pulls), [1]);
+        assert_eq!(rank_pulls("LOGIN", &pulls), [0, 1]);
+        assert!(rank_pulls("zzz", &pulls).is_empty());
+        let many = vec![(1, "x", false); 20];
+        assert_eq!(rank_pulls("", &many).len(), 12);
     }
 
     #[test]

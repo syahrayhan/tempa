@@ -625,6 +625,8 @@ pub struct Workspace {
     find_input: Entity<InputState>,
     thread_find: Option<thread_find::Finder>,
     reference_picker: Option<references::ReferencePicker>,
+    /// The pull requests `#` in the composer offers.
+    pulls: pull_mentions::PullMentions,
     /// The checkout's files for `@` suggestions, and the checkout they list.
     mention_files: Option<(PathBuf, Rc<Vec<String>>)>,
     /// The checkout whose files are being listed.
@@ -781,6 +783,7 @@ mod project_icon;
 mod project_overrides;
 mod prompt_history;
 mod publish_repository;
+mod pull_mentions;
 mod queue;
 mod recent_threads;
 pub(crate) use recent_threads::{RecentThreadNext, RecentThreadPrevious};
@@ -1221,6 +1224,7 @@ impl Workspace {
             find_input,
             thread_find: None,
             reference_picker: None,
+            pulls: Default::default(),
             mention_files: None,
             mention_loading: None,
             suggestion_menu: Default::default(),

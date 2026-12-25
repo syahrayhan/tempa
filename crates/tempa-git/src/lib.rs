@@ -89,7 +89,7 @@ pub use pr::{
     PrCheck, PrHost, PullRequestInfo, branch_pr_in, checkout_pr, create_pr, create_pr_in,
     create_pr_into, current_pr, default_branch_of, detect_pr_host, list_open_prs, parse_github_pr,
     parse_github_pr_checks, parse_github_pr_list, parse_gitlab_mr, pr_checks, pr_comment,
-    pr_host_from_url, pr_number_from_url, push_for_pull_request, search_prs,
+    pr_host_from_url, pr_number_from_url, pr_of_number, push_for_pull_request, search_prs,
 };
 pub use pr_actions::{PrAction, run_pr_change, run_pr_change_with};
 pub use pr_activity::{PrActivity, PrNote, PrReview, PrThread, pr_activity};
