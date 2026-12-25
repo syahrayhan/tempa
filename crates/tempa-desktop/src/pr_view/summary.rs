@@ -7,12 +7,13 @@ use gpui_kit::component::{
 };
 use gpui_kit::{
     AnyElement, App, Context, Hsla, InteractiveElement as _, IntoElement, ParentElement as _,
-    Pixels, SharedString, StatefulInteractiveElement as _, Styled as _, div,
+    Pixels, ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled as _, div,
     prelude::FluentBuilder as _, px,
 };
 use tempa_git::{PrDetail, ReviewDecision, ReviewOutcome, Reviewer};
 
-use super::{PrView, Reading};
+use super::pickers::Kind;
+use super::{DetailTab, PrView, Reading};
 use crate::motion::Button;
 use crate::theme;
 
@@ -72,6 +73,12 @@ fn fact(icon: IconName, label: &'static str, cx: &App) -> gpui_kit::Div {
 
 impl PrView {
     pub(super) fn render_tab_bar(&self, detail: &PrDetail, cx: &mut Context<Self>) -> AnyElement {
+        let status = match self.reading.tab {
+            DetailTab::Summary => Some(self.render_checks_button(detail, cx)),
+            DetailTab::Timeline => Some(self.render_timeline_status(detail, cx)),
+            // The diff has a toolbar of its own.
+            DetailTab::Code => None,
+        };
         h_flex()
             .flex_none()
             .px_4()
@@ -81,13 +88,28 @@ impl PrView {
             .border_b_1()
             .border_color(cx.theme().border)
             .child(
-                TabBar::new("pr-tabs")
-                    .segmented()
-                    .xsmall()
-                    .selected_index(0)
-                    .child("Summary"),
+                div().flex_none().child(
+                    TabBar::new("pr-tabs")
+                        .segmented()
+                        .xsmall()
+                        .selected_index(self.reading.tab as usize)
+                        .child("Summary")
+                        .child("Timeline")
+                        .child("Code")
+                        .on_click(cx.listener(|this, ix: &usize, _, cx| {
+                            this.reading.tab = match ix {
+                                1 => DetailTab::Timeline,
+                                2 => DetailTab::Code,
+                                _ => DetailTab::Summary,
+                            };
+                            // Each tab is read from its top.
+                            this.scroll = ScrollHandle::new();
+                            this.confirm.disarm();
+                            cx.notify();
+                        })),
+                ),
             )
-            .child(self.render_checks_button(detail, cx))
+            .children(status)
             .into_any_element()
     }
 
@@ -128,6 +150,9 @@ impl PrView {
                     .children(faces)
                     .when(detail.reviewers.is_empty(), |this| {
                         this.child(div().text_color(muted).child("None"))
+                    })
+                    .when(detail.can_write, |this| {
+                        this.child(self.render_picker(Kind::Reviewers, cx))
                     }),
             )
             .when_some(decision, |this, (text, color)| {
@@ -174,6 +199,9 @@ impl PrView {
                     .children(chips)
                     .when(detail.labels.is_empty(), |this| {
                         this.child(div().text_color(muted).child("None"))
+                    })
+                    .when(detail.can_write, |this| {
+                        this.child(self.render_picker(Kind::Labels, cx))
                     }),
             )
             .into_any_element()

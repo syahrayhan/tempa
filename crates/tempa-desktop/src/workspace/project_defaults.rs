@@ -197,7 +197,12 @@ impl Render for Editor {
             .shell
             .map(ProjectShell::label)
             .unwrap_or("Use system login shell");
-        let (account_owner, model_owner, shell_owner) = (
+        let mode_label = self.draft.runtime_mode.map_or_else(
+            || format!("Use Settings ({})", ws.settings.runtime_mode.label()),
+            |mode| mode.label().to_owned(),
+        );
+        let (mode_owner, account_owner, model_owner, shell_owner) = (
+            cx.entity().downgrade(),
             cx.entity().downgrade(),
             cx.entity().downgrade(),
             cx.entity().downgrade(),
@@ -206,7 +211,7 @@ impl Render for Editor {
         let options = v_flex()
             .gap_3()
             .child(div().text_xs().text_color(muted)
-                .child("Account and model apply only to newly created chats. Shell applies only to new terminal tabs."))
+                .child("Account, model and permissions apply only to newly created chats. Shell applies only to new terminal tabs."))
             .child(div().text_sm().truncate().child(self.project.name.clone()))
             .child(v_flex().gap_1()
                 .child(div().text_sm().font_medium().child("Account"))
@@ -276,6 +281,26 @@ impl Render for Editor {
                                 });
                             }))
                         })
+                    })))
+            .child(v_flex().gap_1()
+                .child(div().text_sm().font_medium().child("Permissions"))
+                .child(Button::new("project-defaults-permissions").outline().label(mode_label)
+                    .accessibility_label("Project permissions")
+                    .icon(IconName::ChevronDown)
+                    .dropdown_menu(move |menu, _, _| {
+                        std::iter::once(None)
+                            .chain(RuntimeMode::ALL.iter().copied().map(Some))
+                            .fold(menu, |menu, mode| {
+                                let update = mode_owner.clone();
+                                menu.item(PopupMenuItem::new(mode.map_or("Use Settings", RuntimeMode::label))
+                                    .on_click(move |_, _, cx| {
+                                        let _ = update.update(cx, |editor, cx| {
+                                            editor.draft.runtime_mode = mode;
+                                            editor.error = None;
+                                            cx.notify();
+                                        });
+                                    }))
+                            })
                     })))
             .child(v_flex().gap_1()
                 .child(div().text_sm().font_medium().child("Interactive terminal shell"))

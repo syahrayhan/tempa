@@ -48,7 +48,7 @@ pub use auth::{
     logout_command, named_account_denied, prepare_profile, status,
 };
 pub use connection::{
-    AgentConnection, ClientOptions, LIST_PAGES, SessionRestore, WeakAgentProcess,
+    AgentConnection, ClientOptions, LIST_PAGES, SessionRestore, WeakAgentProcess, launch_output,
 };
 pub use error::{AcpError, Result};
 pub use event::{
@@ -57,6 +57,7 @@ pub use event::{
     PlanEntry, PlanStatus, PromptBlock, SessionConfig, TerminalAuth, ToolDiff, ToolKind,
     ToolStatus, UsageCost,
 };
+pub use fsops::{is_protected_path, path_in_folders};
 pub use launch::{
     AgentLaunch, AgentPreset, PresetModel, PresetOption, is_available, is_preset_available,
     mock_launch, presets,

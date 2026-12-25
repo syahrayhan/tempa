@@ -152,7 +152,8 @@ fn the_side_chat_cannot_change_files() {
     assert!(reply.contains("left your files untouched"), "{reply}");
     assert!(!written.exists());
 
-    // Even an allowed edit is refused: the side chat's client takes no writes.
+    // The side chat's client writes nothing, allowed or not. What an agent's
+    // own tool writes after an "allow" is why that answer is never given.
     let (conn, rx) = fx
         .engine
         .connect_side_chat(&thread.id, &fx.a, &workdir)
@@ -161,9 +162,5 @@ fn the_side_chat_cannot_change_files() {
         PermissionDecision::Selected("allow".into())
     });
     conn.shutdown();
-    assert!(
-        reply.contains("cannot write files") || reply.contains("refused the write"),
-        "{reply}"
-    );
-    assert!(!written.exists());
+    assert!(reply.contains("wrote the file myself"), "{reply}");
 }

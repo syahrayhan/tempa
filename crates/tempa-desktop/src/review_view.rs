@@ -34,7 +34,9 @@ use gpui_kit::{
 };
 use tempa_core::{ThreadId, ThreadStatus};
 use tempa_engine::{DiffView, DiffViewScope};
-use tempa_git::{ChangeKind, DiffLineKind, DiffRange, FileChange, Hunk};
+use tempa_git::{
+    ChangeKind, DiffLineKind, DiffRange, FileChange, Hunk, changes_from_patch, is_test_path,
+};
 
 use crate::change_tree::diff_stat;
 use crate::review_comment::{CommentBox, PendingComments};
@@ -1642,27 +1644,6 @@ fn checkpoint_label(checkpoint: &tempa_git::Checkpoint, now_ms: u64) -> String {
 /// Whether `path` looks like a test or spec file: a `test`/`tests`/`spec`/`specs`/`__tests__`
 /// directory, a `_test.`, `.test.`, `_spec.` or `.spec.` file name, a `test_` prefix, or a
 /// `Test`/`Tests` class-file suffix. Matches whole segments, so `latest.rs` stays visible.
-fn is_test_path(path: &str) -> bool {
-    let mut segments = path.split('/');
-    let name = segments.next_back().unwrap_or("");
-    if segments.any(|dir| {
-        matches!(
-            dir.to_lowercase().as_str(),
-            "test" | "tests" | "spec" | "specs" | "__tests__"
-        )
-    }) {
-        return true;
-    }
-    let lower = name.to_lowercase();
-    let stem = name.split('.').next().unwrap_or(name);
-    ["_test.", ".test.", "_spec.", ".spec."]
-        .iter()
-        .any(|marker| lower.contains(marker))
-        || lower.starts_with("test_")
-        || stem.ends_with("Test")
-        || stem.ends_with("Tests")
-}
-
 fn split_path(path: &str) -> (&str, &str) {
     path.rsplit_once('/').unwrap_or(("", path))
 }
@@ -1680,58 +1661,6 @@ fn kind_name(kind: ChangeKind) -> &'static str {
 /// New files have no committed version to restore, so reverting them deletes them.
 fn deletes_on_revert(kind: ChangeKind) -> bool {
     matches!(kind, ChangeKind::Added | ChangeKind::Untracked)
-}
-
-/// Cuts a multi-file patch into one text per `diff --git` section. Hunk lines start with a
-/// space, `+`, `-` or `\`, so a line starting with `diff --git ` is always a file header.
-fn split_patch_sections(patch: &str) -> Vec<String> {
-    let mut sections: Vec<String> = Vec::new();
-    for line in patch.split_inclusive('\n') {
-        match sections.last_mut() {
-            Some(last) if !line.starts_with("diff --git ") => last.push_str(line),
-            _ if line.starts_with("diff --git ") => sections.push(line.to_string()),
-            _ => {}
-        }
-    }
-    sections
-}
-
-/// The file list of a patch.
-fn changes_from_patch(patch: &str) -> Vec<FileChange> {
-    let mut changes = Vec::new();
-    for section in split_patch_sections(patch) {
-        let Some(file) = tempa_git::parse_patch(&section).into_iter().next() else {
-            continue;
-        };
-        let (mut additions, mut deletions) = (0, 0);
-        for line in file.hunks.iter().flat_map(|hunk| &hunk.lines) {
-            match line.kind {
-                DiffLineKind::Add => additions += 1,
-                DiffLineKind::Remove => deletions += 1,
-                _ => {}
-            }
-        }
-        let binary = file.hunks.is_empty()
-            && (section.contains("\nBinary files ") || section.contains("\nGIT binary patch"));
-        let kind = if section.contains("\nnew file mode") {
-            ChangeKind::Added
-        } else if section.contains("\ndeleted file mode") {
-            ChangeKind::Deleted
-        } else if file.old_path.is_some() {
-            ChangeKind::Renamed
-        } else {
-            ChangeKind::Modified
-        };
-        changes.push(FileChange {
-            path: file.path.clone(),
-            old_path: file.old_path.clone(),
-            kind,
-            additions,
-            deletions,
-            binary,
-        });
-    }
-    changes
 }
 
 /// Parses a patch into diff lines and hunk summaries.
@@ -2377,82 +2306,11 @@ mod tests {
     }
 
     #[test]
-    fn detects_test_paths() {
-        for path in [
-            "tests/a.rs",
-            "crates/x/tests/it.rs",
-            "src/foo_test.go",
-            "src/foo.test.ts",
-            "src/foo.spec.ts",
-            "spec/models/user_spec.rb",
-            "test_utils.py",
-            "app/FooTest.java",
-            "src/__tests__/a.js",
-        ] {
-            assert!(is_test_path(path), "{path}");
-        }
-        for path in [
-            "src/latest.rs",
-            "src/inspector.rs",
-            "crates/tempa-desktop/src/review_view.rs",
-            "README.md",
-            "src/contest/mod.rs",
-        ] {
-            assert!(!is_test_path(path), "{path}");
-        }
-    }
-
-    const SINCE_PATCH: &str = "diff --git a/a.txt b/a.txt
-index 111..222 100644
---- a/a.txt
-+++ b/a.txt
-@@ -1,2 +1,2 @@
- keep
--old
-+new
-diff --git a/b.txt b/b.txt
-new file mode 100644
-index 0000000..333
---- /dev/null
-+++ b/b.txt
-@@ -0,0 +1,2 @@
-+hello
-+world
-diff --git a/c.txt b/c.txt
-deleted file mode 100644
-index 444..0000000
---- a/c.txt
-+++ /dev/null
-@@ -1 +0,0 @@
--bye
-";
-
-    #[test]
-    fn splits_a_checkpoint_patch_per_file() {
-        let sections = split_patch_sections(SINCE_PATCH);
-        assert_eq!(sections.len(), 3);
-        assert!(sections[1].starts_with("diff --git a/b.txt"));
-        assert_eq!(sections.concat(), SINCE_PATCH);
-        assert!(split_patch_sections("").is_empty());
-    }
-
-    #[test]
-    fn lists_changes_since_a_checkpoint() {
-        let changes = changes_from_patch(SINCE_PATCH);
-        let summary: Vec<_> = changes
-            .iter()
-            .map(|c| (c.path.as_str(), c.kind, c.additions, c.deletions))
-            .collect();
-        assert_eq!(
-            summary,
-            [
-                ("a.txt", ChangeKind::Modified, 1, 1),
-                ("b.txt", ChangeKind::Added, 2, 0),
-                ("c.txt", ChangeKind::Deleted, 0, 1),
-            ]
-        );
-        let parsed = file_diff_from_patch(SINCE_PATCH).unwrap();
-        assert_eq!(parsed.files.len(), 3);
+    fn a_checkpoint_patch_gives_each_file_its_hunks() {
+        let patch = "diff --git a/b.txt b/b.txt\nnew file mode 100644\n--- /dev/null\n\
+                     +++ b/b.txt\n@@ -0,0 +1 @@\n+hello\n";
+        let parsed = file_diff_from_patch(patch).unwrap();
+        assert_eq!(parsed.files.len(), 1);
         assert_eq!(parsed.hunks["b.txt"].len(), 1);
         assert!(file_diff_from_patch("").is_ok_and(|diff| diff.files.is_empty()));
     }

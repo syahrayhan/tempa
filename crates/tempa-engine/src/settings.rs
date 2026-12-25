@@ -18,7 +18,10 @@ const SETTINGS_BACKUP_KEY: &str = "app_settings_corrupt_backup";
 const PROVIDERS_BACKUP_KEY: &str = "custom_providers_corrupt_backup";
 
 /// How tool permission requests from an agent are handled.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+/// Declared from the strictest to the loosest, which is how modes compare.
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
+)]
 #[serde(rename_all = "kebab-case")]
 pub enum RuntimeMode {
     /// Prompt the user for every permission request.
@@ -51,8 +54,8 @@ impl RuntimeMode {
 
     pub fn label(self) -> &'static str {
         match self {
-            RuntimeMode::ApprovalRequired => "Approval",
-            RuntimeMode::AutoAcceptEdits => "Auto-edits",
+            RuntimeMode::ApprovalRequired => "Supervised",
+            RuntimeMode::AutoAcceptEdits => "Auto-accept edits",
             RuntimeMode::Auto => "Auto",
             RuntimeMode::FullAccess => "Full access",
         }
@@ -60,10 +63,10 @@ impl RuntimeMode {
 
     pub fn description(self) -> &'static str {
         match self {
-            RuntimeMode::ApprovalRequired => "Ask before running tools or editing files",
-            RuntimeMode::AutoAcceptEdits => "Auto-approve file edits; ask for commands",
-            RuntimeMode::Auto => "Auto-approve standard tool requests",
-            RuntimeMode::FullAccess => "Auto-approve all agent permission requests",
+            RuntimeMode::ApprovalRequired => "Ask before commands and file changes.",
+            RuntimeMode::AutoAcceptEdits => "Auto-approve edits, ask before other actions.",
+            RuntimeMode::Auto => "Supported providers approve routine actions; others still ask.",
+            RuntimeMode::FullAccess => "Allow commands and edits without prompts.",
         }
     }
 
@@ -187,6 +190,32 @@ pub struct DiffView {
     pub file_tree: bool,
     /// Test files are left out.
     pub hide_tests: bool,
+}
+
+/// How the file surface was left, for the next file that opens.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct FileViewSettings {
+    /// The file tree shows beside an open file.
+    pub explorer_open: bool,
+    pub explorer_width: u32,
+    pub render_markdown: bool,
+    pub render_html: bool,
+    pub render_table: bool,
+    pub render_mermaid: bool,
+}
+
+impl Default for FileViewSettings {
+    fn default() -> Self {
+        Self {
+            explorer_open: true,
+            explorer_width: 256,
+            render_markdown: false,
+            render_html: true,
+            render_table: true,
+            render_mermaid: true,
+        }
+    }
 }
 
 settings_enum! {
@@ -557,6 +586,7 @@ pub struct AppSettings {
     pub chat_width: u16,
     pub default_diff_layout: DiffLayout,
     pub diff_view: DiffView,
+    pub file_view: FileViewSettings,
     pub diff_colors: DiffColors,
     /// Leave whitespace-only edits out of the diff pane until its toggle says otherwise.
     pub diff_ignore_whitespace: bool,
@@ -725,6 +755,7 @@ impl Default for AppSettings {
             chat_width: 736,
             default_diff_layout: DiffLayout::default(),
             diff_view: DiffView::default(),
+            file_view: FileViewSettings::default(),
             diff_colors: DiffColors::default(),
             diff_ignore_whitespace: true,
             diff_files_collapsed: true,
@@ -1808,6 +1839,18 @@ mod tests {
                 },
             )
             .unwrap();
+        engine
+            .store()
+            .save_spare_composer_drafts(
+                &thread.id,
+                &[crate::SavedComposerDraft {
+                    text: "Waiting".into(),
+                    ..Default::default()
+                }],
+            )
+            .unwrap();
+        let spares = || engine.store().spare_composer_drafts(&thread.id).unwrap();
+        assert_eq!(spares().len(), 1);
         assert!(
             engine
                 .store()
@@ -1826,6 +1869,7 @@ mod tests {
                 .unwrap()
                 .is_none()
         );
+        assert!(spares().is_empty());
         assert!(engine.store().get_thread(&thread.id).unwrap().is_some());
     }
 
@@ -1838,6 +1882,11 @@ mod tests {
             mono_font_size: 13,
             chat_width: 900,
             default_diff_layout: DiffLayout::Split,
+            file_view: FileViewSettings {
+                explorer_width: 320,
+                render_markdown: true,
+                ..Default::default()
+            },
             diff_view: DiffView {
                 scope: DiffViewScope::LatestTurn,
                 file_tree: true,

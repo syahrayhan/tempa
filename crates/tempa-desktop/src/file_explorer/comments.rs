@@ -4,7 +4,6 @@
 use super::*;
 use crate::review_comment::{CommentBox, PendingComments, ReviewComment, new_box, saved_box};
 use gpui_kit::App;
-use gpui_kit::base::TestSupportExt as _;
 
 impl FileExplorerView {
     /// Shares the owner's list of unsent comments and the box one is typed in.
@@ -23,9 +22,13 @@ impl FileExplorerView {
     }
 
     /// The text of `rel` as shown: the editor's, or else the preview's.
-    fn shown_content(&self, rel: &str, cx: &App) -> Option<String> {
+    pub(super) fn shown_content(&self, rel: &str, cx: &App) -> Option<String> {
         if let Some((editor, _)) = self.editors.get(&self.key(rel)) {
             return Some(editor.read(cx).input.read(cx).text().to_string());
+        }
+        if let Some(lines) = self.whole_lines(rel) {
+            let lines: Vec<&str> = lines.iter().map(SharedString::as_ref).collect();
+            return Some(lines.join("\n"));
         }
         match &self.preview {
             Some(Preview::Text { lines, .. }) if self.selected.as_deref() == Some(rel) => {
