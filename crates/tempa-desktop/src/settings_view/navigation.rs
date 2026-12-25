@@ -340,7 +340,7 @@ impl Group {
             Self::About => (
                 SettingsTab::About,
                 "App Information",
-                "tempa version copy build info open setup wizard onboarding system",
+                "tempa version copy build info welcome page setup onboarding system",
             ),
         }
     }

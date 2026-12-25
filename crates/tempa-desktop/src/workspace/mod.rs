@@ -91,6 +91,7 @@ gpui_kit::actions!(
         OpenThreadFind,
         OpenRootThreadFind,
         OpenSettings,
+        OpenWelcome,
         ToggleSidebar,
         ToggleBrowser,
         ToggleDetails,
