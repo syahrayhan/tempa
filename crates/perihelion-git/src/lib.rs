@@ -36,6 +36,7 @@ mod pr_diff;
 mod pr_review;
 mod pr_stack;
 mod publish;
+mod reactions;
 mod repo;
 mod safety;
 mod search;
@@ -76,8 +77,9 @@ pub use git::{
     cancellable, cancelled, ignored_paths, is_git_available, is_ignored, run_with_input,
 };
 pub use issues::{
-    IssueAction, IssueComment, IssueDetail, IssueInfo, IssueState, change_issue, create_issue,
-    issue_detail, list_issues, list_issues_in, list_open_issues, parse_github_issue_list,
+    Assignee, IssueAction, IssueChoices, IssueComment, IssueDetail, IssueFilter, IssueInfo,
+    IssueState, NewIssue, Person, change_issue, create_issue, issue_choices, issue_detail,
+    list_issues, list_issues_in, list_open_issues, parse_github_issue_list,
     parse_gitlab_issue_list,
 };
 pub use items::{
@@ -115,6 +117,7 @@ pub use pr_stack::{
     pr_stack_places, rebase_stack,
 };
 pub use publish::{init_repository, publish_repository, scaffold_repository};
+pub use reactions::{IssueReactions, Reactable, Reaction, ReactionCount, issue_reactions};
 pub use repo::{
     Repo, Worktree, branch_exists, only_on_branch, remote_branch_exists, repair_worktrees,
 };

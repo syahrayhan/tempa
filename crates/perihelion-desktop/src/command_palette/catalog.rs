@@ -20,7 +20,7 @@ use crate::workspace::{
     ChangeTheme, CycleAppearance, FocusNextArea, FocusPreviousArea, NewChat, NewLocalChat,
     NewScratchChat, OpenFilePicker, OpenProjectSearch, OpenSettings, OpenThreadFind, OpenUsage,
     ToggleAppearance, ToggleBrowser, ToggleFileExplorer, ToggleSideChat, ToggleSidebar,
-    ToggleTerminal, age, short_path,
+    ToggleTerminal, UNTITLED, age, short_path,
 };
 
 /// A list that opens inside the palette.
@@ -589,12 +589,13 @@ fn actions(engine: &Engine, context: &PaletteContext, current: Option<&Project>)
 /// so it is read in the background.
 pub(super) fn chats(engine: &Engine, context: &PaletteContext) -> Vec<Chat> {
     let settings = engine.settings().unwrap_or_default();
+    let unsent = engine.store().unsent_threads(UNTITLED).unwrap_or_default();
     let mut chats = Vec::new();
     let now = now_ms();
     for project in engine.projects().unwrap_or_default() {
         let meta = engine.project_meta(&project.id).unwrap_or_default();
         for thread in engine.threads(&project.id).unwrap_or_default() {
-            if thread.status == ThreadStatus::Archived {
+            if thread.status == ThreadStatus::Archived || unsent.contains(&thread.id) {
                 continue;
             }
             let detail = [

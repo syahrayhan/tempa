@@ -10,7 +10,26 @@ use crate::git::absolute;
 use crate::pr::{PrHost, cli_failed, json_array, num_field, parse_json, run_cli, str_field};
 use crate::pr_actions::{CliCall, encode, run_call};
 use crate::pr_detail::{RepoId, read_cli};
+use crate::reactions::{Reaction, reaction_call, refusal};
 use crate::{Error, Result};
+
+/// Who a listed issue is assigned to.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Assignee {
+    Me,
+    /// A GitHub login, GitLab username, or Linear or Jira display name.
+    Named(String),
+}
+
+/// What else narrows and orders a list of issues.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct IssueFilter {
+    pub assignee: Option<Assignee>,
+    /// An issue has all of them.
+    pub labels: Vec<String>,
+    /// Newest first instead of the most recently updated first.
+    pub newest: bool,
+}
 
 /// An open issue on GitHub or GitLab.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -87,12 +106,13 @@ pub fn parse_gitlab_issue_list(json: &str) -> Result<Vec<IssueInfo>> {
         .collect()
 }
 
-/// Open issues of the repository, at most `limit`, newest first (GitHub and GitLab).
+/// Open issues of the repository, at most `limit`, most recently updated first (GitHub and
+/// GitLab).
 ///
 /// Empty when the host is unsupported or the matching CLI is not installed. Other CLI
 /// failures (not logged in, no network, issues turned off) are errors.
 pub fn list_open_issues(dir: &Path, limit: usize) -> Result<Vec<IssueInfo>> {
-    list_issues(dir, IssueState::Open, "", limit)
+    list_issues(dir, IssueState::Open, "", &IssueFilter::default(), limit)
 }
 
 /// [`list_open_issues`] of `state`, narrowed to what the host matches for `query`.
@@ -100,11 +120,12 @@ pub fn list_issues(
     dir: &Path,
     state: IssueState,
     query: &str,
+    filter: &IssueFilter,
     limit: usize,
 ) -> Result<Vec<IssueInfo>> {
     let dir = absolute(dir)?;
     match crate::items::page_repo(&dir)? {
-        Some(repo) => list_issues_in(&dir, &repo, state, query, limit),
+        Some(repo) => list_issues_in(&dir, &repo, state, query, filter, limit),
         None => Ok(Vec::new()),
     }
 }
@@ -115,34 +136,19 @@ pub fn list_issues_in(
     repo: &RepoId,
     state: IssueState,
     query: &str,
+    filter: &IssueFilter,
     limit: usize,
 ) -> Result<Vec<IssueInfo>> {
     let dir = &absolute(dir)?;
     let host = repo.host;
     let query = query.trim();
     if host == PrHost::GitLab {
-        return gitlab_issues(dir, repo, state, query, limit);
+        return gitlab_issues(dir, repo, state, query, filter, limit);
     }
     if host != PrHost::GitHub {
         return Ok(Vec::new());
     }
-    let limit_arg = limit.to_string();
-    let mut args: Vec<String> = [
-        "issue",
-        "list",
-        "--state",
-        state.github(),
-        "--limit",
-        &limit_arg,
-        "--json",
-        "number,title,url,body,labels",
-    ]
-    .map(String::from)
-    .into();
-    if !query.is_empty() {
-        args.push(format!("--search={query}"));
-    }
-    args.extend(["-R".to_string(), repo.slug()]);
+    let args = github_list_args(repo, state, query, filter, limit);
     let Some(out) = run_cli(dir, "gh", &args)? else {
         return Ok(Vec::new());
     };
@@ -157,11 +163,54 @@ pub fn list_issues_in(
     Ok(issues)
 }
 
+/// The arguments of `gh issue list`.
+fn github_list_args(
+    repo: &RepoId,
+    state: IssueState,
+    query: &str,
+    filter: &IssueFilter,
+    limit: usize,
+) -> Vec<String> {
+    let limit_arg = limit.to_string();
+    let mut args: Vec<String> = [
+        "issue",
+        "list",
+        "--state",
+        state.github(),
+        "--limit",
+        &limit_arg,
+        "--json",
+        "number,title,url,body,labels",
+    ]
+    .map(String::from)
+    .into();
+    // `gh` takes the order as part of the search.
+    let order = if filter.newest { "created" } else { "updated" };
+    // Labels go in the search: `--label` reads its value as CSV, and a comma in it asks for
+    // either of two labels. Quoted and escaped as T3 Code does.
+    let mut search = query.to_owned();
+    for label in &filter.labels {
+        let escaped = label.replace('\\', "\\\\").replace('"', "\\\"");
+        search.push_str(&format!(" label:\"{escaped}\""));
+    }
+    search.push_str(&format!(" sort:{order}-desc"));
+    args.push(format!("--search={}", search.trim_start()));
+    // One argument each, so a name never reads as an option.
+    match &filter.assignee {
+        Some(Assignee::Me) => args.push("--assignee=@me".to_owned()),
+        Some(Assignee::Named(name)) => args.push(format!("--assignee={name}")),
+        None => {}
+    }
+    args.extend(["-R".to_string(), repo.slug()]);
+    args
+}
+
 fn gitlab_issues(
     dir: &Path,
     repo: &RepoId,
     state: IssueState,
     query: &str,
+    filter: &IssueFilter,
     limit: usize,
 ) -> Result<Vec<IssueInfo>> {
     let id = encode(&repo.path);
@@ -174,6 +223,23 @@ fn gitlab_issues(
     if !query.is_empty() {
         path.push_str(&format!("&search={}", encode(query)));
     }
+    match &filter.assignee {
+        Some(Assignee::Me) => path.push_str("&scope=assigned_to_me"),
+        Some(Assignee::Named(name)) => {
+            path.push_str(&format!("&assignee_username={}", encode(name)));
+        }
+        None => {}
+    }
+    if !filter.labels.is_empty() {
+        let labels: Vec<String> = filter.labels.iter().map(|label| encode(label)).collect();
+        path.push_str(&format!("&labels={}", labels.join(",")));
+    }
+    let order = if filter.newest {
+        "created_at"
+    } else {
+        "updated_at"
+    };
+    path.push_str(&format!("&order_by={order}&sort=desc"));
     let args = ["api", &path, "--hostname", &repo.domain].map(str::to_string);
     let Some(out) = run_cli(dir, "glab", &args)? else {
         return Ok(Vec::new());
@@ -209,6 +275,8 @@ impl IssueState {
 /// One comment on an issue.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct IssueComment {
+    /// What [`crate::IssueReactions`] knows it by.
+    pub id: String,
     pub author: String,
     pub body: String,
     /// RFC 3339 time.
@@ -229,9 +297,18 @@ pub struct IssueDetail {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum IssueAction {
     Comment(String),
-    Edit { title: String, body: String },
+    Edit {
+        title: String,
+        body: String,
+    },
     Close,
     Reopen,
+    /// `subject` is a [`crate::Reactable`] id of this issue.
+    React {
+        subject: String,
+        content: Reaction,
+        on: bool,
+    },
 }
 
 fn issue_path(repo: &RepoId) -> String {
@@ -302,6 +379,9 @@ pub fn issue_detail(dir: &Path, repo: &RepoId, number: u64) -> Result<IssueDetai
         // GitLab lists its own "changed the title" lines as notes.
         .filter(|note| note.get("system").and_then(Value::as_bool) != Some(true))
         .map(|note| IssueComment {
+            id: note["node_id"]
+                .as_str()
+                .map_or_else(|| note["id"].to_string(), str::to_owned),
             author: name(note),
             body: text(note, "body"),
             at: text(note, "created_at"),
@@ -346,6 +426,11 @@ fn issue_call(repo: &RepoId, number: u64, action: &IssueAction) -> Result<CliCal
         IssueAction::Close => update(json!({ "state_event": "close" })),
         IssueAction::Reopen if github => update(json!({ "state": "open" })),
         IssueAction::Reopen => update(json!({ "state_event": "reopen" })),
+        IssueAction::React {
+            subject,
+            content,
+            on,
+        } => reaction_call(repo, subject, *content, *on)?,
     })
 }
 
@@ -355,30 +440,157 @@ pub fn change_issue(dir: &Path, repo: &RepoId, number: u64, action: &IssueAction
     let call = issue_call(repo, number, action)?;
     // Refuses a pull request number before anything is changed.
     issue_value(&dir, repo, number)?;
-    run_call(&dir, &call)?;
-    Ok(())
+    let out = run_call(&dir, &call)?;
+    match action {
+        IssueAction::React { .. } => {
+            refusal(&out.stdout).map_or(Ok(()), |why| Err(Error::InvalidInput(why)))
+        }
+        _ => Ok(()),
+    }
 }
 
-/// Files an issue and returns it.
-pub fn create_issue(
-    dir: &Path,
-    repo: &RepoId,
-    title: &str,
-    body: &str,
-    labels: &[String],
-) -> Result<IssueInfo> {
-    if title.trim().is_empty() {
-        return Err(Error::InvalidInput("empty title".to_string()));
+/// An issue to file.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct NewIssue {
+    pub title: String,
+    pub body: String,
+    pub labels: Vec<String>,
+    /// Who it is assigned to: an id from [`IssueChoices`], or a name the host knows.
+    pub assignees: Vec<String>,
+}
+
+impl NewIssue {
+    /// Refuses, before anything is sent, what a host's own form would not take.
+    pub fn check(&self) -> Result<()> {
+        let fail = |why: &str| Err(Error::InvalidInput(why.to_owned()));
+        if self.title.trim().is_empty() {
+            return fail("empty title");
+        }
+        if self.title.chars().count() > 1024 {
+            return fail("the title is longer than 1024 characters");
+        }
+        if self.body.chars().count() > 65_536 {
+            return fail("the text is longer than 65536 characters");
+        }
+        if self.labels.len() > 50 || self.assignees.len() > 25 {
+            return fail("too many labels or assignees");
+        }
+        Ok(())
     }
+}
+
+/// Someone an issue can be assigned to.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Person {
+    pub id: String,
+    pub name: String,
+}
+
+/// What a repository, team or project offers for an issue.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct IssueChoices {
+    pub labels: Vec<String>,
+    pub people: Vec<Person>,
+}
+
+fn list_api(dir: &Path, repo: &RepoId, path: &str) -> Result<Vec<Value>> {
+    let program = if repo.host == PrHost::GitHub {
+        "gh"
+    } else {
+        "glab"
+    };
+    let args = ["api", "--hostname", &repo.domain, path].map(str::to_string);
+    let out = run_cli(dir, program, &args)?
+        .ok_or_else(|| Error::InvalidInput(format!("`{program}` CLI not found on PATH")))?;
+    if out.code != Some(0) {
+        return Err(cli_failed(program, "api", &out));
+    }
+    json_array(&out.stdout)
+}
+
+/// The people of `repo` as the host's lists name them: a GitHub login, or a GitLab
+/// username with its numeric id.
+fn members(dir: &Path, repo: &RepoId) -> Result<Vec<Value>> {
+    let path = if repo.host == PrHost::GitHub {
+        format!("repos/{}/assignees?per_page=100", repo.path)
+    } else {
+        format!("projects/{}/members/all?per_page=100", encode(&repo.path))
+    };
+    list_api(dir, repo, &path)
+}
+
+/// The labels and people of `repo`.
+pub fn issue_choices(dir: &Path, repo: &RepoId) -> Result<IssueChoices> {
+    let dir = &absolute(dir)?;
+    let github = repo.host == PrHost::GitHub;
+    let labels = if github {
+        format!("repos/{}/labels?per_page=100", repo.path)
+    } else {
+        format!("projects/{}/labels?per_page=100", encode(&repo.path))
+    };
+    let labels = list_api(dir, repo, &labels)?;
+    let login = if github { "login" } else { "username" };
+    Ok(IssueChoices {
+        labels: labels.iter().map(|label| text(label, "name")).collect(),
+        people: members(dir, repo)?
+            .iter()
+            .map(|who| Person {
+                id: text(who, login),
+                name: text(who, login),
+            })
+            .filter(|who| !who.id.is_empty())
+            .collect(),
+    })
+}
+
+/// GitLab takes assignees by number.
+fn gitlab_ids(dir: &Path, repo: &RepoId, names: &[String]) -> Result<Vec<u64>> {
+    if names.is_empty() {
+        return Ok(Vec::new());
+    }
+    let members = members(dir, repo)?;
+    names
+        .iter()
+        .map(|name| {
+            members
+                .iter()
+                .find(|who| text(who, "username").eq_ignore_ascii_case(name))
+                .and_then(|who| who["id"].as_u64())
+                .ok_or_else(|| {
+                    Error::InvalidInput(format!("`{name}` is not a member of this project"))
+                })
+        })
+        .collect()
+}
+
+/// Files an issue and returns it. Never retried: after [`Error::unsure`] it may be filed.
+pub fn create_issue(dir: &Path, repo: &RepoId, issue: &NewIssue) -> Result<IssueInfo> {
+    issue.check()?;
     let dir = absolute(dir)?;
     let body = if repo.host == PrHost::GitHub {
-        json!({ "title": title, "body": body, "labels": labels })
+        json!({ "title": issue.title, "body": issue.body, "labels": issue.labels,
+                "assignees": issue.assignees })
     } else {
-        json!({ "title": title, "description": body, "labels": labels.join(",") })
+        json!({ "title": issue.title, "description": issue.body,
+                "labels": issue.labels.join(","),
+                "assignee_ids": gitlab_ids(&dir, repo, &issue.assignees)? })
     };
     let call = CliCall::api(repo, "POST", &issue_path(repo), Some(body));
-    let out = run_call(&dir, &call)?;
-    issue_from_api(repo, &parse_json(&out.stdout)?)
+    let unsure = |error: Error| {
+        Error::Unsure(format!(
+            "{error} Perihelion couldn't tell whether the issue was filed, so check {} before \
+             filing it again.",
+            repo.path
+        ))
+    };
+    let out = run_call(&dir, &call).map_err(|error| match error.unsure() {
+        true => unsure(error),
+        false => error,
+    })?;
+    // The call went out: an answer that cannot be read proves nothing.
+    parse_json(&out.stdout)
+        .and_then(|v| issue_from_api(repo, &v))
+        .map_err(unsure)
 }
 
 #[cfg(test)]
@@ -401,6 +613,38 @@ mod tests {
         assert!(line.starts_with("glab api --hostname gitlab.com -X PUT projects/g%2Fp/issues/4"));
         assert_eq!(stdin, Some(r#"{"state_event":"close"}"#));
         assert!(issue_call(&repo, 4, &IssueAction::Comment(" ".into())).is_err());
+    }
+
+    #[test]
+    fn a_github_list_is_narrowed_and_ordered_without_loose_arguments() {
+        let repo = crate::items::repo_of_remote("git@github.com:o/r.git").unwrap();
+        let filter = IssueFilter {
+            assignee: Some(Assignee::Named("--web".into())),
+            labels: vec!["good first".into()],
+            newest: true,
+        };
+        let args = github_list_args(&repo, IssueState::Open, "crash", &filter, 5);
+        for wanted in [
+            "--search=crash label:\"good first\" sort:created-desc",
+            "--assignee=--web",
+        ] {
+            assert!(args.iter().any(|arg| arg == wanted), "{args:?}");
+        }
+        let plain = github_list_args(&repo, IssueState::All, "", &IssueFilter::default(), 5);
+        assert!(plain.iter().any(|arg| arg == "--search=sort:updated-desc"));
+    }
+
+    #[test]
+    fn a_label_with_a_quote_or_a_comma_stays_one_label() {
+        let repo = crate::items::repo_of_remote("git@github.com:o/r.git").unwrap();
+        let filter = IssueFilter {
+            labels: vec!["say \"hi\"".into(), "a,b".into(), "c\\d".into()],
+            ..IssueFilter::default()
+        };
+        let args = github_list_args(&repo, IssueState::Open, "", &filter, 5);
+        let wanted = r#"--search=label:"say \"hi\"" label:"a,b" label:"c\\d" sort:updated-desc"#;
+        assert!(args.iter().any(|arg| arg == wanted), "{args:?}");
+        assert!(!args.iter().any(|arg| arg.starts_with("--label")));
     }
 
     #[test]

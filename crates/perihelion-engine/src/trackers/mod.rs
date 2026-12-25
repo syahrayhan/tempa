@@ -4,20 +4,25 @@
 //! call it off the UI thread.
 
 mod adf;
-mod http;
+mod create;
+pub(crate) mod http;
 mod jira;
 mod linear;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use perihelion_core::{ProjectId, Thread, ThreadId};
-use perihelion_git::{IssueComment, IssueState};
+use perihelion_git::{
+    IssueChoices, IssueComment, IssueFilter, IssueReactions, IssueState, NewIssue, Reaction,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+
+pub use create::CreatedIssue;
 
 use crate::ci_fix::work_prompt;
 use crate::engine::Engine;
@@ -147,6 +152,8 @@ pub struct TrackerIssueDetail {
     pub linked_prs: Vec<(String, String)>,
     /// A Jira service desk issue: a comment is internal unless it replies to the customer.
     pub internal_notes: bool,
+    /// `None` on Jira, which has none.
+    pub reactions: Option<IssueReactions>,
 }
 
 /// A change to a tracker issue.
@@ -167,6 +174,12 @@ pub enum TrackerAction {
     },
     /// The id of a [`TrackerState`].
     SetState(String),
+    /// On the issue, or on its comment of this id (Linear).
+    React {
+        comment: Option<String>,
+        content: Reaction,
+        on: bool,
+    },
 }
 
 /// A string field, empty when absent.
@@ -372,6 +385,11 @@ impl Engine {
             ..EnvVar::default()
         };
         let secret = self.store_vars(&scope, VarKind::Env, &before, vec![token])?;
+        // Writing may wait for the user (a keychain prompt), who can give up meanwhile.
+        if credential.cancelled.load(Ordering::SeqCst) {
+            self.drop_secrets(&scope, &secret, &before);
+            return Err(invalid("Connecting was cancelled."));
+        }
         let account = TrackerAccount {
             id,
             kind,
@@ -482,6 +500,7 @@ impl Engine {
         project: &ProjectId,
         state: IssueState,
         query: &str,
+        filter: &IssueFilter,
         limit: usize,
     ) -> Result<Vec<TrackerIssue>> {
         let Some(binding) = self.tracker_binding(project)? else {
@@ -490,13 +509,16 @@ impl Engine {
         let query = query.trim();
         let scopes = &binding.scopes;
         self.with_tracker(&binding.account, |account, key| match account.kind {
-            TrackerKind::Linear => linear::list(key, &account.id, scopes, state, query, limit),
+            TrackerKind::Linear => {
+                linear::list(key, &account.id, scopes, state, query, filter, limit)
+            }
             TrackerKind::Jira => jira::list(
                 &site_of(account, key),
                 &account.id,
                 scopes,
                 state,
                 query,
+                filter,
                 limit,
             ),
         })
@@ -512,23 +534,33 @@ impl Engine {
     }
 
     /// Reads issue `key` again and refuses an edit that would overwrite a newer one.
-    fn check_tracker_edit(&self, account: &str, key: &str, action: &TrackerAction) -> Result<()> {
+    /// True when the tracker already holds what is being sent: an earlier save whose
+    /// answer was lost, so there is nothing left to write.
+    fn check_tracker_edit(&self, account: &str, key: &str, action: &TrackerAction) -> Result<bool> {
         let TrackerAction::Edit {
+            title,
             body,
             was_title,
             was_body,
-            ..
         } = action
         else {
-            return Ok(());
+            return Ok(false);
         };
         let now = self.tracker_issue(account, key)?;
+        let jira = now.info.kind == TrackerKind::Jira;
+        // Jira hands Markdown back in its own words.
+        let holds = |sent: &String| {
+            now.body == *sent || jira && now.body == adf::to_markdown(&adf::from_markdown(sent))
+        };
         let why = if now.info.title != *was_title || now.body != *was_body {
+            if now.info.title == *title && body.as_ref().is_none_or(holds) {
+                return Ok(true);
+            }
             "This issue was changed since you started editing"
         } else if body.is_some() && !now.body_editable {
             "The description now has formatting Perihelion can't write back"
         } else {
-            return Ok(());
+            return Ok(false);
         };
         Err(invalid(format!(
             "{why}, so nothing was saved. Copy what you want to keep, then Cancel and Edit again."
@@ -552,7 +584,9 @@ impl Engine {
             }
             _ => {}
         }
-        self.check_tracker_edit(account, &key, action)?;
+        if self.check_tracker_edit(account, &key, action)? {
+            return Ok(());
+        }
         self.with_tracker(account, |account, secret| match account.kind {
             TrackerKind::Linear => linear::change(secret, &key, action),
             TrackerKind::Jira => jira::change(&site_of(account, secret), &key, action),

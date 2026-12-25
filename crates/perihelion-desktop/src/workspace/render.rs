@@ -868,7 +868,7 @@ impl Workspace {
                     .h(relative(0.5))
                     .mb(px(-draft_hero::LIFT))
                     .child(div().flex_1())
-                    .child(self.render_draft_hero(open))
+                    .child(self.render_draft_hero(open, cx))
                     .child(div().flex_1().min_w(inset))
                     .into_any_element()
             } else {

@@ -1,22 +1,30 @@
 //! A chat without messages: one question in the middle of the window, the
-//! composer under it, and the project the answer is about.
+//! composer under it, and the project the answer is about, as in T3 Code.
 
 use super::*;
 use gpui_kit::component::{
     combobox::{Combobox, ComboboxEvent, ComboboxState},
     searchable_list::{SearchableListItem, SearchableVec},
 };
+use gpui_kit::{Font, FontWeight, TextRun};
 
 /// How far above the middle the composer starts.
 pub(super) const LIFT: f32 = 80.;
-/// Narrower than this the question and the project take a line each.
-const ONE_LINE_W: f32 = 640.;
+/// In a narrower window the question and the project take a line each.
+const ONE_LINE_W: f32 = 1024.;
+/// The size of the question.
+const ASK: f32 = 30.;
+/// The space between the question and the project after it.
+const WORD_GAP: f32 = 8.;
+/// The space left and right of the question.
+const SIDE: f32 = 24.;
+/// What the menu's trigger adds after the name: a gap and its border.
+const TRIGGER_END: f32 = 5.;
 
 /// What a line of the project menu does.
 #[derive(Clone, PartialEq, Debug)]
 enum Choice {
     Project(ProjectId),
-    NoProject,
     Add,
 }
 
@@ -48,7 +56,6 @@ impl SearchableListItem for Pick {
                     identity::project_tile(&self.name, self.icon.as_ref(), 16., cx)
                         .into_any_element()
                 }
-                Choice::NoProject => Icon::new(IconName::SquarePen).small().into_any_element(),
                 Choice::Add => Icon::new(IconName::FolderPlus).small().into_any_element(),
             })
             .child(div().min_w_0().truncate().child(self.name.clone()))
@@ -63,6 +70,8 @@ impl SearchableListItem for Pick {
 pub(in crate::workspace) struct ProjectPicker {
     menu: Entity<ComboboxState<SearchableVec<Pick>>>,
     listed: Vec<Pick>,
+    /// Whether the question and the project's name fit on one line.
+    one_line: bool,
     _picked: Subscription,
 }
 
@@ -83,11 +92,6 @@ impl ProjectPicker {
                         Some(Choice::Project(project)) => {
                             this.move_draft_to(&project.clone(), window, cx)
                         }
-                        Some(Choice::NoProject) => {
-                            if let Some(project) = this.scratch_project() {
-                                this.move_draft_to(&project, window, cx)
-                            }
-                        }
                         Some(Choice::Add) => {
                             let draft = this.open.as_ref().map(|open| open.thread.id.clone());
                             this.open_add_project(draft, window, cx)
@@ -101,6 +105,7 @@ impl ProjectPicker {
         Self {
             menu,
             listed: Vec::new(),
+            one_line: true,
             _picked: picked,
         }
     }
@@ -112,11 +117,13 @@ impl Workspace {
         open.items.is_empty() && open.running.is_none() && !self.preparing_open()
     }
 
-    /// Lists the projects in the menu, the chat's own first.
+    /// Lists the projects in the menu, the chat's own first, and measures the
+    /// question.
     pub(super) fn sync_project_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(open) = self.open.as_ref().filter(|open| self.is_blank(open)) else {
             return;
         };
+        let one_line = self.question_fits(&open.project.name, window, cx);
         let mut picks: Vec<Pick> = self
             .projects
             .iter()
@@ -128,22 +135,14 @@ impl Workspace {
                 icon: entry.meta.icon.clone(),
             })
             .collect();
-        let current = if self.engine.is_scratch_project(&open.project) {
-            Choice::NoProject
-        } else {
-            Choice::Project(open.project.id.clone())
-        };
-        picks.push(Pick {
-            project: Choice::NoProject,
-            name: perihelion_engine::SCRATCH_PROJECT_NAME.into(),
-            icon: None,
-        });
+        let current = Choice::Project(open.project.id.clone());
         picks.sort_by_key(|pick| pick.project != current);
         picks.push(Pick {
             project: Choice::Add,
             name: "Add project".into(),
             icon: None,
         });
+        self.project_picker.one_line = one_line;
         if self.project_picker.listed == picks {
             return;
         }
@@ -155,9 +154,50 @@ impl Workspace {
         });
     }
 
+    /// Whether "What should we build in <project>?" fits beside the details.
+    fn question_fits(&self, project: &str, window: &Window, cx: &App) -> bool {
+        // Zero before the first layout; wide windows are the common case.
+        let room = Some(self.chat_area.get() - self.details_inset())
+            .filter(|room| *room > px(0.))
+            .map_or(self.chat_max_width(), |room| {
+                room.min(self.chat_max_width())
+            });
+        let measure = |text: String, weight: FontWeight| {
+            let run = TextRun {
+                len: text.len(),
+                font: Font {
+                    weight,
+                    ..gpui_kit::font(cx.theme().font_family.clone())
+                },
+                color: cx.theme().foreground,
+                background_color: None,
+                underline: None,
+                strikethrough: None,
+            };
+            let text = SharedString::from(text.replace('\n', " "));
+            window
+                .text_system()
+                .shape_line(text, px(ASK), &[run], None)
+                .width
+        };
+        window.viewport_size().width >= px(ONE_LINE_W)
+            && measure("What should we build in?".into(), FontWeight::NORMAL)
+                + measure(project.into(), FontWeight::MEDIUM)
+                + px(WORD_GAP)
+                <= room - px(2. * SIDE)
+    }
+
+    /// Takes the message to a chat that belongs to no project.
+    fn start_without_project(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(project) = self.scratch_project() {
+            self.move_draft_to(&project, window, cx)
+        }
+    }
+
     /// Opens a blank chat of another project and takes the message along.
     fn move_draft_to(&mut self, project: &ProjectId, window: &mut Window, cx: &mut Context<Self>) {
-        if self.creating {
+        let there = |open: &OpenThread| open.project.id == *project;
+        if self.creating || self.open.as_ref().is_some_and(there) {
             return;
         }
         self.moving_draft = self.open.as_ref().map(|open| open.thread.id.clone());
@@ -210,16 +250,22 @@ impl Workspace {
 
     /// The question over the composer of a blank chat. It fills the space
     /// down to where the composer starts; suggestions float over it.
-    pub(super) fn render_draft_hero(&self, open: &OpenThread) -> AnyElement {
-        let width = f32::from(self.chat_area.get() - self.details_inset());
-        // Zero before the first layout; wide windows are the common case.
-        let one_line = width <= 0. || width >= ONE_LINE_W;
+    pub(super) fn render_draft_hero(
+        &self,
+        open: &OpenThread,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let one_line = self.project_picker.one_line;
         let name: SharedString = open.project.name.clone().into();
         let scratch = self
             .projects
             .iter()
             .any(|entry| entry.scratch && entry.project.id == open.project.id);
-        let size = if one_line { px(30.) } else { px(16.) };
+        let size = px(match (scratch, one_line) {
+            (true, _) => 14.,
+            (false, true) => ASK,
+            (false, false) => 16.,
+        });
         let picker = Combobox::new(&self.project_picker.menu)
             .appearance(false)
             // The name sits in a sentence, not in a field.
@@ -242,7 +288,6 @@ impl Workspace {
                     div()
                         .id("draft-project")
                         .test_support()
-                        .max_w(px(420.))
                         .truncate()
                         .text_size(size)
                         .line_height(relative(1.3))
@@ -256,10 +301,30 @@ impl Workspace {
         let ask = |words: &'static str| {
             div()
                 .flex_none()
-                .text_size(px(30.))
+                .text_size(px(ASK))
                 .line_height(relative(1.3))
                 .child(words)
         };
+        // The line under the question.
+        let below = |line: AnyElement| {
+            h_flex()
+                .h_6()
+                .max_w_full()
+                .justify_center()
+                .text_sm()
+                .child(line)
+        };
+        let without_project = Button::new("draft-without-project")
+            .text()
+            .text_color(cx.theme().muted_foreground)
+            .font_medium()
+            .label("or start without a project")
+            .tooltip_with_action(
+                "New chat without a project",
+                &NewScratchChat,
+                Some(KEY_CONTEXT),
+            )
+            .on_click(cx.listener(|this, _, window, cx| this.start_without_project(window, cx)));
         div()
             .id("draft-hero")
             .test_support()
@@ -267,36 +332,34 @@ impl Workspace {
             .w_full()
             .max_w(self.chat_max_width())
             .h_full()
+            // In a low window the lines never lie over what is above them.
+            .overflow_hidden()
             .pb(px(LIFT + 16.))
-            .px_6()
+            .px(px(SIDE))
             .flex()
             .flex_col()
             .justify_end()
             .items_center()
-            .child(if scratch {
-                v_flex()
-                    .max_w_full()
-                    .items_center()
-                    .gap_2()
-                    .child(ask("What should we work on?"))
-                    .child(div().max_w_full().child(picker))
-                    .into_any_element()
-            } else if one_line {
-                h_flex()
-                    .max_w_full()
-                    .items_center()
-                    .child(ask("What should we build in").mr(px(8.)))
-                    .child(div().min_w_0().child(picker))
-                    .child(ask("?"))
-                    .into_any_element()
-            } else {
-                v_flex()
-                    .max_w_full()
-                    .items_center()
-                    .gap_2()
-                    .child(ask("What should we build?").text_size(px(24.)))
-                    .child(div().max_w_full().child(picker))
-                    .into_any_element()
+            .gap_2()
+            .map(|hero| {
+                let picker = div().min_w_0().max_w_full().child(picker);
+                if scratch {
+                    hero.child(ask("What should we work on?"))
+                        .child(below(picker.into_any_element()))
+                } else if one_line {
+                    hero.child(
+                        h_flex()
+                            .max_w_full()
+                            .child(ask("What should we build in").mr(px(WORD_GAP)))
+                            .child(picker)
+                            .child(ask("?").ml(px(-TRIGGER_END))),
+                    )
+                    .child(below(without_project.into_any_element()))
+                } else {
+                    hero.child(ask("What should we build?"))
+                        .child(picker)
+                        .child(below(without_project.into_any_element()))
+                }
             })
             .into_any_element()
     }
@@ -316,7 +379,7 @@ mod tests {
         let [first, second] = folders.each_ref().map(|folder| {
             let project = engine.add_project(folder.path()).unwrap();
             let thread = engine
-                .create_thread(&project.id, "Blank", Isolation::ProjectRoot)
+                .create_thread(&project.id, UNTITLED, Isolation::ProjectRoot)
                 .unwrap();
             (project.id, thread.id)
         });
@@ -338,14 +401,17 @@ mod tests {
             assert!(w.try_find("draft-hero").is_some());
             workspace.update(app, |ws, cx| {
                 let listed = &ws.project_picker.listed;
-                assert_eq!(listed.len(), 4);
+                assert_eq!(listed.len(), 3);
                 assert_eq!(listed[0].project, Choice::Project(first.0.clone()));
-                assert_eq!(listed[2].project, Choice::NoProject);
-                assert_eq!(listed[3].project, Choice::Add);
+                assert_eq!(listed[2].project, Choice::Add);
                 ws.move_draft_to(&second.0, w, cx);
                 let open = ws.open.as_ref().unwrap();
                 assert_eq!(open.thread.id, second.1);
                 assert_eq!(ws.composer.read(cx).value(), "Fix the login");
+                // The project it is in already takes it nowhere.
+                ws.move_draft_to(&second.0, w, cx);
+                assert!(!ws.creating);
+                assert_eq!(ws.open.as_ref().unwrap().thread.id, second.1);
                 ws.open_thread(&first.1, w, cx);
                 assert!(ws.composer.read(cx).value().is_empty());
             });
