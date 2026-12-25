@@ -39,25 +39,28 @@ impl Engine {
             .max_by_key(|checkpoint| checkpoint.created_at_ms))
     }
 
-    /// The other chats that work in the folder of `thread`. A subagent of this
-    /// chat that has stopped does not count.
+    /// The other chats, of any project, that work in the folder of `thread`:
+    /// in it, in a folder of it or above it, as their folder or as a linked
+    /// repository. A subagent of this chat that has stopped does not count.
     pub(crate) fn folder_peers(&self, thread: &Thread) -> Result<Vec<Thread>> {
         let folder = canonical(&self.workdir(thread)?);
         let mut peers = Vec::new();
-        for other in self.threads(&thread.project_id)? {
-            let stopped_subagent = other.parent_thread_id.as_ref() == Some(&thread.id)
-                && other.forked_from_item_id.is_none()
-                && !matches!(
-                    other.status,
-                    ThreadStatus::Running | ThreadStatus::NeedsApproval
-                );
-            if other.id != thread.id
-                && !stopped_subagent
-                && self
-                    .workdir(&other)
-                    .is_ok_and(|dir| canonical(&dir) == folder)
-            {
-                peers.push(other);
+        for project in self.inner.store.list_projects()? {
+            for other in self.threads(&project.id)? {
+                let stopped_subagent = other.parent_thread_id.as_ref() == Some(&thread.id)
+                    && other.forked_from_item_id.is_none()
+                    && !matches!(
+                        other.status,
+                        ThreadStatus::Running | ThreadStatus::NeedsApproval
+                    );
+                if other.id == thread.id || stopped_subagent {
+                    continue;
+                }
+                let linked = self.thread_repos(&other)?.into_iter().map(|repo| repo.path);
+                let mut dirs = linked.chain([self.workdir(&other)?]).map(|d| canonical(&d));
+                if dirs.any(|dir| dir.starts_with(&folder) || folder.starts_with(&dir)) {
+                    peers.push(other);
+                }
             }
         }
         Ok(peers)

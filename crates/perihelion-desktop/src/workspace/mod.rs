@@ -138,6 +138,7 @@ pub fn init(cx: &mut App) {
 pub fn init_with_settings(settings: &AppSettings, cx: &mut App) {
     crate::command_palette::init(cx);
     thread_find::init(cx);
+    edit_from_here::init(cx);
     render::permission_menu::init(cx);
     clone_jobs::init(cx);
     usage_page::init(cx);

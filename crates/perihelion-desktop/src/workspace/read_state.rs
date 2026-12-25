@@ -3,18 +3,16 @@
 
 use super::*;
 
-const UNSEEN_KEY: &str = "unseen_chats";
+/// One key for each unread chat. `perihelion-store` drops it with the chat.
+const UNREAD_PREFIX: &str = "thread_unread.";
 
 pub(super) fn saved_unseen(engine: &Engine) -> HashSet<ThreadId> {
     engine
         .store()
-        .get_setting(UNSEEN_KEY)
-        .ok()
-        .flatten()
-        .and_then(|raw| serde_json::from_str::<Vec<String>>(&raw).ok())
+        .settings_with_prefix(UNREAD_PREFIX)
         .unwrap_or_default()
         .into_iter()
-        .map(ThreadId::from)
+        .map(|(key, _)| ThreadId::from(key[UNREAD_PREFIX.len()..].to_owned()))
         .collect()
 }
 
@@ -24,11 +22,17 @@ impl Workspace {
         if self.unseen == self.unseen_saved {
             return;
         }
-        let ids: Vec<&ThreadId> = self.unseen.iter().collect();
-        let saved = serde_json::to_string(&ids)
-            .ok()
-            .is_some_and(|raw| self.engine.store().set_setting(UNSEEN_KEY, &raw).is_ok());
-        if saved {
+        let store = self.engine.store();
+        let key = |id: &ThreadId| format!("{UNREAD_PREFIX}{id}");
+        let added = self
+            .unseen
+            .difference(&self.unseen_saved)
+            .all(|id| store.set_setting(&key(id), "1").is_ok());
+        let removed = self
+            .unseen_saved
+            .difference(&self.unseen)
+            .all(|id| store.delete_setting(&key(id)).is_ok());
+        if added && removed {
             self.unseen_saved = self.unseen.clone();
         }
     }
@@ -99,5 +103,8 @@ mod tests {
         .unwrap();
         cx.run_until_parked();
         assert_eq!(saved_unseen(&engine), HashSet::from([ids[0].clone()]));
+        // A deleted chat takes its mark with it.
+        engine.delete_thread(&ids[0], false).unwrap();
+        assert!(saved_unseen(&engine).is_empty());
     }
 }

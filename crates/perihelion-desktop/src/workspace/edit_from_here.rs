@@ -1,8 +1,18 @@
 //! "Edit from here": one dialog, with or without putting the files back.
 
 use super::*;
+use gpui_kit::NoAction;
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::dialog::DialogFooter;
+
+/// Around the dialog's buttons.
+const BUTTONS: &str = "PerihelionEditFromHere";
+
+/// Enter presses the button that has the focus: the dialog's own binding would
+/// close it and leave the button unpressed.
+pub(super) fn init(cx: &mut App) {
+    cx.bind_keys([KeyBinding::new("enter", NoAction, Some(BUTTONS))]);
+}
 
 impl Workspace {
     /// Checks whether the files can go back too, then asks.
@@ -66,24 +76,26 @@ impl Workspace {
                 .title("Edit from here?")
                 .description(note.clone())
                 .footer(
-                    DialogFooter::new()
-                        .child(
-                            Button::new("rewind-cancel")
-                                .outline()
-                                .label("Cancel")
-                                .track_focus(&focus)
-                                .on_click(|_, window, cx| window.close_dialog(cx)),
-                        )
-                        .child(
-                            rewind("rewind-revert-files", "Revert files too", true)
-                                .outline()
-                                .danger()
-                                .disabled(blocker.is_some()),
-                        )
-                        .child(
-                            rewind("rewind-keep-changes", "Revert and keep changes", false)
-                                .primary(),
-                        ),
+                    div().w_full().key_context(BUTTONS).child(
+                        DialogFooter::new()
+                            .child(
+                                Button::new("rewind-cancel")
+                                    .outline()
+                                    .label("Cancel")
+                                    .track_focus(&focus)
+                                    .on_click(|_, window, cx| window.close_dialog(cx)),
+                            )
+                            .child(
+                                rewind("rewind-revert-files", "Revert files too", true)
+                                    .outline()
+                                    .danger()
+                                    .disabled(blocker.is_some()),
+                            )
+                            .child(
+                                rewind("rewind-keep-changes", "Revert and keep changes", false)
+                                    .primary(),
+                            ),
+                    ),
                 )
         });
         // The dialog takes the focus as it opens.
@@ -122,5 +134,46 @@ mod tests {
             assert!(window.try_find("rewind-cancel").is_none());
         })
         .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn enter_presses_the_button_that_has_the_focus(cx: &mut gpui_kit::TestAppContext) {
+        let (owner, window, ids, _dirs) = window_with_chats(cx, &["One"]);
+        // What each button leaves behind, `tabs` moves on from Cancel.
+        let mut entered = |tabs: usize| {
+            cx.update_window(window, |_, window, app| {
+                owner.update(app, |view, cx| {
+                    view.open_thread(&ids[0], window, cx);
+                    // A busy folder refuses a file revert, so the two differ.
+                    let workdir = view.open.as_ref().unwrap().workdir.clone();
+                    view.git_busy.update(cx, |busy, _| busy.insert(workdir));
+                    view.notice = None;
+                    view.ask_edit_from_here(ItemId::generate(), None, window, cx);
+                });
+            })
+            .unwrap();
+            cx.run_until_parked();
+            for _ in 0..tabs {
+                cx.simulate_keystrokes(window, "tab");
+            }
+            let keystroke = gpui_kit::Keystroke::parse("enter").unwrap();
+            let mut visual = gpui_kit::VisualTestContext::from_window(window, cx);
+            visual.simulate_event(gpui_kit::KeyDownEvent {
+                keystroke: keystroke.clone(),
+                is_held: false,
+                prefer_character_input: false,
+            });
+            visual.simulate_event(gpui_kit::KeyUpEvent { keystroke });
+            cx.run_until_parked();
+            cx.update_window(window, |_, window, app| {
+                window.render_frame(app);
+                assert!(window.try_find("rewind-cancel").is_none(), "{tabs}");
+            })
+            .unwrap();
+            cx.update(|app| owner.read(app).notice.clone().unwrap_or_default())
+        };
+        assert_eq!(entered(0), "");
+        assert_eq!(entered(1), ANOTHER_GIT_STEP);
+        assert!(entered(2).starts_with("Couldn't rewind the thread"));
     }
 }

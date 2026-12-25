@@ -171,3 +171,75 @@ fn files_are_only_reverted_in_a_worktree_no_other_chat_uses() {
     assert_eq!(fork.worktree_path, own.worktree_path);
     assert!(blocker(&own).unwrap().contains("another chat"));
 }
+
+#[test]
+fn a_chat_of_another_project_or_folder_keeps_the_files_from_being_reverted() {
+    let fx = Fixture::new();
+    let own = fx.thread("Own worktree", Isolation::Worktree);
+    let workdir = std::path::PathBuf::from(own.worktree_path.clone().unwrap());
+    fx.driver().turn(&own, &fx.a, "only request");
+    let view = fx.engine.thread_view(&own.id).unwrap();
+    let sent = of_kind(&view.items, ItemKind::UserMessage)[0].id.clone();
+    let blocker = || fx.engine.file_rewind_blocker(&own.id, &sent).unwrap();
+    let refused = |what: &str| {
+        assert!(
+            blocker().is_some_and(|why| why.contains("another chat")),
+            "{what}"
+        );
+        std::fs::write(workdir.join("theirs.txt"), "not ours").unwrap();
+        let error = fx.engine.rewind_thread(&own.id, &sent, true).unwrap_err();
+        assert!(
+            error.to_string().contains("another chat"),
+            "{what}: {error}"
+        );
+        assert!(workdir.join("theirs.txt").exists(), "{what}");
+        // Nothing is half done: the chat is not rewound either.
+        let now = fx.engine.thread_view(&own.id).unwrap();
+        assert_eq!(now.items, view.items, "{what}");
+    };
+    assert_eq!(blocker(), None);
+
+    // Another project whose folder is this worktree, or a folder in it.
+    std::fs::create_dir(workdir.join("sub")).unwrap();
+    for (dir, what) in [
+        (workdir.clone(), "same folder"),
+        (workdir.join("sub"), "subfolder"),
+    ] {
+        let project = fx.engine.add_project(&dir).unwrap();
+        let other = fx
+            .engine
+            .create_thread(&project.id, what, Isolation::ProjectRoot)
+            .unwrap();
+        refused(what);
+        fx.engine.delete_thread(&other.id, false).unwrap();
+        fx.engine.remove_project(&project.id).unwrap();
+        assert_eq!(blocker(), None, "{what}");
+    }
+
+    // A chat that has the worktree as a linked repository.
+    let dir = tempfile::tempdir().unwrap();
+    let project = fx.engine.add_project(dir.path()).unwrap();
+    fx.engine.link_repo(&project.id, &workdir).unwrap();
+    fx.engine
+        .create_thread(&project.id, "linked", Isolation::ProjectRoot)
+        .unwrap();
+    refused("linked repository");
+}
+
+#[test]
+fn a_rewind_without_a_checkpoint_changes_nothing() {
+    let fx = Fixture::new();
+    let thread = fx.thread("Pruned", Isolation::Worktree);
+    fx.driver().turn(&thread, &fx.a, "only request");
+    let view = fx.engine.thread_view(&thread.id).unwrap();
+    let sent = of_kind(&view.items, ItemKind::UserMessage)[0].id.clone();
+    let workdir = std::path::PathBuf::from(thread.worktree_path.clone().unwrap());
+    perihelion_git::prune_checkpoints_where(&workdir, 0, |_| true).unwrap();
+
+    let error = fx
+        .engine
+        .rewind_thread(&thread.id, &sent, true)
+        .unwrap_err();
+    assert!(error.to_string().contains("no checkpoint"), "{error}");
+    assert_eq!(fx.engine.thread_view(&thread.id).unwrap().items, view.items);
+}

@@ -70,7 +70,20 @@ pub fn hidden_items(items: &[Item], shown: ToolCallVisibility, running: bool) ->
             .map_or(items.len(), |next| start + 1 + next);
         let turn = &items[start..end];
         let answering = end == items.len() && running;
-        let answer = (!answering).then(|| turn.iter().rposition(said)).flatten();
+        // A turn the next prompt cut short, as a steer does, keeps its words
+        // only when nothing was left to do after them.
+        let cut = end < items.len()
+            && turn
+                .iter()
+                .any(|item| item.kind == ItemKind::RunInterruptResult);
+        let answer = (!answering)
+            .then(|| turn.iter().rposition(said))
+            .flatten()
+            .filter(|&ix| {
+                !cut || !turn[ix + 1..]
+                    .iter()
+                    .any(|item| tool(item.kind) || item.kind == ItemKind::Reasoning)
+            });
         for (ix, item) in turn.iter().enumerate() {
             if said(item) && Some(ix) != answer {
                 hidden[start + ix] = true;
@@ -135,5 +148,27 @@ mod tests {
         // The answer of the running turn waits for its end.
         assert_eq!(of(ToolCallVisibility::Zen, true), [1, 2, 3, 4, 5, 11]);
         assert_eq!(of(ToolCallVisibility::Zen, false), [1, 2, 3, 4, 5]);
+    }
+
+    #[test]
+    fn zen_keeps_only_a_finished_answer_before_a_steer() {
+        use ItemKind::*;
+        use ItemStatus::*;
+        let items = [
+            item(UserMessage, Completed, "go"),
+            item(AssistantMessage, Completed, "Looking."),
+            item(CommandExecution, Failed, "ls"),
+            item(RunInterruptResult, Completed, "stopped"),
+            item(UserMessage, Completed, "look elsewhere"),
+            item(CommandExecution, Completed, "ls"),
+            item(AssistantMessage, Completed, "Here it is."),
+            item(RunInterruptResult, Completed, "stopped"),
+            item(UserMessage, Completed, "thanks"),
+        ];
+        let hidden = hidden_items(&items, ToolCallVisibility::Zen, false);
+        assert!(hidden[1], "words on the way");
+        assert!(!hidden[6], "a finished answer");
+        // The same cut with no prompt after it is a stop: the reader sees how far it got.
+        assert!(!hidden_items(&items[..4], ToolCallVisibility::Zen, false)[1]);
     }
 }

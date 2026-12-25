@@ -72,12 +72,17 @@ impl Rows {
         running: bool,
         expanded: &HashSet<ItemId>,
         shown: ToolCallVisibility,
+        revealed: Option<&ItemId>,
     ) -> Self {
+        let mut hidden = perihelion_engine::hidden_items(items, shown, running);
+        if let Some(at) = revealed.and_then(|id| items.iter().position(|item| item.id == *id)) {
+            hidden[at] = false;
+        }
         let mut rows = Self {
             entries: Vec::new(),
             markers: markers::marker_positions(items),
             bookmarked: Vec::new(),
-            hidden: perihelion_engine::hidden_items(items, shown, running),
+            hidden,
         };
         let prompts: Vec<usize> = (0..items.len())
             .filter(|&i| items[i].kind == ItemKind::UserMessage)
@@ -230,6 +235,7 @@ impl OpenThread {
             self.running.is_some(),
             &self.expanded_runs,
             self.transcript.visibility.get(),
+            self.transcript.revealed.borrow().as_ref(),
         );
         if let Some(reply) = next.folded_under(item) {
             self.expanded_runs.insert(self.items[reply].id.clone());
@@ -243,6 +249,8 @@ type PendingMarkdown = Rc<RefCell<HashMap<usize, WeakEntity<TextViewState>>>>;
 pub(super) struct Index {
     rows: RefCell<Option<Rc<Rows>>>,
     visibility: Cell<ToolCallVisibility>,
+    /// A message shown though the mode leaves it out: the reader jumped to it.
+    revealed: RefCell<Option<ItemId>>,
     dirty_from: Cell<Option<usize>>,
     /// Independent of GPUI layout; a new search always indexes the whole history.
     find_dirty_from: Cell<Option<usize>>,
@@ -265,6 +273,16 @@ impl Index {
     /// Rebuilds the rows when another set of items is to be shown.
     pub fn show(&self, visibility: ToolCallVisibility) {
         if self.visibility.replace(visibility) != visibility {
+            self.revealed.take();
+            self.dirty_from.set(Some(0));
+        }
+    }
+
+    /// Shows `item` whatever the mode, until another is revealed or the mode
+    /// changes.
+    pub fn reveal(&self, item: &ItemId) {
+        if self.revealed.borrow().as_ref() != Some(item) {
+            *self.revealed.borrow_mut() = Some(item.clone());
             self.dirty_from.set(Some(0));
         }
     }
@@ -342,6 +360,7 @@ impl Index {
             open.running.is_some(),
             &open.expanded_runs,
             self.visibility.get(),
+            self.revealed.borrow().as_ref(),
         );
         new.bookmarked = new
             .markers
@@ -437,7 +456,13 @@ mod tests {
             page,
             reply,
         ];
-        let rows = Rows::new(&items, false, &HashSet::new(), ToolCallVisibility::ShowAll);
+        let rows = Rows::new(
+            &items,
+            false,
+            &HashSet::new(),
+            ToolCallVisibility::ShowAll,
+            None,
+        );
         assert_eq!(
             rows.entries,
             [
@@ -973,7 +998,13 @@ mod tests {
         let mut items = vec![item(ItemKind::UserMessage)];
         items.extend((0..10_000).map(|_| item(ItemKind::ToolCall)));
         items.push(item(ItemKind::UserMessage));
-        let rows = Rows::new(&items, false, &HashSet::new(), ToolCallVisibility::ShowAll);
+        let rows = Rows::new(
+            &items,
+            false,
+            &HashSet::new(),
+            ToolCallVisibility::ShowAll,
+            None,
+        );
         assert_eq!(rows.entries.len(), 3);
         assert_eq!(rows.markers, [0, 10_001]);
         assert_eq!(rows.row_for(9_999), 1);
@@ -985,7 +1016,7 @@ mod tests {
     fn completed_expanded_live_and_running_tail_traces_keep_their_steps() {
         let mut items: Vec<_> = (0..3).map(|_| item(ItemKind::Reasoning)).collect();
         let expanded = HashSet::from([items[0].id.clone()]);
-        let rows = Rows::new(&items, false, &expanded, ToolCallVisibility::ShowAll);
+        let rows = Rows::new(&items, false, &expanded, ToolCallVisibility::ShowAll, None);
         assert_eq!(
             rows.entries,
             [
@@ -1000,13 +1031,27 @@ mod tests {
         );
         let live = [Row::Item(0), Row::Item(1), Row::Item(2)];
         assert_eq!(
-            Rows::new(&items, true, &HashSet::new(), ToolCallVisibility::ShowAll).entries,
+            Rows::new(
+                &items,
+                true,
+                &HashSet::new(),
+                ToolCallVisibility::ShowAll,
+                None
+            )
+            .entries,
             live
         );
         items[1].status = ItemStatus::InProgress;
         items.push(item(ItemKind::AssistantMessage));
         assert_eq!(
-            &Rows::new(&items, false, &HashSet::new(), ToolCallVisibility::ShowAll).entries[..3],
+            &Rows::new(
+                &items,
+                false,
+                &HashSet::new(),
+                ToolCallVisibility::ShowAll,
+                None
+            )
+            .entries[..3],
             &live
         );
     }
@@ -1034,7 +1079,13 @@ mod tests {
             Row::Item(4),
             Row::Item(5),
         ];
-        let running = Rows::new(&items, true, &HashSet::new(), ToolCallVisibility::ShowAll);
+        let running = Rows::new(
+            &items,
+            true,
+            &HashSet::new(),
+            ToolCallVisibility::ShowAll,
+            None,
+        );
         assert_eq!(running.entries[..5], first);
         assert_eq!(
             running.entries[5..],
@@ -1050,6 +1101,7 @@ mod tests {
             false,
             &HashSet::from([items[4].id.clone()]),
             ToolCallVisibility::ShowAll,
+            None,
         );
         assert_eq!(opened.row_for(3), 4);
         assert_eq!(opened.folded_under(3), None);
@@ -1064,13 +1116,20 @@ mod tests {
             false,
             &HashSet::new(),
             ToolCallVisibility::ShowAll,
+            None,
         );
         assert_eq!(with_picture.folded_under(6), Some(7));
         assert_eq!(with_picture.folded_under(8), None);
 
         // After a stop the reader sees how far the turn got.
         items.push(item(ItemKind::RunInterruptResult));
-        let stopped = Rows::new(&items, false, &HashSet::new(), ToolCallVisibility::ShowAll);
+        let stopped = Rows::new(
+            &items,
+            false,
+            &HashSet::new(),
+            ToolCallVisibility::ShowAll,
+            None,
+        );
         assert_eq!(stopped.folded_under(6), None);
     }
 
@@ -1152,6 +1211,23 @@ mod tests {
             window.render_frame(app);
             assert_eq!(rows(app).entries.len(), 40);
             assert_eq!(shown(app), 20);
+
+            // A jump to a message the mode leaves out shows it.
+            let source = {
+                let open = workspace.read(app).open.as_ref().unwrap();
+                perihelion_core::ReplyContext::from_source(&open.items[21]).unwrap()
+            };
+            assert!(!rows(app).shows(21));
+            workspace.update(app, |ws, cx| {
+                let target = crate::workspace::scroll::Destination::Message {
+                    thread: thread.id.clone(),
+                    source,
+                };
+                ws.smooth_scroll_to(target, window, cx);
+            });
+            window.render_frame(app);
+            assert!(rows(app).shows(21));
+            assert_eq!(rows(app).entries[rows(app).row_for(21)].item(), 21);
 
             // A hidden call that is running leaves "Thinking" in its place.
             list.set_follow_mode(gpui_kit::FollowMode::Tail);
