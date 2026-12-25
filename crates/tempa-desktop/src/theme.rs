@@ -296,6 +296,7 @@ pub fn apply_fonts(settings: &AppSettings, cx: &mut App) {
         terminal: separate(&settings.terminal_font),
     });
     WORD_WRAP.store(settings.word_wrap, Ordering::Relaxed);
+    crate::math::set_enabled(settings.render_math, cx);
     update_theme(cx, write_fonts);
 }
 
