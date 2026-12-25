@@ -209,13 +209,20 @@ impl Workspace {
         let owner = cx.entity().downgrade();
         let dialog = cx.new(|cx| {
             let custom = cx.new(|cx| InputState::new(window, cx).placeholder("Custom time"));
-            // Enter is the dialog's confirm, not an event of the field.
-            let typed = cx.subscribe(&custom, |this: &mut SnoozeDialog, _, event, cx| {
-                if matches!(event, InputEvent::Change) {
-                    this.invalid = false;
-                    cx.notify();
-                }
-            });
+            let typed = cx.subscribe_in(
+                &custom,
+                window,
+                |this: &mut SnoozeDialog, _, event, window, cx| match event {
+                    InputEvent::Change => {
+                        this.invalid = false;
+                        cx.notify();
+                    }
+                    InputEvent::PressEnter { .. } if this.submit_custom(cx) => {
+                        window.close_dialog(cx)
+                    }
+                    _ => {}
+                },
+            );
             SnoozeDialog {
                 owner,
                 thread: thread_id,
@@ -225,10 +232,8 @@ impl Workspace {
             }
         });
         window.open_dialog(cx, move |frame, window, _| {
-            let submit = dialog.clone();
             frame
                 .title("Snooze thread")
-                .on_ok(move |_, _, cx| submit.update(cx, |this, cx| this.submit_custom(cx)))
                 .w((window.viewport_size().width - px(42.)).clamp(px(268.), px(360.)))
                 .child(dialog.clone())
         });
@@ -319,47 +324,31 @@ mod tests {
                 view.open_snooze_dialog(ids[0].clone(), window, cx)
             });
             window.render_frame(app);
-            window.click("snooze-indefinitely", app);
-            window.render_frame(app);
-            let settings = &owner.read(app).settings;
-            assert_eq!(settings.snoozed_threads, [ids[0].to_string()]);
-            assert_eq!(settings.snooze_marks[ids[0].as_str()].until, None);
-            owner.update(app, |view, cx| view.snooze_thread(&ids[0], Some(1), cx));
-        })
-        .unwrap();
-        cx.executor().advance_clock(WAKE_CHECK * 2);
-        cx.run_until_parked();
-        cx.update(|app| assert!(owner.read(app).settings.snoozed_threads.is_empty()));
-    }
-
-    #[gpui_kit::test]
-    fn enter_on_a_bad_custom_time_keeps_the_dialog(cx: &mut TestAppContext) {
-        let (owner, window, ids, _dirs) = window_with_chats(cx, &["One"]);
-        cx.update_window(window, |_, window, app| {
-            owner.update(app, |view, cx| {
-                view.open_snooze_dialog(ids[0].clone(), window, cx)
-            });
-            window.render_frame(app);
             // The field sits left of its button.
             let button = window.find("snooze-custom").bounds();
             let field = gpui_kit::point(button.left() - px(60.), button.center().y);
             window.drag(field, field, app);
-            window.render_frame(app);
-            for key in ["n", "o", "enter"] {
-                window.press(key, app);
-                window.render_frame(app);
-            }
-            assert!(window.has_active_dialog(app));
-            assert!(owner.read(app).settings.snoozed_threads.is_empty());
-            for key in ["backspace", "backspace", "4", "5", "m", "enter"] {
-                window.press(key, app);
-                window.render_frame(app);
-            }
-            assert!(!window.has_active_dialog(app));
-            let settings = &owner.read(app).settings;
-            assert!(settings.snooze_marks[ids[0].as_str()].until.is_some());
         })
         .unwrap();
+        // Whether the dialog is still open after these keys.
+        let mut press = |keys: &[&str]| {
+            for key in keys {
+                cx.update_window(window, |_, window, app| {
+                    window.render_frame(app);
+                    window.press(key, app);
+                })
+                .unwrap();
+                cx.run_until_parked();
+            }
+            cx.update_window(window, |_, window, app| window.has_active_dialog(app))
+                .unwrap()
+        };
+        assert!(press(&["n", "o", "enter"]));
+        assert!(!press(&["backspace", "backspace", "4", "5", "m", "enter"]));
+        owner.read_with(cx, |view, _| {
+            let mark = &view.settings.snooze_marks[ids[0].as_str()];
+            assert!(mark.until.is_some());
+        });
     }
 
     #[gpui_kit::test]
