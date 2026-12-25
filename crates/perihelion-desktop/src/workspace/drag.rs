@@ -180,6 +180,9 @@ impl Workspace {
             return;
         }
         let before = self.settings.placement(thread_id.as_str());
+        let onward = (list == SidebarList::Settled && !stays)
+            .then(|| self.onward(thread_id, true))
+            .flatten();
         let at = order.iter().position(|id| id == thread_id.as_str());
         let above = at.and_then(|at| order.get(at.checked_sub(1)?));
         let below = at.and_then(|at| order.get(at + 1));
@@ -204,6 +207,9 @@ impl Workspace {
                     self.offer_undo(verb, revert, cx);
                 } else {
                     self.undo.forget(thread_id);
+                }
+                if let Some(onward) = onward {
+                    self.go_onward(onward, cx);
                 }
             }
             Err(error) => self.fail("Couldn't move the thread", error),

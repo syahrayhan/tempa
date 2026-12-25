@@ -93,14 +93,12 @@ impl Workspace {
     /// Sends, then opens the chat listed after this one; after the last, a new one.
     fn send_and_go_to_next(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(open) = &self.open else { return };
-        // Read before sending, which can move this chat in the list.
-        let visible = self.visible_threads();
-        let next = visible
-            .iter()
-            .position(|id| *id == open.thread.id)
-            .and_then(|ix| visible.get(ix + 1))
-            .cloned();
         let source = open.thread.id.clone();
+        // Read before sending, which can move this chat in the list.
+        let next = match self.onward(&source, false) {
+            Some(onward::Onward::Chat(next)) => Some(next),
+            _ => None,
+        };
         if next.is_none() && self.creating {
             self.notice =
                 Some("Another chat is still being created. Send again in a moment.".into());
