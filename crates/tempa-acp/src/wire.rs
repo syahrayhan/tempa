@@ -737,6 +737,24 @@ pub(crate) fn mcp_approval(params: &Value) -> Option<AgentEvent> {
 
 /// Convert the params of a `session/update` notification into events.
 ///
+/// The first prediction of a `prompt_suggestions_update`, or `None` to
+/// withdraw the last one. A lone dash or ellipsis says nothing.
+fn suggested_prompt(update: &Value) -> Option<String> {
+    let text: String = update
+        .pointer("/suggestions/0/prompt")?
+        .as_array()?
+        .iter()
+        .filter_map(block_text)
+        .collect();
+    let text: String = text
+        .trim()
+        .chars()
+        .filter(|c| !c.is_control() || *c == '\n')
+        .take(2000)
+        .collect();
+    text.chars().any(char::is_alphanumeric).then_some(text)
+}
+
 /// Returns an empty list for unknown update kinds and malformed payloads.
 pub(crate) fn session_update_events(params: &Value) -> Vec<AgentEvent> {
     let Ok(UpdateParams { session_id, update }) =
@@ -773,6 +791,10 @@ pub(crate) fn session_update_events(params: &Value) -> Vec<AgentEvent> {
                     commands,
                 }]
             }),
+        "prompt_suggestions_update" => Some(vec![AgentEvent::PromptSuggested {
+            session_id,
+            text: suggested_prompt(&update),
+        }]),
         "agent_thought_chunk" => update
             .get("content")
             .and_then(block_text)
@@ -1512,6 +1534,24 @@ mod tests {
             groups,
             [("a", Some("Group One")), ("b", Some("g2")), ("c", None)]
         );
+    }
+
+    #[test]
+    fn a_prompt_suggestion_is_read_and_withdrawn() {
+        let update = |suggestions: Value| {
+            events(
+                json!({"sessionUpdate": "prompt_suggestions_update", "suggestions": suggestions}),
+            )
+        };
+        let text = |events: Vec<AgentEvent>| match &events[..] {
+            [AgentEvent::PromptSuggested { text, .. }] => text.clone(),
+            other => panic!("{other:?}"),
+        };
+        let one = json!([{"prompt": [{"type": "text", "text": " run the tests\u{7} "}]}]);
+        assert_eq!(text(update(one)).as_deref(), Some("run the tests"));
+        assert_eq!(text(update(json!([]))), None);
+        let nothing = json!([{"prompt": [{"type": "text", "text": "…"}]}]);
+        assert_eq!(text(update(nothing)), None);
     }
 
     #[test]

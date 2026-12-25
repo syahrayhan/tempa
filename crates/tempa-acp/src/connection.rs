@@ -92,6 +92,9 @@ pub struct ClientOptions {
     /// The agent is to be started with its own rules for asking first. The
     /// engine adds them; the connection only remembers it.
     pub asks_first: bool,
+    /// Ask for the next message the user is likely to write, which an agent
+    /// that predicts one then sends after a turn.
+    pub prompt_suggestions: bool,
 }
 
 impl Default for ClientOptions {
@@ -104,6 +107,7 @@ impl Default for ClientOptions {
             extra_roots: Vec::new(),
             assistant_images: false,
             asks_first: false,
+            prompt_suggestions: false,
         }
     }
 }
@@ -1190,7 +1194,7 @@ impl AgentConnection {
         }
 
         let (done_tx, done_rx) = mpsc::channel();
-        let params = json!({
+        let mut params = json!({
             "protocolVersion": PROTOCOL_VERSION,
             "clientCapabilities": {
                 "fs": {
@@ -1204,6 +1208,10 @@ impl AgentConnection {
             },
             "clientInfo": {"name": options.client_name, "version": options.client_version},
         });
+        // ACP forbids `prompt_suggestions_update` to a client without this.
+        if options.prompt_suggestions {
+            params["clientCapabilities"]["session"] = json!({"promptSuggestions": {}});
+        }
         // A program that exits at once can close its stdin before the
         // request goes out; that is the same failure as no answer.
         core.send_request("initialize", params, Pending::Initialize(done_tx))

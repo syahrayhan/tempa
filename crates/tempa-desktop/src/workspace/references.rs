@@ -6,7 +6,7 @@ use tempa_engine::{ChatExcerpt, ChatReferencePreview, REFERENCE_DIVIDER};
 
 const MAX_REFERENCES: usize = 3;
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(super) struct ChatReference {
     source: ThreadId,
     title: String,
