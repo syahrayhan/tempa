@@ -124,10 +124,14 @@ const GITHUB_READ: &str = "query($owner: String!, $name: String!, $number: Int!)
     id reactionGroups { content viewerHasReacted reactors { totalCount } } \
     comments(first: 100) { nodes { id reactionGroups { content viewerHasReacted reactors { totalCount } } } } } } }";
 
-const GITLAB_READ: &str = "query($fullPath: ID!, $iid: String!) { currentUser { username } \
+const GITLAB_READ: &str = "query($fullPath: ID!, $iid: String!, $after: String) { currentUser { username } \
     project(fullPath: $fullPath) { issue(iid: $iid) { id \
     awardEmoji { nodes { name user { username } } } \
-    notes(first: 100) { nodes { id awardEmoji { nodes { name user { username } } } } } } } }";
+    notes(first: 100, after: $after) { pageInfo { hasNextPage endCursor } \
+    nodes { id awardEmoji { nodes { name user { username } } } } } } } }";
+
+/// shortcut: 1,000 notes of one GitLab issue; raise it if a busier one turns up.
+const PAGES: usize = 10;
 
 fn list(value: &Value) -> impl Iterator<Item = &Value> {
     value["nodes"].as_array().into_iter().flatten()
@@ -213,7 +217,26 @@ fn parse(host: PrHost, reply: &Value) -> Result<IssueReactions> {
     })
 }
 
-/// The reactions of issue `number` of `repo` and of its first 100 comments.
+/// Reads with `read` until there is no next page, given each time where the last one ended.
+fn paged(
+    host: PrHost,
+    mut read: impl FnMut(Option<&str>) -> Result<Value>,
+) -> Result<IssueReactions> {
+    let mut reply = read(None)?;
+    let mut all = parse(host, &reply)?;
+    for _ in 1..PAGES {
+        let page = &reply["data"]["project"]["issue"]["notes"]["pageInfo"];
+        let (true, Some(after)) = (page["hasNextPage"] == true, page["endCursor"].as_str()) else {
+            break;
+        };
+        reply = read(Some(&after.to_owned()))?;
+        all.comments.extend(parse(host, &reply)?.comments);
+    }
+    Ok(all)
+}
+
+/// The reactions of issue `number` of `repo` and of its comments: the first 100 on GitHub,
+/// those among the first 1,000 notes on GitLab.
 pub fn issue_reactions(dir: &Path, repo: &RepoId, number: u64) -> Result<IssueReactions> {
     let dir = &absolute(dir)?;
     let hostname = ["api", "--hostname", &repo.domain, "graphql"];
@@ -249,8 +272,14 @@ pub fn issue_reactions(dir: &Path, repo: &RepoId, number: u64) -> Result<IssueRe
         .into_iter()
         .chain(variables.iter().map(String::as_str))
         .collect();
-    let reply = parse_json(&read_cli(dir, program, &args, number)?)?;
-    parse(repo.host, &reply)
+    paged(repo.host, |after| {
+        let after = after.map(|after| format!("after={after}"));
+        let mut args = args.clone();
+        if let Some(after) = &after {
+            args.extend(["-f", after]);
+        }
+        parse_json(&read_cli(dir, program, &args, number)?)
+    })
 }
 
 /// The call that adds or removes the reader's reaction on the issue or comment `id` names.
@@ -354,6 +383,26 @@ mod tests {
         for content in Reaction::ALL {
             assert_eq!(content.row().0, content);
         }
+    }
+
+    #[test]
+    fn gitlab_notes_past_the_first_page_have_reactions_too() {
+        let page = |note: u64, next: Option<&str>| {
+            json!({"data": {"project": {"issue": {"id": "gid://gitlab/Issue/1",
+                "notes": {"pageInfo": {"hasNextPage": next.is_some(), "endCursor": next},
+                          "nodes": [{"id": format!("gid://gitlab/Note/{note}")}]}}}}})
+        };
+        let mut asked = Vec::new();
+        let read = paged(PrHost::GitLab, |after| {
+            asked.push(after.map(str::to_owned));
+            Ok(match after {
+                None => page(1, Some("c1")),
+                _ => page(2, None),
+            })
+        })
+        .unwrap();
+        assert_eq!(asked, [None, Some("c1".to_owned())]);
+        assert_eq!(read.comments.keys().collect::<Vec<_>>(), ["1", "2"]);
     }
 
     #[test]
