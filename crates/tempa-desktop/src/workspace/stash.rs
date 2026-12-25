@@ -167,7 +167,11 @@ impl Workspace {
         let prompt = StashedPrompt {
             project: open.project.name.clone(),
             thread: Some(thread.clone()),
-            draft: drafts::saved_form(&thread, &draft),
+            // The stash keeps every reference beside the draft, quoted ones too.
+            draft: tempa_engine::SavedComposerDraft {
+                references: Vec::new(),
+                ..drafts::saved_form(&thread, &draft)
+            },
             references: draft
                 .references
                 .iter()

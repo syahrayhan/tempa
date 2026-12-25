@@ -10,6 +10,9 @@ const MAX_REFERENCES: usize = 3;
 pub(super) const THREAD_LINK: &str = "tempa://thread/";
 /// Chats attached without quotes, for the agent to read.
 const MAX_POINTERS: usize = 20;
+const OTHER_PROJECT: &str =
+    "Turn on Share chat history with agents to reference a chat of another project.";
+const GONE: &str = "A referenced thread was removed, so it was left out of the message.";
 
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(super) struct ChatReference {
@@ -20,6 +23,13 @@ pub(super) struct ChatReference {
     /// Set for a pull request, whose address is then `source`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pull: Option<PullPick>,
+}
+
+impl ChatReference {
+    /// Whether it holds no quoted text, and so may be kept with a saved draft.
+    pub(super) fn is_pointer(&self) -> bool {
+        self.messages.is_empty()
+    }
 }
 
 pub(super) struct ReferencePicker {
@@ -91,10 +101,7 @@ impl Workspace {
         if !self.settings.share_chats_with_agents {
             let destination = open.thread.id.clone();
             let Ok(Some(preview)) = self.engine.chat_reference_preview(source, &destination) else {
-                self.notice = Some(
-                    "Turn on Share chat history with agents to reference a chat of another project."
-                        .into(),
-                );
+                self.notice = Some(OTHER_PROJECT.into());
                 cx.notify();
                 return false;
             };
@@ -118,6 +125,7 @@ impl Workspace {
                 messages: Vec::new(),
                 pull: None,
             });
+            self.schedule_composer_draft_save(cx);
         }
         cx.notify();
         true
@@ -136,9 +144,49 @@ impl Workspace {
                 messages: Vec::new(),
                 pull: Some(pull),
             });
+            self.schedule_composer_draft_save(cx);
         }
         cx.notify();
         true
+    }
+
+    /// Drops the chips of this chat itself, of chats that are gone and of those it may no
+    /// longer name, as when a draft comes back.
+    pub(super) fn drop_unusable_references(&mut self, cx: &mut Context<Self>) {
+        let Some(open) = &self.open else { return };
+        let (id, project) = (open.thread.id.clone(), open.project.id.clone());
+        let mut notice = None;
+        self.attached_references.retain(|reference| {
+            if reference.pull.is_some() {
+                return true;
+            }
+            if reference.source == id {
+                return false;
+            }
+            // Picked quotes are a copy: they outlive the chat.
+            if !reference.is_pointer() {
+                return true;
+            }
+            match self.engine.store().get_thread(&reference.source) {
+                Ok(Some(thread)) => {
+                    let allowed =
+                        self.settings.share_chats_with_agents || thread.project_id == project;
+                    if !allowed {
+                        notice = Some(OTHER_PROJECT);
+                    }
+                    allowed
+                }
+                Ok(None) => {
+                    notice = Some(GONE);
+                    false
+                }
+                Err(_) => true,
+            }
+        });
+        if let Some(notice) = notice {
+            self.notice = Some(notice.into());
+            cx.notify();
+        }
     }
 
     pub(super) fn paste_chat_reference(&mut self, text: &str, cx: &mut Context<Self>) -> bool {
@@ -194,6 +242,7 @@ impl Workspace {
             self.attached_references.push(reference);
         }
         self.reference_picker = None;
+        self.schedule_composer_draft_save(cx);
         cx.notify();
     }
 
@@ -283,6 +332,7 @@ impl Workspace {
                                         if ix < this.attached_references.len() {
                                             this.attached_references.remove(ix);
                                         }
+                                        this.schedule_composer_draft_save(cx);
                                         cx.notify();
                                     })),
                                 )
@@ -606,6 +656,70 @@ mod tests {
                 assert!(original.references.is_empty());
                 ws.open_thread(&b.id, w, cx);
                 assert_eq!(ws.current_draft(cx), draft);
+            });
+        })
+        .unwrap();
+    }
+
+    fn pull(number: u64, url: &str) -> PullPick {
+        PullPick {
+            number,
+            url: url.into(),
+            title: format!("Pull {number}"),
+            state: "OPEN".into(),
+            draft: false,
+            head: "topic".into(),
+            base: "main".into(),
+        }
+    }
+
+    #[gpui_kit::test]
+    fn picked_references_come_back_with_a_saved_draft(cx: &mut gpui_kit::TestAppContext) {
+        let (view, window, ids, _dirs) =
+            super::super::shortcuts::tests::window_with_chats(cx, &["One", "Two"]);
+        cx.update_window(window, |_, w, app| {
+            view.update(app, |view, cx| {
+                for on in [&mut view.settings] {
+                    on.recover_composer_drafts = true;
+                    on.share_chats_with_agents = true;
+                }
+                view.engine
+                    .update_settings(|s| s.recover_composer_drafts = true)
+                    .unwrap();
+                view.open_thread(&ids[0], w, cx);
+                assert!(view.reference_chat(&ids[1], cx));
+                assert!(view.reference_pull(pull(7, "https://github.com/up/r/pull/7"), cx));
+                // Picked quotes stay in memory only.
+                let mut quoted = view.attached_references[0].clone();
+                quoted.source = ThreadId::generate();
+                quoted.messages = vec![ChatExcerpt {
+                    kind: ItemKind::UserMessage,
+                    text: "secret quote".into(),
+                    truncated: false,
+                }];
+                view.attached_references.push(quoted);
+                view.flush_composer_draft(cx);
+                let saved = view.restore_composer_draft(&ids[0], &[]);
+                assert!(!saved.is_empty(), "chips alone are a draft");
+                assert_eq!(saved.references, view.attached_references[..2]);
+
+                view.spare_drafts
+                    .entry(ids[0].clone())
+                    .or_default()
+                    .push_back(saved.clone());
+                view.persist_spare_drafts(&ids[0]);
+                let spares = view.engine.store().spare_composer_drafts(&ids[0]).unwrap();
+                assert_eq!(spares[0].references.len(), 2);
+
+                view.engine.delete_thread(&ids[1], false).unwrap();
+                view.apply_composer_draft(saved.clone(), false, w, cx);
+                assert_eq!(view.attached_references, saved.references[1..]);
+                assert_eq!(view.notice.as_deref(), Some(GONE));
+
+                let mut own = saved.clone();
+                own.references[0].source = ids[0].clone();
+                view.apply_composer_draft(own, false, w, cx);
+                assert_eq!(view.attached_references, saved.references[1..]);
             });
         })
         .unwrap();

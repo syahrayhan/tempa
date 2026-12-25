@@ -124,25 +124,42 @@ impl Workspace {
                 })
                 .await;
             let _ = this.update(cx, |this, cx| {
-                if this.pulls.dir != dir {
-                    return;
+                if this.pulls.dir == dir {
+                    this.pulls_read(read, cx);
                 }
-                this.pulls.loading = false;
-                this.pulls.read_at = Some(Instant::now());
-                this.pulls.asked.clear();
-                match read {
-                    Ok((repo, list)) => {
-                        this.pulls.repo = Some(repo);
-                        this.pulls.list = list;
-                        this.pulls.error = None;
-                        this.look_up_pulls(cx);
-                    }
-                    Err(error) => this.pulls.error = Some(error),
-                }
-                cx.notify();
             });
         })
         .detach();
+    }
+
+    /// Takes what a read of the open checkout came back with.
+    fn pulls_read(
+        &mut self,
+        read: Result<(RepoId, Vec<PullPick>), PullError>,
+        cx: &mut Context<Self>,
+    ) {
+        match read {
+            Ok((repo, list)) => {
+                self.pulls.repo = Some(repo);
+                self.pulls.list = list;
+                self.pulls.error = None;
+                self.pulls.asked.clear();
+                self.pulls.loading = false;
+                self.pulls.read_at = Some(Instant::now());
+                self.look_up_pulls(cx);
+            }
+            // The repository or the account may have changed: nothing read before stays,
+            // and a running search goes with it.
+            Err(error) => {
+                self.pulls = PullMentions {
+                    dir: std::mem::take(&mut self.pulls.dir),
+                    error: Some(error),
+                    read_at: Some(Instant::now()),
+                    ..PullMentions::default()
+                };
+            }
+        }
+        cx.notify();
     }
 
     /// Asks the host for the typed number or words, for what is older than the recent ones.
@@ -360,5 +377,32 @@ mod tests {
             );
             assert!(!prompt.contains("read_chat"), "{prompt}");
         });
+    }
+
+    #[gpui_kit::test]
+    fn a_failed_read_drops_what_was_read_before(cx: &mut TestAppContext) {
+        let (view, window, ids, _dirs) = window_with_chats(cx, &["One"]);
+        cx.update_window(window, |_, w, app| {
+            view.update(app, |view, cx| {
+                view.open_thread(&ids[0], w, cx);
+                view.pulls.dir = view.open.as_ref().unwrap().workdir.clone();
+                let repo = ItemRef::parse("https://github.com/up/r/pull/1")
+                    .unwrap()
+                    .repo;
+                for (error, says) in [
+                    (PullError::Unavailable, "not available"),
+                    (PullError::SignedOut, "Sign in"),
+                    (PullError::Failed, "could not be read"),
+                ] {
+                    view.pulls_read(Ok((repo.clone(), vec![pull(9, "Newest")])), cx);
+                    assert_eq!(view.pull_rows("").len(), 1);
+                    view.pulls_read(Err(error), cx);
+                    assert!(view.pulls.repo.is_none() && view.pulls.list.is_empty());
+                    assert!(view.pull_rows("").is_empty());
+                    assert!(view.no_pulls("").contains(says), "{error:?}");
+                }
+            });
+        })
+        .unwrap();
     }
 }

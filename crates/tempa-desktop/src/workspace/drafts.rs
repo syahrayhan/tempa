@@ -78,7 +78,8 @@ impl TurnMessage {
 }
 
 /// What of a draft may cross a restart, its files aside: editable text, the
-/// quote and the review comments. Chat references and send intent stay in RAM.
+/// quote, the review comments and the chips without quoted text. Quoted chat excerpts and
+/// send intent stay in RAM.
 pub(super) fn saved_form(id: &ThreadId, draft: &ComposerDraft) -> SavedComposerDraft {
     let json = |comments: &[ReviewComment]| {
         comments
@@ -96,6 +97,12 @@ pub(super) fn saved_form(id: &ThreadId, draft: &ComposerDraft) -> SavedComposerD
         comments: json(&draft.comments),
         comment_boxes: json(&draft.boxes),
         files: Vec::new(),
+        references: draft
+            .references
+            .iter()
+            .filter(|reference| reference.is_pointer())
+            .filter_map(|reference| serde_json::to_value(reference).ok())
+            .collect(),
     }
 }
 
@@ -126,6 +133,15 @@ pub(super) fn revive_draft(
     ComposerDraft {
         text: saved.text,
         reply,
+        references: saved
+            .references
+            .into_iter()
+            .filter_map(|value| {
+                serde_json::from_value(value)
+                    .inspect_err(|_| log::warn!("couldn't read a saved reference"))
+                    .ok()
+            })
+            .collect(),
         comments: comments(saved.comments),
         boxes: comments(saved.comment_boxes),
         ..ComposerDraft::default()
@@ -474,6 +490,7 @@ impl Workspace {
         self.attached_files = draft.files;
         self.attachment_origins = draft.attachment_origins;
         self.attached_references = draft.references;
+        self.drop_unusable_references(cx);
         self.reply_draft = draft.reply.filter(|reply| {
             self.open
                 .as_ref()
