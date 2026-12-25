@@ -293,6 +293,7 @@ impl Workspace {
             .iter()
             .filter(|choice| {
                 !choice.offline
+                    && choice.enabled
                     && self.has_sign_in(choice)
                     && (choice.available || choice.account.is_some())
             })

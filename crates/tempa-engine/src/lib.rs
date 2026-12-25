@@ -149,7 +149,7 @@ pub use devices::{
     AndroidSdk, DEVICE_HUB_PACKAGE, DEVICE_HUB_VERSION, Device, Devices, Env as DeviceEnv,
     HostReport, HubAccess, Listing, Platform, ToolVersions, clear_screenshot_files,
 };
-pub use engine::{AgentChoice, Engine, StorageStats};
+pub use engine::{AgentChoice, Engine, StorageStats, disabled_message};
 pub use error::{Error, Result};
 pub use file_copy::copy_file_over;
 pub use file_link::{FileLink, is_web_link, parse_file_link};
@@ -200,9 +200,10 @@ pub use scratch::SCRATCH_PROJECT_NAME;
 pub use settings::{
     AppSettings, BrowserAppearance, BrowserLinkTarget, BrowserSearchEngine, CustomProviderConfig,
     CustomThemeColors, DiffColors, DiffLayout, DiffView, DiffViewScope, FileViewSettings,
-    InteractionMode, McpServerConfig, PowerProfile, ProjectOrder, ProviderOverride, QuitShortcut,
-    RuntimeMode, SendShortcut, SettleMark, StreamingMode, WORKFLOW_ARGS, WorkflowConfig,
-    is_settled, match_workflow, merge_settings, normalize_trigger, workflows_matching,
+    InstanceSettings, InteractionMode, McpServerConfig, PowerProfile, ProjectOrder,
+    ProviderOverride, QuitShortcut, RuntimeMode, SendShortcut, SettleMark, StreamingMode,
+    WORKFLOW_ARGS, WorkflowConfig, is_settled, match_workflow, merge_settings, normalize_trigger,
+    workflows_matching,
 };
 pub use ship::{
     MAX_CONFLICT_ROUNDS, MAX_FEEDBACK_ROUNDS, MAX_SHIP_FIXES, ShipState, ShipStep, waits_on_checks,

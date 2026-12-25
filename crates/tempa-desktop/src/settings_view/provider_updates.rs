@@ -55,6 +55,7 @@ impl Default for ReleaseChecks {
 impl SettingsView {
     fn release_path(&self, id: &str) -> Option<PathBuf> {
         if self.sign_in_only
+            || self.settings.is_off(id)
             || self.binary_override(id).is_some()
             || self.custom_providers.iter().any(|p| p.id == id)
         {

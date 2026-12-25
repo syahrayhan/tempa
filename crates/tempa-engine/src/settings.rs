@@ -410,6 +410,14 @@ pub fn workflows_matching<'a>(
         .collect()
 }
 
+/// What only one instance has, by provider scope.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct InstanceSettings {
+    /// Switched off: not offered, probed or updated. What it has stays.
+    pub off: bool,
+}
+
 /// Overrides the launch of a built-in provider.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProviderOverride {
@@ -719,6 +727,8 @@ pub struct AppSettings {
     pub provider_overrides: Vec<ProviderOverride>,
     /// Environment variables per provider id; see [`Engine::set_provider_env`].
     pub provider_env: BTreeMap<String, Vec<crate::EnvVar>>,
+    /// Per provider scope; see [`Engine::set_instance`].
+    pub instances: BTreeMap<String, InstanceSettings>,
     /// Model ids the user added per provider id.
     pub custom_models: BTreeMap<String, Vec<String>>,
     /// Tokens at which Claude compacts a conversation by itself; `None` keeps
@@ -840,6 +850,7 @@ impl Default for AppSettings {
             cleanup: Default::default(),
             provider_overrides: Vec::new(),
             provider_env: BTreeMap::new(),
+            instances: BTreeMap::new(),
             custom_models: BTreeMap::new(),
             claude_auto_compact_window: None,
             hidden_skills: Vec::new(),
@@ -1094,6 +1105,35 @@ impl Engine {
                 });
             }
         })
+    }
+
+    /// Changes what only the instance `scope` has.
+    pub fn set_instance(
+        &self,
+        scope: &str,
+        change: impl FnOnce(&mut InstanceSettings),
+    ) -> Result<AppSettings> {
+        self.update_provider_settings(scope, |s| {
+            let mut instance = s.instances.remove(scope).unwrap_or_default();
+            change(&mut instance);
+            if instance != InstanceSettings::default() {
+                s.instances.insert(scope.to_owned(), instance);
+            }
+        })
+    }
+
+    /// Switches the instance `scope` on or off.
+    pub fn set_instance_enabled(&self, scope: &str, on: bool) -> Result<AppSettings> {
+        let saved = self.set_instance(scope, |instance| instance.off = !on)?;
+        // An added agent can also be off in its own entry.
+        if on {
+            self.update_custom_providers(|list| {
+                for provider in list.iter_mut().filter(|p| p.id == scope) {
+                    provider.enabled = true;
+                }
+            })?;
+        }
+        Ok(saved)
     }
 
     /// Adds `model_key` to the favorite models, or removes it when present.

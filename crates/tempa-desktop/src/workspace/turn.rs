@@ -241,6 +241,11 @@ impl Workspace {
             cx.notify();
             return false;
         }
+        if !choice.enabled {
+            self.notice = Some(tempa_engine::disabled_message(&choice.label).into());
+            cx.notify();
+            return false;
+        }
         if !choice.available {
             self.notice = Some(
                 format!(

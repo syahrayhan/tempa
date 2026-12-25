@@ -288,6 +288,11 @@ impl Workspace {
         let Some(choice) = supported.or_else(|| self.agents.get(self.agent_ix).cloned()) else {
             return false;
         };
+        if !choice.enabled {
+            self.notice = Some(tempa_engine::disabled_message(&choice.label).into());
+            cx.notify();
+            return false;
+        }
         if !choice.available || choice.needs_account {
             self.notice = Some(
                 format!(

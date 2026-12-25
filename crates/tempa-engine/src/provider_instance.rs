@@ -31,6 +31,11 @@ pub fn scope_provider(scope: &str) -> &str {
 /// An instance (a provider's scope, see [`tempa_core::provider_scope`]) uses
 /// its own value where it has one, and its provider's otherwise.
 impl AppSettings {
+    /// Whether the instance `scope` is switched off.
+    pub fn is_off(&self, scope: &str) -> bool {
+        self.instances.get(scope).is_some_and(|i| i.off)
+    }
+
     /// The binary path and arguments `scope` starts with.
     pub fn override_of(&self, scope: &str) -> Option<&ProviderOverride> {
         let of = |id: &str| self.provider_overrides.iter().find(|o| o.provider_id == id);
@@ -318,6 +323,7 @@ impl Engine {
         let mut settings = self.settings()?;
         settings.provider_env.remove(instance);
         settings.custom_models.remove(instance);
+        settings.instances.remove(instance);
         settings
             .provider_overrides
             .retain(|o| o.provider_id != instance);
@@ -336,6 +342,7 @@ impl Engine {
         let mut settings = self.settings()?;
         settings.provider_env.remove(provider);
         settings.custom_models.remove(provider);
+        settings.instances.remove(provider);
         self.write_settings(&settings)?;
         Ok(write)
     }
@@ -506,6 +513,31 @@ mod tests {
             expected.map(|(name, value)| (name.to_owned(), value.to_owned()))
         );
         assert_eq!(engine.fake_secret_count(), 1);
+    }
+
+    #[test]
+    fn an_instance_that_is_off_is_not_offered_or_started_and_keeps_what_it_has() {
+        let (dir, engine) = engine();
+        engine
+            .set_custom_models("codex", vec!["mine".into()])
+            .unwrap();
+        let before = codex(&engine);
+        engine.set_instance_enabled("codex", false).unwrap();
+        let off = codex(&engine);
+        assert!(!off.enabled && !off.available);
+        // The choice read before the switch is refused too.
+        let error = engine.connect(&before, dir.path()).err().unwrap();
+        assert!(error.to_string().contains("is disabled"), "{error}");
+        let settings = engine.settings().unwrap();
+        assert_eq!(settings.custom_models_of("codex"), ["mine"]);
+
+        engine.set_instance_enabled("codex", true).unwrap();
+        assert!(codex(&engine).enabled);
+        assert!(engine.settings().unwrap().instances.is_empty());
+
+        // Settings saved before the switch existed load as switched on.
+        let old: AppSettings = serde_json::from_str("{}").unwrap();
+        assert!(!old.is_off("codex"));
     }
 
     #[test]

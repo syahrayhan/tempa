@@ -20,7 +20,7 @@ impl LiveQuota {
     /// metadata only, before opening the connection for this explicit account.
     pub(super) fn bind(choice: &AgentChoice, engine: &Engine) -> Option<Self> {
         let account = choice.account.as_ref()?;
-        if choice.provider != account.provider_id || choice.needs_account {
+        if choice.provider != account.provider_id || choice.needs_account || !choice.enabled {
             return None;
         }
         let mut official = tempa_acp::presets()

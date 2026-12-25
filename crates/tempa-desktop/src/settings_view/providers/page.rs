@@ -7,7 +7,7 @@ use std::{
     rc::Rc,
 };
 
-use gpui_kit::component::{ActiveTheme as _, ElementExt as _};
+use gpui_kit::component::{ActiveTheme as _, ElementExt as _, switch::Switch};
 use gpui_kit::{App, FocusHandle, KeyDownEvent, ScrollHandle, StatefulInteractiveElement as _};
 
 use super::super::provider_instance::ProviderInstancePanel;
@@ -297,6 +297,9 @@ impl SettingsView {
         if agent.offline {
             return say(Tone::Neutral, "Works offline");
         }
+        if !agent.enabled {
+            return say(Tone::Neutral, "Disabled");
+        }
         if facts.unavailable {
             return say(Tone::Neutral, "Not installed");
         }
@@ -471,6 +474,38 @@ impl SettingsView {
             )
     }
 
+    /// The row's switch: off keeps the instance out of every picker.
+    fn enable_switch(&self, agent: &AgentChoice, cx: &mut Context<Self>) -> AnyElement {
+        let scope = agent.provider_scope();
+        let provider = agent.provider.clone();
+        Switch::new(SharedString::from(format!("provider-enable-{}", agent.id)))
+            .accessibility_label(format!("Enable {}", display_name(agent)))
+            .checked(agent.enabled)
+            .on_click(cx.listener(move |this, on: &bool, _, cx| {
+                this.set_enabled(&scope, &provider, *on, cx)
+            }))
+            .into_any_element()
+    }
+
+    fn set_enabled(&mut self, scope: &str, provider: &str, on: bool, cx: &mut Context<Self>) {
+        match self.engine.set_instance_enabled(scope, on) {
+            Ok(_) => {
+                self.notice = None;
+                self.custom_providers = self.engine.custom_providers().unwrap_or_default();
+                self.adopt_instances(cx);
+                self.refresh_agents();
+                if on {
+                    self.probe_provider(provider, cx);
+                }
+                cx.emit(SettingsEvent::ProvidersChanged);
+            }
+            Err(error) => {
+                self.notice = Some(format!("Couldn't switch the provider: {error}").into());
+            }
+        }
+        cx.notify();
+    }
+
     /// A click leaves the keyboard on the row, so the arrows work from there.
     fn pick_row(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
         self.page.pick(id.to_owned());
@@ -508,10 +543,14 @@ impl SettingsView {
     }
 
     fn render_provider_list(&self, shown: &str, look: &Look, cx: &mut Context<Self>) -> AnyElement {
-        let mut rows: Vec<Button> = self
+        let mut rows: Vec<(Button, Option<AnyElement>)> = self
             .listed()
             .into_iter()
-            .map(|agent| self.render_list_row(agent, agent.id == shown, look, cx))
+            .map(|agent| {
+                let row = self.render_list_row(agent, agent.id == shown, look, cx);
+                let switch = (!agent.offline).then(|| self.enable_switch(agent, cx));
+                (row, switch)
+            })
             .collect();
         let add = Button::new(ADD)
             .ghost()
@@ -535,7 +574,7 @@ impl SettingsView {
                     .child(Icon::new(IconName::Plus).small())
                     .child(div().text_sm().child("Add provider")),
             );
-        rows.push(add);
+        rows.push((add, None));
         let border = look.border;
         // The card clips to its box, not to its corners: the fills round themselves.
         let corner = look.radius - px(1.);
@@ -577,7 +616,7 @@ impl SettingsView {
                 this.move_row(down, window, cx);
                 cx.stop_propagation();
             }))
-            .children(rows.into_iter().enumerate().map(|(ix, row)| {
+            .children(rows.into_iter().enumerate().map(|(ix, (row, switch))| {
                 let row = row.when(ix == 0, |row| {
                     row.rounded_tl(corner)
                         .when(narrow, |row| row.rounded_tr(corner))
@@ -589,7 +628,15 @@ impl SettingsView {
                 div()
                     .flex_none()
                     .when(ix > 0, |d| d.border_t_1().border_color(border))
-                    .child(row)
+                    .child(
+                        h_flex()
+                            .w_full()
+                            .items_center()
+                            .child(div().flex_1().min_w_0().child(row))
+                            .when_some(switch, |line, switch| {
+                                line.child(div().flex_none().pr_3().child(switch))
+                            }),
+                    )
                     .when_some(target, |d, target| {
                         d.on_prepaint(move |bounds, window, _| target.reach(bounds, window))
                     })
@@ -1226,6 +1273,23 @@ mod tests {
             assert!(w.find("provider-row-opencode").visible());
             assert!(w.find(ADD).visible());
         });
+    }
+
+    #[gpui_kit::test]
+    fn the_rows_switch_disables_the_provider_and_brings_it_back(cx: &mut TestAppContext) {
+        let (_data, view, window) = page(1280., cx);
+        let status = |cx: &mut TestAppContext| {
+            cx.update(|app| {
+                let this = view.read(app);
+                let agent = this.agents.iter().find(|a| a.id == "codex").unwrap();
+                this.row_status(agent, &this.agent_facts(agent)).1
+            })
+        };
+        frame(window, cx, |w, app| w.click("provider-enable-codex", app));
+        assert_eq!(status(cx), "Disabled");
+        cx.update(|app| assert!(view.read(app).engine.settings().unwrap().is_off("codex")));
+        frame(window, cx, |w, app| w.click("provider-enable-codex", app));
+        cx.update(|app| assert!(!view.read(app).engine.settings().unwrap().is_off("codex")));
     }
 
     #[gpui_kit::test]

@@ -470,6 +470,7 @@ impl SettingsView {
                     s.provider_overrides.clone_from(&saved.provider_overrides);
                     s.provider_env.clone_from(&saved.provider_env);
                     s.custom_models.clone_from(&saved.custom_models);
+                    s.instances.clone_from(&saved.instances);
                 },
                 cx,
             );
@@ -631,6 +632,10 @@ impl SettingsView {
         else {
             return;
         };
+        // Nothing asks an instance that is off.
+        if self.settings.is_off(&target.scope()) {
+            return;
+        }
         let binary = self.binary_override(&target.scope());
         let key = target.key();
         self.usage.close_if(&key);
@@ -649,6 +654,7 @@ impl SettingsView {
         let cli_only = target.account.is_none() && is_managed_provider(&target.provider);
         let probed_account = target.account.clone();
         let provider = target.provider.clone();
+        let scope = target.scope();
         let supported_named =
             probed_account.is_some() && supported_named_provider(&target.provider);
         let override_set = supported_named && self.named_override(&target.scope());
@@ -698,6 +704,12 @@ impl SettingsView {
             let _ = this.update(cx, |this, cx| {
                 this.probing.remove(&insert_key);
                 this.auth_tasks.remove(&insert_key);
+                // It was switched off while being asked.
+                if this.settings.is_off(&scope) {
+                    this.asked.remove(&insert_key);
+                    cx.notify();
+                    return;
+                }
                 if let Some(account) = probed_account.as_ref()
                     && supported_named
                     && is_signed_in(Some(&result.status))
@@ -1217,8 +1229,8 @@ impl SettingsView {
     fn agent_facts(&self, agent: &AgentChoice) -> AgentFacts {
         let managed = !agent.offline && is_managed_provider(&agent.id);
         let probe = self.auth.get(&agent.id);
-        let unavailable =
-            !agent.offline && (!agent.available || probe.is_some_and(|p| p.cli.is_none()));
+        let unavailable = !agent.offline
+            && (agent.enabled && !agent.available || probe.is_some_and(|p| p.cli.is_none()));
         let target = self.default_target(&agent.id);
         let key = target.key();
         let is_signing_out = self.signing_out.contains(&key);
