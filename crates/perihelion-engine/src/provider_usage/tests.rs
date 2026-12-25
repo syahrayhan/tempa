@@ -21,6 +21,7 @@ fn multibucket_is_authoritative_and_labels_keep_reported_durations() {
     assert_eq!(
         r,
         ProviderUsage::Reported {
+            credits: None,
             source: "Codex account rate limits",
             windows: vec![
                 win("General · Primary", 0., Some(240), Some(1890000001)),
@@ -38,6 +39,7 @@ fn empty_map_uses_legacy_response_and_missing_windows_are_not_zero() {
             &json!({"rateLimitsByLimitId":{},"rateLimits":{"primary":{"usedPercent":13,"windowDurationMins":-12,"resetsAt":-2}}})
         ),
         ProviderUsage::Reported {
+            credits: None,
             source: "Codex account rate limits",
             windows: vec![win("Codex · Primary", 13., None, None)]
         }
@@ -111,6 +113,7 @@ printf '{"id":2,"result":{"rateLimits":{"primary":{"usedPercent":%s}}}}\n' "$pct
         assert_eq!(
             engine.provider_usage("codex", Some(&account.id), &cli),
             ProviderUsage::Reported {
+                credits: None,
                 source: "Codex account rate limits",
                 windows: vec![win("Codex · Primary", pct, None, None)]
             }
@@ -270,6 +273,7 @@ echo '{"type":"control_response","response":{"subtype":"success","request_id":"p
     assert_eq!(
         engine.provider_usage("claude-code", Some(&account.id), &cli),
         ProviderUsage::Reported {
+            credits: None,
             source: "Claude account usage",
             windows: vec![
                 win("Session", 25., Some(300), Some(1_767_323_045)),
@@ -308,6 +312,7 @@ echo '{"status":"SUCCESS","command":{"name":"usage","data":{"groups":[{"name":"G
     assert_eq!(
         limits::antigravity(&homes, &account, &cli, &[], timeout),
         ProviderUsage::Reported {
+            credits: None,
             source: "Antigravity account usage",
             windows: vec![
                 win("Session", 25., Some(300), None),
@@ -535,8 +540,75 @@ esac
     assert_eq!(
         limits::opencode(&auth, &curl, Duration::from_secs(5)),
         ProviderUsage::Reported {
+            credits: None,
             source: "OpenCode Go usage",
             windows: vec![win("Go session", 12., Some(300), Some(1_767_323_045))]
         }
     );
+}
+
+#[test]
+fn codex_credits_count_and_lapse_from_the_available_ones() {
+    let summary = json!({"availableCount": 2, "credits": [
+        {"status": "available", "expiresAt": 90},
+        {"status": "available", "expiresAt": 40},
+        {"status": "redeemed", "expiresAt": 10},
+    ]});
+    let credits = codex_credits(&summary).unwrap();
+    assert_eq!((credits.available, credits.expires_at), (2, Some(40)));
+    assert_eq!(codex_credits(&Value::Null), None);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_codex_reset_is_asked_once_and_a_lost_answer_is_unknown() {
+    let tmp = tempfile::tempdir().unwrap();
+    // Answers the handshake, keeps what was asked, then does `last`.
+    let codex = |last: &str| {
+        fixture(
+            tmp.path(),
+            &format!(
+                r#"read a; echo '{{"id":1,"result":{{}}}}'; read b
+read c; printf '%s\n' "$c" >> "{}/asked"; {last}"#,
+                tmp.path().display()
+            ),
+        )
+    };
+    let run = |cli, timeout| codex_consume(Command::new(cli), "req-1", timeout);
+    let long = Duration::from_secs(10);
+
+    let done = run(
+        codex(r#"echo '{"id":2,"result":{"outcome":"reset"}}'"#),
+        long,
+    );
+    assert_eq!(done.unwrap().outcome, ResetOutcome::Reset);
+    let asked = std::fs::read_to_string(tmp.path().join("asked")).unwrap();
+    assert_eq!(asked.lines().count(), 1);
+    assert!(asked.contains("account/rateLimitResetCredit/consume"));
+    assert!(asked.contains(r#""idempotencyKey":"req-1""#));
+
+    assert!(matches!(
+        run(codex("sleep 30"), Duration::from_secs(2)),
+        Err(ResetFailure::Unknown(_))
+    ));
+    assert!(matches!(
+        run(codex("exit 0"), long),
+        Err(ResetFailure::Unknown(_))
+    ));
+    // An older Codex spent nothing, and neither did one that never started.
+    assert!(matches!(
+        run(
+            codex(r#"echo '{"id":2,"error":{"code":-32601,"message":"no"}}'"#),
+            long
+        ),
+        Err(ResetFailure::Settled(_))
+    ));
+    assert!(matches!(
+        run(fixture(tmp.path(), "exit 1"), long),
+        Err(ResetFailure::Settled(_))
+    ));
+    assert!(matches!(
+        run(tmp.path().join("missing"), long),
+        Err(ResetFailure::Settled(_))
+    ));
 }
