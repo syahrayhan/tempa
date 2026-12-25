@@ -470,6 +470,7 @@ pub struct Workspace {
     /// Chats visited before and after the one on screen, latest last.
     visited_before: Vec<ThreadId>,
     visited_after: Vec<ThreadId>,
+    recent: recent_threads::RecentThreads,
     /// Lower-cased text of `sidebar_filter`.
     sidebar_query: String,
     selected_model: Option<String>,
@@ -677,6 +678,8 @@ mod project_icon;
 mod prompt_history;
 mod publish_repository;
 mod queue;
+mod recent_threads;
+pub(crate) use recent_threads::{RecentThreadNext, RecentThreadPrevious};
 mod references;
 mod render;
 mod reply;
@@ -1035,6 +1038,7 @@ impl Workspace {
             working_since: HashMap::new(),
             visited_before: Vec::new(),
             visited_after: Vec::new(),
+            recent: Default::default(),
             sidebar_query: String::new(),
             selected_model: settings.default_model_id.clone(),
             selected_options: HashMap::new(),
@@ -1256,6 +1260,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         self.unseen.remove(thread_id);
+        self.recent.visit(thread_id);
         // A chat is never shown in both halves of the split.
         self.drop_split(|split| split == thread_id);
         let view = match self.engine.thread_view(thread_id) {

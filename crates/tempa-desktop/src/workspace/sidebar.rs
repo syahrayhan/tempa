@@ -916,7 +916,12 @@ impl Workspace {
     }
 
     /// What `thread`'s row shows.
-    fn chat_row(&self, (thread, project): Listed, flags: ThreadFlags, cx: &App) -> ChatRow {
+    pub(super) fn chat_row(
+        &self,
+        (thread, project): Listed,
+        flags: ThreadFlags,
+        cx: &App,
+    ) -> ChatRow {
         let now = now_ms();
         let selected = self
             .open

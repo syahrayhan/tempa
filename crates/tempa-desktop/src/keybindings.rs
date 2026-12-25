@@ -12,10 +12,10 @@ use crate::workspace::{
     FocusNextArea, FocusPreviousArea, JumpThread1, JumpThread2, JumpThread3, JumpThread4,
     JumpThread5, JumpThread6, JumpThread7, JumpThread8, JumpThread9, KEY_CONTEXT, MinimizeWindow,
     NavigateBack, NavigateForward, NewChat, NewLocalChat, NewPanelTab, NewScratchChat, NextThread,
-    OpenCommandPalette, OpenSettings, OpenUsage, PreviousThread, QuitApp, ReopenClosedPanel,
-    StopTurn, ToggleAppearance, ToggleBrowser, ToggleDetails, ToggleDiff, ToggleFileExplorer,
-    TogglePanelSize, ToggleRightPanel, ToggleSideChat, ToggleSidebar, ToggleTerminal,
-    UndoThreadAction, ZoomWindow,
+    OpenCommandPalette, OpenSettings, OpenUsage, PreviousThread, QuitApp, RecentThreadNext,
+    RecentThreadPrevious, ReopenClosedPanel, StopTurn, ToggleAppearance, ToggleBrowser,
+    ToggleDetails, ToggleDiff, ToggleFileExplorer, TogglePanelSize, ToggleRightPanel,
+    ToggleSideChat, ToggleSidebar, ToggleTerminal, UndoThreadAction, ZoomWindow,
 };
 
 pub(crate) type Overrides = BTreeMap<String, Option<String>>;
@@ -142,6 +142,19 @@ pub(crate) const SHORTCUTS: &[Shortcut] = &[
         label: "Previous Thread",
         default: "ctrl-shift-tab",
         action: &PreviousThread,
+    },
+    // Unbound by default, as in T3. These two may also take Ctrl+Tab.
+    Shortcut {
+        id: "thread.recent.next",
+        label: "Recent Threads: Next",
+        default: "",
+        action: &RecentThreadNext,
+    },
+    Shortcut {
+        id: "thread.recent.previous",
+        label: "Recent Threads: Previous",
+        default: "",
+        action: &RecentThreadPrevious,
     },
     Shortcut {
         id: "thread.jump.1",
@@ -330,6 +343,17 @@ pub(crate) fn display_chord(chord: &str) -> String {
 }
 
 impl Shortcut {
+    /// The key it has unless the user changes it; some start without one.
+    pub(crate) fn default_chord(self) -> Option<&'static str> {
+        Some(self.default).filter(|chord| !chord.is_empty())
+    }
+
+    /// Ctrl+Tab, with or without Shift, for the recent-thread switcher: it
+    /// stays open while Ctrl is held.
+    fn takes(self, chord: &str) -> bool {
+        self.id.starts_with("thread.recent.") && matches!(chord, "ctrl-tab" | "ctrl-shift-tab")
+    }
+
     pub(crate) fn matches(self, query: &str, current: Option<&str>) -> bool {
         query.split_whitespace().all(|term| {
             self.label.to_ascii_lowercase().contains(term)
@@ -359,8 +383,18 @@ fn valid_shape(chord: &str) -> bool {
         })
 }
 
-pub(crate) fn capture(keystroke: &Keystroke) -> Result<String, &'static str> {
+pub(crate) fn capture(item: Shortcut, keystroke: &Keystroke) -> Result<String, &'static str> {
     let mods = keystroke.modifiers;
+    if mods.control && !mods.platform && !mods.alt && keystroke.key == "tab" {
+        let chord = if mods.shift {
+            "ctrl-shift-tab"
+        } else {
+            "ctrl-tab"
+        };
+        if item.takes(chord) {
+            return Ok(chord.into());
+        }
+    }
     let allowed_modifier = if cfg!(target_os = "macos") {
         mods.platform && !mods.control
     } else {
@@ -500,11 +534,13 @@ pub(crate) fn effective<'a>(
             let chord = match overrides.get(item.id) {
                 Some(None) => None,
                 Some(Some(chord))
-                    if chord == item.default || reserved_reason(chord, cx).is_none() =>
+                    if chord == item.default
+                        || item.takes(chord)
+                        || reserved_reason(chord, cx).is_none() =>
                 {
                     Some(chord.as_str())
                 }
-                _ => Some(item.default),
+                _ => item.default_chord(),
             };
             (item.id, chord)
         })
@@ -524,7 +560,7 @@ pub(crate) fn effective<'a>(
             .collect()
     };
     for item in taken(&keys, true) {
-        keys.insert(item.id, Some(item.default));
+        keys.insert(item.id, item.default_chord());
     }
     for item in taken(&keys, false) {
         keys.insert(item.id, None);
@@ -539,6 +575,7 @@ pub(crate) fn validate(
     cx: &App,
 ) -> Result<(), String> {
     if chord != item.default
+        && !item.takes(chord)
         && let Some(reason) = reserved_reason(chord, cx)
     {
         return Err(reason);
@@ -660,10 +697,41 @@ mod tests {
 
     #[test]
     fn default_shortcuts_never_collide() {
-        let mut defaults: Vec<_> = SHORTCUTS.iter().map(|item| item.default).collect();
+        let mut defaults: Vec<_> = SHORTCUTS
+            .iter()
+            .filter_map(|item| item.default_chord())
+            .collect();
+        let bound = defaults.len();
         defaults.sort_unstable();
         defaults.dedup();
-        assert_eq!(defaults.len(), SHORTCUTS.len());
+        assert_eq!(defaults.len(), bound);
+    }
+
+    #[gpui_kit::test]
+    fn ctrl_tab_is_recorded_only_for_the_recent_threads(cx: &mut TestAppContext) {
+        cx.update(|app| {
+            let find = |id: &str| SHORTCUTS.iter().copied().find(|item| item.id == id);
+            let recent = find("thread.recent.next").unwrap();
+            let key = Keystroke::parse("ctrl-tab").unwrap();
+            assert_eq!(capture(recent, &key).as_deref(), Ok("ctrl-tab"));
+            assert!(capture(find("chat.new").unwrap(), &key).is_err());
+            assert_eq!(
+                effective(&Overrides::new(), app)["thread.recent.next"],
+                None
+            );
+            // Ctrl+Tab is taken by the next thread until that one gives it up.
+            assert!(validate(recent, "ctrl-tab", &Overrides::new(), app).is_err());
+            let freed = Overrides::from([("thread.next".into(), None)]);
+            assert_eq!(validate(recent, "ctrl-tab", &freed, app), Ok(()));
+            let chosen = Overrides::from([
+                ("thread.next".into(), None),
+                ("thread.recent.next".into(), Some("ctrl-tab".into())),
+            ]);
+            assert_eq!(
+                effective(&chosen, app)["thread.recent.next"],
+                Some("ctrl-tab")
+            );
+        });
     }
 
     #[gpui_kit::test]

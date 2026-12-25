@@ -537,7 +537,7 @@ impl Group {
                 // Explicitly saving the default chord is not a real change.
                 labels.extend(crate::keybindings::SHORTCUTS.iter().filter_map(|shortcut| {
                     current.keybindings.get(shortcut.id).and_then(|stored| {
-                        (stored.as_deref() != Some(shortcut.default)).then_some(shortcut.label)
+                        (stored.as_deref() != shortcut.default_chord()).then_some(shortcut.label)
                     })
                 }));
                 if !labels.is_empty() {

@@ -255,6 +255,7 @@ impl Workspace {
         let shown = self.surface() == Some(Surface::Browser)
             && self.panel == Panel::Chat
             && self.palette.is_none()
+            && !self.recent.is_open()
             && !self.right.covers_browser();
         if let Some((view, _)) = &self.browser {
             #[cfg(target_os = "macos")]
