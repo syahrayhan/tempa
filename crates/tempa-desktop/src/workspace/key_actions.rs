@@ -1,0 +1,296 @@
+//! What the keys of T3's commands do where Tempa already had the action on a
+//! button or a menu. Their keys are in the shortcut list.
+
+use gpui_kit::{Div, Stateful};
+
+use super::*;
+
+gpui_kit::actions!(
+    tempa,
+    [
+        NewTerminalTab,
+        CloseTerminalTab,
+        ToggleModelPicker,
+        PreviousModelProvider,
+        NextModelProvider,
+        PickModel1,
+        PickModel2,
+        PickModel3,
+        PickModel4,
+        PickModel5,
+        PickModel6,
+        PickModel7,
+        PickModel8,
+        PickModel9,
+        PickEffort,
+        LowerEffort,
+        RaiseEffort,
+        OpenFavoriteEditor,
+        SettleThread,
+        PinThread,
+        RegenerateTitle,
+        SendFirstQueued,
+        EditLastQueued,
+        SendAlternate,
+        PreviousTurn,
+        NextTurn
+    ]
+);
+
+impl Workspace {
+    pub(super) fn on_key_actions(
+        &self,
+        root: Stateful<Div>,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        macro_rules! keys {
+            ($root:expr, $($action:ident => |$this:ident, $window:ident, $cx:ident| $body:expr),* $(,)?) => {
+                $root$(.on_action(cx.listener(|$this, _: &$action, $window, $cx| {
+                    if !$this.covered($cx) {
+                        $body
+                    }
+                })))*
+            };
+        }
+        keys!(root,
+            NewTerminalTab => |this, window, cx| this.add_terminal_tab(window, cx),
+            CloseTerminalTab => |this, window, cx| this.close_active_terminal(window, cx),
+            ToggleModelPicker => |this, window, cx| this.toggle_model_menu(window, cx),
+            PreviousModelProvider => |this, _window, cx| this.step_model_rail(false, cx),
+            NextModelProvider => |this, _window, cx| this.step_model_rail(true, cx),
+            PickModel1 => |this, window, cx| this.jump_to_model(0, window, cx),
+            PickModel2 => |this, window, cx| this.jump_to_model(1, window, cx),
+            PickModel3 => |this, window, cx| this.jump_to_model(2, window, cx),
+            PickModel4 => |this, window, cx| this.jump_to_model(3, window, cx),
+            PickModel5 => |this, window, cx| this.jump_to_model(4, window, cx),
+            PickModel6 => |this, window, cx| this.jump_to_model(5, window, cx),
+            PickModel7 => |this, window, cx| this.jump_to_model(6, window, cx),
+            PickModel8 => |this, window, cx| this.jump_to_model(7, window, cx),
+            PickModel9 => |this, window, cx| this.jump_to_model(8, window, cx),
+            // Effort is a column of the model picker.
+            PickEffort => |this, window, cx| this.open_model_menu_from_key(window, cx),
+            LowerEffort => |this, _window, cx| this.step_effort(false, cx),
+            RaiseEffort => |this, _window, cx| this.step_effort(true, cx),
+            OpenFavoriteEditor => |this, _window, cx| this.open_favorite_editor(cx),
+            SettleThread => |this, _window, cx| this.toggle_open_settled(cx),
+            PinThread => |this, _window, cx| {
+                if let Some(id) = this.open_thread_id() {
+                    this.toggle_pin(&id, cx)
+                }
+            },
+            RegenerateTitle => |this, _window, cx| {
+                if let Some(id) = this.open_thread_id() {
+                    this.regenerate_title(id, cx)
+                }
+            },
+            SendFirstQueued => |this, window, cx| {
+                if !this.send_first_queued(window, cx) {
+                    cx.propagate()
+                }
+            },
+            EditLastQueued => |this, window, cx| this.edit_last_queued(window, cx),
+            SendAlternate => |this, window, cx| this.send_alternate(window, cx),
+            PreviousTurn => |this, window, cx| this.step_prompt(-1, window, cx),
+            NextTurn => |this, window, cx| this.step_prompt(1, window, cx),
+        )
+    }
+
+    fn open_thread_id(&self) -> Option<ThreadId> {
+        self.open
+            .as_ref()
+            .filter(|_| self.panel == Panel::Chat)
+            .map(|open| open.thread.id.clone())
+    }
+
+    fn close_active_terminal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let ix = self.active_terminal.get(&self.terminal_dir()).copied();
+        self.close_terminal_tab(ix.unwrap_or(0), window, cx);
+    }
+
+    fn toggle_open_settled(&mut self, cx: &mut Context<Self>) {
+        let Some(id) = self.open_thread_id() else {
+            return;
+        };
+        let Some(flags) = self
+            .projects
+            .iter()
+            .flat_map(|entry| &entry.threads)
+            .find(|thread| thread.id == id)
+            .map(|thread| self.thread_flags(thread))
+        else {
+            return;
+        };
+        // As the sidebar button, which a working chat has disabled.
+        if flags.settled || !flags.busy {
+            self.settle_thread(&id, !flags.settled, cx);
+        }
+    }
+
+    /// Whether there was a follow-up waiting to send.
+    fn send_first_queued(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let first = self
+            .open_thread_id()
+            .and_then(|id| self.queue.for_thread(&id).next().map(|item| item.id));
+        if let Some(first) = first {
+            self.steer_queued(first, window, cx);
+        }
+        first.is_some()
+    }
+
+    fn edit_last_queued(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let last = self
+            .open_thread_id()
+            .and_then(|id| self.queue.for_thread(&id).last().map(|item| item.id));
+        match last {
+            Some(last) => self.edit_queued(last, window, cx),
+            // The composer's own Alt+Up then has it.
+            None => cx.propagate(),
+        }
+    }
+
+    /// The other follow-up: while the agent works, Enter queues and this steers.
+    fn send_alternate(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let empty = self.composer.read(cx).value().trim().is_empty();
+        if empty {
+            // Off macOS this is also Ctrl+Enter, which sends the first queued one.
+            if cfg!(target_os = "macos") || !self.send_first_queued(window, cx) {
+                cx.propagate();
+            }
+        } else if self.turn_running()
+            && self.settings.queue_follow_ups
+            && self.settings.send_shortcut == SendShortcut::Enter
+        {
+            self.steer(window, cx);
+        } else {
+            cx.propagate();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::shortcuts::tests::window_with_chats;
+    use super::*;
+    use gpui_kit::{TestAppContext, test::TestWindowExt as _};
+
+    #[gpui_kit::test]
+    fn keys_settle_pin_and_open_the_model_picker(cx: &mut TestAppContext) {
+        let (owner, window, ids, _dirs) = window_with_chats(cx, &["One", "Two"]);
+        let main = if cfg!(target_os = "macos") {
+            "cmd"
+        } else {
+            "ctrl"
+        };
+        cx.update_window(window, |_, w, app| {
+            owner.update(app, |view, cx| view.open_thread(&ids[0], w, cx));
+            w.render_frame(app);
+            w.press(&format!("{main}-shift-p"), app);
+            w.render_frame(app);
+            assert!(
+                owner
+                    .read(app)
+                    .settings
+                    .pinned_threads
+                    .contains(&ids[0].to_string())
+            );
+            w.press(&format!("{main}-shift-p"), app);
+            w.press(&format!("{main}-shift-s"), app);
+            w.render_frame(app);
+            let settled = |app: &App| {
+                let view = owner.read(app);
+                let thread = view.projects.iter().flat_map(|entry| &entry.threads);
+                view.thread_flags(thread.into_iter().find(|t| t.id == ids[0]).unwrap())
+                    .settled
+            };
+            assert!(settled(app));
+            w.press(&format!("{main}-shift-s"), app);
+            w.render_frame(app);
+            assert!(!settled(app));
+            w.press(&format!("{main}-shift-m"), app);
+            w.render_frame(app);
+            assert!(owner.read(app).model_menu_open);
+            w.press(&format!("{main}-shift-m"), app);
+            w.render_frame(app);
+            assert!(!owner.read(app).model_menu_open);
+            // The picker's own keys, with the focus in its search box.
+            w.press(&format!("{main}-shift-m"), app);
+            w.render_frame(app);
+            w.press(&format!("{main}-shift-down"), app);
+            w.render_frame(app);
+            assert!(owner.read(app).model_rail.is_some());
+            w.press(&format!("{main}-shift-m"), app);
+            w.render_frame(app);
+            // Alt+Up in the composer takes the last follow-up back.
+            owner.update(app, |view, cx| {
+                let draft = ComposerDraft {
+                    text: "later".into(),
+                    ..Default::default()
+                };
+                view.queue.push_draft(ids[0].clone(), draft);
+                view.composer.update(cx, |input, cx| input.focus(w, cx));
+            });
+            w.render_frame(app);
+            w.press("alt-up", app);
+            assert_eq!(owner.read(app).composer.read(app).value(), "later");
+            // With no turn to steer, Mod+Enter stays the composer's own.
+            let entered = std::rc::Rc::new(std::cell::Cell::new(false));
+            let seen = entered.clone();
+            let composer = owner.read(app).composer.clone();
+            app.subscribe(&composer, move |_, event: &InputEvent, _| {
+                if matches!(
+                    event,
+                    InputEvent::PressEnter {
+                        secondary: true,
+                        ..
+                    }
+                ) {
+                    seen.set(true);
+                }
+            })
+            .detach();
+            owner.update(app, |view, cx| {
+                view.composer
+                    .update(cx, |input, cx| input.set_value("", w, cx));
+            });
+            w.press(&format!("{main}-enter"), app);
+            entered
+        })
+        .map(|entered| {
+            cx.run_until_parked();
+            assert!(entered.get());
+        })
+        .unwrap();
+    }
+
+    /// Every shortcut in the list reaches a view: the workspace's root, the
+    /// usage page, the browser pane or the terminal under it.
+    #[gpui_kit::test]
+    fn every_shortcut_has_an_action_a_view_handles(cx: &mut TestAppContext) {
+        let (_owner, window, _ids, _dirs) = window_with_chats(cx, &["One"]);
+        // Handled by the views that draw them, not by the chat's page.
+        let elsewhere = [
+            "preview.find",
+            "preview.focusUrl",
+            "preview.refresh",
+            "preview.resetZoom",
+            "preview.zoomIn",
+            "preview.zoomOut",
+            "usage.cost",
+            "usage.tokens",
+            "usage.limits",
+            "usage.period.day",
+            "usage.period.week",
+            "usage.period.month",
+            "usage.period.quarter",
+        ];
+        cx.update_window(window, |_, w, app| {
+            w.render_frame(app);
+            for item in crate::keybindings::SHORTCUTS {
+                if !elsewhere.contains(&item.id) {
+                    assert!(w.is_action_available(item.action, app), "{}", item.id);
+                }
+            }
+        })
+        .unwrap();
+    }
+}

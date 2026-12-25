@@ -145,10 +145,7 @@ pub fn init_with_settings(settings: &AppSettings, cx: &mut App) {
     )]);
     // Keep macOS window shortcuts separate from user-configurable commands.
     #[cfg(target_os = "macos")]
-    cx.bind_keys([
-        KeyBinding::new("cmd-m", MinimizeWindow, Some(KEY_CONTEXT)),
-        KeyBinding::new("cmd-w", CloseTab, Some(KEY_CONTEXT)),
-    ]);
+    cx.bind_keys([KeyBinding::new("cmd-m", MinimizeWindow, Some(KEY_CONTEXT))]);
     crate::keybindings::install(&settings.keybindings, cx);
 }
 
@@ -736,6 +733,7 @@ mod publish_repository;
 mod queue;
 mod recent_threads;
 pub(crate) use recent_threads::{RecentThreadNext, RecentThreadPrevious};
+mod key_actions;
 mod references;
 mod render;
 mod reply;
@@ -752,6 +750,7 @@ mod scroll;
 mod settings_tests;
 mod ship;
 mod shortcuts;
+pub(crate) use key_actions::*;
 mod side_chat;
 mod sidebar;
 mod sidebar_edge;
@@ -771,6 +770,10 @@ mod undo;
 mod unsaved_tests;
 mod usage_overview;
 mod usage_page;
+pub(crate) use usage_page::{
+    CONTEXT as USAGE_CONTEXT, PastDay, PastMonth, PastQuarter, PastWeek, ShowCost, ShowLimits,
+    ShowTokens,
+};
 mod usage_prices;
 mod util;
 mod view_position;

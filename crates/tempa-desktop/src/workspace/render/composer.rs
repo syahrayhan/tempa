@@ -100,6 +100,7 @@ impl Workspace {
 
         let input = v_flex()
             .id("composer")
+            .key_context("TempaComposer")
             .test_support()
             .rounded(px(16.))
             .border_1()

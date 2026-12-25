@@ -35,6 +35,7 @@ actions!(
         ScrollPageDown,
         ScrollToStart,
         ScrollToLatest,
+        // Their keys are in the shortcut list.
         NextTerminal,
         PreviousTerminal
     ]
@@ -94,15 +95,6 @@ fn install_bindings(cx: &mut App) {
         // Plain Ctrl+A stays "start of line" in the shell.
         #[cfg(not(target_os = "macos"))]
         KeyBinding::new("ctrl-shift-a", edit::SelectAll, Some(KEY_CONTEXT)),
-        // macOS reports Cmd+Shift+] as Cmd+}.
-        #[cfg(target_os = "macos")]
-        KeyBinding::new("cmd-}", NextTerminal, Some(KEY_CONTEXT)),
-        #[cfg(target_os = "macos")]
-        KeyBinding::new("cmd-{", PreviousTerminal, Some(KEY_CONTEXT)),
-        #[cfg(not(target_os = "macos"))]
-        KeyBinding::new("ctrl-alt-]", NextTerminal, Some(KEY_CONTEXT)),
-        #[cfg(not(target_os = "macos"))]
-        KeyBinding::new("ctrl-alt-[", PreviousTerminal, Some(KEY_CONTEXT)),
     ]);
 }
 

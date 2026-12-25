@@ -19,26 +19,39 @@ pub(super) struct Recording {
     problem: Option<String>,
 }
 
-/// The groups of the page and the id prefixes they hold. The last one takes
-/// every other shortcut.
+/// T3's groups of the page and the id prefixes they hold, in its order. The
+/// last one takes every other shortcut.
 const GROUPS: &[(&str, &[&str])] = &[
     (
         "Navigation",
         &[
             "navigation",
-            "view",
+            "sidebar",
             "rightPanel",
-            "threadPanel",
-            "workspace",
+            "commandPalette",
+            "filePicker",
+            "projectSearch",
+            "editor",
         ],
     ),
     ("Threads", &["thread", "chat", "pullRequest"]),
+    ("Composer", &["composer", "modelPicker"]),
+    ("Terminal", &["terminal"]),
     ("Preview & diff", &["preview", "diff"]),
     ("Appearance", &["theme", "appearance"]),
     ("Other", &[]),
 ];
 
 fn group_of(id: &str) -> usize {
+    // Ids kept from before they followed T3's, grouped under T3's.
+    let id = match id {
+        "view.sidebar" => "sidebar",
+        "view.terminal" => "terminal",
+        "view.browser" => "preview",
+        "app.commandPalette" => "commandPalette",
+        "rightPanel.reopen" => "view",
+        id => id,
+    };
     let prefix = id.split('.').next().unwrap_or(id);
     GROUPS
         .iter()
@@ -338,6 +351,12 @@ impl SettingsView {
                                 )
                             }),
                     )
+                    .children(item.place.when().map(|when| {
+                        div()
+                            .text_xs()
+                            .text_color(look.muted)
+                            .child(format!("When: {when}"))
+                    }))
                     .when(!assigned, |column| {
                         column.child(
                             div().text_xs().text_color(look.muted).child(
@@ -546,7 +565,7 @@ mod tests {
                     .problem
                     .as_ref()
                     .unwrap()
-                    .contains("Toggle Terminal")
+                    .contains("Terminal: Toggle")
             );
             w.press(&primary("v"), app);
             assert!(
@@ -667,7 +686,7 @@ mod tests {
             assert_eq!(chosen["chat.new"], Some("mod-n"));
             assert_eq!(chosen["view.sidebar"], Some("mod-b"));
             assert_eq!(chosen["view.terminal"], Some("mod-j"));
-            assert_eq!(chosen["view.appearance"], Some("mod-shift-l"));
+            assert_eq!(chosen["view.appearance"], None);
             assert!(!chosen.contains_key("permission.allow"));
             keybindings::install(&both, app);
             keybindings::install(&both, app);
@@ -683,7 +702,7 @@ mod tests {
                 .unwrap();
             let reset =
                 keybindings::validate(new_chat, new_chat.default, &assigned, app).unwrap_err();
-            assert!(reset.contains("Toggle Sidebar"));
+            assert!(reset.contains("Sidebar: Toggle"));
         });
     }
 }

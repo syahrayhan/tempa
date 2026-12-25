@@ -106,6 +106,104 @@ impl Workspace {
         cx.notify();
     }
 
+    pub(in crate::workspace) fn toggle_model_menu(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.model_menu_open {
+            self.close_model_menu(window, cx);
+        } else {
+            self.open_model_menu_from_key(window, cx);
+        }
+    }
+
+    /// The picker with the focus in its search box, where its own keys work.
+    pub(in crate::workspace) fn open_model_menu_from_key(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.open.is_some() && self.has_usable_agent() {
+            self.open_model_menu(cx);
+            self.model_search
+                .update(cx, |state, cx| state.focus(window, cx));
+        }
+    }
+
+    fn close_model_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.model_menu_open = false;
+        self.model_rail = None;
+        self.model_search
+            .update(cx, |state, cx| state.set_value("", window, cx));
+        self.composer
+            .update(cx, |input, cx| input.focus(window, cx));
+        cx.notify();
+    }
+
+    /// Shows the models of the rail's next or previous entry, wrapping around.
+    pub(in crate::workspace) fn step_model_rail(&mut self, forward: bool, cx: &mut Context<Self>) {
+        let mut entries = vec![FAVORITES.to_owned()];
+        entries.extend(
+            self.pickable_agents()
+                .into_iter()
+                .map(|ix| self.agents[ix].provider_scope()),
+        );
+        let shown = self
+            .model_rail
+            .clone()
+            .or_else(|| self.picked_agent().map(AgentChoice::provider_scope));
+        let at = entries
+            .iter()
+            .position(|entry| Some(entry) == shown.as_ref());
+        let step = if forward { 1 } else { entries.len() - 1 };
+        let next = at.map_or(0, |at| (at + step) % entries.len());
+        self.show_rail(&entries[next], cx);
+    }
+
+    /// Picks the `ix`th model on show, as its number key says, and closes.
+    pub(in crate::workspace) fn jump_to_model(
+        &mut self,
+        ix: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.model_menu_open || self.preparing_open() || self.turn_running() {
+            return;
+        }
+        if let Some(row) = self.model_rows().into_iter().nth(ix) {
+            let scope = self.agents[row.agent].provider_scope();
+            self.pick_model(&scope, row.id, cx);
+            self.close_model_menu(window, cx);
+        }
+    }
+
+    /// One effort level up or down, stopping at either end.
+    pub(in crate::workspace) fn step_effort(&mut self, up: bool, cx: &mut Context<Self>) {
+        if self.picked_agent().is_none() || self.preparing_open() || self.turn_running() {
+            return;
+        }
+        let Some(spec) = self.option_specs().into_iter().find(is_effort) else {
+            return;
+        };
+        let at = spec
+            .values
+            .iter()
+            .position(|(value, _)| *value == spec.current);
+        let next = match at {
+            Some(at) if up => (at + 1).min(spec.values.len().saturating_sub(1)),
+            Some(at) => at.saturating_sub(1),
+            None => 0,
+        };
+        if at != Some(next)
+            && let Some((value, label)) = spec.values.get(next).cloned()
+        {
+            self.notice = Some(format!("{}: {}", spec.label, capitalized(&label)).into());
+            self.select_option(spec.id, value, cx);
+            cx.notify();
+        }
+    }
+
     /// The agent the composer sends to, unless its account is disconnected.
     pub(super) fn picked_agent(&self) -> Option<&AgentChoice> {
         self.agents
@@ -325,6 +423,7 @@ impl Workspace {
             .child(
                 v_flex()
                     .id("model-picker-surface")
+                    .key_context("TempaModelPicker")
                     .test_support()
                     .relative()
                     .opacity(frame.opacity())
