@@ -404,6 +404,6 @@ fn a_missing_folder_is_not_replaced_by_another() {
         cwd: "/no/such/folder".into(),
         ..sh_config("pwd")
     };
-    let error = Terminal::spawn(config).err().expect("no terminal");
+    let error = Terminal::spawn(config).expect_err("no terminal");
     assert!(error.to_string().contains("/no/such/folder is missing"));
 }
