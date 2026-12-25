@@ -148,6 +148,24 @@ fn act_reply(answer: &Value) -> BridgeReply {
     Ok(vec![text_block(done)])
 }
 
+/// What an evaluation reports, from the page's answer `text`. A long value with
+/// many secrets takes a while, so it runs off the UI thread.
+fn evaluated(text: &str, secrets: &[String]) -> BridgeReply {
+    let answer = page_json(text)
+        .map_err(|_| "The value could not be read; it may be too large.".to_owned())?;
+    if let Some(error) = answer["error"].as_str() {
+        return Err(page_block(&cut(&mask(error, secrets), 4_000)));
+    }
+    let size = answer["value"].to_string().len();
+    if size > EVALUATE_BYTES {
+        return Err(format!(
+            "Evaluation result is {size} bytes; the limit is {EVALUATE_BYTES}."
+        ));
+    }
+    let value = mask_value(&answer["value"], secrets).to_string();
+    Ok(vec![text_block(page_block(&value))])
+}
+
 /// PNG bytes and their size from WebKit's picture, no wider than an agent gets.
 /// Encodes both ways, so it runs off the UI thread.
 #[cfg(target_os = "macos")]
@@ -281,7 +299,9 @@ impl Run {
         reply: async_channel::Receiver<Option<String>>,
     ) -> Result<Value, String> {
         let text = self.answer(cx, slot, reply).await?;
-        page_json(&text).map_err(|_| "The page's answer could not be read.".into())
+        cx.background_spawn(async move { page_json(&text) })
+            .await
+            .map_err(|_| "The page's answer could not be read.".into())
     }
 
     /// Waits until the tab is done loading.
@@ -478,19 +498,8 @@ impl Run {
                 let text = self.answer(cx, slot, reply).await?;
                 let after = self.page(cx, slot, "secrets", &json!({})).await?;
                 secrets.extend(secrets_of(&after).ok_or(UNCHECKED)?);
-                let answer: Value = page_json(&text)
-                    .map_err(|_| "The value could not be read; it may be too large.".to_owned())?;
-                if let Some(error) = answer["error"].as_str() {
-                    return Err(page_block(&cut(&mask(error, &secrets), 4_000)));
-                }
-                let value = mask_value(&answer["value"], &secrets).to_string();
-                if value.len() > EVALUATE_BYTES {
-                    return Err(format!(
-                        "Evaluation result is {} bytes; the limit is {EVALUATE_BYTES}.",
-                        value.len()
-                    ));
-                }
-                Ok(vec![text_block(page_block(&value))])
+                cx.background_spawn(async move { evaluated(&text, &secrets) })
+                    .await
             }
             BrowserCommand::WaitFor { input } => loop {
                 let answer = self.page(cx, slot, "check", &input).await?;
@@ -573,15 +582,18 @@ impl Run {
             }
         }
         let errors = self.tab(cx, slot, |view, _, _| view.page_errors().join("\n"))?;
-        let field = |key: &str| mask(page[key].as_str().unwrap_or(""), &secrets);
-        let body = format!(
-            "url: {}\ntitle: {}\n\nvisible text:\n{}\n\nelements:\n{}\n\nconsole errors:\n{}",
-            field("url"),
-            cut(&field("title"), 500),
-            cut(&field("text"), SNAPSHOT_TEXT),
-            cut(&field("elements"), SNAPSHOT_TEXT),
-            cut(&mask(&errors, &secrets), 4_000),
-        );
+        let hide = async move {
+            let field = |key: &str| mask(page[key].as_str().unwrap_or(""), &secrets);
+            format!(
+                "url: {}\ntitle: {}\n\nvisible text:\n{}\n\nelements:\n{}\n\nconsole errors:\n{}",
+                field("url"),
+                cut(&field("title"), 500),
+                cut(&field("text"), SNAPSHOT_TEXT),
+                cut(&field("elements"), SNAPSHOT_TEXT),
+                cut(&mask(&errors, &secrets), 4_000),
+            )
+        };
+        let body = cx.background_spawn(hide).await;
         let mut content = vec![text_block(format!("{head}\n{}", page_block(&body)))];
         if let Some(bytes) = picture.filter(|_| image) {
             content.push(json!({
@@ -1052,6 +1064,22 @@ mod tests {
             assert!(this.panel_shows(&chat, Surface::AgentBrowser(docked)));
             assert_eq!(this.agent_browsers.floating(&chat), None);
         });
+    }
+
+    #[test]
+    fn an_evaluation_is_masked_and_has_a_limit() {
+        let secrets = ["hunter22".to_owned()];
+        let done = evaluated(r#"{"value":{"ok":true,"pw":"hunter22"}}"#, &secrets).unwrap();
+        let text = done[0]["text"].as_str().unwrap();
+        assert!(text.contains(r#"{"ok":true,"pw":"[hidden]"}"#), "{text}");
+        let failed = evaluated(r#"{"error":"no hunter22"}"#, &secrets).unwrap_err();
+        assert!(failed.contains("no [hidden]"), "{failed}");
+        let long = json!({"value": "x".repeat(EVALUATE_BYTES)}).to_string();
+        assert!(
+            evaluated(&long, &secrets)
+                .unwrap_err()
+                .contains("the limit is")
+        );
     }
 
     #[test]

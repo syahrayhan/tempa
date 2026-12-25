@@ -25,31 +25,42 @@ const keep = (name, value, view = globalThis) =>
 // A cookie counts when it can be a session's: "true" or "dark" is a setting,
 // and hiding it would tear holes in the page's text.
 const isToken = (value) => value.length >= 20 || (value.length >= 8 && /\d/.test(value));
+// More would keep the app busy hiding them.
+const MAX_SECRETS = 500;
 const secrets = () => {
-  // A page can reveal a password by putting another field in its place.
-  if (!kept("tempaValues")) keep("tempaValues", new Set());
+  // What each field last held: a page can reveal a password by putting
+  // something else in the field's place. Not a word, as for cookies.
+  if (!kept("tempaValues")) keep("tempaValues", new Map());
   const values = kept("tempaValues");
   const found = [];
   for (const field of everything().filter(isSecret)) {
     const chosen = dom(field, "tagName") === "SELECT" ? [...field.selectedOptions].map((o) => o.label) : [];
     for (const value of [field.value, ...chosen]) if (value) found.push(value);
-    if (!chosen.length && field.value.length >= 6) values.add(field.value);
+    if (chosen.length) continue;
+    if (isToken(field.value)) values.set(field, field.value);
+    else values.delete(field);
   }
-  found.push(...values);
+  for (const value of values.values()) found.push(value);
   for (const pair of dom(document, "cookie").split(";")) {
     const at = pair.indexOf("=");
     const value = pair.slice(at + 1).trim();
     if (isToken(value)) found.push(value);
   }
-  return found;
+  const all = [...new Set(found)];
+  if (all.length > MAX_SECRETS) throw new Error("There are too many filled-in secret fields.");
+  return all;
 };
 
 // Whether a picture of the page would show what `secrets` hides. A password
 // field draws dots, and a list of months or years says little.
-const showsSecret = () =>
-  everything().some((e) =>
+function showsSecret() {
+  const values = [...(kept("tempaValues")?.values() || [])];
+  const body = dom(document, "body");
+  const text = values.length && body ? dom(body, "innerText") : "";
+  return values.some((value) => text.includes(value)) || everything().some((e) =>
     ["INPUT", "TEXTAREA"].includes(dom(e, "tagName")) && e.type !== "password" && e.value &&
-    (isSecret(e) || kept("tempaValues")?.has(e.value)) && visible(e));
+    (isSecret(e) || values.includes(e.value)) && visible(e));
+}
 
 // Every element, through open shadow roots and frames of the same origin.
 function everything(root = document, out = []) {
@@ -79,7 +90,7 @@ function isSecret(element) {
   const secret =
     element.type === "password" ||
     // Not "new-password": pages put it on plain fields to keep autofill away.
-    tokens.some((token) => /^current-password$|^cc-|^one-time-code$/.test(token));
+    tokens.some((token) => /^current-password$|^cc-(number|csc|exp)|^one-time-code$/.test(token));
   if (secret) known.add(element);
   return secret || known.has(element);
 }
@@ -393,7 +404,7 @@ function select(element) {
 function act() {
   const { action } = request;
   // Remembers the secret fields before the action can reveal one.
-  secrets();
+  try { secrets(); } catch (_) {}
   let element = find();
   let point;
   if (request.x !== undefined) {
