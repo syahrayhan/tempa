@@ -107,6 +107,19 @@ impl Workspace {
         if self.open_file_link(url, window, cx) {
             return;
         }
+        if !default_browser && self.open_forge_link(url, window, cx) {
+            return;
+        }
+        self.open_web_link(url, default_browser, window, cx);
+    }
+
+    pub(super) fn open_web_link(
+        &mut self,
+        url: &str,
+        default_browser: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         // The embedded browser exists on macOS only, and belongs to a thread.
         if cfg!(target_os = "macos")
             && self.open.is_some()

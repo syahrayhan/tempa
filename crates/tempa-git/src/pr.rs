@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::git::{Git, absolute, run_keeping_tail, run_with_input};
+use crate::pr_detail::RepoId;
 use crate::{Error, Result};
 
 /// The hosting service behind the `origin` remote.
@@ -85,7 +86,7 @@ pub fn detect_pr_host(dir: &Path) -> PrHost {
     };
     Git::new(&dir, ["remote", "get-url", "origin"])
         .run()
-        .map_or(PrHost::Other, |o| pr_host_from_url(&o.text()))
+        .map_or(PrHost::Other, |o| crate::items::remote_host(&o.text()))
 }
 
 pub(crate) fn field<'a>(v: &'a Value, key: &str) -> Result<&'a Value> {
@@ -288,6 +289,35 @@ pub(crate) fn run_cli_tail(
     cli_output(run_keeping_tail(&mut cmd, timeout, CLI_OUTPUT_LIMIT), true)
 }
 
+/// [`run_cli_with_timeout`] for a call that names no repository because none exists yet:
+/// the user's `GH_HOST` is what says which server that is.
+pub(crate) fn run_cli_on_chosen_host(
+    dir: &Path,
+    program: &str,
+    args: &[String],
+    timeout: Duration,
+) -> Result<Option<CliOutput>> {
+    let mut cmd = cli_command(dir, program, args);
+    if let Some(host) = std::env::var_os("GH_HOST") {
+        cmd.env("GH_HOST", host);
+    }
+    cli_output(run_keeping_tail(&mut cmd, timeout, CLI_OUTPUT_LIMIT), true)
+}
+
+/// Variables that would send `gh` or `glab` to another repository or host than the one asked.
+const REDIRECTS: [&str; 10] = [
+    "GH_REPO",
+    "GH_HOST",
+    "GITLAB_HOST",
+    "GITLAB_URI",
+    "GL_HOST",
+    "GITLAB_API_HOST",
+    "GITLAB_REPO",
+    "GITLAB_GROUP",
+    "REMOTE_ALIAS",
+    "GIT_REMOTE_URL_VAR",
+];
+
 fn cli_command(dir: &Path, program: &str, args: &[String]) -> Command {
     let mut cmd = Command::new(program);
     cmd.args(args)
@@ -298,7 +328,10 @@ fn cli_command(dir: &Path, program: &str, args: &[String]) -> Command {
         .env("GH_NO_UPDATE_NOTIFIER", "1")
         .env("GLAB_NO_PROMPT", "1")
         .env("GIT_TERMINAL_PROMPT", "0");
-    for var in ["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE"] {
+    for var in ["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE"]
+        .into_iter()
+        .chain(REDIRECTS)
+    {
         cmd.env_remove(var);
     }
     cmd
@@ -398,7 +431,111 @@ pub(crate) fn write_failed(program: &str, what: &str, out: &CliOutput) -> Error 
 /// branch has no PR. Other CLI failures (not logged in, no network) are errors.
 pub fn current_pr(dir: &Path) -> Result<Option<PullRequestInfo>> {
     let dir = absolute(dir)?;
-    let (program, args, no_pr): (&str, &[&str], &[&str]) = match detect_pr_host(&dir) {
+    view_pr(&dir, detect_pr_host(&dir), &[])
+}
+
+/// The pull request of the branch checked out in `dir`, as [`current_pr`], but of `repo` and
+/// of no other: a fork's `gh` would answer with the parent's.
+///
+/// # Errors
+/// As [`current_pr`], on a detached `HEAD`, and when the host answers with a pull request of
+/// another repository or branch.
+pub fn branch_pr_in(dir: &Path, repo: &RepoId) -> Result<Option<PullRequestInfo>> {
+    let dir = absolute(dir)?;
+    let branch = checked_out(&dir)?;
+    let target = if repo.host == PrHost::GitHub {
+        repo.slug()
+    } else {
+        format!("https://{}", repo.slug())
+    };
+    let Some(pr) = view_pr(&dir, repo.host, &[&branch, "-R", &target])? else {
+        return Ok(None);
+    };
+    let of_repo = RepoId::from_pr_url(&pr.url).is_some_and(|of| of.same(repo));
+    // `gh` reads a name of digits as a pull request's number.
+    if !of_repo || pr.head_branch != branch {
+        return Err(Error::InvalidInput(format!(
+            "{} is not the pull request of `{branch}` in {}; pass number",
+            pr.url, repo.path
+        )));
+    }
+    Ok(Some(pr))
+}
+
+fn checked_out(dir: &Path) -> Result<String> {
+    crate::git::head_branch(dir)?.ok_or_else(|| Error::InvalidInput("HEAD is detached".to_string()))
+}
+
+/// Pushes the branch checked out in `dir` to the branch of the same name on `origin`, for a
+/// pull request of `repo`. Returns its name. Never forced.
+///
+/// # Errors
+/// [`Error::InvalidInput`] on a detached `HEAD`, a protected branch or one named in `refused`,
+/// and when `origin` pushes elsewhere than `repo`; [`Error::Git`] when the push fails.
+pub fn push_for_pull_request(dir: &Path, repo: &RepoId, refused: &[&str]) -> Result<String> {
+    let dir = absolute(dir)?;
+    let branch = checked_out(&dir)?;
+    if crate::is_protected_branch(&branch) || refused.contains(&branch.as_str()) {
+        return Err(Error::InvalidInput(format!(
+            "`{branch}` is a protected, default or base branch; switch to another one first"
+        )));
+    }
+    let pushes = Git::new(&dir, ["remote", "get-url", "--push", "--all", "origin"])
+        .run()?
+        .text();
+    if pushes.is_empty()
+        || !pushes
+            .lines()
+            .all(|url| crate::repo_of_remote(url).is_some_and(|to| to.same(repo)))
+    {
+        let alias = pushes.lines().find_map(crate::alias_refusal);
+        return Err(Error::InvalidInput(alias.unwrap_or_else(|| {
+            format!("`origin` pushes elsewhere than {}", repo.path)
+        })));
+    }
+    let upstream = Git::new(&dir, ["config", "--get"])
+        .arg(format!("branch.{branch}.merge"))
+        .allow_exit(1)
+        .run()?
+        .text();
+    let mut push = Git::new(&dir, ["push", "--porcelain"]);
+    // What the branch already tracks is the user's choice.
+    if upstream.is_empty() {
+        push = push.arg("-u");
+    }
+    push.arg("origin")
+        .arg(format!("refs/heads/{branch}:refs/heads/{branch}"))
+        .timeout(crate::git::NETWORK_TIMEOUT)
+        .run()?;
+    Ok(branch)
+}
+
+/// The name of `repo`'s default branch, as the host has it.
+///
+/// # Errors
+/// When the CLI is missing or the host does not say.
+pub fn default_branch_of(dir: &Path, repo: &RepoId) -> Result<String> {
+    let dir = absolute(dir)?;
+    let (program, path) = if repo.host == PrHost::GitHub {
+        ("gh", format!("repos/{}", repo.path))
+    } else {
+        (
+            "glab",
+            format!("projects/{}", crate::pr_actions::encode(&repo.path)),
+        )
+    };
+    let args = ["api", "--hostname", &repo.domain, &path].map(String::from);
+    let out = run_cli(&dir, program, &args)?
+        .ok_or_else(|| Error::InvalidInput(format!("`{program}` CLI not found on PATH")))?;
+    if out.code != Some(0) {
+        return Err(cli_failed(program, "api", &out));
+    }
+    str_field(&parse_json(&out.stdout)?, "default_branch")
+}
+
+/// `gh pr view` / `glab mr view`; `target` names the branch and repository, if not the folder's.
+fn view_pr(dir: &Path, host: PrHost, target: &[&str]) -> Result<Option<PullRequestInfo>> {
+    let (program, args, no_pr): (&str, &[&str], &[&str]) = match host {
         PrHost::GitHub => (
             "gh",
             &[
@@ -416,8 +553,8 @@ pub fn current_pr(dir: &Path) -> Result<Option<PullRequestInfo>> {
         ),
         _ => return Ok(None),
     };
-    let args: Vec<String> = args.iter().map(|a| a.to_string()).collect();
-    let Some(out) = run_cli(&dir, program, &args)? else {
+    let args: Vec<String> = args.iter().chain(target).map(|a| a.to_string()).collect();
+    let Some(out) = run_cli(dir, program, &args)? else {
         return Ok(None);
     };
     if out.code == Some(0) {
@@ -470,44 +607,76 @@ pub fn pr_checks(dir: &Path) -> Result<Vec<PrCheck>> {
 /// Empty when the host is unsupported or the matching CLI is not installed. Other CLI
 /// failures (not logged in, no network) are errors.
 pub fn list_open_prs(dir: &Path, limit: usize) -> Result<Vec<PullRequestInfo>> {
+    match crate::items::page_repo(dir)? {
+        Some(repo) => search_prs(dir, &repo, "open", "", limit, false),
+        None => Ok(Vec::new()),
+    }
+}
+
+/// Pull requests of `repo` in `state` (`open`, `closed`, `merged` or `all`), narrowed to
+/// what the host matches for `query`.
+pub fn search_prs(
+    dir: &Path,
+    repo: &RepoId,
+    state: &str,
+    query: &str,
+    limit: usize,
+    recently_updated: bool,
+) -> Result<Vec<PullRequestInfo>> {
     let dir = absolute(dir)?;
-    let limit_arg = limit.to_string();
-    let (program, args): (&str, Vec<&str>) = match detect_pr_host(&dir) {
-        PrHost::GitHub => (
+    let limit = limit.to_string();
+    let slug = format!("{}/{}", repo.domain, repo.path);
+    let github = repo.host == PrHost::GitHub;
+    let (program, mut args) = if github {
+        (
             "gh",
             vec![
-                "pr",
-                "list",
-                "--limit",
-                &limit_arg,
-                "--json",
-                "number,title,url,state,isDraft,headRefName,baseRefName,headRefOid",
+                "pr".into(),
+                "list".into(),
+                "-R".into(),
+                slug,
+                format!("--state={state}"),
+                format!("--limit={limit}"),
+                "--json".into(),
+                "number,title,url,state,isDraft,headRefName,baseRefName,headRefOid".into(),
             ],
-        ),
-        PrHost::GitLab => (
-            "glab",
-            vec!["mr", "list", "-F", "json", "--per-page", &limit_arg],
-        ),
-        _ => return Ok(Vec::new()),
+        )
+    } else {
+        let mut args: Vec<String> = ["mr", "list", "-F", "json", "-R"].map(String::from).into();
+        args.push(format!("https://{slug}"));
+        args.push(format!("--per-page={limit}"));
+        match state {
+            "closed" => args.push("--closed".into()),
+            "merged" => args.push("--merged".into()),
+            "all" => args.push("--all".into()),
+            _ => {}
+        }
+        ("glab", args)
     };
-    let args: Vec<String> = args.iter().map(|a| a.to_string()).collect();
-    let Some(out) = run_cli(&dir, program, &args)? else {
-        return Ok(Vec::new());
+    // GitHub sorts through its search words, GitLab through a flag.
+    let search = match (github, recently_updated) {
+        (true, true) => format!("{query} sort:updated-desc").trim().to_string(),
+        _ => query.to_string(),
     };
+    if !search.is_empty() {
+        args.push(format!("--search={search}"));
+    }
+    if recently_updated && !github {
+        args.push("--order=updated_at".into());
+    }
+    let out = run_cli(&dir, program, &args)?
+        .ok_or_else(|| Error::InvalidInput(format!("`{program}` CLI not found on PATH")))?;
     if out.code != Some(0) {
         return Err(cli_failed(program, &args[..2].join(" "), &out));
     }
-    // `glab` prints nothing instead of `[]` when there are no merge requests.
     if out.stdout.is_empty() {
         return Ok(Vec::new());
     }
-    let mut prs = if program == "gh" {
-        parse_github_pr_list(&out.stdout)?
+    if github {
+        parse_github_pr_list(&out.stdout)
     } else {
-        parse_gitlab_mr_list(&out.stdout)?
-    };
-    prs.truncate(limit);
-    Ok(prs)
+        parse_gitlab_mr_list(&out.stdout)
+    }
 }
 
 /// Last `http(s)://` token in `text`, which is where `gh` and `glab` print the new PR's URL.
@@ -526,11 +695,76 @@ fn extract_url(text: &str) -> Option<String> {
 /// # Errors
 /// [`Error::InvalidInput`] when the host is unsupported, the CLI is missing, or it fails.
 pub fn create_pr(dir: &Path, title: &str, body: &str, draft: bool) -> Result<String> {
+    create_pr_into(dir, None, title, body, draft)
+}
+
+/// [`create_pr`] against `base`, or the repository's default branch.
+pub fn create_pr_into(
+    dir: &Path,
+    base: Option<&str>,
+    title: &str,
+    body: &str,
+    draft: bool,
+) -> Result<String> {
+    let dir = absolute(dir)?;
+    let host = detect_pr_host(&dir);
+    create_with(&dir, host, base, title, body, draft, &[])
+}
+
+/// [`create_pr_into`] of the branch `head` in `repo` and in no other.
+///
+/// # Errors
+/// As [`create_pr_into`], and [`Error::Unsure`] when the address it prints is not `repo`'s.
+pub fn create_pr_in(
+    dir: &Path,
+    repo: &RepoId,
+    head: &str,
+    base: Option<&str>,
+    title: &str,
+    body: &str,
+    draft: bool,
+) -> Result<String> {
+    let dir = absolute(dir)?;
+    let target = if repo.host == PrHost::GitHub {
+        [repo.slug(), format!("--head={head}")]
+    } else {
+        [
+            format!("https://{}", repo.slug()),
+            format!("--source-branch={head}"),
+        ]
+    };
+    let [repository, head] = &target;
+    let url = create_with(
+        &dir,
+        repo.host,
+        base,
+        title,
+        body,
+        draft,
+        &["-R", repository, head],
+    )?;
+    if RepoId::from_pr_url(&url).is_none_or(|of| !of.same(repo)) {
+        return Err(Error::Unsure(format!(
+            "{url} is not a pull request of {}",
+            repo.path
+        )));
+    }
+    Ok(url)
+}
+
+fn create_with(
+    dir: &Path,
+    host: PrHost,
+    base: Option<&str>,
+    title: &str,
+    body: &str,
+    draft: bool,
+    target: &[&str],
+) -> Result<String> {
     if title.trim().is_empty() {
         return Err(Error::InvalidInput("empty PR title".to_string()));
     }
-    let dir = absolute(dir)?;
-    let (program, mut args) = match detect_pr_host(&dir) {
+    let (program, mut args) = match host {
         PrHost::GitHub => (
             "gh",
             vec![
@@ -559,7 +793,16 @@ pub fn create_pr(dir: &Path, title: &str, body: &str, draft: bool) -> Result<Str
     if draft {
         args.push("--draft".to_string());
     }
-    let out = run_cli_with_timeout(&dir, program, &args, crate::git::NETWORK_TIMEOUT)?
+    if let Some(base) = base {
+        let flag = if program == "gh" {
+            "--base"
+        } else {
+            "--target-branch"
+        };
+        args.push(format!("{flag}={base}"));
+    }
+    args.extend(target.iter().map(|a| a.to_string()));
+    let out = run_cli_with_timeout(dir, program, &args, crate::git::NETWORK_TIMEOUT)?
         .ok_or_else(|| Error::InvalidInput(format!("`{program}` CLI not found on PATH")))?;
     if out.code != Some(0) {
         return Err(write_failed(program, &args[..2].join(" "), &out));
@@ -569,18 +812,19 @@ pub fn create_pr(dir: &Path, title: &str, body: &str, draft: bool) -> Result<Str
         .ok_or_else(|| Error::Unsure(format!("no PR url in `{program}` output: {}", out.stdout)))
 }
 
-/// Checks out the pull request / merge request `number` in `dir` with `gh pr checkout` or
+/// Checks out the pull request / merge request `number` of `repo` in `dir` with `gh pr checkout` or
 /// `glab mr checkout` and returns the CLI's output.
 ///
 /// # Errors
 /// [`Error::InvalidInput`] when the host is unsupported, the CLI is missing, or it fails
 /// (for example with a dirty working tree).
-pub fn checkout_pr(dir: &Path, number: u64) -> Result<String> {
+pub fn checkout_pr(dir: &Path, repo: &RepoId, number: u64) -> Result<String> {
     let n = number.to_string();
+    let slug = repo.slug();
     run_pr_action(
         dir,
-        ["pr", "checkout", &n].map(String::from),
-        ["mr", "checkout", &n].map(String::from),
+        ["pr", "checkout", &n, "-R", &slug].map(String::from),
+        ["mr", "checkout", &n, "-R", &format!("https://{slug}")].map(String::from),
     )
 }
 

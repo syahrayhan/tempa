@@ -9,6 +9,7 @@ use crate::pr::{
     PrCheck, PrHost, PullRequestInfo, cli_failed, detect_pr_host, github_pr_from_value, parse_json,
     pr_checks, run_cli, run_cli_tail, str_field,
 };
+use crate::pr_detail::RepoId;
 use crate::{Error, Result};
 
 /// The pull request of the current branch with its head commit and CI checks.
@@ -224,10 +225,15 @@ fn strip_ansi(line: &str) -> String {
     out
 }
 
-/// The failing logs of `failed` (GitHub Actions only), each tail trimmed so the whole text
+/// The failing logs of `failed` (GitHub Actions only) of `repo`, or the folder's repository, each tail trimmed so the whole text
 /// stays near `max_chars`. Checks without an Actions link, or whose log can't be read, get a
 /// one-line note instead; this never fails.
-pub fn failed_check_logs(dir: &Path, failed: &[PrCheck], max_chars: usize) -> String {
+pub fn failed_check_logs(
+    dir: &Path,
+    repo: Option<&RepoId>,
+    failed: &[PrCheck],
+    max_chars: usize,
+) -> String {
     let Ok(dir) = absolute(dir) else {
         return String::new();
     };
@@ -241,7 +247,7 @@ pub fn failed_check_logs(dir: &Path, failed: &[PrCheck], max_chars: usize) -> St
                 if job.is_none() && !seen_runs.insert(run) {
                     continue;
                 }
-                match read_failed_log(&dir, run, job) {
+                match read_failed_log(&dir, repo, run, job) {
                     Ok(log) if !log.trim().is_empty() => tail_log(&log, per_check),
                     Ok(_) => "(the failed log is empty)".to_string(),
                     Err(error) => format!("(couldn't read the log: {error})"),
@@ -257,13 +263,21 @@ pub fn failed_check_logs(dir: &Path, failed: &[PrCheck], max_chars: usize) -> St
     sections.join("\n\n")
 }
 
-fn read_failed_log(dir: &Path, run: u64, job: Option<u64>) -> Result<String> {
+fn read_failed_log(
+    dir: &Path,
+    repo: Option<&RepoId>,
+    run: u64,
+    job: Option<u64>,
+) -> Result<String> {
     let mut args = vec!["run".to_string(), "view".to_string()];
     match job {
         Some(job) => args.extend(["--job".to_string(), job.to_string()]),
         None => args.push(run.to_string()),
     }
     args.push("--log-failed".to_string());
+    if let Some(repo) = repo {
+        args.extend(["-R".to_string(), repo.slug()]);
+    }
     let out = run_cli_tail(dir, "gh", &args, NETWORK_TIMEOUT)?
         .ok_or_else(|| Error::InvalidInput("`gh` CLI not found on PATH".to_string()))?;
     if out.code != Some(0) {

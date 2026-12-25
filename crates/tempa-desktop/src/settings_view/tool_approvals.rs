@@ -27,7 +27,12 @@ impl SettingsView {
                     .iter()
                     .find(|p| p.id == approval.project_id)
                     .map_or("Removed project", |p| p.name.as_str());
-                let described = format!("{project} · {}", approval.provider);
+                let repository = approval.repository.as_deref().map(|r| format!(" · {r}"));
+                let described = format!(
+                    "{project} · {}{}",
+                    approval.provider,
+                    repository.unwrap_or_default()
+                );
                 h_flex()
                     .px_4()
                     .py_3()

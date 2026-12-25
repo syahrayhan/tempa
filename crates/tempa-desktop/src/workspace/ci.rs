@@ -3,7 +3,7 @@
 //! with auto-send on, and starts threads from issues picked in the pull
 //! request panel.
 
-use tempa_engine::{Background, CiFix, CiWatch, FeedbackBatch};
+use tempa_engine::{Background, CiFix, CiWatch, FeedbackBatch, WatchWake};
 use tempa_git::IssueInfo;
 
 use super::*;
@@ -14,9 +14,9 @@ const CI_WATCH_SECS: u64 = 120;
 /// Rounds of the watch between two looks for pull requests that ended.
 const PR_END_ROUNDS: u32 = 5;
 
-/// The look for ended pull requests, which nobody asked for, waits while the
-/// computer is locked or saving power. Auto-fix and review sends do not: the
-/// user turned them on.
+/// The look for ended pull requests, which nobody asked for, and the watched ones
+/// wait while the background activity settings pause. Auto-fix and review sends do
+/// not: the user turned them on.
 fn sweep(unsettled: Vec<ThreadId>, paused: bool) -> Vec<ThreadId> {
     if paused { Vec::new() } else { unsettled }
 }
@@ -39,7 +39,7 @@ impl Workspace {
                     .timer(Duration::from_secs(CI_WATCH_SECS))
                     .await;
                 round = round.wrapping_add(1);
-                let Ok((candidates, unsettled)) = this.update(cx, |this, _| {
+                let Ok((candidates, unsettled, watched)) = this.update(cx, |this, _| {
                     let unsettled = if round.is_multiple_of(PR_END_ROUNDS) {
                         this.pr_end_candidates()
                     } else {
@@ -47,11 +47,11 @@ impl Workspace {
                     };
                     let candidates = this.ci_watch_candidates();
                     this.ci_waiting.retain(|id| candidates.contains(id));
-                    (candidates, unsettled)
+                    (candidates, unsettled, this.watch_candidates())
                 }) else {
                     break;
                 };
-                if candidates.is_empty() && unsettled.is_empty() {
+                if candidates.is_empty() && unsettled.is_empty() && watched.is_empty() {
                     continue;
                 }
                 let engine = engine.clone();
@@ -64,14 +64,22 @@ impl Workspace {
                 }) else {
                     break;
                 };
-                let paused = !unsettled.is_empty()
+                let paused = !(unsettled.is_empty() && watched.is_empty())
                     && !cx
                         .background_spawn(async move { background.allows(host_power()) })
                         .await;
                 let unsettled = sweep(unsettled, paused);
+                let watched = sweep(watched, paused);
                 let found = cx
                     .background_spawn(async move {
                         let mut found: Vec<(ThreadId, Found, SessionHint)> = Vec::new();
+                        // Watches first: one that tells of a failed check tells it once.
+                        for thread_id in watched {
+                            if let Some(wake) = engine.poll_watches(&thread_id) {
+                                let hint = session_hint(&engine, &thread_id);
+                                found.push((thread_id, Found::Watch(wake), hint));
+                            }
+                        }
                         let mut checks: Vec<(ThreadId, bool)> = Vec::new();
                         for thread_id in candidates {
                             match engine.watch_ci(&thread_id) {
@@ -134,6 +142,7 @@ impl Workspace {
                             Found::Review(batch) => {
                                 this.deliver_review(&thread_id, batch, hint, window, cx)
                             }
+                            Found::Watch(wake) => this.deliver_wake(wake, hint, window, cx),
                             Found::Ended(number, state) => {
                                 this.settle_ended_pr(&thread_id, number, &state)
                             }
@@ -179,6 +188,7 @@ impl Workspace {
             .into_iter()
             .filter(|id| !self.on_screen(id))
             .filter(|id| !self.settings.settled_prs.contains_key(id.as_str()))
+            .filter(|id| !self.engine.watched_threads().contains(id))
             .filter(|id| {
                 self.projects
                     .iter()
@@ -421,6 +431,7 @@ impl Workspace {
 enum Found {
     Fix(CiFix),
     Review(FeedbackBatch),
+    Watch(WatchWake),
     /// The pull request's number and its `MERGED` or `CLOSED` state.
     Ended(u64, String),
 }

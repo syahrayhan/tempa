@@ -152,6 +152,26 @@ fn push_sets_upstream_then_pushes_plainly() {
 }
 
 #[test]
+fn a_tag_of_the_branchs_name_does_not_rename_the_branch() {
+    let t = repo!(committed);
+    let remote = tempfile::tempdir().unwrap();
+    common::run_git(remote.path(), &["init", "--bare", "-q"]);
+    t.git(&["remote", "add", "origin", &remote.path().to_string_lossy()]);
+    t.git(&["switch", "-q", "-c", "v2"]);
+    t.git(&["tag", "v2"]);
+    let repo = tempa_git::Repo::discover(&t.root).unwrap();
+    assert_eq!(repo.current_branch().unwrap().as_deref(), Some("v2"));
+    push_branch(&t.root).unwrap();
+    // What `pull_request_create` checks and pushes is the branch's name too.
+    let on = tempa_git::repo_of_remote("https://github.com/o/r.git").unwrap();
+    let refused = tempa_git::push_for_pull_request(&t.root, &on, &["v2"]).unwrap_err();
+    assert!(
+        refused.to_string().contains("`v2` is a protected"),
+        "{refused}"
+    );
+}
+
+#[test]
 fn push_never_forces_and_rejects_detached_head() {
     let t = repo!(committed);
     let (_keep, bare) = with_bare_origin(&t);

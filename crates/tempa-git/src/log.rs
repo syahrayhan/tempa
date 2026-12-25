@@ -39,8 +39,25 @@ pub fn branch_commits(worktree: &Path) -> Result<(Vec<CommitInfo>, bool)> {
         }
     };
     let range = base.map_or_else(|| "HEAD".to_string(), |base| format!("{base}..HEAD"));
+    let mut commits = read_log(&dir, COMMIT_LIMIT + 1, &range)?;
+    let truncated = commits.len() > COMMIT_LIMIT;
+    commits.truncate(COMMIT_LIMIT);
+    Ok((commits, truncated))
+}
+
+/// The commit `id` names, or `None` when this repository does not have it.
+pub fn find_commit(worktree: &Path, id: &str) -> Option<CommitInfo> {
+    if id.len() < 4 || !id.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return None;
+    }
+    let dir = absolute(worktree).ok()?;
+    read_log(&dir, 1, id).ok()?.into_iter().next()
+}
+
+/// `git log` of `range`, which never starts with a dash, as commits.
+fn read_log(dir: &Path, count: usize, range: &str) -> Result<Vec<CommitInfo>> {
     let out = Git::new(
-        &dir,
+        dir,
         [
             "log",
             "-z",
@@ -49,13 +66,13 @@ pub fn branch_commits(worktree: &Path) -> Result<(Vec<CommitInfo>, bool)> {
             "--format=%H%x00%ct%x00%s",
         ],
     )
-    .arg(format!("--max-count={}", COMMIT_LIMIT + 1))
+    .arg(format!("--max-count={count}"))
     .arg(range)
     .arg("--")
     .run()?;
     let text = out.raw_text();
     let fields: Vec<&str> = text.split('\0').collect();
-    let mut commits: Vec<CommitInfo> = fields
+    Ok(fields
         .as_chunks::<3>()
         .0
         .iter()
@@ -64,10 +81,7 @@ pub fn branch_commits(worktree: &Path) -> Result<(Vec<CommitInfo>, bool)> {
             committed_at_ms: field[1].parse::<u64>().unwrap_or(0).saturating_mul(1000),
             subject: field[2].to_string(),
         })
-        .collect();
-    let truncated = commits.len() > COMMIT_LIMIT;
-    commits.truncate(COMMIT_LIMIT);
-    Ok((commits, truncated))
+        .collect())
 }
 
 /// Unified patch of what commit `id` changed against its first parent (everything, for a
