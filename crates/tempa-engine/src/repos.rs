@@ -226,7 +226,8 @@ impl Engine {
                 let _claim = self
                     .claim_removal(std::slice::from_ref(&dir))
                     .ok_or_else(|| Error::Invalid("That worktree is in use.".into()))?;
-                tempa_git::Repo::discover(&repo.root_path)?.remove_worktree(&dir, false)?;
+                let git = tempa_git::Repo::discover(&repo.root_path)?;
+                self.remove_worktree_at(&git, &dir, false)?;
             }
             left_out.insert(repo.root_path);
         }
@@ -327,7 +328,8 @@ impl Engine {
                 continue;
             }
             if let Err(error) = tempa_git::Repo::discover(&repo.root_path)
-                .and_then(|git| git.remove_worktree(&dir, false))
+                .map_err(Error::from)
+                .and_then(|git| self.remove_worktree_at(&git, &dir, false))
             {
                 log::warn!("kept worktree {}: {error}", dir.display());
             }

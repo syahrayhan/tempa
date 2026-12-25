@@ -341,3 +341,44 @@ fn a_project_turns_cleanup_off_or_sets_its_own_rules() {
     assert_eq!(report.removed, 1);
     assert!(!clean.exists());
 }
+
+#[cfg(unix)]
+#[test]
+fn a_worktree_made_by_hand_where_tempas_was_is_never_removed() {
+    let fx = Fixture::new();
+    let chosen = fx.data_dir.with_file_name("trees");
+    std::fs::create_dir_all(&chosen).unwrap();
+    let mut settings = fx.engine.settings().unwrap();
+    settings.worktrees_dir = chosen.to_string_lossy().into_owned();
+    fx.engine.save_settings(&settings).unwrap();
+    rules(
+        &fx,
+        CleanupRules {
+            worktree_settled_after_days: Some(0),
+            ..Default::default()
+        },
+    );
+    let by_hand = |args: &[&str]| git(&fx.project_dir, args);
+
+    // Cleaned up: Tempa forgets it, and can still make it again for the chat.
+    let thread = fx.thread("Back", Isolation::Worktree);
+    let path = PathBuf::from(thread.worktree_path.clone().unwrap());
+    fx.engine.archive_thread(&thread.id, false).unwrap();
+    fx.engine.storage_cleanup(&[], now_ms() + LATER).unwrap();
+    assert!(!path.exists());
+    assert!(fx.engine.restorable_worktree(&thread.id));
+
+    // Then the user makes their own there.
+    by_hand(&["worktree", "add", "-q", "--detach", path.to_str().unwrap()]);
+    fx.engine.storage_cleanup(&[], now_ms() + LATER).unwrap();
+    assert!(path.exists(), "a worktree the user made was removed");
+
+    // A link at Tempa's path, to a worktree of the user's.
+    let linked = archived(&fx, "Link");
+    let own = chosen.with_file_name("own");
+    by_hand(&["worktree", "remove", linked.to_str().unwrap()]);
+    by_hand(&["worktree", "add", "-q", "--detach", own.to_str().unwrap()]);
+    std::os::unix::fs::symlink(&own, &linked).unwrap();
+    fx.engine.storage_cleanup(&[], now_ms() + LATER).unwrap();
+    assert!(own.exists(), "the worktree behind a link was removed");
+}

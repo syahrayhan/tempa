@@ -136,7 +136,8 @@ fn hidden(dir: &Path) -> Result<bool> {
 }
 
 /// The worktree's own git folder.
-fn git_dir(dir: &Path) -> Result<PathBuf> {
+/// The git folder of the checkout `dir` itself: a worktree has its own.
+pub fn git_dir(dir: &Path) -> Result<PathBuf> {
     let out = Git::new(dir, ["rev-parse", "--absolute-git-dir"]).run()?;
     Ok(PathBuf::from(out.text()))
 }

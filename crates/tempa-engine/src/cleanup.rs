@@ -504,6 +504,15 @@ impl Engine {
             report.add(kept(&group, &facts, reason));
             return Ok(());
         }
+        // Again under the claim: the folder may have been swapped since.
+        if !group.dirs.iter().all(|dir| self.is_made_worktree(dir)) {
+            report.add(kept(
+                &group,
+                &facts,
+                "It is not a worktree Tempa made.".to_owned(),
+            ));
+            return Ok(());
+        }
         self.remember_branch(&group, &facts);
         let title = title(&group, &facts);
         // The main worktree first, and nothing after a failure: with it gone,
@@ -513,6 +522,9 @@ impl Engine {
             let entry = remove(dir, bytes, &facts.owners, wanted.rule, title.clone());
             let failed = entry.outcome == CleanupOutcome::Failed;
             report.add(entry);
+            if !failed {
+                self.forget_worktree(dir);
+            }
             // Saved as it goes: the cleanup may not get to its end.
             self.save_report(report, now);
             if failed {

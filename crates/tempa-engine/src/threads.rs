@@ -388,7 +388,8 @@ impl Engine {
             ));
         }
         let project = self.project_of(&thread.project_id)?;
-        tempa_git::Repo::discover(&project.root_path)?.remove_worktree(main, false)?;
+        let repo = tempa_git::Repo::discover(&project.root_path)?;
+        self.remove_worktree_at(&repo, main, false)?;
         Ok(())
     }
 

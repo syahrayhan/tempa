@@ -2,6 +2,7 @@
 //! from: the project's override, then Settings, then the repository's
 //! `tempa.json`, then what Tempa does when none says anything.
 
+use std::collections::BTreeMap;
 use std::path::{Component, Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -15,6 +16,9 @@ use crate::worktree_setup::{PROJECT_CONFIG_FILE, ProjectConfig};
 
 /// Worktrees made outside the data folder, so that a cleanup knows its own.
 const MADE_KEY: &str = "made_worktrees";
+
+/// The file in a worktree's own git folder that holds its ID.
+const ID_FILE: &str = "tempa-worktree-id";
 
 /// Where new threads start, as `tempa.json` says it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -274,30 +278,49 @@ impl Engine {
         Ok(Some(dir))
     }
 
-    /// Records a worktree made outside the data folder.
+    /// Records `dir` as made by Tempa, when it lies outside the data folder:
+    /// an ID goes into the worktree's own git folder and beside its path. A
+    /// worktree made there by hand later has no such ID.
     pub(crate) fn remember_worktree(&self, dir: &Path) {
-        let dir = canonical(dir);
-        if dir.starts_with(canonical(&self.data_dir().join("worktrees"))) {
+        if self.in_data_dir(dir) {
             return;
         }
-        let _write = self.settings_write();
-        let saved = self.recorded_worktrees().and_then(|mut all| {
-            if !all.contains(&dir) {
-                // Gone for good: its parent is there and it is not.
-                all.retain(|at| at.exists() || !at.parent().is_some_and(Path::exists));
-                all.push(dir.clone());
-            }
-            let json = serde_json::to_string(&all)
-                .map_err(|e| Error::Invalid(format!("made worktrees: {e}")))?;
-            Ok(self.store().set_setting(MADE_KEY, &json)?)
-        });
+        let id = ThreadId::generate().0;
+        let saved = tempa_git::git_dir(dir)
+            .map_err(Error::from)
+            .and_then(|git| {
+                std::fs::write(git.join(ID_FILE), &id)
+                    .map_err(|e| Error::io("marking the worktree".to_owned(), e))
+            })
+            .and_then(|()| self.record_worktree(dir, Some(id)));
         if let Err(error) = saved {
             // Kept for good then, never removed by mistake.
             log::warn!("couldn't record the worktree {}: {error}", dir.display());
         }
     }
 
-    fn recorded_worktrees(&self) -> Result<Vec<PathBuf>> {
+    /// Drops the ID of a worktree that was removed: whatever is at `dir` from
+    /// now on is not Tempa's. The path stays, so the chat's can be made again.
+    pub(crate) fn forget_worktree(&self, dir: &Path) {
+        if self.is_recorded_worktree(dir)
+            && let Err(error) = self.record_worktree(dir, None)
+        {
+            log::warn!("couldn't forget the worktree {}: {error}", dir.display());
+        }
+    }
+
+    fn record_worktree(&self, dir: &Path, id: Option<String>) -> Result<()> {
+        let _guard = self.settings_write();
+        let mut all = self.recorded_worktrees()?;
+        all.insert(canonical(dir), id);
+        let json = serde_json::to_string(&all)
+            .map_err(|e| Error::Invalid(format!("made worktrees: {e}")))?;
+        Ok(self.store().set_setting(MADE_KEY, &json)?)
+    }
+
+    /// The paths Tempa made worktrees at outside the data folder, each with
+    /// the ID of the one there now.
+    fn recorded_worktrees(&self) -> Result<BTreeMap<PathBuf, Option<String>>> {
         Ok(self
             .store()
             .get_setting(MADE_KEY)?
@@ -305,22 +328,74 @@ impl Engine {
             .unwrap_or_default())
     }
 
-    /// Whether `dir`, there or not, was made as a worktree outside the data
-    /// folder.
+    /// Whether `dir`, there or not, is a path Tempa made a worktree at outside
+    /// the data folder.
     pub(crate) fn is_recorded_worktree(&self, dir: &Path) -> bool {
         self.recorded_worktrees()
-            .is_ok_and(|all| all.iter().any(|at| at == dir))
+            .is_ok_and(|all| all.contains_key(&canonical(dir)))
     }
 
-    /// Every folder Tempa made a worktree in that is on disk. A location chosen
-    /// in Settings can hold other folders, so only recorded ones count there.
+    /// Whether `dir` lies where Tempa keeps its own worktrees.
+    fn in_data_dir(&self, dir: &Path) -> bool {
+        canonical(dir).starts_with(canonical(&self.data_dir().join("worktrees")))
+    }
+
+    /// Whether what is at `dir` now is a worktree Tempa made: not a link, and
+    /// outside the data folder still the one with the recorded ID.
+    pub(crate) fn is_made_worktree(&self, dir: &Path) -> bool {
+        if !std::fs::symlink_metadata(dir).is_ok_and(|meta| meta.is_dir()) {
+            return false;
+        }
+        if self.in_data_dir(dir) {
+            return true;
+        }
+        let Some(id) = self
+            .recorded_worktrees()
+            .ok()
+            .and_then(|mut all| all.remove(&canonical(dir)).flatten())
+        else {
+            return false;
+        };
+        tempa_git::git_dir(dir)
+            .ok()
+            .and_then(|git| std::fs::read_to_string(git.join(ID_FILE)).ok())
+            .is_some_and(|found| found == id)
+    }
+
+    /// Every folder on disk that is a worktree Tempa made. A location chosen
+    /// in Settings can hold other folders, so only marked ones count there.
     pub(crate) fn made_worktrees(&self) -> Vec<PathBuf> {
         let mut all = worktree_dirs(&self.data_dir().join("worktrees"));
         match self.recorded_worktrees() {
-            Ok(recorded) => all.extend(recorded.into_iter().filter(|dir| dir.is_dir())),
+            // A removed one keeps its path and no ID.
+            Ok(recorded) => all.extend(
+                recorded
+                    .into_iter()
+                    .filter_map(|(dir, id)| id.is_some().then_some(dir)),
+            ),
             Err(error) => log::warn!("couldn't read the made worktrees: {error}"),
         }
+        all.retain(|dir| self.is_made_worktree(dir));
         all
+    }
+
+    /// Removes a worktree of `repo` and drops its record. A link is refused:
+    /// git would remove the worktree it points to.
+    pub(crate) fn remove_worktree_at(
+        &self,
+        repo: &tempa_git::Repo,
+        dir: &Path,
+        force: bool,
+    ) -> Result<()> {
+        if dir.is_symlink() {
+            return Err(Error::Invalid(format!(
+                "{} is a link, not the worktree Tempa made.",
+                dir.display()
+            )));
+        }
+        repo.remove_worktree(dir, force)?;
+        self.forget_worktree(dir);
+        Ok(())
     }
 }
 

@@ -94,7 +94,7 @@ pub use pr_review::{
 pub use publish::{init_repository, publish_repository, scaffold_repository};
 pub use repo::{Repo, Worktree, repair_worktrees};
 pub use safety::{
-    WorktreeSafety, branch_holding_head, holds_repository, is_removable, no_local_work,
+    WorktreeSafety, branch_holding_head, git_dir, holds_repository, is_removable, no_local_work,
     unreferenced_commits, worktree_safety,
 };
 pub use search::{
