@@ -175,14 +175,16 @@ impl Workspace {
                 .collect(),
             ..StashedPrompt::default()
         };
-        // A file in the temporary folder, a paste among them, may be cleared away.
+        // A paste, a temporary file or a screenshot may be cleared away.
         let temp = std::env::temp_dir();
+        let screenshots = self.data_dir.join("screenshots");
         let files = draft
             .files
             .iter()
             .map(|file| {
                 let path = workdir.join(file);
-                let fleeting = path.starts_with(&temp) && !path.starts_with(&workdir);
+                let fleeting = (path.starts_with(&temp) || path.starts_with(&screenshots))
+                    && !path.starts_with(&workdir);
                 (path, fleeting)
             })
             .collect();

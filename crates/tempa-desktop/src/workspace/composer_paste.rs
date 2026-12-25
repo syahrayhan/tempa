@@ -176,6 +176,9 @@ impl Workspace {
 
     /// Mod+Shift+V: the clipboard goes into the message however large it is.
     pub(super) fn paste_inline(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.composer.read(cx).is_composing() {
+            return;
+        }
         let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) else {
             cx.propagate();
             return;
