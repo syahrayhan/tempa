@@ -22,7 +22,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Keyboard shortcuts depend on what has the focus: `Cmd+N` opens a shell in the terminal and a chat elsewhere. "Toggle appearance" no longer has a key.
 - Closing a terminal asks first while its shell runs. Settings → General → "Terminal close confirmation" turns this off.
 - New shortcuts for the model picker, effort, queued messages, settle, pin, terminals, the browser and the favorite editor. Settings → Keybindings lists every one, also those that were fixed before.
-- Settings → Appearance → "Render math" typesets LaTeX in replies and Markdown previews. It is off by default.
+- Settings → Appearance → "Render math" typesets LaTeX in replies and Markdown previews. It is off by default. Very large formulas, and those with emoji or characters outside the math fonts, stay as written.
 - Code is coloured by its language: in replies, in diffs and in the file editor, for about 200 languages. A theme you import brings its own code colours.
 - Code blocks in replies show their language or file name, copy with one click, and run a one-line shell command in the chat's terminal.
 - Update Codex, Claude Code and Antigravity from Settings → Providers, one at a time or all at once.
