@@ -955,10 +955,17 @@ fn set_config_option_returns_the_updated_options() {
         }
         other => panic!("expected ConfigOptionsUpdated, got {other:?}"),
     }
+    let answered = AgentEvent::ConfigOptionAnswered {
+        session_id: session.clone(),
+        config_id: "thought_level".into(),
+    };
+    assert_eq!(h.next_event(), answered);
     h.conn
         .set_config_option(&session, "thought_level", "bogus")
         .unwrap();
     assert!(matches!(h.next_event(), AgentEvent::Error { .. }));
+    // A refusal is an answer too: what waits for it must not wait for ever.
+    assert_eq!(h.next_event(), answered);
 }
 
 #[test]

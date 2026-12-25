@@ -24,12 +24,15 @@ fn listed_models(config: Option<SessionConfig>) -> Vec<(String, String)> {
     models
 }
 
+mod picks;
 mod plan_hold;
 pub(super) use plan_hold::{ModeState, PromptGate, is_mode_failure};
 use plan_hold::{mode_switch, request_mode};
 
 #[cfg(test)]
 mod account_tests;
+#[cfg(test)]
+mod option_tests;
 #[cfg(test)]
 mod prompt_tests;
 #[cfg(test)]
@@ -717,6 +720,7 @@ impl Workspace {
                         recorder: None,
                         stop_requested: false,
                         pending_prompt: None,
+                        picking: None,
                         held_for_plan: false,
                         submitted_draft: None,
                         pending_images: Vec::new(),
@@ -815,7 +819,7 @@ impl Workspace {
         };
         let must_wait = matches!(gate, PromptGate::Wait | PromptGate::Refuse(_));
         let sent = match (&live.native, plan.needs_new_native_session) {
-            (Some(_), false) if (held && !planning) || must_wait => {
+            (Some(_), false) if (held && !planning) || must_wait || live.picking.is_some() => {
                 live.pending_prompt = Some(plan.prompt_text.clone());
                 live.pending_images = images;
                 Ok(())
@@ -895,33 +899,7 @@ impl Workspace {
         if let AgentEvent::SessionStarted { session_id } = &event {
             live.native = Some(session_id.clone());
             // The session's config arrives before this event, so the mode and
-            // model are applied now, ahead of the first prompt.
-            let wanted_model = live.model.as_deref().filter(|model| *model != "default");
-            let model_option = live
-                .session_config
-                .as_ref()
-                .and_then(|config| config.config_options.iter().find(|o| is_model_option(o)));
-            let (backend, others) = picked_options(&live.options, live.session_config.as_ref());
-            // Fx's backend goes first: it decides which models there are.
-            if let Some(backend) = &backend {
-                let _ = live
-                    .connection
-                    .set_config_option(session_id, "provider", backend);
-            }
-            // Best effort: an agent that can't switch model or option just says so.
-            match (wanted_model, model_option) {
-                (Some(model), Some(option)) => {
-                    if option.current_value != model || backend.is_some() {
-                        let _ = live
-                            .connection
-                            .set_config_option(session_id, &option.id, model);
-                    }
-                }
-                (Some(model), None) => {
-                    let _ = live.connection.set_model(session_id, model);
-                }
-                _ => {}
-            }
+            // the picks are applied now, ahead of the first prompt.
             let switch = live.session_config.as_ref().and_then(|c| {
                 mode_switch(
                     &live.provider,
@@ -933,9 +911,10 @@ impl Workspace {
             if let Some(mode) = switch {
                 let _ = request_mode(live, session_id, mode);
             }
-            for (id, value) in &others {
-                let _ = live.connection.set_config_option(session_id, id, value);
-            }
+            picks::start(live);
+        }
+        if let AgentEvent::ConfigOptionAnswered { config_id, .. } = &event {
+            picks::answered(live, config_id);
         }
         if let AgentEvent::PromptSuggested { session_id, text } = &event {
             // One made for an earlier turn can still arrive while the next runs.
@@ -991,14 +970,6 @@ impl Workspace {
                 }
             }
             AgentEvent::SessionConfig { session_id, config } => {
-                if let Some(model) = live.model.as_deref().filter(|model| *model != "default")
-                    && let Some(opt) = config.config_options.iter().find(|o| o.id == "model")
-                    && opt.current_value != model
-                {
-                    let _ = live
-                        .connection
-                        .set_config_option(session_id, "model", model);
-                }
                 live.session_config = Some(config.clone());
                 if let Some(mode) = mode_switch(
                     &live.provider,
@@ -1210,6 +1181,7 @@ impl Workspace {
         let mut send = None;
         if let Some(session_id) = live.native.clone()
             && live.pending_prompt.is_some()
+            && live.picking.is_none()
         {
             let gate = if live.held_for_plan {
                 plan_hold::plan_gate(
@@ -1732,11 +1704,13 @@ impl Workspace {
             out.push(in_t3_words(OptionSpec {
                 id: option.id.clone(),
                 label: option.name.clone(),
+                // A pick the agent doesn't offer now was not applied.
                 current: self
                     .selected_options
                     .get(&option.id)
-                    .cloned()
-                    .unwrap_or_else(|| option.current_value.clone()),
+                    .filter(|value| offers(option, value))
+                    .unwrap_or(&option.current_value)
+                    .clone(),
                 values: option
                     .options
                     .iter()

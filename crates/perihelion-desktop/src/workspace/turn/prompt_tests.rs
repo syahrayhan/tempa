@@ -56,6 +56,11 @@ pub(super) struct Fake {
 
 impl Fake {
     pub(super) fn new(cx: &mut gpui_kit::TestAppContext) -> Self {
+        Self::with_agent(cx, AGENT)
+    }
+
+    /// The same with another shell script as the agent.
+    pub(super) fn with_agent(cx: &mut gpui_kit::TestAppContext, script: &str) -> Self {
         cx.executor().allow_parking();
         let data = tempfile::tempdir().unwrap();
         let folder = tempfile::tempdir().unwrap();
@@ -71,7 +76,7 @@ impl Fake {
                 id: String::new(),
                 label: "Fake".into(),
                 program: "/bin/sh".into(),
-                args: vec!["-c".into(), AGENT.into(), log.display().to_string()],
+                args: vec!["-c".into(), script.into(), log.display().to_string()],
                 env: Vec::new(),
                 default_model: "default".into(),
                 enabled: true,

@@ -37,24 +37,9 @@ pub(super) fn in_t3_words(mut spec: OptionSpec) -> OptionSpec {
     spec
 }
 
-/// The chat's picks to send a session that just started: the backend (Fx's
-/// `provider`), then the others. Only options the agent reported: a preset id
-/// it doesn't know (OpenCode has no `agent` or `variant`) is refused.
-pub(super) fn picked_options(
-    picks: &[(String, String)],
-    config: Option<&SessionConfig>,
-) -> (Option<String>, Vec<(String, String)>) {
-    let known =
-        |id: &str| config.is_some_and(|config| config.config_options.iter().any(|o| o.id == id));
-    let (mut backend, mut others) = (None, Vec::new());
-    for (id, value) in picks.iter().filter(|(id, _)| known(id)) {
-        if id == "provider" {
-            backend = Some(value.clone());
-        } else {
-            others.push((id.clone(), value.clone()));
-        }
-    }
-    (backend, others)
+/// Whether `option` can be set to `value`; one without choices takes any.
+pub(super) fn offers(option: &ConfigOption, value: &str) -> bool {
+    option.options.is_empty() || option.options.iter().any(|c| c.value == value)
 }
 
 /// A readable name for a model id that has no label.
@@ -1604,26 +1589,5 @@ mod tests {
         assert_eq!(codex.values[0].1, "Extra High");
         assert_eq!(codex.values[1].1, "Persistent");
         assert_eq!(spec("agent").label, "Reasoning effort");
-    }
-
-    #[test]
-    fn the_backend_is_picked_before_the_other_options() {
-        let option = |id: &str| ConfigOption {
-            id: id.into(),
-            name: id.into(),
-            category: None,
-            current_value: String::new(),
-            options: Vec::new(),
-        };
-        let config = SessionConfig {
-            config_options: vec![option("provider"), option("effort")],
-            ..SessionConfig::default()
-        };
-        let picks = [("provider", "grok"), ("effort", "high"), ("variant", "max")]
-            .map(|(id, value)| (id.to_owned(), value.to_owned()));
-        let (backend, others) = picked_options(&picks, Some(&config));
-        assert_eq!(backend.as_deref(), Some("grok"));
-        assert_eq!(others, [("effort".to_owned(), "high".to_owned())]);
-        assert_eq!(picked_options(&picks, None), (None, Vec::new()));
     }
 }
