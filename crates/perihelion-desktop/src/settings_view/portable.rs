@@ -99,8 +99,15 @@ impl PortablePreset {
         if preset.version != 1 {
             return Err("This preset version is not supported.");
         }
+        for id in [&mut preset.theme_light, &mut preset.theme_dark]
+            .into_iter()
+            .flatten()
+            .chain([&mut preset.theme_preset])
+        {
+            *id = perihelion_engine::current_theme_id(id).to_owned();
+        }
         // The default theme of older versions.
-        if preset.theme_preset == "perihelion-forge" {
+        if preset.theme_preset == "tempa-forge" {
             preset.theme_preset = theme::ThemePreset::PerihelionForge.id().to_owned();
         }
         if !theme::ThemePreset::all()
@@ -556,7 +563,7 @@ mod tests {
         cx.update(gpui_kit::init);
         let mut opened = None;
         let mut preset = String::new();
-        let handle = cx.open_window(gpui_kit::size(px(1200.), px(2700.)), |window, app| {
+        let handle = cx.open_window(gpui_kit::size(px(1200.), px(2900.)), |window, app| {
             let view = app.new(|cx| {
                 let mut view = SettingsView::new_unprobed(engine.clone(), None, window, cx);
                 view.open_group(Group::Portable, window, cx);
@@ -669,6 +676,12 @@ mod tests {
             let old = PortablePreset::decode(&old, app).unwrap();
             assert_eq!(old.theme_dark.as_deref(), Some("one-dark"));
             assert_eq!(old.theme_light.as_deref(), Some("perihelion"));
+
+            // One written when the app was called Tempa.
+            let now = serde_json::to_string(&mine).unwrap();
+            let old = now.replace("\"perihelion\"", "\"tempa\"");
+            assert_ne!(old, now);
+            assert_eq!(PortablePreset::decode(&old, app).unwrap(), mine);
 
             // A custom theme stays local and is still reported as replaced.
             let custom = [CustomTheme {

@@ -56,6 +56,7 @@ pub mod file_log;
 mod fork;
 mod history_import;
 mod history_swipe;
+mod html_render;
 mod import;
 mod interrupted;
 mod keep_awake;
@@ -69,6 +70,7 @@ mod mcp_config;
 mod mcp_import;
 mod mcp_server;
 mod memory;
+mod mentionable;
 mod merged;
 mod multitask;
 mod opencode_rules;
@@ -128,6 +130,7 @@ mod turn;
 mod untrusted;
 mod usage;
 mod watch;
+mod workspace_choice;
 mod workspace_folder;
 mod worktree_setup;
 
@@ -153,7 +156,7 @@ pub use provider_instance::{
 };
 pub use references::{ChatExcerpt, ChatReferencePreview, REFERENCE_DIVIDER};
 pub use secrets::EnvVar;
-pub use skills::Skill;
+pub use skills::{Skill, skill_instructions};
 pub use text_generation::guide::{
     Attention, AttentionKind, Excerpt, GUIDES_OFF, GuideFile, GuideNote, GuideRun, GuideStop,
     GuideTarget, ReviewGuide,
@@ -205,6 +208,11 @@ pub use history_import::{
 pub use history_swipe::{
     HistorySwipe, SwipeDirection, SwipePhase, SwipeProgress, is_momentum_tail,
 };
+pub use html_render::{
+    HTML_RENDER_MAX_HEIGHT, HTML_RENDER_MIN_HEIGHT, HTML_RENDER_TOOL, HtmlRender, PageEvent,
+    browser_document, content_rules, html_render_of, page_event, public_proxy_port,
+    visual_document,
+};
 pub use import::{ImportableSession, LIST_TIMEOUT};
 pub use interrupted::{InterruptedTurn, continue_prompt};
 pub use keep_awake::KeepAwake;
@@ -213,6 +221,7 @@ pub use limits::{LimitHit, limit_hit, resume_at};
 pub use linked::LinkedItem;
 pub use mcp_server::{MCP_SERVER_ARG, MCP_SERVER_NAME, serve_mcp, serve_mcp_as};
 pub use memory::{ContextPreamble, UsedMemory};
+pub use mentionable::{rank_chats, rank_models, rank_projects, rank_pulls};
 pub use merged::MergedCleanup;
 pub use multitask::{
     MAX_SUBTASKS, MIN_SUBTASKS, SUBTASKS_FENCE, Subtask, multitask_goal, multitask_prompt,
@@ -266,8 +275,8 @@ pub use settings::{
     CustomThemeColors, DiffColors, DiffLayout, DiffView, DiffViewScope, FileViewSettings,
     InstanceSettings, InteractionMode, McpServerConfig, PowerProfile, ProjectOrder,
     ProviderOverride, QuitShortcut, RuntimeMode, SendShortcut, SettleMark, StreamingMode,
-    UpdateTrack, WORKFLOW_ARGS, WorkflowConfig, is_settled, match_workflow, merge_settings,
-    normalize_trigger, workflows_matching,
+    UpdateTrack, WORKFLOW_ARGS, WorkflowConfig, current_theme_id, is_settled, match_workflow,
+    merge_settings, normalize_trigger, workflows_matching,
 };
 pub use ship::{
     MAX_CONFLICT_ROUNDS, MAX_FEEDBACK_ROUNDS, MAX_SHIP_FIXES, ShipState, ShipStep, waits_on_checks,
@@ -312,13 +321,14 @@ pub use tool_approvals::{McpRequest, ToolApproval};
 pub use tour::tour_prompt;
 pub use turn::{TurnPlan, UserMessageContext};
 pub use watch::{WATCH_FAILURE_LIMIT, WATCH_WAKE_LIMIT, WatchWake};
+pub use workspace_choice::{MadeWorkspace, WorkspaceChoice};
 pub use worktree_setup::{
     PORT_BLOCK, PROJECT_CONFIG_FILE, ProjectConfig, ProjectScripts, WorktreeScripts,
     copy_into_worktree,
 };
 
 /// Offline, text-only history archive operations used by the desktop CLI.
-pub use perihelion_store::history_backup;
+pub use perihelion_store::{database_path, history_backup, is_there};
 pub use usage::{
     CostByType, DEFAULT_RETENTION_DAYS, ModelFilter, ModelPrice, ModelSelector, ModelTotals,
     Period, ProviderTotals, RateTable, Record as UsageRecord, Savings, SourceState, Speed, Tokens,

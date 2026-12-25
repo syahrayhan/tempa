@@ -26,6 +26,8 @@ pub(super) fn pending_plan(items: &[Item]) -> Option<(ItemId, String)> {
         after
             .iter()
             .filter(|item| item.kind == ItemKind::AssistantMessage)
+            // The words of a published page are not a plan.
+            .filter(|item| perihelion_engine::html_render_of(item).is_none())
             .map(|item| item.text.trim())
             .filter(|text| !text.is_empty())
             .collect::<Vec<_>>()
@@ -285,5 +287,13 @@ mod tests {
         let standalone = standalone_prompt(" 1. Step ", "");
         assert_eq!(standalone, "Implement this plan:\n\n1. Step");
         assert!(standalone_prompt("1. Step", "use sqlite").ends_with("use sqlite"));
+    }
+
+    #[test]
+    fn a_published_page_is_not_the_plan() {
+        let mut page = item(ItemKind::AssistantMessage, "Visual: Chart\n1. Step");
+        page.detail = Some(serde_json::json!({"html_render": {"title": "Chart", "height": 200}}));
+        let asked = item(ItemKind::UserMessage, &format!("{PLAN_PREFIX}plan it"));
+        assert_eq!(pending_plan(&[asked, page]), None);
     }
 }

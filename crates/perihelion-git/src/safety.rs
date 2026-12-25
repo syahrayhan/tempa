@@ -3,8 +3,8 @@
 use std::path::{Path, PathBuf};
 
 use crate::error::{Error, Result};
-use crate::git::Git;
-use crate::submodules::{held_below, submodule_checkouts};
+use crate::git::{Git, TempIndex};
+use crate::submodules::{gitlinks_in, held_below, submodule_checkouts};
 
 /// Files and folders git leaves in a worktree's git folder while a step waits.
 /// The edits it holds then may not show in `status`, as with `--autostash`.
@@ -70,6 +70,8 @@ pub(crate) fn walk_for_repositories(
     }
     Ok(false)
 }
+
+const INITIALIZING: &str = "initializing";
 
 /// The state of one worktree. Anything git cannot say is an error, and the
 /// caller keeps the worktree.
@@ -248,6 +250,98 @@ pub fn worktree_safety(dir: &Path, default_branch: &str) -> Result<WorktreeSafet
         in_default,
         head: text(&["rev-parse", "HEAD"])?,
     })
+}
+
+/// Whether the worktree at `dir`, whose checkout may have stopped half way,
+/// holds nothing besides what `HEAD` has: a file not written yet is no loss.
+/// Anything git cannot say is an error, and the caller keeps the folder.
+pub fn holds_only_checkout(dir: &Path) -> Result<bool> {
+    if !dir.symlink_metadata()?.is_dir() {
+        return Ok(false);
+    }
+    if !dir
+        .join(".git")
+        .symlink_metadata()
+        .is_ok_and(|m| m.is_file())
+    {
+        // Never a worktree: only an empty folder holds nothing.
+        return Ok(std::fs::read_dir(dir)?.next().is_none());
+    }
+    if lock_reason(dir)?.is_some_and(|reason| reason != INITIALIZING)
+        || unreferenced_commits(dir)? > 0
+        || unfinished(dir)?
+        || held_below(dir)?.is_some()
+    {
+        return Ok(false);
+    }
+    // Staged, but perhaps no longer on disk.
+    let staged = ["diff", "--cached", "--name-only", "--diff-filter=d", "HEAD"];
+    if !Git::new(dir, staged).run()?.stdout.is_empty() {
+        return Ok(false);
+    }
+    // Compared by content: the worktree's own index may not be written yet.
+    let index = TempIndex::new(dir, false)?;
+    let run = |args: &[&str]| {
+        index
+            .git(dir, args)
+            .config("core.sparseCheckout=false")
+            .config("core.fsmonitor=false")
+            .config("core.untrackedCache=false")
+            .config("core.fileMode=true")
+            .config("status.renames=false")
+            .run()
+    };
+    run(&["read-tree", "HEAD"])?;
+    // Git looks at nothing in the folder of a submodule that is not filled.
+    for slot in gitlinks_in(dir, &run(&["ls-files", "-s", "-z"])?.stdout)? {
+        if slot.join(".git").symlink_metadata().is_err()
+            && slot.symlink_metadata().is_ok_and(|meta| meta.is_dir())
+            && std::fs::read_dir(&slot)?.next().is_some()
+        {
+            return Ok(false);
+        }
+    }
+    let status = [
+        "status",
+        "--porcelain",
+        "--ignore-submodules=none",
+        "--ignored",
+        "--untracked-files=normal",
+    ];
+    let extra = run(&status)?.text();
+    let mut checkouts = Vec::new();
+    walk_for_repositories(dir, WALK_LIMIT, &mut checkouts)?;
+    let mut lines: Vec<String> = extra.lines().map(str::to_owned).collect();
+    for folder in checkouts {
+        let ignored = self::status(&folder, &["--ignored", "--untracked-files=normal"])?;
+        lines.extend(ignored.lines().map(str::to_owned));
+    }
+    // `text` trims the first line's leading space.
+    Ok(lines.iter().all(|line| {
+        line.trim_start().starts_with("D ")
+            || line
+                .strip_prefix("!! ")
+                .is_some_and(|path| Path::new(path).file_name() == Some("node_modules".as_ref()))
+    }))
+}
+
+/// Why git has the worktree at `dir` locked, when it does.
+fn lock_reason(dir: &Path) -> Result<Option<String>> {
+    match std::fs::read_to_string(git_dir(dir)?.join("locked")) {
+        Ok(reason) => Ok(Some(reason.trim().to_owned())),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error.into()),
+    }
+}
+
+/// Takes away the lock `git worktree add` holds while it works and leaves
+/// behind when it is killed. Only for a process known to be gone; any other
+/// lock stays.
+pub fn unlock_initializing(dir: &Path) -> Result<()> {
+    if lock_reason(dir)?.as_deref() == Some(INITIALIZING) {
+        Git::new(dir, ["worktree", "unlock", "--"]).arg(dir).run()?;
+    }
+    Ok(())
 }
 
 #[cfg(test)]

@@ -16,6 +16,7 @@ mod drafts;
 mod error;
 mod handoffs;
 pub mod history_backup;
+mod html_renders;
 mod items;
 mod memories;
 mod projects;
@@ -29,10 +30,11 @@ mod tests;
 
 pub use drafts::{SavedComposerDraft, SavedFile};
 pub use error::{Result, StoreError};
+pub use html_renders::HTML_RENDER_DETAIL;
 pub use search::SearchHit;
 
 use rusqlite::{Connection, Transaction, TransactionBehavior};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
 use std::time::Duration;
 
@@ -46,6 +48,23 @@ const CHECKPOINT_TIMEOUT: Duration = Duration::from_millis(50);
 #[derive(Debug)]
 pub struct Store {
     conn: Mutex<Connection>,
+}
+
+/// Whether something is at `path`. A link to a disk that is away counts, and so does what may
+/// not be read: taken for nothing, it would stay hidden behind what is made in its place.
+pub fn is_there(path: &Path) -> bool {
+    use std::io::ErrorKind::{NotADirectory, NotFound};
+    !matches!(std::fs::symlink_metadata(path), Err(e) if matches!(e.kind(), NotFound | NotADirectory))
+}
+
+/// The database in the data folder `dir`. One from when the app was called Tempa keeps its name.
+pub fn database_path(dir: &Path) -> PathBuf {
+    let [now, old] = ["perihelion.db", "tempa.db"].map(|name| dir.join(name));
+    if !is_there(&now) && is_there(&old) {
+        old
+    } else {
+        now
+    }
 }
 
 impl Store {

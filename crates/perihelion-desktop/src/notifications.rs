@@ -56,7 +56,7 @@ pub(crate) fn allows_automatic(cx: &App, settings: &AppSettings, kind: NoticeKin
 }
 
 pub(crate) fn post(cx: &mut App, engine: &Engine, settings: &AppSettings, body: &str) {
-    // Keep the bundle icon (Heat Bend), platform transport and sound behavior.
+    // Keep the bundle icon, platform transport and sound behavior.
     crate::notify_desktop(cx, engine, "Perihelion", body, settings.notification_sound);
 }
 

@@ -26,6 +26,8 @@ mod native_js;
 pub(crate) mod size_fields;
 mod viewport;
 #[cfg(target_os = "macos")]
+pub(crate) mod visual_page;
+#[cfg(target_os = "macos")]
 mod visual_review;
 #[cfg(target_os = "macos")]
 use element_context::ElementPick;

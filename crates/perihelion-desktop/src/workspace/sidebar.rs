@@ -114,6 +114,15 @@ pub(super) struct CommitsNote {
 /// What to say about commits of the chat `id` that are only on a local branch,
 /// or only in its worktree. Blocking: it runs git.
 pub(super) fn local_only_note(engine: &Engine, id: &ThreadId) -> Option<CommitsNote> {
+    if let Ok(Some(dir)) = engine.users_worktree(id) {
+        return Some(CommitsNote {
+            text: format!(
+                "Perihelion did not make the worktree at {}, so it stays on disk.",
+                dir.display()
+            ),
+            only_there: false,
+        });
+    }
     let commits = match engine.local_only_commits(id) {
         Ok(commits) => commits?,
         Err(error) => {
@@ -1587,6 +1596,7 @@ impl Workspace {
         let (rename_owner, rename_id) = (owner.clone(), thread_id.clone());
         let (title_owner, title_id) = (owner.clone(), thread_id.clone());
         let copy_id = thread_id.to_string();
+        let link = format!("{}{thread_id}", super::references::THREAD_LINK);
         let (link_owner, link_id) = (owner.clone(), thread_id.clone());
         let (fork_owner, fork_id) = (owner.clone(), thread_id.clone());
         let (split_owner, split_id) = (owner.clone(), thread_id.clone());
@@ -1652,6 +1662,11 @@ impl Workspace {
             .item(
                 context_menu::command("Copy thread ID").on_click(move |_, _, cx| {
                     cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(copy_id.clone()));
+                }),
+            )
+            .item(
+                context_menu::command("Copy link").on_click(move |_, _, cx| {
+                    cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(link.clone()));
                 }),
             )
             .item(

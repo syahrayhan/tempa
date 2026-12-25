@@ -60,7 +60,7 @@ fn stays_out_of_fold(item: &Item) -> bool {
     matches!(
         item.kind,
         ItemKind::Error | ItemKind::HandoffMarker | ItemKind::ProposedPlan
-    )
+    ) || perihelion_engine::html_render_of(item).is_some()
 }
 
 impl Rows {
@@ -100,7 +100,11 @@ impl Rows {
                             .any(|item| item.kind == ItemKind::RunInterruptResult));
             // Images arrive as replies without text; the last words are the
             // answer, and the pictures after them stay in sight too.
-            let said = |item: &Item| item.kind == ItemKind::AssistantMessage;
+            // A published page is not the answer either, but stays in sight.
+            let said = |item: &Item| {
+                item.kind == ItemKind::AssistantMessage
+                    && perihelion_engine::html_render_of(item).is_none()
+            };
             let reply = turn
                 .iter()
                 .rposition(|item| said(item) && !item.text.trim().is_empty())
@@ -354,6 +358,35 @@ mod tests {
             run_status: None,
             created_at: 0,
         }
+    }
+
+    #[test]
+    fn a_published_page_stays_in_sight_and_is_not_the_answer() {
+        let mut page = item(ItemKind::AssistantMessage);
+        page.detail = Some(serde_json::json!({"html_render": {"title": "Sales", "height": 300}}));
+        page.text = "Visual: Sales".into();
+        let mut reply = item(ItemKind::AssistantMessage);
+        reply.text = "Done.".into();
+        let items = [
+            item(ItemKind::UserMessage),
+            item(ItemKind::ToolCall),
+            page,
+            reply,
+        ];
+        let rows = Rows::new(&items, false, &HashSet::new());
+        assert_eq!(
+            rows.entries,
+            [
+                Row::Item(0),
+                Row::Fold {
+                    start: 1,
+                    end: 3,
+                    folded: true
+                },
+                Row::Item(2),
+                Row::Item(3),
+            ]
+        );
     }
 
     /// A chat with one prompt, plenty of work and a reply, in a small window.

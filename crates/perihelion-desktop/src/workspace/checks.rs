@@ -129,11 +129,12 @@ impl Workspace {
     fn set_goal(&mut self, text: String, window: &mut Window, cx: &mut Context<Self>) {
         let Some(open) = &self.open else { return };
         let thread_id = open.thread.id.clone();
-        let Some(check) = open.scripts.as_ref().and_then(|s| s.check.clone()) else {
+        let scripts = open.scripts.as_ref();
+        let Some(check) = scripts.and_then(|s| s.check.clone()) else {
+            let file = scripts.map_or(perihelion_engine::PROJECT_CONFIG_FILE, |s| s.file);
             self.notice = Some(
                 format!(
-                    "Goal mode needs a \"check\" script in {}, for example \"cargo test\".",
-                    perihelion_engine::PROJECT_CONFIG_FILE
+                    "Goal mode needs a \"check\" script in {file}, for example \"cargo test\"."
                 )
                 .into(),
             );

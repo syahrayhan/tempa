@@ -2,6 +2,7 @@
 
 use crate::convert::{decode_error, parse_enum};
 use crate::error::expect_changed;
+use crate::html_renders::copy_page_row;
 use crate::{Result, Store, StoreError};
 use perihelion_core::{Item, ItemId, ItemKind, ItemStatus, RunId, RunStatus, ThreadId};
 use rusqlite::{Connection, OptionalExtension, Row, params};
@@ -321,6 +322,7 @@ impl Store {
 
             let mut copies = Vec::with_capacity(originals.len());
             for original in originals {
+                let source = original.id.clone();
                 let copy = Item {
                     id: ItemId::generate(),
                     thread_id: child_thread.clone(),
@@ -329,6 +331,7 @@ impl Store {
                     ..original
                 };
                 insert_item_row(tx, &copy)?;
+                copy_page_row(tx, &source, &copy.id)?;
                 copies.push(copy);
             }
             Ok(copies)

@@ -15,10 +15,10 @@ const PICKER_H: f32 = 346.;
 /// shortcut: the list is not virtualised, do that when agents offer thousands.
 const MAX_ROWS: usize = 300;
 
-struct ModelRow {
-    agent: usize,
-    id: String,
-    label: String,
+pub(in crate::workspace) struct ModelRow {
+    pub(in crate::workspace) agent: usize,
+    pub(in crate::workspace) id: String,
+    pub(in crate::workspace) label: String,
     favorite: bool,
 }
 
@@ -81,7 +81,7 @@ fn checkmark() -> Icon {
 impl Workspace {
     /// The agents a chat can pick, as indexes into `agents`. A chat keeps its
     /// own agent while that one is unavailable.
-    fn pickable_agents(&self) -> Vec<usize> {
+    pub(in crate::workspace) fn pickable_agents(&self) -> Vec<usize> {
         let kept = self.picked_agent().map(|_| self.agent_ix);
         (0..self.agents.len())
             .filter(|&ix| !self.off_here(&self.agents[ix]))
@@ -216,7 +216,7 @@ impl Workspace {
             .filter(|_| self.blocked_named_scope.is_none())
     }
 
-    fn agent_models(&self, agent: usize) -> Vec<ModelRow> {
+    pub(in crate::workspace) fn agent_models(&self, agent: usize) -> Vec<ModelRow> {
         let Some(choice) = self.agents.get(agent) else {
             return Vec::new();
         };

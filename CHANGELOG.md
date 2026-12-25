@@ -8,6 +8,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- A line under the composer shows where a new chat works: the project folder, a new worktree or one that is there, and the branch it starts from. `Cmd+Shift+X` and `Cmd+Shift+G` open its menus. Settings → Appearance → "Composer context" keeps the line after the chat has started.
+- Agents can show charts, tables and mockups above their reply with `html_render` (macOS). A page runs apart from Perihelion, your files and your sign-ins, and reaches public addresses only.
+- Visuals open full screen or in the browser, can be copied, and are found by "Find in thread".
+- Type `@` in the composer to add another chat by its title, a project's folder or a model. A chat can also be dragged there from the sidebar.
+- Type `#` to pick a pull request of the repository. Its chip opens the pull request.
+- Type `:skill-name` to write a skill's instructions into the message.
+- "Copy link" for a chat; pasting the link in the composer adds that chat.
 - Review guides (beta, off by default): Codex or Claude walks you through a pull request stop by stop, with the lines each stop is about and what to look at closely. Turn it on in Settings → Source control; agents can read and write guides too. They use your Claude Code settings (gateway, Bedrock, Vertex), and at most three are written at once.
 - GitHub stacks: a pull request shows its layer and the others, "Merge stack" merges it with every open layer below, and "Rebase stack" rebases the branches on GitHub without touching your checkout.
 - Connect Linear and Jira Cloud accounts in Settings → Source control, and choose the teams or projects each project shows. Keys are kept in the system keychain only.
@@ -153,6 +160,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `/side`, "Ask in side chat" for text selected in a reply, "Add to chat" on a side chat answer, and "Fork from this response".
 
 ### Changed
+- Tempa is now called **Perihelion** and has a new logo. Your chats, settings and saved keys stay: the old data folder, `tempa.json`, `.tempa/rules`, `.tempa/specs`, checkpoints and the `TEMPA_…` variables in your scripts still work. Quit Tempa before you open Perihelion, as both use the same chats. macOS asks again for the permissions it gave Tempa, and websites in the in-app browser ask you to sign in again. If you ever saved your settings, new branches still start with `tempa/`: change the prefix under Settings → Source control.
+- A new chat's worktree is made when you send its first message, so a chat you leave empty leaves nothing on disk.
 - "Recover unsent drafts" brings the attachments of a draft back too.
 - Stopping a turn pauses its goal instead of removing it.
 - `perihelion.json` can now send new chats to the project folder instead of a new worktree, also when "New worktree" was chosen in Settings before this version. Choose it again in Settings to keep it.
@@ -191,6 +200,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - CI runs `cargo clippy` and `cargo test` with `--locked`.
 
 ### Fixed
+- Deleting or archiving a chat no longer removes a worktree you made yourself.
+- An interrupted or failed worktree setup no longer removes your work, and the message is kept.
 - Archiving a chat after its pull request merged, or deleting it, no longer removes a worktree that holds commits on no branch, an unfinished rebase, another repository or changes in a linked repository.
 - Agents can no longer use a looser chat to get around their own permission mode, or a chat outside plan mode while they plan.
 - Agents can no longer write files through Perihelion without asking.

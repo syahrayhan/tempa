@@ -46,7 +46,8 @@ use perihelion_core::{
 use perihelion_engine::{
     AgentChoice, AppSettings, DiffLayout, Engine, InteractionMode, Isolation, McpRequest,
     ProjectOrder, QuitShortcut, RuleAction, RuntimeMode, SendShortcut, StreamingMode, TurnPlan,
-    TurnRecorder, acp_mode_for, decide_permission, mode_permission, parse_permission_rules,
+    TurnRecorder, WorkspaceChoice, acp_mode_for, decide_permission, mode_permission,
+    parse_permission_rules,
 };
 use perihelion_git::{BranchInfo, FileChange, PullRequestInfo};
 
@@ -71,7 +72,8 @@ pub(crate) use shortcuts::{
     ChangeTheme, ComposerMode, CopyPullRequest, CopyPullRequestNumber, CycleAppearance,
     FocusNextArea, FocusPreviousArea, JumpThread1, JumpThread2, JumpThread3, JumpThread4,
     JumpThread5, JumpThread6, JumpThread7, JumpThread8, JumpThread9, NavigateBack, NavigateForward,
-    NextThread, OpenUsage, PreviousThread, ReopenClosedPanel, StopTurn, UndoThreadAction,
+    NextThread, OpenBranchMenu, OpenUsage, OpenWorkspaceMenu, PreviousThread, ReopenClosedPanel,
+    StopTurn, UndoThreadAction,
 };
 pub(crate) use turn::kept_models;
 pub(crate) use util::{age, favorite_key, local_clock, short_path};
@@ -309,6 +311,10 @@ struct OpenThread {
     /// Setup and run scripts from `perihelion.json` with their environment;
     /// `None` until loaded.
     scripts: Option<perihelion_engine::WorktreeScripts>,
+    /// Where the chat works, or will from its first message on.
+    workspace: WorkspaceChoice,
+    /// Whether the chat can no longer move to another folder.
+    workspace_locked: bool,
     /// Whether `workdir` is inside a Git repository, once looked up.
     repository: Option<bool>,
     /// Whether the project has other repositories linked, which Changes can show.
@@ -469,6 +475,7 @@ pub struct Workspace {
     devices: devices::DeviceTabs,
     /// The browser tabs agents drive.
     agent_browsers: agent_browser::AgentBrowsers,
+    visuals: visuals::Visuals,
     /// The browser pane beside the chat, created when first opened.
     browser: Option<(Entity<BrowserView>, Subscription)>,
     right: right_panel::RightPanel,
@@ -579,6 +586,8 @@ pub struct Workspace {
     generation: u64,
     quota_profile_revision: u64,
     usage_overview: usage_overview::UsageOverview,
+    /// The line under the composer.
+    strip: render::context_strip::Strip,
     /// Threads whose turn is being planned or whose agent is starting.
     preparing: HashSet<ThreadId>,
     awake: perihelion_engine::KeepAwake,
@@ -626,6 +635,8 @@ pub struct Workspace {
     find_input: Entity<InputState>,
     thread_find: Option<thread_find::Finder>,
     reference_picker: Option<references::ReferencePicker>,
+    /// The pull requests `#` in the composer offers.
+    pulls: pull_mentions::PullMentions,
     /// The checkout's files for `@` suggestions, and the checkout they list.
     mention_files: Option<(PathBuf, Rc<Vec<String>>)>,
     /// The checkout whose files are being listed.
@@ -720,6 +731,7 @@ mod agent_commands;
 mod agent_images;
 mod agent_requests;
 mod archive;
+mod at_mentions;
 mod background;
 mod background_activity;
 pub(crate) use background_activity::background_work;
@@ -781,6 +793,7 @@ mod project_icon;
 mod project_overrides;
 mod prompt_history;
 mod publish_repository;
+mod pull_mentions;
 mod queue;
 mod recent_threads;
 pub(crate) use recent_threads::{RecentThreadNext, RecentThreadPrevious};
@@ -836,8 +849,11 @@ pub(crate) use usage_page::{
 mod usage_prices;
 mod util;
 mod view_position;
+mod visuals;
+pub use visuals::remove_visual_copies;
 #[cfg(test)]
 mod welcome_tests;
+mod workspace_choice;
 mod written_text;
 
 use drafts::{ComposerDraft, TurnMessage};
@@ -1128,6 +1144,7 @@ impl Workspace {
             pull_requests: Vec::new(),
             devices: Default::default(),
             agent_browsers: Default::default(),
+            visuals: Default::default(),
             browser: None,
             right: right_panel::RightPanel::new(cx),
             columns: sidebar.columns(cx),
@@ -1195,6 +1212,7 @@ impl Workspace {
             generation: 0,
             quota_profile_revision: 0,
             usage_overview: usage_overview::UsageOverview::new(&settings),
+            strip: render::context_strip::Strip::new(window, cx),
             preparing: HashSet::new(),
             awake: Default::default(),
             ship_waiting: HashSet::new(),
@@ -1223,6 +1241,7 @@ impl Workspace {
             find_input,
             thread_find: None,
             reference_picker: None,
+            pulls: Default::default(),
             mention_files: None,
             mention_loading: None,
             suggestion_menu: Default::default(),
@@ -1595,6 +1614,11 @@ impl Workspace {
             permission,
             running,
             scripts: None,
+            workspace: self
+                .engine
+                .workspace_choice(thread_id)
+                .unwrap_or(WorkspaceChoice::Current),
+            workspace_locked: self.engine.workspace_locked(thread_id).unwrap_or(true),
             repository: None,
             linked_repositories: false,
         });

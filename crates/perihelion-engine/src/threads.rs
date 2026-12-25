@@ -181,6 +181,9 @@ impl Engine {
 
     /// Creates the worktree, or reports `None` when the project cannot have
     /// one (not a git repository, no commits).
+    ///
+    /// # Errors
+    /// Also when git fails: the work would land in the project's checkout.
     fn try_create_worktree(
         &self,
         project: &Project,
@@ -188,25 +191,12 @@ impl Engine {
         title: &str,
         carry: bool,
     ) -> Result<(Option<PathBuf>, Option<String>, usize)> {
+        if !self.can_have_worktree(project)? {
+            return Ok((None, None, 0));
+        }
         let root = Path::new(&project.root_path);
-        let Ok(repo) = perihelion_git::Repo::discover(root) else {
-            return Ok((None, None, 0));
-        };
-        if repo.head_commit()?.is_none() {
-            return Ok((None, None, 0));
-        }
-        let compact = id.as_str().replace('-', "");
-        let suffix = &compact[compact.len().saturating_sub(BRANCH_ID_CHARS)..];
-        let leaf = format!("{}-{suffix}", perihelion_git::sanitize_branch_name(title));
-        let branch = format!("perihelion/{leaf}");
-        let dir = self
-            .worktrees_root()?
-            .join(path_component(&project.name))
-            .join(&leaf);
-        if let Some(parent) = dir.parent() {
-            std::fs::create_dir_all(parent)
-                .map_err(|e| Error::io(format!("creating {}", parent.display()), e))?;
-        }
+        let repo = perihelion_git::Repo::discover(root)?;
+        let (dir, branch) = self.worktree_place(project, id, title)?;
         // Carried changes are relative to the checkout's HEAD, so the
         // worktree starts there rather than from the remote branch.
         let base = if carry {
@@ -214,7 +204,42 @@ impl Engine {
         } else {
             self.remote_base(&project.id, &repo, root)
         };
-        let worktree = self.make_worktree(&repo, &dir, &branch, base.as_deref())?;
+        let (path, carried) =
+            self.build_worktree(project, id, &repo, (&dir, &branch), base.as_deref(), carry)?;
+        Ok((Some(path), Some(branch), carried))
+    }
+
+    /// The folder and the placeholder branch of a new worktree of thread `id`.
+    pub(crate) fn worktree_place(
+        &self,
+        project: &Project,
+        id: &ThreadId,
+        title: &str,
+    ) -> Result<(PathBuf, String)> {
+        let compact = id.as_str().replace('-', "");
+        let suffix = &compact[compact.len().saturating_sub(BRANCH_ID_CHARS)..];
+        let leaf = format!("{}-{suffix}", perihelion_git::sanitize_branch_name(title));
+        let dir = self
+            .worktrees_root()?
+            .join(path_component(&project.name))
+            .join(&leaf);
+        Ok((dir, format!("perihelion/{leaf}")))
+    }
+
+    /// Checks `branch` out at `dir` and prepares it: the project's copied
+    /// files, linked repositories and submodules. Returns its path and how
+    /// many changed files came along with `carry`.
+    pub(crate) fn build_worktree(
+        &self,
+        project: &Project,
+        id: &ThreadId,
+        repo: &perihelion_git::Repo,
+        (dir, branch): (&Path, &str),
+        base: Option<&str>,
+        carry: bool,
+    ) -> Result<(PathBuf, usize)> {
+        let root = Path::new(&project.root_path);
+        let worktree = self.make_worktree(repo, dir, branch, base)?;
         let carried = if carry {
             match perihelion_git::carry_changes(root, &worktree.path) {
                 Ok(carried) => carried.files(),
@@ -228,9 +253,9 @@ impl Engine {
         };
         self.prepare_new_worktree(root, &worktree.path);
         self.leave_out_many_repos(project, id)?;
-        self.create_linked_worktrees(project, id, &worktree.path, &branch);
+        self.create_linked_worktrees(project, id, &worktree.path, branch);
         self.init_worktree_submodules(&project.id, &worktree.path);
-        Ok((Some(worktree.path), Some(branch), carried))
+        Ok((worktree.path, carried))
     }
 
     /// `origin/<default>` when `start_worktree_from_remote` is on and that
@@ -245,11 +270,10 @@ impl Engine {
             return None;
         }
         let remote = format!("origin/{}", repo.default_branch().ok()?);
-        perihelion_git::list_branches(root)
-            .ok()?
-            .iter()
-            .any(|b| b.name == remote)
-            .then_some(remote)
+        perihelion_git::remote_branch_exists(root, &remote)
+            .is_ok_and(|there| there)
+            // Full, because a tag may have that name.
+            .then(|| format!("refs/remotes/{remote}"))
     }
 
     /// The project's threads, most recently updated first. Archived threads
@@ -289,7 +313,10 @@ impl Engine {
             && !self.shares_worktree(&thread)?
         {
             let main = Path::new(main);
-            self.remove_main_worktree(&thread, main)?;
+            // The user's own worktree is left as it is.
+            if self.is_made_worktree(main) {
+                self.remove_main_worktree(&thread, main)?;
+            }
             self.remove_linked_worktrees(&thread.project_id, main);
         }
         self.unwatch_all(thread_id);
@@ -353,6 +380,7 @@ impl Engine {
             .store
             .delete_setting(&crate::linked::link_key(thread_id))?;
         self.forget_tool_repo(thread_id)?;
+        let half_made = self.forget_workspace_choice(&thread)?;
         // The chat's run checkpoints can't be rewound to any more.
         if self.is_repo(&thread)
             && let Ok(workdir) = self.workdir(&thread)
@@ -361,17 +389,19 @@ impl Engine {
                 crate::rewind::is_thread_checkpoint(&c.label, thread_id)
             });
         }
-        let mut kept = Vec::new();
+        let mut kept: Vec<PathBuf> = half_made.into_iter().map(PathBuf::from).collect();
         if remove_worktree
             && let Some(main) = &thread.worktree_path
             && !self.shares_worktree(&thread)?
         {
             let main = Path::new(main);
-            if let Err(error) = self.remove_main_worktree(&thread, main) {
+            if self.is_made_worktree(main)
+                && let Err(error) = self.remove_main_worktree(&thread, main)
+            {
                 log::warn!("kept worktree {}: {error}", main.display());
             }
             self.remove_linked_worktrees(&thread.project_id, main);
-            kept = self.thread_worktrees(&thread)?;
+            kept.extend(self.made_thread_worktrees(&thread)?);
         }
         self.inner.store.delete_thread(thread_id)?;
         self.sweep_kept_files();
@@ -408,9 +438,25 @@ impl Engine {
         Ok(false)
     }
 
+    /// The worktrees of `thread` that Perihelion made: the only ones it removes.
+    pub fn made_thread_worktrees(&self, thread: &Thread) -> Result<Vec<PathBuf>> {
+        let mut dirs = self.thread_worktrees(thread)?;
+        dirs.retain(|dir| self.is_made_worktree(dir));
+        Ok(dirs)
+    }
+
+    /// The chat's worktree when Perihelion did not make it, so it always stays.
+    pub fn users_worktree(&self, thread_id: &ThreadId) -> Result<Option<PathBuf>> {
+        let thread = self.thread_of(thread_id)?;
+        Ok(thread
+            .worktree_path
+            .map(PathBuf::from)
+            .filter(|dir| dir.is_dir() && !self.is_made_worktree(dir)))
+    }
+
     /// Removes `thread`'s worktree `main`, or fails when it holds something
     /// that exists only there.
-    fn remove_main_worktree(&self, thread: &Thread, main: &Path) -> Result<()> {
+    pub(crate) fn remove_main_worktree(&self, thread: &Thread, main: &Path) -> Result<()> {
         if !main.exists() {
             return Ok(());
         }

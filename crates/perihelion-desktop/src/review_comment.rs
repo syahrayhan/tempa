@@ -385,7 +385,8 @@ pub(crate) fn with_comments(prompt: String, comments: &[ReviewComment]) -> Strin
         .map(ReviewComment::block)
         .collect::<Vec<_>>()
         .join("\n\n");
-    match prompt.trim() {
+    // Only its end: a message of nothing but references starts with their divider.
+    match prompt.trim_end() {
         "" => blocks,
         prompt => format!("{prompt}\n\n{blocks}"),
     }

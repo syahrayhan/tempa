@@ -125,7 +125,7 @@ const PROTECTED_FOLDERS: [&str; 15] = [
     "node_modules",
 ];
 /// Files that do the same, wherever they are.
-const PROTECTED_FILES: [&str; 7] = [
+const PROTECTED_FILES: [&str; 8] = [
     ".mcp.json",
     ".envrc",
     ".env",
@@ -133,6 +133,8 @@ const PROTECTED_FILES: [&str; 7] = [
     "opencode.json",
     "opencode.jsonc",
     "perihelion.json",
+    // Its name when the app was called Tempa, still read.
+    "tempa.json",
 ];
 
 /// A name as a file system that folds case and forms may read it. Fullwidth
@@ -219,7 +221,10 @@ pub(crate) fn names_protected(path: &Path) -> bool {
         // Perihelion's own rules, which every new session of the project reads.
         || names
             .windows(2)
-            .any(|pair| may_be(&pair[0], ".perihelion") && may_be(&pair[1], "rules"))
+            .any(|pair| {
+                [".perihelion", ".tempa"].iter().any(|own| may_be(&pair[0], own))
+                    && may_be(&pair[1], "rules")
+            })
 }
 
 /// A git dir under another name: a bare repository, or one kept apart from
@@ -428,6 +433,9 @@ mod tests {
             ".husky/pre-push",
             ".envrc",
             ".perihelion/rules/a.md",
+            ".Tempa/rules/a.md",
+            "perihelion.json",
+            "sub/tempa.json",
             "bare.git/hooks/pre-push",
             &cwd.join(".envrc").display().to_string(),
             // APFS reads these as the names above.

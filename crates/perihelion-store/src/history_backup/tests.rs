@@ -50,6 +50,11 @@ fn round_trip_uses_only_committed_chat_text_and_detaches_every_identity() {
     }
     assert!(text.contains("Visible first prompt"));
     assert_eq!(inspect(&json).unwrap(), counts);
+    // One made when the app was called Tempa.
+    let old = json.with_file_name("old.json");
+    let text = fs::read_to_string(&json).unwrap();
+    fs::write(&old, text.replace(FORMAT, OLD_FORMAT)).unwrap();
+    assert_eq!(inspect(&old).unwrap(), counts);
     assert!(export(&source, &json).is_err());
     assert_eq!(fs::read(&json).unwrap(), bytes);
 
