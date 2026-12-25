@@ -74,6 +74,11 @@ impl FollowUpQueue {
         self.items.iter().filter(move |q| q.thread_id == *thread_id)
     }
 
+    /// Every waiting follow-up, of every thread.
+    pub fn iter(&self) -> impl Iterator<Item = &QueuedPrompt> {
+        self.items.iter()
+    }
+
     pub fn has(&self, thread_id: &ThreadId) -> bool {
         self.for_thread(thread_id).next().is_some()
     }

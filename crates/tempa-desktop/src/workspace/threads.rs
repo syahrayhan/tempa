@@ -491,6 +491,17 @@ impl Workspace {
         }
     }
 
+    /// Whether back and forward may go to `id`. Not to a chat archived or
+    /// deleted since, nor to the one on screen: deleting a chat can open the one
+    /// visited before it.
+    pub(super) fn visitable(&self, id: &ThreadId) -> bool {
+        self.open.as_ref().map(|open| &open.thread.id) != Some(id)
+            && self
+                .projects
+                .iter()
+                .any(|entry| entry.threads.iter().any(|thread| thread.id == *id))
+    }
+
     /// Opens the chat visited before (`back`) or after the one on screen.
     pub(super) fn visit_history(
         &mut self,
@@ -507,17 +518,7 @@ impl Workspace {
         } else {
             (&mut after, &mut before)
         };
-        // Skip chats that were archived or deleted since, and the one on screen:
-        // deleting a chat can open the one visited before it.
-        let current = self.open.as_ref().map(|open| &open.thread.id);
-        let visitable = |id: &ThreadId| {
-            Some(id) != current
-                && self
-                    .projects
-                    .iter()
-                    .any(|entry| entry.threads.iter().any(|thread| thread.id == *id))
-        };
-        while from.last().is_some_and(|id| !visitable(id)) {
+        while from.last().is_some_and(|id| !self.visitable(id)) {
             from.pop();
         }
         if let Some(target) = from.pop() {
@@ -616,6 +617,7 @@ impl Workspace {
             Ok(()) => self.reload_projects(),
             Err(error) => self.fail("Couldn't restore the thread", error),
         }
+        self.sync_archived(cx);
         cx.notify();
     }
 
@@ -680,12 +682,7 @@ impl Workspace {
         {
             match self.latest_thread_id() {
                 Some(next) => self.open_thread(&next, window, cx),
-                None => {
-                    self.park_open_draft(cx);
-                    self.open = None;
-                    self.review = None;
-                    self.panel = Panel::Chat;
-                }
+                None => self.close_last_chat(window, cx),
             }
         }
         self.drafts.retain(|id, _| !doomed.contains(id));
@@ -711,6 +708,14 @@ impl Workspace {
             cx.notify();
             return;
         }
+        // Nothing works in the folders that go, nor starts there meanwhile.
+        let hold = match delete.then(|| self.hold_worktrees_of(&thread_id, cx)) {
+            Some(None) => return,
+            hold => hold.flatten(),
+        };
+        // A folder another chat shares was not taken, so it stays, also when
+        // that chat goes meanwhile.
+        let takes_folder = hold.as_ref().is_some_and(|hold| !hold.taken.is_empty());
         let engine = self.engine.clone();
         let target = thread_id.clone();
         let was_open = self
@@ -718,22 +723,32 @@ impl Workspace {
             .as_ref()
             .is_some_and(|open| open.thread.id == thread_id);
         cx.spawn_in(window, async move |this, cx| {
-            let (before, result) = cx
+            let (before, note, result) = cx
                 .background_spawn(async move {
                     // What an undone archive puts back.
                     let before = engine.store().get_thread(&target).ok().flatten();
+                    let note = delete
+                        .then(|| sidebar::local_only_note(&engine, &target))
+                        .flatten();
                     let result = if delete {
-                        engine.delete_thread(&target, true)
+                        engine.delete_thread(&target, takes_folder)
                     } else {
-                        engine.archive_thread(&target, false)
+                        engine.archive_thread(&target, false).map(|()| Vec::new())
                     };
-                    (before, result)
+                    (before, note, result)
                 })
                 .await;
+            if let Some(hold) = hold {
+                hold.release(cx);
+            }
             let _ = this.update_in(cx, |this, window, cx| {
                 match result {
-                    Ok(()) => {
+                    Ok(kept) => {
                         this.thread_removed(&thread_id, window, cx);
+                        // Said here too, for those who turned the question off.
+                        if let Some(text) = sidebar::after_delete(note, &kept) {
+                            this.notice = Some(text.into());
+                        }
                         if delete {
                             this.drop_right_panels(|gone| *gone == thread_id);
                             this.drafts.remove(&thread_id);
@@ -757,6 +772,7 @@ impl Workspace {
                         error,
                     ),
                 }
+                this.sync_archived(cx);
                 cx.notify();
             });
         })
@@ -798,12 +814,19 @@ impl Workspace {
         }
         match self.latest_thread_id() {
             Some(next) => self.open_thread(&next, window, cx),
-            None => {
-                self.park_open_draft(cx);
-                self.open = None;
-                self.review = None;
-                self.panel = Panel::Chat;
-            }
+            None => self.close_last_chat(window, cx),
+        }
+    }
+
+    /// The open chat went and no other is left.
+    fn close_last_chat(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.park_open_draft(cx);
+        self.open = None;
+        self.review = None;
+        self.panel = Panel::Chat;
+        // The palette lists the chat it was opened over.
+        if self.palette.take().is_some() {
+            self.focus_content(window, cx);
         }
     }
 

@@ -6,8 +6,8 @@ use std::ffi::{OsStr, OsString};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use std::{fs, thread};
 
@@ -24,6 +24,8 @@ pub(crate) const LONG_TIMEOUT: Duration = Duration::from_secs(300);
 pub(crate) struct Output {
     pub stdout: Vec<u8>,
     pub code: i32,
+    /// The command was stopped early and `stdout` is what had arrived; see [`Git::partial`].
+    pub cut: bool,
 }
 
 impl Output {
@@ -60,7 +62,7 @@ pub(crate) fn uncancellable<T>(run: impl FnOnce() -> T) -> T {
     out
 }
 
-fn cancelled() -> bool {
+pub(crate) fn cancelled() -> bool {
     CANCEL.with_borrow(|flag| {
         flag.as_ref()
             .is_some_and(|flag| flag.load(Ordering::Relaxed))
@@ -77,7 +79,11 @@ pub(crate) struct Git<'a> {
     ok_codes: Vec<i32>,
     timeout: Duration,
     limit: u64,
+    enough: Option<Enough>,
 }
+
+/// Told each piece of output; `true` stops the command.
+pub(crate) type Enough = Box<dyn FnMut(&[u8]) -> bool + Send>;
 
 impl<'a> Git<'a> {
     pub fn new<I, S>(dir: &'a Path, args: I) -> Self
@@ -97,10 +103,11 @@ impl<'a> Git<'a> {
             ok_codes: vec![0],
             timeout: DEFAULT_TIMEOUT,
             limit: u64::MAX,
+            enough: None,
         }
     }
 
-    /// Keeps at most about `bytes` of the output, for text of any size.
+    /// Keeps at most `bytes` + 1 of each output, so a longer one can be told.
     pub fn limit(mut self, bytes: u64) -> Self {
         self.limit = bytes;
         self
@@ -112,9 +119,21 @@ impl<'a> Git<'a> {
         self
     }
 
+    /// Answers with what had arrived once `enough` says so, past the kept bytes, or when the
+    /// time is up, instead of failing.
+    pub fn partial(mut self, enough: impl FnMut(&[u8]) -> bool + Send + 'static) -> Self {
+        self.enough = Some(Box::new(enough));
+        self
+    }
+
     /// Appends more arguments.
     pub fn arg(mut self, arg: impl AsRef<OsStr>) -> Self {
         self.args.push(arg.as_ref().to_os_string());
+        self
+    }
+
+    pub fn args(mut self, args: &[&str]) -> Self {
+        self.args.extend(args.iter().map(Into::into));
         self
     }
 
@@ -171,25 +190,38 @@ impl<'a> Git<'a> {
         cmd.stdin(Stdio::null());
 
         log::trace!("git {described}");
-        let out =
-            run_with_input(&mut cmd, self.stdin, self.timeout, self.limit).map_err(|e| match e
-                .kind()
-            {
-                io::ErrorKind::NotFound => Error::GitNotFound,
-                io::ErrorKind::TimedOut => Error::Io(io::Error::new(
-                    io::ErrorKind::TimedOut,
-                    format!(
-                        "`git {described}` timed out after {}s",
-                        self.timeout.as_secs_f32()
-                    ),
-                )),
-                _ => Error::Io(e),
-            })?;
+        let (out, cut) = run_child(
+            &mut cmd,
+            self.stdin,
+            self.timeout,
+            self.limit,
+            false,
+            self.enough,
+        )
+        .map_err(|e| match e.kind() {
+            io::ErrorKind::NotFound => Error::GitNotFound,
+            io::ErrorKind::TimedOut => Error::Io(io::Error::new(
+                io::ErrorKind::TimedOut,
+                format!(
+                    "`git {described}` timed out after {}s",
+                    self.timeout.as_secs_f32()
+                ),
+            )),
+            _ => Error::Io(e),
+        })?;
+        if cut {
+            return Ok(Output {
+                stdout: out.stdout,
+                code: 0,
+                cut,
+            });
+        }
         let code = out.status.code();
         match code {
             Some(c) if self.ok_codes.contains(&c) => Ok(Output {
                 stdout: out.stdout,
                 code: c,
+                cut,
             }),
             _ => Err(Error::Git {
                 command: described,
@@ -236,6 +268,42 @@ fn drain<R: Read + Send + 'static>(
     })
 }
 
+/// [`drain`] into `kept`, readable while the child still runs, that sets `stop` once there is
+/// enough.
+fn drain_until<R: Read + Send + 'static>(
+    pipe: Option<R>,
+    limit: u64,
+    mut enough: Enough,
+    kept: Arc<Mutex<Vec<u8>>>,
+    stop: Arc<AtomicBool>,
+) -> thread::JoinHandle<Vec<u8>> {
+    thread::spawn(move || {
+        let limit = usize::try_from(limit).unwrap_or(usize::MAX);
+        let mut chunk = [0; 16 * 1024];
+        let Some(mut pipe) = pipe else {
+            return Vec::new();
+        };
+        loop {
+            match pipe.read(&mut chunk) {
+                Ok(0) => break,
+                Ok(n) => {
+                    if stop.load(Ordering::Relaxed) {
+                        continue;
+                    }
+                    let mut kept = kept.lock().unwrap_or_else(|e| e.into_inner());
+                    kept.extend_from_slice(&chunk[..n]);
+                    if enough(&chunk[..n]) || kept.len() > limit {
+                        stop.store(true, Ordering::Relaxed);
+                    }
+                }
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                Err(_) => break,
+            }
+        }
+        Vec::new()
+    })
+}
+
 fn drain_tail(mut pipe: impl Read, limit: usize) -> Vec<u8> {
     let mut buf = Vec::new();
     let mut chunk = [0; 16 * 1024];
@@ -261,7 +329,7 @@ pub(crate) fn run_keeping_tail(
     timeout: Duration,
     limit: u64,
 ) -> io::Result<std::process::Output> {
-    run_child(cmd, None, timeout, limit, true)
+    run_child(cmd, None, timeout, limit, true, None).map(|(out, _)| out)
 }
 
 /// [`run_command_with_timeout`] that also feeds `input` to the child's stdin from a thread and
@@ -272,7 +340,7 @@ pub fn run_with_input(
     timeout: Duration,
     limit: u64,
 ) -> io::Result<std::process::Output> {
-    run_child(cmd, input, timeout, limit, false)
+    run_child(cmd, input, timeout, limit, false, None).map(|(out, _)| out)
 }
 
 fn run_child(
@@ -281,7 +349,8 @@ fn run_child(
     timeout: Duration,
     limit: u64,
     tail: bool,
-) -> io::Result<std::process::Output> {
+    enough: Option<Enough>,
+) -> io::Result<(std::process::Output, bool)> {
     cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
     if input.is_some() {
         cmd.stdin(Stdio::piped());
@@ -297,7 +366,19 @@ fn run_child(
     }
     let mut child = cmd.spawn()?;
     let pid = child.id();
-    let out_t = drain(child.stdout.take(), limit, tail);
+    let partial = enough.is_some();
+    let stop = Arc::new(AtomicBool::new(false));
+    let kept = Arc::new(Mutex::new(Vec::new()));
+    let out_t = match enough {
+        Some(enough) => drain_until(
+            child.stdout.take(),
+            limit,
+            enough,
+            kept.clone(),
+            stop.clone(),
+        ),
+        None => drain(child.stdout.take(), limit, tail),
+    };
     let err_t = drain(child.stderr.take(), limit, tail);
     if let (Some(data), Some(mut pipe)) = (input, child.stdin.take()) {
         thread::spawn(move || {
@@ -309,7 +390,9 @@ fn run_child(
     let status = loop {
         match child.try_wait() {
             Ok(Some(status)) => break status,
-            Ok(None) if Instant::now() < deadline && !cancelled() => {
+            Ok(None)
+                if Instant::now() < deadline && !cancelled() && !stop.load(Ordering::Relaxed) =>
+            {
                 thread::sleep(delay);
                 delay = (delay * 2).min(Duration::from_millis(25));
             }
@@ -338,6 +421,16 @@ fn run_child(
                 let _ = child.kill();
                 let _ = child.wait();
                 // The drain threads are detached: a grandchild may still hold the pipes open.
+                if partial && !cancelled() && other.is_ok() {
+                    let out = std::process::Output {
+                        status: child.wait()?,
+                        stdout: std::mem::take(
+                            &mut *kept.lock().unwrap_or_else(|e| e.into_inner()),
+                        ),
+                        stderr: Vec::new(),
+                    };
+                    return Ok((out, true));
+                }
                 return Err(match other {
                     Err(e) => e,
                     _ if cancelled() => stopped(),
@@ -349,11 +442,17 @@ fn run_child(
             }
         }
     };
-    Ok(std::process::Output {
+    let mut stdout = out_t.join().unwrap_or_default();
+    if partial {
+        stdout = std::mem::take(&mut *kept.lock().unwrap_or_else(|e| e.into_inner()));
+    }
+    let out = std::process::Output {
         status,
-        stdout: out_t.join().unwrap_or_default(),
+        stdout,
         stderr: err_t.join().unwrap_or_default(),
-    })
+    };
+    // It may have ended on its own after saying enough.
+    Ok((out, stop.load(Ordering::Relaxed)))
 }
 
 fn describe(args: &[OsString]) -> String {

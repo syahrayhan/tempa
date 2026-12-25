@@ -167,6 +167,11 @@ impl DeviceView {
         });
     }
 
+    #[cfg(test)]
+    pub(crate) fn is_shown(&self) -> bool {
+        self.shown
+    }
+
     pub fn set_floating(&mut self, floating: bool, cx: &mut Context<Self>) {
         self.floating = floating;
         cx.notify();

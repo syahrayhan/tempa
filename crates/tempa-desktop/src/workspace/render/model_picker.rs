@@ -325,11 +325,14 @@ impl Workspace {
                             .min_w_0()
                             .gap_1p5()
                             .font_medium()
-                            .children(
-                                agent.map(|agent| {
-                                    identity::provider_mark(&agent.provider, 16., muted)
-                                }),
-                            )
+                            .children(agent.map(|agent| {
+                                let mark = identity::provider_mark(&agent.provider, 16., muted);
+                                let accent = identity::account_accent(
+                                    &self.settings,
+                                    &agent.provider_scope(),
+                                );
+                                identity::with_accent(mark, accent, cx.theme().background)
+                            }))
                             .child(
                                 div()
                                     .max_w(px(224.))
@@ -406,8 +409,11 @@ impl Workspace {
             .child(div().h(px(1.)).flex_none().bg(cx.theme().border))
             .children(agents.iter().map(|&ix| {
                 let agent = &self.agents[ix];
-                rail_button(agent.provider_scope(), agent.label.clone(), cx)
-                    .child(identity::provider_mark(&agent.provider, 20., ink))
+                let scope = agent.provider_scope();
+                let accent = identity::account_accent(&self.settings, &scope);
+                let mark = identity::provider_mark(&agent.provider, 20., ink);
+                let mark = identity::with_accent(mark, accent, cx.theme().popover);
+                rail_button(scope, agent.label.clone(), cx).child(mark)
             }))
             .into_any_element()
     }

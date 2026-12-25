@@ -63,7 +63,10 @@ impl KeyboardEditor {
         let recording_subscription = cx.intercept_keystrokes({
             let focus = focus.clone();
             move |event, window, app| {
-                if !focus.is_focused(window) || event.keystroke.key == "tab" {
+                // Tab moves the focus; Ctrl+Tab can be recorded.
+                if !focus.is_focused(window)
+                    || (event.keystroke.key == "tab" && !event.keystroke.modifiers.control)
+                {
                     return;
                 }
                 let handled = weak
@@ -121,7 +124,7 @@ impl SettingsView {
         let Some(recording) = self.keyboard.pending.as_mut() else {
             return;
         };
-        match keybindings::capture(event) {
+        match keybindings::capture(recording.item, event) {
             Ok(chord) => {
                 recording.problem =
                     keybindings::validate(recording.item, &chord, &self.settings.keybindings, cx)
@@ -155,7 +158,7 @@ impl SettingsView {
                         .and_then(|r| r.candidate.clone())
                         .ok_or("Record a key combination first.")?,
                 ),
-                Choice::Reset => Some(item.default.to_owned()),
+                Choice::Reset => item.default_chord().map(str::to_owned),
                 Choice::Unassign => None,
             };
             if let Some(ref chord) = next {
@@ -164,7 +167,7 @@ impl SettingsView {
             let latest = self
                 .engine
                 .update_settings(|latest| {
-                    if next.as_deref() == Some(item.default) {
+                    if next.as_deref() == item.default_chord() {
                         latest.keybindings.remove(item.id);
                     } else {
                         latest.keybindings.insert(item.id.into(), next);

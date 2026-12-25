@@ -64,6 +64,8 @@ fn a_long_request_is_cut_in_the_prompt() {
         provider: "claude-code".into(),
         model: String::new(),
         interrupted_at: 0,
+        recoveries: 1,
+        awaiting_approval: false,
     };
     let prompt = continue_prompt(&turn);
     assert!(prompt.contains("(cut; the full request is earlier in this chat)"));
@@ -73,4 +75,32 @@ fn a_long_request_is_cut_in_the_prompt() {
         ..turn
     };
     assert!(!continue_prompt(&empty).contains("My request was"));
+}
+
+#[test]
+fn a_chat_that_keeps_crashing_waits_for_the_user() {
+    let fx = Fixture::new();
+    let thread = fx.thread("Docs", Isolation::ProjectRoot);
+    let crash = |text: &str| {
+        fx.engine
+            .begin_turn(&thread.id, &fx.a, text, false)
+            .unwrap();
+        fx.engine.recover_interrupted_runs().unwrap();
+        fx.engine.interrupted_turn(&thread.id).unwrap().unwrap()
+    };
+
+    let mut turn = crash("write the docs");
+    for restart in 2..=4 {
+        assert!(fx.engine.resumes_by_itself(&turn), "{turn:?}");
+        // Continuing crashes again.
+        turn = crash(&continue_prompt(&turn));
+        assert_eq!(turn.recoveries, restart);
+    }
+    assert!(!fx.engine.resumes_by_itself(&turn));
+
+    // A new request starts over, and so does a turn that ends.
+    assert_eq!(crash("do something else").recoveries, 1);
+    let mut driver = fx.driver();
+    driver.turn(&thread, &fx.a, "and finish");
+    assert_eq!(crash("again").recoveries, 1);
 }

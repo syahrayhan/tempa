@@ -75,6 +75,15 @@ impl SideChat {
         }
     }
 
+    pub(super) fn pid(&self) -> Option<u32> {
+        self.connection.as_ref().map(AgentConnection::pid)
+    }
+
+    /// A question is being answered.
+    pub(super) fn busy(&self) -> bool {
+        self.busy
+    }
+
     fn note(&mut self, text: impl Into<String>) {
         self.entries.push(SideEntry::Note(text.into()));
     }
@@ -216,7 +225,7 @@ impl Workspace {
         }
         let thread_id = open.thread.id.clone();
         let workdir = open.workdir.clone();
-        if self.side_chat_busy() {
+        if self.side_chat_busy() || self.held_by_cleanup(&workdir, cx) {
             return false;
         }
 

@@ -240,6 +240,9 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.held_by_cleanup(&cwd, cx) {
+            return;
+        }
         let mut env = self.shell_env_for(&cwd);
         let shell = match self.open.as_ref().filter(|open| open.workdir == cwd) {
             Some(open) => match self.engine.project_defaults(&open.project.id) {
@@ -567,6 +570,7 @@ impl Workspace {
                 view.resume(current_project, providers, window, cx);
                 view.focus_surface(window, cx);
             });
+            self.sync_archived(cx);
             cx.notify();
             return;
         }
@@ -616,12 +620,24 @@ impl Workspace {
                     SettingsEvent::ProvidersChanged => this.reload_agents(),
                     SettingsEvent::OpenOnboarding => this.open_onboarding(window, cx),
                     SettingsEvent::RunWorkflow(id) => this.run_workflow(id.clone(), window, cx),
+                    SettingsEvent::CleanUpNow => {
+                        this.run_cleanup(tempa_engine::CleanupScope::Rules, cx)
+                    }
+                    SettingsEvent::RemoveUnused => {
+                        this.run_cleanup(tempa_engine::CleanupScope::Unused, cx)
+                    }
+                    SettingsEvent::ReadProcesses => this.read_processes(cx),
+                    SettingsEvent::RestoreArchived(id) => this.restore_thread(id, cx),
+                    SettingsEvent::DeleteArchived(id) => {
+                        this.delete_archived(id.clone(), window, cx)
+                    }
                 }
                 cx.notify();
             },
         );
         view.update(cx, |view, cx| view.focus_surface(window, cx));
         self.settings_view = Some((view, subscription));
+        self.sync_archived(cx);
         cx.notify();
     }
 
@@ -642,6 +658,7 @@ impl Workspace {
             self.queue.clear();
         }
         self.transcript_scroll.remeasure();
+        let fetched_every = tempa_engine::Background::of(&self.settings).git_fetch_secs;
         // The caller's copy may predate an answer given on the Usage page.
         let usage = std::mem::take(&mut self.settings.usage);
         self.settings = settings;
@@ -652,6 +669,9 @@ impl Workspace {
         if plan_changed {
             self.interaction_mode = self.settings.interaction_mode;
             self.push_mode_to_live();
+        }
+        if tempa_engine::Background::of(&self.settings).git_fetch_secs != fetched_every {
+            self.start_auto_fetch(true, cx);
         }
         if recover_changed {
             self.flush_composer_draft(cx);
@@ -682,6 +702,12 @@ impl Workspace {
             live.quota = None;
             live.connection.forget_account_quota();
         }
+        self.set_agents(self.engine.workspace_agents());
+    }
+
+    /// Takes `agents` as the list to pick from. Unlike [`Self::reload_agents`]
+    /// it keeps what is known about accounts and limits.
+    pub(super) fn set_agents(&mut self, agents: Vec<AgentChoice>) {
         let current = self.blocked_named_scope.clone().or_else(|| {
             self.agents
                 .get(self.agent_ix)
@@ -691,7 +717,7 @@ impl Workspace {
             .agents
             .get(self.agent_ix)
             .map(|agent| agent.provider.clone());
-        self.agents = self.engine.workspace_agents();
+        self.agents = agents;
         self.composer_scopes = composer_scopes(&self.engine, &self.agents);
         self.blocked_named_scope = current.clone().filter(|scope| {
             guarded_named_scope(scope)
@@ -923,84 +949,213 @@ impl Workspace {
             return;
         }
         let previous_focus = window.focused(cx).map(|handle| handle.downgrade());
-        let project_id = self.open.as_ref().map(|open| open.project.id.clone());
+        let context = self.palette_context();
         let view =
-            cx.new(|cx| CommandPaletteView::new(self.engine.clone(), project_id, window, cx));
-        let subscription = cx.subscribe_in(
-            &view,
-            window,
-            |this, _, event: &PaletteEvent, window, cx| {
-                // The palette floats over the current page; only a command that
-                // navigates leaves that page.
-                if matches!(
-                    event,
-                    PaletteEvent::Close
-                        | PaletteEvent::ToggleAppearance
-                        | PaletteEvent::ChooseAppearance
-                        | PaletteEvent::SetAppearance(_)
-                        | PaletteEvent::ChooseTheme
-                        | PaletteEvent::SetTheme(_)
-                        | PaletteEvent::ToggleSidebar
-                ) {
-                    this.close_palette(window, cx);
-                } else {
-                    this.palette = None;
-                    this.panel = Panel::Chat;
-                    this.focus_content(window, cx);
-                }
-                match event {
-                    PaletteEvent::Close => {}
-                    PaletteEvent::OpenThread(id) => this.open_thread(id, window, cx),
-                    PaletteEvent::NewChat => this.new_chat(window, cx),
-                    PaletteEvent::ChooseProject => this.open_project_picker(window, cx),
-                    PaletteEvent::NewChatIn(project) => this.new_thread(project, window, cx),
-                    PaletteEvent::NewScratchChat => this.new_scratch_chat(window, cx),
-                    PaletteEvent::MoveThread => {
-                        if let Some(id) = this.open.as_ref().map(|open| open.thread.id.clone()) {
-                            this.open_move_thread(&id, window, cx);
-                        }
-                    }
-                    PaletteEvent::RegenerateTitle => {
-                        if let Some(id) = this.open.as_ref().map(|open| open.thread.id.clone()) {
-                            this.regenerate_title(id, cx);
-                        }
-                    }
-                    PaletteEvent::InitializeGit => {
-                        if let Some(id) = this.open.as_ref().map(|open| open.thread.id.clone()) {
-                            this.initialize_git(&id, window, cx);
-                        }
-                    }
-                    PaletteEvent::AddProject => this.open_add_project(None, window, cx),
-                    PaletteEvent::NewProject => this.open_new_project(window, cx),
-                    PaletteEvent::PublishRepository => this.publish_open_project(window, cx),
-                    PaletteEvent::ToggleTerminal => this.toggle_terminal(window, cx),
-                    PaletteEvent::ToggleFileExplorer => this.toggle_file_explorer(window, cx),
-                    PaletteEvent::ToggleBrowser => this.toggle_browser(window, cx),
-                    PaletteEvent::ToggleSideChat => this.toggle_side_chat(window, cx),
-                    PaletteEvent::ToggleSidebar => this.toggle_sidebar(window, cx),
-                    PaletteEvent::OpenReview => this.open_review(window, cx),
-                    PaletteEvent::OpenPrs => this.open_prs(window, cx),
-                    PaletteEvent::OpenDevices => this.open_surface(Surface::Device(0), window, cx),
-                    PaletteEvent::OpenPreview => this.open_preview(None, window, cx),
-                    PaletteEvent::DelegateSubagent => this.toggle_delegate_bar(window, cx),
-                    PaletteEvent::OpenMemory => {
-                        this.panel = Panel::Memory;
-                        this.refresh_side_data(cx);
-                    }
-                    PaletteEvent::OpenSettings => this.open_settings(window, cx),
-                    PaletteEvent::ToggleAppearance => this.toggle_appearance(window, cx),
-                    PaletteEvent::ChooseAppearance => this.open_appearance_picker(window, cx),
-                    PaletteEvent::SetAppearance(mode) => this.set_appearance(*mode, window, cx),
-                    PaletteEvent::ChooseTheme => this.open_theme_picker(window, cx),
-                    PaletteEvent::SetTheme(id) => this.set_theme(id, window, cx),
-                    PaletteEvent::OpenOnboarding => this.open_onboarding(window, cx),
-                    PaletteEvent::RunWorkflow(id) => this.run_workflow(id.clone(), window, cx),
-                }
-                cx.notify();
-            },
-        );
+            cx.new(|cx| CommandPaletteView::with_context(self.engine.clone(), context, window, cx));
+        let subscription = cx.subscribe_in(&view, window, Self::palette_event);
         self.palette = Some((view, subscription, previous_focus));
         cx.notify();
+    }
+
+    /// "Go to file" and the content search; their shortcut closes them again.
+    pub(super) fn open_palette_search(
+        &mut self,
+        mode: SearchMode,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match &self.palette {
+            Some((view, ..)) if view.read(cx).search_mode() == Some(mode) => {
+                return self.close_palette(window, cx);
+            }
+            Some(_) => {}
+            None => self.open_command_palette(window, cx),
+        }
+        if let Some((view, ..)) = &self.palette {
+            view.clone()
+                .update(cx, |view, cx| view.show_search(mode, window, cx));
+        }
+    }
+
+    fn palette_context(&self) -> PaletteContext {
+        let thread = self.open.as_ref().map(|open| &open.thread);
+        PaletteContext {
+            project: self.open.as_ref().map(|open| open.project.id.clone()),
+            thread: thread.map(|thread| thread.id.clone()),
+            // As the chat menu disables a move: what is running or waits for an answer.
+            busy: thread.is_some_and(|thread| {
+                self.thread_busy(&thread.id)
+                    || self
+                        .projects
+                        .iter()
+                        .flat_map(|entry| &entry.threads)
+                        .any(|other| {
+                            other.id == thread.id
+                                && matches!(
+                                    other.status,
+                                    tempa_core::ThreadStatus::Running
+                                        | tempa_core::ThreadStatus::NeedsApproval
+                                )
+                        })
+            }),
+            subagents: thread.is_some_and(|thread| {
+                thread.parent_thread_id.is_some()
+                    || self.projects.iter().any(|entry| {
+                        entry
+                            .threads
+                            .iter()
+                            .any(|other| other.parent_thread_id.as_ref() == Some(&thread.id))
+                    })
+            }),
+            browser: self.browser.is_some(),
+            settings: self.panel == Panel::Settings,
+            folder: self
+                .open
+                .as_ref()
+                .map(|open| (open.workdir.clone(), open.project.name.clone().into())),
+        }
+    }
+
+    fn palette_event(
+        &mut self,
+        view: &Entity<CommandPaletteView>,
+        event: &PaletteEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let PaletteEvent::PinProject(project, pinned) = event {
+            self.set_project_pinned(project, *pinned, cx);
+            let context = self.palette_context();
+            view.update(cx, |palette, cx| palette.pinned(context, cx));
+            return;
+        }
+        // The palette floats over the current page; only a command that
+        // navigates leaves that page.
+        if matches!(
+            event,
+            PaletteEvent::Close
+                | PaletteEvent::ToggleAppearance
+                | PaletteEvent::SetAppearance(_)
+                | PaletteEvent::SetTheme(_)
+                | PaletteEvent::ToggleSidebar
+                | PaletteEvent::CopyChatLink
+                | PaletteEvent::FocusArea(_)
+        ) {
+            self.close_palette(window, cx);
+        } else {
+            self.palette = None;
+            self.panel = Panel::Chat;
+            self.focus_content(window, cx);
+        }
+        // What acts on the open chat names it, so it never lands on another one.
+        let open = self.open.as_ref().map(|open| open.thread.id.clone());
+        match event {
+            PaletteEvent::Close | PaletteEvent::PinProject(..) => {}
+            PaletteEvent::OpenThread(id) => self.open_thread(id, window, cx),
+            PaletteEvent::OpenThreadAt { thread, item, term } => {
+                self.open_thread(thread, window, cx);
+                self.find_in_thread(item, term, window, cx);
+            }
+            PaletteEvent::OpenProject(project) => self.open_project(project, window, cx),
+            PaletteEvent::OpenSetting(key) => {
+                self.show_settings(false, window, cx);
+                if let Some((settings, _)) = &self.settings_view {
+                    settings.update(cx, |view, cx| view.show_setting(*key, window, cx));
+                }
+            }
+            PaletteEvent::NewChat => self.new_chat(window, cx),
+            PaletteEvent::NewChatIn(project) => self.new_thread(project, window, cx),
+            PaletteEvent::NewScratchChat => self.new_scratch_chat(window, cx),
+            PaletteEvent::MoveTo(thread, target) => {
+                self.open_move_thread(thread, Some(target.clone()), window, cx)
+            }
+            PaletteEvent::RegenerateTitle(id) => {
+                if open.as_ref() == Some(id) {
+                    self.regenerate_title(id.clone(), cx);
+                }
+            }
+            PaletteEvent::InitializeGit(id) => {
+                if open.as_ref() == Some(id) {
+                    self.initialize_git(id, window, cx);
+                }
+            }
+            PaletteEvent::AddProjectFrom(source) => self.add_project_from(*source, window, cx),
+            PaletteEvent::PublishRepository => self.publish_open_project(window, cx),
+            PaletteEvent::ProjectSettings(project) => {
+                let project = self
+                    .projects
+                    .iter()
+                    .find(|entry| entry.project.id == *project)
+                    .map(|entry| entry.project.clone());
+                if let Some(project) = project {
+                    self.open_project_defaults(&project, window, cx);
+                }
+            }
+            PaletteEvent::FindInThread => self.open_thread_find(window, cx),
+            PaletteEvent::FindOnPage => {
+                self.open_surface(Surface::Browser, window, cx);
+                if let Some((browser, _)) = &self.browser {
+                    browser.update(cx, |browser, cx| browser.request_find(cx));
+                }
+            }
+            PaletteEvent::CopyChatLink => {
+                self.copy_reference(false, cx);
+            }
+            PaletteEvent::ShowSubagents => self.open_surface(Surface::Subagents, window, cx),
+            PaletteEvent::OpenFile { thread, .. } if *thread != open => {}
+            PaletteEvent::OpenFile { path, line, .. } => {
+                self.open_file_tab(std::path::Path::new(path), false, window, cx);
+                self.focus_file(window, cx);
+                if let (Some(line), Some((explorer, _))) = (line, &self.file_explorer) {
+                    explorer.update(cx, |files, cx| files.open_at(path, *line, 1, window, cx));
+                }
+            }
+            PaletteEvent::OpenUsage => self.open_usage(window, cx),
+            PaletteEvent::FocusArea(forward) => {
+                self.cycle_area(*forward, window, cx);
+            }
+            PaletteEvent::ToggleTerminal => self.toggle_terminal(window, cx),
+            PaletteEvent::ToggleFileExplorer => self.toggle_file_explorer(window, cx),
+            PaletteEvent::ToggleBrowser => self.toggle_browser(window, cx),
+            PaletteEvent::ToggleSideChat => self.toggle_side_chat(window, cx),
+            PaletteEvent::ToggleSidebar => self.toggle_sidebar(window, cx),
+            PaletteEvent::OpenReview => self.open_review(window, cx),
+            PaletteEvent::OpenPrs => self.open_prs(window, cx),
+            PaletteEvent::OpenDevices => self.open_surface(Surface::Device(0), window, cx),
+            PaletteEvent::OpenPreview => self.open_preview(None, window, cx),
+            PaletteEvent::DelegateSubagent => self.toggle_delegate_bar(window, cx),
+            PaletteEvent::OpenMemory => {
+                self.panel = Panel::Memory;
+                self.refresh_side_data(cx);
+            }
+            PaletteEvent::OpenSettings => self.open_settings(window, cx),
+            PaletteEvent::ToggleAppearance => self.toggle_appearance(window, cx),
+            PaletteEvent::SetAppearance(mode) => self.set_appearance(*mode, window, cx),
+            PaletteEvent::SetTheme(id) => self.set_theme(id, window, cx),
+            PaletteEvent::OpenOnboarding => self.open_onboarding(window, cx),
+            PaletteEvent::RunWorkflow(id) => self.run_workflow(id.clone(), window, cx),
+        }
+        cx.notify();
+    }
+
+    /// The project's latest chat, or a new one when it has none.
+    fn open_project(&mut self, project: &ProjectId, window: &mut Window, cx: &mut Context<Self>) {
+        let latest = self
+            .projects
+            .iter()
+            .find(|entry| entry.project.id == *project)
+            .and_then(|entry| {
+                entry
+                    .threads
+                    .iter()
+                    .filter(|thread| thread.status != tempa_core::ThreadStatus::Archived)
+                    .max_by_key(|thread| thread.updated_at)
+            })
+            .map(|thread| thread.id.clone());
+        match latest {
+            Some(thread) => self.open_thread(&thread, window, cx),
+            None => self.new_thread(project, window, cx),
+        }
     }
 
     /// Restore the previous control when dismissing without navigation.

@@ -177,7 +177,11 @@ impl Repo {
     /// files. With `force` they are discarded. Locked worktrees are never removed. The branch
     /// is kept.
     pub fn remove_worktree(&self, dir: &Path, force: bool) -> Result<()> {
-        let mut git = Git::new(&self.root, ["worktree", "remove"]);
+        // git's own last look before it deletes must not miss what the user's
+        // settings hide from `status`.
+        let mut git = Git::new(&self.root, ["worktree", "remove"])
+            .config("status.showUntrackedFiles=normal")
+            .config("core.fileMode=true");
         if force {
             git = git.arg("--force");
         }
