@@ -420,7 +420,8 @@ fn list(dir: &Path, repo: &RepoId, args: &Args<'_>) -> Result<String, String> {
         return Err("state is open, closed, merged or all".into());
     }
     let query = args.text("query").unwrap_or_default();
-    let prs = tempa_git::search_prs(dir, repo, &state, &query, args.limit(30)).map_err(shown)?;
+    let prs =
+        tempa_git::search_prs(dir, repo, &state, &query, args.limit(30), false).map_err(shown)?;
     let prs: Vec<Value> = prs
         .iter()
         .map(|pr| {

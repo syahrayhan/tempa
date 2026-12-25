@@ -519,6 +519,7 @@ pub fn search_prs(
     state: &str,
     query: &str,
     limit: usize,
+    recently_updated: bool,
 ) -> Result<Vec<PullRequestInfo>> {
     let dir = absolute(dir)?;
     let limit = limit.to_string();
@@ -550,8 +551,16 @@ pub fn search_prs(
         }
         ("glab", args)
     };
-    if !query.is_empty() {
-        args.push(format!("--search={query}"));
+    // GitHub sorts through its search words, GitLab through a flag.
+    let search = match (github, recently_updated) {
+        (true, true) => format!("{query} sort:updated-desc").trim().to_string(),
+        _ => query.to_string(),
+    };
+    if !search.is_empty() {
+        args.push(format!("--search={search}"));
+    }
+    if recently_updated && !github {
+        args.push("--order=updated_at".into());
     }
     let out = run_cli(&dir, program, &args)?
         .ok_or_else(|| Error::InvalidInput(format!("`{program}` CLI not found on PATH")))?;

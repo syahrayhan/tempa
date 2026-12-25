@@ -19,7 +19,7 @@ use super::*;
 
 const NUMBER: u64 = 7;
 
-fn info(number: u64, head: &str) -> PullRequestInfo {
+pub(super) fn info(number: u64, head: &str) -> PullRequestInfo {
     PullRequestInfo {
         host: PrHost::GitHub,
         number,
@@ -80,7 +80,9 @@ fn loaded(detail: Load<PrDetail>, branch: Option<PullRequestInfo>) -> Loaded {
 }
 
 /// A column 540 px wide, and the directory that holds its engine.
-fn open(cx: &mut TestAppContext) -> (Entity<PrView>, WindowHandle<Root>, tempfile::TempDir) {
+pub(super) fn open(
+    cx: &mut TestAppContext,
+) -> (Entity<PrView>, WindowHandle<Root>, tempfile::TempDir) {
     let data = tempfile::tempdir().unwrap();
     let engine = Engine::open(data.path()).unwrap();
     cx.update(|app| {

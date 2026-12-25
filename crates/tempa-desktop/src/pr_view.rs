@@ -23,6 +23,7 @@ mod summary;
 #[cfg(test)]
 mod tests;
 mod timeline;
+mod views;
 mod writing;
 
 use std::cell::Cell;
@@ -243,6 +244,9 @@ pub struct PrView {
     posted_comment: bool,
     _issue_search: Subscription,
 
+    /// The list's filter, saved views and closing several.
+    views: views::Views,
+
     /// PR number being checked out.
     checking_out: Option<u64>,
     form_open: bool,
@@ -437,6 +441,7 @@ impl PrView {
             issue: None,
             posted_comment: false,
             _issue_search,
+            views: views::Views::new(window, cx),
             checking_out: None,
             form_open: false,
             title_input,
