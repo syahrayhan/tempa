@@ -8,6 +8,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- Review guides (beta, off by default): Codex or Claude walks you through a pull request stop by stop, with the lines each stop is about and what to look at closely. Turn it on in Settings → Source control; agents can read and write guides too.
+- GitHub stacks: a pull request shows its layer and the others, "Merge stack" merges it with every open layer below, and "Rebase stack" rebases the branches on GitHub without touching your checkout.
 - Choose per project whether a new chat works in the project folder or in a new worktree: in Project defaults, in Settings, or in `tempa.json`.
 - New worktrees check out submodules (all, top level only, or none) and can use sparse checkout with a pattern file named in `tempa.json`. A checkout that hangs can be stopped, and one that fails is reported.
 - Settings → Worktrees → Creation: a folder of your choice for new worktrees, and a fast checkout that copies files on APFS.
