@@ -78,7 +78,7 @@ impl Workspace {
                 .background_spawn(async move {
                     paths
                         .iter()
-                        .map(|path| engine.link_repo(&project_id, path))
+                        .map(|path| engine.link_shown_repo(&project_id, path))
                         .collect::<Vec<_>>()
                 })
                 .await;
@@ -91,16 +91,26 @@ impl Workspace {
                         Err(error) => failed = Some(error),
                     }
                 }
-                this.notice = Some(format!("Linked {}.", linked.join(", ")).into());
-                if let Some(error) = failed {
-                    this.fail("Couldn't link every folder", error);
-                }
+                this.notice = linked_notice(&linked, failed).map(Into::into);
                 this.reload_projects();
                 cx.notify();
             });
         })
         .detach();
     }
+}
+
+/// What was linked, and why not every folder was.
+fn linked_notice(linked: &[String], failed: Option<perihelion_engine::Error>) -> Option<String> {
+    let told = (!linked.is_empty()).then(|| format!("Linked {}.", linked.join(", ")));
+    let Some(error) = failed else {
+        return told;
+    };
+    let failed = format!("Couldn't link every folder: {error}");
+    Some(match told {
+        Some(told) => format!("{told} {failed}"),
+        None => failed,
+    })
 }
 
 fn nothing_to_add(import: &WorkspaceImport) -> String {
@@ -143,6 +153,20 @@ mod tests {
     use perihelion_engine::WorkspaceFolder;
 
     use super::*;
+
+    #[test]
+    fn a_link_that_failed_is_not_said_to_be_linked() {
+        let failed = || Some(perihelion_engine::Error::Invalid("gone".into()));
+        assert_eq!(
+            linked_notice(&[], failed()).unwrap(),
+            "Couldn't link every folder: gone"
+        );
+        assert_eq!(
+            linked_notice(&["api".into()], failed()).unwrap(),
+            "Linked api. Couldn't link every folder: gone"
+        );
+        assert_eq!(linked_notice(&["api".into()], None).unwrap(), "Linked api.");
+    }
 
     #[test]
     fn a_folder_outside_home_is_said_to_be() {

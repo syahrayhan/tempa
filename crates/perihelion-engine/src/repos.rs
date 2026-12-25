@@ -79,6 +79,21 @@ impl Engine {
     /// When `path` is not inside a git repository, or is the project's own
     /// repository.
     pub fn link_repo(&self, project_id: &ProjectId, path: &Path) -> Result<LinkedRepo> {
+        self.link_resolved(project_id, path, None)
+    }
+
+    /// Links a folder [`Engine::code_workspace_folders`] listed, and only while
+    /// it still resolves to the path the user was shown.
+    pub fn link_shown_repo(&self, project_id: &ProjectId, shown: &Path) -> Result<LinkedRepo> {
+        self.link_resolved(project_id, shown, Some(shown))
+    }
+
+    fn link_resolved(
+        &self,
+        project_id: &ProjectId,
+        path: &Path,
+        shown: Option<&Path>,
+    ) -> Result<LinkedRepo> {
         let project = self.project_of(project_id)?;
         let dir = path
             .canonicalize()
@@ -86,6 +101,13 @@ impl Engine {
         let repo = perihelion_git::Repo::discover(&dir)
             .map_err(|_| Error::Invalid(format!("{} is not a git repository", dir.display())))?;
         let root = repo.root().to_path_buf();
+        if let Some(shown) = shown.filter(|shown| *shown != root) {
+            return Err(Error::Invalid(format!(
+                "{} now leads to {}, which was not shown",
+                shown.display(),
+                root.display()
+            )));
+        }
         let own = perihelion_git::Repo::discover(&project.root_path)
             .map(|repo| repo.root().to_path_buf())
             .unwrap_or_else(|_| PathBuf::from(&project.root_path));

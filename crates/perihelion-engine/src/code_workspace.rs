@@ -225,4 +225,28 @@ mod tests {
         let import = engine.code_workspace_folders(&project.id).unwrap();
         assert!(import.folders.is_empty());
     }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_folder_swapped_after_it_was_shown_is_not_linked() {
+        let tmp = tempfile::tempdir().unwrap();
+        let engine = Engine::in_memory(&tmp.path().join("data")).unwrap();
+        let repo = |name: &str| {
+            let dir = tmp.path().join(name);
+            std::fs::create_dir_all(&dir).unwrap();
+            perihelion_git::init_repository(&dir).unwrap();
+            dir.canonicalize().unwrap()
+        };
+        let (app, api, secret) = (repo("app"), repo("api"), repo("secret"));
+        let project = engine.add_project(&app).unwrap();
+        std::fs::rename(&api, tmp.path().join("moved")).unwrap();
+        std::os::unix::fs::symlink(&secret, &api).unwrap();
+        let error = engine.link_shown_repo(&project.id, &api).unwrap_err();
+        assert!(error.to_string().contains("was not shown"), "{error}");
+        assert!(engine.linked_repos(&project.id).unwrap().is_empty());
+        assert_eq!(
+            engine.link_shown_repo(&project.id, &secret).unwrap().name,
+            "secret"
+        );
+    }
 }
