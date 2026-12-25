@@ -91,6 +91,8 @@ pub enum PaletteEvent {
     AddProjectFrom(AddSource),
     PublishRepository,
     NewScratchChat,
+    /// The list of workflow and scheduled task runs.
+    OpenWorkflows,
     InitializeGit(ThreadId),
     /// `None` moves the chat out of every project.
     MoveTo(ThreadId, Option<ProjectId>),

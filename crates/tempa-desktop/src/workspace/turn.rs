@@ -70,7 +70,13 @@ impl Workspace {
             tempa_engine::match_workflow(&self.settings.workflows, &text)
         {
             let prompt = workflow.expand(&args);
+            let name = workflow.name.clone();
             self.run_workflow_here(prompt, window, cx);
+            if let Some(open) = &self.open
+                && let Err(error) = self.engine.record_workflow_run(&name, &open.thread.id)
+            {
+                log::warn!("listing a workflow run: {error}");
+            }
             return;
         }
         if let Some((command, args)) = slash_parse(&text) {

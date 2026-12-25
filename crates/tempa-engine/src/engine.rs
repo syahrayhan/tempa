@@ -1127,6 +1127,9 @@ impl Engine {
         };
         let thread =
             self.create_thread(project_id, &format!("Workflow: {}", wf.name), isolation)?;
+        if let Err(error) = self.record_workflow_run(&wf.name, &thread.id) {
+            log::warn!("listing a workflow run: {error}");
+        }
         Ok((thread, wf.prompt))
     }
 

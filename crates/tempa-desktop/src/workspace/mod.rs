@@ -746,6 +746,7 @@ mod review;
 mod review_comments;
 mod rewind;
 mod right_panel;
+mod runs;
 mod scheduled_tasks;
 mod scratch;
 mod scripts;
