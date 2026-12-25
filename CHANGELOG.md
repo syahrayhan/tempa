@@ -8,7 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
-- Agents can open web pages in tabs of Tempa's browser, read them, click, type and take screenshots (macOS). You see it happen, and "Take control" stops the agent until you release it. Settings → Browser → "Agent browser access" turns it off, also per project.
+- Agents can open web pages in tabs of Tempa's browser, read them, click, type and take screenshots (macOS). You see it happen, and "Take control" stops the agent until you release it. Values of password, card and one-time code fields are hidden from the agent, and a page it drives can't open a file dialog. Settings → Browser → "Agent browser access" turns it off, also per project.
 - A tab an agent opens floats over the chat. Settings → Browser → "Auto-show floating preview" turns this off.
 - Link several pull requests and issues to a chat, by hand or by branch. Watch a linked pull request to wake the agent on failed checks, comments, reviews, conflicts and the merge.
 - Agents can list, read, open, update, comment on, review and merge pull requests, read CI logs, and manage issues, only in the chat's own repository and under the chat's permissions.
