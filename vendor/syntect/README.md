@@ -18,6 +18,9 @@ window, or lose a background thread for good.
 - `src/parsing/regex.rs`: `without_compiling`, for the UI thread: it parses only
   with patterns that are compiled already. Compiling one happens on first use and
   takes up to a tenth of a second.
+- The same two files: patterns with the text of an earlier match filled in, such
+  as the end of a Markdown fence, are kept (up to 200). 5.3.0 compiles one again
+  for each search, up to a dozen times a word.
 - `src/dumps.rs`: the syntaxes that come with syntect are left out, Tempa uses
   the ones of `two-face`.
 - `Cargo.toml`: only the features Tempa builds.

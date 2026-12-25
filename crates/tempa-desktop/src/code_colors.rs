@@ -94,13 +94,19 @@ impl Code {
         if (old_end, new_end) == (head, head) {
             return;
         }
-        let fresh = new[head..new_end].iter().map(|text| {
-            Arc::new(Line {
-                text: (*text).into(),
-                after: None,
-                spans: Vec::new(),
+        // Until a line is parsed again, what did not change of it stays coloured.
+        let mut before = old[head..old_end].iter();
+        let fresh: Vec<_> = new[head..new_end]
+            .iter()
+            .map(|text| {
+                let spans = before.next().map(|old| spans_of_same_start(old, text));
+                Arc::new(Line {
+                    text: (*text).into(),
+                    after: None,
+                    spans: spans.unwrap_or_default(),
+                })
             })
-        });
+            .collect();
         self.lines.splice(head..old_end, fresh);
         self.stale = Some(match self.stale {
             // The end of earlier unfinished work moves with its line.
@@ -230,6 +236,18 @@ impl Code {
         }
         styles
     }
+}
+
+/// The parts of `old` within the beginning it has in common with `text`.
+fn spans_of_same_start(old: &Line, text: &str) -> Vec<(Range<usize>, &'static str)> {
+    let mut same = old.text.char_indices().zip(text.chars());
+    let end = same
+        .find(|((_, old), new)| old != new)
+        .map_or(old.text.len().min(text.len()), |((at, _), _)| at);
+    let within = |(span, name): &(Range<usize>, &'static str)| {
+        (span.start < end).then(|| (span.start..span.end.min(end), *name))
+    };
+    old.spans.iter().map_while(within).collect()
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -924,6 +942,43 @@ mod tests {
         let mut again = code(second);
         while !again.parse_now() {}
         assert_eq!(named(&again), done);
+    }
+
+    #[test]
+    fn a_fence_in_markdown_takes_the_ui_thread_little_time() {
+        let line = "x = [f\"{a}\", 1, None, (2, 'b')] if y else {'c': [3, 4.5, True]}\n";
+        let text = format!("```python\n{}```\n", line.repeat(20));
+        let mut code = parsed("md", &text);
+        // The end of the fence is looked for at every word, with a pattern that
+        // was compiled above: with one made for each search this takes seconds.
+        code.lines.clear();
+        code.set_text(&text);
+        let start = Instant::now();
+        assert!(code.parse(start + Duration::from_secs(60), true));
+        assert!(start.elapsed() < Duration::from_secs(1));
+
+        // An end that was never seen is left to the background.
+        let mut new = Code::new(code.syntax);
+        new.set_text(&text.replace("```", "~~~~~~~"));
+        assert!(!new.parse(start + Duration::from_secs(60), true));
+        assert!(block_on(new.finish()).stale.is_none());
+    }
+
+    #[test]
+    fn a_line_that_waits_keeps_the_colours_of_its_beginning() {
+        let mut code = parsed("json", "[1, \"é\"]\n");
+        let before = named(&code);
+        code.set_text("[1, \"é");
+        assert!(code.stale.is_some());
+        let mut kept = named(&code);
+        assert_eq!(kept.pop().unwrap().0, "\"é");
+        assert_eq!(kept, before[..kept.len()]);
+        // Another character of as many bytes, and one that ends elsewhere.
+        for text in ["[1, \"è\"]", "[1, \"€\"]", "", "x"] {
+            code.set_text(text);
+            named(&code);
+        }
+        assert_eq!(named(&block_on(code.finish())), named(&parsed("json", "x")));
     }
 
     #[test]

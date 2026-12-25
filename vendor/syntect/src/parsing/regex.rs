@@ -2,12 +2,21 @@ use once_cell::sync::OnceCell;
 use serde::de::{Deserialize, Deserializer};
 use serde::ser::{Serialize, Serializer};
 use std::cell::Cell;
+use std::collections::BTreeMap;
 use std::error::Error;
+use std::sync::{Arc, Mutex, PoisonError};
 
 thread_local! {
     /// Whether [`without_compiling`] came to a pattern that was never used before.
     static MISSING: Cell<Option<bool>> = const { Cell::new(None) };
 }
+
+/// The patterns with the text of an earlier match filled in, such as the end of a
+/// Markdown fence. The parser makes them anew for each search; this way each is
+/// compiled once.
+static FILLED: Mutex<BTreeMap<String, Arc<Regex>>> = Mutex::new(BTreeMap::new());
+/// They hold text of what is parsed, so there is no end to them.
+const MAX_FILLED: usize = 200;
 
 /// Runs `parse` with the patterns that some thread has used before. When it needs
 /// another one, which can take a tenth of a second to compile, the answer is `None`
@@ -80,6 +89,20 @@ impl Regex {
     ) -> bool {
         self.regex()
             .search(text, begin, end, region.map(|r| &mut r.region))
+    }
+
+    /// The one made before of the same pattern, if it is still known.
+    pub(crate) fn shared(self) -> Arc<Regex> {
+        let mut filled = FILLED.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(known) = filled.get(&self.regex_str) {
+            return known.clone();
+        }
+        if filled.len() >= MAX_FILLED {
+            filled.clear();
+        }
+        let regex = Arc::new(self);
+        filled.insert(regex.regex_str.clone(), regex.clone());
+        regex
     }
 
     /// Whether it may be used now, see [`without_compiling`].
