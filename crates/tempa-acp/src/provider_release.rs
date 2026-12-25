@@ -68,7 +68,7 @@ impl Vendor {
 }
 
 /// A command that installs the newest release: a program and its arguments,
-/// never a shell line and never `sudo`.
+/// never `sudo`. Only [`Vendor::install_command`] is a shell line, a fixed one.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UpdateCommand {
     pub program: PathBuf,
@@ -83,6 +83,55 @@ impl Vendor {
             Self::Codex => Some("@openai/codex"),
             Self::Claude => Some("@anthropic-ai/claude-code"),
             Self::Antigravity => None,
+        }
+    }
+    /// The vendor's own install line for this system, as T3 Code runs it. It
+    /// comes from this table only; show it before running it.
+    pub fn install_script(self) -> &'static str {
+        if cfg!(windows) {
+            match self {
+                Self::Codex => {
+                    "$env:CODEX_NON_INTERACTIVE='1'; irm https://chatgpt.com/codex/install.ps1 | iex"
+                }
+                Self::Claude => "irm https://claude.ai/install.ps1 | iex",
+                Self::Antigravity => "irm https://antigravity.google/cli/install.ps1 | iex",
+            }
+        } else {
+            match self {
+                Self::Codex => {
+                    "curl -fsSL https://chatgpt.com/codex/install.sh | CODEX_NON_INTERACTIVE=1 sh"
+                }
+                Self::Claude => "curl -fsSL https://claude.ai/install.sh | bash",
+                Self::Antigravity => "curl -fsSL https://antigravity.google/cli/install.sh | bash",
+            }
+        }
+    }
+
+    /// [`Self::install_script`] as a command for [`run_update`]. A download
+    /// that fails fails the command, not only the shell it is piped into.
+    pub fn install_command(self) -> UpdateCommand {
+        let (program, args) = if cfg!(windows) {
+            (
+                "powershell",
+                vec![
+                    "-NoProfile".to_owned(),
+                    "-Command".to_owned(),
+                    self.install_script().to_owned(),
+                ],
+            )
+        } else {
+            (
+                "bash",
+                vec![
+                    "-c".to_owned(),
+                    format!("set -o pipefail; {}", self.install_script()),
+                ],
+            )
+        };
+        UpdateCommand {
+            program: program.into(),
+            args,
+            env: Vec::new(),
         }
     }
     /// The Homebrew package of this name, if it is one of the vendor's.
@@ -701,6 +750,18 @@ pub fn check(vendor: Vendor, cli: &Path) -> ReleaseCheck {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn install_commands_are_fixed_and_fail_with_their_download() {
+        for vendor in [Vendor::Codex, Vendor::Claude, Vendor::Antigravity] {
+            let command = vendor.install_command();
+            assert_eq!(command.program, PathBuf::from("bash"));
+            assert!(command.args[1].starts_with("set -o pipefail; curl -fsSL https://"));
+            assert!(command.args[1].contains(vendor.install_script()));
+            assert!(!command.args[1].contains("sudo"));
+        }
+    }
     #[test]
     fn official_metadata_only() {
         assert_ne!(

@@ -281,7 +281,10 @@ fn guard(file: &mut File, offset: u64) -> std::io::Result<u64> {
 
 /// Calls `line` for each line from the reader, with whether it ended in a
 /// newline, and returns the bytes of the complete ones.
-fn lines(mut reader: impl BufRead, mut line: impl FnMut(&str, bool)) -> std::io::Result<u64> {
+pub(crate) fn lines(
+    mut reader: impl BufRead,
+    mut line: impl FnMut(&str, bool),
+) -> std::io::Result<u64> {
     let mut done = 0;
     let mut buffer = Vec::new();
     loop {

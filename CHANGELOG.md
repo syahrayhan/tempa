@@ -8,6 +8,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- The Welcome page shows the state of each agent, installs Claude Code, Codex and Antigravity, signs in, and offers "Set up all" and "Add to PATH". Open it again from Help, the command palette or Settings → About.
+- Bring in projects and their conversations from the histories of Claude Code, Codex and Pi. Their files are only read.
 - Agents can open web pages in tabs of Tempa's browser, read them, click, type and take screenshots (macOS). You see it happen, and "Take control" stops the agent until you release it. Values of password, card and one-time code fields are hidden from the agent, which gets no screenshot while the page shows one; fields in another site's frame are not covered. A page it drives can't open a file dialog. Settings → Browser → "Agent browser access" turns it off, also per project.
 - A tab an agent opens floats over the chat. Settings → Browser → "Auto-show floating preview" turns this off.
 - Stash what you typed with `Cmd+S` (`Ctrl+S` elsewhere), with its attachments, review comments and reply, and bring it back in any chat.

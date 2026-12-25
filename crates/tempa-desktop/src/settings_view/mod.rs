@@ -26,7 +26,7 @@ mod provider_models;
 mod provider_updates;
 mod provider_usage;
 pub(crate) use provider_usage::VerifiedCodex;
-pub(crate) use providers::extract_email;
+pub(crate) use providers::{WelcomeAgent, WelcomeState, extract_email};
 mod providers;
 mod registry;
 mod row_layout;
@@ -110,7 +110,7 @@ pub enum SettingsEvent {
     AccountStatusChanged(AccountStatus),
     /// Which agents' usage may be read changed.
     UsageAccessChanged,
-    /// Re-open the first-run setup wizard.
+    /// Open the Welcome page again.
     OpenOnboarding,
     /// Start a thread for the workflow with this id.
     RunWorkflow(String),
@@ -880,10 +880,13 @@ impl SettingsView {
     /// The provider sign-in alone: the same agents, Tempa accounts and
     /// sign-in terminal as Settings → Providers, without the rest of Settings.
     pub fn sign_in_panel(engine: Engine, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        Self {
+        let mut view = Self {
             sign_in_only: true,
-            ..Self::new(engine, None, window, cx)
-        }
+            ..Self::new_unprobed(engine, None, window, cx)
+        };
+        view.refresh_agents();
+        view.probe_all_auth(cx);
+        view
     }
 
     fn refresh_agents(&mut self) {
