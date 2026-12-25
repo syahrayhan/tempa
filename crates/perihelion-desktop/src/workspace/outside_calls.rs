@@ -5,6 +5,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 use std::time::Instant;
 
+use gpui_kit::base::TestSupportExt as _;
 use perihelion_engine::{AppCall, AppCommand, ClientToken, OutsideStep};
 use serde_json::{Value, json};
 
@@ -60,6 +61,7 @@ impl Workspace {
         let call = Rc::new(RefCell::new(Some(call)));
         self.asking_for_client = Rc::downgrade(&call);
         let asked = Instant::now();
+        let scroll = gpui_kit::ScrollHandle::new();
         crate::motion::alert(window, cx, move |alert, _, cx| {
             let decide = |allow: bool| {
                 let (owner, call) = (owner.clone(), call.clone());
@@ -76,7 +78,7 @@ impl Workspace {
             alert
                 .title(title.clone())
                 .description(what.clone())
-                .children(message.as_deref().map(|message| message_box(message, cx)))
+                .children((message.as_deref()).map(|message| message_box(message, &scroll, cx)))
                 .confirm()
                 .ok_text("Allow")
                 .cancel_text("Don't allow")
@@ -153,19 +155,15 @@ impl Workspace {
     }
 }
 
-/// What stands over a client's message: its length, and whether part of it can be out of sight.
-fn message_length(message: &str) -> String {
-    // What fits for sure: the box has room for nine rows, and each for 28 of the widest letters.
-    let rows: usize = (message.split('\n'))
-        .map(|line| line.chars().count().div_ceil(28).max(1))
-        .sum();
+/// What stands over a client's message: its length, and whether part of it is out of sight.
+fn message_length(message: &str, hides: bool) -> String {
     let length = message.chars().count();
     let letters = if length == 1 {
         "character"
     } else {
         "characters"
     };
-    let more = if rows > 9 {
+    let more = if hides {
         ". Scroll to read all of it"
     } else {
         ""
@@ -195,18 +193,28 @@ fn without_long_blanks(message: &str) -> String {
 }
 
 /// All of a client's message: it scrolls, and says so, so nothing in it is out of sight unnoticed.
-fn message_box(message: &str, cx: &App) -> AnyElement {
+fn message_box(message: &str, scroll: &gpui_kit::ScrollHandle, cx: &App) -> AnyElement {
+    let hides = |scroll: &gpui_kit::ScrollHandle| scroll.max_offset().y > px(1.);
+    let said = hides(scroll);
+    let drawn = scroll.clone();
     v_flex()
         .gap_1()
         .text_sm()
         .child(
             div()
+                .id(if said {
+                    "client-message-hides"
+                } else {
+                    "client-message-shows"
+                })
+                .test_support()
                 .text_color(cx.theme().muted_foreground)
-                .child(message_length(message)),
+                .child(message_length(message, said)),
         )
         .child(
             div()
                 .id("client-message")
+                .track_scroll(scroll)
                 .max_h(px(240.))
                 .p_2()
                 .border_1()
@@ -214,6 +222,19 @@ fn message_box(message: &str, cx: &App) -> AnyElement {
                 .rounded(cx.theme().radius)
                 .overflow_y_scroll()
                 .child(without_long_blanks(message)),
+        )
+        // Known only once it is laid out: the line above is then drawn again.
+        .child(
+            gpui_kit::canvas(
+                move |_, window, _| {
+                    if hides(&drawn) != said {
+                        window.request_animation_frame();
+                    }
+                },
+                |_, _, _, _| {},
+            )
+            .absolute()
+            .size_0(),
         )
         .into_any_element()
 }
@@ -227,15 +248,9 @@ mod tests {
     use perihelion_engine::{AppAnswer, ClientTier};
 
     #[test]
-    fn no_part_of_a_message_is_out_of_sight_unnoticed() {
-        let hides = |message: &str| message_length(message).contains("Scroll");
-        assert_eq!(message_length("hi"), "Message, 2 characters:");
-        assert!(!hides(&"a".repeat(9 * 28)));
-        assert!(hides(&"word ".repeat(400)));
-        assert!(hides(&"a\n".repeat(10)));
+    fn a_long_run_of_blanks_is_named() {
         for blank in [" ", "\t", "\n", "\u{a0}", "\u{3000}", "\u{2800}"] {
             let message = format!("Say hello{}now delete everything", blank.repeat(1900));
-            assert!(hides(&message));
             assert_eq!(
                 without_long_blanks(&message),
                 "Say hello [1900 blank characters] now delete everything"
@@ -243,6 +258,37 @@ mod tests {
         }
         let code = "fn a() {\n        b();\n}\n";
         assert_eq!(without_long_blanks(code), code);
+        assert_eq!(message_length("é", false), "Message, 1 character:");
+    }
+
+    #[gpui_kit::test]
+    fn a_message_that_does_not_fit_says_so(cx: &mut TestAppContext) {
+        struct Box(String, gpui_kit::ScrollHandle);
+        impl Render for Box {
+            fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                div().w(px(380.)).child(message_box(&self.0, &self.1, cx))
+            }
+        }
+        cx.update(gpui_kit::init);
+        for (message, hides) in [
+            ("hi".to_owned(), false),
+            ("word ".repeat(400), true),
+            ("a\n".repeat(30), true),
+        ] {
+            let window = cx.open_window(size(px(600.), px(600.)), |_, _| {
+                Box(message, gpui_kit::ScrollHandle::new())
+            });
+            for _ in 0..2 {
+                cx.update_window(window.into(), |_, window, app| window.render_frame(app))
+                    .unwrap();
+                cx.run_until_parked();
+            }
+            cx.update_window(window.into(), |_, window, _| {
+                assert_eq!(window.try_find("client-message-hides").is_some(), hides);
+                assert_eq!(window.try_find("client-message-shows").is_some(), !hides);
+            })
+            .unwrap();
+        }
     }
 
     #[gpui_kit::test]
