@@ -171,6 +171,8 @@ pub struct McpLaunch {
     pub servers: Vec<McpServerSpec>,
     /// Why a server was left out, in words for the user.
     pub problems: Vec<String>,
+    /// The session's right to use the browser; dropping it takes it away.
+    pub bridge: Option<std::sync::Arc<crate::BridgeSession>>,
 }
 
 impl Engine {

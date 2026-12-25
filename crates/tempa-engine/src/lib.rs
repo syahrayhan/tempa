@@ -32,8 +32,10 @@
 //!    [`TurnRecorder::pending_permission`].
 
 mod accounts;
+mod agent_browser;
 mod agent_requests;
 mod background;
+mod bridge;
 mod browser;
 mod check;
 mod ci_fix;
@@ -126,6 +128,11 @@ mod watch;
 mod workspace_folder;
 mod worktree_setup;
 
+pub use agent_browser::{
+    BrowserCommand, BrowserRequest, EVALUATE_BYTES, HIDDEN, MAX_AGENT_TABS, Mask, SCREENSHOT_WIDTH,
+    SNAPSHOT_TEXT, agent_url, cut, page_block, page_json, page_url_allowed, parse_browser_request,
+};
+pub use bridge::{Bridge, BridgeCall, BridgeCalls, BridgeReply, BridgeSession};
 pub use mcp_config::{McpLaunch, replaced_by};
 pub use mcp_import::FoundMcpServer;
 pub use pr_drafts::PrDrafts;
