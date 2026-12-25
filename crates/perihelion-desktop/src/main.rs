@@ -225,6 +225,8 @@ fn main() {
         motion_preference::install(settings.always_reduce_motion, cx);
         workspace::init_with_settings(&settings, cx);
         workspace::stop_devices_on_quit(engine.clone(), cx);
+        perihelion_desktop::voice::install_system(cx);
+        perihelion_desktop::voice::sweep_recordings(engine.clone(), cx);
         workspace::remove_visual_copies(cx);
         perihelion_desktop::updates::watch(&engine, cx);
         // Elsewhere there is no Dock to reopen from: closing the last window quits.
@@ -276,7 +278,7 @@ fn open_main_window(engine: Engine, data_dir: PathBuf, cx: &mut App) {
     let opening = gpui_kit::open_window(options, cx, move |window, cx| {
         cx.new(|cx| {
             window_place::keep(engine.clone(), window, cx);
-            Workspace::new(engine, data_dir, window, cx)
+            Workspace::at_home(engine, data_dir, window, cx)
         })
     });
     cx.spawn(async move |cx| {

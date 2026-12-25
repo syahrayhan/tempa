@@ -761,13 +761,16 @@ impl Workspace {
                     indented(self.render_item(open, &open.items[i], ix, roomy, window, cx))
                 }
                 Row::Header { start, end, folded } => {
-                    let steps = &open.items[start..end];
+                    let steps: Vec<&Item> = (start..end)
+                        .filter(|&i| rows.shows(i))
+                        .map(|i| &open.items[i])
+                        .collect();
                     v_flex()
                         .gap_0p5()
-                        .child(self.render_trace_header(steps, start, folded, cx))
+                        .child(self.render_trace_header(&steps, start, folded, cx))
                         .when(!folded, |header| {
                             header.child(indented(
-                                self.render_item(open, &steps[0], ix, roomy, window, cx),
+                                self.render_item(open, steps[0], ix, roomy, window, cx),
                             ))
                         })
                         .into_any_element()
@@ -791,21 +794,29 @@ impl Workspace {
         }
 
         let preparing = self.preparing_open();
+        let last_shown = open
+            .items
+            .len()
+            .checked_sub(1)
+            .is_some_and(|last| rows.shows(last));
         let row = |el: AnyElement| lane(column(el));
         let mut rows: Vec<AnyElement> = Vec::new();
         if preparing && open.running.is_none() {
-            let label = self
-                .agents
-                .get(self.agent_ix)
-                .map(|a| format!("Starting {}…", a.label))
-                .unwrap_or_else(|| "Starting agent…".to_owned());
+            let label = match self.agents.get(self.agent_ix) {
+                _ if self.rewinding.contains(&open.thread.id) => {
+                    "Putting the files back…".to_owned()
+                }
+                Some(agent) => format!("Starting {}…", agent.label),
+                None => "Starting agent…".to_owned(),
+            };
             rows.push(row(transcript_actions::pending_status(label, cx)).into_any_element());
         }
         // While a step or the reply is on its way, that row says it all.
-        let quiet = open
-            .items
-            .last()
-            .is_none_or(|item| item.status != ItemStatus::InProgress);
+        let quiet = !last_shown
+            || open
+                .items
+                .last()
+                .is_none_or(|item| item.status != ItemStatus::InProgress);
         if open.running.is_some() && open.permission.is_none() && quiet {
             rows.push(row(timeline::thinking(cx)).into_any_element());
         }
@@ -840,6 +851,7 @@ impl Workspace {
                 this.attach_to_draft(&thread, paths.paths(), &workdir, false, cx);
             }))
             .children(child_threads)
+            .children(self.render_announcements())
             .children(self.render_thread_find(open, cx))
             .child(self.render_conversation(open, cx))
             .into_any_element()
@@ -854,6 +866,7 @@ impl Workspace {
             self.transcript_scroll.remeasure();
         }
         let blank = self.is_blank(open);
+        open.transcript.show(self.shown_tool_calls(&open.thread.id));
         let rows = open.transcript.sync(open, &self.transcript_scroll);
         v_flex()
             .relative()
@@ -1453,6 +1466,10 @@ impl Render for Workspace {
             },
             (_, Panel::Board) => self.render_board(cx),
             (_, Panel::Usage) => self.render_usage(cx),
+            // The new chat of a project that is there opens in a moment.
+            (None, Panel::Chat) if self.creating && self.home_project().is_some() => {
+                div().size_full().into_any_element()
+            }
             (None, _) | (_, Panel::Settings) => self.render_welcome(cx),
             (Some(_), Panel::Memory) => self.render_memory(cx),
             (Some(open), Panel::Chat) => match self.render_split(cx) {

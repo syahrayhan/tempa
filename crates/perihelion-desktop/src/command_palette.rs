@@ -69,6 +69,8 @@ pub struct PaletteContext {
     pub settings: bool,
     /// The open chat has subagents, or is one.
     pub subagents: bool,
+    /// Whether the open chat is unread; `None` when that can't be changed.
+    pub unread: Option<bool>,
     pub browser: bool,
     /// The open chat's folder, and its project's name.
     pub folder: Option<(PathBuf, SharedString)>,
@@ -114,6 +116,7 @@ pub enum PaletteEvent {
     /// `true` moves to the next area.
     FocusArea(bool),
     RegenerateTitle(ThreadId),
+    ToggleRead(ThreadId),
     ToggleTerminal,
     ToggleFileExplorer,
     ToggleBrowser,
@@ -171,7 +174,7 @@ struct KnownChats(Arc<Vec<catalog::Chat>>);
 impl Global for KnownChats {}
 
 /// A message match with the words marked, on one line.
-fn marked(snippet: &str) -> (String, Vec<std::ops::Range<usize>>) {
+pub(crate) fn marked(snippet: &str) -> (String, Vec<std::ops::Range<usize>>) {
     let mut text = String::new();
     let mut marks = Vec::new();
     let mut start = None;
@@ -571,7 +574,7 @@ impl CommandPaletteView {
             let (hits, memories) = cx
                 .background_spawn(async move {
                     (
-                        engine.search(&text, 12),
+                        engine.search_messages(&text, 12, |_| true),
                         engine.search_memories(&text, project_id.as_ref(), 8),
                     )
                 })

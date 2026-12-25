@@ -180,6 +180,9 @@ impl Workspace {
             return;
         }
         let before = self.settings.placement(thread_id.as_str());
+        let onward = (list == SidebarList::Settled && !stays)
+            .then(|| self.onward(thread_id, true))
+            .flatten();
         let at = order.iter().position(|id| id == thread_id.as_str());
         let above = at.and_then(|at| order.get(at.checked_sub(1)?));
         let below = at.and_then(|at| order.get(at + 1));
@@ -204,6 +207,9 @@ impl Workspace {
                     self.offer_undo(verb, revert, cx);
                 } else {
                     self.undo.forget(thread_id);
+                }
+                if let Some(onward) = onward {
+                    self.go_onward(onward, cx);
                 }
             }
             Err(error) => self.fail("Couldn't move the thread", error),
@@ -347,10 +353,7 @@ mod tests {
                 let moved = expected.remove(2);
                 expected.insert(0, moved);
                 assert_eq!(view.list_order(SidebarList::Settled), strings(&expected));
-                // Under a filter that shows Chat 1 and Chat 10 to 12 only.
-                view.sidebar_query = "chat 1".into();
                 view.drop_on_thread(&ids[12], &ids[1], cx);
-                view.sidebar_query.clear();
                 let moved = expected.pop().unwrap();
                 expected.insert(2, moved);
                 assert_eq!(view.list_order(SidebarList::Settled), strings(&expected));

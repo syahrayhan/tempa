@@ -28,12 +28,14 @@ gpui_kit::actions!(
         OpenFavoriteEditor,
         SettleThread,
         PinThread,
+        ToggleRead,
         RegenerateTitle,
         SendFirstQueued,
         EditLastQueued,
         PreviousTurn,
         NextTurn,
         StashPrompt,
+        Dictate,
         PasteInline
     ]
 );
@@ -91,6 +93,11 @@ impl Workspace {
                     this.toggle_pin(&id, cx)
                 }
             },
+            ToggleRead => |this, _window, cx| {
+                if let Some(id) = this.open_thread_id() {
+                    this.toggle_read(&id, cx)
+                }
+            },
             RegenerateTitle => |this, _window, cx| {
                 if let Some(id) = this.open_thread_id() {
                     this.regenerate_title(id, cx)
@@ -105,6 +112,7 @@ impl Workspace {
             PreviousTurn => |this, window, cx| this.step_prompt(-1, window, cx),
             NextTurn => |this, window, cx| this.step_prompt(1, window, cx),
             StashPrompt => |this, window, cx| this.stash_key(window, cx),
+            Dictate => |this, window, cx| this.toggle_dictation(true, window, cx),
             PasteInline => |this, window, cx| this.paste_inline(window, cx),
             CheckForUpdates => |this, window, cx| this.check_for_updates(window, cx),
         )
