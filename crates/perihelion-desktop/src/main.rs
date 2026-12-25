@@ -1,5 +1,6 @@
 mod history_cli;
 
+use std::io::IsTerminal as _;
 use std::path::{Path, PathBuf};
 
 use gpui_kit::component::{ThemeMode, TitleBar};
@@ -25,12 +26,36 @@ fn default_data_dirs(home: &Path) -> [PathBuf; 2] {
 /// app was called Tempa stays where it is: git and saved paths point into that folder.
 fn default_data_dir(home: &Path) -> PathBuf {
     let [now, old] = default_data_dirs(home);
-    let has_data = |dir: &Path| perihelion_engine::database_path(dir).exists();
+    let has_data = |dir: &Path| {
+        // Of a link to a disk that is away nothing is known: opening it fails and says so.
+        (dir.is_symlink() && !dir.exists())
+            || perihelion_engine::is_there(&perihelion_engine::database_path(dir))
+    };
     if !has_data(&now) && has_data(&old) {
         old
     } else {
         now
     }
+}
+
+/// Whether the app is still open under its old name.
+#[cfg(target_os = "macos")]
+fn tempa_is_open() -> bool {
+    let id = objc2_foundation::ns_string!("dev.tempa.desktop");
+    !objc2_app_kit::NSRunningApplication::runningApplicationsWithBundleIdentifier(id).is_empty()
+}
+
+/// Says why Perihelion cannot start, and ends it. A Finder launch has no terminal, and there is no
+/// window yet: macOS shows it then.
+fn give_up(why: &str) -> ! {
+    eprintln!("{why}");
+    if cfg!(target_os = "macos") && !std::io::stderr().is_terminal() {
+        let alert = "display alert \"Perihelion can\u{2019}t start\" message (item 1 of argv)";
+        let _ = std::process::Command::new("/usr/bin/osascript")
+            .args(["-e", "on run argv", "-e", alert, "-e", "end run", why])
+            .status();
+    }
+    std::process::exit(1);
 }
 
 /// Appends every panic to `crash.log` in the data folder, then runs the default
@@ -112,18 +137,22 @@ fn main() {
     if args.first().and_then(|arg| arg.to_str()) == Some(perihelion_engine::MCP_SERVER_ARG) {
         serve_mcp(&data_dir);
     }
+    // Both would write the same chats, and this one would take the other's running turns for dead.
+    #[cfg(target_os = "macos")]
+    if data_dir == default_data_dirs(&home)[1] && tempa_is_open() {
+        give_up(
+            "Tempa is still open and uses the same chats. Quit Tempa, then open Perihelion again.",
+        );
+    }
     install_panic_hook(&data_dir);
     // A Finder launch has no terminal: warnings go to a file instead.
     perihelion_engine::file_log::install(&data_dir.join("perihelion.log"));
     let engine = match Engine::open(&data_dir) {
         Ok(engine) => engine,
-        Err(error) => {
-            eprintln!(
-                "Perihelion couldn't open its data folder {}: {error}",
-                data_dir.display()
-            );
-            std::process::exit(1);
-        }
+        Err(error) => give_up(&format!(
+            "Perihelion couldn't open its data folder {}: {error}",
+            data_dir.display()
+        )),
     };
     // What an earlier run left: sign-in copies first, then the history of
     // agents refused since it was read.
@@ -238,5 +267,23 @@ mod tests {
         std::fs::create_dir_all(&now).unwrap();
         std::fs::write(now.join("perihelion.db"), "").unwrap();
         assert_eq!(default_data_dir(home.path()), now);
+    }
+
+    /// Else a new, empty history would take the place of the one on the disk, for good.
+    #[cfg(unix)]
+    #[test]
+    fn data_on_a_disk_that_is_away_is_not_passed_over() {
+        use std::os::unix::fs::symlink;
+        let home = tempfile::tempdir().unwrap();
+        let [now, old] = default_data_dirs(home.path());
+        let disk = home.path().join("disk/Tempa");
+        std::fs::create_dir_all(old.parent().unwrap()).unwrap();
+        symlink(&disk, &old).unwrap();
+        assert_eq!(default_data_dir(home.path()), old);
+        std::fs::create_dir_all(&disk).unwrap();
+        assert_eq!(default_data_dir(home.path()), now);
+        // The database alone may be a link too.
+        symlink(disk.join("gone/tempa.db"), disk.join("tempa.db")).unwrap();
+        assert_eq!(default_data_dir(home.path()), old);
     }
 }
