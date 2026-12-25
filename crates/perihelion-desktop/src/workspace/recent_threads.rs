@@ -71,6 +71,7 @@ impl Workspace {
             .projects
             .iter()
             .flat_map(|entry| &entry.threads)
+            .filter(|thread| !self.is_unsent(thread))
             .map(|thread| (thread.id.clone(), thread.updated_at))
             .collect();
         let (order, own) = recent_thread_list(&self.recent.visits, &recent);

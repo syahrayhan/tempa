@@ -52,6 +52,16 @@ impl Store {
         Ok(raw.as_deref().map(serde_json::from_str).transpose()?)
     }
 
+    /// The chats that have a saved draft.
+    pub fn threads_with_drafts(&self) -> Result<Vec<ThreadId>> {
+        self.with_conn(|conn| {
+            let mut stmt = conn
+                .prepare("SELECT threads.id FROM threads JOIN kv ON kv.key = ?1 || threads.id")?;
+            let ids = stmt.query_map([DRAFT_PREFIX], |row| Ok(row.get::<_, String>(0)?.into()))?;
+            Ok(ids.collect::<rusqlite::Result<_>>()?)
+        })
+    }
+
     pub fn save_composer_draft(&self, thread: &ThreadId, draft: &SavedComposerDraft) -> Result<()> {
         let key = format!("{DRAFT_PREFIX}{thread}");
         if *draft == SavedComposerDraft::default() {

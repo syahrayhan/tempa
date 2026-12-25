@@ -5,7 +5,7 @@ use super::*;
 use gpui_kit::component::input::{Escape, IndentInline, MoveRight};
 
 /// What the composer says with no prediction to show.
-pub(super) const PLACEHOLDER: &str = "Ask anything. @ files, / commands";
+pub(super) const PLACEHOLDER: &str = "Ask anything. @ files, $ skills, / commands";
 
 /// One prediction and who made it.
 pub(super) struct Predicted {

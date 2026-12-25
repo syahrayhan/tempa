@@ -111,7 +111,7 @@ gpui_kit::actions!(
 );
 
 pub(crate) const KEY_CONTEXT: &str = "Perihelion";
-const UNTITLED: &str = "New chat";
+pub(crate) const UNTITLED: &str = "New chat";
 /// Narrowest chat column the width setting can ask for.
 const MIN_CHAT_WIDTH: u16 = 520;
 /// Element-id section of pinned thread rows.
@@ -493,6 +493,10 @@ pub struct Workspace {
     browser_open_on_url: HashSet<PathBuf>,
     /// The text and files of off-screen chats. The visible draft lives in the editor.
     drafts: HashMap<ThreadId, ComposerDraft>,
+    /// The chats nothing was sent in, as they were last read.
+    unsent: HashSet<ThreadId>,
+    /// What the open chat's draft was called when the chat was opened.
+    opened_draft: Option<SharedString>,
     _persist_draft: gpui_kit::Task<()>,
     /// Additional unsent drafts. Never dispatch these automatically.
     spare_drafts: HashMap<ThreadId, std::collections::VecDeque<ComposerDraft>>,
@@ -1153,6 +1157,8 @@ impl Workspace {
             browser_run_urls: HashMap::new(),
             browser_open_on_url: HashSet::new(),
             drafts: HashMap::new(),
+            unsent: HashSet::new(),
+            opened_draft: None,
             _persist_draft: gpui_kit::Task::ready(()),
             spare_drafts: HashMap::new(),
             file_explorer: None,
@@ -1297,6 +1303,7 @@ impl Workspace {
             _subscriptions: subscriptions,
         };
         this.reload_projects();
+        this.load_saved_drafts();
         if let Some(thread_id) = this.latest_thread_id() {
             this.open_thread(&thread_id, window, cx);
         }
@@ -1405,6 +1412,7 @@ impl Workspace {
                 working.insert(thread.id.clone(), run.started_at);
             }
         }
+        self.unsent = store.unsent_threads(UNTITLED).unwrap_or_default();
         self.thread_providers = providers;
         self.working_since = working;
         self.drop_working_order();
@@ -1579,7 +1587,11 @@ impl Workspace {
             .unwrap_or_else(|| self.restore_composer_draft(&view.thread.id, &view.items));
         self.load_spare_drafts(&view.thread.id, &view.items);
         self.revision += 1;
-        if let Some(previous) = self.open.as_ref().map(|open| &open.thread.id)
+        let previous = self.open.as_ref().map(|open| &open.thread.id);
+        if previous != Some(thread_id) {
+            self.opened_draft = draft.label();
+        }
+        if let Some(previous) = previous
             && previous != thread_id
         {
             self.visited_before.push(previous.clone());

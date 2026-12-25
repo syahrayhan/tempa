@@ -142,14 +142,15 @@ impl Workspace {
         // Already looking at an empty chat of this project: just refocus it.
         if self.open.as_ref().is_some_and(|open| {
             open.project.id == *project_id && open.items.is_empty() && open.running.is_none()
-        }) {
+        }) && self.current_draft(cx).label().is_none()
+        {
             self.panel = Panel::Chat;
             self.composer
                 .update(cx, |state, cx| state.focus(window, cx));
             cx.notify();
             return;
         }
-        // Reuse an idle chat with no messages instead of piling up empty ones.
+        // Reuse a chat nothing was written in instead of piling up empty ones.
         if let Some(existing) = self.empty_idle_thread(project_id) {
             self.open_thread(&existing, window, cx);
             self.composer
@@ -165,26 +166,20 @@ impl Workspace {
         );
     }
 
-    /// The most recent idle thread of `project_id` that has no messages.
+    /// The most recent chat of `project_id` with nothing in it, not even a draft.
     pub(super) fn empty_idle_thread(&self, project_id: &ProjectId) -> Option<ThreadId> {
-        let entry = self
-            .projects
+        let open = self.open.as_ref().map(|open| &open.thread.id);
+        self.projects
             .iter()
-            .find(|entry| entry.project.id == *project_id)?;
-        let mut threads: Vec<&Thread> = entry.threads.iter().collect();
-        threads.sort_by_key(|thread| std::cmp::Reverse(thread.updated_at));
-        threads
-            .into_iter()
-            .find(|thread| {
-                thread.status == ThreadStatus::Idle
-                    // A message on its way is not stored yet.
-                    && !self.preparing.contains(&thread.id)
-                    && self
-                        .engine
-                        .store()
-                        .list_items(&thread.id)
-                        .is_ok_and(|items| items.is_empty())
+            .find(|entry| entry.project.id == *project_id)?
+            .threads
+            .iter()
+            .filter(|thread| {
+                self.is_unsent(thread)
+                    && Some(&thread.id) != open
+                    && self.waiting_draft(&thread.id).is_none()
             })
+            .max_by_key(|thread| thread.updated_at)
             .map(|thread| thread.id.clone())
     }
 
