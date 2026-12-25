@@ -166,7 +166,7 @@ impl Group {
             Self::Composer => (
                 SettingsTab::Chat,
                 "Composer",
-                "send keyboard shortcut enter message slash command menu unsent draft recovery restart local restore",
+                "send keyboard shortcut enter message slash command menu unsent draft recovery restart local restore image picture pixels skills advanced",
             ),
             Self::FollowUps => (
                 SettingsTab::Chat,
@@ -470,6 +470,8 @@ impl Group {
                 "Show / menu",
                 "Rich text composer",
                 "Recover unsent drafts",
+                "Resize image attachments",
+                "Show skills in slash menu",
             ],
             Self::FollowUps => &["Queue follow-ups"],
             Self::OpeningThreads => &["Open threads at your last message"],
@@ -807,6 +809,8 @@ impl Group {
                 send_shortcut => "Send shortcut",
                 show_slash_menu => "Show / menu",
                 rich_text_composer => "Rich text composer",
+                resize_image_attachments => "Resize image attachments",
+                show_skills_in_slash_menu => "Show skills in slash menu",
             },
             Self::FollowUps => restore! { queue_follow_ups => "Queue follow-ups" },
             Self::OpeningThreads => restore! {

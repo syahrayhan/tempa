@@ -688,6 +688,10 @@ pub struct AppSettings {
     /// Desktop action ID → portable chord. A null value unassigns; absent uses the default.
     pub keybindings: BTreeMap<String, Option<String>>,
     pub show_slash_menu: bool,
+    /// Offer skills in the `/` menu too; `$` always does.
+    pub show_skills_in_slash_menu: bool,
+    /// Scale attached pictures to at most 2000px on the longest edge.
+    pub resize_image_attachments: bool,
     pub queue_follow_ups: bool,
     /// Ask an agent that can predict the next message to do so after a turn.
     pub suggest_next_prompt: bool,
@@ -908,6 +912,8 @@ impl Default for AppSettings {
             browser_auto_float: true,
             keybindings: BTreeMap::new(),
             show_slash_menu: true,
+            show_skills_in_slash_menu: true,
+            resize_image_attachments: true,
             queue_follow_ups: true,
             suggest_next_prompt: true,
             rich_text_composer: true,
@@ -2194,6 +2200,8 @@ mod tests {
             streaming_mode: StreamingMode::OnFinish,
             quit_shortcut: QuitShortcut::DoublePress,
             show_slash_menu: false,
+            show_skills_in_slash_menu: false,
+            resize_image_attachments: false,
             queue_follow_ups: false,
             suggest_next_prompt: false,
             rich_text_composer: false,

@@ -327,7 +327,7 @@ impl Workspace {
             .chain(workflows.iter().cloned())
             .chain(agent)
             .filter(|row| at_start || row.pick == Pick::Command(SlashCommand::Model))
-            .chain(skills);
+            .chain(skills.filter(|_| self.settings.show_skills_in_slash_menu));
         ranked(rows, &query, |row| match &row.pick {
             Pick::Skill(skill) => slash_skill_score(&skill.name, &skill.description, &query),
             _ => score(&row.label[1..], &row.description, &query),
@@ -1269,6 +1269,15 @@ mod tests {
         assert!(found("skill-perihelion-test-ship", cx));
         write("/skill:perihelion-test", cx);
         assert!(found("skill-perihelion-test-ship", cx));
+        // "Show skills in slash menu" off leaves them to `$`.
+        view.update(cx, |view, _| {
+            view.settings.show_skills_in_slash_menu = false
+        });
+        write("/perihelion-test", cx);
+        assert!(!found("skill-perihelion-test-ship", cx));
+        write("$perihelion-test", cx);
+        assert!(found("skill-perihelion-test-ship", cx));
+        view.update(cx, |view, _| view.settings.show_skills_in_slash_menu = true);
         // Claude runs a skill only at the start of a message, Codex anywhere.
         write("fix $perihelion-test", cx);
         assert!(!found("skill-perihelion-test-ship", cx));
