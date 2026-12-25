@@ -876,7 +876,7 @@ pub(super) fn export_thread_markdown(title: &str, items: &[Item]) -> String {
     for item in items {
         let text = item.text.trim();
         let (heading, body) = match item.kind {
-            ItemKind::UserMessage => ("User", text.to_string()),
+            ItemKind::UserMessage => ("User", perihelion_core::plain_citations(text).into()),
             // Fenced, so a page's words are neither Markdown nor links.
             ItemKind::AssistantMessage if perihelion_engine::html_render_of(item).is_some() => {
                 let mut fence = "```".to_owned();
@@ -1486,7 +1486,7 @@ mod tests {
     fn export_keeps_conversation_and_drops_reasoning() {
         let mut user = item(1);
         user.kind = ItemKind::UserMessage;
-        user.text = "fix it".into();
+        user.text = "fix [assistant-quote-1]\n\n<assistant_citations>\nRead.\n[{\"id\":\"assistant-quote-1\",\"citation\":{\"text\":\"it\"}}]\n</assistant_citations>".into();
         let mut thinking = item(2);
         thinking.kind = ItemKind::Reasoning;
         thinking.text = "secret chain".into();

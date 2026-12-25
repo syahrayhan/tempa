@@ -2,6 +2,7 @@
 //! commit messages and pull requests, ported from T3 Code (MIT). Model output
 //! is data: everything here caps it and strips what could not be shown.
 
+use perihelion_core::plain_citations;
 use perihelion_core::{Item, ItemKind};
 use perihelion_git::{ChangeContext, sanitize_branch_name};
 use serde_json::{Value, json};
@@ -75,6 +76,8 @@ fn limit_message(text: &str, budget: usize) -> String {
 /// The conversation as the model that regenerates a title sees it: the first
 /// request, as many later ones as fit, then the latest replies.
 pub(super) fn title_context(items: &[Item]) -> String {
+    // Before any cut, which would leave a block unreadable.
+    let said: Vec<_> = items.iter().map(|i| plain_citations(&i.text)).collect();
     let sections: Vec<(usize, &str, &str)> = items
         .iter()
         .enumerate()
@@ -89,7 +92,7 @@ pub(super) fn title_context(items: &[Item]) -> String {
                 }
                 _ => return None,
             };
-            let text = item.text.trim();
+            let text = said[ix].trim();
             (!text.is_empty()).then_some((ix, role, text))
         })
         .collect();
@@ -145,6 +148,7 @@ fn avoid(project: &str, others: &str) -> String {
 
 /// The title prompt: for a first message, or with `previous` for a whole chat.
 pub(super) fn title(message: &str, project: &str, previous: Option<&str>, own: &str) -> Prompt {
+    let message = &*plain_citations(message);
     let style = if own.trim().is_empty() {
         TITLE_STYLE
     } else {
@@ -222,6 +226,7 @@ Thread contents:
 }
 
 pub(super) fn branch(message: &str, naming: BranchNaming, own: &str) -> Prompt {
+    let message = &*plain_citations(message);
     let mut rules = vec![
         "Branch should describe the requested work from the user message.",
         "Return a valid Git branch name without spaces.",
@@ -534,5 +539,31 @@ mod tests {
             item(ItemKind::AssistantMessage, "Done.", None),
         ]);
         assert!(context.contains("Done.") && !context.contains("ignore me"));
+    }
+
+    #[test]
+    fn a_name_is_written_from_the_quote_not_its_block() {
+        let sent = "Why [assistant-quote-1]?\n\n<assistant_citations>\nRead.\n[{\"id\":\"assistant-quote-1\",\"citation\":{\"text\":\"the cache\"}}]\n</assistant_citations>";
+        let item = Item {
+            id: ItemId::generate(),
+            thread_id: ThreadId::generate(),
+            run_id: None,
+            run_ordinal: 1,
+            session_id: None,
+            kind: ItemKind::UserMessage,
+            text: sent.into(),
+            detail: None,
+            status: ItemStatus::Completed,
+            run_status: None,
+            created_at: 0,
+        };
+        for text in [
+            title(sent, "app", None, "").text,
+            branch(sent, BranchNaming::Static, "").text,
+            title_context(&[item]),
+        ] {
+            assert!(text.contains("Why the cache?"), "{text}");
+            assert!(!text.contains("assistant_citations"), "{text}");
+        }
     }
 }

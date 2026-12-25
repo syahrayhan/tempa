@@ -469,6 +469,15 @@ mod tests {
             created_at: 1,
         };
         engine.store().insert_item(&reply).unwrap();
+        let entry = r#"[{"id":"assistant-quote-1","citation":{"text":"that"}}]"#;
+        let asked = Item {
+            id: ItemId::generate(),
+            kind: ItemKind::UserMessage,
+            text: format!("Why [assistant-quote-1]?\n\n{OPEN}Read.\n{entry}{CLOSE}"),
+            created_at: 0,
+            ..reply.clone()
+        };
+        engine.store().insert_item(&asked).unwrap();
         cx.update(gpui_kit::init);
         let mut view = None;
         let handle = cx.open_window(gpui_kit::size(px(1300.), px(900.)), |w, app| {
@@ -509,6 +518,11 @@ mod tests {
             );
         });
         step(&mut |w, app| w.click(SharedString::from(format!("cite-{}", reply.id)), app));
+        step(&mut |w, app| w.click(SharedString::from(format!("copy-prompt-{}", asked.id)), app));
+        step(&mut |_, app| {
+            let copied = app.read_from_clipboard().and_then(|item| item.text());
+            assert_eq!(copied.as_deref(), Some("Why that?"));
+        });
         let mut first = String::new();
         step(&mut |w, app| {
             let ws = view.read(app);

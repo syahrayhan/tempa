@@ -107,6 +107,18 @@ fn eligible(item: &Item) -> bool {
 pub const CITATIONS_OPEN: &str = "<assistant_citations>\n";
 pub const CITATIONS_CLOSE: &str = "\n</assistant_citations>";
 
+/// A sent message up to its block of quoted replies. The block need not be whole,
+/// as in a bounded excerpt.
+pub fn without_citations(text: &str) -> &str {
+    if text.starts_with(CITATIONS_OPEN) {
+        return "";
+    }
+    // A blank line sets the block off from the words.
+    text.match_indices(CITATIONS_OPEN)
+        .find(|(at, _)| text[..*at].ends_with("\n\n"))
+        .map_or(text, |(at, _)| &text[..at - 2])
+}
+
 /// A sent message as a person reads it: each quote where its `[id]` marker is,
 /// and no block. A block that does not read back stays.
 pub fn plain_citations(text: &str) -> Cow<'_, str> {
@@ -137,9 +149,7 @@ fn visible_user_text(text: &str) -> &str {
         .split_once(CHAT_REFERENCE_DIVIDER)
         .map_or(text, |(body, _)| body);
     // Cited words of an earlier reply travel the same way.
-    let text = text
-        .split_once("\n\n<assistant_citations>\n")
-        .map_or(text, |(body, _)| body);
+    let text = without_citations(text);
     // The old composer stores file references as one @path-only line and
     // a blank line before the words. A normal message beginning "@name"
     // (with prose on that line) is still ordinary user text.

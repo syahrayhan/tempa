@@ -111,6 +111,26 @@ fn chat_preview_only_reads_completed_visible_text_from_same_project() {
         &format!("@\"{}\"\n\nbody", "long path ".repeat(150)),
         4,
     );
+    let entry = r#"[{"id":"assistant-quote-1","citation":{"text":"the cache"}}]"#;
+    add(
+        &engine,
+        &a.id,
+        ItemKind::UserMessage,
+        ItemStatus::Completed,
+        &format!(
+            "Why [assistant-quote-1]?\n\n<assistant_citations>\nRead.\n{entry}\n</assistant_citations>"
+        ),
+        5,
+    );
+    // Too long to be read whole, so the block is cut off.
+    add(
+        &engine,
+        &a.id,
+        ItemKind::UserMessage,
+        ItemStatus::Completed,
+        &format!("And this?\n\n<assistant_citations>\n{}", "x".repeat(2000)),
+        6,
+    );
 
     let result = engine
         .chat_reference_preview(&a.id, &b.id)
@@ -119,7 +139,9 @@ fn chat_preview_only_reads_completed_visible_text_from_same_project() {
     assert_eq!(result.title, "A");
     assert_eq!(result.source, a.id);
     assert_eq!(result.destination, b.id);
-    assert_eq!(result.messages.len(), 2);
+    assert_eq!(result.messages.len(), 4);
+    assert_eq!(result.messages[2].text, "Why the cache?");
+    assert_eq!(result.messages[3].text, "And this?");
     assert_eq!(result.messages[0].text, "Original request");
     assert_eq!(result.messages[1].text.chars().count(), 800);
     assert!(result.messages[1].truncated);
