@@ -183,7 +183,12 @@ impl TurnRecorder {
         if self.pending_permission.is_some()
             && !matches!(
                 event,
-                AgentEvent::PermissionRequest { .. } | AgentEvent::Stderr { .. }
+                AgentEvent::PermissionRequest { .. }
+                    | AgentEvent::ToolPaths { .. }
+                    | AgentEvent::McpCall { .. }
+                    | AgentEvent::McpApproval { .. }
+                    | AgentEvent::McpUnavailable { .. }
+                    | AgentEvent::Stderr { .. }
             )
         {
             // The agent only goes on after the caller answered.
@@ -319,7 +324,10 @@ impl TurnRecorder {
                 self.fail_run(&reason, &mut changes);
             }
             AgentEvent::Initialized { .. }
-            | AgentEvent::FileWritten { .. }
+            | AgentEvent::ToolPaths { .. }
+            | AgentEvent::McpCall { .. }
+            | AgentEvent::McpApproval { .. }
+            | AgentEvent::McpUnavailable { .. }
             | AgentEvent::Stderr { .. }
             | AgentEvent::SessionConfig { .. }
             | AgentEvent::CommandsUpdated { .. }

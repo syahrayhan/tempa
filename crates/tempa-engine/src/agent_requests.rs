@@ -8,7 +8,7 @@
 //! row, so two processes never start the same turn.
 
 use serde::{Deserialize, Serialize};
-use tempa_core::{ItemId, ThreadId, ThreadStatus, TimestampMs, now_ms};
+use tempa_core::{Item, ItemId, ItemKind, ItemStatus, ThreadId, ThreadStatus, TimestampMs, now_ms};
 
 use crate::engine::Engine;
 use crate::error::{Error, Result};
@@ -19,6 +19,11 @@ const REQUEST_PREFIX: &str = "agent_request:";
 /// that answered it from an older one.
 fn last_request_key(thread_id: &ThreadId) -> String {
     format!("agent_request_last:{thread_id}")
+}
+
+/// Why the latest request for a chat was not run.
+fn refused_key(thread_id: &ThreadId) -> String {
+    format!("agent_request_refused:{thread_id}")
 }
 
 /// A turn an agent asked for.
@@ -35,6 +40,9 @@ pub struct AgentRequest {
     /// asking agent named one.
     #[serde(default)]
     pub agent: Option<String>,
+    /// The chat whose agent asked; its mode limits what this turn may run in.
+    #[serde(default)]
+    pub caller: Option<ThreadId>,
     pub created_at: TimestampMs,
 }
 
@@ -49,6 +57,8 @@ pub enum ChatProgress {
     NeedsApproval,
     /// The latest turn ended; its final reply, if it wrote one.
     Done { reply: Option<String>, failed: bool },
+    /// The app did not run the message, for this reason.
+    Refused(String),
 }
 
 impl Engine {
@@ -59,6 +69,7 @@ impl Engine {
         thread_id: &ThreadId,
         text: &str,
         agent: Option<&str>,
+        caller: Option<&ThreadId>,
     ) -> Result<AgentRequest> {
         let thread = self.thread_of(thread_id)?;
         if thread.status == ThreadStatus::Archived {
@@ -77,9 +88,11 @@ impl Engine {
                 .map(str::trim)
                 .filter(|agent| !agent.is_empty())
                 .map(str::to_owned),
+            caller: caller.cloned(),
             created_at,
         };
         self.save_agent_request(&request)?;
+        self.inner.store.delete_setting(&refused_key(thread_id))?;
         self.inner
             .store
             .set_setting(&last_request_key(thread_id), &created_at.to_string())?;
@@ -121,6 +134,46 @@ impl Engine {
         self.save_agent_request(request)
     }
 
+    /// Why `request` may not run now: either chat's mode can have changed
+    /// while it waited.
+    pub fn agent_request_refusal(&self, request: &AgentRequest) -> Option<String> {
+        self.caller_refusal(request.caller.as_ref(), &request.thread_id)
+    }
+
+    /// Takes `request` off the queue without running it and says `reason` in
+    /// its chat; false when another process took it.
+    pub fn refuse_agent_request(&self, request: &AgentRequest, reason: &str) -> Result<bool> {
+        if !self.claim_agent_request(request)? {
+            return Ok(false);
+        }
+        let thread_id = &request.thread_id;
+        let ordinal = self
+            .inner
+            .store
+            .list_items(thread_id)?
+            .iter()
+            .map(|item| item.run_ordinal)
+            .max()
+            .unwrap_or(0);
+        self.inner.store.insert_item(&Item {
+            id: ItemId::generate(),
+            thread_id: thread_id.clone(),
+            run_id: None,
+            run_ordinal: ordinal,
+            session_id: None,
+            kind: ItemKind::Error,
+            text: reason.to_owned(),
+            detail: None,
+            status: ItemStatus::Failed,
+            run_status: None,
+            created_at: now_ms(),
+        })?;
+        self.inner
+            .store
+            .set_setting(&refused_key(thread_id), reason)?;
+        Ok(true)
+    }
+
     /// Where `thread_id` stands since the latest message an agent queued for
     /// it (or since its latest turn when none was queued).
     pub fn chat_progress(&self, thread_id: &ThreadId) -> Result<ChatProgress> {
@@ -145,6 +198,9 @@ impl Engine {
             .unwrap_or(0);
         let run = self.inner.store.latest_run(thread_id)?;
         let Some(run) = run.filter(|run| run.started_at >= asked_at) else {
+            if let Some(reason) = self.inner.store.get_setting(&refused_key(thread_id))? {
+                return Ok(ChatProgress::Refused(reason));
+            }
             // Taken by the app, turn not begun yet; or nothing ever ran.
             return Ok(if asked_at > 0 {
                 ChatProgress::Queued
@@ -166,7 +222,7 @@ impl Engine {
             .rev()
             .find(|item| {
                 item.run_id.as_ref() == Some(&run.id)
-                    && item.kind == tempa_core::ItemKind::AssistantMessage
+                    && item.kind == ItemKind::AssistantMessage
                     && !item.text.trim().is_empty()
             })
             .map(|item| item.text);

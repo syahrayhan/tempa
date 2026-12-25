@@ -8,6 +8,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- Each chat keeps its own permission mode: Supervised, Auto-accept edits, Auto or Full access. The picker (`Cmd+Shift+A`, `Ctrl+Shift+A` elsewhere) changes only that chat, and a message goes out only when the agent confirms the mode.
+- "Always allow in this project" for Tempa's own tools, with a list in Settings → Tools to take each back.
 - Titles of new chats, names of new worktree branches, commit messages and pull request text are written for you, by the chat's own agent (Claude Code or Codex, run without tools), a model you pick, or an API you add under Settings → Providers → Text generators. Text goes only to the provider you chose, and the content of files that look like they hold secrets is left out.
 - "Generate" in the commit bar and in the pull request form. Commit with an empty box writes the message first, and takes the chat's title when none can be written in a minute. "Regenerate title" is in a chat's menu.
 - Settings for that text: the model and title instructions under Threads, branch names under Worktrees, and the style of commits and pull requests under Source control. Removing a text generator turns off the settings that used it.
@@ -89,6 +91,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Release workflow that builds the DMG on version tags and publishes it to GitHub Releases.
 
 ### Changed
+- "Approval required" is now called "Supervised". It and the other limited modes also hold for OpenCode, which asked for nothing before.
+- Edits to `.git`, `.claude`, `.codex`, editor settings and hooks always ask, also under look-alike names.
+- Side chats wait until the agent confirms its read-only mode, and your deny rules hold there too.
 - Sidebar rows look like T3 Code's: project and time on top, the title below with the agent's icon. The branch is hidden until you add it under "Customize", which replaces "Sidebar density".
 - The undo notice sits in the sidebar's footer, where it covers nothing.
 - A folded project folder no longer lists the chats that wait for you; its dot tells. The folder's menu opens with a right click or `Shift+F10`.
@@ -110,6 +115,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - CI runs `cargo clippy` and `cargo test` with `--locked`.
 
 ### Fixed
+- Agents can no longer use a looser chat to get around their own permission mode, or a chat outside plan mode while they plan.
+- Agents can no longer write files through Tempa without asking.
+- Tempa no longer sends a message to an agent that is stuck in a looser mode than the chat's.
+- Permission rules now see commands that agents report late.
 - Holding `Cmd+Enter` (`Ctrl+Enter` elsewhere) no longer approves or posts a second time on a pull request.
 - A pull request whose creation, comment or reading failed or stayed unclear is no longer reported as done or as empty.
 - Large GitHub pull requests show their diff.
