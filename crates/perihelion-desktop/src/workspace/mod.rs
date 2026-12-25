@@ -21,7 +21,6 @@ use gpui_kit::component::{
     diff::DiffMode,
     h_flex,
     input::{Input, InputEvent, InputState, Textarea, TextareaState},
-    list::ListItem,
     menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenu, PopupMenuItem},
     popover::Popover,
     resizable::{ResizableState, h_resizable, resizable_panel, v_resizable},

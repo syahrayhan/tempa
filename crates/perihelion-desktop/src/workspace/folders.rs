@@ -216,8 +216,8 @@ impl Workspace {
                 crate::motion::Row::new(
                     h_flex(),
                     key,
-                    cx.theme().list_hover.opacity(0.),
-                    cx.theme().list_hover,
+                    theme::palette(cx).row_hover.opacity(0.),
+                    theme::palette(cx).row_hover,
                 )
                 .track_focus(&focus)
                 .border_1()
@@ -225,7 +225,7 @@ impl Workspace {
                 .focus_visible(move |style| style.border_color(ring))
                 .w_full()
                 .h(px(32.))
-                .px_2p5()
+                .px(px(9.))
                 .gap_2p5()
                 .items_center()
                 .rounded(cx.theme().radius)
@@ -273,15 +273,17 @@ impl Workspace {
                 .child(
                     h_flex()
                         .flex_none()
-                        .min_w(px(16.))
                         .justify_end()
                         .text_xs()
                         .text_color(muted)
-                        .when(held, |this| this.invisible())
-                        .group_hover(group.clone(), |this| this.invisible())
-                        .when(collapsed && hidden > 0, |this| {
-                            this.child(hidden.to_string())
-                        }),
+                        .map(|this| match (collapsed && hidden > 0, held) {
+                            (true, _) => this.child(hidden.to_string()),
+                            (false, true) => this,
+                            // Without a count it also gives back its gap.
+                            (false, false) => this.ml(px(-10.)),
+                        })
+                        .when(held, |this| this.invisible().min_w(px(16.)))
+                        .group_hover(group.clone(), |this| this.invisible().min_w(px(16.)).ml_0()),
                 )
                 .child(
                     Icon::new(if collapsed {
