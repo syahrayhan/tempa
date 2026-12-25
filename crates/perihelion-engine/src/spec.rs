@@ -8,11 +8,15 @@ use std::path::{Path, PathBuf};
 
 /// Where specs live, relative to the work directory.
 pub const SPEC_DIR: &str = ".perihelion/specs";
+/// Where they lived when the app was called Tempa; those there are worked on in place.
+const OLD_SPEC_DIR: &str = ".tempa/specs";
 
 /// One spec found in a work directory.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SpecInfo {
     pub slug: String,
+    /// Its folder, relative to the work directory.
+    pub dir: String,
     /// Ticked tasks.
     pub done: usize,
     /// All tasks.
@@ -70,9 +74,8 @@ pub fn spec_prompt(feature: &str, slug: &str) -> String {
     )
 }
 
-/// The prompt that asks the agent to do the next task of the spec `slug`.
-pub fn spec_task_prompt(slug: &str, task: &str) -> String {
-    let dir = format!("{SPEC_DIR}/{slug}");
+/// The prompt that asks the agent to do the next task of the spec in `dir`.
+pub fn spec_task_prompt(dir: &str, task: &str) -> String {
     format!(
         "Work on the next task of the spec in `{dir}/`:\n\n{task}\n\n\
          Re-read `{dir}/requirements.md` and `{dir}/design.md` first. Do only this task, \
@@ -107,18 +110,21 @@ pub fn parse_tasks(text: &str) -> (usize, usize, Option<String>) {
 
 /// The specs in `workdir`, the most recently changed first.
 pub fn list_specs(workdir: &Path) -> Vec<SpecInfo> {
-    let Ok(entries) = std::fs::read_dir(workdir.join(SPEC_DIR)) else {
-        return Vec::new();
+    let in_dir = |dir| {
+        let entries = std::fs::read_dir(workdir.join(dir)).into_iter().flatten();
+        entries.flatten().map(move |entry| (dir, entry))
     };
-    let mut specs: Vec<SpecInfo> = entries
-        .filter_map(|entry| entry.ok())
-        .filter(|entry| entry.path().is_dir())
-        .map(|entry| {
+    let mut specs: Vec<SpecInfo> = in_dir(SPEC_DIR)
+        .chain(in_dir(OLD_SPEC_DIR))
+        .filter(|(_, entry)| entry.path().is_dir())
+        .map(|(dir, entry)| {
             let tasks = entry.path().join("tasks.md");
             let text = std::fs::read_to_string(&tasks).unwrap_or_default();
             let (done, total, next) = parse_tasks(&text);
+            let slug = entry.file_name().to_string_lossy().into_owned();
             SpecInfo {
-                slug: entry.file_name().to_string_lossy().into_owned(),
+                dir: format!("{dir}/{slug}"),
+                slug,
                 done,
                 total,
                 next,
@@ -187,11 +193,21 @@ mod tests {
         assert_eq!(specs[0].slug, "new");
         assert_eq!(specs[0].next.as_deref(), Some("b"));
         assert!(specs[1].is_finished());
+        // One from when the app was called Tempa is worked on where it is.
+        let older = dir.path().join(OLD_SPEC_DIR).join("older");
+        std::fs::create_dir_all(&older).unwrap();
+        std::fs::write(older.join("tasks.md"), "- [ ] c").unwrap();
+        let specs = list_specs(dir.path());
+        assert_eq!(specs.len(), 3);
+        assert!(specs.iter().any(|spec| spec.dir == ".tempa/specs/older"));
     }
 
     #[test]
     fn prompts_name_the_spec_folder() {
         assert!(spec_prompt("x", "my-spec").contains(".perihelion/specs/my-spec/"));
-        assert!(spec_task_prompt("my-spec", "2. Store").contains("- [x]"));
+        let prompt = spec_task_prompt(".perihelion/specs/my-spec", "2. Store");
+        assert!(
+            prompt.contains("- [x]") && prompt.contains("`.perihelion/specs/my-spec/tasks.md`")
+        );
     }
 }

@@ -271,8 +271,8 @@ pub use settings::{
     CustomThemeColors, DiffColors, DiffLayout, DiffView, DiffViewScope, FileViewSettings,
     InstanceSettings, InteractionMode, McpServerConfig, PowerProfile, ProjectOrder,
     ProviderOverride, QuitShortcut, RuntimeMode, SendShortcut, SettleMark, StreamingMode,
-    UpdateTrack, WORKFLOW_ARGS, WorkflowConfig, is_settled, match_workflow, merge_settings,
-    normalize_trigger, workflows_matching,
+    UpdateTrack, WORKFLOW_ARGS, WorkflowConfig, current_theme_id, is_settled, match_workflow,
+    merge_settings, normalize_trigger, workflows_matching,
 };
 pub use ship::{
     MAX_CONFLICT_ROUNDS, MAX_FEEDBACK_ROUNDS, MAX_SHIP_FIXES, ShipState, ShipStep, waits_on_checks,
@@ -323,7 +323,7 @@ pub use worktree_setup::{
 };
 
 /// Offline, text-only history archive operations used by the desktop CLI.
-pub use perihelion_store::history_backup;
+pub use perihelion_store::{database_path, history_backup, is_there};
 pub use usage::{
     CostByType, DEFAULT_RETENTION_DAYS, ModelFilter, ModelPrice, ModelSelector, ModelTotals,
     Period, ProviderTotals, RateTable, Record as UsageRecord, Savings, SourceState, Speed, Tokens,

@@ -994,7 +994,7 @@ impl Workspace {
                     .id("notice-brand")
                     .test_support()
                     .flex_none()
-                    .child(img(theme::logo_image()).size(px(20.))),
+                    .child(img(theme::logo_image(20.)).size(px(20.))),
             )
             .child(div().flex_1().min_w_0().child(notice.clone()))
             .children(crate::working_copy::notice_button(&notice, cx))

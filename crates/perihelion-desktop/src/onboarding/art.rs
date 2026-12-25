@@ -1,4 +1,4 @@
-//! A brief heat trace along the mark. The mark, content and controls never wait for it.
+//! A brief light along the orbit of the mark. The mark, content and controls never wait for it.
 
 use std::time::Duration;
 
@@ -9,39 +9,38 @@ use gpui_kit::{
 };
 
 const MARK: f32 = 96.;
-const TRACE_DURATION: Duration = Duration::from_millis(420);
-// Centers of the trace inside the bundled Heat Bend mark, in its 128px viewBox.
-const FOLD: [(f32, f32); 4] = [(31., 87.), (53., 74.), (69., 54.), (96., 44.)];
+const LIGHT: f32 = 8.;
+const TRACE_DURATION: Duration = Duration::from_millis(700);
+// The orbit in the mark's own drawing, 124 wide without its margin: half axes, turn, and the
+// angles where its line starts and where the planet is.
+const AXES: (f32, f32) = (45., 36.);
+const TURN: f32 = -38.;
+const ARC: (f32, f32) = (60., 340.);
 
-fn heat_frame(t: f32) -> (f32, f32, f32) {
+/// Where the middle of the light is at `t`, and how bright it is.
+fn orbit_frame(t: f32) -> (f32, f32, f32) {
     let t = t.clamp(0., 1.);
-    // Ease through the bend rather than moving or scaling the mark itself.
     let travel = 1. - (1. - t).powi(2);
-    let cursor = travel * (FOLD.len() - 1) as f32;
-    let i = (cursor as usize).min(FOLD.len() - 2);
-    let local = cursor - i as f32;
-    let ((x, y), (a, b)) = (FOLD[i], FOLD[i + 1]);
+    let angle = (ARC.0 + (ARC.1 - ARC.0) * travel).to_radians();
+    let (x, y) = (AXES.0 * angle.cos(), AXES.1 * angle.sin());
+    let (sin, cos) = TURN.to_radians().sin_cos();
+    let place = |from_middle: f32| (62. + from_middle) * MARK / 124.;
     let opacity = (t / 0.14).min((1. - t) / 0.52).clamp(0., 1.) * 0.76;
-    (
-        (x + (a - x) * local) * MARK / 128.,
-        (y + (b - y) * local) * MARK / 128.,
-        opacity,
-    )
+    (place(x * cos - y * sin), place(x * sin + y * cos), opacity)
 }
 
-pub(super) fn heat_bend(animate: bool) -> AnyElement {
+pub(super) fn mark(animate: bool) -> AnyElement {
     div()
         .relative()
         .id("onboarding-mark")
         .size(px(MARK))
         .flex_none()
-        .child(img(crate::theme::logo_image()).size_full())
+        .child(img(crate::theme::logo_image(MARK)).size_full())
         .when(animate, |d| {
             d.child(
                 div()
                     .absolute()
-                    .w(px(12.))
-                    .h(px(6.))
+                    .size(px(LIGHT))
                     .rounded_full()
                     .opacity(0.)
                     .bg(linear_gradient(
@@ -50,11 +49,13 @@ pub(super) fn heat_bend(animate: bool) -> AnyElement {
                         linear_color_stop(rgb(0xffedcf), 1.),
                     ))
                     .with_animation(
-                        "onboarding-heat-trace",
+                        "onboarding-trace",
                         Animation::new(TRACE_DURATION),
                         |el, t| {
-                            let (x, y, alpha) = heat_frame(t);
-                            el.left(px(x - 6.)).top(px(y - 3.)).opacity(alpha)
+                            let (x, y, alpha) = orbit_frame(t);
+                            el.left(px(x - LIGHT / 2.))
+                                .top(px(y - LIGHT / 2.))
+                                .opacity(alpha)
                         },
                     ),
             )
@@ -66,11 +67,15 @@ pub(super) fn heat_bend(animate: bool) -> AnyElement {
 mod tests {
     use super::*;
     #[test]
-    fn heat_advances_along_the_fold_and_cools_to_the_static_mark() {
-        assert_eq!(heat_frame(0.), (31. * 0.75, 87. * 0.75, 0.));
-        assert_eq!(heat_frame(1.), (96. * 0.75, 44. * 0.75, 0.));
-        let (x0, y0, a0) = heat_frame(0.18);
-        let (x1, y1, a1) = heat_frame(0.8);
-        assert!(x1 > x0 && y1 < y0 && a0 > a1 && a1 > 0.);
+    fn the_light_goes_round_the_orbit_to_the_planet_and_fades() {
+        let near = |frame: (f32, f32, f32), x: f32, y: f32| {
+            let at = |v: f32| (v - 2.) * MARK / 124.;
+            (frame.0 - at(x)).hypot(frame.1 - at(y)) < 0.5
+        };
+        // The thin end of the line and the planet, as `logo-source.svg` has them.
+        assert!(near(orbit_frame(0.), 100.9, 74.7) && near(orbit_frame(1.), 89.7, 28.3));
+        assert_eq!((orbit_frame(0.).2, orbit_frame(1.).2), (0., 0.));
+        // It goes the long way round, by the left side.
+        assert!(orbit_frame(0.3).0 < MARK / 3. && orbit_frame(0.3).2 > orbit_frame(0.8).2);
     }
 }

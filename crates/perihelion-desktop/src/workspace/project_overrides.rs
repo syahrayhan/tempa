@@ -4,7 +4,9 @@
 use super::project_defaults::Editor;
 use super::*;
 use gpui_kit::component::switch::Switch;
-use perihelion_engine::{CleanupRules, KeepWhen, ProjectCleanup, ProjectDefaults, Submodules};
+use perihelion_engine::{
+    CleanupRules, KeepWhen, ProjectCleanup, ProjectDefaults, Source, Submodules,
+};
 
 const DAYS: [Option<u32>; 6] = [None, Some(1), Some(7), Some(14), Some(30), Some(90)];
 
@@ -153,12 +155,16 @@ impl Editor {
             return Vec::new();
         };
         let draft = &self.draft;
+        let named = |source| match source {
+            Source::ProjectFile => inherited.file_name,
+            other => other.label(),
+        };
         let env = inherited.new_worktree;
         let from = env_label(env.value);
         let new_threads = Choice {
             id: "project-new-threads",
             title: "New threads",
-            note: source_note(draft.new_worktree, from, env.source.label()),
+            note: source_note(draft.new_worktree, from, named(env.source)),
             options: vec![
                 (format!("Inherit ({from})"), None),
                 (env_label(true).into(), Some(true)),
@@ -175,7 +181,7 @@ impl Editor {
         let start_from_remote = Choice {
             id: "project-from-remote",
             title: "Start from remote",
-            note: source_note(draft.start_from_remote, from, remote.source.label()),
+            note: source_note(draft.start_from_remote, from, named(remote.source)),
             options: vec![
                 (format!("Inherit ({from})"), None),
                 ("On".into(), Some(true)),
@@ -192,7 +198,7 @@ impl Editor {
         let submodules = Choice {
             id: "project-submodules",
             title: "Submodules",
-            note: source_note(draft.submodules, from, modules.source.label()),
+            note: source_note(draft.submodules, from, named(modules.source)),
             options: std::iter::once((format!("Inherit ({from})"), None))
                 .chain(Submodules::ALL.map(|mode| (mode.label().to_owned(), Some(mode))))
                 .collect(),
