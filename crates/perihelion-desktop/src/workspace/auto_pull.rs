@@ -1,10 +1,18 @@
 //! "Automatically pull": fetches the projects that ask for it on the git fetch
-//! interval and fast-forwards their default branch. A failure is quiet and the
-//! next fetch tries again.
+//! interval and fast-forwards their default branch. A failure is quiet, and a
+//! project whose fetches keep failing is tried less often.
 
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
 use super::*;
+
+/// How long after its `failures`th failed fetch in a row a project waits, as T3
+/// Code: 30 seconds, doubled each time up to 15 minutes, never under `interval`.
+fn retry_delay(failures: u32, interval: Duration) -> Duration {
+    let backoff = 30 << failures.saturating_sub(1).min(5);
+    Duration::from_secs(backoff.min(15 * 60)).max(interval)
+}
 
 impl Workspace {
     /// The first round runs at once; nothing is fetched while the fetch
@@ -12,6 +20,8 @@ impl Workspace {
     pub(super) fn start_auto_pull(&mut self, cx: &mut Context<Self>) {
         cx.spawn(async move |this, cx| {
             let mut wait = 0;
+            // Failed fetches in a row, and when the next one is due.
+            let mut failed = HashMap::new();
             loop {
                 cx.background_executor()
                     .timer(Duration::from_secs(wait))
@@ -31,21 +41,41 @@ impl Workspace {
                     continue;
                 };
                 wait = background.git_fetch_secs.into();
+                let now = cx.background_executor().now();
+                let waiting: HashSet<PathBuf> = failed
+                    .iter()
+                    .filter(|(_, (_, due))| *due > now)
+                    .map(|(root, _): (&PathBuf, _)| root.clone())
+                    .collect();
                 let looking = engine.clone();
-                let roots = cx
+                let fetched = cx
                     .background_spawn(async move {
-                        let roots = looking.auto_pull_roots().unwrap_or_default();
+                        let mut roots = looking.auto_pull_roots().unwrap_or_default();
+                        roots.retain(|root| !waiting.contains(root));
                         // Asking the computer runs commands: only with work to do.
                         if roots.is_empty() || !background.allows(host_power()) {
                             return Vec::new();
                         }
-                        // Offline or without a remote: the next round tries again.
                         roots
                             .into_iter()
-                            .filter(|root| looking.fetch_root(root).is_ok())
+                            .map(|root| {
+                                let ok = looking.fetch_root(&root).is_ok();
+                                (root, ok)
+                            })
                             .collect()
                     })
                     .await;
+                let mut roots = Vec::new();
+                for (root, ok) in fetched {
+                    if ok {
+                        failed.remove(&root);
+                        roots.push(root);
+                    } else {
+                        let failures = failed.get(&root).map_or(0, |(count, _)| *count) + 1;
+                        let delay = retry_delay(failures, Duration::from_secs(wait));
+                        failed.insert(root, (failures, now + delay));
+                    }
+                }
                 for root in roots {
                     if Self::pull_root(&this, &engine, root, cx).await.is_err() {
                         return;
@@ -241,5 +271,60 @@ mod tests {
         pull(cx);
         assert_eq!(head(), git(&origin, &["rev-parse", "HEAD"]));
         assert!(view.read_with(cx, |view, cx| view.git_busy.read(cx).is_empty()));
+    }
+
+    #[test]
+    fn failed_fetches_are_retried_later_each_time() {
+        let secs = |failures, interval| {
+            super::retry_delay(failures, Duration::from_secs(interval)).as_secs()
+        };
+        assert_eq!([secs(1, 15), secs(2, 15), secs(3, 15)], [30, 60, 120]);
+        assert_eq!([secs(6, 15), secs(60, 15)], [900, 900]);
+        assert_eq!(secs(1, 3600), 3600);
+    }
+
+    #[gpui_kit::test]
+    fn a_project_whose_fetch_failed_waits_before_the_next(cx: &mut TestAppContext) {
+        cx.executor().allow_parking();
+        let dir = tempfile::tempdir().unwrap();
+        let (origin, clone) = (dir.path().join("origin"), dir.path().join("clone"));
+        std::fs::create_dir(&origin).unwrap();
+        git(&origin, &["init", "-q", "-b", "main"]);
+        git(&origin, &["commit", "-qm", "one", "--allow-empty"]);
+        git(dir.path(), &["clone", "-q", "origin", "clone"]);
+        git(&origin, &["commit", "-qm", "two", "--allow-empty"]);
+        let away = dir.path().join("away");
+        std::fs::rename(&origin, &away).unwrap();
+        let engine = Engine::in_memory(&dir.path().join("data")).unwrap();
+        engine.add_project(&clone).unwrap();
+        engine
+            .update_settings(|s| {
+                s.auto_pull = true;
+                s.set_power_profile(perihelion_engine::PowerProfile::Performance);
+            })
+            .unwrap();
+        cx.update(|app| {
+            gpui_kit::init(app);
+            super::super::init(app);
+        });
+        let data = dir.path().to_path_buf();
+        cx.open_window(gpui_kit::size(px(1200.), px(780.)), |window, app| {
+            let entity = app.new(|cx| Workspace::new(engine, data, window, cx));
+            entity.update(app, |view, _| view.host_power = Default::default);
+            gpui_kit::component::Root::new(entity, window, app)
+        });
+        let after = |cx: &mut TestAppContext, secs| {
+            cx.executor().advance_clock(Duration::from_secs(secs));
+            cx.run_until_parked();
+        };
+        after(cx, 1);
+        std::fs::rename(&away, &origin).unwrap();
+        let head = || git(&clone, &["rev-parse", "HEAD"]);
+        let before = head();
+        // The next round of the 15 second interval leaves it alone.
+        after(cx, 15);
+        assert_eq!(head(), before);
+        after(cx, 16);
+        assert_eq!(head(), git(&origin, &["rev-parse", "HEAD"]));
     }
 }
