@@ -143,6 +143,7 @@ pub fn init_with_settings(settings: &AppSettings, cx: &mut App) {
     clone_jobs::init(cx);
     usage_page::init(cx);
     crate::review_view::init(cx);
+    app_menu::init(cx);
     cx.bind_keys([KeyBinding::new(
         crate::keybindings::quit_key(),
         QuitApp,
@@ -794,6 +795,7 @@ mod linked;
 mod markers;
 mod mentions;
 pub(crate) use mentions::rank_paths_by_words;
+mod app_menu;
 mod merged;
 mod missing_folder;
 mod move_project;
@@ -803,9 +805,16 @@ mod needs_you;
 mod next_prompt;
 mod onward;
 pub(crate) mod open_in;
+mod opened_pages;
 mod panels;
 mod plan;
 mod proactive;
+pub(crate) use app_menu::{
+    About, BringAllToFront, CheckForUpdates, Hide, HideOthers, ShowAll, ToggleFullScreen,
+};
+pub use opened_pages::{
+    opened_page, opening_failed, opening_window, show_opened_page, take_opened_pages,
+};
 mod processes;
 mod project_actions;
 mod project_defaults;
@@ -1721,6 +1730,7 @@ impl Workspace {
             }
         }
         self.ensure_surface(window, cx);
+        self.right.note(thread_id);
         self.sync_browser(cx);
         self.apply_composer_draft(draft, true, window, cx);
         self.refresh_side_data(cx);
@@ -1833,6 +1843,7 @@ impl Workspace {
                         this.notice = notice;
                     }
                 }
+                this.offer_pull_requests(cx);
                 cx.notify();
             });
         })

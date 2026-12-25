@@ -114,6 +114,7 @@ impl Workspace {
             StashPrompt => |this, window, cx| this.stash_key(window, cx),
             Dictate => |this, window, cx| this.toggle_dictation(true, window, cx),
             PasteInline => |this, window, cx| this.paste_inline(window, cx),
+            CheckForUpdates => |this, window, cx| this.check_for_updates(window, cx),
         )
     }
 

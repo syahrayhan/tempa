@@ -35,7 +35,7 @@ impl NoticeKind {
     }
 }
 
-fn app_in_foreground(cx: &App) -> bool {
+pub(crate) fn app_in_foreground(cx: &App) -> bool {
     // AppKit's mainWindow can still be set after another application has focus.
     #[cfg(target_os = "macos")]
     {
