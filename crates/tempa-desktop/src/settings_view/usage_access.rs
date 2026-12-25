@@ -23,6 +23,18 @@ impl SettingsView {
         self.adopt_usage(saved, saved_flags, cx);
     }
 
+    /// The "Usage access" switch of a whole agent.
+    fn set_agent_usage_access(
+        &mut self,
+        provider: UsageProvider,
+        on: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let saved = self.engine.set_agent_usage_access(provider, on);
+        self.adopt_instances(cx);
+        self.adopt_usage(saved, true, cx);
+    }
+
     /// Takes what a change stored. `instances` says that which instances are
     /// read may have changed too.
     fn adopt_usage(
@@ -69,10 +81,7 @@ impl SettingsView {
                 .accessibility_label(format!("Usage access for {}", provider.label()))
                 .checked(usage.allowed(provider))
                 .on_click(cx.listener(move |this, on: &bool, _, cx| {
-                    let on = *on;
-                    this.change_usage(cx, |usage| {
-                        usage.access.insert(provider.id().into(), on);
-                    });
+                    this.set_agent_usage_access(provider, *on, cx)
                 }));
                 setting_row(
                     &look,

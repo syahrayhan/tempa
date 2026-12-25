@@ -1165,6 +1165,28 @@ impl Engine {
         })
     }
 
+    /// The "Usage access" switch of a whole agent. On reads every instance of
+    /// it again, the ones no row is listed for included.
+    pub fn set_agent_usage_access(
+        &self,
+        provider: crate::UsageProvider,
+        on: bool,
+    ) -> Result<AppSettings> {
+        let id = provider.id();
+        self.update_settings(|s| {
+            s.usage.access.insert(id.to_owned(), on);
+            if on {
+                for (scope, instance) in &mut s.instances {
+                    if crate::scope_provider(scope) == id {
+                        instance.usage_off = false;
+                    }
+                }
+                s.instances
+                    .retain(|_, instance| *instance != InstanceSettings::default());
+            }
+        })
+    }
+
     /// Switches the instance `scope` on or off.
     pub fn set_instance_enabled(&self, scope: &str, on: bool) -> Result<AppSettings> {
         let saved = self.set_instance(scope, |instance| instance.off = !on)?;

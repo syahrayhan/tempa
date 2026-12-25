@@ -831,5 +831,11 @@ mod tests {
         engine.set_instance_usage_access("opencode", false).unwrap();
         let settings = engine.settings().unwrap();
         assert!(!settings.usage.allowed(crate::UsageProvider::OpenCode));
+
+        // The agent's own switch reads them all again.
+        engine
+            .set_agent_usage_access(crate::UsageProvider::OpenCode, true)
+            .unwrap();
+        assert!(reads(&work) && reads("opencode"));
     }
 }
