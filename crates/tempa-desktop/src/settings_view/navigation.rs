@@ -383,6 +383,7 @@ impl Group {
                 "Diff layout",
                 "Open the changes panel proactively",
                 "Git actions",
+                "Open pull requests in Tempa",
             ],
             Self::PullRequests => &["Open new pull requests in the browser"],
             Self::OwnTools => &[
@@ -431,6 +432,7 @@ impl Group {
                 "Source control writer model",
                 "Commit and pull request writing",
                 "Follow pull request templates",
+                "Remove agent credits when merging",
             ],
             Self::NewWorktrees => &["Start from remote", "Worktree branch naming"],
             Self::Cleanup => &[
@@ -638,11 +640,15 @@ impl Group {
                 default_diff_layout => "Diff layout",
                 open_changes_proactively => "Open the changes panel proactively",
                 show_git_actions => "Git actions",
+                pull_request_links_open_in_app => "Open pull requests in Tempa",
             },
             Self::PullRequests => restore! {
                 open_pr_in_browser => "Open new pull requests in the browser",
             },
             Self::Threads => restore! { streaming_mode => "Response streaming" },
+            Self::Writing => restore! {
+                remove_agent_credits_on_merge => "Remove agent credits when merging",
+            },
             Self::Snooze => restore! { snooze_presets => "Snooze options" },
             Self::Titles => {
                 // The user's own instructions stay, as every prompt does.

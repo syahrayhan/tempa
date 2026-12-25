@@ -486,6 +486,7 @@ impl Workspace {
                         } else {
                             Default::default()
                         };
+                    engine.offer_forge_tools(&mut mcp.servers, &planned);
                     engine.name_caller_chat(&mut mcp.servers, &planned);
                     // Set when this turn opens or restores a session.
                     let own_server = (needs_connection
@@ -1361,6 +1362,10 @@ impl Workspace {
             self.queue.pause(open.thread.id.clone());
             // Stopping the agent also ends its goal.
             self.goals.remove(&open.thread.id.clone());
+        }
+        // Stop also ends the chat's watches.
+        if let Some(open) = &self.open {
+            self.engine.unwatch_all(&open.thread.id);
         }
         self.stop_turn(cx);
     }

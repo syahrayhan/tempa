@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use crate::git::{Git, absolute, head_sha};
+use crate::git::{Git, absolute, head_branch, head_sha};
 use crate::{Error, Result};
 
 /// A git work tree attached to a repository (the main one or a linked one).
@@ -71,10 +71,7 @@ impl Repo {
     ///
     /// Works on a repository without commits (the branch is unborn but named).
     pub fn current_branch(&self) -> Result<Option<String>> {
-        let out = Git::new(&self.root, ["symbolic-ref", "--quiet", "--short", "HEAD"])
-            .allow_exit(1)
-            .run()?;
-        Ok((out.code == 0).then(|| out.text()))
+        head_branch(&self.root)
     }
 
     /// The full SHA of HEAD, or `None` when the repository has no commits yet.

@@ -3,7 +3,7 @@
 use std::path::Path;
 
 use crate::git::{Git, LONG_TIMEOUT, NETWORK_TIMEOUT, head_sha};
-use crate::pr::{cli_failed, run_cli_with_timeout};
+use crate::pr::{cli_failed, run_cli_on_chosen_host};
 use crate::{Error, Result};
 
 /// `git init` in `dir`, on the user's `init.defaultBranch`, else `main`.
@@ -115,7 +115,7 @@ pub fn publish_repository(dir: &Path, name: &str, private: bool, gh: &str) -> Re
         "--remote=origin",
     ]
     .map(str::to_owned);
-    let Some(out) = run_cli_with_timeout(dir, gh, &args, NETWORK_TIMEOUT)? else {
+    let Some(out) = run_cli_on_chosen_host(dir, gh, &args, NETWORK_TIMEOUT)? else {
         return Err(Error::InvalidInput(
             "The GitHub CLI (gh) isn't installed. Install it and run gh auth login.".into(),
         ));
@@ -189,6 +189,50 @@ mod tests {
             git(&bare, &["rev-parse", "refs/heads/v1"]),
             git(&work, &["rev-parse", "HEAD"])
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn publishing_goes_to_the_host_the_user_chose() {
+        use std::os::unix::fs::PermissionsExt as _;
+        // `GH_HOST` is the whole process's, so the test starts itself again with it set.
+        const DIR: &str = "TEMPA_PUBLISH_HOST";
+        if let Some(tmp) = std::env::var_os(DIR) {
+            let tmp = std::path::PathBuf::from(tmp);
+            let (work, gh) = (tmp.join("work"), tmp.join("gh"));
+            std::fs::create_dir(&work).unwrap();
+            init_repository(&work).unwrap();
+            Git::new(&work, ["commit", "-q", "--allow-empty", "-m", "first"])
+                .config("user.name=Tempa")
+                .config("user.email=tempa@example.invalid")
+                .config("commit.gpgsign=false")
+                .run()
+                .unwrap();
+            Git::new(&tmp, ["init", "-q", "--bare", "bare.git"])
+                .run()
+                .unwrap();
+            let script = format!(
+                "#!/bin/sh\nprintf '%s' \"$GH_HOST\" > '{0}/host'\ngit remote add origin '{0}/bare.git'\n",
+                tmp.display()
+            );
+            std::fs::write(&gh, script).unwrap();
+            std::fs::set_permissions(&gh, std::fs::Permissions::from_mode(0o755)).unwrap();
+            publish_repository(&work, "harbor", true, gh.to_str().unwrap()).unwrap();
+            return;
+        }
+        let tmp = tempfile::tempdir().unwrap();
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "publish::tests::publishing_goes_to_the_host_the_user_chose",
+            ])
+            .env(DIR, tmp.path())
+            .env("GH_HOST", "ghe.example.invalid")
+            .status()
+            .unwrap();
+        assert!(status.success());
+        let host = std::fs::read_to_string(tmp.path().join("host")).unwrap();
+        assert_eq!(host, "ghe.example.invalid");
     }
 
     #[test]

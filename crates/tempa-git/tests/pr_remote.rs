@@ -10,9 +10,10 @@ use std::path::Path;
 use std::process::Command;
 
 use tempa_git::{
-    DraftComment, Error, MergeMethod, Posted, PrAction, PrCheck, PrHost, ReviewOutcome,
-    ReviewSubmission, Verdict, current_pr, failed_check_logs, pr_activity, pr_comment, pr_detail,
-    pr_diff, reply_to_thread, run_pr_change, submit_review,
+    DraftComment, Error, IssueState, MergeMethod, Posted, PrAction, PrCheck, PrHost, ReviewOutcome,
+    ReviewSubmission, Verdict, branch_pr_in, create_pr_in, current_pr, failed_check_logs,
+    list_issues_in, pr_activity, pr_comment, pr_detail, pr_diff, reply_to_thread, run_pr_change,
+    submit_review,
 };
 
 const CHILD: &str = "TEMPA_FAKE_CLI";
@@ -21,7 +22,12 @@ const CHILD: &str = "TEMPA_FAKE_CLI";
 const FAKE: &str = r#"#!/bin/sh
 dir="$TEMPA_FAKE_CLI"
 { printf '%s' "$(basename "$0")"; printf ' [%s]' "$@"; printf ' <%s>\n' "$(cat)"; } >> "$dir/calls"
+[ -z "$GH_REPO$GH_HOST$GITLAB_HOST$GL_HOST$GITLAB_REPO" ] || touch "$dir/redirected"
 case "$*" in
+  "repo view --json url") echo '{"url":"https://github.com/o/r"}' ;;
+  "repo view -F json") echo '{"web_url":"https://gitlab.com/g/sub/r"}' ;;
+  "mr view"*) cat "$dir/gl_mr.json" ;;
+  "mr create"*) echo 'https://gitlab.com/g/sub/r/-/merge_requests/8' ;;
   "pr view 404 "*) echo "GraphQL: Could not resolve to a PullRequest with the number of 404." >&2; exit 1 ;;
   "pr view 5 -R "*) cat "$dir/live.json" ;;
   "run view"*) head -c 34000000 /dev/zero | tr '\0' 'x'; printf '\nthe end of the log\n' ;;
@@ -43,7 +49,7 @@ case "$*" in
   *"/approvals") cat "$dir/gl_approvals.json" ;;
   *"/jobs?"*) cat "$dir/gl_jobs.json" ;;
   "api"*"merge_requests/5") cat "$dir/gl_mr.json" ;;
-  "api projects/:id/merge_requests/5?"*) cat "$dir/gl_mr.json" ;;
+  "api projects/g%2Fsub%2Fr/merge_requests/5?"*) cat "$dir/gl_mr.json" ;;
   "api"*" user") echo '{"username":"me"}' ;;
   "api"*" projects/g%2Fsub%2Fr") cat "$dir/gl_project.json" ;;
 esac
@@ -85,9 +91,21 @@ fn reads_and_changes_go_to_the_right_commands() {
         .args(["--exact", "reads_and_changes_go_to_the_right_commands"])
         .env("PATH", path)
         .env(CHILD, tmp.path())
+        // What would send a call elsewhere never reaches the programs.
+        .envs(
+            [
+                "GH_REPO",
+                "GH_HOST",
+                "GITLAB_HOST",
+                "GL_HOST",
+                "GITLAB_REPO",
+            ]
+            .map(|name| (name, "up/r")),
+        )
         .status()
         .unwrap();
     assert!(status.success());
+    assert!(!tmp.path().join("redirected").exists());
 }
 
 const ACTIVITY: &str = r#"{"data":{"repository":{"pullRequest":{
@@ -135,7 +153,10 @@ fn drive(fake: &Path) {
     assert_eq!((detail.info.number, detail.viewer.as_str()), (5, "me"));
     let head = detail.info.head_sha.clone();
     let log = calls(fake);
-    assert!(log.starts_with("gh [pr] [view] [5] [--json]"), "{log}");
+    // The page's repository is asked for, then named.
+    assert!(log.starts_with("gh [repo] [view]"), "{log}");
+    assert!(log.contains("gh [pr] [view] [5] [--json]"), "{log}");
+    assert!(log.contains("[-R] [github.com/o/r]"), "{log}");
     assert!(log.contains("[-f] [owner=o] [-f] [repo=r]"), "{log}");
     assert!(matches!(
         pr_detail(&t.root, 404),
@@ -233,7 +254,7 @@ fn drive(fake: &Path) {
         state: "FAILURE".into(),
         link: Some("https://github.com/o/r/actions/runs/1/job/2".into()),
     };
-    let logs = failed_check_logs(&t.root, &[failed], 1000);
+    let logs = failed_check_logs(&t.root, None, &[failed], 1000);
     assert!(logs.ends_with("the end of the log"), "{logs}");
     calls(fake);
 
@@ -354,5 +375,22 @@ fn drive(fake: &Path) {
     for (action, unsure) in [(PrAction::Close, true), (PrAction::Reopen, false)] {
         let error = run_pr_change(&t.root, &detail.repository, 5, &action).unwrap_err();
         assert_eq!(error.unsure(), unsure, "{error}");
+    }
+
+    // What an agent's tools call names the repository, on GitLab too.
+    t.git(&["checkout", "-q", "-b", "feat/y"]);
+    let repo = detail.repository.clone();
+    calls(fake);
+    assert_eq!(branch_pr_in(&t.root, &repo).unwrap().unwrap().number, 5);
+    let made = create_pr_in(&t.root, &repo, "feat/y", None, "t", "b", false).unwrap();
+    assert!(made.ends_with("/8"), "{made}");
+    list_issues_in(&t.root, &repo, IssueState::Open, "", 5).unwrap();
+    let log = calls(fake);
+    for call in [
+        "[view] [-F] [json] [feat/y] [-R] [https://gitlab.com/g/sub/r]",
+        "[-R] [https://gitlab.com/g/sub/r] [--source-branch=feat/y]",
+        "[projects/g%2Fsub%2Fr/issues?per_page=5&state=opened] [--hostname] [gitlab.com]",
+    ] {
+        assert!(log.contains(call), "{call}: {log}");
     }
 }
