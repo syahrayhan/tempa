@@ -2,13 +2,20 @@
 //! colour and size of the text around it. `tempa_engine::math` finds it.
 //!
 //! The TeX comes from an agent: RaTeX stops nesting and macro expansion, the
-//! size of the result is capped, and whatever fails shows as it was written.
-//! Each formula is typeset once, away from the UI thread.
+//! size of the result is capped, only the glyphs of the bundled KaTeX fonts are
+//! drawn, and whatever fails shows as it was written.
+//!
+//! Formulas become pictures away from the UI thread, one batch at a time, and
+//! are kept within a budget of bytes and entries. What the last frame of a
+//! window showed is never dropped for something else; what does not fit beside
+//! it stays TeX.
 
 use std::borrow::Cow;
-use std::collections::HashMap;
+use std::cell::RefCell;
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::sync::{Arc, LazyLock, Mutex, MutexGuard};
+use std::rc::Rc;
+use std::sync::Arc;
 
 use crate::workspace::scrolls_sideways;
 use gpui_kit::base::TestSupportExt as _;
@@ -17,10 +24,13 @@ use gpui_kit::component::text::{
     MarkdownExtensions, MarkdownNode, MarkdownParseContext, MarkdownPlugin, markdown_ast::Node,
 };
 use gpui_kit::{
-    AnyElement, App, Bounds, Element, ElementId, Global, GlobalElementId, Hsla, InspectorElementId,
-    InteractiveElement as _, IntoElement, LayoutId, ParentElement as _, Pixels, Role, SharedString,
-    StatefulInteractiveElement as _, Styled as _, TransformationMatrix, Window, div, px, size,
+    AnyElement, App, Bounds, Corners, DevicePixels, Element, ElementId, Global, GlobalElementId,
+    Hsla, InspectorElementId, InteractiveElement as _, IntoElement, LayoutId, ParentElement as _,
+    Pixels, Position, RenderImage, Rgba, Role, SharedString, StatefulInteractiveElement as _,
+    Styled as _, SvgRenderer, SvgSize, Window, WindowId, div, px, size,
 };
+use ratex_font::{FontId, katex_ttf_glyph_char};
+use ratex_types::display_item::{DisplayItem, DisplayList};
 use ratex_types::math_style::MathStyle;
 use tempa_engine::math::{Formula, MAX_FORMULA, formula, hide};
 
@@ -34,33 +44,80 @@ const EM: f64 = 40.;
 const PAD: f64 = 2.;
 /// The largest formula that is drawn, in em and in drawing items.
 const MAX_WIDTH: f64 = 100.;
-const MAX_HEIGHT: f64 = 60.;
-/// In em², which bounds the picture that is made of it.
-const MAX_AREA: f64 = 1_500.;
+const MAX_HEIGHT: f64 = 50.;
+/// In em², about twenty lines of an equation.
+const MAX_AREA: f64 = 600.;
 const MAX_ITEMS: usize = 4_000;
 const MAX_SVG: usize = 1024 * 1024;
+/// The largest picture, in bytes and along a side.
+const MAX_PICTURE: usize = 8 * 1024 * 1024;
+const MAX_SIDE: f32 = 8_192.;
+/// The pictures and the entries that are kept.
+const BUDGET: usize = 64 * 1024 * 1024;
+const ENTRIES: usize = 2_000;
+/// The most formulas of one batch, after which they show.
+const BATCH: usize = 32;
 /// RaTeX recurses, and the background threads have small stacks.
 const STACK: usize = 16 * 1024 * 1024;
-/// How many formulas are kept before all of them go.
-const KEPT: usize = 2_000;
+/// How much text [`shown`] remembers.
+const REMEMBERED: usize = 8 * 1024 * 1024;
 
-struct Enabled(bool);
+#[derive(Default)]
+struct Settings {
+    enabled: bool,
+    seen: RefCell<Seen>,
+}
 
-impl Global for Enabled {}
+impl Global for Settings {}
+
+/// What [`hide`] made of the texts it was asked about, oldest first out.
+#[derive(Default)]
+struct Seen {
+    texts: HashMap<Rc<str>, Option<Rc<str>>>,
+    order: VecDeque<Rc<str>>,
+    bytes: usize,
+}
 
 /// "Render math" in the settings.
 pub(crate) fn set_enabled(on: bool, cx: &mut App) {
-    cx.set_global(Enabled(on));
+    cx.default_global::<Settings>().enabled = on;
 }
 
 /// `text` as a Markdown view is to get it: with its formulas hidden from the
-/// Markdown parser, when they are to be typeset.
-// shortcut: looked through again each frame, which is linear and short for a
-// reply; keep the result by its text if long ones ever show in a profile.
+/// Markdown parser, when they are to be typeset. Looked through once per text,
+/// not once per frame.
 pub(crate) fn shown<'a>(text: &'a str, cx: &App) -> Cow<'a, str> {
-    match cx.try_global::<Enabled>() {
-        Some(Enabled(true)) => hide(text),
-        _ => Cow::Borrowed(text),
+    let Some(settings) = cx.try_global::<Settings>().filter(|s| s.enabled) else {
+        return Cow::Borrowed(text);
+    };
+    let mut seen = settings.seen.borrow_mut();
+    let found = match seen.texts.get(text) {
+        Some(found) => found.clone(),
+        None => {
+            let found = match hide(text) {
+                Cow::Borrowed(_) => None,
+                Cow::Owned(hidden) => Some(Rc::<str>::from(hidden)),
+            };
+            // shortcut: each piece of a streaming reply is a text of its own
+            // and stays until it is the oldest.
+            let key: Rc<str> = text.into();
+            seen.bytes += key.len() + found.as_ref().map_or(0, |f| f.len());
+            seen.order.push_back(key.clone());
+            seen.texts.insert(key, found.clone());
+            while seen.bytes > REMEMBERED && seen.order.len() > 1 {
+                let Some(old) = seen.order.pop_front() else {
+                    break;
+                };
+                if let Some(value) = seen.texts.remove(&old) {
+                    seen.bytes -= old.len() + value.map_or(0, |f| f.len());
+                }
+            }
+            found
+        }
+    };
+    match found {
+        Some(hidden) => Cow::Owned(hidden.to_string()),
+        None => Cow::Borrowed(text),
     }
 }
 
@@ -97,25 +154,22 @@ impl MarkdownPlugin for InlineMath {
         Some(markdown_node(INLINE, formula(&math.value)?))
     }
 
-    /// Nothing until the formula is typeset, which shows the TeX as written.
+    /// Nothing until there is a picture, which shows the TeX as written.
     fn render_inline(
         &self,
         node: &MarkdownNode,
         context: &InlineRenderContext,
-        _: &mut Window,
+        window: &mut Window,
         cx: &mut App,
     ) -> Option<InlineElement> {
         let formula = node.data::<Formula>()?;
-        let drawn = lookup(formula, cx)?;
         let font = context.font_size() * SCALE;
-        let baseline = font * drawn.baseline;
+        let color = context.text_style().color;
+        let (_, dims) = picture(formula, font, color, window, cx)?;
         let element = named(node, formula)
-            .child(Drawing {
-                drawn,
-                style: Some((font, context.text_style().color)),
-            })
+            .child(Drawing::new(formula, Some((font, color))))
             .test_support();
-        Some(InlineElement::new(element).with_baseline(baseline))
+        Some(InlineElement::new(element).with_baseline(font * dims.baseline))
     }
 }
 
@@ -129,11 +183,11 @@ fn named(node: &MarkdownNode, formula: &Formula) -> gpui_kit::Stateful<gpui_kit:
 }
 
 fn block(node: &MarkdownNode, cx: &mut App) -> AnyElement {
-    let drawn = node
-        .data::<Formula>()
-        .and_then(|formula| Some((formula, lookup(formula, cx)?)));
-    match drawn {
-        Some((formula, drawn)) => named(node, formula)
+    let Some(formula) = node.data::<Formula>() else {
+        return div().child(node.as_text().to_owned()).into_any_element();
+    };
+    if has_picture(formula, cx) {
+        named(node, formula)
             .w_full()
             .flex()
             .py_2()
@@ -144,121 +198,530 @@ fn block(node: &MarkdownNode, cx: &mut App) -> AnyElement {
                 div()
                     .mx_auto()
                     .flex_none()
-                    .child(Drawing { drawn, style: None }),
+                    .child(Drawing::new(formula, None)),
             )
             .test_support()
-            .into_any_element(),
-        None => div().child(node.as_text().to_owned()).into_any_element(),
+            .into_any_element()
+    } else {
+        // Only layout knows the size and colour of the text here, so an element
+        // without a size asks for the picture.
+        let probe = Drawing {
+            probe: true,
+            ..Drawing::new(formula, None)
+        };
+        div()
+            .relative()
+            .child(node.as_text().to_owned())
+            .child(probe)
+            .into_any_element()
     }
 }
 
-/// A typeset formula. Lengths are in em of its own font.
-struct Typeset {
-    /// Its name in the renderer's cache of drawn shapes.
-    key: SharedString,
-    svg: Vec<u8>,
+/// A formula's box. Lengths are in em of its own font.
+#[derive(Clone, Copy, Default, Debug)]
+struct Dims {
     width: f32,
     height: f32,
     /// From the top to the baseline.
     baseline: f32,
 }
 
-type Cache = HashMap<(bool, String), Option<Option<Arc<Typeset>>>>;
+/// Display style and TeX.
+type Key = (bool, String);
 
-/// By display style and TeX. `None` while it is being typeset.
-static CACHE: LazyLock<Mutex<Cache>> = LazyLock::new(Default::default);
-
-fn cache() -> MutexGuard<'static, Cache> {
-    CACHE.lock().unwrap_or_else(|e| e.into_inner())
+fn key(formula: &Formula) -> Key {
+    (formula.display, formula.tex.clone())
 }
 
-/// The formula if it is ready; starts typesetting it if nobody has.
-fn lookup(formula: &Formula, cx: &mut App) -> Option<Arc<Typeset>> {
-    let key = (formula.display, formula.tex.clone());
-    {
-        let mut cache = cache();
-        if let Some(found) = cache.get(&key) {
-            return found.clone().flatten();
+enum State {
+    /// In the queue, or being made.
+    Pending,
+    Ready(Arc<RenderImage>),
+    /// Made, but the frame had no room for its bytes.
+    Over(usize),
+    Failed,
+}
+
+/// A formula in one size and colour.
+struct Variant {
+    /// Device pixels in an em, as bits, and the colour.
+    px: u32,
+    color: u32,
+    state: State,
+    dims: Dims,
+    /// The last frame of each window that showed it.
+    used: Vec<(WindowId, u64)>,
+    stamp: u64,
+}
+
+struct Store {
+    formulas: HashMap<Key, Vec<Variant>>,
+    entries: usize,
+    queue: VecDeque<(Key, u32, u32)>,
+    working: bool,
+    /// The number of the frame that is being drawn, or of the last one.
+    frame: u64,
+    /// The windows of the frame that is being drawn.
+    drawing: Vec<WindowId>,
+    /// The last whole frame of each window that had math.
+    closed: HashMap<WindowId, u64>,
+    stamp: u64,
+    over: bool,
+    max_entries: usize,
+    max_bytes: usize,
+    #[cfg(test)]
+    made: usize,
+}
+
+impl Default for Store {
+    fn default() -> Self {
+        Self {
+            formulas: HashMap::new(),
+            entries: 0,
+            queue: VecDeque::new(),
+            working: false,
+            frame: 0,
+            drawing: Vec::new(),
+            closed: HashMap::new(),
+            stamp: 0,
+            over: false,
+            max_entries: ENTRIES,
+            max_bytes: BUDGET,
+            #[cfg(test)]
+            made: 0,
         }
-        if cache.len() >= KEPT {
-            cache.clear();
-        }
-        cache.insert(key.clone(), None);
     }
-    let (display, tex) = key.clone();
-    let work = cx.background_executor().spawn(async move {
-        let worker = std::thread::Builder::new()
-            .name("math".into())
-            .stack_size(STACK)
-            .spawn(move || typeset(&tex, display));
-        worker.ok()?.join().ok()?
-    });
+}
+
+impl Global for Store {}
+
+fn bytes(image: &RenderImage) -> usize {
+    let size = image.size(0);
+    size.width.0.max(0) as usize * size.height.0.max(0) as usize * 4
+}
+
+/// Whether the last frame of an open window, or the one being drawn, shows it.
+fn pinned(
+    used: &[(WindowId, u64)],
+    closed: &HashMap<WindowId, u64>,
+    live: &HashSet<WindowId>,
+) -> bool {
+    used.iter().any(|(window, frame)| {
+        live.contains(window) && *frame >= closed.get(window).copied().unwrap_or(0)
+    })
+}
+
+impl Store {
+    fn total(&self) -> usize {
+        (self.formulas.values().flatten())
+            .filter_map(|v| match &v.state {
+                State::Ready(image) => Some(bytes(image)),
+                _ => None,
+            })
+            .sum()
+    }
+
+    fn find(&mut self, key: &Key, px: u32, color: u32) -> Option<&mut Variant> {
+        (self.formulas.get_mut(key)?.iter_mut()).find(|v| v.px == px && v.color == color)
+    }
+
+    /// Takes out the entry used longest ago that no window shows and that
+    /// `which` accepts.
+    fn evict(
+        &mut self,
+        live: &HashSet<WindowId>,
+        which: impl Fn(&State) -> bool,
+    ) -> Option<Variant> {
+        let closed = &self.closed;
+        let (key, px, color) = (self.formulas.iter())
+            .flat_map(|(key, variants)| variants.iter().map(move |v| (key, v)))
+            .filter(|(_, v)| which(&v.state) && !pinned(&v.used, closed, live))
+            .min_by_key(|(_, v)| v.stamp)
+            .map(|(key, v)| (key.clone(), v.px, v.color))?;
+        self.remove(&key, px, color)
+    }
+
+    fn remove(&mut self, key: &Key, px: u32, color: u32) -> Option<Variant> {
+        let variants = self.formulas.get_mut(key)?;
+        let at = variants
+            .iter()
+            .position(|v| v.px == px && v.color == color)?;
+        let removed = variants.remove(at);
+        self.entries -= 1;
+        if variants.is_empty() {
+            self.formulas.remove(key);
+        }
+        Some(removed)
+    }
+}
+
+fn live(cx: &App) -> HashSet<WindowId> {
+    cx.windows().iter().map(|w| w.window_id()).collect()
+}
+
+/// Ends the frames that are being drawn, and asks again for what had no room
+/// if it has now.
+fn close_frame(cx: &mut App) {
+    let live = live(cx);
+    let store = cx.default_global::<Store>();
+    for window in std::mem::take(&mut store.drawing) {
+        store.closed.insert(window, store.frame);
+    }
+    if !std::mem::take(&mut store.over) {
+        return;
+    }
+    let mut taken: usize = (store.formulas.values().flatten())
+        .filter(|v| pinned(&v.used, &store.closed, &live))
+        .filter_map(|v| match &v.state {
+            State::Ready(image) => Some(bytes(image)),
+            _ => None,
+        })
+        .sum();
+    for (key, variants) in &mut store.formulas {
+        for v in variants {
+            let State::Over(size) = v.state else {
+                continue;
+            };
+            store.over = true;
+            if pinned(&v.used, &store.closed, &live) && taken + size <= store.max_bytes {
+                taken += size;
+                v.state = State::Pending;
+                store.queue.push_back((key.clone(), v.px, v.color));
+            }
+        }
+    }
+    work(cx);
+}
+
+/// The picture of `formula` for a font of `font` in `color`, or one in another
+/// size or colour to stand in while it is made, and the formula's box. Asks for
+/// the picture if nobody has. Nothing when there is no picture to show.
+fn picture(
+    formula: &Formula,
+    font: Pixels,
+    color: Hsla,
+    window: &mut Window,
+    cx: &mut App,
+) -> Option<(Arc<RenderImage>, Dims)> {
+    let id = window.window_handle().window_id();
+    let key = key(formula);
+    let px = (f32::from(font) * window.scale_factor()).to_bits();
+    let rgba = Rgba::from(color);
+    let byte = |channel: f32| (channel.clamp(0., 1.) * 255.).round() as u8;
+    let color = u32::from_be_bytes([byte(rgba.r), byte(rgba.g), byte(rgba.b), byte(rgba.a)]);
+
+    let store = cx.default_global::<Store>();
+    let first = store.drawing.is_empty();
+    if first {
+        store.frame += 1;
+    }
+    if !store.drawing.contains(&id) {
+        store.drawing.push(id);
+    }
+    if first {
+        cx.defer(close_frame);
+    }
+
+    let store = cx.default_global::<Store>();
+    store.stamp += 1;
+    let (frame, stamp) = (store.frame, store.stamp);
+    let used = |v: &mut Variant| {
+        v.stamp = stamp;
+        match v.used.iter_mut().find(|(window, _)| *window == id) {
+            Some(last) => last.1 = frame,
+            None => v.used.push((id, frame)),
+        }
+    };
+    if let Some(v) = store.find(&key, px, color) {
+        used(v);
+        if let State::Ready(image) = &v.state {
+            return Some((image.clone(), v.dims));
+        }
+    } else {
+        let mut room = store.entries < store.max_entries;
+        if !room {
+            let live = live(cx);
+            let store = cx.global_mut::<Store>();
+            if let Some(old) = store.evict(&live, |_| true) {
+                if let State::Ready(image) = old.state {
+                    let _ = window.drop_image(image);
+                }
+                room = true;
+            }
+        }
+        let store = cx.global_mut::<Store>();
+        if room {
+            let mut v = Variant {
+                px,
+                color,
+                state: State::Pending,
+                dims: Dims::default(),
+                used: Vec::new(),
+                stamp,
+            };
+            used(&mut v);
+            store.formulas.entry(key.clone()).or_default().push(v);
+            store.entries += 1;
+            store.queue.push_back((key.clone(), px, color));
+            work(cx);
+        }
+    }
+    stand_in(&key, cx)
+}
+
+/// The picture of the formula in another size or colour that was shown last.
+fn stand_in(key: &Key, cx: &App) -> Option<(Arc<RenderImage>, Dims)> {
+    (cx.try_global::<Store>()?.formulas.get(key)?.iter())
+        .filter_map(|v| match &v.state {
+            State::Ready(image) => Some((v.stamp, image.clone(), v.dims)),
+            _ => None,
+        })
+        .max_by_key(|(stamp, ..)| *stamp)
+        .map(|(_, image, dims)| (image, dims))
+}
+
+fn has_picture(formula: &Formula, cx: &App) -> bool {
+    stand_in(&key(formula), cx).is_some()
+}
+
+/// Makes the queued pictures, a batch at a time, if nobody does.
+fn work(cx: &mut App) {
+    let store = cx.default_global::<Store>();
+    if store.working || store.queue.is_empty() {
+        return;
+    }
+    store.working = true;
+    let renderer = cx.svg_renderer();
     cx.spawn(async move |cx| {
-        let done = work.await.map(Arc::new);
-        cache().insert(key, Some(done));
-        cx.update(|cx| cx.refresh_windows());
+        loop {
+            let batch = cx.update(next_batch);
+            if batch.is_empty() {
+                break;
+            }
+            let renderer = renderer.clone();
+            let made = cx
+                .background_executor()
+                .spawn(async move { make(batch, renderer) })
+                .await;
+            cx.update(|cx| {
+                for (job, picture) in made {
+                    keep(job, picture, cx);
+                }
+                cx.refresh_windows();
+            });
+        }
     })
     .detach();
-    None
 }
 
-/// The formula as an SVG of glyph outlines, or nothing if it is not one, is too
-/// big or makes the typesetter panic.
-fn typeset(tex: &str, display: bool) -> Option<Typeset> {
+/// The next formulas that are still shown. Those that are not are forgotten.
+fn next_batch(cx: &mut App) -> Vec<(Key, u32, u32)> {
+    let live = live(cx);
+    let store = cx.default_global::<Store>();
+    let mut batch = Vec::new();
+    while batch.len() < BATCH {
+        let Some((key, px, color)) = store.queue.pop_front() else {
+            break;
+        };
+        let closed = &store.closed;
+        let wanted = (store.formulas.get(&key))
+            .and_then(|variants| variants.iter().find(|v| v.px == px && v.color == color))
+            .map(|v| pinned(&v.used, closed, &live));
+        match wanted {
+            Some(true) => batch.push((key, px, color)),
+            Some(false) => {
+                store.remove(&key, px, color);
+            }
+            None => {}
+        }
+    }
+    store.working = !batch.is_empty();
+    batch
+}
+
+type Job = (Key, u32, u32);
+type Made = Option<(Dims, Arc<RenderImage>)>;
+
+/// Makes the pictures on a thread with room for RaTeX's recursion.
+fn make(batch: Vec<Job>, renderer: SvgRenderer) -> Vec<(Job, Made)> {
+    let jobs = batch.clone();
+    let worker = std::thread::Builder::new()
+        .name("math".into())
+        .stack_size(STACK)
+        .spawn(move || {
+            (jobs.into_iter())
+                .map(|job| {
+                    let ((display, tex), px, color) = &job;
+                    let made = catch_unwind(AssertUnwindSafe(|| {
+                        render(tex, *display, f32::from_bits(*px), *color, &renderer)
+                    }))
+                    .ok()
+                    .flatten();
+                    (job, made)
+                })
+                .collect()
+        });
+    (worker.ok())
+        .and_then(|worker| worker.join().ok())
+        .unwrap_or_else(|| batch.into_iter().map(|job| (job, None)).collect())
+}
+
+/// Keeps what was made for a job, within the budget.
+fn keep((key, px, color): Job, made: Made, cx: &mut App) {
+    let live = live(cx);
+    let store = cx.default_global::<Store>();
+    #[cfg(test)]
+    {
+        store.made += 1;
+    }
+    if store.find(&key, px, color).is_none() {
+        return;
+    }
+    let mut dropped = Vec::new();
+    let state = match made {
+        None => (State::Failed, Dims::default()),
+        Some((dims, image)) => {
+            let size = bytes(&image);
+            let mut total = store.total();
+            while total + size > store.max_bytes {
+                let Some(old) = store.evict(&live, |state| matches!(state, State::Ready(_))) else {
+                    break;
+                };
+                if let State::Ready(image) = old.state {
+                    total -= bytes(&image);
+                    dropped.push(image);
+                }
+            }
+            if total + size > store.max_bytes {
+                store.over = true;
+                (State::Over(size), dims)
+            } else {
+                (State::Ready(image), dims)
+            }
+        }
+    };
+    if let Some(v) = store.find(&key, px, color) {
+        (v.state, v.dims) = state;
+    }
+    for image in dropped {
+        cx.drop_image(image, None);
+    }
+}
+
+/// Whether every glyph is in the bundled KaTeX font it is drawn with. RaTeX
+/// reads the system's fonts for any other, an emoji's being hundreds of
+/// megabytes. Spaces draw nothing and are taken out.
+fn bundled(list: &mut DisplayList) -> bool {
+    list.items.retain(|item| {
+        !matches!(item, DisplayItem::GlyphPath { char_code, .. }
+            if char::from_u32(*char_code).is_some_and(char::is_whitespace))
+    });
+    let mut fonts = HashMap::new();
+    list.items.iter().all(|item| {
+        let DisplayItem::GlyphPath {
+            font, char_code, ..
+        } = item
+        else {
+            return true;
+        };
+        let id = FontId::parse(font).unwrap_or(FontId::MainRegular);
+        let data = fonts
+            .entry(id.as_str())
+            .or_insert_with(|| ratex_katex_fonts::ttf_bytes(&format!("KaTeX_{}.ttf", id.as_str())));
+        let ch = katex_ttf_glyph_char(id, *char_code);
+        let face = data
+            .as_deref()
+            .and_then(|data| ttf_parser::Face::parse(data, 0).ok());
+        face.and_then(|face| face.glyph_bounding_box(face.glyph_index(ch)?))
+            .is_some()
+    })
+}
+
+/// The formula as an SVG of glyph outlines in `color`, or nothing if it is not
+/// one or is too big.
+fn typeset(tex: &str, display: bool, color: u32) -> Option<(Dims, String)> {
     if tex.len() > MAX_FORMULA || tex.is_empty() {
         return None;
     }
-    catch_unwind(AssertUnwindSafe(|| {
-        let nodes = ratex_parser::parse(tex).ok()?;
-        let style = if display {
-            MathStyle::Display
-        } else {
-            MathStyle::Text
-        };
-        let options = ratex_layout::LayoutOptions::default().with_style(style);
-        let boxed = ratex_layout::layout(&nodes, &options);
-        ratex_layout::validate_layout(&boxed).ok()?;
-        let list = ratex_layout::to_display_list(&boxed);
-        let (width, height) = (list.width, list.height + list.depth);
-        let fits = |length: f64, most: f64| length.is_finite() && length > 0. && length <= most;
-        if !fits(width, MAX_WIDTH)
-            || !fits(height, MAX_HEIGHT)
-            || width * height > MAX_AREA
-            || list.items.len() > MAX_ITEMS
-        {
-            return None;
-        }
-        let svg = ratex_svg::render_to_svg(
-            &list,
-            &ratex_svg::SvgOptions {
-                font_size: EM,
-                padding: PAD,
-                embed_glyphs: true,
-                ..Default::default()
-            },
-        );
-        let em = |units: f64| (units / EM) as f32;
-        (svg.len() <= MAX_SVG).then(|| Typeset {
-            key: format!("math:{}:{tex}", u8::from(display)).into(),
-            svg: svg.into_bytes(),
-            width: em(width * EM + 2. * PAD),
-            height: em(height * EM + 2. * PAD),
-            baseline: em(list.height * EM + PAD),
-        })
-    }))
-    .ok()
-    .flatten()
+    let nodes = ratex_parser::parse(tex).ok()?;
+    let style = if display {
+        MathStyle::Display
+    } else {
+        MathStyle::Text
+    };
+    let [r, g, b, a] = color.to_be_bytes().map(|c| f32::from(c) / 255.);
+    let options = ratex_layout::LayoutOptions::default()
+        .with_style(style)
+        .with_color(ratex_types::color::Color::new(r, g, b, a));
+    let boxed = ratex_layout::layout(&nodes, &options);
+    ratex_layout::validate_layout(&boxed).ok()?;
+    let mut list = ratex_layout::to_display_list(&boxed);
+    let (width, height) = (list.width, list.height + list.depth);
+    let fits = |length: f64, most: f64| length.is_finite() && length > 0. && length <= most;
+    if !fits(width, MAX_WIDTH)
+        || !fits(height, MAX_HEIGHT)
+        || width * height > MAX_AREA
+        || list.items.len() > MAX_ITEMS
+        || !bundled(&mut list)
+    {
+        return None;
+    }
+    let svg = ratex_svg::render_to_svg_with_color_syntax(
+        &list,
+        &ratex_svg::SvgOptions {
+            font_size: EM,
+            padding: PAD,
+            embed_glyphs: true,
+            ..Default::default()
+        },
+        ratex_svg::SvgColorSyntax::Rgb,
+    );
+    let em = |units: f64| (units / EM) as f32;
+    let dims = Dims {
+        width: em(width * EM + 2. * PAD),
+        height: em(height * EM + 2. * PAD),
+        baseline: em(list.height * EM + PAD),
+    };
+    (svg.len() <= MAX_SVG).then_some((dims, svg))
 }
 
-/// Paints a formula in one colour.
+/// The picture of the formula at `px` device pixels in an em.
+fn render(tex: &str, display: bool, px: f32, color: u32, renderer: &SvgRenderer) -> Made {
+    let (dims, svg) = typeset(tex, display, color)?;
+    let (width, height) = ((dims.width * px).ceil(), (dims.height * px).ceil());
+    let fits = |side: f32| (1. ..=MAX_SIDE).contains(&side);
+    if !fits(width) || !fits(height) || width as usize * height as usize * 4 > MAX_PICTURE {
+        return None;
+    }
+    let parsed = renderer.parse_svg(svg.as_bytes()).ok()?;
+    let exact = size(DevicePixels(width as i32), DevicePixels(height as i32));
+    let image = renderer
+        .render_parsed(&parsed, SvgSize::ExactSize(exact))
+        .ok()?;
+    Some((dims, image))
+}
+
+/// Paints the picture of a formula.
 struct Drawing {
-    drawn: Arc<Typeset>,
+    formula: Formula,
     /// Font size and colour; those of the text around it when `None`.
     style: Option<(Pixels, Hsla)>,
+    /// Only asks for the picture: no size, nothing painted.
+    probe: bool,
+}
+
+impl Drawing {
+    fn new(formula: &Formula, style: Option<(Pixels, Hsla)>) -> Self {
+        Self {
+            formula: formula.clone(),
+            style,
+            probe: false,
+        }
+    }
 }
 
 impl Element for Drawing {
-    type RequestLayoutState = Hsla;
+    type RequestLayoutState = Option<Arc<RenderImage>>;
     type PrepaintState = ();
 
     fn id(&self) -> Option<ElementId> {
@@ -275,17 +738,24 @@ impl Element for Drawing {
         _: Option<&InspectorElementId>,
         window: &mut Window,
         cx: &mut App,
-    ) -> (LayoutId, Hsla) {
+    ) -> (LayoutId, Self::RequestLayoutState) {
         let (font, color) = self.style.unwrap_or_else(|| {
             let style = window.text_style();
             let font = style.font_size.to_pixels(window.rem_size());
             (font * SCALE, style.color)
         });
+        let found = picture(&self.formula, font, color, window, cx);
         let mut style = gpui_kit::Style::default();
-        let box_size = size(font * self.drawn.width, font * self.drawn.height);
-        style.size = box_size.map(|length: Pixels| px(f32::from(length)).into());
-        style.flex_shrink = 0.;
-        (window.request_layout(style, [], cx), color)
+        let mut image = None;
+        if self.probe {
+            style.position = Position::Absolute;
+        } else if let Some((found, dims)) = found {
+            let box_size = size(font * dims.width, font * dims.height);
+            style.size = box_size.map(|length: Pixels| px(f32::from(length)).into());
+            style.flex_shrink = 0.;
+            image = Some(found);
+        }
+        (window.request_layout(style, [], cx), image)
     }
 
     fn prepaint(
@@ -293,7 +763,7 @@ impl Element for Drawing {
         _: Option<&GlobalElementId>,
         _: Option<&InspectorElementId>,
         _: Bounds<Pixels>,
-        _: &mut Hsla,
+        _: &mut Self::RequestLayoutState,
         _: &mut Window,
         _: &mut App,
     ) {
@@ -303,22 +773,25 @@ impl Element for Drawing {
         &mut self,
         _: Option<&GlobalElementId>,
         _: Option<&InspectorElementId>,
-        bounds: Bounds<Pixels>,
-        color: &mut Hsla,
+        mut bounds: Bounds<Pixels>,
+        image: &mut Self::RequestLayoutState,
         _: &mut (),
         window: &mut Window,
-        cx: &mut App,
+        _: &mut App,
     ) {
-        // shortcut: one colour, so `\color` does not show; draw the glyphs as
-        // paths once someone needs it.
-        if let Err(error) = window.paint_svg(
-            bounds,
-            self.drawn.key.clone(),
-            Some(&self.drawn.svg),
-            TransformationMatrix::unit(),
-            *color,
-            cx,
-        ) {
+        let Some(image) = image.clone() else {
+            return;
+        };
+        // Its own pixels, unless it stands in for another size.
+        let native = image
+            .size(0)
+            .map(|side| px(side.0 as f32 / window.scale_factor()));
+        let near = |a: Pixels, b: Pixels| (a - b).abs() < px(1.);
+        if near(native.width, bounds.size.width) && near(native.height, bounds.size.height) {
+            bounds.size = native;
+        }
+        if let Err(error) = window.paint_image(bounds, bounds, Corners::default(), image, 0, false)
+        {
             log::warn!("math: {error}");
         }
     }
@@ -343,7 +816,7 @@ mod tests {
     #[gpui_kit::test]
     fn a_reply_draws_its_formulas_and_keeps_what_was_written(cx: &mut gpui_kit::TestAppContext) {
         let written = "It costs $5 and $10, `$x$` is code.\n\nSo \\(a^2\\) holds.\n\n\
-                       $$\n\\frac{1}{2}\n$$\n\nBroken $\\nonsense$ stays.";
+                       $$\n\\frac{1}{2}\n$$\n\nBroken $\\nonsense$ stays.\n\n\\(p\\)\\(q\\)";
         cx.update(gpui_kit::init);
         for on in [false, true] {
             cx.update(|cx| set_enabled(on, cx));
@@ -365,6 +838,8 @@ mod tests {
                         "\\(a^2\\)",
                         "$$\n\\frac{1}{2}\n$$",
                         "Broken $\\nonsense$ stays.",
+                        // Nothing is put between two that touch.
+                        "\\(p\\)\\(q\\)",
                     ] {
                         assert!(text.contains(tex), "{tex} in {text}");
                     }
@@ -381,7 +856,7 @@ mod tests {
                         .match_indices('\u{e000}')
                         .map(|(mark, _)| hidden[..mark].rfind('$').unwrap())
                         .collect();
-                    assert_eq!(starts.len(), 3);
+                    assert_eq!(starts.len(), 5);
                     let inline = window.find(("math", starts[0])).bounds();
                     assert!(inline.size.width > px(10.) && inline.size.height < px(40.));
                     // The display block starts at its first fence.
@@ -393,6 +868,166 @@ mod tests {
         }
     }
 
+    const BLACK: u32 = 0x0000_00ff;
+
+    /// Draws `written`, and lets the pictures be made, `frames` times.
+    fn draw<'a>(
+        written: &str,
+        frames: usize,
+        cx: &'a mut gpui_kit::TestAppContext,
+    ) -> (Entity<TextViewState>, &'a mut gpui_kit::VisualTestContext) {
+        let state = cx.update(|cx| {
+            let text = shown(written, cx).into_owned();
+            cx.new(|cx| TextViewState::markdown(&text, cx))
+        });
+        let held = state.clone();
+        let (_, view) = cx.add_window_view(move |_, _| Reply(held));
+        redraw(frames, view);
+        (state, view)
+    }
+
+    fn redraw(frames: usize, view: &mut gpui_kit::VisualTestContext) {
+        for _ in 0..frames {
+            view.update(|window, app| window.render_frame(app));
+            view.run_until_parked();
+        }
+    }
+
+    /// How many pictures were made, and how many are held.
+    fn counts(view: &mut gpui_kit::VisualTestContext) -> (usize, usize) {
+        view.update(|_, app| {
+            let store = app.global::<Store>();
+            let ready = (store.formulas.values().flatten())
+                .filter(|v| matches!(v.state, State::Ready(_)))
+                .count();
+            (store.made, ready)
+        })
+    }
+
+    fn many(count: usize) -> String {
+        (0..count).map(|n| format!("$x_{{{n}}}$\n\n")).collect()
+    }
+
+    fn enabled(cx: &mut gpui_kit::TestAppContext) {
+        cx.update(gpui_kit::init);
+        cx.update(|cx| set_enabled(true, cx));
+    }
+
+    #[gpui_kit::test]
+    fn more_formulas_than_are_kept_are_made_once(cx: &mut gpui_kit::TestAppContext) {
+        enabled(cx);
+        cx.update(|cx| cx.default_global::<Store>().max_entries = 20);
+        let (_, view) = draw(&many(23), 4, cx);
+        assert_eq!(counts(view), (20, 20));
+        redraw(4, view);
+        assert_eq!(counts(view), (20, 20), "no frame starts work again");
+    }
+
+    #[gpui_kit::test]
+    fn formulas_past_the_byte_budget_stay_tex(cx: &mut gpui_kit::TestAppContext) {
+        enabled(cx);
+        // Room for a few small formulas.
+        cx.update(|cx| cx.default_global::<Store>().max_bytes = 16 * 1024);
+        let (state, view) = draw(&many(12), 4, cx);
+        let (made, ready) = counts(view);
+        assert!(made == 12 && ready > 0 && ready < 12, "{made} {ready}");
+        redraw(4, view);
+        assert_eq!(counts(view), (made, ready), "no frame starts work again");
+        view.update(|_, app| assert!(app.global::<Store>().total() <= 16 * 1024));
+        // Alone on the screen, one that had no room has it.
+        let left_out = |app: &App| {
+            (app.global::<Store>().formulas.iter())
+                .find(|(_, variants)| matches!(variants[0].state, State::Over(_)))
+                .map(|((_, tex), _)| tex.clone())
+        };
+        view.update(|_, app| {
+            let tex = left_out(app).unwrap();
+            let text = shown(&format!("${tex}$"), app).into_owned();
+            state.update(app, |state, cx| state.set_text(&text, cx));
+        });
+        view.run_until_parked();
+        redraw(4, view);
+        assert_eq!(counts(view).0, made + 1);
+        view.update(|_, app| {
+            let store = app.global::<Store>();
+            let shown = (store.formulas.values().flatten())
+                .filter(|v| pinned(&v.used, &store.closed, &live(app)))
+                .collect::<Vec<_>>();
+            assert!(matches!(shown[..], [v] if matches!(v.state, State::Ready(_))));
+        });
+    }
+
+    #[gpui_kit::test]
+    fn what_no_window_shows_makes_room(cx: &mut gpui_kit::TestAppContext) {
+        enabled(cx);
+        cx.update(|cx| cx.default_global::<Store>().max_entries = 3);
+        let (state, view) = draw("$a$ $b$ $c$", 3, cx);
+        view.update(|_, app| {
+            let text = shown("$d$ $e$ $f$", app).into_owned();
+            state.update(app, |state, cx| state.set_text(&text, cx));
+        });
+        view.run_until_parked();
+        redraw(4, view);
+        view.update(|_, app| {
+            let mut kept: Vec<_> = (app.global::<Store>().formulas.keys())
+                .map(|(_, tex)| tex.clone())
+                .collect();
+            kept.sort();
+            assert_eq!(kept, ["d", "e", "f"]);
+        });
+    }
+
+    #[gpui_kit::test]
+    fn a_text_is_looked_through_once(cx: &mut gpui_kit::TestAppContext) {
+        enabled(cx);
+        cx.update(|cx| {
+            for _ in 0..3 {
+                assert_ne!(shown("$a$", cx), "$a$");
+                assert!(matches!(shown("plain", cx), Cow::Borrowed(_)));
+            }
+            let settings = cx.global::<Settings>();
+            assert_eq!(settings.seen.borrow().texts.len(), 2);
+        });
+    }
+
+    #[gpui_kit::test]
+    fn a_failed_formula_is_one_without_a_picture(cx: &mut gpui_kit::TestAppContext) {
+        enabled(cx);
+        let renderer = cx.update(|cx| cx.svg_renderer());
+        // Control characters, which no SVG can hold, and glyphs that only a
+        // system font has.
+        for tex in [
+            r"\char",
+            r"\char0",
+            r"\text{a\char1 b}",
+            "\\text{\u{1f600}}",
+            "\\text{\u{6f22}}",
+            r"\rule{38em}{38em}",
+        ] {
+            assert!(render(tex, false, 34., BLACK, &renderer).is_none(), "{tex}");
+        }
+        for tex in [
+            r"\text{a b}~c",
+            r"a\ b\quad c\,d",
+            r"\left\{ \sqrt{\dfrac{a}{b}} \right.",
+        ] {
+            assert!(render(tex, true, 34., BLACK, &renderer).is_some(), "{tex}");
+        }
+        // Its own colour beside the text's.
+        let (_, image) = render(
+            r"\rule{1em}{1em}\color{red}\rule{1em}{1em}",
+            false,
+            34.,
+            BLACK,
+            &renderer,
+        )
+        .unwrap();
+        let pixels = image.as_bytes(0).unwrap();
+        // BGRA.
+        let has = |colour: [u8; 4]| pixels.as_chunks::<4>().0.contains(&colour);
+        assert!(has([0, 0, 0, 255]) && has([0, 0, 255, 255]));
+    }
+
     #[test]
     fn typesets_what_agents_write() {
         for (tex, display) in [
@@ -402,16 +1037,15 @@ mod tests {
             (r"\begin{aligned} a &= b \\ c &= d \end{aligned}", true),
             (r"\mathbb{R}^n \to \text{true}", false),
         ] {
-            let drawn = typeset(tex, display).unwrap_or_else(|| panic!("{tex}"));
-            let svg = std::str::from_utf8(&drawn.svg).unwrap();
+            let (dims, svg) = typeset(tex, display, BLACK).unwrap_or_else(|| panic!("{tex}"));
             assert!(svg.contains("<path"), "{tex}");
             // Glyphs are outlines: the renderer needs no font.
             assert!(!svg.contains("<text"), "{tex}");
-            resvg::usvg::Tree::from_data(&drawn.svg, &Default::default()).unwrap();
-            assert!(drawn.baseline > 0. && drawn.baseline <= drawn.height);
+            resvg::usvg::Tree::from_data(svg.as_bytes(), &Default::default()).unwrap();
+            assert!(dims.baseline > 0. && dims.baseline <= dims.height);
         }
-        let inline = typeset(r"\sum_{i}^{n}", false).unwrap();
-        let block = typeset(r"\sum_{i}^{n}", true).unwrap();
+        let (inline, _) = typeset(r"\sum_{i}^{n}", false, BLACK).unwrap();
+        let (block, _) = typeset(r"\sum_{i}^{n}", true, BLACK).unwrap();
         assert!(block.height > inline.height);
     }
 
@@ -444,7 +1078,7 @@ mod tests {
             let tex = tex.clone();
             std::thread::Builder::new()
                 .stack_size(STACK)
-                .spawn(move || assert!(typeset(&tex, true).is_none(), "{tex:.60}"))
+                .spawn(move || assert!(typeset(&tex, true, BLACK).is_none(), "{tex:.60}"))
                 .unwrap()
                 .join()
                 .unwrap();
@@ -456,7 +1090,7 @@ mod tests {
             r"\url{javascript:alert(1)}",
             "\u{202e}x\u{0}y",
         ] {
-            typeset(tex, false);
+            typeset(tex, false, BLACK);
         }
         assert!(started.elapsed() < std::time::Duration::from_secs(20));
     }
