@@ -340,16 +340,21 @@ pub fn auto_pull(dir: &Path) -> Result<bool> {
     if behind == "0" {
         return Ok(false);
     }
-    // No hooks: what was just fetched would run unasked.
+    // No hooks: what was just fetched would run unasked. No mergeoptions: with
+    // `--squash` there the changes would end up staged and `HEAD` behind.
+    let options = format!("branch.{branch}.mergeoptions=");
     Git::new(
         &dir,
         [
+            "-c",
+            &options,
             "-c",
             "core.hooksPath=/dev/null",
             "-c",
             "merge.autostash=false",
             "merge",
             "--ff-only",
+            "--no-squash",
             "--no-overwrite-ignore",
             "--quiet",
             "@{upstream}",
@@ -547,6 +552,37 @@ mod tests {
         assert_eq!(
             staged(dir.path()),
             "hooks/pre-commit\nloose.txt\nstaged.txt"
+        );
+    }
+
+    #[test]
+    fn the_branchs_merge_options_do_not_change_an_automatic_pull() {
+        let dir = tempfile::tempdir().unwrap();
+        let git = |at: &str, args: &[&str]| {
+            let out = std::process::Command::new("git")
+                .arg("-C")
+                .arg(dir.path().join(at))
+                .args(["-c", "user.name=T", "-c", "user.email=t@e"])
+                .args(["-c", "commit.gpgsign=false"])
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "git {args:?}");
+            String::from_utf8_lossy(&out.stdout).trim().to_owned()
+        };
+        git("", &["init", "-q", "-b", "main", "origin"]);
+        git("origin", &["commit", "-q", "--allow-empty", "-m", "one"]);
+        git("", &["clone", "-q", "origin", "clone"]);
+        std::fs::write(dir.path().join("origin/two"), "2").unwrap();
+        git("origin", &["add", "two"]);
+        git("origin", &["commit", "-qm", "two"]);
+        git("clone", &["fetch", "-q"]);
+        git("clone", &["config", "branch.main.mergeoptions", "--squash"]);
+        assert!(auto_pull(&dir.path().join("clone")).unwrap());
+        assert_eq!(git("clone", &["status", "--porcelain"]), "");
+        assert_eq!(
+            git("clone", &["rev-parse", "HEAD"]),
+            git("origin", &["rev-parse", "HEAD"])
         );
     }
 }
