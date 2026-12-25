@@ -301,7 +301,9 @@ fn a_checkout_waits_for_the_git_step_in_its_folder(cx: &mut TestAppContext) {
     let busy = cx.update(git_busy);
     let path = view.read_with(cx, |view, _| view.worktree.clone());
     busy.update(cx, |busy, _| busy.insert(path.clone()));
-    view.update(cx, |view, cx| view.checkout(7, cx));
+    view.update(cx, |view, cx| {
+        view.checkout(detail(7, "a").repository, 7, cx)
+    });
     view.read_with(cx, |view, _| {
         let refused = (Some(7), true, ANOTHER_GIT_STEP.into());
         assert_eq!(view.status, Some(refused));
@@ -311,7 +313,9 @@ fn a_checkout_waits_for_the_git_step_in_its_folder(cx: &mut TestAppContext) {
         assert!(busy.contains(&path), "the other step keeps it");
         busy.clear();
     });
-    view.update(cx, |view, cx| view.checkout(7, cx));
+    view.update(cx, |view, cx| {
+        view.checkout(detail(7, "a").repository, 7, cx)
+    });
     busy.read_with(cx, |busy, _| assert!(busy.contains(&path)));
     cx.run_until_parked();
     busy.read_with(cx, |busy, _| assert!(busy.is_empty()));
@@ -1454,7 +1458,7 @@ fn a_late_check_leaves_a_newer_comment_alone(cx: &mut TestAppContext) {
 fn a_comment_typed_on_an_issue_counts_as_unsaved_text(cx: &mut TestAppContext) {
     let (view, window, _dir) = open(cx);
     cx.update_window(window.into(), |_, window, app| {
-        view.update(app, |view, cx| view.show_issue(3, window, cx));
+        view.update(app, |view, cx| view.show_issue(None, 3, window, cx));
         assert!(!view.read(app).has_unsaved_text(app));
         let comment = view.read(app).issue.as_ref().unwrap().comment.clone();
         // Only the page draws the box, so the text is set rather than typed.
@@ -1484,7 +1488,9 @@ pub(crate) fn fork_clone(name: &str) -> Option<std::path::PathBuf> {
         r#"#!/bin/sh
 echo "$*" >> "$TEMPA_FAKE_FORK/calls"
 case "$*" in
-  "repo view"*) echo '{"url":"https://github.com/up/r"}' ;;
+  "repo view"*)
+    if [ -f "$TEMPA_FAKE_FORK/moved" ]; then echo '{"url":"https://github.com/o/r"}'
+    else echo '{"url":"https://github.com/up/r"}'; fi ;;
   "pr view"*) echo 'no pull requests found' >&2; exit 1 ;;
   "api"*PATCH*) echo '{}' ;;
   "api"*comments*) echo '[]' ;;
@@ -1541,14 +1547,18 @@ fn every_call_of_a_fork_clones_page_names_one_repository(cx: &mut TestAppContext
     });
     let view = view.unwrap();
     update(window, cx, |window, app| {
-        view.update(app, |view, cx| view.show_issue(5, window, cx));
+        view.update(app, |view, cx| view.show_issue(None, 5, window, cx));
     });
     cx.run_until_parked();
     update(window, cx, |_, app| {
         view.update(app, |view, cx| {
             view.change_issue(Some(tempa_git::IssueAction::Close), cx);
             view.show(PrTarget::Number(3), cx);
-            view.checkout(3, cx);
+            view.checkout(
+                tempa_git::repo_of_remote("https://github.com/up/r").unwrap(),
+                3,
+                cx,
+            );
         });
     });
     cx.run_until_parked();
@@ -1568,4 +1578,90 @@ fn every_call_of_a_fork_clones_page_names_one_repository(cx: &mut TestAppContext
             "{calls}"
         );
     }
+}
+
+#[cfg(unix)]
+#[gpui_kit::test]
+fn what_was_opened_is_written_to_its_repository_after_the_default_moves(cx: &mut TestAppContext) {
+    let name =
+        "pr_view::tests::what_was_opened_is_written_to_its_repository_after_the_default_moves";
+    let Some(fake) = fork_clone(name) else { return };
+    let data = tempfile::tempdir().unwrap();
+    let engine = Engine::open(data.path()).unwrap();
+    cx.update(|app| {
+        gpui_kit::init(app);
+        crate::workspace::init(app);
+    });
+    let repo = fake.join("repo");
+    let mut view = None;
+    let window = cx.open_window(size(px(540.), px(800.)), |window, app| {
+        let worktree = repo.clone();
+        let entity = app.new(|cx| PrView::new(engine, worktree, PrLayout::Panel, window, cx));
+        view = Some(entity.clone());
+        Root::new(entity, window, app)
+    });
+    let view = view.unwrap();
+    let up = tempa_git::repo_of_remote("https://github.com/up/r").unwrap();
+    update(window, cx, |window, app| {
+        view.update(app, |view, cx| view.show_issue(None, 5, window, cx));
+    });
+    cx.run_until_parked();
+    update(window, cx, |_, app| {
+        view.update(app, |view, cx| view.show_of(Some(up.clone()), 3, cx));
+    });
+    cx.run_until_parked();
+    // What `gh repo set-default o/r` does, from the agent or a terminal.
+    std::fs::write(fake.join("moved"), "").unwrap();
+    let done = std::process::Command::new("git")
+        .args(["config", "remote.origin.gh-resolved", "base"])
+        .current_dir(&repo)
+        .status()
+        .unwrap();
+    assert!(done.success());
+    assert_eq!(tempa_git::page_repo(&repo).unwrap().unwrap().path, "o/r");
+    std::fs::remove_file(fake.join("calls")).unwrap();
+
+    update(window, cx, |_, app| {
+        view.update(app, |view, cx| {
+            view.change_issue(Some(tempa_git::IssueAction::Close), cx);
+            view.refresh(cx);
+            view.checkout(up.clone(), 3, cx);
+        });
+    });
+    cx.run_until_parked();
+    let calls = std::fs::read_to_string(fake.join("calls")).unwrap();
+    // The list may follow the new default; nothing about an opened item does.
+    let moved: Vec<&str> = calls
+        .lines()
+        .filter(|call| !call.starts_with("issue list") && !call.starts_with("pr list"))
+        .filter(|call| call.contains("o/r/") || call.ends_with("/o/r"))
+        .collect();
+    assert!(moved.is_empty(), "{calls}");
+    for named in [
+        "PATCH repos/up/r/issues/5",
+        "pr view 3",
+        "pr checkout 3 -R github.com/up/r",
+    ] {
+        assert!(calls.contains(named), "no `{named}`: {calls}");
+    }
+}
+
+#[gpui_kit::test]
+fn a_box_written_for_one_repository_is_not_shown_for_another(cx: &mut TestAppContext) {
+    let (view, window, _data) = open(cx);
+    update(window, cx, |window, app| {
+        deliver(&view, loaded(Load::Ready(detail(NUMBER, "a")), None), app);
+        view.update(app, |view, cx| {
+            let comment = view.composer(NUMBER, window, cx);
+            comment.update(cx, |state, cx| state.set_value("for o/r", window, cx));
+        });
+        let mut other = detail(NUMBER, "b");
+        other.repository = RepoId::from_pr_url("https://github.com/up/r/pull/1").unwrap();
+        deliver(&view, loaded(Load::Ready(other), None), app);
+        view.update(app, |view, cx| {
+            let comment = view.composer(NUMBER, window, cx);
+            assert_eq!(*comment.read(cx).value(), *"");
+            assert_eq!(view.seen_head, Some((NUMBER, "b".into())));
+        });
+    });
 }

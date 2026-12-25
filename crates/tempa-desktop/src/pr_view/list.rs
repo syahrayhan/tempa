@@ -17,7 +17,7 @@ use gpui_kit::{
     div, prelude::FluentBuilder as _, px,
 };
 use tempa_engine::{PrListFilter, PrListState};
-use tempa_git::{IssueState, PrHost};
+use tempa_git::{IssueState, ItemRef, PrHost, RepoId};
 
 use super::{PrTarget, PrView, PrViewEvent, error_text, host_supported};
 use crate::motion::Button;
@@ -370,11 +370,12 @@ impl PrView {
                 .as_ref()
                 .is_some_and(|pane| pane.number == number);
             let start = issue.clone();
+            let repository = ItemRef::parse(&issue.url).map(|item| item.repo);
             h_flex()
                 .id(("issue-row", ix))
-                .on_click(
-                    cx.listener(move |this, _, window, cx| this.show_issue(number, window, cx)),
-                )
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.show_issue(repository.clone(), number, window, cx)
+                }))
                 .when(shown, |row| row.bg(cx.theme().list_active))
                 .w_full()
                 .min_w_0()
@@ -480,9 +481,12 @@ impl PrView {
                 .w_full()
                 .min_w_0()
                 .accessibility_label(format!("#{number} {}", pr.title))
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.show(PrTarget::Number(number), cx);
-                }))
+                .on_click({
+                    let repository = RepoId::from_pr_url(&pr.url);
+                    cx.listener(move |this, _, _, cx| {
+                        this.show_of(repository.clone(), number, cx);
+                    })
+                })
                 .child(
                     v_flex()
                         .w_full()

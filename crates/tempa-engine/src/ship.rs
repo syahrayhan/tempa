@@ -343,6 +343,8 @@ impl Engine {
         record.last_fix = Some(signature.to_owned());
         record.fixes = record.fixes.saturating_add(1);
         record.note = "The agent is fixing the failing checks.".to_owned();
+        // Neither a watch nor auto-fix sends this round again once shipping stops.
+        self.claim_event(&format!("checks:{signature}"));
         self.save_ship_record(thread_id, &record)
     }
 
@@ -351,6 +353,7 @@ impl Engine {
         let mut record = self.ship_record(thread_id)?;
         record.conflict_rounds = record.conflict_rounds.saturating_add(1);
         record.note = "The agent is resolving merge conflicts with the base branch.".to_owned();
+        self.mark_conflict_told(thread_id);
         self.save_ship_record(thread_id, &record)
     }
 

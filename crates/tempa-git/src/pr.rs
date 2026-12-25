@@ -86,7 +86,7 @@ pub fn detect_pr_host(dir: &Path) -> PrHost {
     };
     Git::new(&dir, ["remote", "get-url", "origin"])
         .run()
-        .map_or(PrHost::Other, |o| pr_host_from_url(&o.text()))
+        .map_or(PrHost::Other, |o| crate::items::remote_host(&o.text()))
 }
 
 pub(crate) fn field<'a>(v: &'a Value, key: &str) -> Result<&'a Value> {
@@ -812,17 +812,15 @@ fn create_with(
         .ok_or_else(|| Error::Unsure(format!("no PR url in `{program}` output: {}", out.stdout)))
 }
 
-/// Checks out the pull request / merge request `number` in `dir` with `gh pr checkout` or
+/// Checks out the pull request / merge request `number` of `repo` in `dir` with `gh pr checkout` or
 /// `glab mr checkout` and returns the CLI's output.
 ///
 /// # Errors
 /// [`Error::InvalidInput`] when the host is unsupported, the CLI is missing, or it fails
 /// (for example with a dirty working tree).
-pub fn checkout_pr(dir: &Path, number: u64) -> Result<String> {
+pub fn checkout_pr(dir: &Path, repo: &RepoId, number: u64) -> Result<String> {
     let n = number.to_string();
-    // The number is the page's repository's, so the checkout names it.
-    let repo = crate::items::page_repo(dir)?.map(|repo| repo.slug());
-    let slug = repo.unwrap_or_default();
+    let slug = repo.slug();
     run_pr_action(
         dir,
         ["pr", "checkout", &n, "-R", &slug].map(String::from),

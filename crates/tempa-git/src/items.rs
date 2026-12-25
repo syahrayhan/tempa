@@ -84,6 +84,10 @@ fn remote_parts(remote: &str) -> Option<(&str, &str, bool)> {
         }
         None => {
             let (authority, path) = remote.split_once(':')?;
+            // A colon after a slash is part of a local path, as git reads it.
+            if authority.contains('/') {
+                return None;
+            }
             let domain = authority.rsplit_once('@').map_or(authority, |(_, d)| d);
             Some((domain, path, true))
         }
@@ -127,6 +131,20 @@ fn web_host(host: &str) -> Option<String> {
     }
 }
 
+/// The forge `remote` is on. An SSH alias need not say so in its name, so for a host that
+/// does not, `ssh -G` is asked where it goes.
+pub(crate) fn remote_host(remote: &str) -> PrHost {
+    let named = pr_host_from_url(remote);
+    let remote = remote.trim();
+    match remote_parts(remote) {
+        Some((host, _, true)) if named == PrHost::Other => web_host(host)
+            .map_or(PrHost::Other, |web| {
+                pr_host_from_url(&format!("https://{web}/"))
+            }),
+        _ => named,
+    }
+}
+
 /// Why `remote` names no repository when the reason is its SSH alias, as a sentence.
 pub fn alias_refusal(remote: &str) -> Option<String> {
     let (host, _, ssh) = remote_parts(remote.trim())?;
@@ -142,7 +160,7 @@ pub fn alias_refusal(remote: &str) -> Option<String> {
 /// The repository a remote address (`https://`, `ssh://` or `git@host:path`) names.
 pub fn repo_of_remote(remote: &str) -> Option<RepoId> {
     let remote = remote.trim();
-    let host = pr_host_from_url(remote);
+    let host = remote_host(remote);
     if !matches!(host, PrHost::GitHub | PrHost::GitLab) {
         return None;
     }
@@ -280,6 +298,22 @@ mod tests {
                 assert_eq!(repo_of_remote(remote).unwrap().domain, host, "{remote}");
                 assert_eq!(alias_refusal(remote), None);
             }
+            // An alias that names no forge is one still, once ssh says where it goes.
+            let repo = repo_of_remote("git@work:o/r.git").unwrap();
+            assert_eq!(
+                (repo.host, repo.domain.as_str()),
+                (PrHost::GitHub, "github.com")
+            );
+            assert_eq!(remote_host("ssh://git@work/o/r.git"), PrHost::GitHub);
+            for elsewhere in ["git@git.example.test:o/r.git", "/tmp/a:b"] {
+                assert_eq!(repo_of_remote(elsewhere), None, "{elsewhere}");
+                assert_eq!(alias_refusal(elsewhere), None, "{elsewhere}");
+            }
+            assert!(
+                alias_refusal("git@lost:o/r.git")
+                    .unwrap()
+                    .contains("`lost`")
+            );
             let lost = "git@github-lost:o/r.git";
             assert_eq!(repo_of_remote(lost), None);
             assert!(alias_refusal(lost).unwrap().contains("`github-lost`"));
@@ -291,7 +325,7 @@ mod tests {
             &ssh,
             r#"#!/bin/sh
 case "$2" in
-  github-work|github.com-work) echo 'hostname github.com' ;;
+  github-work|github.com-work|work) echo 'hostname github.com' ;;
   github-443) echo 'hostname ssh.github.com' ;;
   github.pinned.test) echo 'hostname 10.0.0.5' ;;
   *) echo "hostname $2" ;;

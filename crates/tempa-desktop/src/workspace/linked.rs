@@ -8,7 +8,6 @@ use tempa_git::{CommitInfo, ItemRef};
 use super::ci::SessionHint;
 use super::render::details_card::row as details_row;
 use super::*;
-use crate::pr_view::PrTarget;
 use crate::workspace::header::icon_button;
 
 /// What a linked item is called in the card.
@@ -121,8 +120,8 @@ impl Workspace {
                     item.filter(|item| page.as_ref().is_some_and(|page| page.same(&item.repo))),
                     commit,
                 ) {
-                    (Some(item), _) if item.issue => this.show_issue(item.number, window, cx),
-                    (Some(item), _) => this.show_pr(item.number, window, cx),
+                    (Some(item), _) if item.issue => this.show_issue(item, window, cx),
+                    (Some(item), _) => this.show_pr(item, window, cx),
                     (None, Some(commit)) => this.show_commit(commit, window, cx),
                     (None, None) => this.open_web_link(&url, false, window, cx),
                 }
@@ -142,20 +141,24 @@ impl Workspace {
         }
     }
 
-    /// Opens pull request `number` of the open chat's repository beside the chat.
-    pub(super) fn show_pr(&mut self, number: u64, window: &mut Window, cx: &mut Context<Self>) {
+    /// Opens the pull request `item` names beside the chat.
+    fn show_pr(&mut self, item: ItemRef, window: &mut Window, cx: &mut Context<Self>) {
         self.open_surface(Surface::PullRequest, window, cx);
         if let Some((view, _)) = &self.pr_view {
-            view.update(cx, |view, cx| view.show(PrTarget::Number(number), cx));
+            view.update(cx, |view, cx| {
+                view.show_of(Some(item.repo), item.number, cx)
+            });
         }
     }
 
-    fn show_issue(&mut self, number: u64, window: &mut Window, cx: &mut Context<Self>) {
+    fn show_issue(&mut self, item: ItemRef, window: &mut Window, cx: &mut Context<Self>) {
         if self.panel != Panel::Prs {
             self.open_prs(window, cx);
         }
         if let Some((view, _)) = &self.pr_view {
-            view.update(cx, |view, cx| view.show_issue(number, window, cx));
+            view.update(cx, |view, cx| {
+                view.show_issue(Some(item.repo), item.number, window, cx)
+            });
         }
     }
 

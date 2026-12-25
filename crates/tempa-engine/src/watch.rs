@@ -175,6 +175,11 @@ fn evaluate(before: &WatchState, now: &Snapshot) -> (Vec<Change>, WatchState) {
     (changes, next)
 }
 
+/// Where a failure that was sent is saved.
+fn told_key(key: &str) -> String {
+    format!("told:{key}")
+}
+
 fn failed_key(head: &str, failed: &[String]) -> String {
     let mut names: Vec<&str> = failed.iter().map(String::as_str).collect();
     names.sort_unstable();
@@ -361,13 +366,22 @@ impl Engine {
         threads
     }
 
-    /// Marks an event as having woken a chat; `false` when it had already.
+    /// Marks an event as sent to a chat; `false` when it had been claimed already.
+    ///
+    /// A failure is also saved, for every chat: claims in memory do not outlive a restart.
     pub(crate) fn claim_event(&self, key: &str) -> bool {
+        // shortcut: one setting per failure ever sent, never pruned; prune by age if it grows.
+        if key.starts_with("checks:")
+            && let Err(error) = self.inner.store.set_setting(&told_key(key), "1")
+        {
+            log::warn!("could not save that {key} was sent: {error}");
+        }
         self.watches().claimed.insert(key.to_owned())
     }
 
     pub(crate) fn event_claimed(&self, key: &str) -> bool {
         self.watches().claimed.contains(key)
+            || matches!(self.inner.store.get_setting(&told_key(key)), Ok(Some(_)))
     }
 
     /// Reads the watched pull requests of an idle chat until one has news. Blocking (runs `gh`
@@ -425,12 +439,32 @@ impl Engine {
             .map(|r| r.id.clone())
             .collect();
         now.remarks.retain(|r| !sent.contains(&r.id));
+        // The key auto-fix looks for; a run that was only cancelled has none of its own.
+        let broke = if now.broke.is_empty() {
+            &now.failed
+        } else {
+            &now.broke
+        };
+        let failure = failed_key(&now.head, broke);
+        // Saved by whoever sent it, this chat or another, also before a restart.
+        let told = self.event_claimed(&failure);
         let mut watches = self.watches();
         let Watches { list, claimed, .. } = &mut *watches;
         let at = list
             .iter()
             .position(|w| !w.ended && w.thread == *thread_id && w.url == url)?;
         let before = list[at].state.clone();
+        // Shipping takes these up itself. Left unread here, what it does not send is news once
+        // it stops. Comments already there when the watch began are its baseline, not news.
+        if shipping {
+            now.conflicting = None;
+            if before.seeded {
+                now.remarks.clear();
+            }
+            if !now.failed.is_empty() {
+                now.checks = 0;
+            }
+        }
         let (mut changes, next) = evaluate(&before, &now);
         let mut keys = Vec::new();
         let mut claim = |key: String| {
@@ -441,25 +475,14 @@ impl Engine {
             new
         };
         changes.retain_mut(|change| match change {
-            // The key auto-fix looks for; a run that was only cancelled has none of its own.
-            Change::Failed(_) => {
-                let broke = if now.broke.is_empty() {
-                    &now.failed
-                } else {
-                    &now.broke
-                };
-                !shipping && claim(failed_key(&now.head, broke))
-            }
+            Change::Failed(_) => !told && claim(failure.clone()),
             Change::Passed(_) => claim(format!("{url}|passed:{}", now.head)),
-            Change::Conflict => !shipping && claim(format!("{url}|conflict:{}", now.head)),
+            Change::Conflict => claim(format!("{url}|conflict:{}", now.head)),
             Change::Merged => claim(format!("{url}|merged")),
             Change::Closed => claim(format!("{url}|closed")),
-            // Shipping collects what is unclaimed, so none is claimed here meanwhile.
             Change::Remarks(remarks) => {
-                !shipping && {
-                    remarks.retain(|r| claim(format!("remark:{}", r.id)));
-                    !remarks.is_empty()
-                }
+                remarks.retain(|r| claim(format!("remark:{}", r.id)));
+                !remarks.is_empty()
             }
         });
         let ended = if matches!(now.state, PrState::Merged | PrState::Closed) {
@@ -527,6 +550,15 @@ impl Engine {
     /// the chat, or archived or deleted it since.
     pub fn wake_wanted(&self, wake: &WatchWake) -> bool {
         self.watches().list.iter().any(|w| w.id == wake.watch)
+    }
+
+    /// Counts the conflict of `thread_id`'s pull requests as told: Ship it sent it.
+    pub(crate) fn mark_conflict_told(&self, thread_id: &ThreadId) {
+        for watch in &mut self.watches().list {
+            if watch.thread == *thread_id {
+                watch.state.conflicting = true;
+            }
+        }
     }
 
     /// Saves what a delivered wake told the chat where auto-fix and the review comments keep
@@ -843,5 +875,76 @@ mod tests {
         now.remarks.push(remark("new", "bo"));
         assert!(engine.apply_read(&id, url, now).is_none());
         assert!(!engine.event_claimed("remark:new"));
+    }
+
+    #[test]
+    fn what_shipping_left_is_news_after_it_and_what_it_sent_is_not() {
+        let dir = tempfile::tempdir().unwrap();
+        let engine = Engine::in_memory(dir.path()).unwrap();
+        let url = "https://github.com/o/r/pull/1";
+        let ship = |id: &ThreadId| {
+            engine
+                .inner
+                .store
+                .set_setting(&format!("ship:{id}"), r#"{"active":true}"#)
+                .unwrap();
+        };
+        let mut now = open();
+        now.failed = vec!["test".into()];
+        now.conflicting = Some(true);
+        now.remarks.push(remark("new", "bo"));
+        for sent in [false, true] {
+            let id = ThreadId::from(format!("sent-{sent}"));
+            engine.auto_link(&id, url, "");
+            engine.watch_item(&id, url).unwrap();
+            assert!(engine.apply_read(&id, url, open()).is_none());
+            ship(&id);
+            assert!(engine.apply_read(&id, url, now.clone()).is_none());
+            if sent {
+                engine.record_ship_fix_sent(&id, "a1:test").unwrap();
+                engine.record_ship_conflicts_sent(&id).unwrap();
+                let ids = ["new".to_owned()];
+                engine.record_ship_feedback_sent(&id, &ids).unwrap();
+            }
+            engine.stop_ship(&id).unwrap();
+            let wake = engine.apply_read(&id, url, now.clone());
+            if sent {
+                assert_eq!(wake, None);
+            } else {
+                let wake = wake.unwrap();
+                let told = wake.prompt.clone().unwrap();
+                for news in ["Checks failed: test.", "from=\"bo\"", "conflicts"] {
+                    assert!(told.contains(news), "{news}: {told}");
+                }
+                engine.release_wake(&wake);
+                engine.unwatch(&id, url);
+            }
+        }
+    }
+
+    #[test]
+    fn a_failure_already_told_is_not_told_again_after_a_restart() {
+        let dir = tempfile::tempdir().unwrap();
+        let engine = Engine::open(dir.path()).unwrap();
+        let url = "https://github.com/o/r/pull/1";
+        let [one, two] = ["one", "two"].map(|id| ThreadId::from(id.to_owned()));
+        let mut now = open();
+        now.failed = vec!["test".into()];
+        engine.auto_link(&one, url, "");
+        engine.watch_item(&one, url).unwrap();
+        assert!(engine.apply_read(&one, url, open()).is_none());
+        let wake = engine.apply_read(&one, url, now.clone()).unwrap();
+        engine.wake_delivered(&wake).unwrap();
+        drop(engine);
+        let engine = Engine::open(dir.path()).unwrap();
+        // The chat that was told, and one that never was.
+        for id in [&one, &two] {
+            engine.auto_link(id, url, "");
+            engine.watch_item(id, url).unwrap();
+            assert!(engine.apply_read(id, url, open()).is_none());
+            assert_eq!(engine.apply_read(id, url, now.clone()), None);
+        }
+        // What CI auto-fix asks before it sends.
+        assert!(engine.event_claimed("checks:a1:test"));
     }
 }

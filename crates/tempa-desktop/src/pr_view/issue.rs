@@ -13,13 +13,16 @@ use gpui_kit::{
     ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _, Task, Window,
     div, prelude::FluentBuilder as _,
 };
-use tempa_git::{IssueAction, IssueDetail};
+use tempa_git::{IssueAction, IssueDetail, RepoId};
 
 use super::{PrView, PrViewEvent, error_text};
 use crate::motion::Button;
 
 pub(super) struct Pane {
     pub(super) number: u64,
+    /// The repository the issue is of, from the row or link opened or else the first read.
+    /// Every later read and every write names it.
+    repository: Option<RepoId>,
     /// `None` while it is read.
     pub(super) detail: Option<IssueDetail>,
     error: Option<SharedString>,
@@ -52,26 +55,35 @@ impl Pane {
 }
 
 impl PrView {
-    /// Shows issue `number` of the repository on the page.
-    pub(crate) fn show_issue(&mut self, number: u64, window: &mut Window, cx: &mut Context<Self>) {
+    /// Shows issue `number` of `repository`, as the row or link opened names it; without
+    /// one, of the repository on the page.
+    pub(crate) fn show_issue(
+        &mut self,
+        repository: Option<RepoId>,
+        number: u64,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.tab = super::list::ListTab::Issues;
         if !self.issues_loaded && !self.issues_loading {
             self.load_issues(cx);
         }
-        if self
-            .issue
-            .as_ref()
-            .is_some_and(|pane| pane.number == number)
-        {
+        let wanted = |pane: &Pane| {
+            let elsewhere = pane.repository.as_ref().zip(repository.as_ref());
+            pane.number == number && elsewhere.is_none_or(|(held, named)| held.same(named))
+        };
+        if self.issue.as_ref().is_some_and(wanted) {
             return cx.notify();
         }
         // What was typed stays with its issue, as on a pull request.
+        let parked = self.parked_issues.iter().position(wanted);
+        let parked = parked.map(|at| self.parked_issues.remove(at));
         if let Some(pane) = self.issue.take()
             && pane.holds_state(cx)
         {
-            self.parked_issues.insert(pane.number, pane);
+            self.parked_issues.push(pane);
         }
-        if let Some(pane) = self.parked_issues.remove(&number) {
+        if let Some(pane) = parked {
             self.issue = Some(pane);
             return self.change_issue(None, cx);
         }
@@ -82,6 +94,7 @@ impl PrView {
         });
         self.issue = Some(Pane {
             number,
+            repository,
             detail: None,
             error: None,
             comment,
@@ -94,23 +107,29 @@ impl PrView {
     }
 
     /// Asks before the shown issue is closed, as closing a pull request does.
-    fn ask_to_close_issue(&mut self, number: u64, window: &mut Window, cx: &mut Context<Self>) {
+    fn ask_to_close_issue(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(pane) = &self.issue else { return };
+        // Tells this pane from any other, also one of the same number elsewhere.
+        let of = pane.comment.entity_id();
+        let repository = pane.repository.as_ref().map(|repo| repo.path.clone());
+        let description = format!(
+            "{}#{} will be closed.",
+            repository.unwrap_or_default(),
+            pane.number
+        );
         let owner = cx.entity().downgrade();
         crate::motion::alert(window, cx, move |alert, _, _| {
             let owner = owner.clone();
             alert
                 .title("Close this issue?")
-                .description(format!("#{number} will be closed."))
+                .description(description.clone())
                 .confirm()
                 .ok_text("Close")
                 .on_ok(move |_, _, cx| {
                     let _ = owner.update(cx, |this, cx| {
                         // Another issue may be shown by now.
-                        if this
-                            .issue
-                            .as_ref()
-                            .is_some_and(|pane| pane.number == number)
-                        {
+                        let shown = this.issue.as_ref();
+                        if shown.is_some_and(|pane| pane.comment.entity_id() == of) {
                             this.change_issue(Some(IssueAction::Close), cx);
                         }
                     });
@@ -129,34 +148,41 @@ impl PrView {
         pane.busy = true;
         pane.error = None;
         let number = pane.number;
+        let of = pane.comment.entity_id();
+        let known = pane.repository.clone();
         let sent = action.clone();
         pane._task = cx.spawn(async move |this, cx| {
-            let (changed, detail) = cx
+            let (repository, changed, detail) = cx
                 .background_spawn(async move {
-                    let repo = tempa_git::page_repo(&dir)
-                        .map_err(error_text)
-                        .and_then(|repo| {
-                            repo.ok_or("This folder has no GitHub or GitLab remote.".into())
-                        });
-                    let repo = match repo {
+                    // Only the first read of a pane opened without a repository resolves one.
+                    let repository = match known {
+                        Some(repository) => Ok(repository),
+                        None => tempa_git::page_repo(&dir)
+                            .map_err(error_text)
+                            .and_then(|repo| {
+                                repo.ok_or("This folder has no GitHub or GitLab remote.".into())
+                            }),
+                    };
+                    let repo = match repository {
                         Ok(repo) => repo,
-                        Err(error) => return (Err(error.clone()), Err(error)),
+                        Err(error) => return (None, Err(error.clone()), Err(error)),
                     };
                     let changed = sent.map_or(Ok(()), |action| {
                         tempa_git::change_issue(&dir, &repo, number, &action).map_err(error_text)
                     });
                     let detail = tempa_git::issue_detail(&dir, &repo, number).map_err(error_text);
-                    (changed, detail)
+                    (Some(repo), changed, detail)
                 })
                 .await;
             let _ = this.update(cx, move |this, cx| {
                 let done = changed.is_ok() && action.is_some();
                 // Another issue may be shown by now.
-                let shown = this.issue.as_mut().filter(|pane| pane.number == number);
-                let Some(pane) = shown.or_else(|| this.parked_issues.get_mut(&number)) else {
+                let mut panes = this.issue.iter_mut().chain(&mut this.parked_issues);
+                let Some(pane) = panes.find(|pane| pane.comment.entity_id() == of) else {
                     return;
                 };
                 pane.busy = false;
+                pane.repository = pane.repository.take().or(repository);
                 match detail {
                     Ok(detail) => pane.detail = Some(detail),
                     Err(error) => pane.error = Some(error.into()),
@@ -281,7 +307,7 @@ impl PrView {
                     .disabled(busy)
                     .on_click(cx.listener(move |this, _, window, cx| {
                         if action == IssueAction::Close {
-                            this.ask_to_close_issue(number, window, cx)
+                            this.ask_to_close_issue(window, cx)
                         } else {
                             this.change_issue(Some(action.clone()), cx)
                         }
@@ -398,12 +424,12 @@ mod tests {
         let (view, window, _data) = open(cx);
         cx.update_window(window.into(), |_, window, app| {
             view.update(app, |view, cx| {
-                view.show_issue(1, window, cx);
+                view.show_issue(None, 1, window, cx);
                 let comment = view.issue.as_ref().unwrap().comment.clone();
                 comment.update(cx, |state, cx| state.set_value("half", window, cx));
-                view.show_issue(2, window, cx);
+                view.show_issue(None, 2, window, cx);
                 assert!(view.holds_state(cx) && view.has_unsaved_text(cx));
-                view.show_issue(1, window, cx);
+                view.show_issue(None, 1, window, cx);
                 let comment = &view.issue.as_ref().unwrap().comment;
                 assert_eq!(*comment.read(cx).value(), *"half");
             });
@@ -416,12 +442,33 @@ mod tests {
         let (view, window, _data) = open(cx);
         cx.update_window(window.into(), |_, window, app| {
             view.update(app, |view, cx| {
-                view.show_issue(3, window, cx);
+                view.show_issue(None, 3, window, cx);
                 view.issue.as_mut().unwrap().busy = false;
-                view.ask_to_close_issue(3, window, cx);
+                view.ask_to_close_issue(window, cx);
                 assert!(!view.issue.as_ref().unwrap().busy, "nothing is sent yet");
             });
             assert!(window.has_active_dialog(app));
+        })
+        .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn issues_of_one_number_in_two_repositories_keep_their_own_text(cx: &mut TestAppContext) {
+        let (view, window, _data) = open(cx);
+        let repo = |url| tempa_git::repo_of_remote(url).unwrap();
+        let [fork, parent] = ["https://github.com/o/r", "https://github.com/up/r"].map(repo);
+        cx.update_window(window.into(), |_, window, app| {
+            view.update(app, |view, cx| {
+                view.show_issue(Some(fork.clone()), 5, window, cx);
+                let comment = view.issue.as_ref().unwrap().comment.clone();
+                comment.update(cx, |state, cx| state.set_value("for o/r", window, cx));
+                view.show_issue(Some(parent), 5, window, cx);
+                let comment = view.issue.as_ref().unwrap().comment.clone();
+                assert_eq!(*comment.read(cx).value(), *"");
+                view.show_issue(Some(fork), 5, window, cx);
+                let comment = &view.issue.as_ref().unwrap().comment;
+                assert_eq!(*comment.read(cx).value(), *"for o/r");
+            });
         })
         .unwrap();
     }

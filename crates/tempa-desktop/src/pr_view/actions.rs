@@ -197,6 +197,7 @@ impl PrView {
             return None;
         }
         let number = detail.info.number;
+        let repository = detail.repository.clone();
         Some(
             Button::new("pr-checkout")
                 .outline()
@@ -207,7 +208,11 @@ impl PrView {
                 .loading(self.checking_out == Some(number))
                 .disabled(self.busy(cx))
                 .when(!self.compact(), |this| this.label("Check out"))
-                .on_click(cx.listener(move |this, _, _, cx| this.checkout(number, cx)))
+                .on_click(
+                    cx.listener(move |this, _, _, cx| {
+                        this.checkout(repository.clone(), number, cx)
+                    }),
+                )
                 .into_any_element(),
         )
     }
