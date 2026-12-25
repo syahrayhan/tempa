@@ -13,6 +13,8 @@ const FIRST_AFTER: Duration = Duration::from_secs(60);
 /// Folders held for one removal, for git steps and for agents and terminals.
 struct Hold {
     in_use: Vec<PathBuf>,
+    /// The app's set, so that a window that closes meanwhile frees them too.
+    busy: GitBusy,
     taken: Vec<PathBuf>,
     claim: RemovalClaim,
 }
@@ -70,6 +72,7 @@ impl Workspace {
                         let engine = engine.clone();
                         let Hold {
                             in_use,
+                            busy,
                             taken,
                             claim,
                         } = hold;
@@ -86,11 +89,9 @@ impl Workspace {
                             })
                             .await;
                         report = next;
-                        let _ = this.update(cx, |this, cx| {
-                            for dir in &taken {
-                                release_git(&this.git_busy, dir, cx);
-                            }
-                        });
+                        for dir in &taken {
+                            release_git(&busy, dir, cx);
+                        }
                         if let Err(error) = outcome {
                             failed = Some(error);
                             break;
@@ -139,6 +140,7 @@ impl Workspace {
         });
         Some(Hold {
             in_use,
+            busy: self.git_busy.clone(),
             taken,
             claim,
         })
