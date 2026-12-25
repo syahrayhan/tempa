@@ -52,15 +52,15 @@ impl SettingsView {
         let mut rows = vec![
             setting_row(
                 look,
-                "Submodules",
-                Some("How new worktrees fill git submodules. Default follows the repository's tempa.json, then Recursive.".into()),
-                submodules,
-            ),
-            setting_row(
-                look,
                 "Worktree location",
                 Some(format!("{place}. Worktrees that exist stay where they are.").into()),
                 location,
+            ),
+            setting_row(
+                look,
+                "Submodules",
+                Some("How new worktrees fill git submodules. Default follows the repository's tempa.json, then Recursive.".into()),
+                submodules,
             ),
         ];
         if cfg!(target_os = "macos") {

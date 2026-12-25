@@ -47,6 +47,7 @@ pub(super) enum Group {
     Writing,
     Trackers,
     NewWorktrees,
+    Branches,
     Cleanup,
     Updates,
     Activity,
@@ -283,9 +284,10 @@ impl Group {
             ),
             Self::NewWorktrees => (
                 SettingsTab::Worktrees,
-                "New worktrees",
-                "git branch remote origin start",
+                "Creation",
+                "git worktree new worktrees remote origin start",
             ),
+            Self::Branches => (SettingsTab::Worktrees, "Branches", "git worktree branch"),
             Self::Cleanup => (
                 SettingsTab::Worktrees,
                 "Cleanup",
@@ -432,12 +434,12 @@ impl Group {
                 "Follow pull request templates",
             ],
             Self::NewWorktrees => &[
+                "Worktree location",
                 "Start from remote",
                 "Submodules",
-                "Worktree location",
                 "Fast worktree checkout",
-                "Worktree branch naming",
             ],
+            Self::Branches => &["Worktree branch naming"],
             Self::Cleanup => &[
                 "Unused worktrees",
                 "Delete worktrees with deleted threads",
@@ -565,6 +567,7 @@ impl Group {
         Self::Writing,
         Self::Trackers,
         Self::NewWorktrees,
+        Self::Branches,
         Self::Cleanup,
         Self::Updates,
         Self::Activity,
