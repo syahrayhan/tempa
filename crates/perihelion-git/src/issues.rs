@@ -186,17 +186,21 @@ fn github_list_args(
     .into();
     // `gh` takes the order as part of the search.
     let order = if filter.newest { "created" } else { "updated" };
-    args.push(format!(
-        "--search={}",
-        format!("{query} sort:{order}-desc").trim_start()
-    ));
+    // Labels go in the search: `--label` reads its value as CSV, and a comma in it asks for
+    // either of two labels. Quoted and escaped as T3 Code does.
+    let mut search = query.to_owned();
+    for label in &filter.labels {
+        let escaped = label.replace('\\', "\\\\").replace('"', "\\\"");
+        search.push_str(&format!(" label:\"{escaped}\""));
+    }
+    search.push_str(&format!(" sort:{order}-desc"));
+    args.push(format!("--search={}", search.trim_start()));
     // One argument each, so a name never reads as an option.
     match &filter.assignee {
         Some(Assignee::Me) => args.push("--assignee=@me".to_owned()),
         Some(Assignee::Named(name)) => args.push(format!("--assignee={name}")),
         None => {}
     }
-    args.extend(filter.labels.iter().map(|label| format!("--label={label}")));
     args.extend(["-R".to_string(), repo.slug()]);
     args
 }
@@ -621,14 +625,26 @@ mod tests {
         };
         let args = github_list_args(&repo, IssueState::Open, "crash", &filter, 5);
         for wanted in [
-            "--search=crash sort:created-desc",
+            "--search=crash label:\"good first\" sort:created-desc",
             "--assignee=--web",
-            "--label=good first",
         ] {
             assert!(args.iter().any(|arg| arg == wanted), "{args:?}");
         }
         let plain = github_list_args(&repo, IssueState::All, "", &IssueFilter::default(), 5);
         assert!(plain.iter().any(|arg| arg == "--search=sort:updated-desc"));
+    }
+
+    #[test]
+    fn a_label_with_a_quote_or_a_comma_stays_one_label() {
+        let repo = crate::items::repo_of_remote("git@github.com:o/r.git").unwrap();
+        let filter = IssueFilter {
+            labels: vec!["say \"hi\"".into(), "a,b".into(), "c\\d".into()],
+            ..IssueFilter::default()
+        };
+        let args = github_list_args(&repo, IssueState::Open, "", &filter, 5);
+        let wanted = r#"--search=label:"say \"hi\"" label:"a,b" label:"c\\d" sort:updated-desc"#;
+        assert!(args.iter().any(|arg| arg == wanted), "{args:?}");
+        assert!(!args.iter().any(|arg| arg.starts_with("--label")));
     }
 
     #[test]
