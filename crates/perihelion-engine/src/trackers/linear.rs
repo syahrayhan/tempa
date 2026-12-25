@@ -1,10 +1,13 @@
 //! Linear's GraphQL API with a personal API key. A scope is a team key (`ENG`), an
 //! issue key its identifier (`ENG-123`), and a state one of the team's workflow states.
 
-use perihelion_git::{IssueComment, IssueState, ItemRef};
+use perihelion_git::{
+    Assignee, IssueChoices, IssueComment, IssueFilter, IssueReactions, IssueState, ItemRef,
+    NewIssue, Person, Reactable, Reaction, ReactionCount,
+};
 use serde_json::{Value, json};
 
-use super::http::{Auth, send};
+use super::http::{Auth, Refused, request, send};
 use super::{
     TrackerAction, TrackerIssue, TrackerIssueDetail, TrackerKind, TrackerScope, TrackerState, Who,
     text,
@@ -22,6 +25,11 @@ const STATE_ORDER: [&str; 7] = [
     "canceled",
     "duplicate",
 ];
+/// Linear takes the emoji on a write and may answer with its short name.
+const SHORT_NAMES: [&str; 8] = [
+    "+1", "-1", "smile", "tada", "confused", "heart", "rocket", "eyes",
+];
+const REACTIONS: &str = "reactions { id emoji user { id } }";
 const ISSUE: &str = "identifier title url state { name type } labels { nodes { name } }";
 
 fn call(key: &str, query: &str, variables: Value) -> Result<Value, String> {
@@ -30,6 +38,112 @@ fn call(key: &str, query: &str, variables: Value) -> Result<Value, String> {
     match reply["data"].take() {
         Value::Null => Err("Linear returned a reply Perihelion couldn't read.".to_owned()),
         data => Ok(data),
+    }
+}
+
+/// A team's id with the labels (the workspace's too) and members it offers.
+struct Team {
+    id: String,
+    labels: Vec<(String, String)>,
+    members: Vec<Value>,
+}
+
+fn team(key: &str, team: &str) -> Result<Team, String> {
+    let data = call(
+        key,
+        "query($key: String!) { teams(first: 1, filter: { key: { eq: $key } }) { nodes { id \
+         labels(first: 250) { nodes { id name } } \
+         members(first: 250) { nodes { id displayName email } } } } \
+         issueLabels(first: 250, filter: { team: { null: true } }) { nodes { id name } } }",
+        json!({ "key": team }),
+    )?;
+    let found = nodes(&data["teams"])
+        .next()
+        .ok_or_else(|| format!("No Linear team has the key {team}."))?;
+    Ok(Team {
+        id: text(found, "id"),
+        labels: nodes(&found["labels"])
+            .chain(nodes(&data["issueLabels"]))
+            .map(|label| (text(label, "id"), text(label, "name")))
+            .collect(),
+        members: nodes(&found["members"]).cloned().collect(),
+    })
+}
+
+pub(super) fn choices(key: &str, scope: &str) -> Result<IssueChoices, String> {
+    let team = team(key, scope)?;
+    Ok(IssueChoices {
+        labels: team.labels.into_iter().map(|(_, name)| name).collect(),
+        people: team
+            .members
+            .iter()
+            .map(|who| Person {
+                id: text(who, "id"),
+                name: text(who, "displayName"),
+            })
+            .collect(),
+    })
+}
+
+/// The mutation's variables for `issue` in the team `scope`, or why nothing can be filed.
+pub(super) fn new_issue(key: &str, scope: &str, issue: &NewIssue) -> Result<Value, String> {
+    variables(&team(key, scope)?, issue)
+}
+
+fn variables(team: &Team, issue: &NewIssue) -> Result<Value, String> {
+    let labels = issue
+        .labels
+        .iter()
+        .map(|name| {
+            let name = name.trim();
+            team.labels
+                .iter()
+                .find(|(_, each)| each.eq_ignore_ascii_case(name))
+                .map(|(id, _)| id.clone())
+                .ok_or_else(|| format!("Linear has no label named \"{name}\" for this team."))
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    let mut input = json!({ "teamId": team.id, "title": issue.title,
+        "description": issue.body, "labelIds": labels });
+    match issue.assignees.as_slice() {
+        [] => {}
+        [named] => {
+            let member = team
+                .members
+                .iter()
+                .find(|who| {
+                    who["id"] == named.as_str()
+                        || ["email", "displayName"]
+                            .iter()
+                            .any(|field| text(who, field).eq_ignore_ascii_case(named))
+                })
+                .ok_or_else(|| format!("\"{named}\" is not a member of this Linear team."))?;
+            input["assigneeId"] = member["id"].clone();
+        }
+        _ => return Err("A Linear issue has one assignee at most.".to_owned()),
+    }
+    Ok(json!({ "input": input }))
+}
+
+/// The key and address of the filed issue.
+pub(super) fn create(key: &str, variables: &Value) -> Result<(String, String), Refused> {
+    let body = json!({
+        "query": "mutation($input: IssueCreateInput!) { issueCreate(input: $input) { success issue { identifier url } } }",
+        "variables": variables,
+    });
+    let reply = request("Linear", "POST", ENDPOINT, &Auth::Key(key), Some(&body))?;
+    let made = &reply["data"]["issueCreate"];
+    let issue = &made["issue"];
+    match (made["success"] == true, text(issue, "identifier")) {
+        (true, key) if !key.is_empty() => Ok((key, text(issue, "url"))),
+        // A plain "no" files nothing; an answer without the issue says nothing either way.
+        _ if made["success"] == false => Err(Refused {
+            status: 200,
+            message: "Linear did not file the issue.".to_owned(),
+        }),
+        _ => Err("Linear returned a reply Perihelion couldn't read."
+            .to_owned()
+            .into()),
     }
 }
 
@@ -86,8 +200,23 @@ fn issue_from(account: &str, value: &Value) -> TrackerIssue {
     }
 }
 
-fn filter(teams: &[String], state: IssueState, query: &str) -> Value {
+fn filter(teams: &[String], state: IssueState, query: &str, more: &IssueFilter) -> Value {
     let mut filter = json!({ "team": { "key": { "in": teams } } });
+    match &more.assignee {
+        Some(Assignee::Me) => filter["assignee"] = json!({ "isMe": { "eq": true } }),
+        Some(Assignee::Named(name)) => {
+            filter["assignee"] = json!({ "displayName": { "eqIgnoreCase": name } });
+        }
+        None => {}
+    }
+    if !more.labels.is_empty() {
+        let all: Vec<Value> = more
+            .labels
+            .iter()
+            .map(|name| json!({ "labels": { "some": { "name": { "eqIgnoreCase": name } } } }))
+            .collect();
+        filter["and"] = json!(all);
+    }
     match state {
         IssueState::Open => filter["state"] = json!({ "type": { "nin": CLOSED } }),
         IssueState::Closed => filter["state"] = json!({ "type": { "in": CLOSED } }),
@@ -114,15 +243,21 @@ pub(super) fn list(
     teams: &[String],
     state: IssueState,
     query: &str,
+    more: &IssueFilter,
     limit: usize,
 ) -> Result<Vec<TrackerIssue>, String> {
+    let order = if more.newest {
+        "createdAt"
+    } else {
+        "updatedAt"
+    };
     let data = call(
         key,
         &format!(
             "query($first: Int!, $filter: IssueFilter!) {{ \
-             issues(first: $first, filter: $filter, orderBy: updatedAt) {{ nodes {{ {ISSUE} }} }} }}"
+             issues(first: $first, filter: $filter, orderBy: {order}) {{ nodes {{ {ISSUE} }} }} }}"
         ),
-        json!({ "first": limit.min(100), "filter": filter(teams, state, query) }),
+        json!({ "first": limit.min(100), "filter": filter(teams, state, query, more) }),
     )?;
     Ok(nodes(&data["issues"])
         .map(|value| issue_from(account, value))
@@ -136,12 +271,116 @@ pub(super) fn detail(key: &str, account: &str, issue: &str) -> Result<TrackerIss
             "query($id: String!) {{ issue(id: $id) {{ {ISSUE} description \
              creator {{ displayName }} botActor {{ name }} \
              team {{ states(first: 100) {{ nodes {{ id name type position }} }} }} \
-             comments(first: 100) {{ nodes {{ body createdAt user {{ displayName }} botActor {{ name }} }} }} \
-             attachments(first: 50) {{ nodes {{ url title }} }} }} }}"
+             comments(first: 100) {{ nodes {{ id body createdAt user {{ displayName }} botActor {{ name }} {REACTIONS} }} }} \
+             attachments(first: 50) {{ nodes {{ url title }} }} {REACTIONS} }} viewer {{ id }} }}"
         ),
         json!({ "id": issue }),
     )?;
-    detail_from(account, &data["issue"])
+    let mut detail = detail_from(account, &data["issue"])?;
+    detail.reactions = Some(reactions_from(&data));
+    Ok(detail)
+}
+
+fn content_of(emoji: &str) -> Option<Reaction> {
+    Reaction::ALL
+        .into_iter()
+        .zip(SHORT_NAMES)
+        .find(|(content, short)| emoji == *short || emoji == content.emoji())
+        .map(|(content, _)| content)
+}
+
+fn counted(subject: &Value, viewer: &str) -> Reactable {
+    let mut reactions: Vec<ReactionCount> = Vec::new();
+    for each in subject["reactions"].as_array().into_iter().flatten() {
+        let Some(content) = content_of(&text(each, "emoji")) else {
+            continue;
+        };
+        let mine = !viewer.is_empty() && each["user"]["id"] == viewer;
+        match reactions.iter_mut().find(|held| held.content == content) {
+            Some(held) => {
+                held.count += 1;
+                held.mine |= mine;
+            }
+            None => reactions.push(ReactionCount {
+                content,
+                count: 1,
+                mine,
+            }),
+        }
+    }
+    Reactable {
+        id: text(subject, "id"),
+        reactions,
+    }
+}
+
+fn reactions_from(data: &Value) -> IssueReactions {
+    let viewer = text(&data["viewer"], "id");
+    let issue = &data["issue"];
+    IssueReactions {
+        issue: counted(issue, &viewer),
+        comments: nodes(&issue["comments"])
+            .map(|comment| (text(comment, "id"), counted(comment, &viewer)))
+            .collect(),
+    }
+}
+
+/// Adds or removes the key owner's reaction. The comment is looked for on the issue, so
+/// no other issue's is touched.
+fn react(
+    key: &str,
+    issue: &str,
+    comment: Option<&str>,
+    content: Reaction,
+    on: bool,
+) -> Result<(), String> {
+    let data = call(
+        key,
+        &format!(
+            "query($id: String!) {{ issue(id: $id) {{ id {REACTIONS} \
+             comments(first: 100) {{ nodes {{ id {REACTIONS} }} }} }} viewer {{ id }} }}"
+        ),
+        json!({ "id": issue }),
+    )?;
+    let (subject, field) = match comment {
+        None => (&data["issue"], "issueId"),
+        Some(wanted) => (
+            nodes(&data["issue"]["comments"])
+                .find(|each| each["id"] == wanted)
+                .ok_or("That comment is not on this issue.")?,
+            "commentId",
+        ),
+    };
+    let viewer = &data["viewer"]["id"];
+    let mine = subject["reactions"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|each| {
+            each["user"]["id"] == *viewer && content_of(&text(each, "emoji")) == Some(content)
+        });
+    match (on, mine) {
+        (true, None) => {
+            let mut input = json!({ "emoji": content.emoji() });
+            input[field] = subject["id"].clone();
+            let data = call(
+                key,
+                "mutation($input: ReactionCreateInput!) { reactionCreate(input: $input) { success } }",
+                json!({ "input": input }),
+            )?;
+            applied(&data, "reactionCreate")
+        }
+        (false, Some(mine)) => {
+            let data = call(
+                key,
+                "mutation($id: String!) { reactionDelete(id: $id) { success } }",
+                json!({ "id": mine["id"] }),
+            )?;
+            applied(&data, "reactionDelete")
+        }
+        // Already as asked.
+        _ => Ok(()),
+    }
 }
 
 fn author(value: &Value, user: &str) -> String {
@@ -158,6 +397,7 @@ fn detail_from(account: &str, value: &Value) -> Result<TrackerIssueDetail, Strin
     }
     let mut comments: Vec<IssueComment> = nodes(&value["comments"])
         .map(|comment| IssueComment {
+            id: text(comment, "id"),
             author: author(comment, "user"),
             body: text(comment, "body"),
             at: text(comment, "createdAt"),
@@ -194,6 +434,7 @@ fn detail_from(account: &str, value: &Value) -> Result<TrackerIssueDetail, Strin
             .filter(|(_, url)| ItemRef::parse(url).is_some_and(|item| !item.issue))
             .collect(),
         internal_notes: false,
+        reactions: None,
         info,
     })
 }
@@ -250,6 +491,11 @@ pub(super) fn change(key: &str, issue: &str, action: &TrackerAction) -> Result<(
             update(Value::Object(input))
         }
         TrackerAction::SetState(state) => update(json!({ "stateId": state })),
+        TrackerAction::React {
+            comment,
+            content,
+            on,
+        } => react(key, issue, comment.as_deref(), *content, *on),
     }
 }
 
@@ -290,11 +536,23 @@ mod tests {
 
     #[test]
     fn the_filter_names_the_teams_the_state_and_the_search() {
-        let open = filter(&["ENG".into()], IssueState::Open, "ENG-12");
+        let plain = IssueFilter::default();
+        let open = filter(&["ENG".into()], IssueState::Open, "ENG-12", &plain);
         assert_eq!(open["team"]["key"]["in"], json!(["ENG"]));
         assert_eq!(open["state"]["type"]["nin"], json!(CLOSED));
         assert_eq!(open["or"][2]["number"]["eq"], 12);
-        let all = filter(&["ENG".into()], IssueState::All, "");
+        let all = filter(&["ENG".into()], IssueState::All, "", &plain);
         assert!(all.get("state").is_none() && all.get("or").is_none());
+        let mine = IssueFilter {
+            assignee: Some(Assignee::Me),
+            labels: vec!["bug".into()],
+            newest: false,
+        };
+        let mine = filter(&["ENG".into()], IssueState::Open, "", &mine);
+        assert_eq!(mine["assignee"]["isMe"]["eq"], true);
+        assert_eq!(
+            mine["and"][0]["labels"]["some"]["name"]["eqIgnoreCase"],
+            "bug"
+        );
     }
 }

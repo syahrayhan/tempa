@@ -7,7 +7,6 @@ use gpui_kit::component::{
     ActiveTheme as _, Selectable as _, Sizable as _, StyledExt as _,
     button::ButtonVariants as _,
     h_flex,
-    input::Input,
     list::ListItem,
     resizable::{h_resizable, resizable_panel},
     spinner::Spinner,
@@ -19,7 +18,7 @@ use gpui_kit::{
     div, prelude::FluentBuilder as _, px,
 };
 use perihelion_engine::{PrListFilter, PrListState};
-use perihelion_git::{IssueState, ItemRef, PrHost, PullRequestInfo, RepoId, StackPlace};
+use perihelion_git::{ItemRef, PrHost, PullRequestInfo, RepoId, StackPlace};
 
 use super::{PrTarget, PrView, PrViewEvent, error_text, host_supported};
 use crate::motion::Button;
@@ -123,20 +122,28 @@ impl PrView {
     }
 
     pub(super) fn load_issues(&mut self, cx: &mut Context<Self>) {
+        self.load_issue_choices(cx);
         self.issues_revision += 1;
         let revision = self.issues_revision;
         self.issues_loading = true;
         let dir = self.worktree.clone();
         let state = self.issue_state;
+        let filter = self.issue_filter.of.clone();
         let query = self.issue_search.read(cx).value().to_string();
         // Read apart, so a tracker that hangs holds back none of the repository's issues.
         if let Some(project) = self.tracked.project.clone() {
             self.tracked.loading = true;
-            let (engine, query) = (self.engine.clone(), query.clone());
+            let (engine, query, filter) = (self.engine.clone(), query.clone(), filter.clone());
+            #[cfg(test)]
+            let hold = self.tracked.hold;
             cx.spawn(async move |this, cx| {
                 let tracked = cx
                     .background_spawn(async move {
-                        engine.tracker_issues(&project, state, &query, ISSUE_LIMIT)
+                        #[cfg(test)]
+                        if hold {
+                            std::future::pending::<()>().await;
+                        }
+                        engine.tracker_issues(&project, state, &query, &filter, ISSUE_LIMIT)
                     })
                     .await;
                 let _ = this.update(cx, |this, cx| {
@@ -159,7 +166,7 @@ impl PrView {
         self._issues_task = cx.spawn(async move |this, cx| {
             let result = cx
                 .background_spawn(async move {
-                    perihelion_git::list_issues(&dir, state, &query, ISSUE_LIMIT)
+                    perihelion_git::list_issues(&dir, state, &query, &filter, ISSUE_LIMIT)
                         .map_err(error_text)
                 })
                 .await;
@@ -322,33 +329,6 @@ impl PrView {
                 ListTab::Issues => self.issue_filters(cx),
             })
             .child(div().flex_1().min_h_0().child(body))
-            .into_any_element()
-    }
-
-    fn issue_filters(&self, cx: &mut Context<Self>) -> AnyElement {
-        let states = [
-            ("issue-state-open", "Open", IssueState::Open),
-            ("issue-state-closed", "Closed", IssueState::Closed),
-            ("issue-state-all", "All", IssueState::All),
-        ];
-        v_flex()
-            .flex_none()
-            .px_3()
-            .py_2()
-            .gap_1p5()
-            .child(Input::new(&self.issue_search).id("issue-search"))
-            .child(h_flex().gap_1().children(states.map(|(id, label, state)| {
-                Button::new(id)
-                    .ghost()
-                    .xsmall()
-                    .label(label)
-                    .accessibility_label(format!("{label} issues"))
-                    .selected(self.issue_state == state)
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.issue_state = state;
-                        this.load_issues(cx);
-                    }))
-            })))
             .into_any_element()
     }
 
@@ -673,7 +653,53 @@ fn badge(text: &str, fg: Hsla, bg: Hsla) -> AnyElement {
 
 #[cfg(test)]
 mod tests {
+    use super::super::tests::open;
     use super::*;
+    use gpui_kit::TestAppContext;
+    use perihelion_core::ProjectId;
+    use perihelion_git::IssueState;
+
+    #[gpui_kit::test]
+    fn the_repositorys_issues_do_not_wait_for_a_tracker(cx: &mut TestAppContext) {
+        let (view, _window, _data) = open(cx);
+        view.update(cx, |view, cx| {
+            view.set_project(ProjectId::from("p"));
+            view.tracked.hold = true;
+            view.load_issues(cx);
+        });
+        cx.run_until_parked();
+        view.update(cx, |view, _| {
+            assert!(view.issues_loaded && !view.issues_loading);
+            assert!(view.tracked.loading);
+        });
+    }
+
+    #[gpui_kit::test]
+    fn another_state_starts_without_the_rows_of_the_last(cx: &mut TestAppContext) {
+        let (view, _window, _data) = open(cx);
+        view.update(cx, |view, cx| {
+            view.issues = vec![perihelion_git::IssueInfo {
+                host: PrHost::GitHub,
+                number: 1,
+                title: "Old".into(),
+                url: String::new(),
+                labels: Vec::new(),
+                body: String::new(),
+            }];
+            view.tracked.issues = vec![perihelion_engine::TrackerIssue {
+                kind: perihelion_engine::TrackerKind::Linear,
+                account: "a".into(),
+                key: "ENG-1".into(),
+                title: "Old".into(),
+                url: String::new(),
+                labels: Vec::new(),
+                state: "Todo".into(),
+                closed: false,
+            }];
+            view.narrow_issues(cx, |view| view.issue_state = IssueState::Closed);
+            assert!(view.issues.is_empty() && view.tracked.issues.is_empty());
+        });
+    }
 
     #[test]
     fn host_labels_and_support() {
