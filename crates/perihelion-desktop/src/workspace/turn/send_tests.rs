@@ -156,6 +156,8 @@ fn working_where_mod_enter_sends(cx: &mut TestAppContext) -> Fake {
     fake.how("hang");
     fake.act(cx, |ws, _, cx| {
         ws.settings.send_shortcut = SendShortcut::CmdEnter;
+        // So Shift, which does the other one, steers.
+        ws.settings.queue_follow_ups = true;
         ws.composer
             .update(cx, |state, cx| state.set_submit_on_enter(false, cx));
     });

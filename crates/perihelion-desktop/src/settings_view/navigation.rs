@@ -171,7 +171,7 @@ impl Group {
             Self::FollowUps => (
                 SettingsTab::Chat,
                 "Follow-ups",
-                "queue follow-ups steer busy",
+                "queue follow-ups steer busy running",
             ),
             Self::OpeningThreads => (
                 SettingsTab::Chat,
@@ -473,7 +473,7 @@ impl Group {
                 "Resize image attachments",
                 "Show skills in slash menu",
             ],
-            Self::FollowUps => &["Queue follow-ups"],
+            Self::FollowUps => &["Follow-up behavior"],
             Self::OpeningThreads => &["Open threads at your last message"],
             Self::ChatActivity => &["Tool calls in chat"],
             Self::ScreenReader => &["Screen reader announcements", "Screen reader window title"],
@@ -812,7 +812,7 @@ impl Group {
                 resize_image_attachments => "Resize image attachments",
                 show_skills_in_slash_menu => "Show skills in slash menu",
             },
-            Self::FollowUps => restore! { queue_follow_ups => "Queue follow-ups" },
+            Self::FollowUps => restore! { queue_follow_ups => "Follow-up behavior" },
             Self::OpeningThreads => restore! {
                 open_threads_at_last_message => "Open threads at your last message",
             },

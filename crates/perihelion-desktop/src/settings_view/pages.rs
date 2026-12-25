@@ -414,14 +414,26 @@ impl SettingsView {
                 cx,
             ));
         }
-        let follow_ups = vec![self.switch_row(
-            &look,
-            "queue",
-            "Queue follow-ups",
-            "Hold messages sent while the agent is busy.",
+        let behavior = self.segmented(
+            "follow-up-behavior",
+            "Follow-up behavior",
+            &[("Queue", true), ("Steer", false)],
             s.queue_follow_ups,
-            |s, v| s.queue_follow_ups = v,
+            |this, v, _, cx| this.set(cx, |s| s.queue_follow_ups = v),
             cx,
+        );
+        // The chord that does the other one, as the send shortcut leaves it.
+        let other = match (s.send_shortcut, cfg!(target_os = "macos")) {
+            (SendShortcut::Enter, true) => "⌘ + Enter",
+            (SendShortcut::Enter, false) => "Ctrl + Enter",
+            (SendShortcut::CmdEnter, true) => "⌘ + Shift + Enter",
+            (SendShortcut::CmdEnter, false) => "Ctrl + Shift + Enter",
+        };
+        let follow_ups = vec![setting_row(
+            &look,
+            "Follow-up behavior",
+            Some(format!("Queue follow-ups while the agent runs or steer the current run. Press {other} to do the opposite for one message.").into()),
+            behavior,
         )];
         let calls = ToolCallVisibility::ALL.map(|mode| (mode.label(), mode));
         let calls = self.segmented(

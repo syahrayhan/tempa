@@ -152,6 +152,7 @@ impl FollowUpQueue {
         self.paused.contains(thread_id)
     }
 
+    #[cfg(test)]
     pub fn clear(&mut self) {
         self.items.clear();
         self.paused.clear();
