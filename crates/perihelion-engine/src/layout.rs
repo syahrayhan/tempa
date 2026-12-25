@@ -572,7 +572,13 @@ impl Engine {
         .map(|(name, value)| (format!("PERIHELION_{name}"), value))
         .collect();
         let ran = run(&removal.command, Path::new(&project.root_path), &env);
-        let told = put_back(&tips);
+        let mut told = put_back(&tips);
+        if let Err(error) = &ran {
+            told.push(format!(
+                "{error}\nWhat it did not take is still in {}.",
+                root.display()
+            ));
+        }
         if !told.is_empty() {
             self.warn_worktree(main, told.join(" "));
         }

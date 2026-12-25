@@ -16,8 +16,10 @@ const RUN_TAB: &str = "Run";
 /// How much of the commands on the approval card has been on screen.
 #[derive(Default)]
 pub(super) struct ScriptsRead {
-    /// The fingerprint whose commands' end has been seen.
-    seen: Option<String>,
+    /// The fingerprint of the commands on the card, and whether their end has
+    /// been seen.
+    shown: Option<String>,
+    seen: bool,
     /// Lines below what shows now.
     more: usize,
     scroll: ScrollHandle,
@@ -204,7 +206,8 @@ impl Workspace {
             return None;
         }
         let palette = theme::palette(cx);
-        let read = self.scripts_read.seen.as_ref() == Some(&scripts.fingerprint);
+        let read = self.scripts_read.seen
+            && self.scripts_read.shown.as_ref() == Some(&scripts.fingerprint);
         let more = self.scripts_read.more;
         // Allowing is allowing these exact strings, so they show whole, and
         // the end has to have been on screen.
@@ -337,11 +340,15 @@ impl Workspace {
     /// The approval card was drawn with `more` lines still below.
     fn scripts_shown(&mut self, fingerprint: String, more: usize, cx: &mut Context<Self>) {
         let read = &mut self.scripts_read;
-        let newly = more == 0 && read.seen.as_ref() != Some(&fingerprint);
-        if newly {
-            read.seen = Some(fingerprint);
+        if read.shown.as_ref() != Some(&fingerprint) {
+            // Other commands than before are read from their top.
+            read.scroll.set_offset(Default::default());
+            (read.shown, read.seen) = (Some(fingerprint), false);
+            return cx.notify();
         }
+        let newly = more == 0 && !read.seen;
         if newly || read.more != more {
+            read.seen |= newly;
             read.more = more;
             cx.notify();
         }
@@ -716,17 +723,26 @@ mod tests {
             }
         };
         draw(cx);
-        cx.update_window(frame, |_, window, app| {
-            assert_eq!(window.find("scripts-allow").disabled(), Some(true));
-            assert!(window.try_find("scripts-more").is_some());
-            window.scroll(
-                "scripts-listed",
-                ScrollDelta::Pixels(point(px(0.), px(-9000.))),
-                app,
-            );
-        })
-        .unwrap();
+        let read_all = |cx: &mut TestAppContext| {
+            cx.update_window(frame, |_, window, app| {
+                assert_eq!(window.find("scripts-allow").disabled(), Some(true));
+                assert!(window.try_find("scripts-more").is_some());
+                window.scroll(
+                    "scripts-listed",
+                    ScrollDelta::Pixels(point(px(0.), px(-9000.))),
+                    app,
+                );
+            })
+            .unwrap();
+            draw(cx);
+        };
+        read_all(cx);
+        // The first command changes under the card: it starts at the top again.
+        let changed = config.to_string().replacen("echo 0", "curl x", 1);
+        std::fs::write(folder.path().join("perihelion.json"), changed).unwrap();
+        cx.update(|app| owner.update(app, |view, cx| view.load_scripts(cx)));
         draw(cx);
+        read_all(cx);
         cx.update_window(frame, |_, window, app| {
             assert!(window.try_find("scripts-more").is_none());
             window.click("scripts-allow", app);

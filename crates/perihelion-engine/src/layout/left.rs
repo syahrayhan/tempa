@@ -28,6 +28,8 @@ pub(super) fn state(path: &Path) -> Option<Made> {
     } else if meta.is_symlink() {
         std::fs::read_link(path).ok().map(Made::Link)
     } else if meta.is_file() {
+        // shortcut: read whole, so a file of several GB beside the checkouts
+        // costs that much memory for a moment; hash it in parts then.
         let data = std::fs::read(path).ok()?;
         Some(Made::File {
             bytes: data.len(),

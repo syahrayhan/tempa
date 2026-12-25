@@ -265,7 +265,13 @@ fn remove_does_not_take_the_commits_only_a_branch_holds() {
         assert_eq!(git(&f.app, &["rev-parse", &name]), tip);
         let told = f.engine.take_worktree_warning(&main);
         match taken {
-            true => assert!(told.unwrap().contains(&name)),
+            true => {
+                let told = told.unwrap();
+                assert!(
+                    told.contains(&name) && told.contains("exit code 1"),
+                    "{told}"
+                );
+            }
             false => assert_eq!(told, None),
         }
         // A branch whose commits are on main may go.
