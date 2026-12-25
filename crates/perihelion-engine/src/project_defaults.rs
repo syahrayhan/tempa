@@ -31,6 +31,8 @@ pub struct ProjectDefaults {
     pub start_from_remote: Option<bool>,
     /// The project's own worktree cleanup; None follows Settings.
     pub cleanup: Option<crate::ProjectCleanup>,
+    /// Whether the default branch is pulled by itself; None follows Settings.
+    pub auto_pull: Option<bool>,
     /// Providers no new turn of this project starts on.
     pub disabled_providers: Vec<String>,
 }

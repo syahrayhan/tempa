@@ -232,6 +232,25 @@ impl Editor {
                 .map(|_| (|d: &mut ProjectDefaults| d.cleanup = None) as fn(&mut _)),
             apply: |d, value| d.cleanup = value,
         };
+        let from = on_off(inherited.auto_pull);
+        let auto_pull = Choice {
+            id: "project-auto-pull",
+            title: "Automatically pull",
+            note: format!(
+                "Keeps this project's default branch current when the checkout has no local changes or commits. {}",
+                source_note(draft.auto_pull, from, Source::Settings.label())
+            ),
+            options: vec![
+                (format!("Inherit ({from})"), None),
+                ("On".into(), Some(true)),
+                ("Off".into(), Some(false)),
+            ],
+            current: draft.auto_pull,
+            reset: draft
+                .auto_pull
+                .map(|_| (|d: &mut ProjectDefaults| d.auto_pull = None) as fn(&mut _)),
+            apply: |d, value| d.auto_pull = value,
+        };
         let mut rows = vec![
             choice(new_threads, cx),
             choice(start_from_remote, cx),
@@ -241,6 +260,7 @@ impl Editor {
         if let Some(ProjectCleanup::Custom(rules)) = draft.cleanup {
             rows.extend(cleanup_rows(rules, cx));
         }
+        rows.push(choice(auto_pull, cx));
 
         let mut providers: Vec<(String, String)> = Vec::new();
         for agent in agents {

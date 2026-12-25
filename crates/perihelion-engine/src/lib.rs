@@ -34,6 +34,7 @@
 mod accounts;
 mod agent_browser;
 mod agent_requests;
+mod auto_pull;
 mod background;
 mod bridge;
 mod browser;

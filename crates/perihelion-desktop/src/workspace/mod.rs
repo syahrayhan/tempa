@@ -742,6 +742,7 @@ mod agent_images;
 mod agent_requests;
 mod archive;
 mod at_mentions;
+mod auto_pull;
 mod background;
 mod background_activity;
 pub(crate) use background_activity::background_work;
@@ -1364,6 +1365,7 @@ impl Workspace {
         this.start_snooze_watch(window, cx);
         this.start_keep_awake(cx);
         this.start_provider_health(cx);
+        this.start_auto_pull(cx);
         this.start_cleanup(cx);
         this.ensure_model_list(cx);
         this.watch_updates(cx);

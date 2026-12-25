@@ -775,6 +775,9 @@ pub struct AppSettings {
     pub add_project_base: String,
     /// Clones go to `<host>/<owner>/<repo>` under it, like ghq.
     pub clone_into_host_folders: bool,
+    /// Keep a clean default branch current after a fetch; a project may say
+    /// otherwise.
+    pub auto_pull: bool,
     /// Collect running chats in a "Working" section of the sidebar.
     pub working_section: bool,
     /// List chats under collapsible project folders instead of one flat list.
@@ -949,6 +952,7 @@ impl Default for AppSettings {
             settle_keep_pr: false,
             add_project_base: String::new(),
             clone_into_host_folders: false,
+            auto_pull: false,
             working_section: true,
             project_folders: false,
             start_worktree_from_remote: false,

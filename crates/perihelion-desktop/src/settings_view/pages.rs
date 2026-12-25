@@ -729,8 +729,18 @@ impl SettingsView {
             |s, v| s.remove_agent_credits_on_merge = v,
             cx,
         ));
+        let repositories = vec![self.switch_row(
+            &look,
+            "auto-pull",
+            "Automatically pull",
+            "Keeps the default branch current when the checkout has no local changes or commits. Projects can override it.",
+            self.settings.auto_pull,
+            |s, v| s.auto_pull = v,
+            cx,
+        )];
         vec![
             self.section(&look, Group::Git, tools),
+            self.section(&look, Group::Repositories, repositories),
             self.section(&look, Group::Writing, writing),
             (Group::Trackers, self.trackers_section(&look, cx)),
         ]

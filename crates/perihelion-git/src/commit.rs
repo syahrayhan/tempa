@@ -6,6 +6,7 @@ use crate::git::{
     Git, NETWORK_TIMEOUT, TempIndex, absolute, head_branch, head_sha, head_tree, index_entries,
     uncancellable,
 };
+use crate::repo::Repo;
 use crate::{Error, Result};
 
 /// Stages everything (`git add -A`) and commits it, returning the new commit's SHA.
@@ -305,6 +306,57 @@ pub fn fetch_origin(dir: &Path) -> Result<()> {
         .timeout(NETWORK_TIMEOUT)
         .run()?;
     Ok(())
+}
+
+/// Fast-forwards the default branch checked out at `dir` to what was fetched.
+/// `false` when it is left alone: another branch or none, no upstream, nothing
+/// new, commits of its own, or any change in the checkout. Never merges,
+/// rebases, stashes or runs a hook.
+pub fn auto_pull(dir: &Path) -> Result<bool> {
+    let dir = absolute(dir)?;
+    let repo = Repo::discover(&dir)?;
+    let Some(branch) = repo.current_branch()? else {
+        return Ok(false);
+    };
+    if branch != repo.default_branch()? {
+        return Ok(false);
+    }
+    let changes = Git::new(&dir, ["status", "--porcelain", "--untracked-files=normal"]).run()?;
+    if !changes.stdout.is_empty() {
+        return Ok(false);
+    }
+    // Exit 128: the branch tracks nothing.
+    let counts = Git::new(
+        &dir,
+        ["rev-list", "--left-right", "--count", "HEAD...@{upstream}"],
+    )
+    .allow_exit(128)
+    .run()?;
+    let counts = counts.text();
+    let mut counts = counts.split_whitespace();
+    let (Some("0"), Some(behind)) = (counts.next(), counts.next()) else {
+        return Ok(false);
+    };
+    if behind == "0" {
+        return Ok(false);
+    }
+    // No hooks: what was just fetched would run unasked.
+    Git::new(
+        &dir,
+        [
+            "-c",
+            "core.hooksPath=/dev/null",
+            "-c",
+            "merge.autostash=false",
+            "merge",
+            "--ff-only",
+            "--no-overwrite-ignore",
+            "--quiet",
+            "@{upstream}",
+        ],
+    )
+    .run()?;
+    Ok(true)
 }
 
 #[cfg(all(test, unix))]

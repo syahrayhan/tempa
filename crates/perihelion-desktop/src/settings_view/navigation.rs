@@ -53,6 +53,7 @@ pub(super) enum Group {
     ScheduledTasks,
     Workflows,
     Git,
+    Repositories,
     Writing,
     Trackers,
     NewWorktrees,
@@ -326,6 +327,11 @@ impl Group {
                 "Command line tools",
                 "CLI git gh glab github gitlab installed missing",
             ),
+            Self::Repositories => (
+                SettingsTab::SourceControl,
+                "Repositories",
+                "automatically pull default branch fast forward merge squash rebase method pull request",
+            ),
             Self::Writing => (
                 SettingsTab::SourceControl,
                 "Commits & pull requests",
@@ -523,6 +529,7 @@ impl Group {
             Self::Wifi => &["Pair", "Connect"],
             Self::Titles => &["Text generation model", "Thread title instructions"],
             Self::Trackers => &["Linear", "Jira Cloud"],
+            Self::Repositories => &["Automatically pull"],
             Self::Writing => &[
                 "Source control writer model",
                 "Commit and pull request writing",
@@ -673,6 +680,7 @@ impl Group {
         Self::ScheduledTasks,
         Self::Workflows,
         Self::Git,
+        Self::Repositories,
         Self::Writing,
         Self::Trackers,
         Self::NewWorktrees,
@@ -820,6 +828,7 @@ impl Group {
                 streaming_mode => "Response streaming",
                 suggest_next_prompt => "Suggest next prompt",
             },
+            Self::Repositories => restore! { auto_pull => "Automatically pull" },
             Self::Writing => restore! {
                 remove_agent_credits_on_merge => "Remove agent credits when merging",
             },

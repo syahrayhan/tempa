@@ -91,6 +91,7 @@ pub struct InheritedDefaults {
     pub new_worktree: Resolved<bool>,
     pub submodules: Resolved<Submodules>,
     pub start_from_remote: Resolved<bool>,
+    pub auto_pull: bool,
 }
 
 /// The first level that says anything.
@@ -145,6 +146,7 @@ impl Engine {
                 None,
                 false,
             ),
+            auto_pull: settings.auto_pull,
         })
     }
 

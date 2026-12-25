@@ -68,8 +68,8 @@ pub use clone::{
     parse_clone_url, without_credentials,
 };
 pub use commit::{
-    commit_all, commit_staged, commit_subjects_since, commits_ahead_of_upstream, discard_file,
-    fetch_origin, push_branch, stage_file, unstage_file,
+    auto_pull, commit_all, commit_staged, commit_subjects_since, commits_ahead_of_upstream,
+    discard_file, fetch_origin, push_branch, stage_file, unstage_file,
 };
 pub use error::{Error, Result};
 pub use feedback::{FeedbackItem, FeedbackKind, parse_github_feedback, pr_feedback};
