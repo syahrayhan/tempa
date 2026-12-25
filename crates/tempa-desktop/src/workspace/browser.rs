@@ -46,6 +46,8 @@ impl Workspace {
                         }
                     }
                     BrowserEvent::SendToChat(text) => this.append_to_composer(text, window, cx),
+                    // Only an agent's tab changes hands.
+                    BrowserEvent::ControlChanged => {}
                     BrowserEvent::Refused(reason) => this.notice = Some(reason.clone().into()),
                     #[cfg(target_os = "macos")]
                     BrowserEvent::Failed(message) => this.notice = Some((*message).into()),
@@ -252,7 +254,7 @@ impl Workspace {
 
     /// Points the pane at the open worktree's page.
     pub(super) fn sync_browser(&mut self, cx: &mut Context<Self>) {
-        if self.surface() != Some(Surface::Browser) {
+        if self.surface() != Some(Surface::Browser) && !self.pane_floats() {
             return;
         }
         let Some((view, _)) = &self.browser else {
@@ -291,7 +293,9 @@ impl Workspace {
     /// while the pane is closed or [`Self::native_views_covered`].
     pub(super) fn sync_browser_visibility(&mut self, cx: &mut Context<Self>) {
         self.sync_device_visibility(cx);
-        let shown = self.surface() == Some(Surface::Browser) && !self.native_views_covered();
+        self.sync_agent_browser_visibility(cx);
+        let shown = (self.surface() == Some(Surface::Browser) || self.pane_floats())
+            && !self.native_views_covered();
         if let Some((view, _)) = &self.browser {
             #[cfg(target_os = "macos")]
             let scope = self.local_preview_scope(cx);
