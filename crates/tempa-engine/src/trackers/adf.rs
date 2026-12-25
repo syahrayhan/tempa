@@ -5,17 +5,30 @@
 use serde_json::{Value, json};
 
 const ATTACHMENT: &str = "(attachment, open in Jira to view)";
+const TOO_DEEP: &str = "(nested too deeply, open in Jira to view)";
+// Tracker text is other people's, and the tasks that read it run on small stacks,
+// so nothing here recurses further than this.
+const QUOTES: usize = 20;
+/// The quotes, what sits in the deepest one, and some room.
+const NODES: usize = QUOTES + 4;
+/// More than one text can carry and still be written back.
+const MARKS: usize = 8;
+/// The longest link address looked for, so a line is not read over and over.
+const ADDRESS: usize = 4096;
 
 fn children(node: &Value) -> &[Value] {
     node["content"].as_array().map_or(&[], Vec::as_slice)
 }
 
-fn inline(node: &Value) -> String {
+fn inline(node: &Value, depth: usize) -> String {
+    if depth >= NODES {
+        return TOO_DEEP.to_owned();
+    }
     match node["type"].as_str().unwrap_or_default() {
         "text" => {
             let mut text = node["text"].as_str().unwrap_or_default().to_owned();
             let mut link = None;
-            for mark in node["marks"].as_array().into_iter().flatten() {
+            for mark in node["marks"].as_array().into_iter().flatten().take(MARKS) {
                 match mark["type"].as_str().unwrap_or_default() {
                     "code" => text = format!("`{text}`"),
                     "strong" => text = format!("**{text}**"),
@@ -37,35 +50,41 @@ fn inline(node: &Value) -> String {
             .to_owned(),
         "inlineCard" => node["attrs"]["url"].as_str().unwrap_or_default().to_owned(),
         "mediaInline" => ATTACHMENT.to_owned(),
-        _ => inlines(node),
+        _ => inlines(node, depth),
     }
 }
 
-fn inlines(node: &Value) -> String {
-    children(node).iter().map(inline).collect()
+fn inlines(node: &Value, depth: usize) -> String {
+    let texts = children(node).iter().map(|node| inline(node, depth + 1));
+    texts.collect()
 }
 
-fn list(node: &Value, marker: impl Fn(usize) -> String) -> String {
+fn list(node: &Value, depth: usize, marker: impl Fn(usize) -> String) -> String {
     let items = children(node).iter().enumerate().map(|(ix, item)| {
         let lead = marker(ix);
-        let body = blocks(children(item), "\n");
+        let body = blocks(children(item), "\n", depth + 2);
         let pad = format!("\n{}", " ".repeat(lead.len()));
         format!("{lead}{}", body.replace('\n', &pad))
     });
     items.collect::<Vec<_>>().join("\n")
 }
 
-fn block(node: &Value) -> String {
+fn block(node: &Value, depth: usize) -> String {
+    if depth >= NODES {
+        return TOO_DEEP.to_owned();
+    }
     match node["type"].as_str().unwrap_or_default() {
-        "paragraph" => inlines(node),
+        "paragraph" => inlines(node, depth),
         "heading" => {
             let level = node["attrs"]["level"].as_u64().unwrap_or(1).clamp(1, 6);
-            format!("{} {}", "#".repeat(level as usize), inlines(node))
+            format!("{} {}", "#".repeat(level as usize), inlines(node, depth))
         }
-        "bulletList" => list(node, |_| "- ".to_owned()),
+        "bulletList" => list(node, depth, |_| "- ".to_owned()),
         "orderedList" => {
             let start = node["attrs"]["order"].as_u64().unwrap_or(1);
-            list(node, |ix| format!("{}. ", start + ix as u64))
+            list(node, depth, |ix| {
+                format!("{}. ", start.saturating_add(ix as u64))
+            })
         }
         "codeBlock" => {
             let code: String = children(node)
@@ -76,19 +95,20 @@ fn block(node: &Value) -> String {
             format!("```{language}\n{code}\n```")
         }
         "blockquote" | "panel" => {
-            let body = blocks(children(node), "\n\n");
+            let body = blocks(children(node), "\n\n", depth + 1);
             let lines = body.lines().map(|line| format!("> {line}"));
             lines.collect::<Vec<_>>().join("\n")
         }
         "rule" => "---".to_owned(),
         "mediaSingle" | "mediaGroup" => ATTACHMENT.to_owned(),
-        _ if node.get("content").is_some() => blocks(children(node), "\n\n"),
-        _ => inline(node),
+        _ if node.get("content").is_some() => blocks(children(node), "\n\n", depth + 1),
+        _ => inline(node, depth),
     }
 }
 
-fn blocks(nodes: &[Value], separator: &str) -> String {
-    let texts = nodes.iter().map(block).filter(|text| !text.is_empty());
+fn blocks(nodes: &[Value], separator: &str, depth: usize) -> String {
+    let texts = nodes.iter().map(|node| block(node, depth));
+    let texts = texts.filter(|text| !text.is_empty());
     texts.collect::<Vec<_>>().join(separator)
 }
 
@@ -96,15 +116,32 @@ fn blocks(nodes: &[Value], separator: &str) -> String {
 pub(super) fn to_markdown(document: &Value) -> String {
     match document.as_str() {
         Some(text) => text.to_owned(),
-        None => blocks(children(document), "\n\n"),
+        None => blocks(children(document), "\n\n", 0),
     }
 }
 
 /// Whether saving [`to_markdown`] of `document` would keep the whole of it.
 pub(super) fn editable(document: &Value) -> bool {
     document.is_null()
-        || plain(document) == plain(&from_markdown(&to_markdown(document)))
         || children(document).is_empty()
+        || (!too_deep(document) && plain(document) == plain(&from_markdown(&to_markdown(document))))
+}
+
+/// Whether `value` nests further than a readable document does. Does not recurse.
+fn too_deep(value: &Value) -> bool {
+    let mut left = vec![(value, 0)];
+    while let Some((value, depth)) = left.pop() {
+        // Each node is an object and its `content` array; a mark adds a few.
+        if depth > NODES * 2 + 4 {
+            return true;
+        }
+        match value {
+            Value::Object(map) => left.extend(map.values().map(|value| (value, depth + 1))),
+            Value::Array(items) => left.extend(items.iter().map(|value| (value, depth + 1))),
+            _ => {}
+        }
+    }
+    false
 }
 
 /// `node` without what Jira adds by itself and reads the same without.
@@ -133,6 +170,7 @@ fn text(value: &str, marks: &[Value]) -> Value {
 }
 
 /// `**bold**`, `*emphasis*`, `~~struck~~`, `` `code` `` and `[text](address)`.
+/// What one of them holds can't hold the same again, so this recurses a few deep.
 fn spans(line: &str, marks: &[Value], out: &mut Vec<Value>) {
     let mut plain_from = 0;
     let mut at = 0;
@@ -184,9 +222,12 @@ fn spans(line: &str, marks: &[Value], out: &mut Vec<Value>) {
 
 fn link(rest: &str) -> Option<(&str, &str, usize)> {
     let inner = rest.strip_prefix('[')?;
-    let (label, after) = inner.split_once("](")?;
-    let (href, _) = after.split_once(')')?;
-    let fine = !label.is_empty() && !label.contains(['[', ']']) && !href.is_empty();
+    // The label ends at the first bracket, so brackets alone cost nothing.
+    let (label, after) = inner.split_at(inner.find(['[', ']'])?);
+    let after = after.strip_prefix("](")?;
+    let near = &after.as_bytes()[..after.len().min(ADDRESS)];
+    let href = &after[..near.iter().position(|byte| *byte == b')')?];
+    let fine = !label.is_empty() && !href.is_empty();
     fine.then_some((label, href, label.len() + href.len() + 4))
 }
 
@@ -228,6 +269,11 @@ fn starts_block(line: &str) -> bool {
 /// The document Markdown describes: paragraphs, headings, flat lists, quotes, code
 /// blocks and rules. Anything else stays text.
 pub(super) fn from_markdown(markdown: &str) -> Value {
+    document(markdown, 0)
+}
+
+/// [`from_markdown`] inside `quotes` quotes.
+fn document(markdown: &str, quotes: usize) -> Value {
     let lines: Vec<&str> = markdown.lines().collect();
     let mut content = Vec::new();
     let mut at = 0;
@@ -248,14 +294,14 @@ pub(super) fn from_markdown(markdown: &str) -> Value {
             }
             content.push(node);
             at = end + 1;
-        } else if line.starts_with('>') {
+        } else if line.starts_with('>') && quotes < QUOTES {
             let quoted: Vec<&str> = lines[at..]
                 .iter()
                 .map_while(|line| line.strip_prefix('>'))
                 .map(|line| line.strip_prefix(' ').unwrap_or(line))
                 .collect();
             at += quoted.len();
-            let inner = from_markdown(&quoted.join("\n"));
+            let inner = document(&quoted.join("\n"), quotes + 1);
             content.push(json!({ "type": "blockquote", "content": inner["content"] }));
         } else if line == "---" {
             content.push(json!({ "type": "rule" }));
@@ -322,5 +368,49 @@ mod tests {
             {"type":"text","text":"a *b* c"}]}]});
         assert!(!editable(&stars));
         assert!(editable(&Value::Null));
+    }
+
+    #[test]
+    fn text_nested_without_end_neither_overflows_nor_takes_long() {
+        // Built by moving, and never dropped: a `Value` this deep recurses in both.
+        let mut deep = json!({"type":"paragraph","content":[{"type":"text","text":"a"}]});
+        for ix in 0..10_000 {
+            let kind = ["blockquote", "bulletList", "listItem", "panel"][ix % 4];
+            let mut node = serde_json::Map::new();
+            node.insert("type".to_owned(), kind.into());
+            node.insert("content".to_owned(), Value::Array(vec![deep]));
+            deep = Value::Object(node);
+        }
+        let mut doc = serde_json::Map::new();
+        doc.insert("content".to_owned(), Value::Array(vec![deep]));
+        let deep = std::mem::ManuallyDrop::new(Value::Object(doc));
+        let marks = vec![json!({"type":"strong"}); 50_000];
+        let marked = json!({"type":"doc","content":[{"type":"paragraph","content":[
+            {"type":"text","text":"a","marks":marks}]}]});
+        let arrows = format!("{}deep", ">".repeat(32_000));
+        let quoted = json!({"type":"doc","content":[{"type":"paragraph","content":[
+            {"type":"text","text":arrows}]}]});
+        let brackets = "[".repeat(400_000);
+        let halves = "[a](".repeat(8_000);
+        let small = std::thread::Builder::new().stack_size(512 * 1024);
+        let started = std::time::Instant::now();
+        std::thread::scope(|scope| {
+            let read = small.spawn_scoped(scope, || {
+                let document = from_markdown(&arrows);
+                // The deeper `>` stay text.
+                let markdown = to_markdown(&document);
+                assert!(markdown.starts_with(&"> ".repeat(QUOTES)));
+                assert!(markdown.ends_with(">>>deep"));
+                assert!(!editable(&quoted));
+                assert!(to_markdown(&deep).contains(TOO_DEEP));
+                assert!(!editable(&deep));
+                assert!(to_markdown(&marked).len() < 100);
+                assert!(!editable(&marked));
+                from_markdown(&brackets);
+                from_markdown(&halves);
+            });
+            read.unwrap().join().unwrap();
+        });
+        assert!(started.elapsed() < std::time::Duration::from_secs(10));
     }
 }
