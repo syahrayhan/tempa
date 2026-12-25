@@ -196,7 +196,8 @@ impl Workspace {
 
     /// Opens a blank chat of another project and takes the message along.
     fn move_draft_to(&mut self, project: &ProjectId, window: &mut Window, cx: &mut Context<Self>) {
-        if self.creating {
+        let there = |open: &OpenThread| open.project.id == *project;
+        if self.creating || self.open.as_ref().is_some_and(there) {
             return;
         }
         self.moving_draft = self.open.as_ref().map(|open| open.thread.id.clone());
@@ -407,6 +408,10 @@ mod tests {
                 let open = ws.open.as_ref().unwrap();
                 assert_eq!(open.thread.id, second.1);
                 assert_eq!(ws.composer.read(cx).value(), "Fix the login");
+                // The project it is in already takes it nowhere.
+                ws.move_draft_to(&second.0, w, cx);
+                assert!(!ws.creating);
+                assert_eq!(ws.open.as_ref().unwrap().thread.id, second.1);
                 ws.open_thread(&first.1, w, cx);
                 assert!(ws.composer.read(cx).value().is_empty());
             });

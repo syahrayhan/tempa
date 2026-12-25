@@ -198,7 +198,8 @@ impl Workspace {
     ) {
         let id = &request.thread_id;
         match self.engine.refuse_agent_request(request, reason) {
-            Ok(true) => {}
+            // The chat now holds the reason, so it is listed.
+            Ok(true) => self.reload_projects(),
             Ok(false) => return,
             Err(error) => {
                 log::warn!("couldn't refuse the agent's request for {id}: {error}");

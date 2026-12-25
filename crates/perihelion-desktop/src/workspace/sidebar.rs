@@ -594,7 +594,10 @@ impl Workspace {
                 }
             }
             "f2" => match focused {
-                Some(Target::Thread(_, id)) => self.start_rename(id.clone(), false, window, cx),
+                // A draft is called by what it says.
+                Some(Target::Thread(key, id)) if *key != thread_key("draft", id) => {
+                    self.start_rename(id.clone(), false, window, cx)
+                }
                 _ => return,
             },
             _ => return,
@@ -1955,6 +1958,58 @@ mod tests {
                 assert_eq!(this.drafts[&ids[0]].text, "Kept");
             })
         });
+    }
+
+    #[gpui_kit::test]
+    fn drafts_kept_beside_the_first_are_listed_and_discarded_too(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        use super::super::shortcuts::tests::window_with_chats;
+        use gpui_kit::test::TestWindowExt as _;
+
+        let (owner, window, ids, _dirs) = window_with_chats(cx, &["One", UNTITLED]);
+        let row = |this: &Workspace| this.draft_row(&ids[1]).map(|name| name.to_string());
+        cx.update_window(window, |_, window, app| {
+            owner.update(app, |this, cx| {
+                this.settings.recover_composer_drafts = true;
+                this.engine.save_settings(&this.settings).unwrap();
+                for text in ["First", "Second", "Third"] {
+                    let draft = ComposerDraft {
+                        text: text.into(),
+                        ..Default::default()
+                    };
+                    this.recover_draft(&ids[1], draft, window, cx);
+                }
+                assert_eq!(row(this).as_deref(), Some("First"));
+                this.discard_draft(&ids[1], window, cx);
+                assert_eq!(row(this).as_deref(), Some("Second"));
+
+                // As the next run finds them: none of them is the main one.
+                this.drafts.clear();
+                this.spare_drafts.clear();
+                this.load_saved_drafts();
+                assert_eq!(row(this).as_deref(), Some("Second"));
+                assert_eq!(this.visible_threads(), [ids[1].clone(), ids[0].clone()]);
+            });
+            // A draft is called by what it says, so F2 does not rename it.
+            window.render_frame(app);
+            owner.update(app, |this, cx| {
+                this.areas
+                    .focus_row(&thread_key("draft", &ids[1]), window, cx)
+            });
+            window.render_frame(app);
+            window.press("f2", app);
+            owner.update(app, |this, cx| {
+                assert_eq!(this.renaming_thread, None);
+                for left in [Some("Third"), None, None] {
+                    this.discard_draft(&ids[1], window, cx);
+                    assert_eq!(row(this).as_deref(), left);
+                }
+                this.load_saved_drafts();
+                assert_eq!(row(this), None);
+            });
+        })
+        .unwrap();
     }
 
     #[gpui_kit::test]
