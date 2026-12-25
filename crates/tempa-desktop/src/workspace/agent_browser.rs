@@ -2,10 +2,12 @@
 //! floating over the chat. A chat's agent reaches only the tabs made here for
 //! that chat, never the user's own pane.
 
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 
-use gpui_kit::AsyncWindowContext;
 use gpui_kit::base::TestSupportExt as _;
+use gpui_kit::{AsyncWindowContext, Task};
 use serde_json::{Value, json};
 use tempa_engine::{
     BridgeCall, BridgeReply, BrowserCommand, BrowserRequest, EVALUATE_BYTES, MAX_AGENT_TABS,
@@ -15,13 +17,16 @@ use tempa_engine::{
 use super::right_panel::Surface;
 use super::util::base64_encode;
 use super::*;
-use crate::browser_view::{BrowserEvent, BrowserView};
+use crate::browser_view::{BrowserEvent, BrowserView, Picture};
 
 const CLOSED: &str = "This browser tab is closed. Call preview_open.";
 const NO_TAB: &str = "No active preview tab. Call preview_open first.";
 const HUMAN: &str = "A human controls this browser tab. Wait until they release control.";
 const TAKEN_OVER: &str = "Browser control changed. Take a fresh snapshot before trying again.";
 const SILENT: &str = "The page did not answer in time. A busy script may be blocking it.";
+const STOPPED: &str = "The user stopped this turn, so Tempa ended this browser request.";
+const UNCHECKED: &str = "Tempa could not read which values of this page are secret, so it \
+                         returns nothing from it.";
 /// Looks at a page's answer and at a waiting condition this often.
 const STEP: Duration = Duration::from_millis(20);
 const RETRY: Duration = Duration::from_millis(100);
@@ -55,6 +60,8 @@ pub(super) struct AgentBrowsers {
     /// The tab each chat's agent used last.
     current: HashMap<ThreadId, u8>,
     floating: HashMap<ThreadId, Float>,
+    /// Takes the requests; dropped with the window, which hands them back.
+    calls: Option<Task<()>>,
 }
 
 impl AgentBrowsers {
@@ -107,21 +114,47 @@ fn text_block(text: String) -> Value {
     json!({"type": "text", "text": text})
 }
 
-/// The secrets a script answer listed, to hide in everything sent on.
-fn secrets_of(answer: &Value) -> Vec<String> {
-    answer["secrets"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(|value| value.as_str().map(str::to_owned))
-        .collect()
+/// The secrets a script answer listed, to hide in everything sent on; `None`
+/// when the page script could not read them.
+fn secrets_of(answer: &Value) -> Option<Vec<String>> {
+    let found = answer["secrets"].as_array()?;
+    Some(
+        found
+            .iter()
+            .filter_map(|value| value.as_str().map(str::to_owned))
+            .collect(),
+    )
 }
 
-/// PNG bytes and their size from WebKit's TIFF, no wider than an agent gets.
-fn png(tiff: &[u8]) -> Result<(Vec<u8>, u32, u32), String> {
-    let failed = |_| "The screenshot could not be read.".to_owned();
+/// What an action reports. Whether it was done does not depend on the secrets
+/// being readable; anything of the page in the report does.
+fn act_reply(answer: &Value) -> BridgeReply {
+    let secrets = secrets_of(answer);
+    if let Some(error) = answer["error"].as_str() {
+        return Err(match &secrets {
+            Some(secrets) => mask(error, secrets),
+            None => "The action failed.".into(),
+        });
+    }
+    let done = match (answer.get("selected"), secrets) {
+        (Some(selected), Some(secrets)) => mask(
+            &json!({"ok": true, "selected": selected}).to_string(),
+            &secrets,
+        ),
+        _ => r#"{"ok":true}"#.into(),
+    };
+    Ok(vec![text_block(done)])
+}
+
+/// PNG bytes and their size from WebKit's picture, no wider than an agent gets.
+/// Encodes both ways, so it runs off the UI thread.
+#[cfg(target_os = "macos")]
+fn png(picture: &Picture) -> Result<(Vec<u8>, u32, u32), String> {
+    const FAILED: &str = "The screenshot could not be read.";
+    let tiff = picture.0.TIFFRepresentation().ok_or(FAILED)?.to_vec();
+    let failed = |_| FAILED.to_owned();
     let mut shot =
-        image::load_from_memory_with_format(tiff, image::ImageFormat::Tiff).map_err(failed)?;
+        image::load_from_memory_with_format(&tiff, image::ImageFormat::Tiff).map_err(failed)?;
     if shot.width() > SCREENSHOT_WIDTH {
         shot = shot.resize(
             SCREENSHOT_WIDTH,
@@ -136,16 +169,31 @@ fn png(tiff: &[u8]) -> Result<(Vec<u8>, u32, u32), String> {
     Ok((out.into_inner(), shot.width(), shot.height()))
 }
 
+#[cfg(not(target_os = "macos"))]
+fn png(_: &Picture) -> Result<(Vec<u8>, u32, u32), String> {
+    let _ = SCREENSHOT_WIDTH;
+    Err("Screenshots are not supported on this system yet.".into())
+}
+
 /// One request while it runs: what it works on and until when.
 struct Run {
     workspace: gpui_kit::WeakEntity<Workspace>,
     chat: ThreadId,
     deadline: Instant,
+    stopped: Arc<AtomicBool>,
 }
 
 impl Run {
     async fn pause(&self, cx: &mut AsyncWindowContext, time: Duration) {
         cx.background_executor().timer(time).await;
+    }
+
+    /// Fails once the user stopped the turn or the session ended.
+    fn check(&self) -> Result<(), String> {
+        match self.stopped.load(Ordering::SeqCst) {
+            true => Err(STOPPED.into()),
+            false => Ok(()),
+        }
     }
 
     /// Calls into the workspace; a closed window ends the request.
@@ -174,6 +222,21 @@ impl Run {
         .ok_or_else(|| CLOSED.to_owned())
     }
 
+    /// [`Self::tab`] for what changes the page or the tab: asked right before
+    /// each change, as Stop and Take control may come at any time.
+    fn change<R>(
+        &self,
+        cx: &mut AsyncWindowContext,
+        slot: u8,
+        f: impl FnOnce(&mut BrowserView, &mut Window, &mut Context<BrowserView>) -> R,
+    ) -> Result<R, String> {
+        self.check()?;
+        self.tab(cx, slot, |view, window, cx| match view.user_controls() {
+            true => Err(TAKEN_OVER.to_owned()),
+            false => Ok(f(view, window, cx)),
+        })?
+    }
+
     async fn answer<T>(
         &self,
         cx: &mut AsyncWindowContext,
@@ -181,6 +244,7 @@ impl Run {
         reply: async_channel::Receiver<Option<T>>,
     ) -> Result<T, String> {
         loop {
+            self.check()?;
             match reply.try_recv() {
                 Ok(Some(value)) => return Ok(value),
                 Err(async_channel::TryRecvError::Empty) => {}
@@ -205,6 +269,15 @@ impl Run {
         input: &Value,
     ) -> Result<Value, String> {
         let reply = self.tab(cx, slot, |view, _, cx| view.run_page(op, input, cx))?;
+        self.parsed(cx, slot, reply).await
+    }
+
+    async fn parsed(
+        &self,
+        cx: &mut AsyncWindowContext,
+        slot: u8,
+        reply: async_channel::Receiver<Option<String>>,
+    ) -> Result<Value, String> {
         let text = self.answer(cx, slot, reply).await?;
         serde_json::from_str(&text).map_err(|_| "The page's answer could not be read.".into())
     }
@@ -212,6 +285,7 @@ impl Run {
     /// Waits until the tab is done loading.
     async fn loaded(&self, cx: &mut AsyncWindowContext, slot: u8) -> Result<(), String> {
         loop {
+            self.check()?;
             let (loading, failure) =
                 self.tab(cx, slot, |view, _, _| (view.loading(), view.failure()))?;
             if let Some(failure) = failure {
@@ -247,7 +321,7 @@ impl Run {
                 ));
             }
         }
-        self.tab(cx, slot, |view, window, cx| {
+        self.change(cx, slot, |view, window, cx| {
             view.agent_load(url, window, cx)
         })?;
         if wait {
@@ -289,13 +363,16 @@ impl Run {
             "viewport": {"width": page["width"], "height": page["height"]},
             "tabs": tabs,
         });
-        let state = mask(&state.to_string(), &secrets_of(&page));
+        // Without the secrets the script gives no title, its one page text here.
+        let secrets = secrets_of(&page).unwrap_or_default();
+        let state = mask(&state.to_string(), &secrets);
         Ok(text_block(page_block(&state)))
     }
 
     async fn run(&self, cx: &mut AsyncWindowContext, request: BrowserRequest) -> BridgeReply {
         let BrowserRequest { tab, command, .. } = request;
         let changes = command.changes_page();
+        self.check()?;
         // The tab the request names, or the chat's current one.
         let slot = self.on(cx, |this, _, _| this.agent_slot(&self.chat, tab.as_deref()))??;
         if changes
@@ -311,9 +388,12 @@ impl Run {
         if let BrowserCommand::Open { url, show, reuse } = command {
             let slot = match slot.filter(|_| reuse) {
                 Some(slot) => slot,
-                None => self.on(cx, |this, window, cx| {
-                    this.new_agent_tab(&self.chat, window, cx)
-                })??,
+                None => {
+                    self.check()?;
+                    self.on(cx, |this, window, cx| {
+                        this.new_agent_tab(&self.chat, window, cx)
+                    })??
+                }
             };
             let url = url.or_else(|| {
                 let empty = self
@@ -337,6 +417,7 @@ impl Run {
             this.agent_browsers.current.insert(self.chat.clone(), slot);
         })?;
         if let BrowserCommand::Close = command {
+            self.change(cx, slot, |_, _, _| ())?;
             self.on(cx, |this, window, cx| {
                 this.close_agent_tab(&(self.chat.clone(), slot), window, cx)
             })?;
@@ -357,14 +438,6 @@ impl Run {
         self.tab(cx, slot, |view, _, cx| view.set_acting(started, cx))
     }
 
-    /// Fails when the user took the tab while the request ran.
-    fn still_ours(&self, cx: &mut AsyncWindowContext, slot: u8) -> Result<(), String> {
-        match self.tab(cx, slot, |view, _, _| view.user_controls())? {
-            true => Err(TAKEN_OVER.into()),
-            false => Ok(()),
-        }
-    }
-
     async fn in_tab(
         &self,
         cx: &mut AsyncWindowContext,
@@ -378,39 +451,32 @@ impl Run {
             }
             BrowserCommand::Snapshot { image, save } => self.snapshot(cx, slot, image, save).await,
             BrowserCommand::Act { input } => {
-                let (answer, secrets) = loop {
-                    self.still_ours(cx, slot)?;
-                    let answer = self.page(cx, slot, "act", &input).await?;
+                let answer = loop {
+                    let reply =
+                        self.change(cx, slot, |view, _, cx| view.run_page("act", &input, cx))?;
+                    let answer = self.parsed(cx, slot, reply).await?;
                     if answer["retry"] != true || Instant::now() >= self.deadline {
-                        let secrets = secrets_of(&answer);
-                        break (answer, secrets);
+                        break answer;
                     }
                     self.pause(cx, RETRY).await;
                 };
-                if let Some(error) = answer["error"].as_str() {
-                    return Err(mask(error, &secrets));
-                }
                 // Lets a navigation the action started begin.
                 self.pause(cx, RETRY).await;
-                let done = match answer.get("selected") {
-                    Some(selected) => json!({"ok": true, "selected": selected}),
-                    None => json!({"ok": true}),
-                };
-                Ok(vec![text_block(mask(&done.to_string(), &secrets))])
+                act_reply(&answer)
             }
             BrowserCommand::Evaluate {
                 expression,
                 await_promise,
             } => {
                 // Taken before and after: the script may clear the field it read.
-                let mut secrets = secrets_of(&self.page(cx, slot, "secrets", &json!({})).await?);
-                let reply = self.tab(cx, slot, |view, _, cx| {
+                let before = self.page(cx, slot, "secrets", &json!({})).await?;
+                let mut secrets = secrets_of(&before).ok_or(UNCHECKED)?;
+                let reply = self.change(cx, slot, |view, _, cx| {
                     view.evaluate(&expression, await_promise, cx)
                 })?;
                 let text = self.answer(cx, slot, reply).await?;
-                secrets.extend(secrets_of(
-                    &self.page(cx, slot, "secrets", &json!({})).await?,
-                ));
+                let after = self.page(cx, slot, "secrets", &json!({})).await?;
+                secrets.extend(secrets_of(&after).ok_or(UNCHECKED)?);
                 let answer: Value = serde_json::from_str(&text)
                     .map_err(|_| "The value could not be read; it may be too large.".to_owned())?;
                 if let Some(error) = answer["error"].as_str() {
@@ -439,7 +505,7 @@ impl Run {
             },
             BrowserCommand::Resize(viewport) => {
                 let setting = viewport.label();
-                self.tab(cx, slot, |view, _, cx| view.agent_resize(viewport, cx))?;
+                self.change(cx, slot, |view, _, cx| view.agent_resize(viewport, cx))?;
                 self.pause(cx, RETRY).await;
                 let page = self.page(cx, slot, "viewport", &json!({})).await?;
                 let state = json!({
@@ -450,7 +516,7 @@ impl Run {
                 Ok(vec![text_block(state.to_string())])
             }
             BrowserCommand::Appearance(appearance) => {
-                self.tab(cx, slot, |view, _, cx| view.set_appearance(appearance, cx))?;
+                self.change(cx, slot, |view, _, cx| view.set_appearance(appearance, cx))?;
                 let state = json!({"tabId": tab_id(slot), "colorScheme": appearance});
                 Ok(vec![text_block(state.to_string())])
             }
@@ -471,7 +537,7 @@ impl Run {
         if let Some(error) = page["error"].as_str() {
             return Err(error.to_owned());
         }
-        let secrets = secrets_of(&page);
+        let secrets = secrets_of(&page).ok_or(UNCHECKED)?;
         let mut head = json!({
             "tabId": tab_id(slot),
             "loading": self.tab(cx, slot, |view, _, _| view.loading())?,
@@ -482,8 +548,8 @@ impl Run {
             let width = page["width"].as_f64().unwrap_or_default();
             let width = width.min(f64::from(SCREENSHOT_WIDTH));
             let reply = self.tab(cx, slot, |view, _, cx| view.picture(width, cx))?;
-            let tiff = self.answer(cx, slot, reply).await?;
-            let (bytes, width, height) = cx.background_spawn(async move { png(&tiff) }).await?;
+            let shot = self.answer(cx, slot, reply).await?;
+            let (bytes, width, height) = cx.background_spawn(async move { png(&shot) }).await?;
             head["screenshot"] = json!({"width": width, "height": height});
             if save {
                 let dir = self.on(cx, |this, _, _| this.data_dir.join("screenshots"))?;
@@ -527,7 +593,7 @@ impl Workspace {
         let Some(calls) = self.engine.start_bridge() else {
             return;
         };
-        cx.spawn_in(window, async move |this, cx| {
+        self.agent_browsers.calls = Some(cx.spawn_in(window, async move |this, cx| {
             while let Ok(call) = calls.recv().await {
                 let handled = this.update_in(cx, |this, window, cx| {
                     this.on_browser_call(call, window, cx)
@@ -536,8 +602,7 @@ impl Workspace {
                     break;
                 }
             }
-        })
-        .detach();
+        }));
     }
 
     pub(super) fn on_browser_call(
@@ -554,11 +619,16 @@ impl Workspace {
             Ok(request) => request,
             Err(error) => return call.answer(Err(error)),
         };
+        // Also here: whoever holds the token can leave the tools' server out.
+        if let Some(refusal) = self.engine.browser_refusal(&call.chat, &request.command) {
+            return call.answer(Err(refusal));
+        }
         cx.spawn_in(window, async move |this, cx| {
             let run = Run {
                 workspace: this,
                 chat: call.chat.clone(),
                 deadline: call.deadline.min(Instant::now() + request.timeout),
+                stopped: call.stop_flag(),
             };
             let reply = run.run(cx, request).await;
             call.answer(reply);
@@ -703,6 +773,15 @@ impl Workspace {
             .is_some_and(|open| self.agent_browsers.floating(&open.thread.id) == Some(Float::Pane))
     }
 
+    /// Whether the floating box must be out of the way: it draws over the chat,
+    /// where an approval or a question may wait for the user.
+    pub(super) fn float_covered(&self) -> bool {
+        self.native_views_covered()
+            || self.open.as_ref().is_some_and(|open| {
+                open.permission.is_some() || self.plan_to_approve(open).is_some()
+            })
+    }
+
     /// Tells every agent tab whether it is on screen, and where.
     pub(super) fn sync_agent_browser_visibility(&mut self, cx: &mut Context<Self>) {
         let open = self.open.as_ref().map(|open| open.thread.id.clone());
@@ -717,12 +796,15 @@ impl Workspace {
             self.agent_browsers.floating.remove(open);
         }
         let uncovered = !self.native_views_covered();
+        let float_uncovered = !self.float_covered();
         let floating = &self.agent_browsers.floating;
         for ((chat, slot), (view, _)) in &self.agent_browsers.tabs {
             let floated = floating.get(chat) == Some(&Float::Agent(*slot));
-            let shown = uncovered
-                && open.as_ref() == Some(chat)
-                && (floated || surface == Some(Surface::AgentBrowser(*slot)));
+            let shown = open.as_ref() == Some(chat)
+                && match floated {
+                    true => float_uncovered,
+                    false => uncovered && surface == Some(Surface::AgentBrowser(*slot)),
+                };
             view.update(cx, |view, cx| {
                 view.set_floating(floated, cx);
                 view.set_shown(shown, cx);
@@ -741,7 +823,7 @@ impl Workspace {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        if self.panel != Panel::Chat {
+        if self.float_covered() {
             return None;
         }
         let chat = self.open.as_ref()?.thread.id.clone();
@@ -827,7 +909,7 @@ impl Workspace {
 mod tests {
     use super::super::shortcuts::tests::window_with_chats;
     use super::*;
-    use gpui_kit::{AnyWindowHandle, TestAppContext};
+    use gpui_kit::{AnyWindowHandle, TestAppContext, base::Root, size};
 
     fn on<R>(
         cx: &mut TestAppContext,
@@ -855,6 +937,7 @@ mod tests {
             workspace: owner.downgrade(),
             chat: chat.clone(),
             deadline: Instant::now() + request.timeout,
+            stopped: Default::default(),
         };
         let task = cx
             .update_window(window, |_, window, app| {
@@ -962,5 +1045,206 @@ mod tests {
             assert!(this.panel_shows(&chat, Surface::AgentBrowser(docked)));
             assert_eq!(this.agent_browsers.floating(&chat), None);
         });
+    }
+
+    #[test]
+    fn unreadable_secrets_send_nothing_of_the_page_on() {
+        assert_eq!(secrets_of(&json!({"secrets": null})), None);
+        assert_eq!(secrets_of(&json!({})), None);
+        let unread = |answer: Value| act_reply(&answer);
+        // The action was done, whatever follows it, but nothing of the page goes out.
+        let done = unread(json!({"selected": ["4111111111111111"], "secrets": null}));
+        assert_eq!(done, Ok(vec![text_block(r#"{"ok":true}"#.into())]));
+        let failed = unread(json!({"error": "no option hunter2", "secrets": null}));
+        assert_eq!(failed, Err("The action failed.".into()));
+        let masked = unread(json!({"error": "no option hunter2", "secrets": ["hunter2"]}));
+        assert_eq!(masked, Err("no option [hidden]".into()));
+    }
+
+    #[gpui_kit::test]
+    async fn stop_and_take_control_are_asked_right_before_each_change(cx: &mut TestAppContext) {
+        let (owner, window, ids, _keep) = window_with_chats(cx, &["One"]);
+        let at = (&owner, window);
+        let chat = ids[0].clone();
+        let slot = on(cx, at, |this, window, cx| {
+            this.new_agent_tab(&chat, window, cx).unwrap()
+        });
+        let stopped = Arc::new(AtomicBool::new(false));
+        let run = Run {
+            workspace: owner.downgrade(),
+            chat: chat.clone(),
+            deadline: Instant::now() + Duration::from_secs(60),
+            stopped: stopped.clone(),
+        };
+        let take = |cx: &mut TestAppContext| {
+            on(cx, at, |this, _, cx| {
+                let view = this.agent_browsers.view(&(chat.clone(), slot)).unwrap();
+                view.update(cx, |view, cx| view.toggle_control(cx));
+            })
+        };
+        take(cx);
+        let changed = cx
+            .update_window(window, |_, window, app| {
+                window.spawn(app, async move |cx| {
+                    let taken = run.change(cx, slot, |_, _, _| ());
+                    run.stopped.store(true, Ordering::SeqCst);
+                    let ended = run.change(cx, slot, |_, _, _| ());
+                    let request = parse_browser_request("preview_open", &json!({})).unwrap();
+                    (taken, ended, run.run(cx, request).await)
+                })
+            })
+            .unwrap()
+            .await;
+        assert_eq!(changed.0, Err(TAKEN_OVER.to_owned()));
+        assert_eq!(changed.1, Err(STOPPED.to_owned()));
+        assert_eq!(changed.2, Err(STOPPED.to_owned()));
+    }
+
+    #[gpui_kit::test]
+    fn the_floating_page_makes_way_for_what_the_user_has_to_see(cx: &mut TestAppContext) {
+        let (owner, window, ids, _keep) = window_with_chats(cx, &["One"]);
+        let at = (&owner, window);
+        let chat = ids[0].clone();
+        let slot = on(cx, at, |this, window, cx| {
+            let slot = this.new_agent_tab(&chat, window, cx).unwrap();
+            this.present_agent_tab(&chat, slot, None, window, cx);
+            slot
+        });
+        let shown = |cx: &mut TestAppContext| {
+            on(cx, at, |this, window, cx| {
+                this.note_popups(window, cx);
+                this.sync_browser_visibility(cx);
+                let view = this.agent_browsers.view(&(chat.clone(), slot)).unwrap();
+                let shown = view.read(cx).is_shown();
+                let boxed = this.render_floating_browser(px(0.), window, cx).is_some();
+                assert_eq!(shown, boxed, "the box and the page go together");
+                shown
+            })
+        };
+        assert!(shown(cx));
+        on(cx, at, |this, _, _| {
+            this.open.as_mut().unwrap().permission = Some(Permission {
+                request_id: "1".into(),
+                title: "rm -rf build".into(),
+                options: Vec::new(),
+            });
+        });
+        assert!(!shown(cx), "an approval waits");
+        on(cx, at, |this, _, _| {
+            this.open.as_mut().unwrap().permission = None
+        });
+        assert!(shown(cx));
+        // Any popover, drop-down or completion list of the kit.
+        let popover = cx.update(gpui_kit::base::GlobalState::register_deferred_popover);
+        assert!(!shown(cx), "a menu is open");
+        drop(popover);
+        assert!(shown(cx));
+    }
+
+    /// Sends what the MCP server would, without it.
+    #[cfg(unix)]
+    fn over_the_bridge(
+        env: &HashMap<String, String>,
+        chat: &ThreadId,
+        tool: &'static str,
+        args: Value,
+    ) -> std::thread::JoinHandle<Value> {
+        use std::io::{BufRead as _, BufReader, Write as _};
+        let socket = env["TEMPA_BRIDGE_SOCKET"].clone();
+        let line = json!({
+            "token": env["TEMPA_BRIDGE_TOKEN"],
+            "chat": chat.to_string(),
+            "tool": tool,
+            "args": args,
+            "timeout_ms": 5_000,
+        });
+        std::thread::spawn(move || {
+            let mut stream = std::os::unix::net::UnixStream::connect(socket).unwrap();
+            writeln!(stream, "{line}").unwrap();
+            let mut answer = String::new();
+            BufReader::new(stream).read_line(&mut answer).unwrap();
+            serde_json::from_str(&answer).unwrap()
+        })
+    }
+
+    #[cfg(unix)]
+    #[gpui_kit::test]
+    fn a_window_opened_again_takes_the_requests_over(cx: &mut TestAppContext) {
+        // Socket paths are short.
+        let data = tempfile::Builder::new()
+            .prefix("tw")
+            .tempdir_in("/tmp")
+            .unwrap();
+        let folder = tempfile::tempdir().unwrap();
+        let engine = Engine::in_memory(data.path()).unwrap();
+        engine.set_builtin_mcp(Some(tempa_acp::McpServerSpec {
+            name: tempa_engine::MCP_SERVER_NAME.to_owned(),
+            command: "tempa".to_owned(),
+            ..Default::default()
+        }));
+        let project = engine.add_project(folder.path()).unwrap();
+        let chat = engine
+            .create_thread(&project.id, "One", Isolation::ProjectRoot)
+            .unwrap()
+            .id;
+        cx.update(|app| {
+            gpui_kit::init(app);
+            super::super::init(app);
+        });
+        cx.executor().allow_parking();
+        let open = |cx: &mut TestAppContext| {
+            let (engine, data) = (engine.clone(), data.path().to_path_buf());
+            let mut owner = None;
+            let window = cx.open_window(size(px(1200.), px(780.)), |window, app| {
+                let entity = app.new(|cx| Workspace::new(engine, data, window, cx));
+                owner = Some(entity.clone());
+                Root::new(entity, window, app)
+            });
+            cx.run_until_parked();
+            (owner.unwrap(), AnyWindowHandle::from(window))
+        };
+        let close = |cx: &mut TestAppContext, (owner, window): (Entity<Workspace>, _)| {
+            drop(owner);
+            cx.update_window(window, |_, window, _| window.remove_window())
+                .unwrap();
+            cx.run_until_parked();
+        };
+        let first = open(cx);
+        let mut launch = tempa_engine::McpLaunch::default();
+        engine.offer_browser_tools(&mut launch, &chat);
+        let env: HashMap<_, _> = launch.servers[0].env.iter().cloned().collect();
+        let ask = |cx: &mut TestAppContext, tool: &'static str, args: Value| {
+            let asked = over_the_bridge(&env, &chat, tool, args);
+            while !asked.is_finished() {
+                cx.run_until_parked();
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            asked.join().unwrap()
+        };
+        let answered = |answer: &Value| answer["content"].is_array();
+        assert!(answered(&ask(cx, "preview_status", json!({}))));
+
+        close(cx, first);
+        let between = ask(cx, "preview_status", json!({}));
+        assert!(
+            between["error"]
+                .as_str()
+                .unwrap()
+                .contains("no window open"),
+            "{between}"
+        );
+        let second = open(cx);
+        assert!(answered(&ask(cx, "preview_status", json!({}))));
+
+        // Planning refuses here too, for a caller that skips the tools' server.
+        let mut settings = engine.settings().unwrap();
+        settings.interaction_mode = tempa_engine::InteractionMode::Plan;
+        engine.save_settings(&settings).unwrap();
+        let planned = ask(cx, "preview_evaluate", json!({"expression": "1"}));
+        assert!(
+            planned["error"].as_str().unwrap().contains("planning"),
+            "{planned}"
+        );
+        close(cx, second);
     }
 }

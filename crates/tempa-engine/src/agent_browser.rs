@@ -285,9 +285,19 @@ fn link_local(ip: IpAddr) -> bool {
     match ip {
         IpAddr::V4(ip) => ip.is_link_local() || ip == METADATA_ALIBABA,
         IpAddr::V6(ip) => {
+            let segments = ip.segments();
+            // NAT64 carries the IPv4 address in its last 32 bits, as the mapped
+            // and compatible forms do.
+            let carried = ip.to_ipv4().or_else(|| {
+                (segments[..6] == [0x64, 0xff9b, 0, 0, 0, 0]).then(|| {
+                    let [a, b] = segments[6].to_be_bytes();
+                    let [c, d] = segments[7].to_be_bytes();
+                    Ipv4Addr::new(a, b, c, d)
+                })
+            });
             ip == METADATA_V6
-                || ip.segments()[0] & 0xffc0 == 0xfe80
-                || ip.to_ipv4_mapped().is_some_and(|ip| link_local(ip.into()))
+                || segments[0] & 0xffc0 == 0xfe80
+                || carried.is_some_and(|ip| link_local(ip.into()))
         }
     }
 }
@@ -413,20 +423,41 @@ impl Engine {
     }
 
     /// Opens the app's end of the bridge, so agent sessions can be given tokens,
-    /// and returns where their requests arrive. `None` when agents have no
-    /// Tempa server, on a second call, or where the bridge is not supported.
-    pub fn start_bridge(&self) -> Option<async_channel::Receiver<crate::bridge::BridgeCall>> {
+    /// and returns where their requests arrive. A later call takes the requests
+    /// over, as a window opened again does. `None` when agents have no Tempa
+    /// server, or where the bridge is not supported.
+    pub fn start_bridge(&self) -> Option<crate::bridge::BridgeCalls> {
         self.builtin_mcp()?;
-        if self.inner.bridge.get().is_some() {
-            return None;
-        }
-        match crate::bridge::Bridge::listen(&self.inner.data_dir) {
-            Ok((bridge, calls)) => self.inner.bridge.set(bridge).is_ok().then_some(calls),
-            Err(error) => {
-                log::warn!("browser tools are not available: {error}");
-                None
+        if self.inner.bridge.get().is_none() {
+            match crate::bridge::Bridge::listen(&self.inner.data_dir) {
+                Ok(bridge) => {
+                    let _ = self.inner.bridge.set(bridge);
+                }
+                Err(error) => log::warn!("browser tools are not available: {error}"),
             }
         }
+        Some(self.inner.bridge.get()?.calls())
+    }
+
+    /// Ends the browser requests `chat`'s agent has open, as Stop does.
+    pub fn stop_browser_requests(&self, chat: &ThreadId) {
+        if let Some(bridge) = self.inner.bridge.get() {
+            bridge.stop(chat);
+        }
+    }
+
+    /// Why `command` may not run in `chat` now: a planning chat changes nothing
+    /// in a page.
+    pub fn browser_refusal(&self, chat: &ThreadId, command: &BrowserCommand) -> Option<String> {
+        let runs_in_page = matches!(
+            command,
+            BrowserCommand::Act { .. } | BrowserCommand::Evaluate { .. }
+        );
+        (runs_in_page && self.forge_write_refusal(Some(chat)).is_some()).then(|| {
+            "This chat is planning, so Tempa did not change anything in the page. Leave plan \
+             mode and ask again."
+                .into()
+        })
     }
 
     /// Gives the session `launch` opens for `chat` the browser tools: Tempa's
@@ -499,6 +530,8 @@ mod tests {
             "http://[fe80::1]/",
             "http://[fd00:ec2::254]/",
             "http://[::ffff:169.254.169.254]/",
+            "http://[64:ff9b::169.254.169.254]/",
+            "http://[::169.254.169.254]/",
             "http://metadata.google.internal./computeMetadata",
         ] {
             assert!(agent_url(refused).is_err(), "{refused}");

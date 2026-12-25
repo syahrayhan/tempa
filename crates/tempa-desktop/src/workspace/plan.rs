@@ -57,7 +57,7 @@ pub(super) fn standalone_prompt(plan: &str, notes: &str) -> String {
 
 impl Workspace {
     /// The plan waiting for a decision in the open thread, if the card shows.
-    fn plan_to_approve(&self, open: &OpenThread) -> Option<(ItemId, String)> {
+    pub(super) fn plan_to_approve(&self, open: &OpenThread) -> Option<(ItemId, String)> {
         if self.interaction_mode != InteractionMode::Plan
             || open.running.is_some()
             || self.preparing.contains(&open.thread.id)

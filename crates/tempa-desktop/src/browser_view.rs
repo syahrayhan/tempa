@@ -11,9 +11,12 @@
 //! error page. Errors the page logs (`console.error`, uncaught exceptions and
 //! rejections) are collected so they can be handed to the agent.
 
+#[cfg(target_os = "macos")]
+mod agent_native;
 #[cfg(any(target_os = "macos", test))]
 mod annotate;
 mod automation;
+pub(crate) use automation::Picture;
 pub(crate) mod element_context;
 #[cfg(target_os = "macos")]
 mod find;
@@ -236,6 +239,8 @@ pub struct BrowserView {
     pending_find: bool,
     /// Set for a tab an agent drives.
     agent: Option<automation::AgentState>,
+    #[cfg(target_os = "macos")]
+    panel_guard: Option<objc2::rc::Retained<agent_native::PanelGuard>>,
     /// The page floats over the chat.
     floating: bool,
     /// Focus the address bar at the next render.
@@ -316,6 +321,8 @@ impl BrowserView {
             find: None,
             pending_find: false,
             agent: None,
+            #[cfg(target_os = "macos")]
+            panel_guard: None,
             floating: false,
             pending_focus_address: false,
             zoom: 100,
@@ -584,15 +591,12 @@ impl BrowserView {
         let messages = self.messages.clone();
         let loads = messages.clone();
         let windows = messages.clone();
-        let human = messages.clone();
         let builder = wry::WebViewBuilder::new()
             .with_devtools(true)
             .with_initialization_script(ERROR_HOOK)
             .with_initialization_script(keys::KEY_HOOK)
             .with_ipc_handler(move |request| {
-                if request.body() == r#"{"kind":"human"}"# {
-                    let _ = human.try_send(PageMessage::Human);
-                } else if let Some(key) = keys::page_key(request.body()) {
+                if let Some(key) = keys::page_key(request.body()) {
                     let _ = messages.try_send(PageMessage::Shortcut(key));
                 } else if let Some(text) = page_error(request.body()) {
                     let _ = messages.try_send(PageMessage::Error(text));
@@ -612,7 +616,6 @@ impl BrowserView {
         // An agent's tab: the web only, and nothing that asks the user.
         let builder = if self.agent.is_some() {
             builder
-                .with_initialization_script(automation::HUMAN_HOOK)
                 .with_navigation_handler(|url| tempa_engine::page_url_allowed(&url))
                 .with_permission_handler(|_| wry::PermissionResponse::Deny)
                 .with_download_started_handler(|_, _| false)
@@ -622,6 +625,15 @@ impl BrowserView {
         };
         match gpui_webview::WebView::build(builder, window, cx) {
             Ok(page) => {
+                if let Some(agent) = &self.agent {
+                    self.panel_guard =
+                        agent_native::guard(page.raw(), agent.taken.clone(), self.messages.clone());
+                    // Without it, a page could stop the app with a file panel.
+                    if self.panel_guard.is_none() {
+                        self.page_error = Some("The web view could not be guarded.".into());
+                        return;
+                    }
+                }
                 let page = cx.new(|_| page);
                 self.page = Some(page);
                 self.requested = None;

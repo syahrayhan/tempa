@@ -1400,6 +1400,7 @@ impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         use crate::motion::Edge;
         self.settle_right_panel(window, cx);
+        self.note_popups(window, cx);
         self.sync_browser_visibility(cx);
         self.sync_history_swipe();
         self.sync_attachment_previews(window, cx);

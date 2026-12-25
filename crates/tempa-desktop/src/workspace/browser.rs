@@ -7,6 +7,7 @@
 use super::*;
 use crate::browser_view::{BrowserEvent, BrowserView};
 use crate::links::LinkOpener;
+use gpui_kit::component::WindowExt as _;
 
 /// How often the pane looks at the Run tab for a dev server address.
 const WATCH_INTERVAL: Duration = Duration::from_secs(1);
@@ -281,6 +282,30 @@ impl Workspace {
             || self.recent.lists()
             || self.link_menu.is_some()
             || self.right.covers_browser()
+            || self.popup_open == Some(true)
+    }
+
+    /// Looks for an open popover, menu, list or dialog, once before each frame.
+    pub(super) fn note_popups(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // Asked before any frame was drawn, the focus has no contexts to list.
+        let drawn = self.popup_open.is_some();
+        self.popup_open = Some(
+            gpui_kit::base::GlobalState::is_in_deferred_context(cx)
+            || window.has_active_dialog(cx)
+            || window.has_active_sheet(cx)
+            // A context menu registers nowhere but takes the keyboard.
+            || drawn
+                && window
+                    .context_stack()
+                    .iter()
+                    .any(|context| context.contains("PopupMenu"))
+            || self.composer_menu_open(window)
+            || self.suggestion_trigger(cx).is_some()
+            || self.reference_picker.is_some()
+            || self.branch_bar_open
+            || self.delegate_bar_open
+            || self.compare_bar_open,
+        );
     }
 
     /// The native views (the browser's page, device screens) draw above all of
@@ -294,8 +319,10 @@ impl Workspace {
     pub(super) fn sync_browser_visibility(&mut self, cx: &mut Context<Self>) {
         self.sync_device_visibility(cx);
         self.sync_agent_browser_visibility(cx);
-        let shown = (self.surface() == Some(Surface::Browser) || self.pane_floats())
-            && !self.native_views_covered();
+        let shown = match self.pane_floats() {
+            true => !self.float_covered(),
+            false => self.surface() == Some(Surface::Browser) && !self.native_views_covered(),
+        };
         if let Some((view, _)) = &self.browser {
             #[cfg(target_os = "macos")]
             let scope = self.local_preview_scope(cx);

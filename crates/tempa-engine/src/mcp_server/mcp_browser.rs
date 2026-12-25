@@ -7,7 +7,7 @@ use std::time::Duration;
 use serde_json::{Value, json};
 use tempa_core::ThreadId;
 
-use crate::agent_browser::{BrowserCommand, parse_browser_request};
+use crate::agent_browser::parse_browser_request;
 use crate::bridge::{SOCKET_ENV, TOKEN_ENV};
 use crate::engine::Engine;
 
@@ -60,16 +60,8 @@ pub(super) fn call(
         return Err(NOT_GIVEN.into());
     };
     let request = parse_browser_request(name, args)?;
-    let runs_in_page = matches!(
-        request.command,
-        BrowserCommand::Act { .. } | BrowserCommand::Evaluate { .. }
-    );
-    if runs_in_page && engine.forge_write_refusal(Some(chat)).is_some() {
-        return Err(
-            "This chat is planning, so Tempa did not change anything in the page. Leave plan \
-             mode and ask again."
-                .into(),
-        );
+    if let Some(refusal) = engine.browser_refusal(chat, &request.command) {
+        return Err(refusal);
     }
     crate::bridge::call(
         &link.socket,
@@ -217,7 +209,8 @@ mod tests {
         let off = call(&engine, Some(&chat), None, "preview_status", &json!({}));
         assert!(off.unwrap_err().contains("Agent browser access"));
 
-        let (bridge, calls) = crate::Bridge::listen(data.path()).unwrap();
+        let bridge = crate::Bridge::listen(data.path()).unwrap();
+        let calls = bridge.calls();
         let session = bridge.session(&chat);
         let link = Link {
             socket: session.socket.clone(),

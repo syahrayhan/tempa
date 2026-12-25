@@ -4,13 +4,30 @@
 const request = JSON.parse(input);
 const MAX_ELEMENTS = 1500;
 
+// A page shadows any property of a document or a form with a name or id
+// (`<form name="cookie">`, `<input name="tagName">`), and any element may be a
+// form. So every document and element is read through its prototypes' own.
+function dom(node, name) {
+  for (let proto = Object.getPrototypeOf(node); proto; proto = Object.getPrototypeOf(proto)) {
+    const found = Object.getOwnPropertyDescriptor(proto, name);
+    if (!found) continue;
+    if (found.get) return found.get.call(node);
+    return typeof found.value === "function" ? found.value.bind(node) : found.value;
+  }
+}
+
+// What one call leaves for the next, past any element of the same id.
+const kept = (name) => Object.getOwnPropertyDescriptor(globalThis, name)?.value;
+const keep = (name, value) => Object.defineProperty(globalThis, name, { value, configurable: true });
+
 // Passwords and readable cookies, so the app can hide them in every answer.
 const secrets = () => {
   const found = [];
   for (const field of everything().filter(isSecret)) {
-    if (field.value) found.push(field.value);
+    const chosen = dom(field, "tagName") === "SELECT" ? [...field.selectedOptions].map((o) => o.label) : [];
+    for (const value of [field.value, ...chosen]) if (value) found.push(value);
   }
-  for (const pair of document.cookie.split(";")) {
+  for (const pair of dom(document, "cookie").split(";")) {
     const at = pair.indexOf("=");
     const value = pair.slice(at + 1).trim();
     if (value) found.push(value);
@@ -20,10 +37,11 @@ const secrets = () => {
 
 // Every element, through open shadow roots and frames of the same origin.
 function everything(root = document, out = []) {
-  for (const element of root.querySelectorAll("*")) {
+  for (const element of dom(root, "querySelectorAll")("*")) {
     out.push(element);
-    if (element.shadowRoot) everything(element.shadowRoot, out);
-    if (element.tagName === "IFRAME") {
+    const shadow = dom(element, "shadowRoot");
+    if (shadow) everything(shadow, out);
+    if (dom(element, "tagName") === "IFRAME") {
       try {
         if (element.contentDocument) everything(element.contentDocument, out);
       } catch (_) {}
@@ -32,34 +50,53 @@ function everything(root = document, out = []) {
   return out;
 }
 
-// A field that was a password stays one when the page reveals it.
+// Passwords, card fields and one-time codes. A field that was one stays one
+// when the page reveals it.
 function isSecret(element) {
-  if (element.tagName !== "INPUT") return false;
-  globalThis.tempaSecrets ||= new WeakSet();
+  if (!["INPUT", "TEXTAREA", "SELECT"].includes(dom(element, "tagName"))) return false;
+  if (!kept("tempaSecrets")) keep("tempaSecrets", new WeakSet());
+  const known = kept("tempaSecrets");
+  // The attribute, not the property, which is empty for a list it dislikes.
+  const tokens = (element.getAttribute("autocomplete") || "").toLowerCase().split(/\s+/);
   const secret =
-    element.type === "password" || /password/i.test(element.autocomplete || "");
-  if (secret) tempaSecrets.add(element);
-  return secret || tempaSecrets.has(element);
+    element.type === "password" ||
+    tokens.some((token) => /password|^cc-|^one-time-code$/.test(token));
+  if (secret) known.add(element);
+  return secret || known.has(element);
+}
+
+// Replaces secrets in `text`, before anything cuts it and could leave a part of
+// one. Throws when they cannot be read, so nothing goes out unchecked.
+let hidden;
+function hide(text) {
+  hidden ||= secrets()
+    .flatMap((secret) => [secret, clean(secret)])
+    .filter((secret) => secret.length >= 3)
+    .sort((a, b) => b.length - a.length);
+  return hidden.reduce((out, secret) => out.split(secret).join("[hidden]"), String(text ?? ""));
 }
 
 const clean = (text) => String(text || "").replace(/\s+/g, " ").trim();
 const short = (text, max = 120) => {
-  const value = clean(text);
+  const value = hide(clean(hide(text)));
   return value.length > max ? value.slice(0, max) + "…" : value;
 };
 
+const viewOf = (element) => dom(dom(element, "ownerDocument"), "defaultView");
+const attribute = (element, name) => dom(element, "getAttribute")(name);
+
 function visible(element) {
-  const style = element.ownerDocument.defaultView.getComputedStyle(element);
+  const style = viewOf(element).getComputedStyle(element);
   if (style.visibility === "hidden" || style.display === "none") return false;
-  const box = element.getBoundingClientRect();
+  const box = dom(element, "getBoundingClientRect")();
   return box.width > 0 && box.height > 0;
 }
 
 function role(element) {
-  const given = element.getAttribute("role");
+  const given = attribute(element, "role");
   if (given) return given.split(" ")[0];
-  const tag = element.tagName;
-  if (tag === "A") return element.hasAttribute("href") ? "link" : "";
+  const tag = dom(element, "tagName");
+  if (tag === "A") return dom(element, "hasAttribute")("href") ? "link" : "";
   if (tag === "BUTTON" || tag === "SUMMARY") return "button";
   if (tag === "SELECT") return element.multiple ? "listbox" : "combobox";
   if (tag === "OPTION") return "option";
@@ -76,48 +113,52 @@ function role(element) {
   }
   const landmarks = { NAV: "navigation", MAIN: "main", FORM: "form", DIALOG: "dialog", TABLE: "table", UL: "list", OL: "list", LI: "listitem" };
   if (landmarks[tag]) return landmarks[tag];
-  if (element.isContentEditable && !element.parentElement?.isContentEditable) return "textbox";
-  if (element.hasAttribute("onclick") || element.tabIndex >= 0) return "generic";
+  const parent = dom(element, "parentElement");
+  if (dom(element, "isContentEditable") && !(parent && dom(parent, "isContentEditable"))) return "textbox";
+  if (dom(element, "hasAttribute")("onclick") || dom(element, "tabIndex") >= 0) return "generic";
   return "";
 }
 
 const CONTAINERS = ["navigation", "main", "form", "dialog", "table", "list", "listitem", "generic"];
 
 function name(element, kind) {
-  const doc = element.ownerDocument;
-  const labelled = element.getAttribute("aria-labelledby");
+  const doc = dom(element, "ownerDocument");
+  const content = (node) => (node ? dom(node, "textContent") : "");
+  const labelled = attribute(element, "aria-labelledby");
   if (labelled) {
-    const text = labelled.split(" ").map((id) => doc.getElementById(id)?.textContent).join(" ");
+    const text = labelled.split(" ").map((id) => content(dom(doc, "getElementById")(id))).join(" ");
     if (clean(text)) return short(text);
   }
-  const direct = element.getAttribute("aria-label") || element.getAttribute("alt");
+  const direct = attribute(element, "aria-label") || attribute(element, "alt");
   if (direct) return short(direct);
-  if (element.labels?.length) return short(element.labels[0].textContent);
-  if (element.tagName === "INPUT" && ["button", "submit", "reset"].includes(element.type)) {
+  const labels = dom(element, "labels");
+  if (labels?.length) return short(content(labels[0]));
+  if (dom(element, "tagName") === "INPUT" && ["button", "submit", "reset"].includes(element.type)) {
     return short(element.value);
   }
-  if (element.placeholder) return short(element.placeholder);
-  if (element.title) return short(element.title);
+  const hint = dom(element, "placeholder") || dom(element, "title");
+  if (hint) return short(hint);
   if (CONTAINERS.includes(kind) && kind !== "listitem" && kind !== "generic") return "";
   if (["textbox", "combobox", "listbox"].includes(kind)) return "";
-  return short(element.textContent);
+  return short(content(element));
 }
 
 function describe(element, kind) {
   const parts = [`${kind} "${name(element, kind)}"`];
+  const tag = dom(element, "tagName");
   if (isSecret(element)) {
     parts.push(element.value ? "value=[hidden]" : 'value=""');
-  } else if (["INPUT", "TEXTAREA"].includes(element.tagName) && !["button", "submit", "reset", "file"].includes(element.type)) {
+  } else if (["INPUT", "TEXTAREA"].includes(tag) && !["button", "submit", "reset", "file"].includes(element.type)) {
     if (element.type === "checkbox" || element.type === "radio") {
       if (element.checked) parts.push("checked");
     } else {
       parts.push(`value="${short(element.value)}"`);
     }
-  } else if (element.tagName === "SELECT") {
+  } else if (tag === "SELECT") {
     parts.push(`value="${short([...element.selectedOptions].map((o) => o.label).join(", "))}"`);
   }
-  if (element.disabled) parts.push("disabled");
-  const expanded = element.getAttribute("aria-expanded");
+  if (dom(element, "disabled")) parts.push("disabled");
+  const expanded = attribute(element, "aria-expanded");
   if (expanded) parts.push(`expanded=${expanded}`);
   return parts.join(" ");
 }
@@ -136,21 +177,22 @@ function snapshot() {
     const ref = `e${refs.size + 1}`;
     refs.set(ref, element);
     let depth = 0;
-    for (let up = element.parentElement; up && depth < 8; up = up.parentElement) {
+    for (let up = dom(element, "parentElement"); up && depth < 8; up = dom(up, "parentElement")) {
       if (role(up)) depth += 1;
     }
     lines.push(`${"  ".repeat(depth)}- ${describe(element, kind)} [ref=${ref}]`);
   }
   // Refs of an earlier snapshot die with this one.
-  globalThis.tempaRefs = refs;
+  keep("tempaRefs", refs);
   if (skipped) lines.push(`[cut: ${skipped} more elements]`);
+  const body = dom(document, "body");
   return {
     url: location.href,
-    title: document.title,
+    title: hide(dom(document, "title")),
     width: innerWidth,
     height: innerHeight,
     scrollY: Math.round(scrollY),
-    text: (document.body?.innerText || "").slice(0, 200000),
+    text: hide(body ? dom(body, "innerText") : "").slice(0, 200000),
     elements: lines.join("\n"),
   };
 }
@@ -163,7 +205,7 @@ function find() {
   if (selector) {
     let found;
     try {
-      found = document.querySelector(selector) || everything().find((e) => e.matches(selector));
+      found = dom(document, "querySelector")(selector) || everything().find((e) => dom(e, "matches")(selector));
     } catch (_) {
       throw new Error("selector takes CSS; use locator for aria-ref=, role= or text= targets.");
     }
@@ -172,8 +214,8 @@ function find() {
   if (!locator) return undefined;
   const ref = locator.match(/^aria-ref=(.+)$/);
   if (ref) {
-    const element = globalThis.tempaRefs?.get(ref[1]);
-    if (!element?.isConnected) {
+    const element = kept("tempaRefs")?.get(ref[1]);
+    if (!element || !dom(element, "isConnected")) {
       throw new Error("This element ref is stale. Navigation and new snapshots replace refs; take a fresh snapshot and use its refs.");
     }
     return element;
@@ -189,36 +231,38 @@ function find() {
   }
   if (byText) {
     const wanted = clean(byText[1].replace(/^(["'])(.*)\1$/, "$2")).toLowerCase();
-    const holds = (e) => visible(e) && clean(e.innerText ?? e.textContent).toLowerCase().includes(wanted);
+    const holds = (e) => visible(e) && clean(dom(e, "innerText") ?? dom(e, "textContent")).toLowerCase().includes(wanted);
     // The smallest element that holds the text.
-    return everything().filter(holds).find((e) => ![...e.children].some(holds)) || null;
+    return everything().filter(holds).find((e) => ![...dom(e, "children")].some(holds)) || null;
   }
   throw new Error("locator is aria-ref=<ref>, role=<role>[name=\"…\"] or text=<text>; put CSS in selector.");
 }
 
 function at(element) {
-  const box = element.getBoundingClientRect();
+  const box = dom(element, "getBoundingClientRect")();
   return { clientX: box.x + box.width / 2, clientY: box.y + box.height / 2 };
 }
 
 function mouse(element, type, point, button, detail, buttons = 0) {
-  const view = element.ownerDocument.defaultView;
+  const view = viewOf(element);
   const Kind = type.startsWith("pointer") ? view.PointerEvent : view.MouseEvent;
-  return element.dispatchEvent(new Kind(type, { bubbles: true, cancelable: true, composed: true, view, button, buttons, detail, ...point }));
+  return dom(element, "dispatchEvent")(new Kind(type, { bubbles: true, cancelable: true, composed: true, view, button, buttons, detail, ...point }));
 }
 
 function editable(element) {
   if (!element) return false;
-  if (element.isContentEditable) return true;
-  if (element.tagName === "TEXTAREA") return !element.readOnly && !element.disabled;
-  return element.tagName === "INPUT" && !element.readOnly && !element.disabled &&
+  if (dom(element, "isContentEditable")) return true;
+  const tag = dom(element, "tagName");
+  if (tag === "TEXTAREA") return !element.readOnly && !element.disabled;
+  return tag === "INPUT" && !element.readOnly && !element.disabled &&
     !["button", "submit", "reset", "checkbox", "radio", "file", "image", "range", "color", "hidden"].includes(element.type);
 }
 
 function focused() {
-  let element = document.activeElement;
+  let element = dom(document, "activeElement");
   while (element) {
-    const inner = element.shadowRoot?.activeElement || (element.tagName === "IFRAME" ? element.contentDocument?.activeElement : null);
+    const frame = dom(element, "tagName") === "IFRAME" ? element.contentDocument : null;
+    const inner = dom(element, "shadowRoot")?.activeElement || (frame ? dom(frame, "activeElement") : null);
     if (!inner) break;
     element = inner;
   }
@@ -226,15 +270,15 @@ function focused() {
 }
 
 function write(element, text, replace) {
-  element.focus();
-  if (element.isContentEditable) {
-    const doc = element.ownerDocument;
-    if (replace) doc.execCommand("selectAll");
-    doc.execCommand(text ? "insertText" : "delete", false, text);
+  dom(element, "focus")();
+  if (dom(element, "isContentEditable")) {
+    const run = dom(dom(element, "ownerDocument"), "execCommand");
+    if (replace) run("selectAll");
+    run(text ? "insertText" : "delete", false, text);
     return;
   }
-  const view = element.ownerDocument.defaultView;
-  const prototype = element.tagName === "TEXTAREA" ? view.HTMLTextAreaElement.prototype : view.HTMLInputElement.prototype;
+  const view = viewOf(element);
+  const prototype = dom(element, "tagName") === "TEXTAREA" ? view.HTMLTextAreaElement.prototype : view.HTMLInputElement.prototype;
   const set = Object.getOwnPropertyDescriptor(prototype, "value").set;
   let next = text;
   if (!replace) {
@@ -253,33 +297,37 @@ function write(element, text, replace) {
 
 // What a key does by itself in a browser, which a made event does not do.
 function press(key, modifiers) {
-  const target = focused() || document.body;
-  const view = target.ownerDocument.defaultView;
+  const target = focused() || dom(document, "body");
+  const view = viewOf(target);
+  const tag = dom(target, "tagName");
+  const send = dom(target, "dispatchEvent");
   const flags = {
     altKey: modifiers.includes("Alt"), ctrlKey: modifiers.includes("Control"),
     metaKey: modifiers.includes("Meta"), shiftKey: modifiers.includes("Shift"),
   };
   const options = { key, code: key === " " ? "Space" : key.length === 1 ? `Key${key.toUpperCase()}` : key, bubbles: true, cancelable: true, composed: true, ...flags };
-  const go = target.dispatchEvent(new view.KeyboardEvent("keydown", options));
+  const go = send(new view.KeyboardEvent("keydown", options));
   const plain = !flags.altKey && !flags.ctrlKey && !flags.metaKey;
   if (go && plain) {
     if (key === "Enter") {
-      if (target.tagName === "TEXTAREA" || target.isContentEditable) {
+      if (tag === "TEXTAREA" || dom(target, "isContentEditable")) {
         write(target, "\n", false);
-      } else if (["A", "BUTTON", "SUMMARY"].includes(target.tagName)) {
-        target.click();
-      } else if (target.form) {
-        target.form.requestSubmit();
+      } else if (["A", "BUTTON", "SUMMARY"].includes(tag)) {
+        dom(target, "click")();
+      } else {
+        const form = dom(target, "form");
+        if (form) dom(form, "requestSubmit")();
       }
-    } else if (key === " " && ["BUTTON", "SUMMARY"].includes(target.tagName) || key === " " && ["checkbox", "radio"].includes(target.type)) {
-      target.click();
+    } else if (key === " " && (["BUTTON", "SUMMARY"].includes(tag) || tag === "INPUT" && ["checkbox", "radio"].includes(target.type))) {
+      dom(target, "click")();
     } else if (key === "Tab") {
-      const order = everything().filter((e) => e.tabIndex >= 0 && !e.disabled && visible(e));
+      const order = everything().filter((e) => dom(e, "tabIndex") >= 0 && !dom(e, "disabled") && visible(e));
       const next = order.indexOf(target) + (flags.shiftKey ? -1 : 1);
-      order[(next + order.length) % order.length]?.focus();
+      const to = order[(next + order.length) % order.length];
+      if (to) dom(to, "focus")();
     } else if ((key === "Backspace" || key === "Delete") && editable(target)) {
-      if (target.isContentEditable) {
-        target.ownerDocument.execCommand(key === "Backspace" ? "delete" : "forwardDelete");
+      if (dom(target, "isContentEditable")) {
+        dom(dom(target, "ownerDocument"), "execCommand")(key === "Backspace" ? "delete" : "forwardDelete");
       } else {
         const start = target.selectionStart ?? target.value.length;
         const end = target.selectionEnd ?? start;
@@ -292,20 +340,20 @@ function press(key, modifiers) {
       write(target, key, false);
     }
   } else if (go && key.toLowerCase() === "a" && (flags.metaKey || flags.ctrlKey)) {
-    target.select?.();
+    dom(target, "select")?.();
   }
-  target.dispatchEvent(new view.KeyboardEvent("keyup", options));
+  send(new view.KeyboardEvent("keyup", options));
 }
 
 function scroll(element) {
   const dx = request.deltaX || 0;
   const dy = request.deltaY || 0;
-  if (element) element.scrollBy({ left: dx, top: dy, behavior: "instant" });
+  if (element) dom(element, "scrollBy")({ left: dx, top: dy, behavior: "instant" });
   else window.scrollBy({ left: dx, top: dy, behavior: "instant" });
 }
 
 function select(element) {
-  if (element.tagName !== "SELECT") throw new Error("select takes a native <select>; click a custom dropdown open instead.");
+  if (dom(element, "tagName") !== "SELECT") throw new Error("select takes a native <select>; click a custom dropdown open instead.");
   if (element.disabled) return later("The select is disabled.");
   const options = [...element.options];
   const chosen = request.values.map((value) => {
@@ -327,9 +375,9 @@ function act() {
   let point;
   if (request.x !== undefined) {
     point = { clientX: request.x, clientY: request.y };
-    element = document.elementFromPoint(request.x, request.y);
-    while (element?.shadowRoot) {
-      const inner = element.shadowRoot.elementFromPoint(request.x, request.y);
+    element = dom(document, "elementFromPoint")(request.x, request.y);
+    while (element && dom(element, "shadowRoot")) {
+      const inner = dom(element, "shadowRoot").elementFromPoint(request.x, request.y);
       if (!inner || inner === element) break;
       element = inner;
     }
@@ -337,26 +385,26 @@ function act() {
   }
   if (element === null) return later("No element matches the target.");
   if (element) {
-    if (action !== "scroll") element.scrollIntoView({ block: "nearest", inline: "nearest", behavior: "instant" });
+    if (action !== "scroll") dom(element, "scrollIntoView")({ block: "nearest", inline: "nearest", behavior: "instant" });
     point ||= at(element);
   }
-  const chooser = element?.closest?.("label")?.control || element;
-  if (action === "click" && chooser?.tagName === "INPUT" && chooser.type === "file") {
+  const chooser = (element && dom(element, "closest")?.("label")?.control) || element;
+  if (action === "click" && chooser && dom(chooser, "tagName") === "INPUT" && chooser.type === "file") {
     throw new Error("Agents may not open the file picker; ask the user to choose the file.");
   }
   if (action === "click") {
-    if (element.disabled) return later("The element is disabled.");
+    if (dom(element, "disabled")) return later("The element is disabled.");
     const button = { left: 0, middle: 1, right: 2 }[request.button || "left"];
     const count = request.clickCount || 1;
     for (let detail = 1; detail <= count; detail += 1) {
       mouse(element, "pointerdown", point, button, detail, 1);
-      if (mouse(element, "mousedown", point, button, detail, 1)) element.focus?.();
+      if (mouse(element, "mousedown", point, button, detail, 1)) dom(element, "focus")?.();
       mouse(element, "pointerup", point, button, detail);
       mouse(element, "mouseup", point, button, detail);
       if (button === 2) mouse(element, "contextmenu", point, button, detail);
       else if (button === 1) mouse(element, "auxclick", point, button, detail);
       // click() runs the element's own action: follow the link, submit, check.
-      else if (element.click) element.click();
+      else if (dom(element, "click")) dom(element, "click")();
       else mouse(element, "click", point, button, detail);
       if (detail === 2) mouse(element, "dblclick", point, button, detail);
     }
@@ -381,7 +429,8 @@ function act() {
 function check() {
   const { locator, selector, text, urlIncludes } = request;
   if (urlIncludes && !location.href.includes(urlIncludes)) return later("The URL does not match yet.");
-  if (text && !(document.body?.innerText || "").includes(text)) return later("The text is not on the page yet.");
+  const body = dom(document, "body");
+  if (text && !(body ? dom(body, "innerText") : "").includes(text)) return later("The text is not on the page yet.");
   if (locator || selector) {
     let element = null;
     try {
@@ -394,16 +443,25 @@ function check() {
   return {};
 }
 
+const operations = {
+  snapshot,
+  act,
+  check,
+  secrets: () => ({}),
+  viewport: () => {
+    let title = null;
+    try { title = hide(dom(document, "title")).slice(0, 500); } catch (_) {}
+    return { width: innerWidth, height: innerHeight, title };
+  },
+};
+let result;
 try {
-  const operations = {
-    snapshot,
-    act,
-    check,
-    secrets: () => ({}),
-    viewport: () => ({ width: innerWidth, height: innerHeight, title: document.title.slice(0, 500) }),
-  };
-  const result = operations[op]();
-  return JSON.stringify({ ...result, secrets: secrets() });
+  result = operations[op]();
 } catch (error) {
-  return JSON.stringify({ error: String(error?.message || error), secrets: [] });
+  result = { error: String(error?.message || error) };
 }
+// Apart from the operation, so what it did is still reported when this fails.
+// `null` tells the app to send nothing of the page on.
+let found = null;
+try { found = secrets(); } catch (_) {}
+return JSON.stringify({ ...result, secrets: found });

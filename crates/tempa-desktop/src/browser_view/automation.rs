@@ -2,6 +2,8 @@
 //! into its page. Nothing here waits on the UI thread; answers arrive on a
 //! channel.
 
+use std::cell::Cell;
+use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use async_channel::Receiver;
@@ -27,26 +29,22 @@ pub(super) const BACKGROUND_SIZE: (u16, u16) = (1280, 800);
 #[cfg(target_os = "macos")]
 const MAX_SCRIPT_RESULT: usize = 2 * 1024 * 1024;
 
-/// Reports the user's own input. Events a script makes are not trusted, so the
-/// agent's actions do not count.
+/// A picture of the page, to be encoded away from the UI thread.
 #[cfg(target_os = "macos")]
-pub(super) const HUMAN_HOOK: &str = r#"(() => {
-  let last = 0;
-  const tell = (event) => {
-    if (!event.isTrusted || Date.now() - last < 200) return;
-    last = Date.now();
-    try { window.ipc.postMessage('{"kind":"human"}'); } catch (_) {}
-  };
-  for (const type of ["pointerdown", "keydown", "wheel"]) {
-    window.addEventListener(type, tell, { capture: true, passive: true });
-  }
-})();"#;
+pub(crate) struct Picture(pub(crate) objc2::rc::Retained<objc2_app_kit::NSImage>);
+// SAFETY: a snapshot is made for one reader and never changed; whoever holds it
+// is the only one to touch it, and Cocoa's reference count is atomic.
+#[cfg(target_os = "macos")]
+unsafe impl Send for Picture {}
+#[cfg(not(target_os = "macos"))]
+pub(crate) type Picture = ();
 
 /// What makes a tab an agent's.
 #[derive(Default)]
 pub(crate) struct AgentState {
-    /// The user took control and has not released it.
-    pub(crate) taken: bool,
+    /// The user took control and has not released it. Shared with the page,
+    /// which only then lets a file panel open.
+    pub(crate) taken: Rc<Cell<bool>>,
     /// The user clicked or typed into the page until this.
     human_until: Option<Instant>,
     /// Requests of the agent that are changing the page now.
@@ -63,7 +61,7 @@ impl BrowserView {
     /// Whether the user has the tab, so the agent may not change it.
     pub(crate) fn user_controls(&self) -> bool {
         self.agent.as_ref().is_some_and(|agent| {
-            agent.taken
+            agent.taken.get()
                 || agent
                     .human_until
                     .is_some_and(|until| Instant::now() < until)
@@ -78,7 +76,7 @@ impl BrowserView {
 
     pub(crate) fn toggle_control(&mut self, cx: &mut Context<Self>) {
         if let Some(agent) = &mut self.agent {
-            agent.taken = !agent.taken;
+            agent.taken.set(!agent.taken.get());
             agent.human_until = None;
             cx.notify();
         }
@@ -265,9 +263,9 @@ impl BrowserView {
         answer
     }
 
-    /// The visible viewport as TIFF bytes.
-    /// `width` is the page's own, so a page drawn small on screen is still sharp.
-    pub(crate) fn picture(&self, width: f64, cx: &Context<Self>) -> Receiver<Option<Vec<u8>>> {
+    /// The visible viewport. `width` is the page's own, so a page drawn small
+    /// on screen is still sharp.
+    pub(crate) fn picture(&self, width: f64, cx: &Context<Self>) -> Receiver<Option<Picture>> {
         let (reply, answer) = async_channel::bounded(1);
         #[cfg(target_os = "macos")]
         if let Some(page) = &self.page {
@@ -281,14 +279,14 @@ impl BrowserView {
     /// The line above an agent's tab: who has it, and the button to change that.
     pub(super) fn render_control(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let agent = self.agent.as_ref()?;
-        let (said, live) = if agent.taken {
+        let (said, live) = if agent.taken.get() {
             ("You control this tab", false)
         } else if agent.acting > 0 {
             ("Agent is using this tab", true)
         } else {
             ("Agent's tab", false)
         };
-        let label = if agent.taken {
+        let label = if agent.taken.get() {
             "Release control"
         } else {
             "Take control"
@@ -334,7 +332,7 @@ impl BrowserView {
 }
 
 #[cfg(target_os = "macos")]
-fn picture(page: &wry::WebView, width: f64, reply: async_channel::Sender<Option<Vec<u8>>>) {
+fn picture(page: &wry::WebView, width: f64, reply: async_channel::Sender<Option<Picture>>) {
     use block2::RcBlock;
     use objc2::MainThreadMarker;
     use objc2_app_kit::NSImage;
@@ -353,13 +351,11 @@ fn picture(page: &wry::WebView, width: f64, reply: async_channel::Sender<Option<
     }
     let completion = RcBlock::new(move |image: *mut NSImage, error: *mut NSError| {
         // WebKit owns both until the block returns; only plain bytes leave it.
-        let data = error
+        let image = error
             .is_null()
-            .then_some(unsafe { image.as_ref() })
-            .flatten()
-            .and_then(NSImage::TIFFRepresentation)
-            .map(|data| data.to_vec());
-        let _ = reply.try_send(data);
+            .then(|| unsafe { objc2::rc::Retained::retain(image) })
+            .flatten();
+        let _ = reply.try_send(image.map(Picture));
     });
     unsafe {
         page.webview()

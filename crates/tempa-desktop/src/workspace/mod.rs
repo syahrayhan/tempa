@@ -595,6 +595,9 @@ pub struct Workspace {
     creating: bool,
     notice: Option<SharedString>,
     link_menu: Option<file_links::LinkMenu>,
+    /// A popover, menu, list or dialog is open, as of the frame being drawn;
+    /// `None` before the first one. See [`Self::note_popups`].
+    popup_open: Option<bool>,
     /// Bumped when the open thread changes, so late background results are dropped.
     revision: usize,
     /// The saved preferences, kept current by the settings view and toggles.
@@ -1187,6 +1190,7 @@ impl Workspace {
             creating: false,
             notice: startup_notice,
             link_menu: None,
+            popup_open: None,
             revision: 0,
             window_handle: window.window_handle(),
             attached_files: Vec::new(),

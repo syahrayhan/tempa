@@ -1384,6 +1384,9 @@ impl Workspace {
         let Some(key) = self.open.as_ref().and_then(|open| open.running.clone()) else {
             return;
         };
+        if let Some(open) = &self.open {
+            self.engine.stop_browser_requests(&open.thread.id);
+        }
         // Nothing was sent yet, so there is nothing to cancel.
         self.drop_held_command(&key, plan_hold::STOPPED, cx);
         self.withdraw_prompt(&key, None, cx);
