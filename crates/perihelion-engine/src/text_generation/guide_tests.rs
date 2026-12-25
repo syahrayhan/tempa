@@ -134,6 +134,7 @@ fn detail(head: &str) -> PrDetail {
             head_branch: "f".into(),
             base_branch: "main".into(),
             head_sha: head.into(),
+            ended_at: String::new(),
         },
         state: perihelion_git::PrState::Open,
         repository,

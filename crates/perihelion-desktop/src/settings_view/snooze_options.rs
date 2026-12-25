@@ -447,7 +447,7 @@ mod tests {
         let engine = Engine::in_memory(data.path()).unwrap();
         cx.update(gpui_kit::init);
         let mut view = None;
-        let window = cx.open_window(size(px(1000.), px(900.)), |window, app| {
+        let window = cx.open_window(size(px(1000.), px(1400.)), |window, app| {
             let entity = app.new(|cx| {
                 let mut this = SettingsView::new_unprobed(engine.clone(), None, window, cx);
                 this.tab = SettingsTab::Threads;

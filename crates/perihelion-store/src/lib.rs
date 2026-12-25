@@ -139,6 +139,15 @@ impl Store {
         })
     }
 
+    /// A number that changes when another process, or another store in this one, wrote to
+    /// the database. This store's own writes do not change it.
+    pub fn changes_elsewhere(&self) -> Result<i64> {
+        self.with_conn(|conn| {
+            let mut statement = conn.prepare_cached("PRAGMA data_version")?;
+            Ok(statement.query_row([], |row| row.get(0))?)
+        })
+    }
+
     /// Runs `f` with the connection locked.
     pub(crate) fn with_conn<R>(&self, f: impl FnOnce(&Connection) -> Result<R>) -> Result<R> {
         f(&self.lock())

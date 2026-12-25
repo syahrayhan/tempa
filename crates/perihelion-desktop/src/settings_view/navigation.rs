@@ -46,6 +46,7 @@ pub(super) enum Group {
     Mcp,
     OutsideAgents,
     Labs,
+    NewProjects,
     Threads,
     Rules,
     Snooze,
@@ -58,6 +59,7 @@ pub(super) enum Group {
     ScheduledTasks,
     Workflows,
     Git,
+    Repositories,
     Writing,
     Trackers,
     NewWorktrees,
@@ -291,6 +293,11 @@ impl Group {
                 "MCP Servers",
                 "model context protocol tools command arguments env environment variables",
             ),
+            Self::NewProjects => (
+                SettingsTab::Threads,
+                "New projects",
+                "add project base directory folder clone destination ghq host owner repository root layout",
+            ),
             Self::Threads => (
                 SettingsTab::Threads,
                 "New threads",
@@ -314,7 +321,7 @@ impl Group {
             Self::Settle => (
                 SettingsTab::Threads,
                 "Auto-settle",
-                "settle inactive days archive merge pull request",
+                "settle inactive days archive merge pull request keep",
             ),
             Self::Titles => (
                 SettingsTab::Threads,
@@ -350,6 +357,11 @@ impl Group {
                 SettingsTab::SourceControl,
                 "Command line tools",
                 "CLI git gh glab github gitlab installed missing",
+            ),
+            Self::Repositories => (
+                SettingsTab::SourceControl,
+                "Repositories",
+                "automatically pull default branch fast forward merge squash rebase method pull request",
             ),
             Self::Writing => (
                 SettingsTab::SourceControl,
@@ -507,6 +519,7 @@ impl Group {
                 "Share chat history with agents",
                 "Let agents start and message chats",
             ],
+            Self::NewProjects => &["Add project starts in", "Clone into host folders"],
             Self::Threads => &[
                 "New threads",
                 "Permissions",
@@ -517,7 +530,13 @@ impl Group {
             ],
             Self::Snooze => &["Snooze options"],
             Self::UsageLimits => &["Resume after usage limits"],
-            Self::Settle => &["Auto-settle inactive threads", "Archive merged threads"],
+            Self::Settle => &[
+                "Auto-settle merged threads",
+                "Auto-settle inactive threads",
+                "Days of inactivity before auto-settle",
+                "Keep threads with a PR",
+                "Archive merged threads",
+            ],
             Self::Browser => &[
                 "Agent browser access",
                 "Auto-show floating preview",
@@ -549,6 +568,7 @@ impl Group {
             Self::Wifi => &["Pair", "Connect"],
             Self::Titles => &["Text generation model", "Thread title instructions"],
             Self::Trackers => &["Linear", "Jira Cloud"],
+            Self::Repositories => &["Automatically pull", "Default merge method"],
             Self::Writing => &[
                 "Source control writer model",
                 "Commit and pull request writing",
@@ -625,6 +645,7 @@ impl Group {
             "Resume after usage limits" => "continue after usage limit",
             "Continue threads after restarts" => "continue interrupted turns",
             "Auto-settle inactive threads" => "settle quiet chats",
+            "Auto-settle merged threads" => "settle chats when a pull request merges or closes",
             "Archive merged threads" => "archive chats when a pull request merges",
             "Git fetch interval" => "auto-fetch interval",
             "Background activity" => "power profile balanced performance battery saver advanced",
@@ -698,6 +719,7 @@ impl Group {
         Self::ToolApprovals,
         Self::Mcp,
         Self::OutsideAgents,
+        Self::NewProjects,
         Self::Threads,
         Self::Rules,
         Self::Snooze,
@@ -710,6 +732,7 @@ impl Group {
         Self::ScheduledTasks,
         Self::Workflows,
         Self::Git,
+        Self::Repositories,
         Self::Writing,
         Self::Trackers,
         Self::NewWorktrees,
@@ -859,9 +882,17 @@ impl Group {
             Self::PullRequests => restore! {
                 open_pr_in_browser => "Open new pull requests in the browser",
             },
+            Self::NewProjects => restore! {
+                add_project_base => "Add project starts in",
+                clone_into_host_folders => "Clone into host folders",
+            },
             Self::Threads => restore! {
                 streaming_mode => "Response streaming",
                 suggest_next_prompt => "Suggest next prompt",
+            },
+            Self::Repositories => restore! {
+                auto_pull => "Automatically pull",
+                merge_method => "Default merge method",
             },
             Self::Writing => restore! {
                 remove_agent_credits_on_merge => "Remove agent credits when merging",
@@ -880,7 +911,11 @@ impl Group {
                     labels.push("Text generation");
                 }
             }
-            Self::Settle => restore! { auto_settle_days => "Auto-settle inactive threads" },
+            Self::Settle => restore! {
+                auto_settle_merged => "Auto-settle merged threads",
+                auto_settle_days => "Auto-settle inactive threads",
+                settle_keep_pr => "Keep threads with a PR",
+            },
             Self::Browser => restore! {
                 browser_auto_float => "Auto-show floating preview",
                 browser_link_target => "Open links in",

@@ -62,6 +62,8 @@ pub(crate) struct Inner {
     pub(crate) builtin_mcp: Mutex<Option<perihelion_acp::McpServerSpec>>,
     /// Watches on linked pull requests; in memory, so quitting ends them.
     pub(crate) watches: Mutex<crate::watch::Watches>,
+    /// The chats with a linked pull request, read once until a link changes.
+    pub(crate) pull_chats: Mutex<Option<(i64, HashSet<String>)>>,
     /// Made on first use: helper processes must not touch the device hub.
     pub(crate) devices: OnceLock<Arc<crate::Devices>>,
     /// The app's end of the bridge to the browser tools, while the app runs.
@@ -376,6 +378,7 @@ impl Engine {
                 agent_writers: AtomicBool::new(false),
                 builtin_mcp: Mutex::new(None),
                 watches: Mutex::default(),
+                pull_chats: Mutex::default(),
                 devices: OnceLock::new(),
                 bridge: OnceLock::new(),
                 folders: Mutex::default(),
@@ -1049,7 +1052,7 @@ impl Engine {
         }
         let pr = perihelion_git::current_pr(&dir)?;
         if let Some(pr) = &pr {
-            self.auto_link(thread_id, &pr.url, &pr.title);
+            self.auto_link_branch(thread_id, &pr.url, &pr.title);
         }
         Ok(pr)
     }

@@ -181,6 +181,42 @@ pub fn clone_folder_name(url: &str) -> String {
     }
 }
 
+/// The `<host>/<owner>/<repo>` folders ghq clones `url` into; `None` for a
+/// local path and anything with a folder that could leave the root.
+// shortcut: a percent-encoded path gets the plain folder name; decode it if a
+// host needs that.
+pub fn clone_repository_path(url: &str) -> Option<String> {
+    let (host, path) = match split_scheme(url) {
+        Some((scheme, _)) if scheme.eq_ignore_ascii_case("file") => return None,
+        Some((_, rest)) => {
+            let rest = rest.split(['?', '#']).next()?;
+            let (authority, path) = rest.split_once('/')?;
+            let host = authority
+                .rsplit_once('@')
+                .map_or(authority, |(_, host)| host);
+            // The port is no part of the folder's name.
+            let host = host.rsplit_once(':').map_or(host, |(host, _)| host);
+            (host, path)
+        }
+        None => {
+            let (login, path) = split_scp(url)?;
+            (login.rsplit_once('@').map_or(login, |(_, host)| host), path)
+        }
+    };
+    let mut parts = vec![host];
+    parts.extend(path.split('/').filter(|part| !part.is_empty()));
+    let last = parts.last_mut()?;
+    *last = last.strip_suffix(".git").unwrap_or(last);
+    let unsafe_part = |part: &&str| {
+        matches!(*part, "" | "." | "..")
+            || part.ends_with(['.', ' '])
+            || part
+                .chars()
+                .any(|c| c.is_control() || "\\:*?\"<>|%".contains(c))
+    };
+    (parts.len() >= 2 && !parts.iter().any(unsafe_part)).then(|| parts.join("/"))
+}
+
 /// `url` without its login: an http(s) URL loses its user, password and query;
 /// any other URL loses only the password.
 pub fn without_credentials(url: &str) -> String {
@@ -590,6 +626,17 @@ mod tests {
         assert_eq!(clone_folder_name("git@github.com:o/harbor.git"), "harbor");
         assert_eq!(clone_folder_name("https://host/o/r/"), "r");
         assert_eq!(clone_folder_name("https://host/.."), "repository");
+        for (url, path) in [
+            ("git@github.com:o/harbor.git", Some("github.com/o/harbor")),
+            ("ssh://git@host:2222/g/sub/r/", Some("host/g/sub/r")),
+            ("https://me:pw@host/o/r.git?x=1", Some("host/o/r")),
+            ("https://host/o/../r", None),
+            ("https://host/o/%2e%2e", None),
+            ("/srv/repo", None),
+            ("file:///srv/repo", None),
+        ] {
+            assert_eq!(clone_repository_path(url).as_deref(), path, "{url}");
+        }
     }
 
     #[test]
