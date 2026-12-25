@@ -153,7 +153,9 @@ pub use app_socket::{
     claim_app,
 };
 pub use bridge::{Bridge, BridgeCall, BridgeCalls, BridgeReply, BridgeSession};
-pub use deep_link::{DeepLink, LINK_PROMPT_MAX, LINK_SCHEME, LinkedPrompt, parse_deep_link};
+pub use deep_link::{
+    DeepLink, LINK_PROMPT_MAX, LINK_SCHEME, LinkedPrompt, parse_deep_link, reads_as_it_is,
+};
 pub use mcp_config::{McpLaunch, replaced_by};
 pub use mcp_import::FoundMcpServer;
 pub use outside_agents::{

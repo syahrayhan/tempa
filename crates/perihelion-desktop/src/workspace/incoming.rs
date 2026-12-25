@@ -184,15 +184,19 @@ impl Workspace {
                 .background_spawn(async move {
                     path.canonicalize()
                         .ok()
-                        .filter(|folder| folder.is_dir())
+                        // A link on the disk can lead to a folder with such a name.
+                        .filter(|folder| {
+                            folder.is_dir() && perihelion_engine::reads_as_it_is(folder)
+                        })
                         .ok_or(path)
                 })
                 .await;
             let _ = this.update_in(cx, |this, window, cx| {
                 match found {
                     Err(path) => {
-                        this.notice =
-                            Some(format!("There is no folder at {}.", path.display()).into())
+                        this.notice = Some(
+                            format!("There is no folder to open at {}.", path.display()).into(),
+                        )
                     }
                     Ok(folder) => match this.project_at(&folder) {
                         Some(project) => this.linked_chat(project, prompt, window, cx),
@@ -629,6 +633,24 @@ mod tests {
         );
         fixture.owner.read_with(cx, |view, _| {
             assert_eq!(view.projects.len(), 1);
+            assert!(view.asking_to_add.upgrade().is_some());
+        });
+    }
+
+    #[cfg(unix)]
+    #[gpui_kit::test]
+    fn a_link_to_a_folder_whose_name_misleads_is_refused(cx: &mut TestAppContext) {
+        let fixture = fixture(cx);
+        let real = fixture.folder.path().join("in\u{202e}ner");
+        let clean = fixture.folder.path().join("clean");
+        std::fs::create_dir(&real).unwrap();
+        std::os::unix::fs::symlink(&real, &clean).unwrap();
+        let url = format!("perihelion://project?path={}", clean.display());
+        follow(cx, &fixture, &url);
+        fixture.owner.read_with(cx, |view, _| {
+            assert!(view.asking_to_add.upgrade().is_none());
+            let notice = view.notice.clone().unwrap_or_default();
+            assert!(notice.contains("There is no folder"), "{notice}");
         });
     }
 }

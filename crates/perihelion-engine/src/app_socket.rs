@@ -298,7 +298,12 @@ fn serve(stream: &std::os::unix::net::UnixStream, calls: &async_channel::Sender<
             .map_err(|_| "Perihelion is closing.".to_owned())?;
         answered
             .recv_timeout(ANSWER_WAIT)
-            .map_err(|_| "Perihelion did not answer in time.".to_owned())?
+            .map_err(|error| match error {
+                std::sync::mpsc::RecvTimeoutError::Timeout => "Perihelion did not answer in time.",
+                std::sync::mpsc::RecvTimeoutError::Disconnected => {
+                    "The question was closed without an answer."
+                }
+            })?
     });
     let mut line = match answer {
         Ok(value) => json!({"ok": value}),

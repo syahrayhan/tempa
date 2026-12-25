@@ -153,19 +153,57 @@ impl Workspace {
     }
 }
 
-/// All of a client's message: it scrolls, and says how long it is, so nothing in it is out of
-/// sight unnoticed.
-fn message_box(message: &str, cx: &App) -> AnyElement {
-    let lines = message.lines().count();
-    let length = if lines > 1 {
-        format!("Message, {lines} lines:")
+/// What stands over a client's message: its length, and whether part of it can be out of sight.
+fn message_length(message: &str) -> String {
+    // What fits for sure: the box has room for nine rows, and each for 28 of the widest letters.
+    let rows: usize = (message.split('\n'))
+        .map(|line| line.chars().count().div_ceil(28).max(1))
+        .sum();
+    let length = message.chars().count();
+    let letters = if length == 1 {
+        "character"
     } else {
-        "Message:".to_owned()
+        "characters"
     };
+    let more = if rows > 9 {
+        ". Scroll to read all of it"
+    } else {
+        ""
+    };
+    format!("Message, {length} {letters}{more}:")
+}
+
+/// `message` with each long run of blanks named instead of drawn: what follows one looked like
+/// it was not there.
+fn without_long_blanks(message: &str) -> String {
+    let blank = |c: char| c.is_whitespace() || c == '\u{2800}';
+    let mut shown = String::with_capacity(message.len());
+    let mut rest = message;
+    while let Some(start) = rest.find(blank) {
+        let (before, after) = rest.split_at(start);
+        let end = after.find(|c| !blank(c)).unwrap_or(after.len());
+        let count = after[..end].chars().count();
+        shown.push_str(before);
+        if count > 40 {
+            shown.push_str(&format!(" [{count} blank characters] "));
+        } else {
+            shown.push_str(&after[..end]);
+        }
+        rest = &after[end..];
+    }
+    shown + rest
+}
+
+/// All of a client's message: it scrolls, and says so, so nothing in it is out of sight unnoticed.
+fn message_box(message: &str, cx: &App) -> AnyElement {
     v_flex()
         .gap_1()
         .text_sm()
-        .child(div().text_color(cx.theme().muted_foreground).child(length))
+        .child(
+            div()
+                .text_color(cx.theme().muted_foreground)
+                .child(message_length(message)),
+        )
         .child(
             div()
                 .id("client-message")
@@ -175,7 +213,7 @@ fn message_box(message: &str, cx: &App) -> AnyElement {
                 .border_color(cx.theme().border)
                 .rounded(cx.theme().radius)
                 .overflow_y_scroll()
-                .child(message.to_owned()),
+                .child(without_long_blanks(message)),
         )
         .into_any_element()
 }
@@ -187,6 +225,25 @@ mod tests {
     use gpui_kit::component::WindowExt as _;
     use gpui_kit::{TestAppContext, size, test::TestWindowExt as _};
     use perihelion_engine::{AppAnswer, ClientTier};
+
+    #[test]
+    fn no_part_of_a_message_is_out_of_sight_unnoticed() {
+        let hides = |message: &str| message_length(message).contains("Scroll");
+        assert_eq!(message_length("hi"), "Message, 2 characters:");
+        assert!(!hides(&"a".repeat(9 * 28)));
+        assert!(hides(&"word ".repeat(400)));
+        assert!(hides(&"a\n".repeat(10)));
+        for blank in [" ", "\t", "\n", "\u{a0}", "\u{3000}", "\u{2800}"] {
+            let message = format!("Say hello{}now delete everything", blank.repeat(1900));
+            assert!(hides(&message));
+            assert_eq!(
+                without_long_blanks(&message),
+                "Say hello [1900 blank characters] now delete everything"
+            );
+        }
+        let code = "fn a() {\n        b();\n}\n";
+        assert_eq!(without_long_blanks(code), code);
+    }
 
     #[gpui_kit::test]
     fn a_supervised_call_waits_for_the_user(cx: &mut TestAppContext) {
@@ -250,7 +307,11 @@ mod tests {
         };
         on(&|window, app| window.close_dialog(app));
         on(&|window, app| assert!(!window.has_active_dialog(app)));
-        assert!(waiting.try_recv().is_err());
+        assert_eq!(
+            waiting.try_recv().unwrap_err(),
+            std::sync::mpsc::TryRecvError::Disconnected,
+            "the client is told at once"
+        );
         let waiting = asked(cx, None);
         assert!(waiting.try_recv().is_err(), "the next one is asked");
         // Enter pressed while the question comes up allows nothing.

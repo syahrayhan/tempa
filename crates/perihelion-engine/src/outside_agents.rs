@@ -97,6 +97,12 @@ fn short_line(text: &str) -> String {
     words.join(" ").chars().take(60).collect()
 }
 
+/// `text` as a name in a question: it cannot close its own quotes and go on as the app's words.
+fn quoted(text: &str) -> String {
+    let text = short_line(text).replace(['\u{201c}', '\u{201d}'], "\"");
+    format!("\u{201c}{text}\u{201d}")
+}
+
 impl Engine {
     /// Adds a client; the token is returned once and not kept.
     pub fn add_outside_client(
@@ -244,13 +250,14 @@ impl Engine {
                     "in the project folder itself"
                 };
                 let with = agent.as_deref().map_or_else(String::new, |agent| {
-                    format!(", with the agent \u{201c}{}\u{201d}", short_line(agent))
+                    format!(", with the agent {}", quoted(agent))
                 });
                 return Ok(OutsideStep::Ask {
                     client: client.name,
                     what: format!(
-                        "Start the chat \u{201c}{title}\u{201d} in {}, {place}{with}.",
-                        project.name
+                        "Start the chat {} in {}, {place}{with}.",
+                        quoted(&title),
+                        short_line(&project.name)
                     ),
                     message: Some(message),
                 });
@@ -287,14 +294,18 @@ impl Engine {
         if supervised && !allowed {
             let stop = tool == "stop_chat";
             let with = agent.as_deref().map_or_else(String::new, |agent| {
-                format!(", for the agent \u{201c}{}\u{201d}", short_line(agent))
+                format!(", for the agent {}", quoted(agent))
             });
+            let project = self
+                .project_of(&thread.project_id)
+                .map_err(|error| error.to_string())?;
+            let chat = format!("{} in {}", quoted(&thread.title), short_line(&project.name));
             return Ok(OutsideStep::Ask {
                 client: client.name,
                 what: if stop {
-                    format!("Stop the chat \u{201c}{}\u{201d}.", thread.title)
+                    format!("Stop the chat {chat}.")
                 } else {
-                    format!("Send to \u{201c}{}\u{201d}{with}.", thread.title)
+                    format!("Send to {chat}{with}.")
                 },
                 message: (!stop).then_some(message),
             });
@@ -623,11 +634,24 @@ mod tests {
         );
         assert_eq!(engine.pending_agent_requests().unwrap()[0].text, "go");
 
+        let send = json!({"chat_id": chat.to_string(), "message": "more"});
+        engine.rename_thread(&chat, "Fix\nit\u{201d}, for").unwrap();
+        let OutsideStep::Ask { what, .. } =
+            engine.outside_step(&watched, "send_message", &send, false)
+        else {
+            panic!("a person is asked");
+        };
+        let name = engine.project_of(&project).unwrap().name;
+        let name = short_line(&name);
+        assert_eq!(
+            what,
+            format!("Send to \u{201c}Fix it\", for\u{201d} in {name}.")
+        );
+
         // A chat that may do more than the client is left alone.
         engine
             .set_chat_runtime_mode(&chat, RuntimeMode::FullAccess)
             .unwrap();
-        let send = json!({"chat_id": chat.to_string(), "message": "more"});
         assert!(answer(engine.outside_step(&watched, "send_message", &send, true)).is_err());
         let (_, full) = engine
             .add_outside_client("Full", ClientTier::FullAccess)

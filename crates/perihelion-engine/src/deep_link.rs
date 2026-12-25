@@ -6,7 +6,7 @@
 //! - `perihelion://chat/<id>[?prompt=…]`
 //! - `perihelion://project?path=<absolute folder>`
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use perihelion_core::ThreadId;
 
@@ -83,12 +83,16 @@ pub fn parse_deep_link(link: &str) -> Result<DeepLink, String> {
     }
 }
 
+/// Whether nothing in `path` is invisible or makes it look like another.
+pub fn reads_as_it_is(path: &Path) -> bool {
+    !(path.to_string_lossy().chars()).any(|c| c.is_control() || hidden(c))
+}
+
 /// A folder named by a link or a command: a full path without control characters, or ones that
 /// make it look like another.
 fn linked_folder(path: &str) -> Result<PathBuf, String> {
     let path = PathBuf::from(path);
-    if !path.is_absolute() || (path.to_string_lossy().chars()).any(|c| c.is_control() || hidden(c))
-    {
+    if !path.is_absolute() || !reads_as_it_is(&path) {
         return Err("The folder in the link must be a full path.".into());
     }
     Ok(path)
