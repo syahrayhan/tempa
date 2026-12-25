@@ -80,6 +80,17 @@ pub struct ResetCredits {
     pub expires_at: Option<i64>,
     /// The one a reset would spend.
     pub next: Option<String>,
+    /// Claude's kinds of reset, each spent by its own id.
+    pub options: Vec<ResetOption>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ResetOption {
+    pub id: String,
+    pub label: &'static str,
+    pub description: &'static str,
+    pub available: u64,
+    pub expires_at: Option<i64>,
 }
 
 /// One account a source reported.
@@ -157,14 +168,16 @@ fn source_url(text: &str) -> std::result::Result<Url, String> {
     Ok(url)
 }
 
-/// One GET, or a POST of `body`, with `token` as the bearer. The answer's JSON,
-/// or a sentence that holds neither the address nor the token.
-fn call(
+/// One GET, or a POST of `body`, with `token` as the bearer: the status and the
+/// answer's JSON (`Null` when it is none). An error is a sentence that holds
+/// neither the address nor the token.
+pub(crate) fn request(
     url: &Url,
     token: &str,
+    headers: &[&str],
     body: Option<&Value>,
     timeout: Duration,
-) -> std::result::Result<Value, String> {
+) -> std::result::Result<(u16, Value), String> {
     let unreached = || "Couldn't reach the server.".to_owned();
     // A name can point where the address itself may not.
     let found = url.socket_addrs(|| None).map_err(|_| unreached())?;
@@ -179,6 +192,9 @@ fn call(
         config.push_str(&format!("{name} = {}\n", quoted(value)));
     };
     line("header", "Accept: application/json");
+    for header in headers {
+        line("header", header);
+    }
     if !token.is_empty() {
         line("header", &format!("Authorization: Bearer {token}"));
     }
@@ -215,13 +231,24 @@ fn call(
     }
     let text = String::from_utf8_lossy(&out.stdout);
     let (body, status) = text.rsplit_once('\n').unwrap_or(("", &text));
-    match status.trim().parse().unwrap_or(0) {
-        200..300 => serde_json::from_str(body)
-            .map_err(|_| "The server's answer could not be read.".to_owned()),
-        300..400 => {
+    let status = status.trim().parse().unwrap_or(0);
+    Ok((status, serde_json::from_str(body).unwrap_or_default()))
+}
+
+/// The answer's JSON of a [`request`] that must succeed.
+fn call(
+    url: &Url,
+    token: &str,
+    body: Option<&Value>,
+    timeout: Duration,
+) -> std::result::Result<Value, String> {
+    match request(url, token, &[], body, timeout)? {
+        (200..300, Value::Null) => Err("The server's answer could not be read.".to_owned()),
+        (200..300, answer) => Ok(answer),
+        (300..400, _) => {
             Err("The server answered with a redirect, which Perihelion does not follow.".to_owned())
         }
-        status => Err(format!("The server answered with HTTP {status}.")),
+        (status, _) => Err(format!("The server answered with HTTP {status}.")),
     }
 }
 
@@ -243,7 +270,11 @@ fn reported(source: &'static str, windows: Vec<UsageWindow>) -> ProviderUsage {
             reason: "No usage window reported.",
         }
     } else {
-        ProviderUsage::Reported { source, windows }
+        ProviderUsage::Reported {
+            source,
+            windows,
+            credits: None,
+        }
     }
 }
 
@@ -308,7 +339,7 @@ impl Hub {
         Ok(Self { base, key })
     }
 
-    fn management(
+    pub(crate) fn management(
         &self,
         path: &str,
         body: Option<&Value>,
@@ -331,7 +362,7 @@ impl Hub {
 
     /// Sends one request to the provider with the account's own token, which the
     /// hub puts in place of `$TOKEN$`. Returns the provider's status and body.
-    fn api_call(
+    pub(crate) fn api_call(
         &self,
         account: &Value,
         url: &str,
@@ -440,6 +471,7 @@ impl Hub {
             available: credits.len() as u64,
             expires_at: credits.first().map(|c| c.0),
             next: credits.first().map(|c| c.1.clone()),
+            options: Vec::new(),
         })
     }
 
@@ -640,6 +672,13 @@ impl Engine {
             Ok((accounts, unread)) => (accounts, unread, None),
             Err(error) => (Vec::new(), Vec::new(), Some(error)),
         };
+        for account in &accounts {
+            if source.kind == LimitSourceKind::Hub
+                && matches!(account.usage, ProviderUsage::Reported { .. })
+            {
+                self.account_read(&format!("hub:{}:{}", source.id, account.id));
+            }
+        }
         SourceReading {
             source: source.id.clone(),
             name: source.name(),
@@ -665,4 +704,4 @@ impl Engine {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

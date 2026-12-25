@@ -1,7 +1,7 @@
 //! What the usage providers report, under Usage → Limits, in `/usage-limits`
 //! and on the details card.
 
-use perihelion_engine::{SourceAccount, SourceReading};
+use perihelion_engine::{LimitSourceKind, ResetTarget, SourceAccount, SourceReading};
 
 use super::*;
 
@@ -109,6 +109,7 @@ impl Workspace {
                         lines: vec![notice],
                         used: Vec::new(),
                     }],
+                    reset: None,
                 });
             }
             let accounts = reading
@@ -117,11 +118,22 @@ impl Workspace {
                 .filter(|a| agent.is_none_or(|(p, scope)| of_agent(a, p, scope)));
             for account in accounts {
                 let label = public_label(&account.label, "Account");
+                // Only a hub can spend a credit, and only a named one.
+                let target = |credit: Option<String>| {
+                    (reading.kind == LimitSourceKind::Hub).then_some(())?;
+                    Some(ResetTarget::Hub {
+                        source: reading.source.clone(),
+                        account: account.id.clone(),
+                        credit: credit?,
+                    })
+                };
+                let key = format!("hub:{}:{}", reading.source, account.id);
                 rows.push(UsageRow {
                     scope: format!("source:{}:{}", reading.source, account.id),
                     title: format!("{label} · {name}"),
                     status: "Reported by a usage provider",
                     blocks: vec![block(&name, &account.usage, at, now)],
+                    reset: self.reset_section(&key, account.credits.as_ref(), target, now),
                 });
             }
         }
@@ -181,7 +193,6 @@ mod tests {
     use std::io::{Read as _, Write as _};
 
     use gpui_kit::{TestAppContext, base::Root, size, test::TestWindowExt as _};
-    use perihelion_engine::LimitSourceKind;
 
     use super::*;
 

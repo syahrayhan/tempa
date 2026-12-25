@@ -12,6 +12,8 @@ const STALE_AFTER: i64 = 300;
 const MAX_METERS: usize = 16;
 const WORKERS: usize = 3;
 
+#[path = "usage_reset.rs"]
+mod reset;
 #[path = "usage_sources.rs"]
 mod sources;
 
@@ -35,6 +37,9 @@ pub(super) struct UsageOverview {
     /// What the usage providers last answered, and when.
     sources: Option<(OffsetDateTime, Vec<perihelion_engine::SourceReading>)>,
     sources_reading: bool,
+    /// Logins with a reset on its way, and what the last one came to.
+    resetting: HashSet<String>,
+    reset_status: HashMap<String, String>,
     #[cfg(test)]
     reads: usize,
 }
@@ -69,6 +74,7 @@ struct UsageRow {
     title: String,
     status: &'static str,
     blocks: Vec<UsageBlock>,
+    reset: Option<reset::ResetSection>,
 }
 
 struct UsageBlock {
@@ -121,6 +127,13 @@ fn percent(value: f64) -> Option<String> {
     } else {
         format!("{}%", (value * 10.0).round() / 10.0)
     })
+}
+
+fn banked(reading: &ProviderUsage) -> Option<&perihelion_engine::ResetCredits> {
+    match reading {
+        ProviderUsage::Reported { credits, .. } => credits.as_ref(),
+        _ => None,
+    }
 }
 
 fn codex_scope(account: &Option<String>) -> String {
@@ -312,6 +325,7 @@ impl Workspace {
                     choice.provider == "codex"
                         && source.account_id.as_deref() == choice.account_id()
                 });
+                let mut credits = None;
                 let allowed = self.quota_allowed(&choice.provider_scope());
                 let live = self
                     .bound_quota(choice)
@@ -327,6 +341,7 @@ impl Workspace {
                         .filter(|reading| reading.origin.cli == origin.cli)
                     {
                         blocks.push(codex_block(&snapshot.reading, snapshot.at, now));
+                        credits = banked(&snapshot.reading);
                     }
                     if self.usage_overview.checking.contains(&origin.account_id) {
                         blocks.push(UsageBlock {
@@ -348,6 +363,7 @@ impl Workspace {
                         _ => format!("{} limits", choice.provider),
                     };
                     blocks.push(block(&source, reading, *at, now));
+                    credits = banked(reading).or(credits);
                 }
                 if self.usage_overview.reading.contains(&key) {
                     blocks.push(UsageBlock {
@@ -411,11 +427,25 @@ impl Workspace {
                 } else {
                     choice.label.clone()
                 };
+                let scope = choice.provider_scope();
+                let reset = allowed
+                    .then(|| {
+                        let target = |credit| {
+                            Some(perihelion_engine::ResetTarget::Agent {
+                                provider: choice.provider.clone(),
+                                account: choice.account_id().map(str::to_owned),
+                                credit,
+                            })
+                        };
+                        self.reset_section(&scope, credits, target, now)
+                    })
+                    .flatten();
                 UsageRow {
-                    scope: choice.provider_scope(),
+                    scope,
                     title,
                     status,
                     blocks,
+                    reset,
                 }
             })
             .collect()
@@ -564,6 +594,7 @@ impl Workspace {
         let kept = |provider: &str| only.is_some_and(|only| only != provider);
         let overview = &mut self.usage_overview;
         *overview.epochs.entry(only.map(str::to_owned)).or_default() += 1;
+        overview.reset_status.clear();
         overview.readings.retain(|(provider, _), _| kept(provider));
         if !kept("codex") {
             overview.codex.clear();
@@ -773,6 +804,7 @@ impl Workspace {
             .into_iter()
             .any(|p| !self.settings.usage.allowed(p));
         let muted = cx.theme().muted_foreground;
+        let owner = cx.entity().downgrade();
         v_flex()
             .gap_2()
             .child(
@@ -816,7 +848,7 @@ impl Workspace {
             .children(
                 rows.into_iter()
                     .enumerate()
-                    .map(|(index, row)| limits_row(index, row, cx)),
+                    .map(|(index, row)| limits_row(index, row, &self.engine, &owner, cx)),
             )
             .into_any_element()
     }
@@ -864,6 +896,8 @@ impl Workspace {
                 .find(|row| row.scope == scope);
             let pooled = workspace.source_rows(Some((&agent.0, &agent.1)), now);
             let max = window.viewport_size();
+            let engine = workspace.engine.clone();
+            let owner = owner.clone();
             dialog
                 .title(title.clone())
                 .w((max.width - px(40.)).clamp(px(260.), px(520.)))
@@ -880,16 +914,26 @@ impl Workspace {
                             row.into_iter()
                                 .chain(pooled)
                                 .enumerate()
-                                .map(|(index, row)| limits_row(index, row, cx)),
+                                .map(|(index, row)| limits_row(index, row, &engine, &owner, cx)),
                         ),
                 )
         });
     }
 }
 
-fn limits_row(index: usize, row: UsageRow, cx: &App) -> impl IntoElement + use<> {
+fn limits_row(
+    index: usize,
+    row: UsageRow,
+    engine: &Engine,
+    owner: &WeakEntity<Workspace>,
+    cx: &App,
+) -> impl IntoElement + use<> {
     let muted = cx.theme().muted_foreground;
     let (bar, track) = (cx.theme().chart_1, cx.theme().muted);
+    let reset = row.reset.map(|section| {
+        let held = |target: &_| engine.reset_held(target);
+        reset::reset_lines(index, section, held, owner, cx)
+    });
     v_flex()
         .id(SharedString::from(format!("usage-overview-row-{index}")))
         .test_support()
@@ -922,6 +966,7 @@ fn limits_row(index: usize, row: UsageRow, cx: &App) -> impl IntoElement + use<>
                         }))
                 }))
         }))
+        .children(reset)
 }
 
 #[cfg(test)]
@@ -934,6 +979,7 @@ mod tests {
         let now = OffsetDateTime::from_unix_timestamp(1_800_000_000).unwrap();
         let old = now - time::Duration::minutes(6);
         let reported = ProviderUsage::Reported {
+            credits: None,
             source: "Codex",
             windows: vec![
                 UsageWindow {
@@ -1079,6 +1125,7 @@ mod tests {
             workspace.update(app, |this, cx| {
                 assert!(this.usage_overview.readings.contains_key(&key));
                 let reading = ProviderUsage::Reported {
+                    credits: None,
                     source: "Claude account usage",
                     windows: vec![UsageWindow {
                         label: "Session".into(),
@@ -1532,6 +1579,7 @@ printf '{"id":2,"result":{"rateLimits":{"primary":{"usedPercent":11}}}}\n'
                 this.settings = engine.settings().unwrap();
                 let now = OffsetDateTime::now_utc();
                 let reading = ProviderUsage::Reported {
+                    credits: None,
                     source: "Codex account usage",
                     windows: vec![UsageWindow {
                         label: "Session".into(),

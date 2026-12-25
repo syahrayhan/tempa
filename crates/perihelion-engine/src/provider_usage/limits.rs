@@ -46,7 +46,11 @@ fn reported(source: &'static str, windows: Vec<UsageWindow>) -> ProviderUsage {
     if windows.is_empty() {
         UNAVAILABLE
     } else {
-        ProviderUsage::Reported { source, windows }
+        ProviderUsage::Reported {
+            source,
+            windows,
+            credits: None,
+        }
     }
 }
 

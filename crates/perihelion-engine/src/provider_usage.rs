@@ -10,10 +10,12 @@ pub(crate) use limits::{AgyHomes, parse_claude};
 use std::io::{BufRead, BufReader, Read as _, Write};
 use std::path::{Path, PathBuf};
 use std::process::{ChildStdin, ChildStdout, Command, Stdio};
-use std::sync::mpsc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, mpsc};
 use std::time::Duration;
 
-use crate::{Engine, UsageProvider};
+use crate::reset_credits::{ClaudeLogin, ResetDone, ResetFailure, ResetOutcome};
+use crate::{Engine, ResetCredits, UsageProvider};
 use perihelion_acp::{AgentLaunch, AuthMode, Profile};
 use serde_json::{Value, json};
 
@@ -24,6 +26,8 @@ pub enum ProviderUsage {
     Reported {
         source: &'static str,
         windows: Vec<UsageWindow>,
+        /// Banked resets, where the provider says.
+        credits: Option<ResetCredits>,
     },
     /// No account-scoped reader for this provider or installed version.
     Unsupported,
@@ -62,6 +66,8 @@ const TIMEOUT: Duration = Duration::from_secs(12);
 const MAX_RESPONSE_BYTES: u64 = 512 * 1024;
 /// `claude` starts slowly, and `agy` asks its server first.
 const SLOW_TIMEOUT: Duration = Duration::from_secs(30);
+/// How long Codex may take to spend a credit, as in T3.
+const RESET_TIMEOUT: Duration = Duration::from_secs(20);
 
 // A provider account ID can be removed and reused while the process is running.
 // Keep a handle to the original directory until the reading is delivered, so a
@@ -136,42 +142,11 @@ impl Engine {
                 reason: "Antigravity limits need an account added in Perihelion.",
             };
         }
-        // Hold this named login until the quota request returns. Sign-out
-        // uses an exclusive reservation; the terminal login borrows nothing.
-        let _profile_use = match account_id {
-            Some(id) if crate::supported_named_provider(provider) => {
-                match self.use_provider_profile(provider, id) {
-                    Ok(lease) => Some(lease),
-                    Err(_) => return MISSING_PROFILE,
-                }
-            }
-            _ => None,
+        let sign_in = match self.sign_in(provider, account_id) {
+            Ok(sign_in) => sign_in,
+            Err(reason) => return ProviderUsage::Unavailable { reason },
         };
-        let dir = if let Some(id) = account_id {
-            let Some(account) = self
-                .provider_accounts(provider)
-                .ok()
-                .and_then(|items| items.into_iter().find(|a| a.id == id))
-            else {
-                return MISSING_PROFILE;
-            };
-            let Ok(dir) = self.provider_account_dir(&account) else {
-                return MISSING_PROFILE;
-            };
-            if !std::fs::symlink_metadata(&dir).is_ok_and(|m| m.is_dir()) {
-                return MISSING_PROFILE;
-            }
-            Some(dir)
-        } else {
-            None
-        };
-        // Each login runs with what the user set for it, as its chats do: a
-        // `CODEX_HOME` on the terminal's is another account.
-        let Ok(env) = self.instance_env(&scope) else {
-            return ProviderUsage::Unavailable {
-                reason: "The variables set for this agent in Settings can't be read.",
-            };
-        };
+        let (dir, env) = (sign_in.dir, sign_in.env);
         #[cfg(unix)]
         let guard = match dir.as_ref() {
             Some(dir) => match ProfileGuard::open(dir) {
@@ -187,7 +162,12 @@ impl Engine {
                 codex_probe(cmd, TIMEOUT)
             }
             (UsageProvider::Claude, dir) => {
-                claude_probe(claude_command(dir, cli, env), SLOW_TIMEOUT)
+                let login = claude_login(dir, &env);
+                let mut usage = claude_probe(claude_command(dir, cli, env), SLOW_TIMEOUT);
+                if let ProviderUsage::Reported { credits, .. } = &mut usage {
+                    *credits = login.and_then(|login| login.credits(None));
+                }
+                usage
             }
             (UsageProvider::Antigravity, Some(dir)) => {
                 limits::antigravity(&self.inner.agy, dir, cli, &env, SLOW_TIMEOUT)
@@ -206,8 +186,107 @@ impl Engine {
         if guard.is_some_and(|(handle, dir)| !handle.matches(dir)) {
             return MISSING_PROFILE;
         }
+        if matches!(result, ProviderUsage::Reported { .. }) {
+            self.account_read(&scope);
+        }
         result
     }
+
+    /// The folder and variables one login runs with, and its hold on a named
+    /// one: sign-out waits until it is dropped.
+    fn sign_in(&self, provider: &str, account_id: Option<&str>) -> Result<SignIn, &'static str> {
+        const MISSING: &str = "This Perihelion account is no longer available.";
+        let profile = match account_id {
+            Some(id) if crate::supported_named_provider(provider) => Some(
+                self.use_provider_profile(provider, id)
+                    .map_err(|_| MISSING)?,
+            ),
+            _ => None,
+        };
+        let dir = match account_id {
+            Some(id) => {
+                let account = self
+                    .provider_accounts(provider)
+                    .ok()
+                    .and_then(|items| items.into_iter().find(|a| a.id == id))
+                    .ok_or(MISSING)?;
+                let dir = self.provider_account_dir(&account).map_err(|_| MISSING)?;
+                if !std::fs::symlink_metadata(&dir).is_ok_and(|m| m.is_dir()) {
+                    return Err(MISSING);
+                }
+                Some(dir)
+            }
+            None => None,
+        };
+        // Each login runs with what the user set for it, as its chats do: a
+        // `CODEX_HOME` on the terminal's is another account.
+        let env = self
+            .instance_env(&perihelion_core::provider_scope(provider, account_id))
+            .map_err(|_| "The variables set for this agent in Settings can't be read.")?;
+        Ok(SignIn {
+            dir,
+            env,
+            _profile: profile,
+        })
+    }
+
+    /// Sends the one request that spends a reset credit of an agent's own login.
+    pub(crate) fn agent_reset(
+        &self,
+        provider: &str,
+        account_id: Option<&str>,
+        credit: Option<&str>,
+        cli: &Path,
+        request: &str,
+    ) -> Result<ResetDone, ResetFailure> {
+        let settled = |message: &str| ResetFailure::Settled(message.to_owned());
+        let scope = perihelion_core::provider_scope(provider, account_id);
+        if !self.settings().is_ok_and(|s| s.reads_usage(&scope)) {
+            return Err(settled(
+                "Allow usage access in Settings → Providers to use resets.",
+            ));
+        }
+        let sign_in = self.sign_in(provider, account_id).map_err(settled)?;
+        let dir = sign_in.dir.as_deref();
+        match UsageProvider::from_id(provider) {
+            Some(UsageProvider::Codex) => {
+                let mut cmd = agent_command(provider, dir, cli, sign_in.env.clone());
+                cmd.args(["app-server", "--listen", "stdio://"]);
+                codex_consume(cmd, request, RESET_TIMEOUT)
+            }
+            Some(UsageProvider::Claude) => {
+                let login = claude_login(dir, &sign_in.env)
+                    .ok_or_else(|| settled("Sign in to Claude again to redeem resets."))?;
+                let grant = credit.ok_or_else(|| settled("No reset credit left."))?;
+                login.claim(None, grant, request)
+            }
+            _ => Err(settled("This agent has no reset credits.")),
+        }
+    }
+}
+
+struct SignIn {
+    dir: Option<PathBuf>,
+    env: Vec<(String, String)>,
+    _profile: Option<crate::ProviderProfileUse>,
+}
+
+fn claude_login(dir: Option<&Path>, env: &[(String, String)]) -> Option<ClaudeLogin> {
+    let var = |key: &str| {
+        let set = env.iter().find(|(name, _)| name == key);
+        set.map(|(_, value)| value.clone())
+            .or_else(|| std::env::var(key).ok())
+            .filter(|value| !value.trim().is_empty())
+    };
+    let home = PathBuf::from(var("HOME").unwrap_or_default());
+    let set = dir
+        .map(Path::to_path_buf)
+        .or_else(|| var("CLAUDE_CONFIG_DIR").map(PathBuf::from));
+    let (folder, account_file) = match set {
+        Some(folder) => (folder.clone(), folder.join(".claude.json")),
+        None => (home.join(".claude"), home.join(".claude.json")),
+    };
+    ClaudeLogin::of(&folder, &account_file)
 }
 
 /// The agent's command, isolated to the account in `dir`. `env` is what the
@@ -264,16 +343,18 @@ fn claude_command(dir: Option<&Path>, cli: &Path, env: Vec<(String, String)>) ->
 
 type Input = BufReader<std::io::Take<ChildStdout>>;
 
+enum NoAnswer {
+    NotStarted,
+    TimedOut,
+}
+
 // Keep the child alive until both requests are answered. Closing stdin immediately
 // after writing would race app-server shutdown against the HTTP rate-limit read.
-fn probe(
+fn converse<T: Send + 'static>(
     mut cmd: Command,
     timeout: Duration,
-    cannot_start: &'static str,
-    talk: impl FnOnce(&mut ChildStdin, &mut Input) -> Result<ProviderUsage, ProviderUsage>
-    + Send
-    + 'static,
-) -> ProviderUsage {
+    talk: impl FnOnce(&mut ChildStdin, &mut Input) -> T + Send + 'static,
+) -> Result<T, NoAnswer> {
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt;
@@ -285,26 +366,99 @@ fn probe(
         .stderr(Stdio::null())
         .spawn()
     else {
-        return ProviderUsage::Unavailable {
-            reason: cannot_start,
-        };
+        return Err(NoAnswer::NotStarted);
     };
     let stdout = child.stdout.take().expect("piped stdout");
     let mut stdin = child.stdin.take().expect("piped stdin");
     let (tx, rx) = mpsc::sync_channel(1);
     std::thread::spawn(move || {
         let mut input = BufReader::new(stdout.take(MAX_RESPONSE_BYTES));
-        let result = talk(&mut stdin, &mut input);
-        let _ = tx.send(result.unwrap_or_else(|err| err));
+        let _ = tx.send(talk(&mut stdin, &mut input));
     });
-    let result = rx
-        .recv_timeout(timeout)
-        .unwrap_or(ProviderUsage::Unavailable {
-            reason: "Timed out reading account quota.",
-        });
+    let result = rx.recv_timeout(timeout).map_err(|_| NoAnswer::TimedOut);
     // Always reap our child; a wrapper may have started a helper which still owns the pipes.
     limits::kill(&mut child);
     result
+}
+
+fn probe(
+    cmd: Command,
+    timeout: Duration,
+    cannot_start: &'static str,
+    talk: impl FnOnce(&mut ChildStdin, &mut Input) -> Result<ProviderUsage, ProviderUsage>
+    + Send
+    + 'static,
+) -> ProviderUsage {
+    let talk =
+        |stdin: &mut ChildStdin, input: &mut Input| talk(stdin, input).unwrap_or_else(|err| err);
+    match converse(cmd, timeout, talk) {
+        Ok(usage) => usage,
+        Err(NoAnswer::NotStarted) => ProviderUsage::Unavailable {
+            reason: cannot_start,
+        },
+        Err(NoAnswer::TimedOut) => ProviderUsage::Unavailable {
+            reason: "Timed out reading account quota.",
+        },
+    }
+}
+
+/// The handshake `codex app-server` needs before any request.
+fn codex_hello(stdin: &mut ChildStdin, input: &mut Input) -> Result<(), ProviderUsage> {
+    send(
+        stdin,
+        &json!({"method":"initialize","id":1,"params":{"clientInfo":{"name":"perihelion","title":"Perihelion","version":env!("CARGO_PKG_VERSION")}}}),
+    )?;
+    response(input, 1)?;
+    send(stdin, &json!({"method":"initialized"}))
+}
+
+/// Asks Codex once to spend a reset credit, under the id `request`.
+fn codex_consume(
+    cmd: Command,
+    request: &str,
+    timeout: Duration,
+) -> Result<ResetDone, ResetFailure> {
+    // Whether the request went out: before that nothing can have been spent.
+    let asked = Arc::new(AtomicBool::new(false));
+    let flag = asked.clone();
+    let consume = json!({
+        "method": "account/rateLimitResetCredit/consume",
+        "id": 2,
+        "params": { "idempotencyKey": request },
+    });
+    let answer = converse(cmd, timeout, move |stdin, input| {
+        codex_hello(stdin, input)?;
+        flag.store(true, Ordering::SeqCst);
+        send(stdin, &consume)?;
+        response(input, 2)
+    });
+    let lost = || {
+        let message = "Codex could not redeem the reset credit.".to_owned();
+        match asked.load(Ordering::SeqCst) {
+            true => ResetFailure::Unknown(message),
+            false => ResetFailure::Settled(message),
+        }
+    };
+    let outcome = match answer {
+        Ok(Ok(result)) => match result["outcome"].as_str() {
+            Some("reset") => ResetOutcome::Reset,
+            Some("nothingToReset") => ResetOutcome::NothingToReset,
+            Some("noCredit") => ResetOutcome::NoCredit,
+            Some("alreadyRedeemed") => ResetOutcome::AlreadyRedeemed,
+            _ => return Err(lost()),
+        },
+        // The method is unknown to it: an older Codex, which spent nothing.
+        Ok(Err(ProviderUsage::Unsupported)) => {
+            return Err(ResetFailure::Settled(
+                "Update Codex to use reset credits.".into(),
+            ));
+        }
+        _ => return Err(lost()),
+    };
+    Ok(ResetDone {
+        outcome,
+        warning: None,
+    })
 }
 
 fn codex_probe(cmd: Command, timeout: Duration) -> ProviderUsage {
@@ -313,12 +467,7 @@ fn codex_probe(cmd: Command, timeout: Duration) -> ProviderUsage {
         timeout,
         "Could not start the installed Codex CLI.",
         |stdin, input| {
-            send(
-                stdin,
-                &json!({"method":"initialize","id":1,"params":{"clientInfo":{"name":"perihelion","title":"Perihelion","version":env!("CARGO_PKG_VERSION")}}}),
-            )?;
-            response(input, 1)?;
-            send(stdin, &json!({"method":"initialized"}))?;
+            codex_hello(stdin, input)?;
             send(stdin, &json!({"method":"account/rateLimits/read","id":2}))?;
             Ok(parse_codex(&response(input, 2)?))
         },
@@ -448,8 +597,26 @@ fn parse_codex(result: &Value) -> ProviderUsage {
         ProviderUsage::Reported {
             source: "Codex account rate limits",
             windows,
+            credits: codex_credits(&result["rateLimitResetCredits"]),
         }
     }
+}
+
+/// How many resets Codex has banked, and when the next one lapses.
+fn codex_credits(summary: &Value) -> Option<ResetCredits> {
+    let available = summary["availableCount"].as_u64()?;
+    let expires_at = summary["credits"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|credit| credit["status"] == "available")
+        .filter_map(|credit| credit["expiresAt"].as_i64().filter(|at| *at > 0))
+        .min();
+    Some(ResetCredits {
+        available,
+        expires_at,
+        ..ResetCredits::default()
+    })
 }
 
 #[cfg(test)]
