@@ -134,7 +134,7 @@ fn sent_comment_card(id: &SharedString, comment: &ReviewComment, cx: &App) -> An
             div().text_xs().child(
                 TextView::markdown(
                     SharedString::from(format!("{id}-lines")),
-                    comment.fenced_quote(),
+                    crate::math::shown(&comment.fenced_quote(), cx).into_owned(),
                 )
                 .selectable(true),
             ),
