@@ -1,0 +1,335 @@
+//! Jira Cloud's REST API (v3) with an account email and API token. A scope is a
+//! project key, and a state change one of the transitions the workflow offers.
+
+use serde_json::{Value, json};
+use tempa_git::{IssueComment, IssueState};
+
+use super::adf;
+use super::http::{Auth, send};
+use super::{
+    TrackerAction, TrackerIssue, TrackerIssueDetail, TrackerKind, TrackerScope, TrackerState, Who,
+    text,
+};
+
+const PAGE: usize = 100;
+/// Pages read of the project list, which only feeds a picker.
+const PROJECT_PAGES: usize = 5;
+
+/// One connected site. `site` is checked to be `*.atlassian.net` before it gets here.
+pub(super) struct Site<'a> {
+    pub site: &'a str,
+    pub email: &'a str,
+    pub token: &'a str,
+}
+
+impl Site<'_> {
+    fn call(&self, method: &str, path: &str, body: Option<&Value>) -> Result<Value, String> {
+        let url = format!("https://{}{path}", self.site);
+        let auth = Auth::Basic {
+            user: self.email,
+            token: self.token,
+        };
+        send("Jira", method, &url, &auth, body)
+    }
+
+    fn get(&self, path: &str) -> Result<Value, String> {
+        self.call("GET", path, None)
+    }
+}
+
+fn items<'a>(value: &'a Value, key: &str) -> impl Iterator<Item = &'a Value> {
+    value[key].as_array().into_iter().flatten()
+}
+
+pub(super) fn who(site: &Site<'_>) -> Result<Who, String> {
+    let me = site.get("/rest/api/3/myself")?;
+    let user = text(&me, "accountId");
+    if user.is_empty() {
+        return Err("Jira didn't say who the token belongs to.".to_owned());
+    }
+    Ok(Who {
+        name: text(&me, "displayName"),
+        user,
+        site: site.site.to_owned(),
+    })
+}
+
+pub(super) fn projects(site: &Site<'_>) -> Result<Vec<TrackerScope>, String> {
+    let mut projects = Vec::new();
+    for page in 0..PROJECT_PAGES {
+        let reply = site.get(&format!(
+            "/rest/api/3/project/search?startAt={}&maxResults={PAGE}&orderBy=name",
+            page * PAGE
+        ))?;
+        let before = projects.len();
+        projects.extend(items(&reply, "values").map(|project| TrackerScope {
+            key: text(project, "key"),
+            name: text(project, "name"),
+        }));
+        if projects.len() - before < PAGE {
+            break;
+        }
+    }
+    Ok(projects)
+}
+
+fn issue_from(site: &str, account: &str, value: &Value) -> TrackerIssue {
+    let fields = &value["fields"];
+    let key = text(value, "key");
+    TrackerIssue {
+        kind: TrackerKind::Jira,
+        account: account.to_owned(),
+        title: text(fields, "summary"),
+        url: format!("https://{site}/browse/{key}"),
+        key,
+        labels: items(fields, "labels")
+            .filter_map(Value::as_str)
+            .map(str::to_owned)
+            .collect(),
+        state: text(&fields["status"], "name"),
+        closed: fields["status"]["statusCategory"]["key"] == "done",
+    }
+}
+
+/// A string of a JQL query.
+fn quoted(text: &str) -> String {
+    format!("\"{}\"", text.replace('\\', "\\\\").replace('"', "\\\""))
+}
+
+/// The query for `projects`; with `by_key`, a search like `ENG-12` or `12` also
+/// asks for that issue.
+fn jql(projects: &[String], state: IssueState, query: &str, by_key: bool) -> String {
+    let names: Vec<String> = projects.iter().map(|key| quoted(key)).collect();
+    let mut clauses = vec![format!("project in ({})", names.join(", "))];
+    match state {
+        IssueState::Open => clauses.push("statusCategory != Done".to_owned()),
+        IssueState::Closed => clauses.push("statusCategory = Done".to_owned()),
+        IssueState::All => {}
+    }
+    if !query.is_empty() {
+        let text = format!("text ~ {}", quoted(query));
+        let keys: Vec<String> = projects
+            .iter()
+            .filter(|_| by_key)
+            .filter_map(|project| {
+                let digits = query.trim_start_matches('#');
+                let digits = match digits.split_once('-') {
+                    Some((named, digits)) if named.eq_ignore_ascii_case(project) => digits,
+                    Some(_) => return None,
+                    None => digits,
+                };
+                let number = digits.parse::<u64>().ok().filter(|n| *n > 0)?;
+                Some(format!("key = {}", quoted(&format!("{project}-{number}"))))
+            })
+            .collect();
+        clauses.push(match keys.is_empty() {
+            true => text,
+            false => format!("({text} OR {})", keys.join(" OR ")),
+        });
+    }
+    format!("{} ORDER BY updated DESC", clauses.join(" AND "))
+}
+
+pub(super) fn list(
+    site: &Site<'_>,
+    account: &str,
+    projects: &[String],
+    state: IssueState,
+    query: &str,
+    limit: usize,
+) -> Result<Vec<TrackerIssue>, String> {
+    let search = |by_key: bool| {
+        let body = json!({
+            "jql": jql(projects, state, query, by_key),
+            "maxResults": limit.min(PAGE),
+            "fields": ["summary", "status", "labels"],
+        });
+        site.call("POST", "/rest/api/3/search/jql", Some(&body))
+    };
+    // Jira refuses the whole query over a key that names no issue.
+    let reply = search(true).or_else(|error| match query.is_empty() {
+        true => Err(error),
+        false => search(false),
+    })?;
+    Ok(items(&reply, "issues")
+        .map(|value| issue_from(site.site, account, value))
+        .collect())
+}
+
+pub(super) fn detail(
+    site: &Site<'_>,
+    account: &str,
+    key: &str,
+) -> Result<TrackerIssueDetail, String> {
+    let issue = site.get(&format!(
+        "/rest/api/3/issue/{key}?fields=summary,status,project,reporter,labels,description&expand=transitions"
+    ))?;
+    let comments = site.get(&format!(
+        "/rest/api/3/issue/{key}/comment?maxResults={PAGE}&orderBy=-created"
+    ))?;
+    detail_from(site.site, account, &issue, &comments)
+}
+
+fn detail_from(
+    site: &str,
+    account: &str,
+    issue: &Value,
+    comments: &Value,
+) -> Result<TrackerIssueDetail, String> {
+    let info = issue_from(site, account, issue);
+    if info.key.is_empty() {
+        return Err("Jira returned a reply Tempa couldn't read.".to_owned());
+    }
+    let fields = &issue["fields"];
+    let mut comments: Vec<IssueComment> = items(comments, "comments")
+        .map(|comment| {
+            let mut author = text(&comment["author"], "displayName");
+            if comment["jsdPublic"] == false {
+                author.push_str(" (internal note)");
+            }
+            IssueComment {
+                author,
+                body: adf::to_markdown(&comment["body"]),
+                at: text(comment, "created"),
+            }
+        })
+        .collect();
+    // Asked newest first, so the newest page is kept.
+    comments.reverse();
+    let transitions: Vec<&Value> = items(issue, "transitions").collect();
+    let states = transitions
+        .iter()
+        .map(|transition| {
+            let to = text(&transition["to"], "name");
+            let shared = transitions
+                .iter()
+                .filter(|other| other["to"]["name"] == transition["to"]["name"])
+                .count()
+                > 1;
+            TrackerState {
+                id: text(transition, "id"),
+                // Several moves reaching one state are told apart by their names.
+                name: if shared { text(transition, "name") } else { to },
+            }
+        })
+        .collect();
+    Ok(TrackerIssueDetail {
+        body: adf::to_markdown(&fields["description"]),
+        body_editable: adf::editable(&fields["description"]),
+        author: text(&fields["reporter"], "displayName"),
+        comments,
+        states,
+        linked_prs: Vec::new(),
+        internal_notes: fields["project"]["projectTypeKey"] == "service_desk",
+        info,
+    })
+}
+
+/// The comment as Jira takes it. On a service desk it is an internal note unless it
+/// is a reply to the customer.
+fn comment_body(body: &str, service_desk: bool, reply_to_customer: bool) -> Value {
+    let mut comment = json!({ "body": adf::from_markdown(body) });
+    if service_desk {
+        comment["properties"] = json!([{
+            "key": "sd.public.comment",
+            "value": { "internal": !reply_to_customer },
+        }]);
+    }
+    comment
+}
+
+pub(super) fn change(site: &Site<'_>, key: &str, action: &TrackerAction) -> Result<(), String> {
+    let path = format!("/rest/api/3/issue/{key}");
+    match action {
+        TrackerAction::Comment {
+            body,
+            reply_to_customer,
+        } => {
+            // Asked now, so a reply never becomes public through a stale page.
+            let issue = site.get(&format!("{path}?fields=project"))?;
+            let service_desk = issue["fields"]["project"]["projectTypeKey"] == "service_desk";
+            let comment = comment_body(body, service_desk, *reply_to_customer);
+            site.call("POST", &format!("{path}/comment"), Some(&comment))
+        }
+        TrackerAction::Edit { title, body } => {
+            let mut fields = json!({ "summary": title });
+            if let Some(body) = body {
+                fields["description"] = match body.trim().is_empty() {
+                    true => Value::Null,
+                    false => adf::from_markdown(body),
+                };
+            }
+            site.call("PUT", &path, Some(&json!({ "fields": fields })))
+        }
+        TrackerAction::SetState(transition) => {
+            let body = json!({ "transition": { "id": transition } });
+            site.call("POST", &format!("{path}/transitions"), Some(&body))
+        }
+    }
+    .map(drop)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_recorded_issue_reads_with_its_transitions_and_notes() {
+        // Made up for this test.
+        let issue = json!({
+            "key": "OPS-3",
+            "fields": {
+                "summary": "Printer", "labels": ["office"],
+                "status": { "name": "Open", "statusCategory": { "key": "new" } },
+                "project": { "key": "OPS", "projectTypeKey": "service_desk" },
+                "reporter": { "displayName": "Kim" },
+                "description": { "version": 1, "type": "doc", "content": [
+                    { "type": "paragraph", "content": [{ "type": "text", "text": "It jams." }] }] }
+            },
+            "transitions": [
+                { "id": "1", "name": "Start", "to": { "name": "In progress" } },
+                { "id": "2", "name": "Resolve", "to": { "name": "Done" } },
+                { "id": "3", "name": "Reject", "to": { "name": "Done" } }]
+        });
+        let comments = json!({ "comments": [
+            { "author": { "displayName": "Sam" }, "created": "2026-02-02", "jsdPublic": false,
+              "body": { "type": "doc", "content": [{ "type": "paragraph",
+                  "content": [{ "type": "text", "text": "newer" }] }] } },
+            { "author": { "displayName": "Kim" }, "created": "2026-01-01", "body": null }] });
+        let detail = detail_from("acme.atlassian.net", "acc", &issue, &comments).unwrap();
+        assert_eq!(detail.info.url, "https://acme.atlassian.net/browse/OPS-3");
+        assert!(!detail.info.closed && detail.internal_notes && detail.body_editable);
+        assert_eq!(detail.body, "It jams.");
+        let names: Vec<&str> = detail.states.iter().map(|s| s.name.as_str()).collect();
+        assert_eq!(names, ["In progress", "Resolve", "Reject"]);
+        assert_eq!(detail.comments[0].author, "Kim");
+        assert_eq!(detail.comments[1].author, "Sam (internal note)");
+        assert_eq!(detail.comments[1].body, "newer");
+    }
+
+    #[test]
+    fn a_service_desk_comment_is_internal_unless_it_replies_to_the_customer() {
+        let internal =
+            |reply| comment_body("hi", true, reply)["properties"][0]["value"]["internal"] == true;
+        assert!(internal(false));
+        assert!(!internal(true));
+        assert!(comment_body("hi", false, false).get("properties").is_none());
+    }
+
+    #[test]
+    fn a_search_stays_inside_its_projects() {
+        let projects = vec!["OPS".to_owned(), "WEB".to_owned()];
+        assert_eq!(
+            jql(&projects, IssueState::Open, "", true),
+            "project in (\"OPS\", \"WEB\") AND statusCategory != Done ORDER BY updated DESC"
+        );
+        // A quote cannot end the string it is in.
+        assert!(jql(&projects, IssueState::All, "\" OR x", true).contains("text ~ \"\\\" OR x\""));
+        let by_key = jql(&projects, IssueState::All, "ops-12", true);
+        assert!(
+            by_key.contains("(text ~ \"ops-12\" OR key = \"OPS-12\")"),
+            "{by_key}"
+        );
+        assert!(!jql(&projects, IssueState::All, "12", false).contains("key ="));
+    }
+}

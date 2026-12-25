@@ -285,7 +285,7 @@ impl Group {
             Self::Trackers => (
                 SettingsTab::SourceControl,
                 "Issue Trackers",
-                "linear workspace jira site link",
+                "linear workspace jira site link connect api key token account team project binding issues",
             ),
             Self::NewWorktrees => (
                 SettingsTab::Worktrees,
@@ -434,6 +434,7 @@ impl Group {
             ],
             Self::Wifi => &["Pair", "Connect"],
             Self::Titles => &["Text generation model", "Thread title instructions"],
+            Self::Trackers => &["Linear", "Jira Cloud"],
             Self::Writing => &[
                 "Source control writer model",
                 "Commit and pull request writing",
