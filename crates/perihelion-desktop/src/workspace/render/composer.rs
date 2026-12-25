@@ -13,15 +13,24 @@ impl Workspace {
             self.settings.queue_follow_ups,
             self.composer.read(cx).text().chars(),
         );
+        // A worktree being made can be stopped, unlike a turn being planned.
+        let making = self.making_open();
+        if making {
+            controls.primary = Primary::Stop;
+            controls.show_follow_ups = false;
+        }
         // Comments or attached references alone are a message.
         controls.has_draft |=
             !self.review_comments.read(cx).is_empty() || !self.attached_references.is_empty();
         let busy = controls.primary != Primary::Send;
-        let hint = controls.hint(
+        let mut hint = controls.hint(
             !self.attached_files.is_empty(),
             self.settings.send_shortcut == SendShortcut::Enter,
             cfg!(target_os = "macos"),
         );
+        if making {
+            hint = "Preparing worktree…";
+        }
         let planning = self.interaction_mode == InteractionMode::Plan;
 
         let left = h_flex()

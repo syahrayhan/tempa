@@ -10,6 +10,7 @@ use crate::engine::Engine;
 use crate::error::{Error, Result};
 use crate::repos::linked_worktree_dir;
 use crate::rewind::is_thread_checkpoint;
+use crate::threads::Isolation;
 
 /// Set once a chat's folder has changed: a checkpoint that does not say where
 /// it was taken can't be trusted from then on. `perihelion-store` drops it with the
@@ -157,6 +158,8 @@ impl Engine {
         let folder = chosen_folder(path)?;
         let thread = self.idle_thread(thread_id)?;
         self.forget_checkpoints(&thread)?;
+        // A folder the user picks replaces a worktree not made yet.
+        self.forget_workspace_choice(&thread)?;
         let store = &self.inner.store;
         store.move_thread(thread_id, &thread.project_id)?;
         self.set_thread_folder(thread_id, Some(&folder))?;
@@ -217,12 +220,22 @@ impl Engine {
         } else {
             None
         };
+        // A chat not started takes the new project's default. Asked first, so
+        // a failure moves nothing.
+        let waits = self.inner.store.list_items(thread_id)?.is_empty()
+            && self.default_isolation(&project.id) == Isolation::Worktree
+            && self.can_have_worktree(&project)?;
         self.end_spotlight_of(&thread)?;
         self.forget_checkpoints(&thread)?;
+        // What the old project's choice half made goes with it.
+        let told = self.forget_workspace_choice(&thread)?;
         let store = &self.inner.store;
         store.move_thread(thread_id, &project.id)?;
         self.set_thread_folder(thread_id, folder.as_deref())?;
         self.restart_sessions(thread_id)?;
+        if waits {
+            self.wait_for_worktree(thread_id, &project, false, told)?;
+        }
         Ok(project)
     }
 }
@@ -232,7 +245,6 @@ mod tests {
     use std::path::Path;
 
     use super::*;
-    use crate::threads::Isolation;
 
     #[test]
     fn a_moved_chat_works_in_the_new_folder_and_leaves_its_worktree() {

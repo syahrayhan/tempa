@@ -310,6 +310,19 @@ impl Workspace {
             cx.notify();
             return false;
         }
+        // The first message of a chat that waits for a worktree makes it.
+        match self.engine.workspace_choice(&target.thread_id) {
+            Ok(WorkspaceChoice::NewWorktree { .. }) => {
+                return self.make_then_launch(target, choice, message, images, window, cx);
+            }
+            Ok(_) => {}
+            // Unknown is not "the project folder".
+            Err(error) => {
+                self.fail("Couldn't read where the chat works", &error);
+                cx.notify();
+                return false;
+            }
+        }
         let task = match &message {
             TurnMessage::Task(dispatch) => Some(dispatch.clone()),
             _ => None,
@@ -1447,6 +1460,9 @@ impl Workspace {
     /// The Stop button: ends the turn and holds this thread's queued
     /// follow-ups until the user sends one.
     pub(super) fn stop(&mut self, cx: &mut Context<Self>) {
+        if self.stop_making() {
+            return;
+        }
         if let Some(open) = &self.open
             && open.running.is_some()
         {

@@ -183,6 +183,13 @@ pub(crate) const SHORTCUTS: &[Shortcut] = &[
         &OpenCommandPalette,
     ),
     on(
+        Place::OutsideTerminal,
+        "composer.branch",
+        "Composer: Branch",
+        "mod-shift-g",
+        &OpenBranchMenu,
+    ),
+    on(
         Place::OutsideTerminalAndBrowser,
         "composer.decreaseEffort",
         "Composer: Decrease Effort",
@@ -225,6 +232,13 @@ pub(crate) const SHORTCUTS: &[Shortcut] = &[
         "Composer: Stash Prompt",
         "mod-s",
         &StashPrompt,
+    ),
+    on(
+        Place::OutsideTerminal,
+        "composer.workspace",
+        "Composer: Workspace",
+        "mod-shift-x",
+        &OpenWorkspaceMenu,
     ),
     on(
         Place::OutsideTerminal,

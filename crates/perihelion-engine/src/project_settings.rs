@@ -348,14 +348,18 @@ impl Engine {
         canonical(dir).starts_with(canonical(&self.data_dir().join("worktrees")))
     }
 
-    /// Whether what is at `dir` now is a worktree Perihelion made: not a link, and
-    /// outside the data folder still the one with the recorded ID.
+    /// Whether what is at `dir` now is a worktree Perihelion made: not a link; in
+    /// the data folder under a name Perihelion gives (others can add worktrees
+    /// there), elsewhere still the one with the recorded ID.
     pub(crate) fn is_made_worktree(&self, dir: &Path) -> bool {
         if !std::fs::symlink_metadata(dir).is_ok_and(|meta| meta.is_dir()) {
             return false;
         }
         if self.in_data_dir(dir) {
-            return true;
+            return dir
+                .file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| crate::workspace_choice::made_suffix(name).is_some());
         }
         let Some(id) = self
             .recorded_worktrees()
