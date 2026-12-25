@@ -17,12 +17,15 @@ mod agent_native;
 mod annotate;
 mod automation;
 pub(crate) use automation::Picture;
+#[cfg(target_os = "macos")]
+pub(crate) mod data_store;
 pub(crate) mod element_context;
 #[cfg(target_os = "macos")]
 mod find;
 pub(crate) mod keys;
 #[cfg(target_os = "macos")]
 mod native_js;
+mod profile;
 pub(crate) mod size_fields;
 mod viewport;
 #[cfg(target_os = "macos")]
@@ -261,6 +264,7 @@ pub struct BrowserView {
     size_fields: size_fields::SizeFields,
     /// The device list is open.
     picking_device: bool,
+    profiles: profile::Profiles,
     _wait: Task<()>,
     _listen: Task<()>,
     _subscriptions: Vec<Subscription>,
@@ -336,6 +340,7 @@ impl BrowserView {
             area: Rc::default(),
             size_fields: size_fields::SizeFields::new(window, cx, Self::set_viewport),
             picking_device: false,
+            profiles: Default::default(),
             _wait: Task::ready(()),
             _listen: listen,
             _subscriptions: vec![subscription],
@@ -387,6 +392,7 @@ impl BrowserView {
     /// Takes over the Browser settings. A zoom chosen in the pane stays until
     /// the default changes.
     pub fn apply_settings(&mut self, settings: &AppSettings, cx: &mut Context<Self>) {
+        self.follow_profiles(settings, cx);
         if self.default_zoom != settings.browser_zoom {
             self.default_zoom = settings.browser_zoom;
             self.set_zoom(settings.browser_zoom, cx);
@@ -615,6 +621,7 @@ impl BrowserView {
                 let _ = windows.try_send(PageMessage::OpenHere(url));
                 wry::NewWindowResponse::Deny
             });
+        let builder = data_store::in_profile(builder, self.profiles.current());
         // An agent's tab: the web only, and nothing that asks the user.
         let builder = if self.agent.is_some() {
             builder
@@ -747,6 +754,7 @@ impl BrowserView {
                         .on_click(cx.listener(|this, _, _, cx| this.set_zoom(100, cx))),
                 )
             })
+            .when(embedded, |this| this.child(self.profile_button(cx)))
             .when(embedded, |this| {
                 let shown = self.viewport.size().is_some();
                 this.child(
@@ -1030,7 +1038,8 @@ impl Render for BrowserView {
             .children(control)
             .children(toolbar)
             .children(errors)
-            .children(device_toolbar);
+            .children(device_toolbar)
+            .children(self.render_profile_list(cx).filter(|_| full));
         #[cfg(target_os = "macos")]
         let pane = pane.children(self.render_find(cx));
         #[cfg(target_os = "macos")]

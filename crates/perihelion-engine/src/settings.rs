@@ -681,6 +681,10 @@ pub struct AppSettings {
     /// the query. Kept when another engine is chosen.
     pub browser_search_url: String,
     pub browser_viewport: crate::browser::BrowserViewport,
+    /// Profiles the user added beside Default and Incognito.
+    pub browser_profiles: Vec<crate::BrowserProfile>,
+    /// The profile new pages open in.
+    pub browser_default_profile: String,
     /// Whether agents may drive Perihelion's browser; a project can override it.
     pub agent_browser_access: bool,
     /// Float a browser an agent opens, and the panel's browser as it closes.
@@ -904,6 +908,8 @@ impl Default for AppSettings {
             browser_search_engine: BrowserSearchEngine::default(),
             browser_search_url: String::new(),
             browser_viewport: Default::default(),
+            browser_profiles: Vec::new(),
+            browser_default_profile: crate::DEFAULT_PROFILE.into(),
             agent_browser_access: true,
             browser_auto_float: true,
             keybindings: BTreeMap::new(),

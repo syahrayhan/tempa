@@ -6,6 +6,7 @@ mod app_updates;
 mod appearance;
 mod archive;
 mod browser;
+mod browser_profiles;
 mod devices;
 mod diagnostics;
 mod keyboard;
@@ -558,6 +559,7 @@ pub struct SettingsView {
     _browser_search_url_changed: Subscription,
     /// Width and height of a sized default browser viewport.
     browser_size: crate::browser_view::size_fields::SizeFields,
+    browser_profiles: browser_profiles::ProfilesUi,
     permission_rules: Entity<TextareaState>,
     // Integrations
     mcp: mcp::McpPanel,
@@ -847,6 +849,7 @@ impl SettingsView {
             _terminal_shell_changed: terminal_shell_changed,
             browser_search_url,
             _browser_search_url_changed: browser_search_url_changed,
+            browser_profiles: Default::default(),
             browser_size: crate::browser_view::size_fields::SizeFields::new(
                 window,
                 cx,

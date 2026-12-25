@@ -211,6 +211,7 @@ impl SettingsView {
                 url,
             ));
         }
+        rows.splice(0..0, self.browser_profile_rows(&look, cx));
         vec![(
             Group::Browser,
             section_with_action(&look, Group::Browser.title(), None, card(&look, rows)),

@@ -317,7 +317,7 @@ impl Group {
             Self::Browser => (
                 SettingsTab::Browser,
                 "Browsing",
-                "browser pane agent floating preview viewport device phone tablet preset page zoom appearance color scheme light dark system search engine address bar open links default browser in-app external",
+                "browser pane profiles cookies logins import chrome safari firefox incognito agent floating preview viewport device phone tablet preset page zoom appearance color scheme light dark system search engine address bar open links default browser in-app external",
             ),
             Self::Devices => (
                 SettingsTab::Devices,
@@ -507,6 +507,7 @@ impl Group {
             Self::UsageLimits => &["Resume after usage limits"],
             Self::Settle => &["Auto-settle inactive threads", "Archive merged threads"],
             Self::Browser => &[
+                "Browser profiles",
                 "Agent browser access",
                 "Auto-show floating preview",
                 "Open links in",
