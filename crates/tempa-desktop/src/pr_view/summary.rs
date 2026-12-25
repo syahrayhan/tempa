@@ -117,6 +117,8 @@ impl PrView {
                             // J and K work as soon as the guide is up.
                             if *tab == DetailTab::Guide {
                                 this.guide.focus.focus(window, cx);
+                                // An agent may have asked for one since.
+                                this.load_guide(cx);
                             }
                             // Each tab is read from its top.
                             this.scroll = ScrollHandle::new();

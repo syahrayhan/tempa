@@ -13,18 +13,22 @@ use tempa_git::{
 };
 
 use crate::engine::{Engine, is_git_repo};
+use crate::text_generation::guide::{GUIDES_OFF, GuideRun};
 
 /// Characters of one answer.
 const ANSWER_CHARS: usize = 60_000;
+/// Pull requests one call may ask guides for.
+const GUIDE_BATCH: usize = 20;
 
-const READS: [&str; 5] = [
+const READS: [&str; 6] = [
     "pull_request_list",
     "pull_request_read",
     "ci_logs",
     "list_issues",
     "read_issue",
+    "read_pull_request_guide",
 ];
-const WRITES: [&str; 8] = [
+const WRITES: [&str; 9] = [
     "pull_request_create",
     "pull_request_update",
     "pull_request_respond",
@@ -33,6 +37,7 @@ const WRITES: [&str; 8] = [
     "create_issue",
     "comment_on_issue",
     "set_issue_state",
+    "write_pull_request_guides",
 ];
 
 pub(crate) fn is_forge_tool(name: &str) -> bool {
@@ -223,6 +228,25 @@ pub(super) fn tools() -> Vec<Value> {
             issue(json!({"state": {"type": "string", "enum": ["open", "closed"]}})),
             &["state"],
         ),
+        tool(
+            "write_pull_request_guides",
+            "Start review guide tours. Each needs url or number. Joins runs for the same pull request. Runs take minutes in temporary checkouts. Use `read_pull_request_guide`.",
+            json!({"pullRequests": {"type": "array", "minItems": 1, "maxItems": GUIDE_BATCH,
+            "items": {"type": "object", "properties": {
+                "url": text, "repository": text, "number": {"type": "integer", "minimum": 1},
+            }}}}),
+            &["pullRequests"],
+        ),
+        tool(
+            "read_pull_request_guide",
+            "Read the stored review guide and run state. stale: the pull request's head moved after the guide was written.",
+            json!({
+                "url": text,
+                "repository": {"type": "string", "description": "owner/name; only this chat's repository."},
+                "number": number,
+            }),
+            &[],
+        ),
     ]
 }
 
@@ -384,6 +408,8 @@ pub(super) fn call(
             tempa_git::change_issue(&dir, &repo, number, &action).map_err(shown)?;
             Ok(format!("Done on issue #{number} of {}.", repo.path))
         }
+        "write_pull_request_guides" => write_guides(engine, caller, &dir, &repo, &args),
+        "read_pull_request_guide" => read_guide(engine, &dir, &repo, &args),
         "pull_request_create" => create(engine, caller, &dir, &repo, &args),
         "pull_request_list" => list(&dir, &repo, &args),
         _ => {
@@ -393,6 +419,104 @@ pub(super) fn call(
             on_pull_request(&dir, &repo, name, &args, remove_credits)
         }
     }
+}
+
+/// The pull request of `repo` that `url` or `number` names, `None` when neither is given.
+fn guide_number(args: &Args<'_>, repo: &RepoId) -> Result<Option<u64>, String> {
+    let elsewhere = || format!("These tools act on {} only.", repo.path);
+    if args
+        .text("repository")
+        .is_some_and(|named| !named.eq_ignore_ascii_case(&repo.path))
+    {
+        return Err(elsewhere());
+    }
+    if let Some(url) = args.text("url") {
+        let item = ItemRef::parse(&url)
+            .filter(|item| !item.issue)
+            .ok_or("url is not a pull request's web address")?;
+        if item.repo != *repo {
+            return Err(elsewhere());
+        }
+        return Ok(Some(item.number));
+    }
+    Ok(args.0.get("number").and_then(Value::as_u64))
+}
+
+fn write_guides(
+    engine: &Engine,
+    caller: Option<&ThreadId>,
+    dir: &Path,
+    repo: &RepoId,
+    args: &Args<'_>,
+) -> Result<String, String> {
+    if !engine.settings().map_err(shown)?.review_guides {
+        return Err(GUIDES_OFF.to_owned());
+    }
+    let wanted = args
+        .0
+        .get("pullRequests")
+        .and_then(Value::as_array)
+        .filter(|all| (1..=GUIDE_BATCH).contains(&all.len()))
+        .ok_or_else(|| format!("pullRequests takes 1 to {GUIDE_BATCH} pull requests"))?;
+    let start = |each: &Value| -> Result<(u64, String, bool), String> {
+        let number = guide_number(&Args(each), repo)?.ok_or("Each needs url or number.")?;
+        let url = tempa_git::pr_detail_in(dir, Some(repo), number)
+            .map_err(shown)?
+            .info
+            .url;
+        let started = engine
+            .request_review_guide(dir, &url, number, caller)
+            .map_err(shown)?;
+        Ok((number, url, started))
+    };
+    let guides: Vec<Value> = wanted
+        .iter()
+        .map(|each| match start(each) {
+            Ok((number, url, started)) => json!({
+                "repository": repo.path, "number": number, "url": url,
+                "outcome": if started { "started" } else { "running" },
+                "detail": "The Tempa app writes it while it is open.",
+            }),
+            Err(detail) => json!({"asked": each, "outcome": "failed", "detail": detail}),
+        })
+        .collect();
+    Ok(answer(&json!({ "guides": guides })))
+}
+
+fn read_guide(
+    engine: &Engine,
+    dir: &Path,
+    repo: &RepoId,
+    args: &Args<'_>,
+) -> Result<String, String> {
+    if !engine.settings().map_err(shown)?.review_guides {
+        return Err(GUIDES_OFF.to_owned());
+    }
+    let number = match guide_number(args, repo)? {
+        Some(number) => number,
+        None => {
+            tempa_git::branch_pr_in(dir, repo)
+                .map_err(shown)?
+                .ok_or("This branch has no pull request; pass number.")?
+                .number
+        }
+    };
+    let detail = tempa_git::pr_detail_in(dir, Some(repo), number).map_err(shown)?;
+    let guide = engine.review_guide(repo, number).map_err(shown)?;
+    let run = match engine.kept_guide_run(repo, number).map_err(shown)? {
+        Some(GuideRun::Running) => json!({"state": "running"}),
+        Some(GuideRun::Failed(why)) => json!({"state": "failed", "detail": why}),
+        None => Value::Null,
+    };
+    let head = &detail.info.head_sha;
+    Ok(answer(&json!({
+        "identity": {"host": repo.domain, "repository": repo.path, "number": number,
+                     "url": detail.info.url},
+        "currentHeadSha": head,
+        "stale": guide.as_ref().is_some_and(|guide| guide.head != *head),
+        "run": run,
+        "guide": guide,
+    })))
 }
 
 fn create(
@@ -854,6 +978,7 @@ case "$*" in
   "pr view"*) cat "$dir/view.json" 2>/dev/null || { echo 'no pull requests found' >&2; exit 1; } ;;
   "api --hostname github.com repos/o/r") echo '{"default_branch":"develop"}' ;;
   "pr create"*) echo 'https://github.com/o/r/pull/3' ;;
+  *graphql*) cat "$dir/repo.json" 2>/dev/null || echo '{}' ;;
   "pr list"*|"issue list"*) echo '[]' ;;
   *) echo '{}' ;;
 esac
@@ -983,6 +1108,67 @@ esac
                 }
             }
             assert_eq!(forge.calls(), "");
+        });
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_agent_asks_for_a_guide_and_the_app_takes_it() {
+        with_forge("an_agent_asks_for_a_guide_and_the_app_takes_it", |forge| {
+            let engine = &forge.engine;
+            let switch = |on: bool| {
+                let mut settings = engine.settings().unwrap();
+                settings.review_guides = on;
+                engine.save_settings(&settings).unwrap();
+            };
+            std::fs::write(
+                forge.fake.join("view.json"),
+                r#"{"number":12,"title":"t","url":"https://github.com/o/r/pull/12",
+                    "state":"OPEN","headRefName":"feat","headRefOid":"abc","baseRefName":"main"}"#,
+            )
+            .unwrap();
+            std::fs::write(
+                forge.fake.join("repo.json"),
+                r#"{"data":{"viewer":{"login":"me"},"repository":{"isPrivate":true,
+                    "viewerPermission":"WRITE","pullRequest":{"latestReviews":{"nodes":[]},
+                    "commits":{"totalCount":0,"nodes":[]},"head":{"nodes":[]}}}}}"#,
+            )
+            .unwrap();
+            let one = json!({"pullRequests": [{"number": 12}]});
+            for name in ["write_pull_request_guides", "read_pull_request_guide"] {
+                assert_eq!(forge.call(name, one.clone()).unwrap_err(), GUIDES_OFF);
+            }
+            switch(true);
+            let asked = forge
+                .call(
+                    "write_pull_request_guides",
+                    json!({"pullRequests": [
+                        {"number": 12}, {"url": "https://github.com/up/r/pull/1"}, {},
+                    ]}),
+                )
+                .unwrap();
+            assert!(asked.contains("\"started\""), "{asked}");
+            assert!(asked.contains("act on o/r only"), "{asked}");
+            assert!(asked.contains("Each needs url or number."), "{asked}");
+            let again = forge.call("write_pull_request_guides", one).unwrap();
+            assert!(again.contains("\"running\""), "{again}");
+            // Waiting for the app is not a run a closed app left behind.
+            engine.forget_stale_guide_runs().unwrap();
+            let read = |forge: &Forge| {
+                forge
+                    .call("read_pull_request_guide", json!({"number": 12}))
+                    .unwrap()
+            };
+            let waiting = read(&forge);
+            assert!(waiting.contains("\"running\""), "{waiting}");
+            assert!(waiting.contains("\"guide\": null"), "{waiting}");
+            // Turned off while it waited: the app says so, and no agent is started.
+            switch(false);
+            engine.start_requested_guides().unwrap();
+            switch(true);
+            let refused = read(&forge);
+            assert!(refused.contains("\"failed\""), "{refused}");
+            assert!(refused.contains("Review guides are off"), "{refused}");
         });
     }
 

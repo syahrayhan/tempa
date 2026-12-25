@@ -12,7 +12,7 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use tempa_core::{ProjectId, TimestampMs, now_ms};
+use tempa_core::{ItemId, ProjectId, ThreadId, TimestampMs, now_ms};
 use tempa_git::{FilePatch, PrActivity, PrDetail, RepoId, parse_patch};
 
 use super::prompts::{Prompt, limit, unseen};
@@ -143,6 +143,20 @@ fn setting_key(repo: &RepoId, number: u64) -> String {
     format!("pr.guide.{}", key(repo, number))
 }
 
+/// Where a run stands for another process: empty while running, else why it failed.
+const RUN_PREFIX: &str = "pr.guide-run.";
+/// Guides an agent asked for, waiting for the app.
+const REQUEST_PREFIX: &str = "pr.guide-request.";
+
+/// A guide asked for by an agent's process, which ends before a guide is written.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+struct Request {
+    dir: std::path::PathBuf,
+    url: String,
+    number: u64,
+    caller: Option<ThreadId>,
+}
+
 impl Engine {
     fn jobs(&self) -> std::sync::MutexGuard<'_, std::collections::HashMap<String, Job>> {
         self.inner
@@ -171,7 +185,123 @@ impl Engine {
     pub fn cancel_review_guide(&self, repo: &RepoId, number: u64) {
         if let Some(job) = self.jobs().remove(&key(repo, number)) {
             job.cancel.store(true, Ordering::Relaxed);
+            self.keep_run(&key(repo, number), None);
         }
+    }
+
+    /// Notes where a run stands, for the agents' processes; `None` when there is none.
+    fn keep_run(&self, key: &str, failed: Option<Option<&str>>) {
+        let store = &self.inner.store;
+        let setting = format!("{RUN_PREFIX}{key}");
+        let kept = match failed {
+            Some(why) => store.set_setting(&setting, why.unwrap_or_default()),
+            None => store.delete_setting(&setting).map(drop),
+        };
+        if let Err(error) = kept {
+            log::warn!("review guide run of {key}: {error}");
+        }
+    }
+
+    /// The run of this pull request as any process of Tempa sees it.
+    pub(crate) fn kept_guide_run(&self, repo: &RepoId, number: u64) -> Result<Option<GuideRun>> {
+        let setting = format!("{RUN_PREFIX}{}", key(repo, number));
+        Ok(self.inner.store.get_setting(&setting)?.map(|why| {
+            if why.is_empty() {
+                GuideRun::Running
+            } else {
+                GuideRun::Failed(why)
+            }
+        }))
+    }
+
+    fn guide_requests(&self) -> Result<Vec<(String, Request)>> {
+        let rows = self.inner.store.settings_with_prefix(REQUEST_PREFIX)?;
+        Ok(rows
+            .into_iter()
+            .filter_map(|(key, value)| Some((key, serde_json::from_str(&value).ok()?)))
+            .collect())
+    }
+
+    /// Asks the app to write a guide, from another process. `false` when one is asked for or
+    /// being written already.
+    pub(crate) fn request_review_guide(
+        &self,
+        dir: &std::path::Path,
+        url: &str,
+        number: u64,
+        caller: Option<&ThreadId>,
+    ) -> Result<bool> {
+        let repo = RepoId::from_pr_url(url)
+            .ok_or_else(|| Error::Invalid("That is not a pull request's address.".into()))?;
+        let queued = self
+            .guide_requests()?
+            .iter()
+            .any(|(_, request)| request.url == url);
+        if queued || self.kept_guide_run(&repo, number)? == Some(GuideRun::Running) {
+            return Ok(false);
+        }
+        let request = Request {
+            dir: dir.to_path_buf(),
+            url: url.to_owned(),
+            number,
+            caller: caller.cloned(),
+        };
+        let value = serde_json::to_string(&request)
+            .map_err(|_| Error::Invalid("Couldn't ask for the review guide.".into()))?;
+        let row = format!("{REQUEST_PREFIX}{:016}:{}", now_ms(), ItemId::generate());
+        self.inner.store.set_setting(&row, &value)?;
+        self.keep_run(&key(&repo, number), Some(None));
+        Ok(true)
+    }
+
+    /// Starts the guides agents asked for. Only the app calls this.
+    pub fn start_requested_guides(&self) -> Result<()> {
+        for (row, request) in self.guide_requests()? {
+            // Another window may have taken it.
+            if !self.inner.store.delete_setting(&row)? {
+                continue;
+            }
+            let Some(repo) = RepoId::from_pr_url(&request.url) else {
+                continue;
+            };
+            // The chat can have gone, or started planning, while the request waited.
+            let caller = request.caller.as_ref();
+            let refusal = self
+                .gone_caller_refusal(caller)
+                .or_else(|| self.forge_write_refusal(caller));
+            let started = match refusal {
+                Some(why) => Err(why),
+                None => self
+                    .start_review_guide(GuideTarget {
+                        dir: request.dir,
+                        repo: repo.clone(),
+                        number: request.number,
+                        project: None,
+                    })
+                    .map_err(|error| error.to_string()),
+            };
+            if let Err(why) = started {
+                self.keep_run(&key(&repo, request.number), Some(Some(&why)));
+            }
+        }
+        Ok(())
+    }
+
+    /// Drops the runs a closed app left as running. Only the app calls this.
+    pub fn forget_stale_guide_runs(&self) -> Result<()> {
+        let asked: HashSet<String> = self
+            .guide_requests()?
+            .iter()
+            .filter_map(|(_, r)| Some(key(&RepoId::from_pr_url(&r.url)?, r.number)))
+            .collect();
+        let jobs = self.jobs();
+        for (row, why) in self.inner.store.settings_with_prefix(RUN_PREFIX)? {
+            let run = &row[RUN_PREFIX.len()..];
+            if why.is_empty() && !jobs.contains_key(run) && !asked.contains(run) {
+                self.inner.store.delete_setting(&row)?;
+            }
+        }
+        Ok(())
     }
 
     /// Starts writing a guide in the background. `false` when one is being written already.
@@ -193,6 +323,7 @@ impl Engine {
                 failed: None,
             };
             jobs.insert(key.clone(), job);
+            self.keep_run(&key, Some(None));
         }
         let engine = self.clone();
         std::thread::spawn(move || {
@@ -228,9 +359,11 @@ impl Engine {
         match saved {
             Ok(()) => {
                 jobs.remove(&key);
+                self.keep_run(&key, None);
             }
             Err(error) => {
                 log::warn!("review guide of {key}: {error}");
+                self.keep_run(&key, Some(Some(&error.to_string())));
                 if let Some(job) = jobs.get_mut(&key) {
                     job.failed = Some(error.to_string());
                 }
