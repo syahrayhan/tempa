@@ -161,6 +161,7 @@ impl Workspace {
             view.set_auto_send(auto_send, cx);
             view.set_ship(ship, cx);
             view.set_writer(Writer::new(&self.engine, &open.thread.id), cx);
+            view.set_project(open.project.id.clone());
         });
         let subscription =
             cx.subscribe_in(&view, window, |this, _, event: &PrViewEvent, window, cx| {
@@ -180,6 +181,9 @@ impl Workspace {
                     PrViewEvent::Ship(false) => this.stop_shipping(cx),
                     PrViewEvent::StartFromIssue(issue) => {
                         this.start_from_issue(issue.clone(), window, cx)
+                    }
+                    PrViewEvent::StartFromTrackerIssue { account, key } => {
+                        this.start_from_tracker_issue(account.clone(), key.clone(), window, cx)
                     }
                     PrViewEvent::AddToChat(text) => {
                         if this.panel == Panel::Prs {

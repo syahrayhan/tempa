@@ -9,8 +9,10 @@
 //! out, and an answer from a run that used one is dropped); the other agents
 //! cannot be, so they are never run for this.
 
+pub(crate) mod guide;
 mod prompts;
 mod run;
+pub(crate) use run::{brief, quoted, run};
 #[cfg(test)]
 mod tests;
 
@@ -216,7 +218,21 @@ fn scope(id: &str) -> String {
     format!("textgen/{id}")
 }
 
+/// Seen by [`Engine::agents_busy`] while it lives.
+struct Writing<'a>(&'a AtomicUsize);
+
+impl Drop for Writing<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
 impl Engine {
+    fn writing_now(&self) -> Writing<'_> {
+        self.inner.writing.fetch_add(1, Ordering::SeqCst);
+        Writing(&self.inner.writing)
+    }
+
     /// Lets the installed agent CLIs write text. Only the app does this, so no
     /// test or helper process ever runs a signed-in agent by accident.
     pub fn use_agent_writers(&self) {
@@ -366,15 +382,7 @@ impl Engine {
             let now = self.writers(purpose)?;
             Ok(now.iter().any(|w| w.identity() == writer.identity()))
         };
-        // Seen by [`Engine::agents_busy`] until this returns.
-        struct Writing<'a>(&'a AtomicUsize);
-        impl Drop for Writing<'_> {
-            fn drop(&mut self) {
-                self.0.fetch_sub(1, Ordering::SeqCst);
-            }
-        }
-        self.inner.writing.fetch_add(1, Ordering::SeqCst);
-        let _writing = Writing(&self.inner.writing);
+        let _writing = self.writing_now();
         let ends = Instant::now() + timeout;
         let mut failed = None;
         for writer in self.writers(purpose)? {

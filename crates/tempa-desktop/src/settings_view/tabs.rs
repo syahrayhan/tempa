@@ -298,56 +298,60 @@ impl SettingsView {
             look,
             Group::Trackers.title(),
             None,
-            form_box(
-                look,
-                vec![
-                    h_flex()
-                        .flex_wrap()
-                        .items_end()
-                        .gap_2p5()
-                        .child(labeled_field(look, "Linear workspace", &self.linear))
-                        .child(labeled_field(look, "Jira site", &self.jira))
-                        .into_any_element(),
-                    h_flex()
-                        .gap_2()
-                        .items_center()
-                        .child(
-                            Button::new("trackers-save")
-                                .primary()
-                                .small()
-                                .label("Save")
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    let linear = read_text(&this.linear, cx);
-                                    let jira = read_text(&this.jira, cx);
-                                    this.set(cx, |s| {
-                                        s.linear_workspace = linear;
-                                        s.jira_site = jira;
-                                    });
-                                })),
-                        )
-                        .when_some(linear_url, |row, url| {
-                            row.child(
-                                Button::new("open-linear")
-                                    .outline()
+            v_flex()
+                .gap_2p5()
+                .child(card(look, self.tracker_account_rows(look, cx)))
+                .child(form_box(
+                    look,
+                    vec![
+                        h_flex()
+                            .flex_wrap()
+                            .items_end()
+                            .gap_2p5()
+                            .child(labeled_field(look, "Linear workspace", &self.linear))
+                            .child(labeled_field(look, "Jira site", &self.jira))
+                            .into_any_element(),
+                        h_flex()
+                            .gap_2()
+                            .items_center()
+                            .child(
+                                Button::new("trackers-save")
+                                    .primary()
                                     .small()
-                                    .icon(IconName::ExternalLink)
-                                    .label("Linear")
-                                    .on_click(move |_, _, cx| cx.open_url(&url)),
+                                    .label("Save")
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        let linear = read_text(&this.linear, cx);
+                                        let jira = read_text(&this.jira, cx);
+                                        this.set(cx, |s| {
+                                            s.linear_workspace = linear;
+                                            s.jira_site = jira;
+                                        });
+                                    })),
                             )
-                        })
-                        .when_some(jira_url, |row, url| {
-                            row.child(
-                                Button::new("open-jira")
-                                    .outline()
-                                    .small()
-                                    .icon(IconName::ExternalLink)
-                                    .label("Jira")
-                                    .on_click(move |_, _, cx| cx.open_url(&url)),
-                            )
-                        })
-                        .into_any_element(),
-                ],
-            ),
+                            .when_some(linear_url, |row, url| {
+                                row.child(
+                                    Button::new("open-linear")
+                                        .outline()
+                                        .small()
+                                        .icon(IconName::ExternalLink)
+                                        .label("Linear")
+                                        .on_click(move |_, _, cx| cx.open_url(&url)),
+                                )
+                            })
+                            .when_some(jira_url, |row, url| {
+                                row.child(
+                                    Button::new("open-jira")
+                                        .outline()
+                                        .small()
+                                        .icon(IconName::ExternalLink)
+                                        .label("Jira")
+                                        .on_click(move |_, _, cx| cx.open_url(&url)),
+                                )
+                            })
+                            .into_any_element(),
+                    ],
+                ))
+                .into_any_element(),
         )
     }
 

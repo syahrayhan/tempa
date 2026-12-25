@@ -266,6 +266,7 @@ impl PrView {
                     })
                     .children(self.render_approve(detail, cx))
                     .children(self.render_ship(cx))
+                    .children(self.render_stack(detail, cx))
                     .children(self.render_primary(detail, cx))
                     .children(self.render_checkout(detail, cx))
                     .child(self.render_menu(detail, window, cx))

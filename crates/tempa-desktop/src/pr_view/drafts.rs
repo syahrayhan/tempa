@@ -131,6 +131,11 @@ pub(super) fn shared(key: &str, engine: &Engine, cx: &mut App) -> Entity<Shared>
 }
 
 impl Shared {
+    /// The [`PrDrafts::key`] these are kept under.
+    pub(super) fn key(&self) -> &str {
+        &self.key
+    }
+
     /// Whether these are the drafts kept under `key`.
     pub(super) fn is_of(&self, key: &str) -> bool {
         self.key == key

@@ -225,7 +225,7 @@ fn opencode_entry(name: &str, value: &Value) -> Option<McpServerConfig> {
 }
 
 /// `text` without `//` and `/* */` comments and trailing commas.
-fn plain_json(text: &str) -> String {
+pub(crate) fn plain_json(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut chars = text.chars().peekable();
     let mut in_string = false;

@@ -19,10 +19,25 @@ impl Workspace {
     pub(super) fn start_agent_requests(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let engine = self.engine.clone();
         cx.spawn_in(window, async move |this, cx| {
+            let stale = engine.clone();
+            cx.background_spawn(async move {
+                if let Err(error) = stale.forget_stale_guide_runs() {
+                    log::warn!("couldn't read the review guide runs: {error}");
+                }
+            })
+            .await;
             loop {
                 cx.background_executor()
                     .timer(Duration::from_secs(AGENT_REQUEST_SECS))
                     .await;
+                // Guides have their own switch, not the one for managing chats.
+                let guides = engine.clone();
+                cx.background_spawn(async move {
+                    if let Err(error) = guides.start_requested_guides() {
+                        log::warn!("couldn't start a review guide: {error}");
+                    }
+                })
+                .await;
                 let Ok(enabled) = this.update(cx, |this, _| this.settings.agents_manage_chats)
                 else {
                     break;
