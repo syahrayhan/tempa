@@ -198,7 +198,7 @@ pub fn mode_standing(
 /// Tells Tempa's MCP server which chat's agent started it.
 pub(crate) const CALLER_CHAT_ENV: &str = "TEMPA_CALLER_CHAT";
 
-fn chat_mode_key(id: &ThreadId) -> String {
+pub(crate) fn chat_mode_key(id: &ThreadId) -> String {
     format!("chat_mode:{id}")
 }
 

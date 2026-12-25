@@ -1,7 +1,7 @@
 //! Projects and the key/value settings table.
 
 use crate::{Result, Store};
-use rusqlite::{OptionalExtension, Row, params};
+use rusqlite::{Connection, OptionalExtension, Row, params};
 use tempa_core::{Project, ProjectId};
 
 fn project_from_row(row: &Row<'_>) -> rusqlite::Result<Project> {
@@ -40,6 +40,35 @@ impl Store {
             )?;
             let rows = stmt.query_map([], project_from_row)?;
             Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+        })
+    }
+
+    /// The project of `project.root_path`: the one there, else `project`,
+    /// inserted. `true` says it was inserted. One transaction, so two callers
+    /// cannot make two projects of one folder.
+    pub fn find_or_insert_project(&self, project: &Project) -> Result<(Project, bool)> {
+        self.with_tx(|tx| {
+            let there = tx
+                .query_row(
+                    "SELECT id, name, root_path, created_at FROM projects WHERE root_path = ?1
+                     ORDER BY created_at, id LIMIT 1",
+                    [&project.root_path],
+                    project_from_row,
+                )
+                .optional()?;
+            if let Some(there) = there {
+                return Ok((there, false));
+            }
+            tx.execute(
+                "INSERT INTO projects (id, name, root_path, created_at) VALUES (?1, ?2, ?3, ?4)",
+                params![
+                    project.id.as_str(),
+                    project.name,
+                    project.root_path,
+                    project.created_at
+                ],
+            )?;
+            Ok((project.clone(), true))
         })
     }
 
@@ -117,13 +146,15 @@ impl Store {
 
     /// Stores `value` under `key`, replacing any previous value.
     pub fn set_setting(&self, key: &str, value: &str) -> Result<()> {
-        self.with_conn(|conn| {
-            conn.execute(
-                "INSERT INTO kv (key, value) VALUES (?1, ?2)
-                 ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-                params![key, value],
-            )?;
-            Ok(())
-        })
+        self.with_conn(|conn| set_setting_row(conn, key, value))
     }
+}
+
+pub(crate) fn set_setting_row(conn: &Connection, key: &str, value: &str) -> Result<()> {
+    conn.execute(
+        "INSERT INTO kv (key, value) VALUES (?1, ?2)
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+        params![key, value],
+    )?;
+    Ok(())
 }

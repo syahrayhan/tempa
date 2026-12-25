@@ -639,7 +639,13 @@ impl SettingsView {
             .into_any_element()
     }
 
-    fn set_enabled(&mut self, scope: &str, provider: &str, on: bool, cx: &mut Context<Self>) {
+    pub(super) fn set_enabled(
+        &mut self,
+        scope: &str,
+        provider: &str,
+        on: bool,
+        cx: &mut Context<Self>,
+    ) {
         match self.engine.set_instance_enabled(scope, on) {
             Ok(_) => {
                 self.notice = None;
