@@ -143,6 +143,7 @@ pub fn seed(engine: &Engine, state: &str) {
         // What is around the first one, which it is told by.
         before: vec!["+    await send(edit);".into()],
         after: vec!["+  }".into()],
+        old_lines: vec![None; 3],
         alone: true,
         moved_from: None,
     };
