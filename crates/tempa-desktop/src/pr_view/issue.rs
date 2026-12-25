@@ -65,6 +65,7 @@ impl PrView {
         cx: &mut Context<Self>,
     ) {
         self.tab = super::list::ListTab::Issues;
+        self.tracked.shown = None;
         if !self.issues_loaded && !self.issues_loading {
             self.load_issues(cx);
         }

@@ -405,10 +405,40 @@ impl Workspace {
             return;
         };
         let engine = self.engine.clone();
+        self.start_with_prompt(
+            move || engine.start_issue_thread(&project_id, &issue),
+            window,
+            cx,
+        );
+    }
+
+    /// The same for a Linear or Jira issue, which is read first.
+    pub(super) fn start_from_tracker_issue(
+        &mut self,
+        account: String,
+        key: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(project_id) = self.open.as_ref().map(|open| open.project.id.clone()) else {
+            return;
+        };
+        let engine = self.engine.clone();
+        self.start_with_prompt(
+            move || engine.start_tracker_thread(&project_id, &account, &key),
+            window,
+            cx,
+        );
+    }
+
+    fn start_with_prompt(
+        &mut self,
+        start: impl FnOnce() -> tempa_engine::Result<(Thread, String)> + Send + 'static,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         cx.spawn_in(window, async move |this, cx| {
-            let result = cx
-                .background_spawn(async move { engine.start_issue_thread(&project_id, &issue) })
-                .await;
+            let result = cx.background_spawn(async move { start() }).await;
             let _ = this.update_in(cx, |this, window, cx| {
                 this.reload_projects();
                 match result {
