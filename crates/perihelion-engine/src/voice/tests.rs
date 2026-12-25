@@ -1,3 +1,5 @@
+use std::path::Path;
+
 use super::cloud::Request;
 use super::*;
 
@@ -16,8 +18,18 @@ impl VoiceHost for FakeHost {
     fn open(&self, _: Option<&str>) -> std::result::Result<Box<dyn Capture>, String> {
         Err("no microphone in tests".into())
     }
-    fn recognize(&self, _: &[i16], _: &str, _: &[String]) -> std::result::Result<String, String> {
-        Ok(self.0.to_owned())
+    fn recognize(
+        &self,
+        _: &[i16],
+        _: &str,
+        _: &[String],
+    ) -> std::result::Result<(String, Option<String>), String> {
+        // "a|why": the text, and why recognition stopped early.
+        let (text, early) = self
+            .0
+            .split_once('|')
+            .map_or((self.0, None), |(t, e)| (t, Some(e)));
+        Ok((text.to_owned(), early.map(str::to_owned)))
     }
 }
 
@@ -216,10 +228,19 @@ fn each_service_gets_its_own_fields() {
 fn the_key_is_never_on_the_command_line_or_in_an_error() {
     for kind in CloudKind::ALL {
         let request = request(kind, false, &[]);
-        let command = request.command("https://x.example", "audio/wav");
+        let (command, config) =
+            request.command("https://x.example", "audio/wav", Path::new("/tmp/body"));
         let line: Vec<_> = command.get_args().map(|a| a.to_string_lossy()).collect();
         assert!(!line.join(" ").contains("sk-secret"));
         assert!(line.contains(&"=https".into()));
+        // curl before 8.3 has neither option; the key goes in on stdin.
+        assert!(
+            !line
+                .iter()
+                .any(|a| a == "--variable" || a == "--expand-header")
+        );
+        assert!(config.contains("sk-secret"), "{config}");
+        assert!(command.get_envs().next().is_none());
         let error = request
             .read("{\"error\":{\"message\":\"bad key sk-secret\"}}\n401")
             .unwrap_err();
@@ -240,11 +261,14 @@ fn what_was_heard_is_filtered_and_spelled_for_its_project() {
     let host = FakeHost("uh gooey");
     // Apple Speech: no filler removal, and the dictionary only with cleanup.
     assert_eq!(
-        engine.transcribe(&host, &[0; 10], None).unwrap(),
+        engine.transcribe(&host, &[0; 10], None).unwrap().0,
         "uh gooey"
     );
     engine.update_settings(|s| s.voice.cleanup = true).unwrap();
-    assert_eq!(engine.transcribe(&host, &[0; 10], None).unwrap(), "uh GPUI");
+    assert_eq!(
+        engine.transcribe(&host, &[0; 10], None).unwrap().0,
+        "uh GPUI"
+    );
 }
 
 #[test]
@@ -287,4 +311,35 @@ fn a_reply_is_read_without_its_markup_and_code() {
         "Done\nRun cargo test in the root.\none\ntwo"
     );
     assert!(speakable(reply, true).contains("rm -rf x"));
+}
+
+#[test]
+fn a_hostile_reply_is_read_without_overflowing_a_small_stack() {
+    // macOS gives a dispatch queue's thread 512 KiB.
+    let thread = std::thread::Builder::new().stack_size(512 * 1024);
+    let read = thread.spawn(|| {
+        for marker in [">", "- ", "* a ", "_a ", "[", "<a>", "~~a "] {
+            for n in [999, 40_000] {
+                let reply = format!("{}end", marker.repeat(n));
+                assert!(speakable(&reply, false).contains("end"), "{marker} {n}");
+            }
+        }
+        assert_eq!(speakable(&"> ".repeat(40_000), false), "");
+    });
+    read.unwrap().join().unwrap();
+}
+
+#[test]
+fn a_recognition_that_stopped_early_keeps_its_text_and_says_why() {
+    let (_dir, engine) = engine();
+    engine
+        .update_settings(|s| s.voice.destination = Some(Destination::Mac))
+        .unwrap();
+    let heard = engine
+        .transcribe(&FakeHost("the start|lost the recogniser"), &[0; 10], None)
+        .unwrap();
+    assert_eq!(
+        heard,
+        ("the start".into(), Some("lost the recogniser".into()))
+    );
 }

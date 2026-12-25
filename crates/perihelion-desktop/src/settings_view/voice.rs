@@ -11,6 +11,7 @@ use gpui_kit::component::{
     input::{Input, InputEvent, InputState, Textarea, TextareaState},
     v_flex,
 };
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, AppContext as _, Context, Entity, IntoElement as _, ParentElement as _,
     SharedString, Styled as _, Subscription, Window, div, px,
@@ -53,6 +54,8 @@ const LANGUAGES: [(&str, &str); 20] = [
 
 const TEST_SAMPLES: usize = SAMPLE_RATE as usize * 10;
 const TICK: Duration = Duration::from_millis(100);
+const MICROPHONE_OFF: &str = "Microphone access is off.";
+const TEST_TIME: Duration = Duration::from_secs(10);
 
 /// The microphone test: ten seconds held in memory, then played back.
 #[derive(Default)]
@@ -63,6 +66,8 @@ enum MicTest {
     Recording {
         capture: Box<dyn Capture>,
         samples: Vec<i16>,
+        /// The test ends by the clock too: a device may deliver nothing.
+        since: std::time::Instant,
     },
     Playing(Box<dyn Sound>),
 }
@@ -100,6 +105,8 @@ pub(super) struct VoicePanel {
     _saves: [Subscription; 2],
     connected: Vec<Microphone>,
     test: MicTest,
+    /// macOS refused the microphone to the last test.
+    denied: bool,
     /// Counts tests, so a stopped one's late steps are dropped.
     tests: u64,
     /// Counts draws of this page, so a test stops once it is no longer shown.
@@ -155,6 +162,7 @@ impl VoicePanel {
             _saves: saves,
             connected: Vec::new(),
             test: MicTest::Idle,
+            denied: false,
             tests: 0,
             drawn: Cell::new(0),
         }
@@ -676,6 +684,7 @@ impl SettingsView {
     fn test_microphone(&mut self, cx: &mut Context<Self>) {
         self.stop_microphone_test(cx);
         self.voice.error = None;
+        self.voice.denied = false;
         self.voice.test = MicTest::Starting;
         let test = self.voice.tests;
         let devices = voice::devices(cx);
@@ -688,12 +697,13 @@ impl SettingsView {
                             let connected = devices.microphones();
                             devices.open(pick_microphone(&priority, &connected))
                         }
-                        Access::Denied => Err("Microphone access is off.".to_owned()),
+                        Access::Denied => Err(MICROPHONE_OFF.to_owned()),
                         Access::Unavailable(why) => Err(why),
                     }
                 })
                 .await;
             let started = this.update(cx, |this, cx| {
+                let since = cx.background_executor().now();
                 if this.voice.tests != test {
                     return false;
                 }
@@ -703,11 +713,13 @@ impl SettingsView {
                         this.voice.test = MicTest::Recording {
                             capture,
                             samples: Vec::new(),
+                            since,
                         };
                         true
                     }
                     Err(error) => {
                         this.voice.test = MicTest::Idle;
+                        this.voice.denied = error == MICROPHONE_OFF;
                         this.voice.error = Some(error.into());
                         false
                     }
@@ -746,14 +758,19 @@ impl SettingsView {
             return None;
         }
         cx.notify();
+        let now = cx.background_executor().now();
         match &mut self.voice.test {
-            MicTest::Recording { capture, samples } => {
+            MicTest::Recording {
+                capture,
+                samples,
+                since,
+            } => {
                 if let Err(error) = capture.read(samples) {
                     self.stop_microphone_test(cx);
                     self.voice.error = Some(error.into());
                     return None;
                 }
-                if samples.len() >= TEST_SAMPLES {
+                if samples.len() >= TEST_SAMPLES || now - *since >= TEST_TIME {
                     self.play_microphone_test(cx);
                 }
             }
@@ -773,6 +790,10 @@ impl SettingsView {
         let MicTest::Recording { samples, .. } = std::mem::take(&mut self.voice.test) else {
             return;
         };
+        if samples.is_empty() {
+            self.voice.error = Some("That microphone delivered no sound.".into());
+            return cx.notify();
+        }
         let heard = wav(&samples[..samples.len().min(TEST_SAMPLES)]);
         match voice::devices(cx).play(&heard) {
             Ok(sound) => self.voice.test = MicTest::Playing(sound),
@@ -876,6 +897,15 @@ impl SettingsView {
                     .py_2()
                     .text_xs()
                     .child(error.clone())
+                    .when(self.voice.denied, |row| {
+                        row.child(
+                            Button::new("test-system-settings")
+                                .outline()
+                                .small()
+                                .label("Open System Settings")
+                                .on_click(|_, _, cx| cx.open_url(voice::MICROPHONE_SETTINGS)),
+                        )
+                    })
                     .into_any_element(),
             );
         }
@@ -1052,5 +1082,43 @@ mod tests {
             (0, 0),
             "leaving the page released it"
         );
+    }
+
+    #[gpui_kit::test]
+    fn a_silent_or_refused_microphone_ends_the_test_and_says_so(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let engine = Engine::in_memory(dir.path()).unwrap();
+        let fake = crate::voice::fake::Fake::default();
+        cx.update(|app| {
+            gpui_kit::init(app);
+            crate::voice::install(Arc::new(fake.clone()), app);
+        });
+        let (view, cx) =
+            cx.add_window_view(|window, cx| SettingsView::new(engine.clone(), None, window, cx));
+        cx.update(|window, app| {
+            view.update(app, |view, cx| view.show_voice(window, cx));
+        });
+        cx.run_until_parked();
+
+        fake.0.lock().unwrap().silent = true;
+        cx.update(|_, app| view.update(app, |view, cx| view.test_microphone(cx)));
+        cx.run_until_parked();
+        for _ in 0..3 {
+            cx.executor().advance_clock(TEST_TIME / 2);
+            cx.run_until_parked();
+        }
+        assert_eq!(fake.0.lock().unwrap().open, 0, "ended by the clock");
+        cx.update(|_, app| {
+            let voice = &view.read(app).voice;
+            assert!(voice.error.as_ref().is_some_and(|e| e.contains("no sound")));
+        });
+
+        fake.0.lock().unwrap().deny_microphone = true;
+        cx.update(|_, app| view.update(app, |view, cx| view.test_microphone(cx)));
+        cx.run_until_parked();
+        cx.update(|window, app| {
+            window.render_frame(app);
+            assert!(window.try_find("test-system-settings").is_some());
+        });
     }
 }

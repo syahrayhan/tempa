@@ -14,6 +14,11 @@ pub(crate) struct State {
     pub spoken: Vec<String>,
     pub speaking: usize,
     pub deny_microphone: bool,
+    /// The microphone delivers nothing.
+    pub silent: bool,
+    /// The device goes away after its next samples.
+    pub unplug: bool,
+    pub stops_early: bool,
 }
 
 #[derive(Clone, Default)]
@@ -23,7 +28,13 @@ struct Tone(Fake);
 
 impl Capture for Tone {
     fn read(&mut self, into: &mut Vec<i16>) -> Result<(), String> {
-        into.extend([3000; 1600]);
+        let state = self.0.0.lock().unwrap();
+        if !state.silent {
+            into.extend([3000; 1600]);
+        }
+        if state.unplug {
+            return Err("The microphone stopped.".to_owned());
+        }
         Ok(())
     }
 }
@@ -73,9 +84,16 @@ impl VoiceHost for Fake {
         state.opened.push(microphone.map(str::to_owned));
         Ok(Box::new(Tone(self.clone())))
     }
-    fn recognize(&self, _: &[i16], _: &str, _: &[String]) -> Result<String, String> {
-        self.0.lock().unwrap().recognized += 1;
-        Ok("ship the fix".to_owned())
+    fn recognize(
+        &self,
+        _: &[i16],
+        _: &str,
+        _: &[String],
+    ) -> Result<(String, Option<String>), String> {
+        let mut state = self.0.lock().unwrap();
+        state.recognized += 1;
+        let early = state.stops_early.then(|| "lost the recogniser".to_owned());
+        Ok(("ship the fix".to_owned(), early))
     }
 }
 

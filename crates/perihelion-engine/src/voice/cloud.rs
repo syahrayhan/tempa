@@ -1,6 +1,6 @@
-//! One recording sent to the service the user picked, through `curl`. The
-//! audio goes in on standard input and the key in the environment, so neither
-//! is written to disk or shown on a command line.
+//! One recording sent to the service the user picked, through `curl`. The key
+//! goes in the config on standard input, so it is never on a command line or on
+//! disk. The audio then needs a file: a private one, removed with the request.
 
 use std::path::Path;
 use std::process::Command;
@@ -9,12 +9,10 @@ use std::time::Duration;
 use serde_json::{Value, json};
 
 use super::CloudKind;
-use crate::text_generation::run::{self, brief};
+use crate::text_generation::run::{self, RunDir, brief, quoted};
 
 const TIMEOUT: Duration = Duration::from_secs(120);
 const REPLY_BYTES: u64 = 1024 * 1024;
-/// Names the variable `curl` reads the key from.
-const KEY: &str = "PERIHELION_SPEECH_KEY";
 
 /// The address of a custom service: `https` only, since it gets audio.
 pub(super) fn base_url(url: &str) -> Result<String, String> {
@@ -108,7 +106,10 @@ impl Request<'_> {
         )
     }
 
-    pub(super) fn command(&self, url: &str, content_type: &str) -> Command {
+    /// The command, and the config it reads on standard input: everything
+    /// that must not show on the command line. `--variable` would need curl
+    /// 8.3, newer than what macOS 13 has.
+    pub(super) fn command(&self, url: &str, content_type: &str, body: &Path) -> (Command, String) {
         let mut command = Command::new(if Path::new("/usr/bin/curl").is_file() {
             "/usr/bin/curl"
         } else {
@@ -119,27 +120,36 @@ impl Request<'_> {
         command.args(["--max-time", &TIMEOUT.as_secs().to_string()]);
         command.args(["--max-filesize", &REPLY_BYTES.to_string()]);
         command.args(["--write-out", "\n%{http_code}"]);
-        command.args(["--header", &format!("Content-Type: {content_type}")]);
+        command.args(["--config", "-"]);
+        let mut config = format!("url = {}\n", quoted(url));
+        let mut header = |text: String| config.push_str(&format!("header = {}\n", quoted(&text)));
+        header(format!("Content-Type: {content_type}"));
         if !self.key.is_empty() {
-            let header = if self.kind == CloudKind::ElevenLabs {
-                format!("xi-api-key: {{{{{KEY}}}}}")
+            header(if self.kind == CloudKind::ElevenLabs {
+                format!("xi-api-key: {}", self.key)
             } else {
-                format!("Authorization: Bearer {{{{{KEY}}}}}")
-            };
-            command.env(KEY, self.key);
-            command.args(["--variable", &format!("%{KEY}")]);
-            command.args(["--expand-header", &header]);
+                format!("Authorization: Bearer {}", self.key)
+            });
         }
-        command.args(["--data-binary", "@-", "--url", url]);
-        command
+        config.push_str(&format!(
+            "data-binary = {}\n",
+            quoted(&format!("@{}", body.display()))
+        ));
+        (command, config)
     }
 
     /// The words heard, or why there are none. Never quotes the key.
-    pub(super) fn send(&self, wav: &[u8]) -> Result<String, String> {
+    pub(super) fn send(&self, root: &Path, wav: &[u8]) -> Result<String, String> {
         let label = self.kind.label();
+        if self.key.chars().any(char::is_control) {
+            return Err("The API key has characters that can't be sent.".to_owned());
+        }
         let (url, content_type, body) = self.parts(wav);
-        let mut command = self.command(&url, &content_type);
-        let out = run::run(label, &mut command, Some(body), TIMEOUT, REPLY_BYTES)?;
+        let dir = RunDir::new(root)?;
+        let file = dir.write("audio.body", &body)?;
+        let (mut command, config) = self.command(&url, &content_type, &file);
+        let config = Some(config.into_bytes());
+        let out = run::run(label, &mut command, config, TIMEOUT, REPLY_BYTES)?;
         if !out.status.success() {
             return Err(format!(
                 "Couldn't reach {label}. Check the address and your connection."

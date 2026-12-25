@@ -65,6 +65,10 @@ char *perihelion_microphones(void) {
 @property(nonatomic, strong) AVCaptureSession *session;
 @property(nonatomic, strong) AVCaptureAudioDataOutput *output;
 @property(nonatomic, strong) NSMutableData *heard;
+@property(nonatomic, strong) NSArray *observers;
+// Set by a runtime error or an unplugged device, which may leave the session
+// saying it still runs.
+@property(atomic) BOOL failed;
 @end
 
 @implementation PHCapture
@@ -114,8 +118,22 @@ void *perihelion_capture_start(const char *uid, char **error) {
         }
         [capture.session addInput:input];
         [capture.session addOutput:capture.output];
+        __weak PHCapture *weak = capture;
+        void (^ended)(NSNotification *) = ^(__unused NSNotification *note) { weak.failed = YES; };
+        NSNotificationCenter *center = [NSNotificationCenter defaultCenter];
+        capture.observers = @[
+            [center addObserverForName:AVCaptureSessionRuntimeErrorNotification
+                                object:capture.session
+                                 queue:nil
+                            usingBlock:ended],
+            [center addObserverForName:AVCaptureDeviceWasDisconnectedNotification
+                                object:device
+                                 queue:nil
+                            usingBlock:ended],
+        ];
         [capture.session startRunning];
         if (!capture.session.running) {
+            for (id observer in capture.observers) [center removeObserver:observer];
             *error = strdup("Couldn't start the microphone.");
             return NULL;
         }
@@ -128,7 +146,7 @@ long perihelion_capture_read(void *handle, int16_t *into, size_t max) {
     PHCapture *capture = (__bridge PHCapture *)handle;
     @synchronized(capture) {
         size_t count = MIN(capture.heard.length / sizeof(int16_t), max);
-        if (count == 0) return capture.session.running ? 0 : -1;
+        if (count == 0) return !capture.failed && capture.session.running ? 0 : -1;
         memcpy(into, capture.heard.bytes, count * sizeof(int16_t));
         [capture.heard replaceBytesInRange:NSMakeRange(0, count * sizeof(int16_t)) withBytes:NULL length:0];
         return (long)count;
@@ -138,12 +156,14 @@ long perihelion_capture_read(void *handle, int16_t *into, size_t max) {
 void perihelion_capture_stop(void *handle) {
     @autoreleasepool {
         PHCapture *capture = (__bridge_transfer PHCapture *)handle;
+        for (id observer in capture.observers) [[NSNotificationCenter defaultCenter] removeObserver:observer];
         [capture.session stopRunning];
         [capture.output setSampleBufferDelegate:nil queue:NULL];
     }
 }
 
-// Blocking, so never on the main thread. NULL with `error` set on failure.
+// Blocking, so never on the main thread. NULL with `error` set on failure; both
+// set when recognition stopped early and the text is only its start.
 char *perihelion_recognize(const int16_t *samples, size_t count, const char *language,
                            const char *terms, char **error) {
     @autoreleasepool {
@@ -158,7 +178,10 @@ char *perihelion_recognize(const int16_t *samples, size_t count, const char *lan
             *error = strdup("Apple Speech isn’t available right now. Turn on Dictation in System Settings, then try again.");
             return NULL;
         }
-        recognizer.queue = [NSOperationQueue new];
+        // One at a time: the handler below changes what it shares without a lock.
+        NSOperationQueue *queue = [NSOperationQueue new];
+        queue.maxConcurrentOperationCount = 1;
+        recognizer.queue = queue;
         SFSpeechAudioBufferRecognitionRequest *request = [SFSpeechAudioBufferRecognitionRequest new];
         // The audio never leaves this Mac.
         request.requiresOnDeviceRecognition = YES;
@@ -209,6 +232,7 @@ char *perihelion_recognize(const int16_t *samples, size_t count, const char *lan
             *error = strdup(failure.localizedDescription.UTF8String);
             return NULL;
         }
+        if (failure && failure.code != 1110) *error = strdup(failure.localizedDescription.UTF8String);
         return strdup([said componentsJoinedByString:@" "].UTF8String);
     }
 }

@@ -60,6 +60,7 @@ mod import;
 mod interrupted;
 mod keep_awake;
 mod kept_files;
+pub use kept_files::remove_recording;
 mod licenses;
 mod limits;
 mod linked;

@@ -779,7 +779,7 @@ pub(super) fn image_mime(path: &std::path::Path) -> Option<&'static str> {
 /// Most WAV audio sent inline with one message, as T3 Code allows ACP agents.
 pub(super) const MAX_AUDIO_BYTES: u64 = 10 * 1024 * 1024;
 
-fn is_wav(path: &std::path::Path) -> bool {
+pub(super) fn is_wav(path: &std::path::Path) -> bool {
     path.extension()
         .is_some_and(|e| e.eq_ignore_ascii_case("wav"))
 }
@@ -795,7 +795,11 @@ pub(super) fn split_images(
     let mut audio = 0;
     for file in files {
         let path = workdir.join(file);
-        let size = std::fs::metadata(&path).map_or(u64::MAX, |meta| meta.len());
+        // A folder named like a picture or a recording travels as its path.
+        let size = std::fs::metadata(&path)
+            .ok()
+            .filter(|meta| meta.is_file())
+            .map_or(u64::MAX, |meta| meta.len());
         let inline = if is_wav(&path) {
             let fits = size <= MAX_AUDIO_BYTES - audio;
             if fits {
@@ -1424,10 +1428,11 @@ mod tests {
         std::fs::write(dir.path().join("a.wav"), &big).unwrap();
         std::fs::write(dir.path().join("b.WAV"), &big).unwrap();
         std::fs::write(dir.path().join("c.m4a"), b"m").unwrap();
-        let files = ["a.wav", "b.WAV", "c.m4a"].map(str::to_owned);
+        std::fs::create_dir(dir.path().join("d.wav")).unwrap();
+        let files = ["a.wav", "b.WAV", "c.m4a", "d.wav"].map(str::to_owned);
         let (inline, others) = split_images(&files, dir.path());
         assert_eq!(inline, [dir.path().join("a.wav")]);
-        assert_eq!(others, ["b.WAV", "c.m4a"]);
+        assert_eq!(others, ["b.WAV", "c.m4a", "d.wav"]);
         assert!(matches!(
             &encode_images(&inline)[..],
             [PromptBlock::Audio { mime_type, .. }] if mime_type == "audio/wav"

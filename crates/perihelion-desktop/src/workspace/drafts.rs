@@ -177,7 +177,7 @@ impl Workspace {
     }
 
     /// Where the files of `id`'s message are named from.
-    fn draft_workdir(&self, id: &ThreadId) -> Option<PathBuf> {
+    pub(super) fn draft_workdir(&self, id: &ThreadId) -> Option<PathBuf> {
         if let Some(open) = self.open.as_ref().filter(|open| &open.thread.id == id) {
             return Some(open.workdir.clone());
         }
@@ -341,10 +341,10 @@ impl Workspace {
 
     /// No window update is necessary: the caller immediately replaces the editor
     /// or closes the last chat.
-    pub(super) fn park_open_draft(&mut self, cx: &mut App) {
+    pub(super) fn park_open_draft(&mut self, cx: &mut Context<Self>) {
         // Leaving a chat releases the microphone.
-        self.dictation = Default::default();
-        self.read_aloud = Default::default();
+        self.leave_dictation(cx);
+        self.stop_reading(cx);
         self.flush_composer_draft(cx);
         let comments = self.review_comments.update(cx, |list, cx| {
             cx.notify();
@@ -374,6 +374,18 @@ impl Workspace {
         if !draft.is_empty() {
             self.drafts.insert(open.thread.id.clone(), draft);
         }
+    }
+
+    /// The parked draft of a chat that is not on screen, what an earlier run
+    /// kept included, so writing to it loses nothing.
+    pub(super) fn parked_draft(&mut self, id: &ThreadId) -> &mut ComposerDraft {
+        if !self.drafts.contains_key(id) {
+            let items = self.engine.store().list_items(id).unwrap_or_default();
+            self.load_spare_drafts(id, &items);
+            let kept = self.restore_composer_draft(id, &items);
+            self.drafts.insert(id.clone(), kept);
+        }
+        self.drafts.entry(id.clone()).or_default()
     }
 
     pub(super) fn recover_draft(

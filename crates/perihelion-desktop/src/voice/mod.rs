@@ -30,6 +30,9 @@ pub trait VoiceDevices: VoiceHost {
     fn speak(&self, text: &str, speed: f32, language: &str) -> Result<Box<dyn Sound>, String>;
 }
 
+pub(crate) const MICROPHONE_SETTINGS: &str =
+    "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone";
+
 struct Installed(Arc<dyn VoiceDevices>);
 
 impl Global for Installed {}
@@ -45,6 +48,14 @@ pub fn install_system(cx: &mut App) {
     install(Arc::new(native::System), cx);
     #[cfg(not(target_os = "macos"))]
     let _ = cx;
+}
+
+/// Removes what earlier runs recorded and no draft kept. Only the app calls
+/// this: the folder is the one of this computer's real recordings.
+pub fn sweep_recordings(engine: perihelion_engine::Engine, cx: &mut App) {
+    cx.background_executor()
+        .spawn(async move { engine.sweep_recordings(&crate::attachment_preview::pasted_root()) })
+        .detach();
 }
 
 pub(crate) fn devices(cx: &App) -> Arc<dyn VoiceDevices> {
@@ -71,7 +82,12 @@ impl VoiceHost for Unsupported {
     fn open(&self, _: Option<&str>) -> Result<Box<dyn perihelion_engine::Capture>, String> {
         Err(NOT_SUPPORTED.into())
     }
-    fn recognize(&self, _: &[i16], _: &str, _: &[String]) -> Result<String, String> {
+    fn recognize(
+        &self,
+        _: &[i16],
+        _: &str,
+        _: &[String],
+    ) -> Result<(String, Option<String>), String> {
         Err(NOT_SUPPORTED.into())
     }
 }

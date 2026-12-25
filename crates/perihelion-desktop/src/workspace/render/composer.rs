@@ -218,7 +218,14 @@ impl Workspace {
                     .primary()
                     .icon(Icon::new(IconName::ArrowUp).size(px(16.)))
                     .accessibility_label("Send")
-                    .disabled(!controls.has_draft)
+                    .disabled(
+                        !controls.has_draft
+                            && !self.recording()
+                            && !self
+                                .attached_files
+                                .iter()
+                                .any(|file| util::is_wav(std::path::Path::new(file))),
+                    )
                     .tooltip(hint)
                     .on_click(cx.listener(|this, _, window, cx| this.submit(window, cx))),
             },

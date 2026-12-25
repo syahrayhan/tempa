@@ -79,6 +79,10 @@ impl FollowUpQueue {
         self.items.iter()
     }
 
+    pub fn drafts(&self) -> impl Iterator<Item = (&ThreadId, &ComposerDraft)> {
+        self.iter().map(|item| (&item.thread_id, &item.draft))
+    }
+
     pub fn has(&self, thread_id: &ThreadId) -> bool {
         self.for_thread(thread_id).next().is_some()
     }

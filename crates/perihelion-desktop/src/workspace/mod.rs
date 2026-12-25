@@ -940,7 +940,7 @@ impl Workspace {
             }),
             cx.on_app_quit(|this, cx| {
                 this.awake.set(false);
-                this.cancel_dictation(cx);
+                this.end_all_dictation();
                 this.flush_composer_draft(cx);
                 std::future::ready(())
             }),

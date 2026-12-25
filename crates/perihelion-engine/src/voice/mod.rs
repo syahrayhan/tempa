@@ -34,13 +34,14 @@ pub trait VoiceHost: Send + Sync {
     /// Starts recording from `microphone`, or from the system's default.
     /// Dropping the capture releases the microphone.
     fn open(&self, microphone: Option<&str>) -> std::result::Result<Box<dyn Capture>, String>;
-    /// Turns 16 kHz mono samples into text on this computer, sending them nowhere.
+    /// Turns 16 kHz mono samples into text on this computer, sending them
+    /// nowhere. With the text comes why recognition stopped early, if it did.
     fn recognize(
         &self,
         samples: &[i16],
         language: &str,
         terms: &[String],
-    ) -> std::result::Result<String, String>;
+    ) -> std::result::Result<(String, Option<String>), String>;
 }
 
 /// A running recording.
@@ -417,14 +418,19 @@ impl Engine {
         host: &dyn VoiceHost,
         samples: &[i16],
         project: Option<&str>,
-    ) -> Result<String> {
+    ) -> Result<(String, Option<String>)> {
+        let mut early = None;
         let voice = self.settings()?.voice;
         let words = voice.words_for(project);
         let terms: Vec<String> = words.iter().map(|w| w.term.clone()).collect();
         let text = match voice.destination {
-            Some(Destination::Mac) => host
-                .recognize(samples, &voice.language, &terms)
-                .map_err(Error::Invalid)?,
+            Some(Destination::Mac) => {
+                let (text, why) = host
+                    .recognize(samples, &voice.language, &terms)
+                    .map_err(Error::Invalid)?;
+                early = why;
+                text
+            }
             Some(Destination::Cloud(kind)) => {
                 let service = voice.service(kind).ok_or_else(|| {
                     Error::Invalid(format!(
@@ -439,7 +445,7 @@ impl Engine {
                     samples.to_vec()
                 };
                 if heard.is_empty() {
-                    return Ok(String::new());
+                    return Ok((String::new(), None));
                 }
                 let key = self
                     .load_vars(&scope(kind), &service.key)?
@@ -455,7 +461,7 @@ impl Engine {
                     translate: voice.translate && kind.translates(),
                     terms: &terms,
                 }
-                .send(&wav(&heard))
+                .send(&self.inner.data_dir.join("text-generation"), &wav(&heard))
                 .map_err(Error::Invalid)?
             }
             Some(Destination::Off) | None => {
@@ -477,7 +483,7 @@ impl Engine {
         } else {
             text
         };
-        Ok(text.trim().to_owned())
+        Ok((text.trim().to_owned(), early))
     }
 
     /// `transcript` as the text generation model tidied it, or `None` when

@@ -64,6 +64,46 @@ impl Setup {
         cx.update(|app| self.owner.read(app).composer.read(app).value().to_string())
     }
 
+    /// The text and files waiting in the draft of chat `ix`.
+    fn parked(&self, cx: &mut TestAppContext, ix: usize) -> (String, Vec<String>) {
+        cx.update(|app| {
+            let draft = self.owner.read(app).drafts.get(&self.ids[ix]);
+            draft.map_or_else(Default::default, |d| (d.text.clone(), d.files.clone()))
+        })
+    }
+
+    fn notice(&self, cx: &mut TestAppContext) -> String {
+        cx.update(|app| {
+            let notice = self.owner.read(app).notice.clone();
+            notice.map_or_else(String::new, |n| n.to_string())
+        })
+    }
+
+    fn update<R>(
+        &self,
+        cx: &mut TestAppContext,
+        act: impl FnOnce(&mut Workspace, &mut Window, &mut Context<Workspace>) -> R,
+    ) -> R {
+        cx.update_window(self.window, |_, w, app| {
+            self.owner.update(app, |view, cx| act(view, w, cx))
+        })
+        .unwrap()
+    }
+
+    /// Records in chat One, ends it with `stop`, then at once opens chat Two
+    /// and records there, before One's answer is in.
+    fn stop_then_record_elsewhere(&self, cx: &mut TestAppContext, stop: &'static str) {
+        let two = self.ids[1].clone();
+        let (owner, window) = (self.owner.clone(), self.window);
+        self.step(cx, move |w, app| {
+            w.click(stop, app);
+            owner.update(app, |view, cx| view.open_thread(&two, w, cx));
+            w.render_frame(app);
+            w.click("dictate", app);
+            assert_eq!(window, w.window_handle());
+        });
+    }
+
     fn open_microphones(&self) -> usize {
         self.fake.0.lock().unwrap().open
     }
@@ -94,7 +134,7 @@ fn stop_writes_at_the_cursor_and_sends_nothing(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn escape_discards_and_leaving_the_chat_releases_the_microphone(cx: &mut TestAppContext) {
+fn escape_discards_and_leaving_the_chat_keeps_what_was_said(cx: &mut TestAppContext) {
     let t = setup(cx, Some(Destination::Mac));
     t.click(cx, "dictate");
     t.step(cx, |w, app| w.press("escape", app));
@@ -110,7 +150,8 @@ fn escape_discards_and_leaving_the_chat_releases_the_microphone(cx: &mut TestApp
     .unwrap();
     cx.run_until_parked();
     assert_eq!(t.open_microphones(), 0);
-    assert_eq!(t.fake.0.lock().unwrap().recognized, 0);
+    assert_eq!(t.parked(cx, 0).0, "Please ship the fix");
+    assert_eq!(t.draft(cx), "");
 }
 
 #[gpui_kit::test]
@@ -123,9 +164,9 @@ fn the_shortcut_toggles_and_a_hold_ends_on_release(cx: &mut TestAppContext) {
     };
     let press = |cx: &mut TestAppContext| t.step(cx, |w, app| w.press(chord, app));
     let release = |cx: &mut TestAppContext| {
-        cx.update_window(t.window, |_, w, app| {
+        cx.update_window(t.window, |_, _, app| {
             t.owner
-                .update(app, |view, cx| view.dictation_key_released(w, cx));
+                .update(app, |view, cx| view.dictation_key_released(cx));
         })
         .unwrap();
         cx.run_until_parked();
@@ -164,7 +205,7 @@ fn a_refused_microphone_offers_system_settings(cx: &mut TestAppContext) {
     assert!(t.fake.0.lock().unwrap().opened.is_empty());
     cx.update(|app| {
         let dictation = &t.owner.read(app).dictation;
-        assert!(dictation.denied.is_some() && dictation.session.is_none());
+        assert!(dictation.denied.is_some() && dictation.sessions.is_empty());
     });
 }
 
@@ -182,10 +223,173 @@ fn off_hides_the_button_and_ignores_the_shortcut(cx: &mut TestAppContext) {
 
 #[test]
 fn a_recording_is_written_only_to_be_attached() {
-    let path = write_recording(&[1, 2, 3]).unwrap();
+    let written = write_recording(&[1, 2, 3]).unwrap();
+    let path = written.0.clone().unwrap();
     assert_eq!(
         std::fs::read(&path).unwrap(),
         perihelion_engine::wav(&[1, 2, 3])
     );
-    std::fs::remove_file(path).unwrap();
+    // Nobody took it, as when the workspace went during the write.
+    drop(written);
+    assert!(!path.exists() && !path.parent().unwrap().exists());
+}
+
+#[gpui_kit::test]
+fn one_chats_words_never_reach_another(cx: &mut TestAppContext) {
+    for (cleanup, stop) in [
+        (false, "dictation-stop"),
+        (true, "dictation-stop"),
+        (false, "send"),
+        (true, "send"),
+    ] {
+        let t = setup(cx, Some(Destination::Mac));
+        t.update(cx, |view, _, _| view.settings.voice.cleanup = cleanup);
+        t.click(cx, "dictate");
+        t.stop_then_record_elsewhere(cx, stop);
+        assert_eq!(t.parked(cx, 0).0, "Please ship the fix", "{cleanup} {stop}");
+        assert_eq!(t.draft(cx), "");
+        assert_eq!(t.open_microphones(), 1, "Two is still recording");
+        cx.update(|app| {
+            let engine = &t.owner.read(app).engine;
+            for id in &t.ids {
+                assert!(engine.thread_view(id).unwrap().items.is_empty());
+            }
+        });
+        if stop == "send" {
+            assert!(t.notice(cx).contains("waits in “One”"), "{}", t.notice(cx));
+        }
+    }
+}
+
+#[gpui_kit::test]
+fn a_recording_left_behind_is_attached_to_its_own_chat(cx: &mut TestAppContext) {
+    let t = setup(cx, Some(Destination::Mac));
+    t.update(cx, |view, w, cx| view.start_dictation(None, false, w, cx));
+    cx.run_until_parked();
+    t.step(cx, |_, _| {});
+    t.stop_then_record_elsewhere(cx, "dictation-stop");
+    let (_, files) = t.parked(cx, 0);
+    assert_eq!(files.len(), 1, "{files:?}");
+    assert!(files[0].ends_with("recording.wav"));
+    cx.update(|app| assert!(t.owner.read(app).attached_files.is_empty()));
+    std::fs::remove_file(&files[0]).unwrap();
+}
+
+#[gpui_kit::test]
+fn words_for_a_chat_that_is_gone_are_quoted_in_a_notice(cx: &mut TestAppContext) {
+    let t = setup(cx, Some(Destination::Mac));
+    t.click(cx, "dictate");
+    t.update(cx, |view, w, cx| {
+        let id = view.dictating().unwrap().id;
+        view.finish_dictation(id, cx);
+        view.open_thread(&t.ids[1], w, cx);
+        view.engine.store().delete_thread(&t.ids[0]).unwrap();
+    });
+    cx.run_until_parked();
+    assert!(t.notice(cx).contains("ship the fix"), "{}", t.notice(cx));
+}
+
+#[gpui_kit::test]
+fn a_silent_or_unplugged_microphone_still_ends_the_recording(cx: &mut TestAppContext) {
+    let t = setup(cx, Some(Destination::Mac));
+    t.fake.0.lock().unwrap().silent = true;
+    t.click(cx, "dictate");
+    cx.executor().advance_clock(LIMIT + POLL);
+    cx.run_until_parked();
+    assert_eq!(t.open_microphones(), 0, "ended by the clock");
+    assert!(t.notice(cx).contains("No speech"), "{}", t.notice(cx));
+
+    t.fake.0.lock().unwrap().silent = false;
+    t.click(cx, "dictate");
+    t.fake.0.lock().unwrap().unplug = true;
+    cx.executor().advance_clock(POLL * 2);
+    cx.run_until_parked();
+    assert_eq!(t.open_microphones(), 0);
+    assert_eq!(t.draft(cx), "Please ship the fix");
+    assert!(
+        t.notice(cx).contains("Recording stopped"),
+        "{}",
+        t.notice(cx)
+    );
+}
+
+#[gpui_kit::test]
+fn send_ends_a_recording_even_with_an_empty_composer(cx: &mut TestAppContext) {
+    let t = setup(cx, Some(Destination::Mac));
+    t.update(cx, |view, w, cx| {
+        view.composer
+            .update(cx, |input, cx| input.set_value("", w, cx));
+        // Keeps the send from starting an agent.
+        view.paste.attaching.insert(t.ids[0].clone(), 1);
+    });
+    t.click(cx, "dictate");
+    t.click(cx, "send");
+    assert_eq!(t.open_microphones(), 0);
+    assert_eq!(t.draft(cx), "ship the fix");
+}
+
+#[gpui_kit::test]
+fn a_recording_alone_is_a_message(cx: &mut TestAppContext) {
+    let t = setup(cx, Some(Destination::Mac));
+    t.update(cx, |view, w, cx| {
+        view.composer
+            .update(cx, |input, cx| input.set_value("", w, cx));
+        view.start_dictation(None, false, w, cx);
+    });
+    cx.run_until_parked();
+    t.update(cx, |view, _, _| {
+        // A running turn: the message is queued, so no agent is started.
+        view.settings.queue_follow_ups = true;
+        view.open.as_mut().unwrap().running = Some("turn".into());
+    });
+    t.update(cx, |view, w, cx| view.submit(w, cx));
+    cx.run_until_parked();
+    let files = t.update(cx, |view, _, _| {
+        let queued: Vec<_> = view.queue.drafts().map(|(_, d)| d.files.clone()).collect();
+        assert_eq!(queued.len(), 1, "queued: {:?}", view.notice);
+        queued[0].clone()
+    });
+    assert!(files[0].ends_with("recording.wav"));
+    std::fs::remove_file(&files[0]).unwrap();
+}
+
+#[gpui_kit::test]
+fn a_removed_recording_leaves_no_file(cx: &mut TestAppContext) {
+    let t = setup(cx, Some(Destination::Mac));
+    let record = |cx: &mut TestAppContext| {
+        t.update(cx, |view, w, cx| view.start_dictation(None, false, w, cx));
+        cx.run_until_parked();
+        t.step(cx, |_, _| {});
+        t.click(cx, "dictation-stop");
+        t.update(cx, |view, _, _| {
+            PathBuf::from(view.attached_files[0].clone())
+        })
+    };
+    let removed = record(cx);
+    assert!(removed.exists());
+    t.click(cx, "detach-0");
+    assert!(!removed.exists(), "removed from the composer");
+
+    let discarded = record(cx);
+    t.update(cx, |view, w, cx| {
+        view.open_thread(&t.ids[1], w, cx);
+        view.discard_draft(&t.ids[0], cx);
+    });
+    assert!(discarded.exists(), "undo can still bring it back");
+    t.update(cx, |view, w, cx| view.undo_last(w, cx));
+    cx.executor().advance_clock(Duration::from_secs(10));
+    cx.run_until_parked();
+    assert!(discarded.exists(), "brought back");
+    t.update(cx, |view, _, cx| view.discard_draft(&t.ids[0], cx));
+    cx.executor().advance_clock(Duration::from_secs(10));
+    cx.run_until_parked();
+    assert!(!discarded.exists(), "the undo lapsed");
+}
+
+#[test]
+fn a_discarded_permission_wait_opens_no_microphone() {
+    let fake = Fake::default();
+    let opened = open(&fake, Some(Destination::Mac), &[], &Weak::new());
+    assert!(matches!(opened, Opened::Failed(_)));
+    assert!(fake.0.lock().unwrap().opened.is_empty());
 }

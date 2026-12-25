@@ -86,11 +86,11 @@ impl Workspace {
                 .icon(icon)
                 .accessibility_label(label)
                 .tooltip(label)
-                .on_click(cx.listener(move |this, _, window, cx| {
+                .on_click(cx.listener(move |this, _, _, cx| {
                     if on {
                         this.stop_reading(cx);
                     } else {
-                        this.read_reply(&item, window, cx);
+                        this.read_reply(&item, cx);
                     }
                 }))
                 .into_any_element(),
@@ -98,19 +98,38 @@ impl Workspace {
     }
 
     pub(super) fn stop_reading(&mut self, cx: &mut Context<Self>) {
+        // A reply still being parsed is not read either.
+        self.read_aloud.count += 1;
         if self.read_aloud.reading.take().is_some() {
             cx.notify();
         }
     }
 
-    fn read_reply(&mut self, item: &Item, window: &mut Window, cx: &mut Context<Self>) {
+    fn read_reply(&mut self, item: &Item, cx: &mut Context<Self>) {
         self.stop_reading(cx);
-        let text = speakable(&item.text, self.settings.voice.read_code);
-        if text.is_empty() {
-            self.notice = Some("There is nothing to read in this reply.".into());
-            return cx.notify();
-        }
-        self.read_from(item.id.clone(), item.thread_id.clone(), text, 0, window, cx);
+        let asked = self.read_aloud.count;
+        let (id, thread) = (item.id.clone(), item.thread_id.clone());
+        let (markdown, code) = (item.text.clone(), self.settings.voice.read_code);
+        // A hostile reply takes seconds to parse.
+        cx.spawn(async move |this, cx| {
+            let text = cx
+                .background_spawn(async move { speakable(&markdown, code) })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                // Stopped, or another chat, meanwhile.
+                if this.read_aloud.count != asked
+                    || this.open.as_ref().is_none_or(|o| o.thread.id != thread)
+                {
+                    return;
+                }
+                if text.is_empty() {
+                    this.notice = Some("There is nothing to read in this reply.".into());
+                    return cx.notify();
+                }
+                this.read_from(id, thread, text, 0, cx);
+            });
+        })
+        .detach();
     }
 
     fn read_from(
@@ -119,7 +138,6 @@ impl Workspace {
         thread: ThreadId,
         text: String,
         from: usize,
-        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let voice = &self.settings.voice;
@@ -139,7 +157,7 @@ impl Workspace {
             word: from..from,
             sound,
         });
-        cx.spawn_in(window, async move |this, cx| {
+        cx.spawn(async move |this, cx| {
             loop {
                 cx.background_executor().timer(POLL).await;
                 let more = this.update(cx, |this, cx| this.follow_reading(id, cx));
@@ -175,7 +193,7 @@ impl Workspace {
         true
     }
 
-    fn next_reading_speed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn next_reading_speed(&mut self, cx: &mut Context<Self>) {
         let now = self.settings.voice.read_speed;
         let next = SPEEDS.into_iter().find(|&s| s > now).unwrap_or(SPEEDS[0]);
         match self.engine.update_settings(|s| s.voice.read_speed = next) {
@@ -185,7 +203,7 @@ impl Workspace {
         // The system voice takes a speed only at the start: go on from the word.
         if let Some(reading) = self.read_aloud.reading.take() {
             let from = reading.word.start.min(reading.text.len());
-            self.read_from(reading.item, reading.thread, reading.text, from, window, cx);
+            self.read_from(reading.item, reading.thread, reading.text, from, cx);
         }
     }
 
@@ -218,9 +236,7 @@ impl Workspace {
                         .label(speed)
                         .accessibility_label("Reading speed")
                         .tooltip("Change the reading speed")
-                        .on_click(
-                            cx.listener(|this, _, window, cx| this.next_reading_speed(window, cx)),
-                        ),
+                        .on_click(cx.listener(|this, _, _, cx| this.next_reading_speed(cx))),
                 )
                 .child(
                     Button::new("read-aloud-stop")
@@ -276,12 +292,25 @@ mod tests {
             cx.update_window(window, |_, w, app| {
                 owner.update(app, |view, cx| {
                     view.open_thread(&ids[0], w, cx);
-                    view.read_reply(&reply, w, cx);
+                    view.read_reply(&reply, cx);
                 });
                 w.render_frame(app);
             })
             .unwrap();
+            cx.run_until_parked();
         };
+        // Parsed in the background, and a stop meanwhile holds.
+        cx.update_window(window, |_, w, app| {
+            owner.update(app, |view, cx| {
+                view.open_thread(&ids[0], w, cx);
+                view.read_reply(&reply, cx);
+                assert!(fake.0.lock().unwrap().spoken.is_empty());
+                view.stop_reading(cx);
+            });
+        })
+        .unwrap();
+        cx.run_until_parked();
+        assert_eq!(speaking(), 0);
         read(cx);
         assert_eq!(speaking(), 1);
         assert_eq!(fake.0.lock().unwrap().spoken, ["Done now."]);

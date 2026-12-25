@@ -134,9 +134,9 @@ impl VoiceHost for System {
         samples: &[i16],
         language: &str,
         terms: &[String],
-    ) -> Result<String, String> {
+    ) -> Result<(String, Option<String>), String> {
         if samples.is_empty() {
-            return Ok(String::new());
+            return Ok((String::new(), None));
         }
         let (language, terms) = (c_string(language), c_string(&terms.join("\n")));
         let mut error = ptr::null_mut();
@@ -153,7 +153,8 @@ impl VoiceHost for System {
         if text.is_null() {
             Err(take(error))
         } else {
-            Ok(take(text))
+            let early = (!error.is_null()).then(|| take(error));
+            Ok((take(text), early))
         }
     }
 }
