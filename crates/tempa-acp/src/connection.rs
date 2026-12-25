@@ -404,7 +404,9 @@ impl Core {
             Err(mpsc::RecvTimeoutError::Timeout) => {
                 // A late answer must not start the session behind the caller's
                 // back. A late `session/load` replay stays filtered.
-                lock(&self.state).pending.remove(&id);
+                let mut state = lock(&self.state);
+                state.pending.remove(&id);
+                state.early_options.remove(session_id);
                 Err(format!(
                     "{} got no answer within {} seconds",
                     how.method(),

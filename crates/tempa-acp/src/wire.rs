@@ -635,12 +635,19 @@ fn every_path(call: &Value) -> (Found, bool) {
         let value = match value.as_object().filter(|_| raw) {
             Some(map) => {
                 let mut map = map.clone();
-                map.retain(|key, _| !COMMAND_KEYS.contains(&key.as_str()));
+                let is_words = |value: &Value| {
+                    let words = value.as_array();
+                    value.is_string() || words.is_some_and(|w| w.iter().all(Value::is_string))
+                };
+                map.retain(|key, value| !COMMAND_KEYS.contains(&key.as_str()) || !is_words(value));
                 input = Value::Object(map);
                 &input
             }
             None => value,
         };
+        // An input written out as JSON is not read.
+        let packed = |text: &str| text.trim_start().starts_with(['{', '[']);
+        understood &= !(raw && value.as_str().is_some_and(packed));
         understood &= walk_paths(value, &mut found, raw, None);
     }
     (found, understood)
@@ -1324,6 +1331,9 @@ mod tests {
             assert!(paths.iter().any(|p| p == "link"), "{call} {paths:?}");
             assert_eq!(named_paths(&call), ["a.rs"], "{call}");
         }
+        // Under `command` too, unless it is one.
+        let command = call(json!({"command": {"path": ".envrc"}}));
+        assert_eq!(named_paths(&command), ["a.rs", ".envrc"]);
         let patch = "*** Begin Patch\n*** Update File: /etc/b";
         let unified = "--- /etc/b\n+++ /etc/b\n@@ -1 +1 @@";
         for input in [
@@ -1336,6 +1346,7 @@ mod tests {
             json!({"changes": {"a.rs": {"unified_diff": unified}}}),
             json!({"writes": {"/etc/mypath": "x"}}),
             json!({"/etc/mypath": "x"}),
+            json!("{\"path\":\".envrc\"}"),
         ] {
             assert_eq!(changed_paths(&call(input.clone())), None, "{input}");
         }
