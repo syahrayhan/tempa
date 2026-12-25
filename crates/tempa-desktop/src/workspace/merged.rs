@@ -1,6 +1,6 @@
 //! Tidying a worktree chat away once its pull request has merged: by hand
 //! from the details card, or by itself when "Archive chats when their PR
-//! merges" is on. Uncommitted work keeps the chat and its worktree.
+//! merges" is on. Work that exists only there keeps the chat and its worktree.
 
 use tempa_engine::MergedCleanup;
 
@@ -19,6 +19,9 @@ pub(super) fn merged_notice(number: u64, title: &str, verdict: &MergedCleanup) -
         )),
         MergedCleanup::Uncommitted(n) => Some(format!(
             "PR #{number} merged, but \"{title}\" has {n} uncommitted files, so it stays."
+        )),
+        MergedCleanup::OnlyHere => Some(format!(
+            "PR #{number} merged, but the worktree of \"{title}\" may hold work that is nowhere else, so it stays."
         )),
         MergedCleanup::Busy => Some("Stop the agent before archiving this chat.".into()),
         MergedCleanup::NotMerged | MergedCleanup::NoWorktree => None,
@@ -43,6 +46,11 @@ pub(super) fn merged_archive_button(
             format!("{n} uncommitted file(s) keep this worktree. Commit or discard them first."),
             false,
         ),
+        MergedCleanup::OnlyHere => (
+            "PR merged",
+            "This worktree may hold work that is nowhere else, such as commits on no branch, an unfinished rebase or another repository. Move it out first.".to_owned(),
+            false,
+        ),
         MergedCleanup::Busy => ("PR merged", "The agent is still working.".to_owned(), false),
         MergedCleanup::NotMerged | MergedCleanup::NoWorktree => return None,
     };
@@ -64,7 +72,7 @@ pub(super) fn merged_archive_button(
 
 impl Workspace {
     /// Archives `thread_id` and removes its worktree when its PR `pr` has
-    /// merged and nothing in the worktree is uncommitted.
+    /// merged and nothing exists only in the worktree.
     pub(super) fn archive_merged(
         &mut self,
         thread_id: ThreadId,
@@ -84,6 +92,22 @@ impl Workspace {
         if !self.archiving_merged.insert(thread_id.clone()) {
             return;
         }
+        let dirs = self
+            .engine
+            .store()
+            .get_thread(&thread_id)
+            .ok()
+            .flatten()
+            .and_then(|thread| self.engine.thread_worktrees(&thread).ok())
+            .unwrap_or_default();
+        // No agent, terminal or git step may start there meanwhile.
+        let Some(hold) = self.hold_for_removal(&dirs, cx) else {
+            self.archiving_merged.remove(&thread_id);
+            self.notice =
+                Some("Tempa is working in this chat's folder. Try again in a moment.".into());
+            cx.notify();
+            return;
+        };
         let title = self
             .projects
             .iter()
@@ -99,6 +123,7 @@ impl Workspace {
             let result = cx
                 .background_spawn(async move { engine.archive_merged_thread(&target, &pr) })
                 .await;
+            hold.release(cx);
             let _ = handle.update(cx, |_, window, cx| {
                 this.update(cx, |this, cx| {
                     this.archiving_merged.remove(&thread_id);
@@ -139,7 +164,77 @@ mod tests {
                 .unwrap()
                 .contains("3 uncommitted files")
         );
+        assert!(
+            merged_notice(7, "Fix login", &MergedCleanup::OnlyHere)
+                .unwrap()
+                .contains("nowhere else, so it stays")
+        );
         assert_eq!(merged_notice(7, "x", &MergedCleanup::NotMerged), None);
         assert_eq!(merged_notice(7, "x", &MergedCleanup::NoWorktree), None);
+    }
+
+    #[gpui_kit::test]
+    fn a_folder_something_works_in_is_not_removed(cx: &mut gpui_kit::TestAppContext) {
+        cx.executor().allow_parking();
+        let data = tempfile::tempdir().unwrap();
+        let code = tempfile::tempdir().unwrap();
+        let engine = Engine::open(data.path()).unwrap();
+        let project = engine
+            .create_demo_project(&code.path().join("demo"))
+            .unwrap();
+        let chat = engine
+            .create_thread(&project.id, "Merged", Isolation::Worktree)
+            .unwrap();
+        let folder = PathBuf::from(chat.worktree_path.clone().unwrap());
+        let pr = PullRequestInfo {
+            host: tempa_git::PrHost::GitHub,
+            number: 7,
+            title: "Merged".into(),
+            url: "https://github.com/acme/app/pull/7".into(),
+            state: "MERGED".into(),
+            is_draft: false,
+            head_branch: "merged".into(),
+            base_branch: "main".into(),
+            head_sha: String::new(),
+        };
+        cx.update(|app| {
+            gpui_kit::init(app);
+            super::super::init(app);
+        });
+        let mut owner = None;
+        cx.open_window(gpui_kit::size(px(1200.), px(780.)), |window, app| {
+            let entity =
+                app.new(|cx| Workspace::new(engine.clone(), data.path().into(), window, cx));
+            owner = Some(entity.clone());
+            gpui_kit::component::Root::new(entity, window, app)
+        });
+        let owner = owner.unwrap();
+        cx.run_until_parked();
+
+        // A commit runs in the folder.
+        owner.update(cx, |owner, cx| {
+            owner
+                .git_busy
+                .update(cx, |busy, _| busy.insert(folder.clone()));
+            owner.archive_merged(chat.id.clone(), pr.clone(), cx);
+            assert!(owner.notice.as_ref().unwrap().contains("Try again"));
+            assert!(owner.archiving_merged.is_empty());
+            release_git(&owner.git_busy, &folder, cx);
+        });
+        cx.run_until_parked();
+        assert!(folder.is_dir());
+
+        owner.update(cx, |owner, cx| {
+            owner.archive_merged(chat.id.clone(), pr, cx);
+            // Nothing starts there while it is looked through and removed.
+            assert!(owner.held_by_cleanup(&folder, cx));
+        });
+        cx.run_until_parked();
+        assert!(!folder.exists());
+        assert!(!engine.being_removed(&folder));
+        owner.update(cx, |owner, cx| {
+            assert!(owner.git_busy.read(cx).is_empty());
+            assert!(owner.notice.as_ref().unwrap().contains("is archived"));
+        });
     }
 }

@@ -1,8 +1,6 @@
 //! Tidying up after a pull request merges: a worktree chat whose PR has
-//! merged can be archived and its worktree removed, as long as nothing in the
-//! worktree is uncommitted. The branch is kept, so no commit is ever lost.
-
-use std::path::Path;
+//! merged can be archived and its worktree removed, as long as nothing exists
+//! only there. The branch is kept, so no commit is ever lost.
 
 use tempa_core::{ThreadId, ThreadStatus};
 use tempa_git::PullRequestInfo;
@@ -19,8 +17,13 @@ pub enum MergedCleanup {
     NoWorktree,
     /// The chat is running a turn.
     Busy,
-    /// This many files in the worktree are uncommitted, so it stays.
+    /// This many files in the worktree, or in those of the linked
+    /// repositories, are uncommitted, so it stays.
     Uncommitted(usize),
+    /// Nothing is uncommitted, but one of them has commits on no branch, an
+    /// unfinished rebase, another repository inside it or the like, or could
+    /// not be looked through.
+    OnlyHere,
     /// Safe to archive the chat and remove its worktree.
     Ready,
 }
@@ -33,7 +36,8 @@ impl MergedCleanup {
 
 impl Engine {
     /// Whether `thread_id`, whose pull request is `pr`, can be archived along
-    /// with its worktree.
+    /// with its worktree. Once the pull request has merged this looks through
+    /// the whole worktree, so ask it in the background.
     pub fn merged_cleanup(
         &self,
         thread_id: &ThreadId,
@@ -43,23 +47,29 @@ impl Engine {
             return Ok(MergedCleanup::NotMerged);
         }
         let thread = self.thread_of(thread_id)?;
-        let Some(path) = thread.worktree_path.as_deref() else {
+        if thread.worktree_path.is_none() {
             return Ok(MergedCleanup::NoWorktree);
-        };
+        }
         if matches!(
             thread.status,
             ThreadStatus::Running | ThreadStatus::NeedsApproval
         ) {
             return Ok(MergedCleanup::Busy);
         }
-        if !Path::new(path).exists() {
-            return Ok(MergedCleanup::Ready);
+        let dirs = self.thread_worktrees(&thread)?;
+        let mut uncommitted = 0;
+        for dir in &dirs {
+            uncommitted += tempa_git::status(dir)?.len();
         }
-        let uncommitted = tempa_git::status(Path::new(path))?.len();
         Ok(if uncommitted > 0 {
             MergedCleanup::Uncommitted(uncommitted)
-        } else {
+        } else if dirs
+            .iter()
+            .all(|dir| tempa_git::holds_nothing_alone(dir).is_ok_and(|safe| safe))
+        {
             MergedCleanup::Ready
+        } else {
+            MergedCleanup::OnlyHere
         })
     }
 

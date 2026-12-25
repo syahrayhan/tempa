@@ -181,6 +181,12 @@ pub fn unreferenced_commits(dir: &Path) -> Result<usize> {
         .map_err(|_| Error::Parse(format!("not a commit count: {count:?}")))
 }
 
+/// Whether nothing exists only in the worktree at `dir`: see [`no_local_work`]
+/// and [`unreferenced_commits`].
+pub fn holds_nothing_alone(dir: &Path) -> Result<bool> {
+    Ok(no_local_work(dir)? && unreferenced_commits(dir)? == 0)
+}
+
 /// A local branch that holds `HEAD`.
 pub fn branch_holding_head(dir: &Path) -> Result<Option<String>> {
     let args = [

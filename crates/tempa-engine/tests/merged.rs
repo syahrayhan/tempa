@@ -2,7 +2,9 @@
 
 mod common;
 
-use common::Fixture;
+use std::path::{Path, PathBuf};
+
+use common::{Fixture, git};
 use tempa_engine::{Isolation, MergedCleanup};
 use tempa_git::{PrHost, PullRequestInfo};
 
@@ -71,4 +73,121 @@ fn uncommitted_work_and_project_root_chats_are_left_alone() {
         fx.engine.merged_cleanup(&root.id, &pr("merged")).unwrap(),
         MergedCleanup::NoWorktree
     );
+}
+
+fn commit(dir: &Path, message: &str) {
+    let who = ["-c", "user.name=t", "-c", "user.email=t@t"];
+    let args = ["commit", "-qm", message, "--allow-empty"];
+    git(dir, &[&who[..], &args[..]].concat());
+}
+
+/// Work only the worktree holds, the chat of which stays with every file.
+#[test]
+fn what_exists_only_in_the_worktree_keeps_the_chat() {
+    let fx = Fixture::new();
+    // The worktree and one of a linked repository beside it.
+    let api = fx.project_dir.parent().unwrap().join("api");
+    std::fs::create_dir_all(&api).unwrap();
+    git(&api, &["init", "-q"]);
+    commit(&api, "init");
+    fx.engine.link_repo(&fx.project.id, &api).unwrap();
+
+    type Work = fn(&Path, &Path);
+    let cases: [(&str, Work, MergedCleanup); 5] = [
+        (
+            "Detached",
+            |dir, _| {
+                git(dir, &["checkout", "-q", "--detach"]);
+                commit(dir, "nowhere else");
+            },
+            MergedCleanup::OnlyHere,
+        ),
+        (
+            "Nested",
+            |dir, _| {
+                // Ignored, so `status` says nothing about it.
+                let exclude = git(dir, &["rev-parse", "--git-path", "info/exclude"]);
+                std::fs::write(dir.join(exclude), "nested\n").unwrap();
+                std::fs::create_dir(dir.join("nested")).unwrap();
+                git(&dir.join("nested"), &["init", "-q"]);
+            },
+            MergedCleanup::OnlyHere,
+        ),
+        (
+            "Hidden",
+            |dir, _| {
+                git(dir, &["update-index", "--assume-unchanged", "AGENTS.md"]);
+                std::fs::write(dir.join("AGENTS.md"), "changed\n").unwrap();
+            },
+            MergedCleanup::OnlyHere,
+        ),
+        (
+            "Linked",
+            |_, linked| std::fs::write(linked.join("notes.txt"), "keep me\n").unwrap(),
+            MergedCleanup::Uncommitted(1),
+        ),
+        (
+            "Linked detached",
+            |_, linked| {
+                git(linked, &["checkout", "-q", "--detach"]);
+                commit(linked, "nowhere else");
+            },
+            MergedCleanup::OnlyHere,
+        ),
+    ];
+    for (title, work, verdict) in cases {
+        let thread = fx.thread(title, Isolation::Worktree);
+        let dirs = fx.engine.thread_worktrees(&thread).unwrap();
+        assert_eq!(dirs.len(), 2, "{title}");
+        work(&dirs[0], &dirs[1]);
+        let heads = |dirs: &[PathBuf]| -> Vec<String> {
+            dirs.iter()
+                .map(|dir| git(dir, &["rev-parse", "HEAD"]))
+                .collect()
+        };
+        let before = heads(&dirs);
+        assert_eq!(
+            fx.engine
+                .archive_merged_thread(&thread.id, &pr("MERGED"))
+                .unwrap(),
+            verdict,
+            "{title}"
+        );
+        assert_eq!(heads(&dirs), before, "{title}: both worktrees are left");
+        // Nor does a direct archive take them.
+        if verdict == MergedCleanup::OnlyHere && title != "Linked detached" {
+            assert!(fx.engine.archive_thread(&thread.id, true).is_err());
+            assert_eq!(heads(&dirs), before, "{title}");
+        }
+        assert!(
+            fx.engine
+                .threads(&fx.project.id)
+                .unwrap()
+                .iter()
+                .any(|t| t.id == thread.id),
+            "{title}: the chat stays"
+        );
+    }
+
+    // With nothing of the kind both go.
+    let clean = fx.thread("Clean", Isolation::Worktree);
+    let dirs = fx.engine.thread_worktrees(&clean).unwrap();
+    assert_eq!(
+        fx.engine
+            .archive_merged_thread(&clean.id, &pr("MERGED"))
+            .unwrap(),
+        MergedCleanup::Ready
+    );
+    assert!(dirs.iter().all(|dir| !dir.exists()));
+}
+
+#[test]
+fn deleting_keeps_a_worktree_with_commits_on_no_branch() {
+    let fx = Fixture::new();
+    let thread = fx.thread("Detached", Isolation::Worktree);
+    let dir = PathBuf::from(thread.worktree_path.clone().unwrap());
+    git(&dir, &["checkout", "-q", "--detach"]);
+    commit(&dir, "nowhere else");
+    fx.engine.delete_thread(&thread.id, true).unwrap();
+    assert!(dir.is_dir(), "the only copy of the commit is kept");
 }

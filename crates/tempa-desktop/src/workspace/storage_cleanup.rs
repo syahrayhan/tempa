@@ -11,12 +11,21 @@ const EVERY: Duration = Duration::from_secs(60 * 60);
 const FIRST_AFTER: Duration = Duration::from_secs(60);
 
 /// Folders held for one removal, for git steps and for agents and terminals.
-struct Hold {
+pub(super) struct Hold {
     in_use: Vec<PathBuf>,
     /// The app's set, so that a window that closes meanwhile frees them too.
     busy: GitBusy,
     taken: Vec<PathBuf>,
     claim: RemovalClaim,
+}
+
+impl Hold {
+    pub(super) fn release<C: gpui_kit::AppContext>(self, cx: &mut C) {
+        drop(self.claim);
+        for dir in &self.taken {
+            release_git(&self.busy, dir, cx);
+        }
+    }
 }
 
 impl Workspace {
@@ -127,7 +136,11 @@ impl Workspace {
 
     /// Takes `dirs` for a removal; `None` when a git step or another cleanup
     /// has one of them.
-    fn hold_for_removal(&mut self, dirs: &[PathBuf], cx: &mut Context<Self>) -> Option<Hold> {
+    pub(super) fn hold_for_removal(
+        &mut self,
+        dirs: &[PathBuf],
+        cx: &mut Context<Self>,
+    ) -> Option<Hold> {
         let in_use = self.folders_in_use(cx);
         let claim = self.engine.claim_removal(dirs)?;
         let taken = dirs.to_vec();
