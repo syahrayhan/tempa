@@ -171,13 +171,15 @@ fn a_comment_moves_to_the_same_lines_of_a_newer_diff() {
     let moved = |lines: &str, start, draft: &DraftComment| {
         moved_drafts(&patch(lines, start), std::slice::from_ref(draft), "new").pop()
     };
-    let at = moved(" one\n+zero\n+let a = 1;\n+let b = 2;\n", 1, &one).unwrap();
+    let at = moved("+zero\n one\n+let a = 1;\n+let b = 2;\n", 1, &one).unwrap();
     assert_eq!((at.id, at.line, at.head.as_str()), (4, 3, "new"));
+    assert_eq!(at.moved_note().as_deref(), Some("Moved from line 2 to 3"));
     assert_eq!(at.body, "Why?");
     let at = moved(" one\n+let a = 1;\n+let b = 2;\n", 11, &range).unwrap();
     assert_eq!((at.start_line, at.line), (Some(12), 13));
-    // Twice, far away, changed, no longer added, and gone.
+    // Twice, far away, changed, no longer added, between other rows, and gone.
     for (lines, start) in [
+        (" one\n+zero\n+let a = 1;\n+let b = 2;\n", 1),
         (" one\n+let a = 1;\n+let a = 1;\n+let b = 2;\n", 1),
         (" one\n+let a = 1;\n+let b = 2;\n", 200),
         (" one\n+let a = 3;\n+let b = 2;\n", 1),
@@ -192,4 +194,50 @@ fn a_comment_moves_to_the_same_lines_of_a_newer_diff() {
         ..one
     };
     assert_eq!(moved(" one\n+let a = 1;\n", 1, &bare), None);
+}
+
+/// One file of added lines from line `start` on, as a diff.
+fn added(lines: &str, start: u32) -> String {
+    format!(
+        "diff --git a/n.rs b/n.rs\n--- a/n.rs\n+++ b/n.rs\n@@ -{start},1 +{start},{} @@\n{lines}",
+        lines.lines().count()
+    )
+}
+
+/// What is left of a comment on new line `line` of `was` in the diff `now`.
+fn follow(was: &str, line: u32, now: &str) -> Option<DraftComment> {
+    let hunks = parse_patch(was).remove(0).hunks;
+    let draft = DraftComment {
+        path: "n.rs".into(),
+        ..line_draft(&hunks, (false, line), (false, line)).unwrap()
+    };
+    moved_drafts(now, &[draft], "new").pop()
+}
+
+/// The `}` of a removed function leaves one `}` behind, and it is another one.
+#[test]
+fn a_comment_on_a_repeated_line_stays_behind() {
+    let was = added(" top\n+fn a() {\n+one();\n+}\n+fn b() {\n+two();\n+}\n", 1);
+    let now = added(" top\n+fn b() {\n+two();\n+}\n", 1);
+    assert_eq!(follow(&was, 4, &now), None);
+    let was = added(" top\n+return None;\n+x();\n+return None;\n", 1);
+    let now = added(" top\n+return None;\n+x();\n", 1);
+    assert_eq!(follow(&was, 2, &now), None);
+}
+
+#[test]
+fn a_unique_line_moves_only_between_the_same_neighbours() {
+    let was = added(" top\n+let a = 1;\n+\n+end();\n", 1);
+    let moved = follow(&was, 2, &added(" top\n+let a = 1;\n+\n+end();\n", 11)).unwrap();
+    assert_eq!(moved.line, 12);
+    for now in [
+        " other\n+let a = 1;\n+\n+end();\n",
+        " top\n+let a = 1;\n+\n+stop();\n",
+        "+let a = 1;\n+\n+end();\n",
+    ] {
+        assert_eq!(follow(&was, 2, &added(now, 1)), None, "{now}");
+    }
+    // Nothing around it to tell it by.
+    let lone = added("+let a = 1;\n", 1);
+    assert_eq!(follow(&lone, 1, &lone), None);
 }

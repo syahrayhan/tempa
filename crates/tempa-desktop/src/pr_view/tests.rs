@@ -1168,6 +1168,14 @@ fn line_comments_follow_their_lines_to_a_new_head(cx: &mut TestAppContext) {
             cx.notify();
         });
         window.render_frame(app);
+        // One that followed its line is pointed out before it is sent.
+        assert!(window.try_find("pr-moved").is_none());
+        shared.update(app, |shared, cx| {
+            shared.drafts.comments[0].moved_from = Some(7);
+            cx.notify();
+        });
+        window.render_frame(app);
+        assert!(window.try_find("pr-moved").is_some());
         assert!(window.try_find(("pr-stale-copy", 2usize)).is_some());
         assert!(window.try_find(("pr-stale-discard", 2usize)).is_some());
         assert!(window.try_find(("pr-stale-discard", 1usize)).is_none());

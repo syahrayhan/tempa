@@ -140,6 +140,11 @@ pub fn seed(engine: &Engine, state: &str) {
         body: body.into(),
         head: written.into(),
         quoted: vec![row.into()],
+        // What is around the first one, which it is told by.
+        before: vec!["+    await send(edit);".into()],
+        after: vec!["+  }".into()],
+        alone: true,
+        moved_from: None,
     };
     let drafts = PrDrafts {
         comments: vec![

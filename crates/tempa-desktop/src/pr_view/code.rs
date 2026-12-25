@@ -645,9 +645,17 @@ impl PrView {
         let muted = cx.theme().muted_foreground;
         let stale = matches!(&self.detail, Load::Ready(d) if self.head(d) != draft.head);
         let (state, color) = if stale {
-            ("The code changed. Not sent", theme::palette(cx).warning)
+            (
+                "The code changed. Not sent".to_string(),
+                theme::palette(cx).warning,
+            )
         } else {
-            ("Pending. Sent when you submit the review", muted)
+            let sent = "Sent when you submit the review";
+            let state = match draft.moved_note() {
+                Some(moved) => format!("{moved}. {sent}"),
+                None => format!("Pending. {sent}"),
+            };
+            (state, muted)
         };
         let body = draft.body.clone();
         let sending = self.sending(number, cx).is_some();

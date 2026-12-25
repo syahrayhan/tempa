@@ -38,9 +38,22 @@ pub struct DraftComment {
     pub head: String,
     /// The commented rows as the diff had them, marker first, to find them in a newer one.
     pub quoted: Vec<String>,
+    /// Up to three rows of the same hunk before and after them.
+    pub before: Vec<String>,
+    pub after: Vec<String>,
+    /// The rows were found once in their file's diff, so they can be told from any other.
+    pub alone: bool,
+    /// The line it was written on, when it follows that line elsewhere.
+    pub moved_from: Option<u32>,
 }
 
 impl DraftComment {
+    /// `Moved from line 20 to 24`, for a comment that followed its line.
+    pub fn moved_note(&self) -> Option<String> {
+        let was = self.moved_from?;
+        Some(format!("Moved from line {was} to {}", self.line))
+    }
+
     /// `src/lib.rs:12`, or `src/lib.rs:4-7` for a range.
     pub fn place(&self) -> String {
         match self.start_line {
@@ -109,29 +122,88 @@ pub fn line_draft(hunks: &[Hunk], start: (bool, u32), end: (bool, u32)) -> Optio
     let (old_side, line) = last;
     let other_line = rows[last_at].number(!old_side);
     let range = first_at != last_at;
+    let quoted: Vec<String> = rows[first_at..=last_at]
+        .iter()
+        .map(|row| row.text.clone())
+        .collect();
+    let hunk = rows[first_at].hunk;
+    let context = |from: usize, to: usize| -> Vec<String> {
+        rows[from..to]
+            .iter()
+            .filter(|row| row.hunk == hunk)
+            .map(|row| row.text.clone())
+            .collect()
+    };
     Some(DraftComment {
         line,
         old_side,
         start_line: range.then_some(first.1),
         start_old_side: range && first.0,
         other_line,
-        quoted: rows[first_at..=last_at]
-            .iter()
-            .map(|row| row.text.clone())
-            .collect(),
+        before: context(first_at.saturating_sub(CONTEXT), first_at),
+        after: context(last_at + 1, rows.len().min(last_at + 1 + CONTEXT)),
+        alone: found(&rows, &quoted).len() == 1,
+        quoted,
         ..DraftComment::default()
     })
 }
 
 /// How many lines a comment may have travelled and still be taken to be on the same ones.
 const NEAR: u32 = 50;
+/// How many rows on each side of a comment are kept to tell its place by.
+const CONTEXT: usize = 3;
 
-/// `draft` in a newer diff of its file, when that can be told without doubt: the same rows,
-/// found once and near where they were. Blank rows alone tell nothing.
+/// A row's text without its marker.
+fn text(row: &str) -> &str {
+    row.get(1..).unwrap_or_default()
+}
+
+fn blank(row: &str) -> bool {
+    text(row).trim().is_empty()
+}
+
+/// Where the rows of one hunk read as `quoted` does, markers aside.
+fn found(rows: &[Row], quoted: &[String]) -> Vec<usize> {
+    rows.windows(quoted.len().max(1))
+        .enumerate()
+        .filter(|(_, window)| {
+            window[0].hunk == window[window.len() - 1].hunk
+                && window.len() == quoted.len()
+                && window
+                    .iter()
+                    .zip(quoted)
+                    .all(|(row, quoted)| text(&row.text) == text(quoted))
+        })
+        .map(|(at, _)| at)
+        .collect()
+}
+
+/// Whether the nearest rows that say something, before and after the ones from `first` to `last`,
+/// are those `draft` had. One side is enough where its hunk had nothing on the other.
+fn same_neighbours(rows: &[Row], first: usize, last: usize, draft: &DraftComment) -> bool {
+    let hunk = rows[first].hunk;
+    let says = |row: &&Row| row.hunk == hunk && !blank(&row.text);
+    let had = [
+        (
+            draft.before.iter().rev().find(|row| !blank(row)),
+            rows[..first].iter().rev().find(says),
+        ),
+        (
+            draft.after.iter().find(|row| !blank(row)),
+            rows[last + 1..].iter().find(says),
+        ),
+    ];
+    had.iter().any(|(was, _)| was.is_some())
+        && had.iter().all(|(was, now)| {
+            was.is_none_or(|was| now.is_some_and(|now| text(&now.text) == text(was)))
+        })
+}
+
+/// `draft` in a newer diff of its file, when it cannot be on another line: rows that were alone
+/// in the old diff, found once and near where they were, between the same neighbours. Blank rows
+/// alone tell nothing.
 fn moved_draft(hunks: &[Hunk], draft: &DraftComment) -> Option<DraftComment> {
-    // A row's text without its marker.
-    let text = |row: &str| row.get(1..).unwrap_or_default().to_string();
-    if draft.quoted.iter().all(|row| text(row).trim().is_empty()) {
+    if !draft.alone || draft.quoted.iter().all(|row| blank(row)) {
         return None;
     }
     let start_old = match draft.start_line {
@@ -139,33 +211,29 @@ fn moved_draft(hunks: &[Hunk], draft: &DraftComment) -> Option<DraftComment> {
         None => draft.old_side,
     };
     let rows = rows(hunks);
-    let last = draft.quoted.len() - 1;
-    let mut found = rows.windows(draft.quoted.len()).filter(|window| {
-        window[0].hunk == window[last].hunk
-            && window[0].number(start_old).is_some()
-            && window[last].number(draft.old_side).is_some()
-            && window
-                .iter()
-                .zip(&draft.quoted)
-                .all(|(row, quoted)| text(&row.text) == text(quoted))
-    });
-    let (Some(window), None) = (found.next(), found.next()) else {
+    let [first] = found(&rows, &draft.quoted)[..] else {
         return None;
     };
-    let line = window[last].number(draft.old_side)?;
-    let same_markers = window
+    let last = first + draft.quoted.len() - 1;
+    let line = rows[last].number(draft.old_side)?;
+    let same_markers = rows[first..=last]
         .iter()
         .zip(&draft.quoted)
         .all(|(row, quoted)| row.text == *quoted);
-    if !same_markers || line.abs_diff(draft.line) > NEAR {
+    if !same_markers
+        || line.abs_diff(draft.line) > NEAR
+        || !same_neighbours(&rows, first, last, draft)
+    {
         return None;
     }
-    let start = window[0].number(start_old)?;
+    let start = rows[first].number(start_old)?;
     let at = line_draft(hunks, (start_old, start), (draft.old_side, line))?;
+    let was = draft.moved_from.unwrap_or(draft.line);
     Some(DraftComment {
         id: draft.id,
         path: draft.path.clone(),
         body: draft.body.clone(),
+        moved_from: Some(was).filter(|was| *was != line),
         ..at
     })
 }

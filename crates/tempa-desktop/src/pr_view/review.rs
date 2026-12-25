@@ -179,6 +179,16 @@ impl PrView {
                 let s = if comments == 1 { "" } else { "s" };
                 this.child(note(format!("{comments} line comment{s} pending")))
             })
+            // What followed its line to the new commits, to be looked at before it goes.
+            .children(fresh.iter().any(|c| c.moved_from.is_some()).then(|| {
+                v_flex()
+                    .id("pr-moved")
+                    .test_support()
+                    .children(fresh.iter().filter_map(|draft| {
+                        let moved = draft.moved_note()?;
+                        Some(note(format!("{}: {moved}", draft.path)))
+                    }))
+            }))
             .when(checking, |this| {
                 this.child(note(
                     "Looking for the line comments in the new commits...".into(),
