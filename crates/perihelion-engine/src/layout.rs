@@ -16,7 +16,9 @@
 //! ([`Engine::trust_project_scripts`]), and what `create` made is taken only
 //! when it checks out.
 
-use std::collections::{BTreeSet, HashMap};
+mod left;
+
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock, Mutex};
 use std::time::Duration;
@@ -126,23 +128,84 @@ fn entries(dir: &Path) -> Result<BTreeSet<PathBuf>> {
         .map_err(|e| Error::io(format!("reading {}", dir.display()), e))
 }
 
-/// Whether everything in a chat's folder may go. `remove` gets the whole
-/// folder, so anything but a checkout that may go counts as work: a loose
-/// file, a link, or a checkout of a repository the project no longer links.
-/// `checkouts` are (repository, its place in the folder).
+/// Whether every checkout in a chat's folder may go. `remove` gets the whole
+/// folder. `checkouts` are (repository, its place in the folder).
 fn all_may_go(root: &Path, checkouts: &[(PathBuf, PathBuf)]) -> Result<bool> {
-    if !std::fs::symlink_metadata(root).is_ok_and(|meta| meta.is_dir()) {
-        return Ok(false);
-    }
     Ok(entries(root)?.iter().all(|path| {
-        checkouts.iter().any(|(source, dir)| {
-            dir == path
-                && !dir.is_symlink()
-                && dir.join(".git").is_file()
-                && common_dir(dir).is_some_and(|own| Some(own) == common_dir(source))
-                && perihelion_git::is_removable(dir).is_ok_and(|yes| yes)
-        })
+        let mut here = checkouts.iter().filter(|(_, dir)| dir == path).peekable();
+        // What is not a checkout is up to `left::holding`.
+        here.peek().is_none()
+            || here.any(|(source, dir)| {
+                !dir.is_symlink()
+                    && dir.join(".git").is_file()
+                    && common_dir(dir).is_some_and(|own| Some(own) == common_dir(source))
+                    && perihelion_git::is_removable(dir).is_ok_and(|yes| yes)
+            })
     }))
+}
+
+/// A branch and its tip: (repository, name, commit).
+type Tip = (PathBuf, String, String);
+
+/// The branches of the chat's checkouts, and `chat_branch` in every
+/// repository, whose commits exist only there.
+fn only_here(checkouts: &[(PathBuf, PathBuf)], chat_branch: &str) -> Result<Vec<Tip>> {
+    let mut tips = Vec::new();
+    for (source, dir) in checkouts {
+        // Unknown: then only what was pushed counts as safe.
+        let default = perihelion_git::Repo::discover(source)?
+            .default_branch()
+            .unwrap_or_default();
+        let mut names = BTreeSet::new();
+        names.extend((!chat_branch.is_empty()).then(|| chat_branch.to_owned()));
+        if dir.symlink_metadata().is_ok() {
+            names.extend(
+                match perihelion_git::Repo::discover(dir)?.current_branch()? {
+                    Some(name) => Some(name),
+                    None => perihelion_git::branch_holding_head(dir)?,
+                },
+            );
+        }
+        for name in names {
+            if let Some(tip) = perihelion_git::branch_tip(source, &name)?
+                && !perihelion_git::branch_is_safe(source, &name, &default)?
+            {
+                tips.push((source.clone(), name, tip));
+            }
+        }
+    }
+    Ok(tips)
+}
+
+/// Puts back every branch of `tips` that is gone or has lost its commits.
+/// Returns what the user has to be told.
+fn put_back(tips: &[Tip]) -> Vec<String> {
+    // Also when the chat's work was stopped.
+    perihelion_git::cancellable(Arc::default(), || {
+        tips.iter()
+            .filter_map(|(source, name, tip)| {
+                let repo = source.file_name().unwrap_or(source.as_os_str());
+                let repo = repo.to_string_lossy();
+                match perihelion_git::keep_branch(source, name, tip) {
+                    Ok(at) if at == *name => None,
+                    Ok(at) => Some(format!(
+                        "The branch {name} of {repo} now stands for other commits, so those of \
+                         the chat are on {at}."
+                    )),
+                    Err(error) => Some(format!(
+                        "The branch {name} of {repo} could not be put back at {tip}: {error}"
+                    )),
+                }
+            })
+            .collect()
+    })
+}
+
+/// What `remove` of a layout would be run on.
+struct Removal {
+    command: String,
+    checkouts: Vec<(PathBuf, PathBuf)>,
+    linked: Vec<String>,
 }
 
 /// Runs `command` of a layout in the project folder.
@@ -266,6 +329,12 @@ impl Engine {
             .collect::<perihelion_git::Result<Vec<_>>>()?;
         let before = repos.iter().map(listed).collect::<Result<Vec<_>>>()?;
         let there = entries(root)?;
+        let previous = self.layout_left(root)?;
+        let was: BTreeMap<PathBuf, left::Made> = there
+            .iter()
+            .filter(|path| checkouts.iter().all(|(_, dir)| dir != *path))
+            .filter_map(|path| Some((path.clone(), left::state(path)?)))
+            .collect();
 
         let text = |path: &Path| path.to_string_lossy().into_owned();
         let base = base.map_or("", |base| {
@@ -287,7 +356,12 @@ impl Engine {
         .collect();
 
         let made = run(&command, Path::new(&project.root_path), &env)
-            .and_then(|()| self.adopt(&checkouts, &repos, &before, &there, (root, branch)));
+            .and_then(|()| self.adopt(&checkouts, &repos, &before, &there, (root, branch)))
+            .and_then(|()| {
+                let mut now = entries(root)?;
+                now.retain(|path| checkouts.iter().all(|(_, dir)| dir != path));
+                self.set_layout_left(root, &left::record(&previous, &there, &was, &now))
+            });
         if made.is_err() {
             // Git must work also when the chat's work was stopped.
             perihelion_git::cancellable(Arc::default(), || {
@@ -403,68 +477,107 @@ impl Engine {
     /// taken away. Only when allowed, and only when everything in the chat's
     /// folder may go: the command can't be told what to keep. Returns whether
     /// it ran.
-    pub(crate) fn run_layout_remove(&self, main: &Path) -> bool {
-        let Some(root) = layout_root(main) else {
-            return false;
-        };
-        match self.layout_remove(root, main) {
-            Ok(ran) => ran,
+    ///
+    /// # Errors
+    /// [`Error::FolderHeld`] when something beside the checkouts holds the
+    /// folder, so that nothing of it is to be taken away.
+    pub(crate) fn run_layout_remove(&self, main: &Path) -> Result<bool> {
+        match self.layout_remove(main) {
+            Err(error @ Error::FolderHeld { .. }) => Err(error),
             Err(error) => {
                 log::warn!("worktree layout remove for {}: {error}", main.display());
-                false
+                Ok(false)
             }
+            ran => ran,
         }
     }
 
-    fn layout_remove(&self, root: &Path, main: &Path) -> Result<bool> {
-        let Some(shared) = common_dir(main) else {
+    /// Why the folder of the chat whose checkout is `main` can't be given to
+    /// `remove`, when it is something beside the checkouts.
+    pub(crate) fn layout_held(&self, main: &Path) -> Option<Error> {
+        let (root, project) = self.layout_of(main).ok()??;
+        let held = self.removal(&project, root, main).err()?;
+        matches!(held, Error::FolderHeld { .. }).then_some(held)
+    }
+
+    /// The chat's folder and the project whose layout made `main` in it.
+    fn layout_of<'a>(&self, main: &'a Path) -> Result<Option<(&'a Path, Project)>> {
+        let (Some(root), Some(shared)) = (layout_root(main), common_dir(main)) else {
+            return Ok(None);
+        };
+        let project = self.projects()?.into_iter().find(|project| {
+            common_dir(Path::new(&project.root_path)).as_ref() == Some(&shared)
+                && self.project_layout(project).is_some()
+        });
+        Ok(project.map(|project| (root, project)))
+    }
+
+    fn removal(&self, project: &Project, root: &Path, main: &Path) -> Result<Option<Removal>> {
+        let Some(command) = self
+            .approved_layout(project)?
+            .and_then(|layout| layout.remove)
+        else {
+            return Ok(None);
+        };
+        if !std::fs::symlink_metadata(root).is_ok_and(|meta| meta.is_dir()) {
+            return Ok(None);
+        }
+        let repos = self.linked_repos(&project.id)?;
+        let mut checkouts = vec![(PathBuf::from(&project.root_path), main.to_path_buf())];
+        checkouts.extend(repos.iter().map(|repo| {
+            let at = linked_worktree_dir(main, &repo.name);
+            (PathBuf::from(&repo.root_path), at)
+        }));
+        let names = left::holding(root, &checkouts, &self.layout_left(root)?)?;
+        if !names.is_empty() {
+            let root = root.to_path_buf();
+            return Err(Error::FolderHeld { root, names });
+        }
+        Ok(Some(Removal {
+            command,
+            checkouts,
+            linked: repos.into_iter().map(|repo| repo.root_path).collect(),
+        }))
+    }
+
+    fn layout_remove(&self, main: &Path) -> Result<bool> {
+        let Some((root, project)) = self.layout_of(main)? else {
             return Ok(false);
         };
-        for project in self.projects()? {
-            if common_dir(Path::new(&project.root_path)).as_ref() != Some(&shared)
-                || self.project_layout(&project).is_none()
-            {
-                continue;
-            }
-            let turn = turn(&project.id);
-            let _turn = turn.lock().unwrap_or_else(|e| e.into_inner());
-            let Some(command) = self
-                .approved_layout(&project)?
-                .and_then(|layout| layout.remove)
-            else {
-                return Ok(false);
-            };
-            let repos = self.linked_repos(&project.id)?;
-            let mut checkouts = vec![(PathBuf::from(&project.root_path), main.to_path_buf())];
-            checkouts.extend(repos.iter().map(|repo| {
-                let at = linked_worktree_dir(main, &repo.name);
-                (PathBuf::from(&repo.root_path), at)
-            }));
-            if !all_may_go(root, &checkouts)? {
-                return Ok(false);
-            }
-            let text = |path: &Path| path.to_string_lossy().into_owned();
-            let sources: Vec<&str> = repos.iter().map(|r| r.root_path.as_str()).collect();
-            let branch = perihelion_git::Repo::discover(main)
-                .and_then(|git| git.current_branch())
-                .ok()
-                .flatten()
-                .unwrap_or_default();
-            let env: Vec<(String, String)> = [
-                ("PROJECT_ROOT", project.root_path.clone()),
-                ("WORKTREE_ROOT", text(root)),
-                ("WORKTREE_PROJECT_PATH", text(main)),
-                ("WORKTREE_BRANCH", branch),
-                ("WORKTREE_BASE", String::new()),
-                ("WORKTREE_REPOSITORIES", sources.join("\n")),
-            ]
-            .into_iter()
-            .map(|(name, value)| (format!("PERIHELION_{name}"), value))
-            .collect();
-            run(&command, Path::new(&project.root_path), &env)?;
-            return Ok(true);
+        let turn = turn(&project.id);
+        let _turn = turn.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(removal) = self.removal(&project, root, main)? else {
+            return Ok(false);
+        };
+        if !all_may_go(root, &removal.checkouts)? {
+            return Ok(false);
         }
-        Ok(false)
+        let text = |path: &Path| path.to_string_lossy().into_owned();
+        let branch = perihelion_git::Repo::discover(main)
+            .and_then(|git| git.current_branch())?
+            .unwrap_or_default();
+        // The command may delete branches; the app says their commits stay.
+        // shortcut: the tips are in memory, so quitting while it runs leaves
+        // them to `git fsck`.
+        let tips = only_here(&removal.checkouts, &branch)?;
+        let env: Vec<(String, String)> = [
+            ("PROJECT_ROOT", project.root_path.clone()),
+            ("WORKTREE_ROOT", text(root)),
+            ("WORKTREE_PROJECT_PATH", text(main)),
+            ("WORKTREE_BRANCH", branch),
+            ("WORKTREE_BASE", String::new()),
+            ("WORKTREE_REPOSITORIES", removal.linked.join("\n")),
+        ]
+        .into_iter()
+        .map(|(name, value)| (format!("PERIHELION_{name}"), value))
+        .collect();
+        let ran = run(&removal.command, Path::new(&project.root_path), &env);
+        let told = put_back(&tips);
+        if !told.is_empty() {
+            self.warn_worktree(main, told.join(" "));
+        }
+        ran?;
+        Ok(true)
     }
 }
 

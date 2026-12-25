@@ -172,9 +172,108 @@ fn remove_is_skipped_over_a_loose_file() {
     let (thread, main, _) = chat_to_remove(&f);
     let notes = layout_root(&main).unwrap().join("notes.md");
     std::fs::write(&notes, "only here").unwrap();
-    f.engine.delete_thread(&thread.id, true).unwrap();
+    let kept = f.engine.delete_thread(&thread.id, true).unwrap();
     assert!(notes.exists());
-    assert!(!main.exists(), "the clean checkout still goes");
+    assert!(main.exists(), "all stays, so that remove can run later");
+    let root = layout_root(&main).unwrap();
+    assert!(kept.contains(&root.join("notes.md")), "{kept:?}");
+    assert!(kept.contains(&root.to_path_buf()), "{kept:?}");
+}
+
+/// Beside the checkouts: a file, a build folder and a link.
+const CREATE_MORE: &str = r#"printf generated > "$PERIHELION_WORKTREE_ROOT/settings.env"
+mkdir -p "$PERIHELION_WORKTREE_ROOT/build"; echo out > "$PERIHELION_WORKTREE_ROOT/build/out"
+ln -s "$PERIHELION_PROJECT_ROOT" "$PERIHELION_WORKTREE_ROOT/source""#;
+
+#[test]
+fn what_create_left_goes_with_remove() {
+    let f = fixture();
+    f.declare(&format!("{CREATE}\n{CREATE_MORE}"), Some(REMOVE_ALL));
+    f.allow();
+    let thread = f.chat().unwrap();
+    let main = PathBuf::from(thread.worktree_path.clone().unwrap());
+    let root = layout_root(&main).unwrap().to_path_buf();
+    std::fs::write(root.join(".DS_Store"), "finder").unwrap();
+    std::fs::create_dir(root.join("empty")).unwrap();
+    std::fs::write(root.join("build/more"), "built later").unwrap();
+    let kept = f.engine.delete_thread(&thread.id, true).unwrap();
+    assert!(!root.exists(), "{kept:?}");
+    assert!(kept.is_empty(), "{kept:?}");
+    assert!(f.app.join(".git").is_dir(), "the link was not followed");
+}
+
+#[test]
+fn what_changed_since_create_keeps_the_folder() {
+    let f = fixture();
+    f.declare(&format!("{CREATE}\n{CREATE_MORE}"), Some(REMOVE_ALL));
+    f.allow();
+    let thread = f.chat().unwrap();
+    let main = PathBuf::from(thread.worktree_path.clone().unwrap());
+    let root = layout_root(&main).unwrap().to_path_buf();
+    std::fs::write(root.join("settings.env"), "my own secret").unwrap();
+    git(&root.join("build"), &["init", "-q"]);
+
+    let at = perihelion_core::now_ms() + 48 * 60 * 60 * 1000;
+    let held = f.engine.layout_held(&main).unwrap().to_string();
+    assert!(held.contains("build, settings.env"), "{held}");
+    let kept = f.engine.delete_thread(&thread.id, true).unwrap();
+    assert!(kept.contains(&root.join("settings.env")), "{kept:?}");
+    assert!(main.exists() && root.join("settings.env").exists());
+    // Settings → Worktrees says the same, and removes all once it is away.
+    let unused = || {
+        f.engine
+            .plan_cleanup(crate::CleanupScope::Unused, &[], at, &|_| Ok(None))
+            .unwrap()
+    };
+    let plan = unused();
+    assert!(plan.candidates.is_empty(), "{plan:?}");
+    let reason = &plan.report.entries[0].reason;
+    assert!(reason.contains("settings.env"), "{reason}");
+    std::fs::remove_file(root.join("settings.env")).unwrap();
+    std::fs::remove_dir_all(root.join("build")).unwrap();
+    let plan = unused();
+    let mut report = plan.report;
+    for candidate in &plan.candidates {
+        f.engine
+            .remove_candidate(candidate, &[], at, &mut report)
+            .unwrap();
+    }
+    assert!(!root.exists(), "{report:?}");
+}
+
+#[test]
+fn remove_does_not_take_the_commits_only_a_branch_holds() {
+    let f = fixture();
+    let drop_branches = format!(
+        "{REMOVE_ALL}\ngit branch -D \"$PERIHELION_WORKTREE_BRANCH\"\n\
+         for repo in $PERIHELION_WORKTREE_REPOSITORIES; do \
+         git -C \"$repo\" branch -D \"$PERIHELION_WORKTREE_BRANCH\"; done"
+    );
+    // Also when it fails after that, and when it takes the name for itself.
+    let then_take_the_name =
+        format!("{drop_branches}\ngit branch \"$PERIHELION_WORKTREE_BRANCH\" main\nexit 1");
+    for (remove, taken) in [(drop_branches, false), (then_take_the_name, true)] {
+        f.declare(CREATE, Some(&remove));
+        f.allow();
+        let thread = f.chat().unwrap();
+        let main = PathBuf::from(thread.worktree_path.clone().unwrap());
+        let branch = thread.branch.clone().unwrap();
+        git(&main, &["commit", "-q", "--allow-empty", "-m", "only here"]);
+        let tip = git(&main, &["rev-parse", "HEAD"]);
+        f.engine.delete_thread(&thread.id, true).unwrap();
+        let name = if taken { format!("{branch}-2") } else { branch };
+        assert_eq!(git(&f.app, &["rev-parse", &name]), tip);
+        let told = f.engine.take_worktree_warning(&main);
+        match taken {
+            true => assert!(told.unwrap().contains(&name)),
+            false => assert_eq!(told, None),
+        }
+        // A branch whose commits are on main may go.
+        if !taken {
+            let gone = perihelion_git::branch_tip(&f.api, &name).unwrap();
+            assert_eq!(gone, None);
+        }
+    }
 }
 
 #[test]

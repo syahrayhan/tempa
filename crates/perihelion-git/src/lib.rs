@@ -119,8 +119,9 @@ pub use repo::{
     Repo, Worktree, branch_exists, only_on_branch, remote_branch_exists, repair_worktrees,
 };
 pub use safety::{
-    WorktreeSafety, branch_holding_head, git_dir, holds_only_checkout, is_removable, no_local_work,
-    unlock_initializing, unreferenced_commits, worktree_safety,
+    WorktreeSafety, branch_holding_head, branch_is_safe, branch_tip, git_dir, holds_only_checkout,
+    holds_repository, is_removable, keep_branch, no_local_work, unlock_initializing,
+    unreferenced_commits, worktree_safety,
 };
 pub use search::{
     ContentMatches, ContentQuery, LineMatch, MAX_FILES, MAX_MATCHES, PatternError, list_files,

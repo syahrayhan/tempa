@@ -727,7 +727,7 @@ impl Workspace {
             .as_ref()
             .is_some_and(|open| open.thread.id == thread_id);
         cx.spawn_in(window, async move |this, cx| {
-            let (before, note, result) = cx
+            let (before, note, warned, result) = cx
                 .background_spawn(async move {
                     // What an undone archive puts back.
                     let before = engine.store().get_thread(&target).ok().flatten();
@@ -739,7 +739,13 @@ impl Workspace {
                     } else {
                         engine.archive_thread(&target, false).map(|()| Vec::new())
                     };
-                    (before, note, result)
+                    // What the project's `remove` command made the app do.
+                    let warned = before
+                        .as_ref()
+                        .filter(|_| delete)
+                        .and_then(|thread| thread.worktree_path.as_ref())
+                        .and_then(|dir| engine.take_worktree_warning(std::path::Path::new(dir)));
+                    (before, note, warned, result)
                 })
                 .await;
             if let Some(hold) = hold {
@@ -750,8 +756,10 @@ impl Workspace {
                     Ok(kept) => {
                         this.thread_removed(&thread_id, window, cx);
                         // Said here too, for those who turned the question off.
-                        if let Some(text) = sidebar::after_delete(note, &kept) {
-                            this.notice = Some(text.into());
+                        let said = sidebar::after_delete(note, &kept);
+                        let said: Vec<_> = said.into_iter().chain(warned).collect();
+                        if !said.is_empty() {
+                            this.notice = Some(said.join(" ").into());
                         }
                         if delete {
                             this.drop_right_panels(|gone| *gone == thread_id);

@@ -571,13 +571,18 @@ impl Engine {
         // The main worktree first, and nothing after a failure: with it gone,
         // the next message makes it and the linked ones again, while linked
         // ones gone from beside it would not come back.
-        let laid = group
-            .dirs
-            .first()
-            .is_some_and(|main| self.run_layout_remove(main));
+        let main = group.dirs.first();
+        let laid = match main.map(|main| self.run_layout_remove(main)) {
+            Some(Err(error)) => {
+                report.add(kept(&group, &facts, error.to_string()));
+                return Ok(());
+            }
+            ran => matches!(ran, Some(Ok(true))),
+        };
+        let mut told = main.and_then(|main| self.take_worktree_warning(main));
         for (dir, bytes) in group.dirs.iter().zip(sizes) {
             // The project's own command may have taken it away already.
-            let entry = if laid && dir.symlink_metadata().is_err() {
+            let mut entry = if laid && dir.symlink_metadata().is_err() {
                 CleanupEntry {
                     path: dir.clone(),
                     thread_title: title.clone(),
@@ -588,6 +593,9 @@ impl Engine {
             } else {
                 remove(dir, bytes, &facts.owners, wanted.rule, title.clone())
             };
+            if let Some(told) = told.take() {
+                entry.reason = format!("{} {told}", entry.reason);
+            }
             let failed = entry.outcome == CleanupOutcome::Failed;
             if let Some(root) = crate::layout::layout_root(dir) {
                 // Only when empty.
@@ -869,6 +877,10 @@ impl Engine {
             || using.iter().any(|t| now - t.updated_at < GRACE_MS)
         {
             return Err("It was used in the last hour.".to_owned());
+        }
+        // Before a checkout goes: what holds the folder keeps all of it.
+        if let Some(held) = self.layout_held(&group.dirs[0]) {
+            return Err(held.to_string());
         }
         if is_leftover(group, &facts.owners) {
             return Ok(());

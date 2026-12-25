@@ -39,6 +39,18 @@ pub enum Error {
          above the composer, then send again."
     )]
     LayoutNotAllowed,
+    /// Something beside the checkouts keeps the project's `remove` from
+    /// taking the chat's folder.
+    #[error(
+        "The project's remove command has not run, because {} also holds {}. Move that away, \
+         then remove the worktree again.",
+        .root.display(),
+        .names.join(", ")
+    )]
+    FolderHeld {
+        root: std::path::PathBuf,
+        names: Vec<String>,
+    },
     /// The request cannot be served in the current state.
     #[error("{0}")]
     Invalid(String),

@@ -416,12 +416,23 @@ impl Engine {
             && !self.shares_worktree(&thread)?
         {
             let main = Path::new(main);
+            let mut held = None;
             if self.is_made_worktree(main)
                 && let Err(error) = self.remove_main_worktree(&thread, main)
             {
                 log::warn!("kept worktree {}: {error}", main.display());
+                if let Error::FolderHeld { root, names } = error {
+                    held = Some((root, names));
+                }
             }
-            self.remove_linked_worktrees(&thread.project_id, main);
+            match held {
+                // The whole folder stays, so that `remove` can run later.
+                Some((root, names)) => {
+                    kept.extend(names.iter().map(|name| root.join(name)));
+                    kept.push(root);
+                }
+                None => self.remove_linked_worktrees(&thread.project_id, main),
+            }
             kept.extend(self.made_thread_worktrees(&thread)?);
         }
         self.inner.store.delete_thread(thread_id)?;
@@ -478,7 +489,7 @@ impl Engine {
     /// Removes `thread`'s worktree `main`, or fails when it holds something
     /// that exists only there.
     pub(crate) fn remove_main_worktree(&self, thread: &Thread, main: &Path) -> Result<()> {
-        self.run_layout_remove(main);
+        self.run_layout_remove(main)?;
         if !main.exists() {
             return Ok(());
         }
