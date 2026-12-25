@@ -4,66 +4,6 @@
 use super::*;
 
 impl Workspace {
-    /// Whether rewinding to the user message `item_id` would also take out
-    /// later turns, which is worth a confirmation.
-    pub(super) fn rewind_drops_later_turns(open: &OpenThread, item_id: &ItemId) -> bool {
-        let Some(ordinal) = open
-            .items
-            .iter()
-            .find(|item| item.id == *item_id)
-            .map(|item| item.run_ordinal)
-        else {
-            return false;
-        };
-        open.items.iter().any(|item| item.run_ordinal > ordinal)
-    }
-
-    /// Asks before a rewind that loses later turns or touches files, then
-    /// rewinds.
-    pub(super) fn ask_rewind(
-        owner: &WeakEntity<Self>,
-        item_id: ItemId,
-        restore_files: bool,
-        drops_later: bool,
-        window: &mut Window,
-        cx: &mut App,
-    ) {
-        if !restore_files && !drops_later {
-            let _ = owner.update(cx, |this, cx| this.rewind_to(&item_id, false, window, cx));
-            return;
-        }
-        let owner = owner.clone();
-        crate::motion::alert(window, cx, move |alert, _, _| {
-            let owner = owner.clone();
-            let item_id = item_id.clone();
-            let alert = if restore_files {
-                alert
-                    .title("Rewind chat and files?")
-                    .description(
-                        "This message and everything after it leave the thread, and the \
-                         working tree goes back to how it was before the message. Files \
-                         changed since then are overwritten or deleted.",
-                    )
-                    .ok_text("Rewind both")
-                    .ok_variant(ButtonVariant::Danger)
-            } else {
-                alert
-                    .title("Edit from here?")
-                    .description(
-                        "This message and everything after it leave the thread, and the \
-                         message goes back in the box to edit. Files stay as they are.",
-                    )
-                    .ok_text("Edit from here")
-            };
-            alert.confirm().on_ok(move |_, window, cx| {
-                let _ = owner.update(cx, |this, cx| {
-                    this.rewind_to(&item_id, restore_files, window, cx)
-                });
-                true
-            })
-        });
-    }
-
     /// Rewinds the open thread to just before `item_id` and puts that message
     /// back in the composer.
     pub(super) fn rewind_to(

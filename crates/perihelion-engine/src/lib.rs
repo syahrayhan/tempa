@@ -54,6 +54,7 @@ mod error;
 mod file_copy;
 mod file_link;
 pub mod file_log;
+mod file_rewind;
 mod fork;
 mod history_import;
 mod history_swipe;

@@ -144,3 +144,30 @@ fn a_turn_counts_as_changed_only_when_it_touched_files() {
     driver.turn(&thread, &fx.a, "only talk");
     assert!(!fx.engine.last_turn_changed(&thread.id, 2).unwrap());
 }
+
+#[test]
+fn files_are_only_reverted_in_a_worktree_no_other_chat_uses() {
+    let fx = Fixture::new();
+    let mut driver = fx.driver();
+    let own = fx.thread("Own worktree", Isolation::Worktree);
+    driver.turn(&own, &fx.a, "only request");
+    let sent = |thread: &perihelion_core::Thread| {
+        let view = fx.engine.thread_view(&thread.id).unwrap();
+        of_kind(&view.items, ItemKind::UserMessage)[0].id.clone()
+    };
+    let blocker = |thread: &perihelion_core::Thread| {
+        fx.engine
+            .file_rewind_blocker(&thread.id, &sent(thread))
+            .unwrap()
+    };
+    assert_eq!(blocker(&own), None);
+
+    let local = fx.thread("Project folder", Isolation::ProjectRoot);
+    driver.turn(&local, &fx.a, "only request");
+    assert!(blocker(&local).unwrap().contains("worktree of its own"));
+
+    // A fork works in the same folder as the chat it came from.
+    let fork = fx.engine.fork_thread(&own.id, None, "Fork").unwrap();
+    assert_eq!(fork.worktree_path, own.worktree_path);
+    assert!(blocker(&own).unwrap().contains("another chat"));
+}

@@ -163,20 +163,7 @@ impl Workspace {
             && open.running.is_none()
             && !self.preparing.contains(&open.thread.id);
         let actions = {
-            let owner = cx.entity().downgrade();
-            let drops_later = Self::rewind_drops_later_turns(open, &item.id);
-            let rewind = |id: &str, icon, label: &'static str, tooltip: &'static str, files| {
-                let (owner, item) = (owner.clone(), item.id.clone());
-                Button::new(element_id(id))
-                    .ghost()
-                    .xsmall()
-                    .icon(icon)
-                    .accessibility_label(label)
-                    .tooltip(tooltip)
-                    .on_click(move |_, window, cx| {
-                        Self::ask_rewind(&owner, item.clone(), files, drops_later, window, cx)
-                    })
-            };
+            let edited = item.id.clone();
             revealed(group.clone(), window, cx)
                 .gap_0p5()
                 .child(
@@ -186,21 +173,17 @@ impl Workspace {
                         .child(local_clock(item.created_at)),
                 )
                 .when(rewindable, |this| {
-                    this.child(rewind(
-                        "edit-from-here",
-                        IconName::Pencil,
-                        "Edit from here",
-                        "Take this message and everything after it out of the thread and edit \
-                         it. Files stay as they are.",
-                        false,
-                    ))
-                    .child(rewind(
-                        "rewind-files",
-                        IconName::Undo2,
-                        "Rewind chat and files",
-                        "Rewind the thread and put the files back to before this message",
-                        true,
-                    ))
+                    this.child(
+                        Button::new(element_id("edit-from-here"))
+                            .ghost()
+                            .xsmall()
+                            .icon(IconName::Pencil)
+                            .accessibility_label("Edit from here")
+                            .tooltip("Edit from here")
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.edit_from_here(edited.clone(), window, cx)
+                            })),
+                    )
                 })
                 .children(self.reply_action(item, cx))
                 .child(

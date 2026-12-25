@@ -77,20 +77,19 @@ impl Engine {
         // Files first: when the restore fails, nothing else has changed.
         let mut files_restored = false;
         if restore_files && self.is_repo(&thread) {
+            if self.folder_peers(&thread)?.iter().any(|other| {
+                matches!(
+                    other.status,
+                    ThreadStatus::Running | ThreadStatus::NeedsApproval
+                )
+            }) {
+                return Err(Error::Invalid(
+                    "another chat is working in this folder; stop it before reverting files"
+                        .to_owned(),
+                ));
+            }
             let workdir = self.workdir(&thread)?;
-            let label = run_checkpoint_label(&thread.id, ordinal);
-            let unmoved = store
-                .get_setting(&crate::workspace_folder::moved_key(&thread.id))?
-                .is_none();
-            let checkpoint = perihelion_git::list_checkpoints(&workdir)
-                .map_err(|error| Error::Invalid(format!("could not read checkpoints: {error}")))?
-                .into_iter()
-                // One taken in another folder would overwrite this one with it.
-                .filter(|checkpoint| {
-                    checkpoint.label == label && checkpoint.taken_in(&workdir).unwrap_or(unmoved)
-                })
-                .max_by_key(|checkpoint| checkpoint.created_at_ms);
-            if let Some(checkpoint) = checkpoint {
+            if let Some(checkpoint) = self.run_checkpoint(&thread, &workdir, ordinal)? {
                 perihelion_git::restore_checkpoint(&workdir, &checkpoint.id).map_err(|error| {
                     Error::Invalid(format!("could not restore the files: {error}"))
                 })?;

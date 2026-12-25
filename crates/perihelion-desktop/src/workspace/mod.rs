@@ -760,6 +760,7 @@ pub use devices::stop_devices_on_quit;
 mod discover;
 mod drafts;
 mod drag;
+mod edit_from_here;
 mod file_links;
 mod file_tabs;
 mod focus;
