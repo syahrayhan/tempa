@@ -251,13 +251,25 @@ pub(super) fn change(site: &Site<'_>, key: &str, action: &TrackerAction) -> Resu
             let comment = comment_body(body, service_desk, *reply_to_customer);
             site.call("POST", &format!("{path}/comment"), Some(&comment))
         }
-        TrackerAction::Edit { title, body } => {
-            let mut fields = json!({ "summary": title });
-            if let Some(body) = body {
-                fields["description"] = match body.trim().is_empty() {
+        TrackerAction::Edit {
+            title,
+            body,
+            was_title,
+            was_body,
+        } => {
+            let mut fields = serde_json::Map::new();
+            if title != was_title {
+                fields.insert("summary".to_owned(), json!(title));
+            }
+            if let Some(body) = body.as_ref().filter(|body| *body != was_body) {
+                let document = match body.trim().is_empty() {
                     true => Value::Null,
                     false => adf::from_markdown(body),
                 };
+                fields.insert("description".to_owned(), document);
+            }
+            if fields.is_empty() {
+                return Ok(());
             }
             site.call("PUT", &path, Some(&json!({ "fields": fields })))
         }

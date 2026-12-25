@@ -348,3 +348,60 @@ fn a_pasted_address_links_and_starts_a_chat() {
     assert_eq!(prompt.matches("</issue>").count(), 1, "{prompt}");
     assert_eq!(f.engine.linked_items(&thread.id).unwrap().len(), 1);
 }
+
+#[test]
+fn an_edit_never_overwrites_a_newer_one() {
+    let f = fixture();
+    let description = |text: &str| {
+        json!({"version":1,"type":"doc","content":[{"type":"paragraph","content":[
+            {"type":"text","text":text}]}]})
+    };
+    let read = |title: &str, body: serde_json::Value| {
+        [
+            ok(
+                json!({"key":"OPS-3","fields":{"summary":title,"description":body,
+                "status":{"name":"Open","statusCategory":{"key":"new"}}}}),
+            ),
+            ok(json!({"comments":[]})),
+        ]
+    };
+    let table = json!({"version":1,"type":"doc","content":[{"type":"table","content":[
+        {"type":"paragraph","content":[{"type":"text","text":"It jams."}]}]}]});
+    let mut replies = vec![ok(json!({"accountId":"a1","displayName":"Kim"}))];
+    replies.extend(read("Printer, floor 2", description("It jams.")));
+    replies.extend(read("Printer", description("It smokes.")));
+    replies.extend(read("Printer", table));
+    replies.extend(read("Printer", description("It jams.")));
+    replies.push(("204 No Content", String::new(), String::new()));
+    let requests = fake(replies);
+    let credential = TrackerCredential {
+        token: "jira-secret".into(),
+        site: "acme".into(),
+        email: "kim@example.com".into(),
+    };
+    let account = f
+        .engine
+        .connect_tracker(TrackerKind::Jira, &credential, None)
+        .unwrap();
+    let edit = TrackerAction::Edit {
+        title: "Printer jams".into(),
+        body: Some("It jams.".into()),
+        was_title: "Printer".into(),
+        was_body: "It jams.".into(),
+    };
+    let save = || {
+        f.engine
+            .change_tracker_issue(&account.id, "OPS-3", &edit)
+            .map_err(|error| error.to_string())
+    };
+    // Another title, another description, then formatting that can't be written back.
+    for why in ["was changed", "was changed", "formatting"] {
+        let error = save().unwrap_err();
+        assert!(error.contains(why), "{error}");
+    }
+    save().unwrap();
+    let requests = requests.lock().unwrap();
+    let writes: Vec<&String> = requests.iter().filter(|r| !r.starts_with("GET ")).collect();
+    assert_eq!(writes.len(), 1);
+    assert!(writes[0].ends_with(r#"{"fields":{"summary":"Printer jams"}}"#));
+}

@@ -231,12 +231,23 @@ pub(super) fn change(key: &str, issue: &str, action: &TrackerAction) -> Result<(
             )?;
             applied(&data, "commentCreate")
         }
-        TrackerAction::Edit { title, body } => {
-            let mut input = json!({ "title": title });
-            if let Some(body) = body {
-                input["description"] = json!(body);
+        TrackerAction::Edit {
+            title,
+            body,
+            was_title,
+            was_body,
+        } => {
+            let mut input = serde_json::Map::new();
+            if title != was_title {
+                input.insert("title".to_owned(), json!(title));
             }
-            update(input)
+            if let Some(body) = body.as_ref().filter(|body| *body != was_body) {
+                input.insert("description".to_owned(), json!(body));
+            }
+            if input.is_empty() {
+                return Ok(());
+            }
+            update(Value::Object(input))
         }
         TrackerAction::SetState(state) => update(json!({ "stateId": state })),
     }

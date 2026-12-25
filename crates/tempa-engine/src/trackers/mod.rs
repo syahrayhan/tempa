@@ -152,8 +152,15 @@ pub enum TrackerAction {
         body: String,
         reply_to_customer: bool,
     },
-    /// `None` leaves the description as it is.
-    Edit { title: String, body: Option<String> },
+    /// `None` leaves the description as it is. `was_title` and `was_body` are what the
+    /// edit started from: it is refused when the tracker holds something else by now,
+    /// and only what differs from them is sent.
+    Edit {
+        title: String,
+        body: Option<String>,
+        was_title: String,
+        was_body: String,
+    },
     /// The id of a [`TrackerState`].
     SetState(String),
 }
@@ -492,6 +499,30 @@ impl Engine {
         })
     }
 
+    /// Reads issue `key` again and refuses an edit that would overwrite a newer one.
+    fn check_tracker_edit(&self, account: &str, key: &str, action: &TrackerAction) -> Result<()> {
+        let TrackerAction::Edit {
+            body,
+            was_title,
+            was_body,
+            ..
+        } = action
+        else {
+            return Ok(());
+        };
+        let now = self.tracker_issue(account, key)?;
+        let why = if now.info.title != *was_title || now.body != *was_body {
+            "This issue was changed since you started editing"
+        } else if body.is_some() && !now.body_editable {
+            "The description now has formatting Tempa can't write back"
+        } else {
+            return Ok(());
+        };
+        Err(invalid(format!(
+            "{why}, so nothing was saved. Copy what you want to keep, then Cancel and Edit again."
+        )))
+    }
+
     /// Applies `action` to issue `key`. Never retried.
     pub fn change_tracker_issue(
         &self,
@@ -509,6 +540,7 @@ impl Engine {
             }
             _ => {}
         }
+        self.check_tracker_edit(account, &key, action)?;
         self.with_tracker(account, |account, secret| match account.kind {
             TrackerKind::Linear => linear::change(secret, &key, action),
             TrackerKind::Jira => jira::change(&site_of(account, secret), &key, action),

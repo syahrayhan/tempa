@@ -13,8 +13,8 @@ use gpui_kit::component::{
     v_flex,
 };
 use gpui_kit::{
-    Anchor, AnyElement, App, AppContext as _, Context, Entity, InteractiveElement as _,
-    IntoElement, ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _,
+    Anchor, AnyElement, App, AppContext as _, Context, Entity, EntityId,
+    InteractiveElement as _, IntoElement, ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _,
     Task, Window, div, prelude::FluentBuilder as _, px,
 };
 use tempa_core::ProjectId;
@@ -36,6 +36,17 @@ pub(super) struct Tracked {
     pub(super) panes: Vec<Pane>,
 }
 
+/// The boxes of an issue being edited.
+#[derive(Clone)]
+struct Editing {
+    title: Entity<InputState>,
+    /// `None` when the description can't be written back.
+    body: Option<Entity<TextareaState>>,
+    /// What the tracker held when the edit started.
+    was_title: String,
+    was_body: String,
+}
+
 pub(super) struct Pane {
     account: String,
     key: String,
@@ -43,8 +54,7 @@ pub(super) struct Pane {
     pub(super) detail: Option<TrackerIssueDetail>,
     error: Option<SharedString>,
     pub(super) comment: Entity<TextareaState>,
-    /// The title box, and the description box when the description can be written back.
-    editing: Option<(Entity<InputState>, Option<Entity<TextareaState>>)>,
+    editing: Option<Editing>,
     /// A service desk comment goes to the customer instead of staying internal.
     reply_to_customer: bool,
     busy: bool,
@@ -67,13 +77,12 @@ impl Pane {
     pub(super) fn has_unsaved_text(&self, cx: &App) -> bool {
         let typed = !self.posted && !self.comment.read(cx).value().trim().is_empty();
         typed
-            || self.editing.as_ref().is_some_and(|(title, body)| {
-                self.detail.as_ref().is_some_and(|detail| {
-                    *title.read(cx).value() != detail.info.title
-                        || body
-                            .as_ref()
-                            .is_some_and(|body| *body.read(cx).value() != detail.body)
-                })
+            || self.editing.as_ref().is_some_and(|editing| {
+                *editing.title.read(cx).value() != editing.was_title
+                    || editing
+                        .body
+                        .as_ref()
+                        .is_some_and(|body| *body.read(cx).value() != editing.was_body)
             })
     }
 }
@@ -165,36 +174,57 @@ impl PrView {
                 })
                 .await;
             let _ = this.update(cx, move |this, cx| {
-                let done = changed.is_ok() && action.is_some();
-                let mut panes = this.tracked.panes.iter_mut();
-                let Some(pane) = panes.find(|pane| pane.comment.entity_id() == of) else {
-                    return;
-                };
-                pane.busy = false;
-                match detail {
-                    Ok(detail) => pane.detail = Some(detail),
-                    Err(error) => pane.error = Some(error.to_string().into()),
-                }
-                if let Err(error) = changed {
-                    // What was typed stays in its box.
-                    pane.error = Some(error.to_string().into());
-                }
-                if done {
-                    match action {
-                        Some(TrackerAction::Edit { .. }) => pane.editing = None,
-                        Some(TrackerAction::Comment { .. }) => {
-                            pane.posted = true;
-                            // The next comment is internal again.
-                            pane.reply_to_customer = false;
-                        }
-                        _ => {}
-                    }
-                    // The list may show the old title or state.
-                    this.load_issues(cx);
-                }
-                cx.notify();
+                let changed = changed.map_err(|error| error.to_string());
+                let detail = detail.map_err(|error| error.to_string());
+                this.tracker_answered(of, action, changed, detail, cx);
             });
         });
+        cx.notify();
+    }
+
+    /// Takes in what came of `action` and the read after it, for the pane whose
+    /// comment box is `of`.
+    fn tracker_answered(
+        &mut self,
+        of: EntityId,
+        action: Option<TrackerAction>,
+        changed: Result<(), String>,
+        detail: Result<TrackerIssueDetail, String>,
+        cx: &mut Context<Self>,
+    ) {
+        let done = changed.is_ok() && action.is_some();
+        let mut panes = self.tracked.panes.iter_mut();
+        let Some(pane) = panes.find(|pane| pane.comment.entity_id() == of) else {
+            return;
+        };
+        pane.busy = false;
+        match detail {
+            Ok(detail) => pane.detail = Some(detail),
+            Err(error) => {
+                // What was read before the edit is not what the next one starts from.
+                if done && matches!(action, Some(TrackerAction::Edit { .. })) {
+                    pane.detail = None;
+                }
+                pane.error = Some(error.into());
+            }
+        }
+        if let Err(error) = changed {
+            // What was typed stays in its box.
+            pane.error = Some(error.into());
+        }
+        if done {
+            match action {
+                Some(TrackerAction::Edit { .. }) => pane.editing = None,
+                Some(TrackerAction::Comment { .. }) => {
+                    pane.posted = true;
+                    // The next comment is internal again.
+                    pane.reply_to_customer = false;
+                }
+                _ => {}
+            }
+            // The list may show the old title or state.
+            self.load_issues(cx);
+        }
         cx.notify();
     }
 
@@ -211,7 +241,12 @@ impl PrView {
             text.update(cx, |state, cx| state.set_value(body, window, cx));
             text
         });
-        pane.editing = Some((name, text));
+        pane.editing = Some(Editing {
+            title: name,
+            body: text,
+            was_title: detail.info.title.clone(),
+            was_body: detail.body.clone(),
+        });
         cx.notify();
     }
 
@@ -363,7 +398,14 @@ impl PrView {
                 ),
             );
         }
-        if let Some((name, text)) = editing {
+        if let Some(Editing {
+            title: name,
+            body: text,
+            was_title,
+            was_body,
+        }) = editing
+        {
+            let newer = detail.body != was_body;
             column = column.child(Input::new(&name).id("tracker-title"));
             column = match &text {
                 Some(text) => column.child(Textarea::new(text)),
@@ -384,7 +426,12 @@ impl PrView {
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 let title = name.read(cx).value().to_string();
                                 let body = text.as_ref().map(|t| t.read(cx).value().to_string());
-                                let edit = TrackerAction::Edit { title, body };
+                                let edit = TrackerAction::Edit {
+                                    title,
+                                    body,
+                                    was_title: was_title.clone(),
+                                    was_body: was_body.clone(),
+                                };
                                 this.change_tracker_issue(Some(edit), cx);
                             })),
                     )
@@ -402,6 +449,13 @@ impl PrView {
                             })),
                     ),
             );
+            // Changed by someone else: shown under the boxes, which keep what was typed.
+            if newer {
+                let now = format!("Description now in {}:", info.kind.name());
+                column = column
+                    .child(div().text_xs().text_color(muted).child(now))
+                    .child(self.markdown(format!("tracker:{key}"), &detail.body, cx));
+            }
         } else if !detail.body.trim().is_empty() {
             column = column.child(self.markdown(format!("tracker:{key}"), &detail.body, cx));
         }
@@ -570,7 +624,7 @@ mod tests {
     use super::super::PrLayout;
     use super::super::tests::open;
     use gpui_kit::{AppContext as _, TestAppContext, test::TestWindowExt as _};
-    use tempa_engine::{TrackerIssue, TrackerIssueDetail, TrackerKind, TrackerState};
+    use tempa_engine::{TrackerAction, TrackerIssue, TrackerIssueDetail, TrackerKind, TrackerState};
 
     #[gpui_kit::test]
     fn a_tracker_issue_draws_its_row_and_pane(cx: &mut TestAppContext) {
@@ -619,6 +673,56 @@ mod tests {
             ] {
                 assert!(window.try_find(id).is_some(), "{id}");
             }
+        })
+        .unwrap();
+    }
+
+    fn read(body: &str) -> TrackerIssueDetail {
+        let info = TrackerIssue {
+            kind: TrackerKind::Jira,
+            account: "a".into(),
+            key: "OPS-3".into(),
+            title: "Printer".into(),
+            url: "https://acme.atlassian.net/browse/OPS-3".into(),
+            labels: Vec::new(),
+            state: "Open".into(),
+            closed: false,
+        };
+        TrackerIssueDetail {
+            info,
+            body: body.into(),
+            body_editable: true,
+            author: "Kim".into(),
+            comments: Vec::new(),
+            states: Vec::new(),
+            linked_prs: Vec::new(),
+            internal_notes: false,
+        }
+    }
+
+    #[gpui_kit::test]
+    fn an_edit_never_starts_from_what_was_read_before_it(cx: &mut TestAppContext) {
+        let (view, window, _data) = open(cx);
+        cx.update_window(window.into(), |_, window, app| {
+            view.update(app, |view, cx| {
+                view.show_tracker_issue("a".into(), "OPS-3".into(), window, cx);
+                view.shown_tracker_pane().unwrap().detail = Some(read("old"));
+                view.start_tracker_edit(window, cx);
+                let pane = view.shown_tracker_pane().unwrap();
+                let of = pane.comment.entity_id();
+                let edit = TrackerAction::Edit {
+                    title: "Printer".into(),
+                    body: Some("new".into()),
+                    was_title: "Printer".into(),
+                    was_body: "old".into(),
+                };
+                let lost = Err("offline".into());
+                view.tracker_answered(of, Some(edit), Ok(()), lost, cx);
+                view.start_tracker_edit(window, cx);
+                let pane = view.shown_tracker_pane().unwrap();
+                assert!(pane.detail.is_none());
+                assert!(pane.editing.as_ref().is_none_or(|editing| editing.was_body != "old"));
+            });
         })
         .unwrap();
     }
