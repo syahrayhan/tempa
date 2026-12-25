@@ -34,9 +34,17 @@ impl Engine {
         let account = self.tracker_account(account)?;
         let key = self.tracker_key(&account)?;
         check_scope_key(scope)?;
+        // Whatever fails before the create request is a plain refusal: nothing was filed.
         let made = match account.kind {
-            TrackerKind::Linear => linear::create(&key, scope, issue),
-            TrackerKind::Jira => jira::create(&site_of(&account, &key), scope, issue),
+            TrackerKind::Linear => {
+                let variables = linear::new_issue(&key, scope, issue).map_err(invalid)?;
+                linear::create(&key, &variables)
+            }
+            TrackerKind::Jira => {
+                let site = site_of(&account, &key);
+                let body = jira::new_issue(&site, scope, issue).map_err(invalid)?;
+                jira::create(&site, &body)
+            }
         };
         let (key, url) = made.map_err(|refused| filing_failed(account.kind.name(), refused))?;
         Ok(CreatedIssue { key, url })

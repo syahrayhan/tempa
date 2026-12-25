@@ -85,8 +85,12 @@ pub(super) fn choices(key: &str, scope: &str) -> Result<IssueChoices, String> {
     })
 }
 
-/// The mutation's variables, or why nothing can be filed.
-fn new_issue(team: &Team, issue: &NewIssue) -> Result<Value, String> {
+/// The mutation's variables for `issue` in the team `scope`, or why nothing can be filed.
+pub(super) fn new_issue(key: &str, scope: &str, issue: &NewIssue) -> Result<Value, String> {
+    variables(&team(key, scope)?, issue)
+}
+
+fn variables(team: &Team, issue: &NewIssue) -> Result<Value, String> {
     let labels = issue
         .labels
         .iter()
@@ -122,12 +126,7 @@ fn new_issue(team: &Team, issue: &NewIssue) -> Result<Value, String> {
 }
 
 /// The key and address of the filed issue.
-pub(super) fn create(
-    key: &str,
-    scope: &str,
-    issue: &NewIssue,
-) -> Result<(String, String), Refused> {
-    let variables = new_issue(&team(key, scope)?, issue)?;
+pub(super) fn create(key: &str, variables: &Value) -> Result<(String, String), Refused> {
     let body = json!({
         "query": "mutation($input: IssueCreateInput!) { issueCreate(input: $input) { success issue { identifier url } } }",
         "variables": variables,

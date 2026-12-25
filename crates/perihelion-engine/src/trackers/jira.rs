@@ -141,18 +141,14 @@ fn account_id(site: &Site<'_>, project: &str, named: &str) -> Result<String, Str
         .ok_or_else(|| format!("\"{named}\" cannot be assigned issues in this Jira project."))
 }
 
-/// The key and address of the filed issue.
-pub(super) fn create(
-    site: &Site<'_>,
-    project: &str,
-    issue: &NewIssue,
-) -> Result<(String, String), Refused> {
+/// The create request's body for `issue`, or why nothing can be filed.
+pub(super) fn new_issue(site: &Site<'_>, project: &str, issue: &NewIssue) -> Result<Value, String> {
     let labels: Vec<&str> = issue.labels.iter().map(|label| label.trim()).collect();
     if let Some(label) = labels.iter().find(|l| l.contains(char::is_whitespace)) {
-        return Err(format!("A Jira label has no spaces: \"{label}\".").into());
+        return Err(format!("A Jira label has no spaces: \"{label}\"."));
     }
     if issue.assignees.len() > 1 {
-        return Err("A Jira issue has one assignee at most.".to_owned().into());
+        return Err("A Jira issue has one assignee at most.".to_owned());
     }
     let types = site.get(&format!(
         "/rest/api/3/issue/createmeta/{project}/issuetypes"
@@ -180,11 +176,12 @@ pub(super) fn create(
     if let Some(named) = issue.assignees.first() {
         fields["assignee"] = json!({ "accountId": account_id(site, project, named)? });
     }
-    let made = site.request(
-        "POST",
-        "/rest/api/3/issue",
-        Some(&json!({ "fields": fields })),
-    )?;
+    Ok(json!({ "fields": fields }))
+}
+
+/// The key and address of the filed issue.
+pub(super) fn create(site: &Site<'_>, body: &Value) -> Result<(String, String), Refused> {
+    let made = site.request("POST", "/rest/api/3/issue", Some(body))?;
     match text(&made, "key") {
         key if !key.is_empty() => {
             let url = format!("https://{}/browse/{key}", site.site);

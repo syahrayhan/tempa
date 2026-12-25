@@ -582,3 +582,65 @@ fn a_reaction_is_added_or_taken_back_on_this_issue_only() {
     assert!(requests[4].contains("\"id\":\"r1\""), "{}", requests[4]);
     assert_eq!(requests.len(), 6);
 }
+
+#[test]
+fn a_refusal_before_the_create_request_is_not_an_unknown_outcome() {
+    let gateway = || ("502 Bad Gateway", String::new(), "{}".to_owned());
+    let team = ok(json!({"data":{
+        "teams":{"nodes":[{"id":"t1","labels":{"nodes":[]},"members":{"nodes":[]}}]},
+        "issueLabels":{"nodes":[]}}}));
+    let issue = |label: &str| NewIssue {
+        title: "Broken".into(),
+        labels: vec![label.into()],
+        ..NewIssue::default()
+    };
+    let jira_viewer = ok(json!({"accountId":"a1","displayName":"Kim"}));
+    for (kind, credential, replies, label, said) in [
+        (
+            TrackerKind::Linear,
+            key_only(KEY),
+            vec![viewer("u1"), team],
+            "nope",
+            "no label named",
+        ),
+        (
+            TrackerKind::Linear,
+            key_only(KEY),
+            vec![viewer("u1"), gateway()],
+            "bug",
+            "",
+        ),
+        (
+            TrackerKind::Jira,
+            jira_credential(),
+            vec![jira_viewer.clone()],
+            "two words",
+            "no spaces",
+        ),
+        (
+            TrackerKind::Jira,
+            jira_credential(),
+            vec![jira_viewer, gateway()],
+            "bug",
+            "",
+        ),
+    ] {
+        let f = fixture();
+        fake(replies);
+        let account = f
+            .engine
+            .connect_tracker(kind, &credential, None)
+            .unwrap()
+            .id;
+        f.engine
+            .bind_tracker(&f.project, &account, vec!["ENG".into()])
+            .unwrap();
+        let refused = f
+            .engine
+            .create_tracker_issue(&account, "ENG", &issue(label))
+            .unwrap_err()
+            .to_string();
+        assert!(refused.contains(said), "{refused}");
+        assert!(!refused.contains("couldn't tell whether"), "{refused}");
+    }
+}
