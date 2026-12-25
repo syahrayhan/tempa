@@ -98,6 +98,8 @@ fn command_of(language: &str, code: &str, text: &str) -> Option<String> {
     // more once other scripts are common in commands.
     if !SHELLS.contains(&language)
         || line.len() > LONGEST
+        // `^old^new` runs the command before it, changed.
+        || line.starts_with('^')
         || !line.bytes().all(|byte| (b' '..=b'~').contains(&byte))
         || !has_block(text, line)
     {
@@ -244,10 +246,16 @@ impl Element for FullWidth {
 
 impl Workspace {
     /// For the code blocks of the open chat's replies.
-    pub(super) fn command_runner(cx: &mut Context<Self>) -> RunCommand {
+    pub(super) fn command_runner(chat: &ThreadId, cx: &mut Context<Self>) -> RunCommand {
         let this = cx.weak_entity();
+        let chat = chat.clone();
         Arc::new(move |command, window, cx| {
-            let _ = this.update(cx, |this, cx| this.run_command(command, window, cx));
+            let _ = this.update(cx, |this, cx| {
+                // Not in the folder of a chat that opened since this was drawn.
+                if (this.open.as_ref()).is_some_and(|open| open.thread.id == chat) {
+                    this.run_command(command, window, cx);
+                }
+            });
         })
     }
 
@@ -312,6 +320,7 @@ mod tests {
             "echo `date",
             "cat <<EOF",
             "sudo !!",
+            "^old^new",
             "git commit -m \"Ship it!\"",
             "git commit -m \"$(echo \"fix # 12\")\"",
             "rm -f (#i)readme*",
