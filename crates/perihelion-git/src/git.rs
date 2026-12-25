@@ -535,7 +535,7 @@ pub(crate) fn head_sha(dir: &Path) -> Result<Option<String>> {
 /// The branch checked out in `dir`; `None` on a detached `HEAD`.
 ///
 /// Read as the full ref: a tag of the branch's name makes git's short form `heads/name`.
-pub(crate) fn head_branch(dir: &Path) -> Result<Option<String>> {
+pub fn head_branch(dir: &Path) -> Result<Option<String>> {
     let out = Git::new(dir, ["symbolic-ref", "--quiet", "HEAD"])
         .allow_exit(1)
         .run()?;

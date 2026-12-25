@@ -205,6 +205,8 @@ struct Live {
     tool_changes: HashMap<String, perihelion_engine::ToolChange>,
     /// What each tool call this turn is about, for permission rules.
     tool_subjects: HashMap<String, perihelion_engine::RequestSubject>,
+    /// The request a hook was found for, and the card's lines naming it.
+    push_hook: Option<(String, Vec<SharedString>)>,
     /// The directory the agent works in.
     workdir: PathBuf,
     /// What the adapter stated about MCP calls and approvals this turn, keyed
@@ -241,6 +243,12 @@ impl Live {
             options.push((ALWAYS_ALLOW.into(), "Always allow in this project".into()));
         }
         Some(Permission {
+            hook: self
+                .push_hook
+                .as_ref()
+                .filter(|(request, _)| *request == pending.request_id)
+                .map(|(_, rows)| rows.clone())
+                .unwrap_or_default(),
             request_id: pending.request_id.clone(),
             title: pending.title.clone().into(),
             options,
@@ -272,6 +280,8 @@ struct Permission {
     request_id: String,
     title: SharedString,
     options: Vec<(String, SharedString)>,
+    /// What a push would run, see [`push_hooks`].
+    hook: Vec<SharedString>,
 }
 
 /// The thread shown in the main area.
@@ -808,6 +818,7 @@ pub(crate) mod project_overrides;
 mod prompt_history;
 mod publish_repository;
 mod pull_mentions;
+mod push_hooks;
 mod queue;
 mod read_aloud;
 mod recent_threads;

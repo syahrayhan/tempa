@@ -414,6 +414,7 @@ while IFS= read -r more; do exit 1; done"#;
                         mcp: Default::default(),
                         tool_changes: Default::default(),
                         tool_subjects: Default::default(),
+                        push_hook: None,
                         workdir: project_dir.path().into(),
                         session_config: None,
                         mode: Default::default(),

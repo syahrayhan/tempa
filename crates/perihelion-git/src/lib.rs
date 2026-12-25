@@ -36,6 +36,7 @@ mod pr_diff;
 mod pr_review;
 mod pr_stack;
 mod publish;
+mod push_hooks;
 mod reactions;
 mod repo;
 mod safety;
@@ -73,6 +74,7 @@ pub use commit::{
 };
 pub use error::{Error, Result};
 pub use feedback::{FeedbackItem, FeedbackKind, parse_github_feedback, pr_feedback};
+pub use git::head_branch;
 pub use git::{cancellable, ignored_paths, is_git_available, is_ignored, run_with_input};
 pub use issues::{
     Assignee, IssueAction, IssueChoices, IssueComment, IssueDetail, IssueFilter, IssueInfo,
@@ -115,6 +117,7 @@ pub use pr_stack::{
     pr_stack_places, rebase_stack,
 };
 pub use publish::{init_repository, publish_repository, scaffold_repository};
+pub use push_hooks::{asks_to_push, pre_push_hook};
 pub use reactions::{IssueReactions, Reactable, Reaction, ReactionCount, issue_reactions};
 pub use repo::{
     Repo, Worktree, branch_exists, only_on_branch, remote_branch_exists, repair_worktrees,
