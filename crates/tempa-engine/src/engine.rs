@@ -43,6 +43,8 @@ pub(crate) struct Inner {
     pub(crate) secrets: crate::secrets::Secrets,
     /// Stand-ins for the CLIs that write text, in tests.
     pub(crate) writer_clis: Mutex<HashMap<&'static str, PathBuf>>,
+    /// The name this process claims scheduled runs under, locked while it lives.
+    pub(crate) task_owner: OnceLock<Option<(String, std::fs::File)>>,
     /// Titles, branch names and commit texts being written now.
     pub(crate) writing: std::sync::atomic::AtomicUsize,
     /// Whether the installed agent CLIs may write text.
@@ -180,6 +182,9 @@ impl Engine {
         let engine = Engine::with_store(store, data_dir, Secrets::Keychain);
         engine.recover_interrupted_runs()?;
         engine.write_chat_modes()?;
+        if let Err(error) = engine.move_workflow_schedules(&crate::local_now()) {
+            log::warn!("couldn't move the workflow schedules to tasks: {error}");
+        }
         crate::text_generation::sweep_runs(data_dir);
         Ok(engine)
     }
@@ -336,6 +341,7 @@ impl Engine {
                 preamble_owed: Mutex::default(),
                 secrets,
                 writer_clis: Mutex::default(),
+                task_owner: OnceLock::new(),
                 writing: Default::default(),
                 agent_writers: AtomicBool::new(false),
                 builtin_mcp: Mutex::new(None),
@@ -1145,6 +1151,9 @@ impl Engine {
         };
         let thread =
             self.create_thread(project_id, &format!("Workflow: {}", wf.name), isolation)?;
+        if let Err(error) = self.record_workflow_run(&wf.name, &thread.id) {
+            log::warn!("listing a workflow run: {error}");
+        }
         Ok((thread, wf.prompt))
     }
 

@@ -109,6 +109,9 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if let Some(error) = &scripts.config_error {
+            self.notice = Some(error.clone().into());
+        }
         let Some(setup) = scripts.setup.clone() else {
             return;
         };

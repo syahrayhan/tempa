@@ -8,6 +8,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- Settings → Scheduled tasks: run a prompt once, every few minutes or hours, or on chosen days and times, in a new chat or an existing one, with its own agent, model and permissions. "Run now" starts one at once, and every task keeps its last 50 runs with their results.
+- "Runs" lists what every scheduled task did, with the ones that wait for an answer first.
+- A scheduled run with nothing to report and no changed files settles its chat without an alert.
 - Link several pull requests and issues to a chat, by hand or by branch. Watch a linked pull request to wake the agent on failed checks, comments, reviews, conflicts and the merge.
 - Agents can list, read, open, update, comment on, review and merge pull requests, read CI logs, and manage issues, only in the chat's own repository and under the chat's permissions.
 - Search, filter, comment on, edit, close and reopen issues of GitHub and GitLab.
@@ -128,6 +131,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `/side`, "Ask in side chat" for text selected in a reply, "Add to chat" on a side chat answer, and "Fork from this response".
 
 ### Changed
+- Schedules of `/` workflows are now scheduled tasks. Yours move over once, with the same times, agent and permissions; an older version of Tempa can't open the data after that.
+- A scheduled task skips a time while its earlier run is still open, and at most five scheduled runs are open at once. The task says so.
+- A scheduled task does not run again on the same day when the clock steps back, and follows the time zone you are in.
 - The Git actions in the thread details are hidden until you turn them on in Settings or in the row's menu.
 - In a clone of a fork, the pull request page, its issues and checkouts all use the repository `gh` or `glab` treats as the base.
 - The permissions of a chat sit beside the model picker while they differ from your default, and open their own small menu. In a narrow composer only the icon shows.
