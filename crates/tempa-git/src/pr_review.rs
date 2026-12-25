@@ -41,6 +41,8 @@ pub struct DraftComment {
     /// The rows of the same hunk before and after them, `CONTEXT` at most.
     pub before: Vec<String>,
     pub after: Vec<String>,
+    /// The numbers all these rows, theirs in the middle, have in the old version.
+    pub old_lines: Vec<Option<u32>>,
     /// The rows were found once in their file's diff, so they can be told from any other.
     pub alone: bool,
     /// The line it was written on, when it follows that line elsewhere.
@@ -127,21 +129,21 @@ pub fn line_draft(hunks: &[Hunk], start: (bool, u32), end: (bool, u32)) -> Optio
         .map(|row| row.text.clone())
         .collect();
     let hunk = rows[first_at].hunk;
-    let context = |from: usize, to: usize| -> Vec<String> {
-        rows[from..to]
-            .iter()
-            .filter(|row| row.hunk == hunk)
-            .map(|row| row.text.clone())
-            .collect()
-    };
+    let near = |from: usize, to: usize| rows[from..to].iter().filter(move |row| row.hunk == hunk);
+    let (from, to) = (
+        first_at.saturating_sub(CONTEXT),
+        rows.len().min(last_at + 1 + CONTEXT),
+    );
+    let texts = |from, to| near(from, to).map(|row| row.text.clone()).collect();
     Some(DraftComment {
         line,
         old_side,
         start_line: range.then_some(first.1),
         start_old_side: range && first.0,
         other_line,
-        before: context(first_at.saturating_sub(CONTEXT), first_at),
-        after: context(last_at + 1, rows.len().min(last_at + 1 + CONTEXT)),
+        before: texts(from, first_at),
+        after: texts(last_at + 1, to),
+        old_lines: near(from, to).map(|row| row.old).collect(),
         alone: found(&rows, &quoted).len() == 1,
         quoted,
         ..DraftComment::default()
@@ -178,29 +180,38 @@ fn found(rows: &[Row], quoted: &[String]) -> Vec<usize> {
         .collect()
 }
 
-/// Whether the rows around the ones from `first` to `last` are all those `draft` had: lines like
-/// `return None;` and `}` stand in many places, and so do the lines next to them. A side with
-/// nothing but blank rows tells nothing, unless the hunk ended there and the other side does.
-fn same_neighbours(rows: &[Row], first: usize, last: usize, draft: &DraftComment) -> bool {
-    let hunk = rows[first].hunk;
-    let same = |was: &String, now: Option<&Row>| {
-        now.is_some_and(|now| now.hunk == hunk && text(&now.text) == text(was))
+/// Whether the rows around the one at `first` are all those `draft` had, with the numbers they
+/// had in the old version: lines like `return None;` and `}` stand in many places, and so do the
+/// lines next to them, but new commits do not renumber the old version. A base that changed too
+/// may, and then nobody can tell. A side with nothing but blank rows tells nothing, unless the
+/// hunk ended there and the other side does.
+fn same_place(rows: &[Row], first: usize, draft: &DraftComment) -> bool {
+    let Some(from) = first.checked_sub(draft.before.len()) else {
+        return false;
     };
-    let mut above = rows[..first].iter().rev();
-    let mut below = rows[last + 1..].iter();
+    let was = || (draft.before.iter().chain(&draft.quoted)).chain(&draft.after);
+    let Some(now) = rows.get(from..from + was().count()) else {
+        return false;
+    };
     let says = |side: &[String]| side.iter().any(|row| !blank(row));
     let unknown = |side: &[String]| side.len() == CONTEXT && !says(side);
     (says(&draft.before) || says(&draft.after))
         && !unknown(&draft.before)
         && !unknown(&draft.after)
-        && (draft.before.iter().rev()).all(|was| same(was, above.next()))
-        && draft.after.iter().all(|was| same(was, below.next()))
+        && now.iter().all(|row| row.hunk == rows[first].hunk)
+        && now
+            .iter()
+            .map(|row| text(&row.text))
+            .eq(was().map(|row| text(row)))
+        && now
+            .iter()
+            .map(|row| row.old)
+            .eq(draft.old_lines.iter().copied())
 }
 
 /// `draft` in a newer diff of its file, when it cannot be on another line: rows that were alone
-/// in the old diff, found once and near where they were, between the same neighbours. Blank rows
-/// alone tell nothing. New commits do not renumber the old version, so a line of it that has
-/// another number now is another line, or the base changed too and nobody can tell.
+/// in the old diff, found once, near where they were and in the same place of the old version.
+/// Blank rows alone tell nothing.
 fn moved_draft(hunks: &[Hunk], draft: &DraftComment) -> Option<DraftComment> {
     if !draft.alone || draft.quoted.iter().all(|row| blank(row)) {
         return None;
@@ -219,18 +230,10 @@ fn moved_draft(hunks: &[Hunk], draft: &DraftComment) -> Option<DraftComment> {
         .iter()
         .zip(&draft.quoted)
         .all(|(row, quoted)| row.text == *quoted);
-    if !same_markers
-        || line.abs_diff(draft.line) > NEAR
-        || !same_neighbours(&rows, first, last, draft)
-    {
+    if !same_markers || line.abs_diff(draft.line) > NEAR || !same_place(&rows, first, draft) {
         return None;
     }
     let start = rows[first].number(start_old)?;
-    let renumbered = draft.old_side && line != draft.line
-        || start_old && start != draft.start_line.unwrap_or(draft.line);
-    if renumbered {
-        return None;
-    }
     let at = line_draft(hunks, (start_old, start), (draft.old_side, line))?;
     let was = draft.moved_from.unwrap_or(draft.line);
     Some(DraftComment {

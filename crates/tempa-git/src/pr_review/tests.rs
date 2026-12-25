@@ -154,7 +154,7 @@ fn an_empty_review_is_not_sent() {
 fn a_comment_moves_to_the_same_lines_of_a_newer_diff() {
     let patch = |lines: &str, start: u32| {
         format!(
-            "diff --git a/n.rs b/n.rs\n--- a/n.rs\n+++ b/n.rs\n@@ -{start},1 +{start},{} @@\n{lines}",
+            "diff --git a/n.rs b/n.rs\n--- a/n.rs\n+++ b/n.rs\n@@ -1,1 +{start},{} @@\n{lines}",
             lines.lines().filter(|l| !l.starts_with('-')).count()
         )
     };
@@ -196,10 +196,10 @@ fn a_comment_moves_to_the_same_lines_of_a_newer_diff() {
     assert_eq!(moved(" one\n+let a = 1;\n", 1, &bare), None);
 }
 
-/// One file of added lines from line `start` on, as a diff.
+/// One file with lines added after its first ones, from line `start` on, as a diff.
 fn added(lines: &str, start: u32) -> String {
     format!(
-        "diff --git a/n.rs b/n.rs\n--- a/n.rs\n+++ b/n.rs\n@@ -{start},1 +{start},{} @@\n{lines}",
+        "diff --git a/n.rs b/n.rs\n--- a/n.rs\n+++ b/n.rs\n@@ -1,1 +{start},{} @@\n{lines}",
         lines.lines().count()
     )
 }
@@ -240,6 +240,30 @@ fn a_unique_line_moves_only_between_the_same_neighbours() {
     // Nothing around it to tell it by.
     let lone = added("+let a = 1;\n", 1);
     assert_eq!(follow(&lone, 1, &lone), None);
+}
+
+/// Two functions with the same body, and the guard one of them gained. The diff shows three rows
+/// around it, none of which says whose they are.
+#[test]
+fn a_comment_does_not_go_to_the_same_lines_of_another_function() {
+    let patch = |old: u32, new: u32| {
+        let lines = " load();\n log();\n run();\n+if x { return None; }\n save();\n close();\n }\n";
+        format!(
+            "diff --git a/n.rs b/n.rs\n--- a/n.rs\n+++ b/n.rs\n@@ -{old},6 +{new},7 @@\n{lines}"
+        )
+    };
+    // Something was added above: the same place of the old version.
+    let moved = follow(&patch(2, 2), 5, &patch(2, 9)).unwrap();
+    assert_eq!(
+        moved.moved_note().as_deref(),
+        Some("Moved from line 5 to 12")
+    );
+    // The guard moved to the function below, with and without the first one deleted.
+    for new in [12, 2] {
+        assert_eq!(follow(&patch(2, 2), 5, &patch(12, new)), None);
+        // Nor does a comment on an unchanged line beside it.
+        assert_eq!(follow(&patch(2, 2), 3, &patch(12, new)), None);
+    }
 }
 
 /// The same guard in another function, on the very line the comment was on.

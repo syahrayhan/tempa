@@ -182,7 +182,7 @@ fn diff_from_github(files: &[Value]) -> (String, bool, Vec<OmittedPatch>) {
                 renamed: status == "renamed" || status == "copied",
                 blob: opt_str(file, "sha"),
                 textless: count(file, "changes") == 0
-                    && !opt_str(file, "status").starts_with("rename")
+                    && !matches!(opt_str(file, "status").as_str(), "renamed" | "copied")
                     && !EMPTY_BLOBS.contains(&opt_str(file, "sha").as_str()),
             }
         })
