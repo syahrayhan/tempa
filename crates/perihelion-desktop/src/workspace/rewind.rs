@@ -172,7 +172,8 @@ pub(super) fn rewind_notice(rewind: &perihelion_engine::Rewind, restore_files: b
         1 => "1 turn".to_string(),
         n => format!("{n} turns"),
     };
-    let done = match (restore_files, rewind.files_restored) {
+    let mut done = match (restore_files, rewind.files_restored) {
+        (true, _) if !rewind.failed.is_empty() => format!("Rewound {turns}."),
         (true, true) => format!("Rewound {turns} and put the files back."),
         (true, false) => {
             format!(
@@ -181,18 +182,24 @@ pub(super) fn rewind_notice(rewind: &perihelion_engine::Rewind, restore_files: b
         }
         (false, _) => format!("Rewound {turns}. Edit the message and send it again."),
     };
-    if rewind.left_alone.is_empty() {
-        return done;
+    if !rewind.left_alone.is_empty() {
+        let keeps = match rewind.left_alone.len() {
+            1 => "it keeps",
+            _ => "they keep",
+        };
+        done.push_str(&format!(
+            " Some repositories were not rewound: {} had no snapshot from before these \
+             turns, so {keeps} the changes. Check the uncommitted changes there.",
+            rewind.left_alone.join(", ")
+        ));
     }
-    let keeps = match rewind.left_alone.len() {
-        1 => "it keeps",
-        _ => "they keep",
-    };
-    format!(
-        "{done} Some repositories were not rewound: {} had no snapshot from before these \
-         turns, so {keeps} the changes. Check the uncommitted changes there.",
-        rewind.left_alone.join(", ")
-    )
+    for (name, error) in &rewind.failed {
+        done.push_str(&format!(
+            " Restoring {name} failed, so only some of its files may be back ({error}). \
+             Check the uncommitted changes there."
+        ));
+    }
+    done
 }
 
 #[cfg(test)]
@@ -206,6 +213,7 @@ mod tests {
             runs_removed: runs,
             files_restored: files,
             left_alone: Vec::new(),
+            failed: Vec::new(),
         };
         assert_eq!(
             rewind_notice(&rewind(1, true), true),
@@ -215,6 +223,11 @@ mod tests {
         let mut partly = rewind(1, true);
         partly.left_alone = vec!["api".into()];
         assert!(rewind_notice(&partly, true).contains("api had no snapshot"));
+        let mut half = rewind(1, false);
+        half.failed = vec![("web".into(), "disk full".into())];
+        let told = rewind_notice(&half, true);
+        assert!(told.contains("Restoring web failed") && told.contains("disk full"));
+        assert!(!told.contains("unchanged"), "{told}");
         assert_eq!(
             rewind_notice(&rewind(2, false), false),
             "Rewound 2 turns. Edit the message and send it again."

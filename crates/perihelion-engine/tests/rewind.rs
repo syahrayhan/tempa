@@ -144,3 +144,36 @@ fn a_turn_counts_as_changed_only_when_it_touched_files() {
     driver.turn(&thread, &fx.a, "only talk");
     assert!(!fx.engine.last_turn_changed(&thread.id, 2).unwrap());
 }
+
+#[cfg(unix)]
+#[test]
+fn a_repository_that_cannot_be_restored_is_told_apart() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let fx = Fixture::new();
+    let api = fx._tmp.path().join("api");
+    std::fs::create_dir_all(api.join("locked")).unwrap();
+    common::git(&api, &["init", "-q"]);
+    std::fs::write(api.join("locked/a.txt"), "before").unwrap();
+    fx.engine.link_repo(&fx.project.id, &api).unwrap();
+    let thread = fx.thread("Half", Isolation::ProjectRoot);
+    let mut driver = fx.driver();
+    driver.turn(&thread, &fx.a, "first request");
+    std::fs::write(api.join("locked/a.txt"), "after").unwrap();
+
+    let view = fx.engine.thread_view(&thread.id).unwrap();
+    let first = of_kind(&view.items, ItemKind::UserMessage)[0].clone();
+    let mode = |mode| {
+        let mode = std::fs::Permissions::from_mode(mode);
+        std::fs::set_permissions(api.join("locked"), mode).unwrap();
+    };
+    mode(0o555);
+    let rewind = fx.engine.rewind_thread(&thread.id, &first.id, true);
+    mode(0o755);
+    let rewind = rewind.unwrap();
+    assert!(rewind.left_alone.is_empty(), "{:?}", rewind.left_alone);
+    let [(name, error)] = rewind.failed.as_slice() else {
+        panic!("{:?}", rewind.failed);
+    };
+    assert_eq!(name, "api");
+    assert!(error.contains("could not restore"), "{error}");
+}

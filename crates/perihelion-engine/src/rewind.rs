@@ -19,6 +19,8 @@ pub struct Rewind {
     /// Repositories of a multi-repo chat that had no snapshot to go back to,
     /// so they keep their changes.
     pub left_alone: Vec<String>,
+    /// Repositories whose restore failed, with why: they may be partly back.
+    pub failed: Vec<(String, String)>,
 }
 
 /// The label of the checkpoint taken before run `ordinal` of `thread_id`.
@@ -63,8 +65,11 @@ fn restore(dir: &Path, label: &str, unmoved: bool) -> Result<bool> {
     let Some(found) = found else {
         return Ok(false);
     };
-    perihelion_git::restore_checkpoint(dir, &found.id)
-        .map_err(|error| Error::Invalid(format!("could not restore the files: {error}")))?;
+    perihelion_git::restore_checkpoint(dir, &found.id).map_err(|error| {
+        Error::Invalid(format!(
+            "could not restore the files, and some may already be back: {error}"
+        ))
+    })?;
     Ok(true)
 }
 
@@ -116,7 +121,8 @@ impl Engine {
     ///
     /// With `restore_files` the work tree also goes back to the checkpoint
     /// taken before that message, and so does every other repository of the
-    /// chat that has one; [`Rewind::left_alone`] names those without. When
+    /// chat that has one; [`Rewind::left_alone`] names those without and
+    /// [`Rewind::failed`] those where it went wrong. When
     /// there is no such checkpoint at all (not a repository, an older or
     /// pruned one, or one of another folder) the chat is rewound anyway and
     /// [`Rewind::files_restored`] says so.
@@ -155,6 +161,7 @@ impl Engine {
         // Files first: when the restore fails, nothing else has changed.
         let mut files_restored = false;
         let mut left_alone = Vec::new();
+        let mut failed = Vec::new();
         if restore_files {
             let label = run_checkpoint_label(&thread.id, ordinal);
             let repos = self.thread_repos(&thread)?;
@@ -168,7 +175,7 @@ impl Engine {
                     left_alone.push(self.project_of(&thread.project_id)?.name);
                 }
             }
-            // One that fails keeps its changes and is named; the rest go on.
+            // One that fails is named with why; the rest go on.
             for repo in repos {
                 let done = self
                     .use_folder(&repo.path)
@@ -178,7 +185,7 @@ impl Engine {
                     Ok(false) => left_alone.push(repo.name),
                     Err(error) => {
                         log::warn!("couldn't rewind {}: {error}", repo.name);
-                        left_alone.push(repo.name);
+                        failed.push((repo.name, error.to_string()));
                     }
                 }
             }
@@ -208,6 +215,7 @@ impl Engine {
             runs_removed,
             files_restored,
             left_alone,
+            failed,
         })
     }
 }

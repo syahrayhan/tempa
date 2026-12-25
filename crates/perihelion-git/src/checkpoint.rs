@@ -4,6 +4,7 @@
 //! Creating or restoring a checkpoint never touches the user's index, `HEAD` or branches. The
 //! `refs/perihelion/` namespace is shared by all worktrees of a repository.
 
+use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Component, Path};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -295,28 +296,31 @@ pub fn restore_checkpoint(worktree: &Path, id: &str) -> Result<()> {
         }
     }
 
-    // Deletions first so that a file can turn into a directory and vice versa.
-    for rel in &to_delete {
-        let rel_path = Path::new(rel);
-        if rel_path
+    if let Some(rel) = to_delete.iter().find(|rel| {
+        Path::new(rel)
             .components()
             .any(|c| !matches!(c, Component::Normal(_)))
-        {
-            return Err(Error::Parse(format!("unsafe path in tree: {rel:?}")));
-        }
-        match fs::remove_file(root.join(rel_path)) {
-            Ok(()) => {}
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-            Err(e) => return Err(e.into()),
-        }
-        let mut parent = rel_path.parent();
-        while let Some(p) = parent.filter(|p| !p.as_os_str().is_empty()) {
-            // `remove_dir` only succeeds on empty directories.
-            if fs::remove_dir(root.join(p)).is_err() {
-                break;
-            }
-            parent = p.parent();
-        }
+    }) {
+        return Err(Error::Parse(format!("unsafe path in tree: {rel:?}")));
+    }
+    // Write before deleting: a write that fails then has cost no file. Only
+    // what stands in the way of a written path goes first, so that a file can
+    // turn into a directory and vice versa, or change the case of its name.
+    let written: BTreeSet<String> = to_write
+        .iter()
+        .map(|path| String::from_utf8_lossy(path).to_lowercase())
+        .collect();
+    let folders: BTreeSet<&str> = written.iter().flat_map(|path| parents(path)).collect();
+    let (first, last): (Vec<_>, Vec<_>) = to_delete.into_iter().partition(|rel| {
+        let rel = rel.to_lowercase();
+        // A name that is not ASCII may be a written one spelled another way.
+        !rel.is_ascii()
+            || written.contains(&rel)
+            || folders.contains(rel.as_str())
+            || parents(&rel).any(|parent| written.contains(parent))
+    });
+    for rel in &first {
+        delete(&root, rel)?;
     }
 
     if !to_write.is_empty() {
@@ -330,6 +334,33 @@ pub fn restore_checkpoint(worktree: &Path, id: &str) -> Result<()> {
         idx.git(&root, ["checkout-index", "-f", "-z", "--stdin"])
             .stdin(stdin)
             .run()?;
+    }
+    for rel in &last {
+        delete(&root, rel)?;
+    }
+    Ok(())
+}
+
+/// The folders `path`, with `/` between names, lies in.
+fn parents(path: &str) -> impl Iterator<Item = &str> {
+    path.match_indices('/').map(|(at, _)| &path[..at])
+}
+
+/// Removes the file `rel` under `root`, and the folders this empties.
+fn delete(root: &Path, rel: &str) -> Result<()> {
+    let rel = Path::new(rel);
+    match fs::remove_file(root.join(rel)) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(e.into()),
+    }
+    let mut parent = rel.parent();
+    while let Some(p) = parent.filter(|p| !p.as_os_str().is_empty()) {
+        // `remove_dir` only succeeds on empty directories.
+        if fs::remove_dir(root.join(p)).is_err() {
+            break;
+        }
+        parent = p.parent();
     }
     Ok(())
 }
