@@ -2,6 +2,7 @@
 //! chats that are working, snoozed, settled or archived.
 
 use std::cmp::Reverse;
+use tempa_engine::LocalCommits;
 
 use gpui_kit::KeyDownEvent;
 
@@ -101,6 +102,47 @@ struct Place<'a> {
     /// Its line in the list.
     at: usize,
     layout: &'a RowLayout,
+}
+
+/// What removing a chat's worktree does to commits that are only there.
+pub(super) struct CommitsNote {
+    pub(super) text: String,
+    /// They go with it, or nobody knows: asked even with the question off.
+    pub(super) lost: bool,
+}
+
+/// What to say about the commits that removing `id`'s worktree leaves only on
+/// a local branch, or loses. Blocking: it runs git.
+pub(super) fn local_only_note(engine: &Engine, id: &ThreadId) -> Option<CommitsNote> {
+    let commits = match engine.local_only_commits(id) {
+        Ok(commits) => commits?,
+        Err(error) => {
+            log::warn!("couldn't check the commits of {id}: {error}");
+            return Some(CommitsNote {
+                text: "Tempa could not check whether the worktree holds commits that are \
+                       nowhere else."
+                    .to_owned(),
+                lost: true,
+            });
+        }
+    };
+    let lost = matches!(commits, LocalCommits::Lost { .. });
+    let text = match commits {
+        LocalCommits::OnBranch(branch) => {
+            format!("Some commits are not pushed: they stay only on the local branch {branch}.")
+        }
+        LocalCommits::Lost { count, head } => {
+            let commits = if count == 1 {
+                "commit is"
+            } else {
+                "commits are"
+            };
+            format!(
+                "{count} {commits} on no branch (at {head}) and will be lost if the worktree goes."
+            )
+        }
+    };
+    Some(CommitsNote { text, lost })
 }
 
 /// How long a turn has been going: `41s`, `12m`, `1h 5m`.
@@ -1374,7 +1416,8 @@ impl Workspace {
             )
     }
 
-    /// Asks (when `confirm`) before archiving or deleting `id`, then does it.
+    /// Asks before archiving or deleting `id`, then does it. Without `confirm`
+    /// it asks only when a delete would lose commits.
     pub(super) fn ask_remove(
         owner: &WeakEntity<Self>,
         id: ThreadId,
@@ -1383,21 +1426,61 @@ impl Workspace {
         window: &mut Window,
         cx: &mut App,
     ) {
-        if !confirm {
-            let _ = owner.update(cx, |this, cx| this.remove_thread(id, delete, window, cx));
-            return;
-        }
         let owner = owner.clone();
+        // What a delete would leave behind is asked of git first, off the UI
+        // thread.
+        let asked = id.clone();
+        let engine = delete
+            .then(|| owner.upgrade().map(|this| this.read(cx).engine.clone()))
+            .flatten();
+        let worktree = engine.filter(|engine| {
+            engine
+                .store()
+                .get_thread(&id)
+                .is_ok_and(|thread| thread.is_some_and(|t| t.worktree_path.is_some()))
+        });
+        let decide = move |note: Option<CommitsNote>, window: &mut Window, cx: &mut App| {
+            if confirm || note.as_ref().is_some_and(|note| note.lost) {
+                let note = note.map(|note| note.text);
+                Self::confirm_remove(owner, id, delete, note, window, cx);
+            } else {
+                let _ = owner.update(cx, |this, cx| this.remove_thread(id, delete, window, cx));
+            }
+        };
+        let Some(engine) = worktree else {
+            decide(None, window, cx);
+            return;
+        };
+        let note = cx.background_spawn(async move { local_only_note(&engine, &asked) });
+        window
+            .spawn(cx, async move |cx| {
+                let note = note.await;
+                let _ = cx.update(|window, cx| decide(note, window, cx));
+            })
+            .detach();
+    }
+
+    fn confirm_remove(
+        owner: WeakEntity<Self>,
+        id: ThreadId,
+        delete: bool,
+        note: Option<String>,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
         crate::motion::alert(window, cx, move |alert, _, _| {
             let owner = owner.clone();
             let id = id.clone();
             let alert = if delete {
+                let mut description = "This permanently deletes the thread history. A clean \
+                    worktree is removed; a worktree with uncommitted changes stays on disk."
+                    .to_owned();
+                if let Some(note) = &note {
+                    description = format!("{description} {note}");
+                }
                 alert
                     .title("Delete thread?")
-                    .description(
-                        "This permanently deletes the thread history. A clean worktree is \
-                         removed; a worktree with uncommitted changes stays on disk.",
-                    )
+                    .description(description)
                     .ok_text("Delete")
                     .ok_variant(ButtonVariant::Danger)
             } else {

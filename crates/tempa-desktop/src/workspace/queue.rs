@@ -74,6 +74,11 @@ impl FollowUpQueue {
         self.items.iter().filter(move |q| q.thread_id == *thread_id)
     }
 
+    /// Every waiting follow-up, of every thread.
+    pub fn iter(&self) -> impl Iterator<Item = &QueuedPrompt> {
+        self.items.iter()
+    }
+
     pub fn has(&self, thread_id: &ThreadId) -> bool {
         self.for_thread(thread_id).next().is_some()
     }
@@ -159,9 +164,10 @@ impl Workspace {
         let current = self.current_draft(cx);
         if !current.is_empty() {
             self.spare_drafts
-                .entry(item.thread_id)
+                .entry(item.thread_id.clone())
                 .or_default()
                 .push_back(current);
+            self.persist_spare_drafts(&item.thread_id);
         }
         self.apply_composer_draft(item.draft, true, window, cx);
         cx.notify();

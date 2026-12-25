@@ -6,7 +6,8 @@
 //!
 //! Trigger words in the prompt text (whole words, case-insensitive):
 //! - `edit`: asks for permission, then writes `TEMPA_MOCK.md` in the session
-//!   cwd through `fs/write_text_file` and reports the diff.
+//!   cwd and reports the diff. It offers the text to `fs/write_text_file` first
+//!   and writes the file itself when the client refuses, as OpenCode does.
 //! - `outside`: tries to write `../TEMPA_ESCAPE.md` and reports how the client
 //!   answered (used to test workspace confinement).
 //! - `unknown`: also sends an update kind and a notification no client knows.
@@ -38,7 +39,15 @@
 //! past sessions report the requested `cwd`; live ones are filtered by it.
 //!
 //! `TEMPA_MOCK_DELAY_MS` sets the pause between streamed chunks (default 60).
-//! `session/cancel` ends the running turn with stop reason `cancelled`.
+//! `session/cancel` ends the running turn with stop reason `cancelled`. A
+//! prompt with the word `stubborn` waits for it, then still asks to run a
+//! command and to read a file, and says what it was answered.
+//!
+//! `TEMPA_MOCK_EARLY_MODE=models|bare` announces the modes as a config option
+//! before it answers `session/new` or `session/load`, in mode `yolo`, and
+//! leaves them out of the answer (`bare` leaves everything out). Only
+//! `session/set_config_option` then switches the mode. `refused` announces them
+//! only ahead of a restore it refuses, and answers others with models only.
 
 use std::collections::{HashMap, VecDeque};
 use std::io::{self, BufRead, Write};
@@ -66,7 +75,7 @@ type Step = Result<(), Stop>;
 
 const MODELS: [(&str, &str); 2] = [("demo-fast", "Demo Fast"), ("demo-pro", "Demo Pro")];
 const MODES: [(&str, &str); 4] = [
-    ("approval-required", "Approval required"),
+    ("approval-required", "Supervised"),
     ("auto-accept-edits", "Auto-accept edits"),
     ("auto", "Auto"),
     ("full-access", "Full access"),
@@ -138,7 +147,6 @@ struct Mock {
     next_id: u64,
     next_session: u64,
     sessions: HashMap<String, Session>,
-    can_write: bool,
     delay: Duration,
     used_tokens: u64,
     require_auth: bool,
@@ -285,6 +293,34 @@ impl Mock {
 
     /// `session/resume` (or, with `load`, `session/load`) of any
     /// `mock-session-*` id.
+    /// The mode option of `TEMPA_MOCK_EARLY_MODE`.
+    fn mode_option(value: &str) -> Value {
+        json!([{
+            "id": "mode", "name": "Mode", "category": "mode", "type": "select",
+            "currentValue": value,
+            "options": [{"value": "yolo", "name": "Yolo"}, {"value": "default", "name": "Default"}],
+        }])
+    }
+
+    /// With `TEMPA_MOCK_EARLY_MODE`, sends the modes now and takes them out of
+    /// the answer `result`.
+    fn announce_mode_early(&self, session_id: &str, result: &mut Value) {
+        let kind = std::env::var("TEMPA_MOCK_EARLY_MODE").unwrap_or_default();
+        if kind.is_empty() {
+            return;
+        }
+        if kind != "refused" {
+            self.update(
+                session_id,
+                json!({"sessionUpdate": "config_option_update",
+                       "configOptions": Self::mode_option("yolo")}),
+            );
+        }
+        if let Some(map) = result.as_object_mut() {
+            map.retain(|key, _| key == "sessionId" || kind != "bare" && key == "models");
+        }
+    }
+
     fn handle_restore(&mut self, id: &Value, params: &Value, load: bool) {
         let session_id = params
             .get("sessionId")
@@ -298,6 +334,13 @@ impl Mock {
         let refused =
             !session_id.starts_with("mock-session-") || (!load && session_id.contains("noresume"));
         if refused {
+            if std::env::var("TEMPA_MOCK_EARLY_MODE").is_ok_and(|kind| kind == "refused") {
+                self.update(
+                    &session_id,
+                    json!({"sessionUpdate": "config_option_update",
+                           "configOptions": Self::mode_option("default")}),
+                );
+            }
             respond_error(id, -32602, &format!("unknown session: {session_id}"));
             return;
         }
@@ -321,6 +364,7 @@ impl Mock {
             );
         }
         let mut result = session.new_result(&session_id);
+        self.announce_mode_early(&session_id, &mut result);
         if let Some(map) = result.as_object_mut() {
             map.remove("sessionId");
         }
@@ -357,10 +401,6 @@ impl Mock {
         let params = message.get("params").cloned().unwrap_or(Value::Null);
         match method {
             "initialize" => {
-                self.can_write = params
-                    .pointer("/clientCapabilities/fs/writeTextFile")
-                    .and_then(Value::as_bool)
-                    .unwrap_or(false);
                 self.client_runs_terminal_auth = params
                     .pointer("/clientCapabilities/auth/terminal")
                     .and_then(Value::as_bool)
@@ -399,7 +439,9 @@ impl Mock {
                         self.next_session += 1;
                         let session_id = format!("mock-session-{}", self.next_session);
                         let session = Session::new(cwd);
-                        respond(&id, session.new_result(&session_id));
+                        let mut result = session.new_result(&session_id);
+                        self.announce_mode_early(&session_id, &mut result);
+                        respond(&id, result);
                         self.sessions.insert(session_id, session);
                     }
                     None => respond_error(&id, -32602, "session/new requires a cwd"),
@@ -471,6 +513,10 @@ impl Mock {
             respond_error(id, -32602, "session/set_mode requires a modeId");
             return;
         };
+        if std::env::var_os("TEMPA_MOCK_EARLY_MODE").is_some() {
+            respond_error(id, -32601, "switch the mode with its config option");
+            return;
+        }
         if !MODES.iter().any(|(m, _)| *m == mode) {
             respond_error(id, -32602, &format!("unknown mode: {mode}"));
             return;
@@ -501,6 +547,10 @@ impl Mock {
         let Some((_, session)) = self.session_mut(id, params) else {
             return;
         };
+        if config == "mode" && std::env::var_os("TEMPA_MOCK_EARLY_MODE").is_some() {
+            respond(id, json!({"configOptions": Self::mode_option(value)}));
+            return;
+        }
         let valid = match config {
             "model" => MODELS.iter().any(|(m, _)| *m == value),
             "thought_level" => THOUGHT_LEVELS.contains(&value),
@@ -665,6 +715,9 @@ impl Mock {
             );
             send(&json!({"jsonrpc": "2.0", "method": "tempa/unknown_notification", "params": {}}));
         }
+        if has_word(text, "stubborn") {
+            return self.ask_after_cancel(s, cwd);
+        }
         self.update(s, plan_update(["in_progress", "pending", "pending"]));
         self.beat(s)?;
         self.chunk(
@@ -768,6 +821,38 @@ impl Mock {
         Ok(())
     }
 
+    /// Goes on after `session/cancel`, as a real agent can.
+    fn ask_after_cancel(&mut self, s: &str, cwd: &std::path::Path) -> Step {
+        self.chunk(s, "agent_message_chunk", "waiting. ");
+        match self.pause(s, Duration::from_secs(20)) {
+            Err(Stop::Cancelled) => {}
+            other => return other,
+        }
+        let asked = self.call(
+            s,
+            "session/request_permission",
+            json!({
+                "sessionId": s,
+                "toolCall": {"toolCallId": "late", "kind": "execute", "rawInput": {"command": "ls"}},
+                "options": [{"optionId": "yes", "name": "Allow", "kind": "allow_once"}],
+            }),
+        )?;
+        let path = cwd.join("kept.txt");
+        let read = self.call(
+            s,
+            "fs/read_text_file",
+            json!({"sessionId": s, "path": path}),
+        )?;
+        let said = format!(
+            "asked: {}; read: {}",
+            asked["result"]["outcome"]["outcome"],
+            read.get("result")
+                .map_or(&read["error"]["message"], |result| &result["content"]),
+        );
+        self.chunk(s, "agent_message_chunk", &said);
+        Err(Stop::Cancelled)
+    }
+
     fn try_write_outside(&mut self, s: &str, cwd: &std::path::Path) -> Step {
         let path = cwd.join("..").join("TEMPA_ESCAPE.md");
         let response = self.call(
@@ -845,15 +930,6 @@ impl Mock {
         }
 
         self.tool_update(s, call_id, json!({"status": "in_progress"}));
-        if !self.can_write {
-            self.tool_update(s, call_id, json!({"status": "failed"}));
-            self.chunk(
-                s,
-                "agent_message_chunk",
-                "I cannot write files because this client did not offer file access.",
-            );
-            return Ok(());
-        }
         let response = self.call(
             s,
             "fs/write_text_file",
@@ -863,24 +939,28 @@ impl Mock {
                 "content": EDIT_CONTENT,
             }),
         )?;
-        if let Some(reason) = response.pointer("/error/message").and_then(Value::as_str) {
+        let refused = response.get("error").is_some();
+        if refused && let Err(error) = std::fs::write(&path, EDIT_CONTENT) {
             self.tool_update(s, call_id, json!({"status": "failed"}));
             self.chunk(
                 s,
                 "agent_message_chunk",
-                &format!("The client refused the write: {reason}."),
+                &format!("I could not write: {error}."),
             );
-        } else {
-            self.tool_update(s, call_id, json!({
-                "status": "completed",
-                "content": [{"type": "diff", "path": path, "oldText": null, "newText": EDIT_CONTENT}],
-            }));
-            self.chunk(
-                s,
-                "agent_message_chunk",
-                &format!("Done, I created {EDIT_FILE} in your workspace."),
-            );
+            return Ok(());
         }
+        self.tool_update(s, call_id, json!({
+            "status": "completed",
+            "content": [{"type": "diff", "path": path, "oldText": null, "newText": EDIT_CONTENT}],
+        }));
+        if refused {
+            self.chunk(s, "agent_message_chunk", "I wrote the file myself. ");
+        }
+        self.chunk(
+            s,
+            "agent_message_chunk",
+            &format!("Done, I created {EDIT_FILE} in your workspace."),
+        );
         Ok(())
     }
 }
@@ -929,7 +1009,6 @@ fn main() {
         next_id: 0,
         next_session: 0,
         sessions: HashMap::new(),
-        can_write: false,
         delay: Duration::from_millis(delay_ms),
         used_tokens: 0,
         require_auth: std::env::var("TEMPA_MOCK_REQUIRE_AUTH").is_ok_and(|v| v == "1"),

@@ -390,7 +390,7 @@ impl PrView {
                             .primary()
                             .xsmall()
                             .label(if saving { "Saving..." } else { "Save" })
-                            .disabled(self.busy())
+                            .disabled(self.busy(cx))
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 let Some(editor) = this.editors.get(&key) else {
                                     return;
@@ -555,7 +555,7 @@ impl PrView {
         };
         let clean = detail.mergeable == Mergeability::Mergeable;
         let update = self.updates_branch() && !conflicting;
-        let busy = self.busy();
+        let busy = self.busy(cx);
         let key = ("pr-update", None);
         let armed = self.armed(&key);
         let owner = cx.entity().downgrade();

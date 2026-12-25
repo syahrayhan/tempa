@@ -592,6 +592,7 @@ impl Workspace {
             Ok(()) => self.reload_projects(),
             Err(error) => self.fail("Couldn't restore the thread", error),
         }
+        self.sync_archived(cx);
         cx.notify();
     }
 
@@ -693,22 +694,29 @@ impl Workspace {
             .as_ref()
             .is_some_and(|open| open.thread.id == thread_id);
         cx.spawn_in(window, async move |this, cx| {
-            let (before, result) = cx
+            let (before, note, result) = cx
                 .background_spawn(async move {
                     // What an undone archive puts back.
                     let before = engine.store().get_thread(&target).ok().flatten();
+                    let note = delete
+                        .then(|| sidebar::local_only_note(&engine, &target))
+                        .flatten();
                     let result = if delete {
                         engine.delete_thread(&target, true)
                     } else {
                         engine.archive_thread(&target, false)
                     };
-                    (before, result)
+                    (before, note, result)
                 })
                 .await;
             let _ = this.update_in(cx, |this, window, cx| {
                 match result {
                     Ok(()) => {
                         this.thread_removed(&thread_id, window, cx);
+                        // Said here too, for those who turned the question off.
+                        if let Some(note) = note {
+                            this.notice = Some(note.text.into());
+                        }
                         if delete {
                             this.drop_right_panels(|gone| *gone == thread_id);
                             this.drafts.remove(&thread_id);
@@ -732,6 +740,7 @@ impl Workspace {
                         error,
                     ),
                 }
+                this.sync_archived(cx);
                 cx.notify();
             });
         })

@@ -31,6 +31,7 @@ pub(super) enum Group {
     Runtime,
     Login,
     OwnTools,
+    ToolApprovals,
     Mcp,
     Threads,
     Rules,
@@ -46,10 +47,14 @@ pub(super) enum Group {
     Trackers,
     NewWorktrees,
     Cleanup,
+    Updates,
     Activity,
     Storage,
+    Processes,
     Diagnostics,
     About,
+    Licenses,
+    Archived,
     AppUpdates,
 }
 
@@ -200,6 +205,11 @@ impl Group {
                 "Tempa tools",
                 "share history search manage chats threads agents start message",
             ),
+            Self::ToolApprovals => (
+                SettingsTab::Tools,
+                "Always allowed tools",
+                "always allow in this project approval revoke reset chats tool",
+            ),
             Self::Mcp => (
                 SettingsTab::Tools,
                 "MCP Servers",
@@ -275,20 +285,40 @@ impl Group {
                 "Cleanup",
                 "prune clean unused git worktrees remove",
             ),
+            Self::Updates => (
+                SettingsTab::Maintenance,
+                "Updates",
+                "provider agent CLI version releases interrupted continue restart",
+            ),
             Self::Activity => (
                 SettingsTab::Maintenance,
                 "Background activity",
-                "auto fetch interval power profile battery performance interrupted continue restart",
+                "auto fetch interval power profile battery performance locked pause advanced health",
             ),
             Self::Storage => (
                 SettingsTab::Maintenance,
                 "Storage",
                 "database data directory disk usage delete clear screenshots",
             ),
+            Self::Processes => (
+                SettingsTab::Maintenance,
+                "Processes",
+                "live processes child memory cpu usage resource history kill stop agents terminals",
+            ),
             Self::Diagnostics => (
                 SettingsTab::Maintenance,
                 "Diagnostics & Privacy",
                 "local diagnostics operations performance copy export privacy retention clear upload report clipboard",
+            ),
+            Self::Licenses => (
+                SettingsTab::About,
+                "Legal",
+                "open source licenses licences third-party notices",
+            ),
+            Self::Archived => (
+                SettingsTab::Archive,
+                "Archived threads",
+                "archive restore unarchive reopen deleted history projects chats",
             ),
             Self::AppUpdates => (
                 SettingsTab::About,
@@ -394,14 +424,35 @@ impl Group {
                 "Follow pull request templates",
             ],
             Self::NewWorktrees => &["Start from remote", "Worktree branch naming"],
-            Self::Cleanup => &["Unused worktrees"],
-            Self::Activity => &[
-                "Provider update checks",
-                "Continue threads after restarts",
-                "Power profile",
-                "Git fetch interval",
+            Self::Cleanup => &[
+                "Unused worktrees",
+                "Delete worktrees with deleted threads",
+                "Delete merged worktrees",
+                "Delete inactive worktrees",
+                "Delete settled worktrees",
+                "Delete unchanged worktrees",
+                "Keep worktrees with local changes",
             ],
-            Self::Storage => &["Device screenshots"],
+            Self::Updates => &["Provider update checks", "Continue threads after restarts"],
+            Self::Activity => &[
+                "Background activity",
+                "Shared policy",
+                "Git fetch interval",
+                "Provider health interval",
+                "Pause when host is locked",
+                "Pause on host low power",
+                "Pause on battery",
+                "Reset background activity",
+                "Keep awake while agents work",
+            ],
+            Self::Storage => &[
+                "Delete old browser artifacts",
+                "Delete old rotated logs",
+                "Delete now",
+                "Device screenshots",
+            ],
+            Self::Licenses => &["Open source licenses"],
+            Self::Processes => &["Running processes"],
             Self::Diagnostics => &["Collect local operation diagnostics"],
             Self::AppUpdates => &["Version", "Check for Tempa updates", "Update track"],
             _ => &[],
@@ -427,7 +478,14 @@ impl Group {
             "Auto-settle inactive threads" => "settle quiet chats",
             "Archive merged threads" => "archive chats when a pull request merges",
             "Git fetch interval" => "auto-fetch interval",
+            "Background activity" => "power profile balanced performance battery saver advanced",
+            "Provider update checks" => "newer versions available codex claude",
+            "Keep awake while agents work" => {
+                "caffeinate sleep prevent stay awake power laptop lid inhibit"
+            }
             "Start from remote" => "start worktrees from remote",
+            "Delete now" => "storage cleanup run now results report removed kept failed",
+            "Delete inactive worktrees" => "worktree cleanup retention days disk",
             "Thread title instructions" => "rename regenerate style prompt",
             "Worktree branch naming" => {
                 "branch prefix static semantic branch naming instructions custom"
@@ -474,6 +532,7 @@ impl Group {
         Self::Generators,
         Self::Login,
         Self::OwnTools,
+        Self::ToolApprovals,
         Self::Mcp,
         Self::Threads,
         Self::Rules,
@@ -489,10 +548,14 @@ impl Group {
         Self::Trackers,
         Self::NewWorktrees,
         Self::Cleanup,
+        Self::Updates,
         Self::Activity,
         Self::Storage,
+        Self::Processes,
         Self::Diagnostics,
         Self::About,
+        Self::Licenses,
+        Self::Archived,
         Self::AppUpdates,
     ];
 
@@ -589,7 +652,16 @@ impl Group {
                 browser_appearance => "Default browser appearance",
                 browser_search_engine => "Search engine",
             },
-            Self::Activity => restore! { power_profile => "Power profile" },
+            Self::Activity => restore! {
+                power_profile => "Background activity",
+                auto_fetch_secs => "Git fetch interval",
+                provider_health_secs => "Provider health interval",
+                pause_when_locked => "Pause when host is locked",
+                pause_when_low_power => "Pause on host low power",
+                pause_when_on_battery => "Pause on battery",
+                keep_awake => "Keep awake while agents work",
+            },
+            Self::Cleanup => restore! { cleanup => "Cleanup rules" },
             Self::Keybindings => {
                 // Explicitly saving the default chord is not a real change.
                 labels.extend(crate::keybindings::SHORTCUTS.iter().filter_map(|shortcut| {

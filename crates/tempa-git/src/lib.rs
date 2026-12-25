@@ -29,8 +29,11 @@ mod pr;
 mod pr_actions;
 mod pr_activity;
 mod pr_detail;
+mod pr_diff;
+mod pr_review;
 mod publish;
 mod repo;
+mod safety;
 mod spotlight;
 mod sync;
 mod writing;
@@ -65,7 +68,10 @@ pub use feedback::{FeedbackItem, FeedbackKind, parse_github_feedback, pr_feedbac
 pub use git::{cancellable, ignored_paths, is_git_available, is_ignored, run_with_input};
 pub use issues::{IssueInfo, list_open_issues, parse_github_issue_list, parse_gitlab_issue_list};
 pub use log::{COMMIT_LIMIT, CommitInfo, branch_commits, commit_diff};
-pub use patch::{DiffLine, DiffLineKind, FilePatch, Hunk, parse_patch, revert_hunk};
+pub use patch::{
+    DiffLine, DiffLineKind, FilePatch, Hunk, changes_from_patch, is_test_path, parse_patch,
+    revert_hunk, split_patch_sections, without_whitespace_changes,
+};
 pub use pr::{
     PrCheck, PrHost, PullRequestInfo, checkout_pr, create_pr, current_pr, detect_pr_host,
     list_open_prs, parse_github_pr, parse_github_pr_checks, parse_github_pr_list, parse_gitlab_mr,
@@ -78,8 +84,17 @@ pub use pr_detail::{
     PrState, PrimaryControl, RepoId, ReviewDecision, ReviewOutcome, Reviewer, check_summary,
     checks_state, pr_detail, primary_control,
 };
+pub use pr_diff::{OmittedPatch, PrDiff, pr_diff};
+pub use pr_review::{
+    DraftComment, Posted, ReviewError, ReviewResult, ReviewSubmission, Verdict, line_draft,
+    moved_drafts, pr_collaborators, pr_labels, reply_to_thread, submit_review,
+};
 pub use publish::{init_repository, publish_repository, scaffold_repository};
 pub use repo::{Repo, Worktree, repair_worktrees};
+pub use safety::{
+    WorktreeSafety, branch_holding_head, holds_repository, no_local_work, unreferenced_commits,
+    worktree_safety,
+};
 pub use spotlight::{SpotlightRecord, spotlight_off, spotlight_on};
 pub use sync::{
     BaseMerge, conflicted_files, files_with_conflict_markers, finish_merge, merge_base_in,

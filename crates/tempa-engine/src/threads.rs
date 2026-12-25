@@ -149,6 +149,12 @@ impl Engine {
             }
             return Err(error.into());
         }
+        match &thread.parent_thread_id {
+            Some(parent) => self.inherit_runtime_mode(&thread.id, parent)?,
+            // Takes the project's default now and keeps it.
+            None => self
+                .set_chat_runtime_mode(&thread.id, self.default_runtime_mode(&thread.project_id))?,
+        }
         if let Some(folder) = &folder {
             self.set_thread_folder(&thread.id, Some(folder))?;
         }
@@ -345,7 +351,7 @@ impl Engine {
             let wt = Path::new(&path);
             if !shared && wt.exists() {
                 // Unknown status counts as dirty: never delete what we cannot inspect.
-                let clean = tempa_git::status(wt).is_ok_and(|changes| changes.is_empty());
+                let clean = tempa_git::no_local_work(wt).is_ok_and(|clean| clean);
                 let project = self.project_of(&thread.project_id)?;
                 self.remove_linked_worktrees(&project.id, wt, false);
                 if clean && let Ok(repo) = tempa_git::Repo::discover(&project.root_path) {

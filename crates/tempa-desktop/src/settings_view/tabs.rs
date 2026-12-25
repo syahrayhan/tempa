@@ -131,32 +131,9 @@ impl SettingsView {
     }
 
     fn prune_worktrees(&mut self, cx: &mut Context<Self>) {
-        if self.pruning {
-            return;
-        }
-        self.pruning = true;
-        self.status = Some("Pruning unused worktrees…".into());
-        let engine = self.engine.clone();
-        self._prune_task = cx.spawn(async move |this, cx| {
-            let result = cx
-                .background_spawn(async move { engine.prune_unused_worktrees() })
-                .await;
-            let _ = this.update(cx, |this, cx| {
-                this.pruning = false;
-                match result {
-                    Ok(0) => this.status = Some("No unused worktrees to remove.".into()),
-                    Ok(n) => {
-                        this.status = Some(format!("Removed {n} unused worktree(s).").into());
-                    }
-                    Err(error) => {
-                        this.status = None;
-                        this.notice = Some(format!("Couldn't prune worktrees: {error}").into());
-                    }
-                }
-                this.refresh_stats(cx);
-                cx.notify();
-            });
-        });
+        self.cleaning = true;
+        self.status = Some("Removing unused worktrees…".into());
+        cx.emit(SettingsEvent::RemoveUnused);
         cx.notify();
     }
 
@@ -462,19 +439,24 @@ impl SettingsView {
             .into_any_element();
 
         let updates = self.section(&look, Group::AppUpdates, self.app_update_rows(&look, cx));
-        vec![(Group::About, about), updates]
+        let legal = self.license_rows(&look, cx);
+        vec![
+            (Group::About, about),
+            updates,
+            self.section(&look, Group::Licenses, legal),
+        ]
     }
 
     pub(super) fn prune_worktrees_button(&self, cx: &mut Context<Self>) -> Button {
         Button::new("prune-worktrees")
             .outline()
             .small()
-            .label(if self.pruning {
+            .label(if self.cleaning {
                 "Removing…"
             } else {
                 "Remove unused"
             })
-            .disabled(self.pruning)
+            .disabled(self.cleaning)
             .on_click(cx.listener(|this, _, _, cx| this.prune_worktrees(cx)))
     }
 
@@ -503,6 +485,8 @@ impl SettingsView {
                         format_bytes(stats.worktrees_bytes)
                     ),
                 ),
+                stat_row("Screenshots", format_bytes(stats.screenshots_bytes)),
+                stat_row("Logs", format_bytes(stats.logs_bytes)),
                 stat_row("Data directory", stats.data_dir.display().to_string()),
             ],
             None => vec![stat_row(
@@ -514,6 +498,7 @@ impl SettingsView {
         };
 
         let mut rows = stat_rows;
+        rows.extend(self.cleanup_run_rows(look, cx));
         rows.push(setting_row(
             look,
             "Device screenshots",

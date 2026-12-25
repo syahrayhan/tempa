@@ -33,9 +33,11 @@
 
 mod accounts;
 mod agent_requests;
+mod background;
 mod browser;
 mod check;
 mod ci_fix;
+mod cleanup;
 mod compare;
 mod conflicts;
 mod demo;
@@ -50,6 +52,8 @@ pub mod file_log;
 mod fork;
 mod import;
 mod interrupted;
+mod keep_awake;
+mod licenses;
 mod limits;
 mod mcp_config;
 mod mcp_import;
@@ -57,10 +61,15 @@ mod mcp_server;
 mod memory;
 mod merged;
 mod multitask;
+mod opencode_rules;
+mod permission_modes;
 mod permission_rules;
+mod pr_drafts;
 mod pr_prefs;
 mod pr_prompts;
+mod pr_timeline;
 mod preview;
+mod processes;
 mod project_defaults;
 mod project_meta;
 mod projects;
@@ -93,6 +102,7 @@ mod theme_file;
 mod theme_palettes;
 mod theme_vscode;
 mod threads;
+mod tool_approvals;
 mod tour;
 mod turn;
 mod usage;
@@ -101,12 +111,14 @@ mod worktree_setup;
 
 pub use mcp_config::{McpLaunch, replaced_by};
 pub use mcp_import::FoundMcpServer;
+pub use pr_drafts::PrDrafts;
 pub use pr_prefs::choose_merge_method;
 pub use pr_prompts::{
-    PrRef, ReviewComments, ask_prompt, chat_note_prompt, chat_thread_prompt, explain_prompt,
-    fix_check_prompt, fix_findings_prompt, fix_note_prompt, fix_thread_prompt, has_findings,
-    resolve_conflicts_prompt,
+    PrRef, ReviewComments, ask_prompt, chat_lines_prompt, chat_note_prompt, chat_thread_prompt,
+    explain_prompt, fix_check_prompt, fix_findings_prompt, fix_note_prompt, fix_thread_prompt,
+    has_findings, resolve_conflicts_prompt,
 };
+pub use pr_timeline::{TimelineEvent, timeline};
 pub use provider_instance::{EnvMerge, literal_args, merge_env_rows};
 pub use references::{ChatExcerpt, ChatReferencePreview, REFERENCE_DIVIDER};
 pub use secrets::EnvVar;
@@ -117,6 +129,7 @@ pub use accounts::{
     is_managed_provider, supported_named_provider, supports_accounts,
 };
 pub use agent_requests::{AgentRequest, ChatProgress};
+pub use background::{Background, HostPower, host_power};
 pub use browser::{
     BROWSER_ZOOM_LEVELS, BrowserViewport, RESPONSIVE_VIEWPORT, VIEWPORT_MIN_SIDE, VIEWPORT_PRESETS,
     ViewportPreset, address_or_search, fit_viewport, is_search_template, link_opens_in_app,
@@ -124,6 +137,10 @@ pub use browser::{
 };
 pub use check::{CHECK_TIMEOUT, CheckOutcome, CheckProblem, Severity, run_check_script};
 pub use ci_fix::{CiFix, CiWatch, MAX_CI_FIX_ATTEMPTS, ci_fix_prompt, issue_prompt};
+pub use cleanup::{
+    CleanupCandidate, CleanupEntry, CleanupOutcome, CleanupPlan, CleanupReport, CleanupRules,
+    CleanupScope, FolderUse, KeepWhen, LocalCommits, PrOf, RemovalClaim,
+};
 pub use compare::{
     CandidateStatus, CompareCandidate, Comparison, ComparisonPick, MAX_COMPARE_AGENTS,
     MIN_COMPARE_AGENTS,
@@ -140,13 +157,18 @@ pub use file_link::{FileLink, is_web_link, parse_file_link};
 pub use fork::MergeBack;
 pub use import::{ImportableSession, LIST_TIMEOUT};
 pub use interrupted::{InterruptedTurn, continue_prompt};
+pub use keep_awake::KeepAwake;
+pub use licenses::{Notice, Notices, open_source_notices};
 pub use limits::{LimitHit, limit_hit};
-pub use mcp_server::{MCP_SERVER_ARG, MCP_SERVER_NAME, serve_mcp};
+pub use mcp_server::{MCP_SERVER_ARG, MCP_SERVER_NAME, serve_mcp, serve_mcp_as};
 pub use memory::{ContextPreamble, UsedMemory};
 pub use merged::MergedCleanup;
 pub use multitask::{
     MAX_SUBTASKS, MIN_SUBTASKS, SUBTASKS_FENCE, Subtask, multitask_goal, multitask_prompt,
     parse_subtasks, subtask_prompt,
+};
+pub use permission_modes::{
+    ModeStanding, ToolChange, acp_mode_for, folder_check_applies, mode_permission, mode_standing,
 };
 pub use permission_rules::{
     PermissionRule, RequestSubject, RuleAction, RuleError, RuleMatch, decide_permission,
@@ -155,6 +177,7 @@ pub use permission_rules::{
 pub use preview::{
     default_preview_url, expand_vars, find_local_url, local_endpoint, normalize_address, same_page,
 };
+pub use processes::{Process, ProcessOwner, child_processes, stop_process};
 pub use project_defaults::{ProjectChatDefault, ProjectDefaults, ProjectShell};
 pub use project_meta::{ProjectIcon, ProjectMeta};
 pub use projects::{NewProject, default_clone_destination, expand_home, project_folder_name};
@@ -183,8 +206,13 @@ pub use settings::{
     WorkflowConfig, is_settled, match_workflow, merge_settings, normalize_trigger,
     workflows_matching,
 };
-pub use ship::{MAX_CONFLICT_ROUNDS, MAX_FEEDBACK_ROUNDS, MAX_SHIP_FIXES, ShipState, ShipStep};
-pub use side_chat::{SIDE_CHAT_RULES, side_chat_allows, side_chat_mode, side_chat_permission};
+pub use ship::{
+    MAX_CONFLICT_ROUNDS, MAX_FEEDBACK_ROUNDS, MAX_SHIP_FIXES, ShipState, ShipStep, waits_on_checks,
+};
+pub use side_chat::{
+    SIDE_CHAT_RULES, SideGate, side_chat_allows, side_chat_gate, side_chat_mode,
+    side_chat_permission,
+};
 pub use sidebar::{Placement, SidebarList, order_key};
 pub use snooze::{SnoozeMark, SnoozePreset, parse_snooze_until, snooze_presets, wake_label};
 pub use spec::{
@@ -211,6 +239,7 @@ pub use theme_palettes::{
     OCEAN_LIGHT, ORCHID_DARK, ORCHID_LIGHT, STANDARD_DARK, STANDARD_LIGHT, THEME_COLOR_ROLES,
 };
 pub use threads::{Isolation, ThreadReadChunk, ThreadView};
+pub use tool_approvals::{McpRequest, ToolApproval};
 pub use tour::tour_prompt;
 pub use turn::{TurnPlan, UserMessageContext};
 pub use worktree_setup::{

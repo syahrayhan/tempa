@@ -18,7 +18,10 @@ const SETTINGS_BACKUP_KEY: &str = "app_settings_corrupt_backup";
 const PROVIDERS_BACKUP_KEY: &str = "custom_providers_corrupt_backup";
 
 /// How tool permission requests from an agent are handled.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+/// Declared from the strictest to the loosest, which is how modes compare.
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
+)]
 #[serde(rename_all = "kebab-case")]
 pub enum RuntimeMode {
     /// Prompt the user for every permission request.
@@ -51,8 +54,8 @@ impl RuntimeMode {
 
     pub fn label(self) -> &'static str {
         match self {
-            RuntimeMode::ApprovalRequired => "Approval",
-            RuntimeMode::AutoAcceptEdits => "Auto-edits",
+            RuntimeMode::ApprovalRequired => "Supervised",
+            RuntimeMode::AutoAcceptEdits => "Auto-accept edits",
             RuntimeMode::Auto => "Auto",
             RuntimeMode::FullAccess => "Full access",
         }
@@ -60,10 +63,10 @@ impl RuntimeMode {
 
     pub fn description(self) -> &'static str {
         match self {
-            RuntimeMode::ApprovalRequired => "Ask before running tools or editing files",
-            RuntimeMode::AutoAcceptEdits => "Auto-approve file edits; ask for commands",
-            RuntimeMode::Auto => "Auto-approve standard tool requests",
-            RuntimeMode::FullAccess => "Auto-approve all agent permission requests",
+            RuntimeMode::ApprovalRequired => "Ask before commands and file changes.",
+            RuntimeMode::AutoAcceptEdits => "Auto-approve edits, ask before other actions.",
+            RuntimeMode::Auto => "Supported providers approve routine actions; others still ask.",
+            RuntimeMode::FullAccess => "Allow commands and edits without prompts.",
         }
     }
 
@@ -690,8 +693,9 @@ pub struct AppSettings {
     pub project_folders: bool,
     // Git & PR
     pub start_worktree_from_remote: bool,
-    /// Seconds between automatic `git fetch` runs; 0 disables.
-    pub auto_fetch_secs: u32,
+    /// Seconds between automatic `git fetch` runs; 0 disables, `None` is the
+    /// power profile's.
+    pub auto_fetch_secs: Option<u32>,
     pub open_pr_in_browser: bool,
     /// Archive a worktree chat, and remove its clean worktree, once its pull
     /// request has merged.
@@ -707,6 +711,14 @@ pub struct AppSettings {
     pub notify_only_in_background: bool,
     pub notification_sound: bool,
     pub power_profile: PowerProfile,
+    /// Advanced background choices; `None` is the power profile's. See
+    /// [`crate::Background`].
+    pub provider_health_secs: Option<u32>,
+    pub pause_when_locked: Option<bool>,
+    pub pause_when_low_power: Option<bool>,
+    pub pause_when_on_battery: Option<bool>,
+    /// Hold the system's sleep inhibitor while agents work.
+    pub keep_awake: bool,
     // Integrations
     /// Ask which agent CLIs have a newer release. Never installs by itself.
     pub check_provider_releases: bool,
@@ -716,6 +728,8 @@ pub struct AppSettings {
     pub check_app_updates: bool,
     /// The releases to follow; `None` follows the running build.
     pub update_track: Option<UpdateTrack>,
+    /// Rules that free disk space; all off unless turned on.
+    pub cleanup: crate::CleanupRules,
     pub provider_overrides: Vec<ProviderOverride>,
     /// Environment variables per provider id; see [`Engine::set_provider_env`].
     pub provider_env: BTreeMap<String, Vec<crate::EnvVar>>,
@@ -820,7 +834,7 @@ impl Default for AppSettings {
             working_section: true,
             project_folders: false,
             start_worktree_from_remote: false,
-            auto_fetch_secs: 0,
+            auto_fetch_secs: None,
             open_pr_in_browser: true,
             archive_merged_chats: false,
             permission_rules: String::new(),
@@ -835,6 +849,12 @@ impl Default for AppSettings {
             auto_update_providers: false,
             check_app_updates: true,
             update_track: None,
+            provider_health_secs: None,
+            pause_when_locked: None,
+            pause_when_low_power: None,
+            pause_when_on_battery: None,
+            keep_awake: true,
+            cleanup: Default::default(),
             provider_overrides: Vec::new(),
             provider_env: BTreeMap::new(),
             custom_models: BTreeMap::new(),
@@ -1711,7 +1731,7 @@ mod tests {
         assert!(s.default_worktree && s.show_slash_menu && s.queue_follow_ups);
         assert!(s.confirm_delete && !s.confirm_archive);
         assert!(s.desktop_notifications && s.notification_sound && s.open_pr_in_browser);
-        assert_eq!(s.auto_fetch_secs, 0);
+        assert_eq!(s.auto_fetch_secs, None);
         let empty: AppSettings = serde_json::from_str("{}").unwrap();
         assert_eq!(empty, AppSettings::default());
         let d = AppSettings::default();
@@ -1853,6 +1873,18 @@ mod tests {
                 },
             )
             .unwrap();
+        engine
+            .store()
+            .save_spare_composer_drafts(
+                &thread.id,
+                &[crate::SavedComposerDraft {
+                    text: "Waiting".into(),
+                    ..Default::default()
+                }],
+            )
+            .unwrap();
+        let spares = || engine.store().spare_composer_drafts(&thread.id).unwrap();
+        assert_eq!(spares().len(), 1);
         assert!(
             engine
                 .store()
@@ -1871,6 +1903,7 @@ mod tests {
                 .unwrap()
                 .is_none()
         );
+        assert!(spares().is_empty());
         assert!(engine.store().get_thread(&thread.id).unwrap().is_some());
     }
 
@@ -1907,7 +1940,7 @@ mod tests {
             pinned_threads: vec!["t1".into()],
             snoozed_threads: vec!["t2".into()],
             start_worktree_from_remote: true,
-            auto_fetch_secs: 120,
+            auto_fetch_secs: Some(120),
             open_pr_in_browser: false,
             desktop_notifications: false,
             notification_sound: false,

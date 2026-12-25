@@ -4,6 +4,7 @@
 //! or added to the thread; closing the panel's chat ends that process.
 
 use super::*;
+use tempa_engine::{SideGate, side_chat_gate};
 
 /// One line of the side chat.
 pub(super) enum SideEntry {
@@ -28,8 +29,19 @@ pub(super) struct SideChat {
     generation: u64,
     /// The side agent's session, once started.
     native: Option<String>,
-    /// The prompt to send as soon as the session exists.
+    /// The prompt to send as soon as the session is confirmed read-only.
     pending: Option<String>,
+    /// The agent's provider and the modes its session reported.
+    provider: String,
+    config: Option<SessionConfig>,
+    /// The read-only mode was asked for and not confirmed yet.
+    switching: bool,
+    /// The agent turned the switch down.
+    mode_failed: bool,
+    /// What each tool call is about, for permission rules.
+    subjects: HashMap<String, tempa_engine::RequestSubject>,
+    /// The folder the side agent works in.
+    workdir: PathBuf,
     /// A question is being answered.
     busy: bool,
     entries: Vec<SideEntry>,
@@ -40,8 +52,102 @@ pub(super) struct SideChat {
 }
 
 impl SideChat {
+    fn new(agent_label: String) -> SideChat {
+        SideChat {
+            agent_label,
+            supported: None,
+            profile_use: None,
+            connection: None,
+            generation: 0,
+            native: None,
+            pending: None,
+            provider: String::new(),
+            config: None,
+            switching: false,
+            mode_failed: false,
+            subjects: HashMap::new(),
+            workdir: PathBuf::new(),
+            busy: false,
+            entries: Vec::new(),
+            tool_kinds: HashMap::new(),
+            model: None,
+            scroll: ScrollHandle::new(),
+        }
+    }
+
+    pub(super) fn pid(&self) -> Option<u32> {
+        self.connection.as_ref().map(AgentConnection::pid)
+    }
+
+    /// A question is being answered.
+    pub(super) fn busy(&self) -> bool {
+        self.busy
+    }
+
     fn note(&mut self, text: impl Into<String>) {
         self.entries.push(SideEntry::Note(text.into()));
+    }
+
+    /// Sends the waiting question once the session is confirmed read-only,
+    /// asking for that mode first. It is never sent otherwise.
+    fn send_pending(&mut self) {
+        let (Some(connection), Some(native)) = (self.connection.clone(), self.native.clone())
+        else {
+            return;
+        };
+        if self.pending.is_none() {
+            return;
+        }
+        match side_chat_gate(&self.provider, self.config.as_ref()) {
+            SideGate::Send => {
+                if let Some(prompt) = self.pending.take()
+                    && let Err(error) = connection.prompt(&native, &prompt)
+                {
+                    self.busy = false;
+                    self.note(format!("Couldn't reach the side agent: {error}"));
+                }
+                return;
+            }
+            SideGate::Switch(mode) if !self.mode_failed => {
+                if self.switching || connection.set_mode(&native, mode).is_ok() {
+                    self.switching = true;
+                    return;
+                }
+            }
+            _ => {}
+        }
+        self.pending = None;
+        self.busy = false;
+        self.note(format!(
+            "Not sent: {} could not be put in a read-only mode.",
+            self.agent_label
+        ));
+    }
+
+    /// The answer to a permission request. A deny rule beats the read-only
+    /// kinds, and says so.
+    fn decide(
+        &self,
+        rules: &str,
+        tool_call_id: &str,
+        options: &[PermissionOption],
+    ) -> (PermissionDecision, Option<String>) {
+        let (rules, _) = parse_permission_rules(rules);
+        let denied = self
+            .subjects
+            .get(tool_call_id)
+            .and_then(|subject| decide_permission(&rules, subject))
+            .filter(|hit| hit.action == RuleAction::Deny);
+        let kind = self.tool_kinds.get(tool_call_id).copied();
+        let decision =
+            tempa_engine::side_chat_permission(kind.filter(|_| denied.is_none()), options);
+        let said = denied.map(|hit| {
+            format!(
+                "Refused \"{}\" because of your rule \"{}\".",
+                hit.subject, hit.rule
+            )
+        });
+        (decision, said)
     }
 }
 
@@ -107,7 +213,7 @@ impl Workspace {
         }
         let thread_id = open.thread.id.clone();
         let workdir = open.workdir.clone();
-        if self.side_chat_busy() {
+        if self.side_chat_busy() || self.held_by_cleanup(&workdir, cx) {
             return false;
         }
 
@@ -131,12 +237,14 @@ impl Workspace {
 
         // A running side agent answers follow-ups in the same session.
         if let Some(chat) = self.side_chats.get_mut(&thread_id)
-            && let (Some(connection), Some(native)) = (&chat.connection, &chat.native)
+            && chat.connection.is_some()
+            && chat.native.is_some()
         {
             if let Some(bound) = supported.clone() {
                 let engine = self.engine.clone();
-                let connection = connection.clone();
-                let native = native.clone();
+                let Some(connection) = chat.connection.clone() else {
+                    return false;
+                };
                 let generation = chat.generation;
                 chat.busy = true;
                 cx.spawn(async move |this, cx| {
@@ -149,10 +257,10 @@ impl Workspace {
                         if current && let Ok(Some(lease)) = result {
                             chat.profile_use = Some(lease);
                             chat.entries.push(SideEntry::Question(question.clone()));
-                            if let Err(error) = connection.prompt(&native, &question) {
+                            chat.pending = Some(question);
+                            chat.send_pending();
+                            if !chat.busy {
                                 chat.profile_use = None;
-                                chat.busy = false;
-                                chat.note(format!("Couldn't reach the side agent: {error}"));
                             }
                         } else {
                             connection.shutdown();
@@ -170,10 +278,8 @@ impl Workspace {
             }
             chat.entries.push(SideEntry::Question(question.clone()));
             chat.busy = true;
-            if let Err(error) = connection.prompt(native, &question) {
-                chat.busy = false;
-                chat.note(format!("Couldn't reach the side agent: {error}"));
-            }
+            chat.pending = Some(question);
+            chat.send_pending();
             chat.scroll.scroll_to_bottom();
             cx.notify();
             return true;
@@ -205,26 +311,15 @@ impl Workspace {
         let chat = self
             .side_chats
             .entry(thread_id.clone())
-            .or_insert_with(|| SideChat {
-                agent_label: choice.label.clone(),
-                supported: None,
-                profile_use: None,
-                connection: None,
-                generation: 0,
-                native: None,
-                pending: None,
-                busy: false,
-                entries: Vec::new(),
-                tool_kinds: HashMap::new(),
-                model: None,
-                scroll: ScrollHandle::new(),
-            });
+            .or_insert_with(|| SideChat::new(choice.label.clone()));
         chat.agent_label = choice.label.clone();
         chat.supported = supported;
         if let Some(generation) = start_generation {
             chat.generation = generation;
         }
         chat.model = model;
+        chat.provider = choice.provider.clone();
+        chat.workdir = workdir.clone();
         chat.entries.push(SideEntry::Question(question.clone()));
         chat.busy = true;
         chat.scroll.scroll_to_bottom();
@@ -281,6 +376,10 @@ impl Workspace {
                 chat.generation = generation;
                 chat.native = None;
                 chat.pending = Some(prompt);
+                chat.config = None;
+                chat.switching = false;
+                chat.mode_failed = false;
+                chat.subjects.clear();
                 chat.tool_kinds.clear();
                 cx.spawn(async move |this, cx| {
                     while let Ok(event) = events.recv().await {
@@ -324,7 +423,7 @@ impl Workspace {
         };
         match event {
             AgentEvent::SessionConfig { session_id, config } => {
-                set_side_mode(&connection, &session_id, &config);
+                chat.config = Some(config.clone());
                 if let Some(model) = chat.model.as_deref().filter(|model| *model != "default")
                     && let Some(option) = config.config_options.iter().find(|o| is_model_option(o))
                     && option.current_value != model
@@ -349,13 +448,42 @@ impl Workspace {
                 connection.shutdown();
             }
             AgentEvent::SessionStarted { session_id } => {
-                chat.native = Some(session_id.clone());
-                if let Some(prompt) = chat.pending.take()
-                    && let Err(error) = connection.prompt(&session_id, &prompt)
-                {
-                    chat.busy = false;
-                    chat.note(format!("Couldn't reach the side agent: {error}"));
+                chat.native = Some(session_id);
+                chat.send_pending();
+            }
+            AgentEvent::ConfigOptionsUpdated { config_options, .. } => {
+                let config = chat.config.get_or_insert_default();
+                config.config_options = config_options;
+                config.adopt_mode_option();
+            }
+            AgentEvent::ModeUpdated { mode_id, .. } => {
+                if let Some(config) = &mut chat.config {
+                    config.current_mode_id = Some(mode_id);
                 }
+                // Another mode than the one asked for: the answer is still due.
+                if side_chat_gate(&chat.provider, chat.config.as_ref()) == SideGate::Send {
+                    chat.switching = false;
+                    chat.send_pending();
+                }
+            }
+            AgentEvent::Error { message } if turn::is_mode_failure(&message) => {
+                chat.mode_failed = true;
+                chat.note(message);
+                chat.send_pending();
+            }
+            AgentEvent::ToolPaths {
+                tool_call_id,
+                kind,
+                commands,
+                named,
+                ..
+            } => {
+                chat.subjects.entry(tool_call_id).or_default().add(
+                    kind,
+                    &commands,
+                    &named,
+                    &chat.workdir,
+                );
             }
             AgentEvent::MessageChunk { text, .. } => match chat.entries.last_mut() {
                 Some(SideEntry::Answer(answer)) => answer.push_str(&text),
@@ -379,9 +507,12 @@ impl Workspace {
                 options,
                 ..
             } => {
+                let (decision, ruled) =
+                    chat.decide(&self.settings.permission_rules, &tool_call_id, &options);
                 let kind = chat.tool_kinds.get(&tool_call_id).copied();
-                let decision = tempa_engine::side_chat_permission(kind, &options);
-                if !tempa_engine::side_chat_allows(kind) {
+                if let Some(said) = ruled {
+                    chat.note(said);
+                } else if !tempa_engine::side_chat_allows(kind) {
                     chat.note(format!("Turned down (side chat is read-only): {title}"));
                 }
                 let _ = connection.respond_permission(&request_id, decision);
@@ -620,12 +751,87 @@ impl Workspace {
     }
 }
 
-/// Puts the side agent's session in a planning or read-only mode when it
-/// offers one.
-fn set_side_mode(connection: &AgentConnection, session_id: &str, config: &SessionConfig) {
-    if let Some(mode) = tempa_engine::side_chat_mode(config)
-        && config.current_mode_id.as_deref() != Some(mode.as_str())
-    {
-        let _ = connection.set_mode(session_id, mode);
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+
+    /// A side chat on a process that answers the handshake and then listens.
+    fn listening(dir: &std::path::Path) -> SideChat {
+        let script = "read -r init; echo '{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"protocolVersion\":1}}'; cat >/dev/null";
+        let (connection, _events) = AgentConnection::spawn(
+            tempa_acp::AgentLaunch {
+                program: "/bin/sh".into(),
+                args: vec!["-c".into(), script.into()],
+                ..Default::default()
+            },
+            dir.into(),
+            Default::default(),
+        )
+        .unwrap();
+        let mut chat = SideChat::new("Agent".into());
+        chat.connection = Some(connection);
+        chat.native = Some("s".into());
+        chat
+    }
+
+    fn session(current: &str, modes: &[&str]) -> SessionConfig {
+        SessionConfig {
+            current_mode_id: Some(current.into()),
+            available_modes: modes
+                .iter()
+                .map(|id| tempa_acp::ModeOption {
+                    id: (*id).into(),
+                    name: (*id).into(),
+                    description: None,
+                })
+                .collect(),
+            ..SessionConfig::default()
+        }
+    }
+
+    #[test]
+    fn a_question_waits_for_the_read_only_mode_and_a_deny_rule_wins() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut chat = listening(dir.path());
+        let ask = |chat: &mut SideChat, config| {
+            chat.config = Some(config);
+            chat.pending = Some("why?".into());
+            chat.busy = true;
+            chat.switching = false;
+            chat.send_pending();
+        };
+        ask(&mut chat, session("default", &["default", "plan"]));
+        assert!(chat.pending.is_some() && chat.switching && chat.busy);
+        ask(&mut chat, session("yolo", &["yolo"]));
+        assert!(chat.pending.is_none() && !chat.busy);
+        assert!(
+            matches!(chat.entries.last(), Some(SideEntry::Note(note)) if note.starts_with("Not sent:"))
+        );
+        ask(&mut chat, session("plan", &["default", "plan"]));
+        assert!(chat.pending.is_none() && chat.busy);
+
+        chat.tool_kinds.insert("call".into(), ToolKind::Read);
+        chat.subjects.entry("call".into()).or_default().add(
+            Some(ToolKind::Read),
+            &[],
+            &["secrets.env".into()],
+            dir.path(),
+        );
+        let options = [
+            ("yes", PermissionKind::AllowOnce),
+            ("no", PermissionKind::RejectOnce),
+        ]
+        .map(|(id, kind)| PermissionOption {
+            id: id.into(),
+            label: id.into(),
+            kind,
+        });
+        let answer = |rules: &str| chat.decide(rules, "call", &options).0;
+        assert_eq!(answer(""), PermissionDecision::Selected("yes".into()));
+        assert_eq!(
+            answer("deny read *.env"),
+            PermissionDecision::Selected("no".into())
+        );
+        chat.connection.take().unwrap().shutdown();
     }
 }

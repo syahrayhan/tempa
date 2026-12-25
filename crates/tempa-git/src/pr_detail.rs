@@ -2,6 +2,7 @@
 
 use std::collections::HashMap;
 use std::path::Path;
+use std::time::Duration;
 
 use serde_json::Value;
 
@@ -320,8 +321,25 @@ pub fn primary_control(detail: &PrDetail) -> PrimaryControl {
 
 /// Runs a read and returns its JSON output. A missing pull request is [`Error::PrNotFound`].
 pub(crate) fn read_cli(dir: &Path, program: &str, args: &[&str], number: u64) -> Result<String> {
+    read_cli_within(dir, program, args, number, CLI_TIMEOUT)
+}
+
+fn read_cli_within(
+    dir: &Path,
+    program: &str,
+    args: &[&str],
+    number: u64,
+    timeout: Duration,
+) -> Result<String> {
     let args: Vec<String> = args.iter().map(|a| a.to_string()).collect();
-    let out = run_cli_with_timeout(dir, program, &args, CLI_TIMEOUT)?
+    let out = run_cli_with_timeout(dir, program, &args, timeout)
+        // A read changes nothing, so no answer to it is no doubt about a change.
+        .map_err(|error| match error {
+            Error::Io(io) if io.kind() == std::io::ErrorKind::TimedOut => {
+                Error::InvalidInput(format!("`{program} {}`: {io}", args[0]))
+            }
+            error => error,
+        })?
         .ok_or_else(|| Error::InvalidInput(format!("`{program}` CLI not found on PATH")))?;
     if out.code == Some(0) {
         return Ok(out.stdout);
