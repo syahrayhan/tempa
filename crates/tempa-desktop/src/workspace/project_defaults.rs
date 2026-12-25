@@ -201,6 +201,17 @@ impl Render for Editor {
             || format!("Use Settings ({})", ws.settings.runtime_mode.label()),
             |mode| mode.label().to_owned(),
         );
+        let browser_label = |access: bool| if access { "On" } else { "Off" };
+        let access_label = self.draft.agent_browser_access.map_or_else(
+            || {
+                format!(
+                    "Use Settings ({})",
+                    browser_label(ws.settings.agent_browser_access)
+                )
+            },
+            |access| browser_label(access).to_owned(),
+        );
+        let access_owner = cx.entity().downgrade();
         let (mode_owner, account_owner, model_owner, shell_owner) = (
             cx.entity().downgrade(),
             cx.entity().downgrade(),
@@ -320,6 +331,27 @@ impl Render for Editor {
                                             cx.notify();
                                         });
                                     }))
+                            })
+                    })))
+            .child(v_flex().gap_1()
+                .child(div().text_sm().font_medium().child("Agent browser access"))
+                .child(div().text_xs().text_color(muted)
+                    .child("Allow agents in this project to use the shared browser. Applies when the agent session next starts."))
+                .child(Button::new("project-defaults-browser").outline().label(access_label)
+                    .accessibility_label("Project agent browser access")
+                    .icon(IconName::ChevronDown)
+                    .dropdown_menu(move |menu, _, _| {
+                        [(None, "Use Settings"), (Some(true), "On"), (Some(false), "Off")]
+                            .into_iter()
+                            .fold(menu, |menu, (access, label)| {
+                                let update = access_owner.clone();
+                                menu.item(PopupMenuItem::new(label).on_click(move |_, _, cx| {
+                                    let _ = update.update(cx, |editor, cx| {
+                                        editor.draft.agent_browser_access = access;
+                                        editor.error = None;
+                                        cx.notify();
+                                    });
+                                }))
                             })
                     })))
             .when_some(self.error.clone(), |el, error| el.child(div().text_xs().text_color(muted).child(error)));
