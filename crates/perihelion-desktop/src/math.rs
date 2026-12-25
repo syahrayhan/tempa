@@ -29,7 +29,8 @@ use gpui_kit::{
     Pixels, Position, RenderImage, Rgba, Role, SharedString, StatefulInteractiveElement as _,
     Styled as _, SvgRenderer, SvgSize, Window, WindowId, div, px, size,
 };
-use perihelion_engine::math::{Formula, MAX_FORMULA, formula, hide};
+use perihelion_engine::markdown_depth::{parsed_whole, shallow};
+use perihelion_engine::math::{Formula, MAX_FORMULA, formula, hide_shallow};
 use ratex_font::{FontId, katex_ttf_glyph_char};
 use ratex_types::display_item::{DisplayItem, DisplayList};
 use ratex_types::math_style::MathStyle;
@@ -70,7 +71,7 @@ struct Settings {
 
 impl Global for Settings {}
 
-/// What [`hide`] made of the texts it was asked about, oldest first out.
+/// What [`shown`] made of the texts it was asked about, oldest first out.
 #[derive(Default)]
 struct Seen {
     texts: HashMap<Rc<str>, Option<Rc<str>>>,
@@ -80,23 +81,35 @@ struct Seen {
 
 /// "Render math" in the settings.
 pub(crate) fn set_enabled(on: bool, cx: &mut App) {
-    cx.default_global::<Settings>().enabled = on;
+    let settings = cx.default_global::<Settings>();
+    if settings.enabled != on {
+        settings.enabled = on;
+        *settings.seen.get_mut() = Seen::default();
+    }
 }
 
-/// `text` as a Markdown view is to get it: with its formulas hidden from the
-/// Markdown parser, when they are to be typeset. Looked through once per text,
-/// not once per frame.
+/// `text` as a Markdown view is to get it: as one code block when it nests too
+/// deeply for the view, else with its formulas hidden from the Markdown parser,
+/// when they are to be typeset, and marked when the view must not append it to
+/// what it has. Every text of an agent or another person goes through here, and
+/// nothing may change what comes out of it. Looked through once per text, not
+/// once per frame.
 pub(crate) fn shown<'a>(text: &'a str, cx: &App) -> Cow<'a, str> {
-    let Some(settings) = cx.try_global::<Settings>().filter(|s| s.enabled) else {
-        return Cow::Borrowed(text);
+    let Some(settings) = cx.try_global::<Settings>() else {
+        return parsed_whole(shallow(text));
     };
     let mut seen = settings.seen.borrow_mut();
     let found = match seen.texts.get(text) {
         Some(found) => found.clone(),
         None => {
-            let found = match hide(text) {
-                Cow::Borrowed(_) => None,
-                Cow::Owned(hidden) => Some(Rc::<str>::from(hidden)),
+            let view = match shallow(text) {
+                // What it let through, not `text`: it can have dropped a mark.
+                Cow::Borrowed(let_through) if settings.enabled => hide_shallow(let_through),
+                view => view,
+            };
+            let found = match parsed_whole(view) {
+                Cow::Borrowed(same) if same == text => None,
+                view => Some(Rc::<str>::from(view)),
             };
             // shortcut: each piece of a streaming reply is a text of its own
             // and stays until it is the oldest.
@@ -826,6 +839,7 @@ mod tests {
     use gpui_kit::component::text::TextViewState;
     use gpui_kit::test::TestWindowExt as _;
     use gpui_kit::{AppContext as _, Context, Entity, Render};
+    use perihelion_engine::math::hide;
 
     struct Reply(Entity<TextViewState>);
 
@@ -888,6 +902,226 @@ mod tests {
                 }
             });
         }
+    }
+
+    #[gpui_kit::test]
+    fn deeply_nested_markdown_is_drawn_as_one_code_block(cx: &mut gpui_kit::TestAppContext) {
+        let many = |part: &str| part.repeat(10_000);
+        let third = |part: &str| part.repeat(3_334);
+        // Tags that pair across the dollar signs of a formula.
+        let across = |open: &str, close: &str| {
+            let (b, end) = ("<b>".repeat(900), "</b>".repeat(900));
+            format!("a {open}{b}x $ {end}y${close}")
+        };
+        // The minifier drops what splits a name from its `<`.
+        let split = |within: &str, by: &str| {
+            let tags = format!("<{by}div>").repeat(5_000);
+            format!("<div>\n<{within}><style>{tags}x")
+        };
+        let texts = [
+            many("> ") + "x",
+            many("- ") + "x",
+            many("1. ") + "x",
+            (0..200).map(|i| "  ".repeat(i) + "- x\n").collect(),
+            many("*a ") + &many("a* "),
+            many("**a ") + &many("a** "),
+            many("_a ") + &many("a_ "),
+            many("~~a ") + &many("a~~ "),
+            many("<div>") + "x" + &many("</div>"),
+            "a ".to_owned() + &many("<b>") + "x" + &many("</b>"),
+            many("<ul><li>") + "x",
+            many("[^a]: ") + "x",
+            third("> - ") + &third("*a ") + &third("a* "),
+            "> ".repeat(5_000) + &"<div>".repeat(5_000),
+            third("*a ") + &third("<b>b ") + &third("c</b> a* "),
+            "- > ~~~\n".to_owned() + &many("> ") + "x",
+            "<div>".to_owned() + &many("<br:x>"),
+            "<div>".to_owned() + &many("<div>a</div:x>"),
+            "<div>".to_owned() + &many("<div>a<?x </div>"),
+            "<div><svg>".to_owned() + &many("<td>"),
+            "a ".to_owned() + &many("<b-x>") + "x" + &many("</b-x>"),
+            many("[^a\\]b]: ") + "x",
+            // The minifier writes the value without quotes.
+            format!("<div x={}>a</div>", many("&lt;div&gt;")),
+            across("", ""),
+            across("*", "*"),
+            across("~~", "~~"),
+            across("[", "](u)"),
+            across("\n~~~\n~~~\n", ""),
+            split("svg", "</x>"),
+            split("svg", "<!---->"),
+            split("svg", "<?x>"),
+            split("svg", "<![CDATA[]]>"),
+            split("math", "</x>"),
+            // The link is copied into every paragraph, its value with it.
+            format!(
+                "<p><a x=\"{}\">{}",
+                "<li><dd>".repeat(12),
+                "<p>x".repeat(50)
+            ),
+        ];
+        cx.update(gpui_kit::init);
+        cx.update(|cx| set_enabled(true, cx));
+        for text in texts {
+            let written = format!("$x$\n\n{text}");
+            let (state, view) = draw(&written, 2, cx);
+            view.update(|window, app| {
+                let drawn = state.read(app).rendered_text().as_str().to_owned();
+                // As it was written: the dollar signs and every marker.
+                assert!(drawn.starts_with(&written[..40]), "{:?}", &written[..40]);
+                window.remove_window();
+            });
+        }
+    }
+
+    /// Without their formulas these would nest, which the text as written
+    /// does not.
+    #[gpui_kit::test]
+    fn hiding_a_formula_does_not_let_depth_through(cx: &mut gpui_kit::TestAppContext) {
+        let stars = "*a ".repeat(400) + &"a* ".repeat(400);
+        let quotes = "> ".repeat(400) + "x";
+        cx.update(gpui_kit::init);
+        cx.update(|cx| set_enabled(true, cx));
+        for text in [
+            format!("\\[\nx\n```\n\\]\n{stars}"),
+            format!("$$x\n~~~\ny$$\n{stars}"),
+            format!("\\[\n<!--\n\\]\n{stars}"),
+            format!("\\[\nx\n```\n\\]\n{quotes}"),
+            format!("$$\n<pre>\n$$\n{}", "<div>".repeat(400)),
+        ] {
+            let (_, view) = draw(&text, 2, cx);
+            view.update(|window, _| window.remove_window());
+        }
+    }
+
+    /// Gives the view each of `pieces` of a reply in turn, as the app does.
+    fn stream(text: &str, cuts: &[usize], cx: &mut gpui_kit::TestAppContext) {
+        let mut ends: Vec<usize> = cuts.to_vec();
+        ends.push(text.len());
+        ends.sort_unstable();
+        let (state, view) = draw(&text[..ends[0]], 1, cx);
+        for end in ends {
+            view.update(|_, app| {
+                let piece = shown(&text[..end], app).into_owned();
+                state.update(app, |state, cx| state.set_text(&piece, cx));
+            });
+            redraw(2, view);
+        }
+        view.update(|window, _| window.remove_window());
+    }
+
+    #[gpui_kit::test]
+    fn a_streamed_reply_never_nests_deeper_than_a_whole_one(cx: &mut gpui_kit::TestAppContext) {
+        let stars = "*a ".repeat(400) + &"a* ".repeat(400);
+        let quotes = "> ".repeat(400) + "x";
+        cx.update(gpui_kit::init);
+        cx.update(|cx| set_enabled(true, cx));
+        // Each is cut where its second piece alone would nest.
+        for (first, rest) in [
+            ("[a]: u\n\"x", format!(" {stars}\"\n")),
+            ("    ", quotes.clone()),
+            ("\n\n    ", quotes.clone()),
+            ("<!-- a -->\n\n    ", quotes.clone()),
+            ("<div>\n\n```\n", format!("{quotes}\n```")),
+            ("```\n", format!("{quotes}\n```")),
+            ("\u{feff}\t```\n", quotes.clone()),
+            ("\u{feff}$$\n", quotes.clone()),
+            ("- a\n  ```\n", format!("  {quotes}\n  ```")),
+            ("a\n\n\u{feff}<div>", format!("\n```\n\n{quotes}\n")),
+            ("    a", format!("{}x", "- ".repeat(400))),
+            ("[a]: u\n\"", format!("{}\"", "<b>".repeat(400))),
+        ] {
+            let text = first.to_owned() + &rest;
+            stream(&text, &[first.len()], cx);
+        }
+        const PARTS: &[&str] = &[
+            "a", " ", "    ", "\n", "\n\n", "\"", "[a]: u", "```\n", "~~~\n", "<!--", "-->",
+            "<div>", "</div>", "$$", "\\[", "\\]", "`", "<a x=\"", "\">", "|", "# ", "\t",
+            "\u{feff}", "- a\n", "  ```\n", "  ", "$$\n",
+        ];
+        const DEEP: &[&str] = &["> ", "- ", "*a ", "<b>", "<div>", "[^a]: "];
+        let mut seed = 0x6c62_272e_07bb_0142_u64;
+        let mut next = move |below: usize| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed % below as u64) as usize
+        };
+        for _ in 0..300 {
+            let mut some = |most: usize| -> String {
+                (0..next(most)).map(|_| PARTS[next(PARTS.len())]).collect()
+            };
+            let (before, between, after) = (some(6), some(3), some(4));
+            let deep = DEEP[next(DEEP.len())];
+            let text = before.clone() + &between + &deep.repeat(150 + next(150)) + "x" + &after;
+            let at = |place: usize| {
+                let mut place = place.min(text.len());
+                while !text.is_char_boundary(place) {
+                    place -= 1;
+                }
+                place
+            };
+            // One cut where the run starts, two anywhere.
+            let cuts = [
+                at(before.len() + between.len()),
+                at(next(text.len())),
+                at(next(text.len())),
+            ];
+            stream(&text, &cuts, cx);
+        }
+    }
+
+    /// Nothing here trusts the count: a deep text that gets through aborts.
+    #[gpui_kit::test]
+    fn what_is_let_through_can_be_drawn(cx: &mut gpui_kit::TestAppContext) {
+        const KINDS: &[(&str, &str)] = &[
+            ("> ", ""),
+            ("- ", ""),
+            ("*a ", " a*"),
+            ("**a ", " a**"),
+            ("~~a ", " a~~"),
+            ("<b>", "</b>"),
+            ("<div>", "</div>"),
+            ("<li><dd>", ""),
+            ("<td>", ""),
+            ("<</x>div>", ""),
+            ("&lt;i&gt;", ""),
+            ("[^a]: ", ""),
+        ];
+        const PARTS: &[&str] = &[
+            "a", " ", "\n", "\n\n", "$ ", " $", "$$", "`", "```\n", "[", "](u)", "<", "</x>",
+            "<style>", "<svg>", "<math>", "<div>", "<!--", "-->", "<a x=", "\">", "> ", "- ", "*",
+            "|", "\\", "# ",
+        ];
+        let mut seed = 0x2545_f491_4f6c_dd1d_u64;
+        let mut next = move |below: usize| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed % below as u64) as usize
+        };
+        cx.update(gpui_kit::init);
+        let mut drawn = 0;
+        for _ in 0..300 {
+            let (open, close) = KINDS[next(KINDS.len())];
+            let levels = 150 + next(300);
+            let mut part = || match next(3) {
+                0 => PARTS[next(PARTS.len())],
+                _ => "",
+            };
+            let (before, between, after) = (part(), part(), part());
+            let within = part();
+            let mut text = before.to_owned() + part() + &open.repeat(levels / 2) + within;
+            text += &open.repeat(levels / 2);
+            text = text + between + "a" + &close.repeat(levels) + after;
+            if !matches!(shallow(&text), Cow::Borrowed(_)) {
+                continue;
+            }
+            drawn += 1;
+            let (_, view) = draw(&text, 1, cx);
+            view.update(|window, _| window.remove_window());
+        }
+        assert!(drawn > 10, "only {drawn} texts got through");
     }
 
     const BLACK: u32 = 0x0000_00ff;
