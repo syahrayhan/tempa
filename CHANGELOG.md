@@ -164,6 +164,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A new chat's worktree is made when you send its first message, so a chat you leave empty leaves nothing on disk.
 - A chat you have not sent yet is no longer listed as "New chat". What you wrote in it stands above the other chats, newest first, until you send or discard it. "New chat" opens an empty one and leaves your draft alone.
 - The empty chat offers "or start without a project" below its heading. Its project menu no longer has "No project".
+- Settling or snoozing the chat on screen opens the next one still at work, or a new chat when none is left. Archiving it opens a new chat, deleting it opens the newest one of the project.
+- Perihelion starts with a new chat in the project you used last, instead of the last chat.
 - "Recover unsent drafts" brings the attachments of a draft back too.
 - Stopping a turn pauses its goal instead of removing it.
 - `perihelion.json` can now send new chats to the project folder instead of a new worktree, also when "New worktree" was chosen in Settings before this version. Choose it again in Settings to keep it.
