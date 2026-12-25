@@ -236,6 +236,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - CI runs `cargo clippy` and `cargo test` with `--locked`.
 
 ### Fixed
+- Enter in a dialog presses the button that has the focus: on Cancel it no longer deletes, sends or quits.
 - An edit of a Linear or Jira issue whose answer was lost counts as saved when it was.
 - Cancelling a new connection to Linear or Jira keeps the key that was there before.
 - Label filters on GitHub handle quotes and commas.
