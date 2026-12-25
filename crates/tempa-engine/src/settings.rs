@@ -424,6 +424,8 @@ pub struct InstanceSettings {
     pub model_order: Vec<String>,
     /// The user's names for the models they added, by id.
     pub model_names: BTreeMap<String, String>,
+    /// Its sign-in and limits are not read, though its agent's may be.
+    pub usage_off: bool,
 }
 
 /// Overrides the launch of a built-in provider.
@@ -1121,19 +1123,46 @@ impl Engine {
         scope: &str,
         change: impl FnOnce(&mut InstanceSettings),
     ) -> Result<AppSettings> {
-        self.update_provider_settings(scope, |s| {
-            let mut instance = s.instances.remove(scope).unwrap_or_default();
-            change(&mut instance);
-            if instance != InstanceSettings::default() {
-                s.instances.insert(scope.to_owned(), instance);
-            }
-        })
+        self.update_provider_settings(scope, |s| s.change_instance(scope, change))
     }
 
     /// Names the instance `scope`; a blank name brings back the default one.
     pub fn set_instance_name(&self, scope: &str, name: &str) -> Result<AppSettings> {
         let name = Some(name.trim()).filter(|n| !n.is_empty());
         self.set_instance(scope, |instance| instance.name = name.map(str::to_owned))
+    }
+
+    /// Lets Tempa read the sign-in and limits of the instance `scope`, or
+    /// stops it. The agent's own access follows: on for the first instance
+    /// allowed, off when none is left.
+    pub fn set_instance_usage_access(&self, scope: &str, on: bool) -> Result<AppSettings> {
+        let id = crate::scope_provider(scope);
+        let Some(provider) = crate::UsageProvider::from_id(id) else {
+            return self.settings();
+        };
+        let others: Vec<String> = self
+            .provider_accounts(id)?
+            .iter()
+            .map(|account| tempa_core::provider_scope(id, Some(&account.id)))
+            .chain([id.to_owned()])
+            .filter(|other| other != scope)
+            .collect();
+        self.update_settings(|s| {
+            if on {
+                // Allowing one instance does not allow the rest.
+                if !s.usage.allowed(provider) {
+                    for other in &others {
+                        s.change_instance(other, |i| i.usage_off = true);
+                    }
+                }
+                s.change_instance(scope, |i| i.usage_off = false);
+                s.usage.access.insert(id.to_owned(), true);
+            } else if others.iter().any(|other| s.reads_usage(other)) {
+                s.change_instance(scope, |i| i.usage_off = true);
+            } else {
+                s.usage.access.insert(id.to_owned(), false);
+            }
+        })
     }
 
     /// Switches the instance `scope` on or off.

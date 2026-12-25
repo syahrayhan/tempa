@@ -9,6 +9,7 @@ use crate::engine::{AgentChoice, Engine};
 use crate::error::{Error, Result};
 use crate::secrets::{EnvVar, VarKind};
 use crate::settings::{AppSettings, InstanceSettings, ProviderOverride};
+use crate::usage::UsageProvider;
 
 /// The window sizes Claude Code takes.
 const COMPACT_WINDOW: std::ops::RangeInclusive<u32> = 100_000..=1_000_000;
@@ -39,6 +40,27 @@ impl AppSettings {
     /// Whether the instance `scope` is switched off.
     pub fn is_off(&self, scope: &str) -> bool {
         self.instances.get(scope).is_some_and(|i| i.off)
+    }
+
+    /// Changes what only `scope` has, keeping no entry that says nothing.
+    pub(crate) fn change_instance(
+        &mut self,
+        scope: &str,
+        change: impl FnOnce(&mut InstanceSettings),
+    ) {
+        let mut instance = self.instances.remove(scope).unwrap_or_default();
+        change(&mut instance);
+        if instance != InstanceSettings::default() {
+            self.instances.insert(scope.to_owned(), instance);
+        }
+    }
+
+    /// Whether Tempa may read the sign-in and limits of the instance `scope`.
+    /// An agent without a usage access question is not held back.
+    pub fn reads_usage(&self, scope: &str) -> bool {
+        UsageProvider::from_id(scope_provider(scope)).is_none_or(|provider| {
+            self.usage.allowed(provider) && !self.instances.get(scope).is_some_and(|i| i.usage_off)
+        })
     }
 
     /// The binary path and arguments `scope` starts with.
@@ -786,5 +808,28 @@ mod tests {
                 .map(|(_, value)| value.as_str());
             assert_eq!(got, expected, "{provider}");
         }
+    }
+
+    #[test]
+    fn usage_access_is_per_instance_and_off_reads_nothing() {
+        let data = tempfile::tempdir().unwrap();
+        let engine = Engine::in_memory(data.path()).unwrap();
+        let account = engine.add_provider_account("opencode", "Work").unwrap();
+        let work = tempa_core::provider_scope("opencode", Some(&account.id));
+        let reads = |scope: &str| engine.settings().unwrap().reads_usage(scope);
+        assert!(!reads("opencode") && !reads(&work));
+
+        // Allowing one instance leaves the others unread.
+        engine.set_instance_usage_access(&work, true).unwrap();
+        assert!(reads(&work) && !reads("opencode"));
+        engine.set_instance_usage_access("opencode", true).unwrap();
+        assert!(reads(&work) && reads("opencode"));
+
+        engine.set_instance_usage_access(&work, false).unwrap();
+        assert!(!reads(&work) && reads("opencode"));
+        // With none left, the agent's history is not read either.
+        engine.set_instance_usage_access("opencode", false).unwrap();
+        let settings = engine.settings().unwrap();
+        assert!(!settings.usage.allowed(crate::UsageProvider::OpenCode));
     }
 }

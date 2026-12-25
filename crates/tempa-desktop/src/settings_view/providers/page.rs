@@ -876,6 +876,18 @@ impl SettingsView {
                 ),
             )
         });
+        let usage_row = tempa_engine::UsageProvider::from_id(&agent.id)
+            .filter(|_| !self.page.removed.contains(&row.id()))
+            .map(|provider| {
+                let scope = row.id();
+                let switch = Switch::new("instance-usage-access")
+                    .accessibility_label(format!("Usage access for {}", self.instance_name(row)))
+                    .checked(self.settings.reads_usage(&scope))
+                    .on_click(cx.listener(move |this, on: &bool, _, cx| {
+                        this.set_usage_access(&scope, *on, cx)
+                    }));
+                setting_row(look, "Usage access", Some(provider.reads().into()), switch)
+            });
         let extras = [
             self.antigravity_notice(agent, facts, look),
             self.codex_help(agent, facts, look),
@@ -909,6 +921,7 @@ impl SettingsView {
                     .border_color(look.border)
                     .child(setting_row(look, "Status", Some(status.into()), check))
                     .children(name_row)
+                    .children(usage_row)
                     .children(self.release_controls(&agent.id, look, cx))
                     .children(
                         extras

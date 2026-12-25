@@ -261,7 +261,18 @@ impl Workspace {
     /// Takes the stored access answers live, dropping from the screen what was
     /// read from an agent that is no longer allowed.
     pub(super) fn sync_usage_access(&mut self, cx: &mut Context<Self>) -> Result<(), String> {
-        let usage = self.engine.settings().map_err(|e| e.to_string())?.usage;
+        let current = self.engine.settings().map_err(|e| e.to_string())?;
+        let usage = current.usage;
+        // An instance switched off for usage since the last look.
+        let denied = current.instances.iter().any(|(scope, instance)| {
+            instance.usage_off
+                && !self
+                    .settings
+                    .instances
+                    .get(scope)
+                    .is_some_and(|before| before.usage_off)
+        });
+        self.settings.instances = current.instances;
         let overview = &mut self.usage_overview;
         let revoked = UsageProvider::ALL.into_iter().any(|p| {
             !usage.allowed(p)
@@ -269,7 +280,7 @@ impl Workspace {
         });
         overview.page.settings = usage.clone();
         self.settings.usage = usage;
-        if revoked {
+        if revoked || denied {
             // Also discards a scan still running.
             overview.page.forget();
             self.forget_refused_limits();

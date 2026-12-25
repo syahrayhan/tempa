@@ -123,9 +123,10 @@ impl Engine {
         account_id: Option<&str>,
         cli: &Path,
     ) -> ProviderUsage {
-        let allowed = |usage| self.settings().is_ok_and(|s| s.usage.allowed(usage));
+        let scope = tempa_core::provider_scope(provider, account_id);
+        let allowed = || self.settings().is_ok_and(|s| s.reads_usage(&scope));
         let usage = match UsageProvider::from_id(provider) {
-            Some(usage) if allowed(usage) => usage,
+            Some(usage) if allowed() => usage,
             _ => return ProviderUsage::Unsupported,
         };
         // Bare "agy usage" targets the terminal's own sign-in store, which

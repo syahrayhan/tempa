@@ -385,7 +385,7 @@ impl Group {
                 "Default browser appearance",
                 "Search engine",
             ],
-            Self::Providers => &["Status", "Display name"],
+            Self::Providers => &["Status", "Display name", "Usage access"],
             Self::Accounts => &["Terminal account"],
             Self::Overrides => &["Binary path", "Launch arguments", "Command"],
             Self::Runtime => &["Auto-compact window", "Hidden skills"],

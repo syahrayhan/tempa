@@ -117,6 +117,10 @@ fn percent(value: f64) -> Option<String> {
     })
 }
 
+fn codex_scope(account: &Option<String>) -> String {
+    tempa_core::provider_scope("codex", account.as_deref())
+}
+
 fn codex_block(reading: &ProviderUsage, at: OffsetDateTime, now: OffsetDateTime) -> UsageBlock {
     block("Codex official account rate limits", reading, at, now)
 }
@@ -302,7 +306,7 @@ impl Workspace {
                     choice.provider == "codex"
                         && source.account_id.as_deref() == choice.account_id()
                 });
-                let allowed = self.quota_allowed(&choice.provider);
+                let allowed = self.quota_allowed(&choice.provider_scope());
                 let live = self
                     .bound_quota(choice)
                     .map(|(_, live)| live)
@@ -448,8 +452,11 @@ impl Workspace {
     /// Codex is read only through a login Settings has verified.
     fn refresh_codex(&mut self, sources: Vec<VerifiedCodex>, cx: &mut Context<Self>) {
         let mut queues: [Vec<VerifiedCodex>; WORKERS] = std::array::from_fn(|_| Vec::new());
-        let allowed = self.settings.usage.allowed(UsageProvider::Codex);
-        for (index, verified) in sources.into_iter().filter(|_| allowed).enumerate() {
+        let allowed = sources
+            .into_iter()
+            .filter(|source| self.quota_allowed(&codex_scope(&source.account_id)))
+            .collect::<Vec<_>>();
+        for (index, verified) in allowed.into_iter().enumerate() {
             self.usage_overview.wanted.remove(&verified.account_id);
             if self
                 .usage_overview
@@ -488,7 +495,7 @@ impl Workspace {
                             return;
                         }
                         this.usage_overview.checking.remove(&origin.account_id);
-                        if this.settings.usage.allowed(UsageProvider::Codex) {
+                        if this.quota_allowed(&codex_scope(&origin.account_id)) {
                             this.usage_overview.codex.insert(
                                 origin.account_id.clone(),
                                 CodexReading {
@@ -509,8 +516,8 @@ impl Workspace {
 
     /// Whether the user lets this agent's sign-in be used to read limits. An
     /// agent without a usage access question is not held back.
-    pub(super) fn quota_allowed(&self, provider: &str) -> bool {
-        UsageProvider::from_id(provider).is_none_or(|p| self.settings.usage.allowed(p))
+    pub(super) fn quota_allowed(&self, scope: &str) -> bool {
+        self.settings.reads_usage(scope)
     }
 
     /// Whether there is a sign-in to read limits of. Claude Code's terminal
@@ -522,18 +529,18 @@ impl Workspace {
 
     /// Drops the limits of agents that are no longer allowed.
     pub(super) fn forget_refused_limits(&mut self) {
-        let usage = &self.settings.usage;
-        let allowed =
-            |provider: &str| UsageProvider::from_id(provider).is_none_or(|p| usage.allowed(p));
+        let settings = &self.settings;
         self.usage_overview
             .readings
-            .retain(|(provider, _), _| allowed(provider));
-        if !usage.allowed(UsageProvider::Codex) {
-            self.usage_overview.codex.clear();
-        }
+            .retain(|(provider, account), _| {
+                settings.reads_usage(&tempa_core::provider_scope(provider, account.as_deref()))
+            });
+        self.usage_overview
+            .codex
+            .retain(|account, _| settings.reads_usage(&codex_scope(account)));
         for live in self.live.values_mut() {
-            let provider = live.quota.as_ref().map(|q| q.provider());
-            if provider.is_some_and(|p| !allowed(p)) {
+            let scope = live.quota.as_ref().map(|q| q.scope());
+            if scope.is_some_and(|scope| !settings.reads_usage(&scope)) {
                 live.connection.forget_account_quota();
             }
         }
@@ -637,7 +644,7 @@ impl Workspace {
         let there = self.agents.iter().any(|choice| {
             !choice.offline && choice.provider == key.0 && choice.account_id() == key.1.as_deref()
         });
-        if there && self.quota_allowed(&key.0) {
+        if there && self.quota_allowed(&tempa_core::provider_scope(&key.0, key.1.as_deref())) {
             self.read_limits(key, cx);
         }
     }
@@ -646,14 +653,16 @@ impl Workspace {
     /// gave usage access. Codex has its own verified-login route.
     fn limits_keys(&self) -> Vec<LimitsKey> {
         // Kept live in memory; this runs while drawing.
-        let settings = &self.settings.usage;
+        let settings = &self.settings;
         let mut keys: Vec<LimitsKey> = self
             .agents
             .iter()
             .filter(|choice| !choice.offline && self.has_sign_in(choice))
             .filter(|choice| {
                 UsageProvider::from_id(&choice.provider).is_some_and(|provider| {
-                    provider != UsageProvider::Codex && settings.allowed(provider)
+                    provider != UsageProvider::Codex
+                        && settings.usage.allowed(provider)
+                        && settings.reads_usage(&choice.provider_scope())
                 })
             })
             .map(|choice| {
@@ -682,8 +691,8 @@ impl Workspace {
         cx.spawn(async move |this, cx| {
             let reading = cx
                 .background_spawn(async move {
-                    let allowed = UsageProvider::from_id(&provider)
-                        .is_none_or(|p| engine.settings().is_ok_and(|s| s.usage.allowed(p)));
+                    let scope = tempa_core::provider_scope(&provider, account.as_deref());
+                    let allowed = engine.settings().is_ok_and(|s| s.reads_usage(&scope));
                     match limits_cli(&provider) {
                         _ if !allowed => ProviderUsage::Unavailable {
                             reason: "Allow usage access in Settings → Providers to see limits.",
@@ -700,7 +709,8 @@ impl Workspace {
                 if this.usage_overview.epoch(&key.0) != epoch {
                     this.read_again(key, cx);
                 // Refused meanwhile: keep only that there is nothing to show.
-                } else if this.quota_allowed(&key.0) {
+                } else if this.quota_allowed(&tempa_core::provider_scope(&key.0, key.1.as_deref()))
+                {
                     this.usage_overview
                         .readings
                         .insert(key, (OffsetDateTime::now_utc(), reading));
@@ -715,10 +725,12 @@ impl Workspace {
     }
 
     fn limits_can_refresh(&self, verified: &[VerifiedCodex]) -> bool {
-        !verified.is_empty() && self.settings.usage.allowed(UsageProvider::Codex)
+        verified
+            .iter()
+            .any(|source| self.quota_allowed(&codex_scope(&source.account_id)))
             || !self.limits_keys().is_empty()
             || self.agents.iter().any(|choice| {
-                self.quota_allowed(&choice.provider)
+                self.quota_allowed(&choice.provider_scope())
                     && self
                         .bound_quota(choice)
                         .is_some_and(|(_, live)| live.connection.can_read_account_quota())
