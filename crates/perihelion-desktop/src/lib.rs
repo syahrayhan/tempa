@@ -8,6 +8,7 @@ mod change_tree;
 mod code_colors;
 pub mod command_palette;
 pub mod device_view;
+mod dock_badge;
 pub mod file_clipboard;
 mod file_explorer;
 mod keybindings;

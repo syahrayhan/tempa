@@ -1437,6 +1437,8 @@ impl Workspace {
             .map(|thread| thread.title.as_str())
             .unwrap_or(UNTITLED);
         let body = format!("{title} {what}");
+        let foreground = crate::notifications::app_in_foreground(cx);
+        crate::dock_badge::add(thread_id, foreground, cx);
         crate::notifications::post(cx, &self.engine, &self.settings, &body);
     }
 

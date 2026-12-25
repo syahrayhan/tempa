@@ -178,4 +178,37 @@ mod tests {
             ""
         );
     }
+
+    #[cfg(target_os = "macos")]
+    #[gpui_kit::test]
+    fn the_dock_badge_counts_posted_notices_and_clears_on_a_look(cx: &mut TestAppContext) {
+        use super::super::shortcuts::tests::window_with_chats;
+        use crate::notifications::NoticeKind;
+        let (owner, window, ids, _dirs) = window_with_chats(cx, &["One", "Two"]);
+        let notify = |cx: &mut TestAppContext| {
+            owner.update(cx, |view, cx| {
+                view.settings.desktop_notifications = true;
+                view.settings.notify_only_in_background = false;
+                view.settings.notification_sound = false;
+                view.notify_thread(&ids[0], NoticeKind::Other, "waits", cx);
+            });
+            cx.read(crate::dock_badge::count)
+        };
+        cx.update_window(window, |_, window, _| window.activate_window())
+            .unwrap();
+        cx.run_until_parked();
+        gpui_kit::VisualTestContext::from_window(window, cx).deactivate_window();
+        assert_eq!(notify(cx), 1);
+        cx.update_window(window, |_, window, _| window.activate_window())
+            .unwrap();
+        cx.run_until_parked();
+        assert_eq!(cx.read(crate::dock_badge::count), 0);
+        assert_eq!(notify(cx), 1);
+        owner.update(cx, |view, cx| {
+            let mut off = view.settings.clone();
+            off.desktop_notifications = false;
+            view.apply_settings(off, cx);
+        });
+        assert_eq!(cx.read(crate::dock_badge::count), 0);
+    }
 }
