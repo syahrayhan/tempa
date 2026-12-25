@@ -900,7 +900,7 @@ impl Render for OnboardingView {
             .px_6()
             .py_6()
             .gap_6()
-            .child(art::heat_bend(self.animate_mark && !cx.reduce_motion()))
+            .child(art::mark(self.animate_mark && !cx.reduce_motion()))
             .child(div().text_2xl().font_semibold().child(headline))
             .child(labelled("Agents", self.render_agents(&look, cx)))
             .child(labelled(
