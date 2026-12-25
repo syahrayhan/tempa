@@ -92,7 +92,12 @@ impl Workspace {
     }
 
     /// Appends `text` to what is typed in the chat's composer and focuses it. Nothing is sent.
-    fn add_to_composer(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn add_to_composer(
+        &mut self,
+        text: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.uncover_chat(window, cx);
         let current = self.composer.read(cx).value().to_string();
         let text = if current.trim().is_empty() {
@@ -105,28 +110,19 @@ impl Workspace {
             .update(cx, |state, cx| state.focus(window, cx));
     }
 
-    /// Toggles the page with the pull requests of the open chat's repository.
+    /// Toggles the page with the pull requests of every project.
     pub(super) fn open_prs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.panel == Panel::Prs {
-            self.panel = Panel::Chat;
-        } else {
-            if self.open.is_none() {
-                return;
-            }
-            self.panel = Panel::Prs;
-            self.ensure_prs(window, cx);
-        }
-        self.ensure_surface(window, cx);
-        cx.notify();
+        self.toggle_list_page(PageKind::PullRequests, window, cx);
     }
 
-    /// The pull requests, read again.
+    /// Toggles the page with the issues of every project.
+    pub(super) fn open_issues(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.toggle_list_page(PageKind::Issues, window, cx);
+    }
+
+    /// The panel beside the chat, read again.
     pub(super) fn ensure_prs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let layout = if self.panel == Panel::Prs {
-            PrLayout::Page
-        } else {
-            PrLayout::Panel
-        };
+        let layout = PrLayout::Panel;
         if let Some((view, _)) = &self.pr_view {
             return view.update(cx, |view, cx| {
                 view.set_layout(layout, cx);
@@ -165,7 +161,6 @@ impl Workspace {
         let subscription =
             cx.subscribe_in(&view, window, |this, _, event: &PrViewEvent, window, cx| {
                 match event {
-                    PrViewEvent::Close if this.panel == Panel::Prs => this.open_prs(window, cx),
                     PrViewEvent::Close => this.close_surface(Surface::PullRequest, window, cx),
                     PrViewEvent::CheckedOut(_) => {
                         this.reload_open_thread();
@@ -184,15 +179,12 @@ impl Workspace {
                     PrViewEvent::StartFromTrackerIssue { account, key } => {
                         this.start_from_tracker_issue(account.clone(), key.clone(), window, cx)
                     }
-                    PrViewEvent::AddToChat(text) => {
-                        if this.panel == Panel::Prs {
-                            this.open_prs(window, cx);
-                        }
-                        this.add_to_composer(text, window, cx);
-                    }
+                    PrViewEvent::AddToChat(text) => this.add_to_composer(text, window, cx),
                     PrViewEvent::OpenPage if this.panel != Panel::Prs => this.open_prs(window, cx),
                     PrViewEvent::OpenPage => {}
-                    PrViewEvent::Changed(_) => this.refresh_side_data(cx),
+                    PrViewEvent::Changed(_) | PrViewEvent::IssuesChanged => {
+                        this.refresh_side_data(cx)
+                    }
                     PrViewEvent::LinkToThread { url, title } => {
                         if let Some(id) = this.open.as_ref().map(|open| open.thread.id.clone()) {
                             this.link_item(id, url.clone(), title.clone(), cx);

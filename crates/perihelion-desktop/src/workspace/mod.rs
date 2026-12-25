@@ -57,7 +57,7 @@ use crate::device_view::{DeviceEvent, DeviceView};
 use crate::file_explorer::{FileExplorerEvent, FileExplorerView};
 use crate::notifications::NoticeKind;
 use crate::onboarding::{OnboardingEvent, OnboardingView};
-use crate::pr_view::{PrLayout, PrView, PrViewEvent};
+use crate::pr_view::{IssueKey, PageKind, PrLayout, PrView, PrViewEvent};
 use crate::review_comment::{CommentBox, PendingComments};
 use crate::review_view::{
     ANOTHER_GIT_STEP, GitBusy, ReviewEvent, ReviewView, ViewChange, git_busy, release_git,
@@ -329,6 +329,7 @@ enum Panel {
     Settings,
     Onboarding,
     Prs,
+    Issues,
     Board,
     Usage,
 }
@@ -471,6 +472,7 @@ pub struct Workspace {
     focus_handle: gpui_kit::FocusHandle,
     onboarding: Option<(Entity<OnboardingView>, Subscription)>,
     pr_view: Option<(Entity<PrView>, Subscription)>,
+    list_pages: list_pages::ListPages,
     /// Pull request views, kept as `reviews` are.
     pull_requests: Vec<(PathBuf, Entity<PrView>)>,
     devices: devices::DeviceTabs,
@@ -791,6 +793,7 @@ mod interrupted;
 mod keep_awake;
 mod last_run;
 mod linked;
+mod list_pages;
 mod markers;
 mod mentions;
 pub(crate) use mentions::rank_paths_by_words;
@@ -1181,6 +1184,7 @@ impl Workspace {
             onboarding: None,
             focus_handle: cx.focus_handle(),
             pr_view: None,
+            list_pages: Default::default(),
             pull_requests: Vec::new(),
             devices: Default::default(),
             agent_browsers: Default::default(),

@@ -1440,6 +1440,7 @@ impl Render for Workspace {
         // Chat-to-chat navigation changes the destination too. Streaming edits
         // and selection changes behind other panels must not replay the fade.
         let page = self.page();
+        self.stop_hidden_pages(cx);
         let chat_id = if page == Panel::Chat {
             self.open.as_ref().map(|open| open.thread.id.clone())
         } else {
@@ -1460,10 +1461,8 @@ impl Render for Workspace {
                 Some((view, _)) => view.clone().into_any_element(),
                 None => self.render_welcome(cx),
             },
-            (_, Panel::Prs) => match &self.pr_view {
-                Some((view, _)) => view.clone().into_any_element(),
-                None => self.render_welcome(cx),
-            },
+            (_, Panel::Prs) => self.render_list_page(PageKind::PullRequests, cx),
+            (_, Panel::Issues) => self.render_list_page(PageKind::Issues, cx),
             (_, Panel::Board) => self.render_board(cx),
             (_, Panel::Usage) => self.render_usage(cx),
             // The new chat of a project that is there opens in a moment.

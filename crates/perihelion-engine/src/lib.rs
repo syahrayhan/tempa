@@ -78,6 +78,7 @@ mod mentionable;
 mod merged;
 mod multitask;
 mod opencode_rules;
+mod pages;
 pub mod palette_search;
 mod permission_modes;
 mod permission_rules;
@@ -147,6 +148,7 @@ pub use agent_browser::{
 pub use bridge::{Bridge, BridgeCall, BridgeCalls, BridgeReply, BridgeSession};
 pub use mcp_config::{McpLaunch, replaced_by};
 pub use mcp_import::FoundMcpServer;
+pub use pages::{PageSource, PrEntry, PrGroup, Viewers, group_prs};
 pub use pr_drafts::PrDrafts;
 pub use pr_prefs::choose_merge_method;
 pub use pr_prompts::{
@@ -155,7 +157,10 @@ pub use pr_prompts::{
     fix_thread_prompt, has_findings, resolve_conflicts_prompt,
 };
 pub use pr_timeline::{TimelineEvent, timeline};
-pub use pr_views::{PrListFilter, PrListSort, PrListState, SavedPrView};
+pub use pr_views::{
+    ChecksFilter, DraftFilter, IssueListFilter, IssueWho, PrInvolvement, PrListFilter, PrListSort,
+    PrListState, ReviewFilter, SavedIssueView, SavedPrView,
+};
 pub use project_settings::{InheritedDefaults, Resolved, Source, Submodules, ThreadEnv};
 pub use provider_instance::{
     EnvMerge, account_denied, literal_args, merge_env_rows, scope_provider,

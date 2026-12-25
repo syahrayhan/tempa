@@ -439,7 +439,7 @@ impl Workspace {
         );
     }
 
-    fn start_with_prompt(
+    pub(super) fn start_with_prompt(
         &mut self,
         start: impl FnOnce() -> perihelion_engine::Result<(Thread, String)> + Send + 'static,
         window: &mut Window,

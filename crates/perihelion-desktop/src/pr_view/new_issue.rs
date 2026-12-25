@@ -18,7 +18,7 @@ use perihelion_core::ProjectId;
 use perihelion_engine::TrackerKind;
 use perihelion_git::{IssueChoices, NewIssue, RepoId};
 
-use super::{PrView, error_text, host_supported};
+use super::{PrView, PrViewEvent, error_text, host_supported};
 use crate::motion::Button;
 
 /// Where a new issue can go.
@@ -283,7 +283,7 @@ impl PrView {
                 match filed {
                     Ok(filed) => {
                         let shown = this.new_issue.take().is_some_and(|form| form.shown);
-                        this.load_issues(cx);
+                        cx.emit(PrViewEvent::IssuesChanged);
                         // Left for another issue meanwhile, the reader stays there.
                         match filed {
                             Filed::Repository(repo, number) if shown => {

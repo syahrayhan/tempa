@@ -222,6 +222,7 @@ impl Workspace {
         let page = match self.page() {
             Panel::Onboarding => Some("Welcome"),
             Panel::Prs => Some("Pull requests"),
+            Panel::Issues => Some("Issues"),
             Panel::Board => Some("Board"),
             Panel::Usage => Some("Usage"),
             Panel::Chat | Panel::Memory | Panel::Settings => None,

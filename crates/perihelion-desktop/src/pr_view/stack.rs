@@ -1,20 +1,18 @@
 //! GitHub stacks: where a pull request sits in one, going to the other layers, "Merge stack"
 //! and "Rebase stack". Both ask first, naming the layers, and act on the heads named there.
 
-use std::collections::HashMap;
-
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Icon, Sizable as _, StyledExt as _,
     button::ButtonVariants as _, h_flex, popover::Popover, v_flex,
 };
 use gpui_kit::{
-    AnyElement, AppContext as _, Context, ElementId, InteractiveElement as _, IntoElement,
-    ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _, Task, Window,
-    div, prelude::FluentBuilder as _, px,
+    AnyElement, AppContext as _, Context, InteractiveElement as _, IntoElement, ParentElement as _,
+    SharedString, StatefulInteractiveElement as _, Styled as _, Window, div,
+    prelude::FluentBuilder as _, px,
 };
 use perihelion_git::{
-    LayerState, MergeMethod, PrDetail, PrStack, PrState, RepoId, StackLayer, StackMerge, StackPlace,
+    LayerState, MergeMethod, PrDetail, PrStack, PrState, RepoId, StackLayer, StackMerge,
 };
 
 use super::actions::Row;
@@ -52,11 +50,6 @@ pub(super) struct Stack {
     error: Option<SharedString>,
     menu_open: bool,
     running: Option<(u64, Act)>,
-    /// The places of the listed pull requests that are in a stack.
-    pub(super) places: HashMap<u64, StackPlace>,
-    /// The list row whose stack is open, and what was read of it.
-    peek: Option<(u64, Load<Option<PrStack>>)>,
-    peek_task: Option<Task<()>>,
 }
 
 impl Stack {
@@ -174,7 +167,6 @@ impl PrView {
                     }))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.stack.menu_open = false;
-                        this.stack.peek = None;
                         this.show_of(Some(repository.clone()), number, cx);
                     }))
                     .into_any_element()
@@ -526,114 +518,5 @@ impl PrView {
         // Sent is sent: the answer is taken even when the view is gone.
         .detach();
         cx.notify();
-    }
-
-    /// The `2/3` of a list row, which opens its stack.
-    pub(super) fn render_place(
-        &self,
-        number: u64,
-        repository: Option<RepoId>,
-        cx: &mut Context<Self>,
-    ) -> Option<AnyElement> {
-        let place = *self.stack.places.get(&number)?;
-        let repository = repository?;
-        let label = format!(
-            "Stack {}, layer {} of {}",
-            place.number, place.position, place.size
-        );
-        let trigger = Button::new(("pr-place", number as usize))
-            .ghost()
-            .xsmall()
-            .flex_none()
-            .icon(IconName::Layers)
-            .label(format!("{}/{}", place.position, place.size))
-            .accessibility_label(label)
-            .tooltip(format!(
-                "View stack #{}, layer {} of {}",
-                place.number, place.position, place.size
-            ));
-        let owner = cx.entity();
-        let of = repository.clone();
-        Some(
-            Popover::new(ElementId::from(("pr-place-menu", number as usize)))
-                .anchor(gpui_kit::Anchor::TopRight)
-                .open(matches!(&self.stack.peek, Some((open, _)) if *open == number))
-                .on_open_change(cx.listener(move |this, open: &bool, _, cx| {
-                    if *open {
-                        this.peek_stack(of.clone(), number, cx);
-                    } else {
-                        this.stack.peek = None;
-                        cx.notify();
-                    }
-                }))
-                .trigger(trigger)
-                .content(move |_, _, cx| {
-                    let repository = repository.clone();
-                    owner.update(cx, |this, cx| this.peek_menu(number, &repository, cx))
-                })
-                .into_any_element(),
-        )
-    }
-
-    /// Reads the stack of a list row, when it is opened.
-    fn peek_stack(&mut self, repository: RepoId, number: u64, cx: &mut Context<Self>) {
-        self.stack.peek = Some((number, Load::Loading));
-        let dir = self.worktree.clone();
-        self.stack.peek_task = Some(cx.spawn(async move |this, cx| {
-            let result = cx
-                .background_spawn(
-                    async move { perihelion_git::pr_stack(&dir, &repository, number) },
-                )
-                .await;
-            let _ = this.update(cx, |this, cx| {
-                if let Some((of, load)) = &mut this.stack.peek
-                    && *of == number
-                {
-                    *load = match result {
-                        Ok(found) => Load::Ready(found),
-                        Err(error) => Load::Failed(error_text(error).into()),
-                    };
-                    cx.notify();
-                }
-            });
-        }));
-        cx.notify();
-    }
-
-    fn peek_menu(
-        &mut self,
-        number: u64,
-        repository: &RepoId,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let found = match &self.stack.peek {
-            Some((of, Load::Ready(Some(found)))) if *of == number => Ok(found.clone()),
-            Some((_, Load::Loading)) => Err(SharedString::from("Loading stack\u{2026}")),
-            Some((_, Load::Failed(error))) => Err(error.clone()),
-            _ => Err(GONE.into()),
-        };
-        let rows = match found {
-            Ok(found) => {
-                let mut rows = vec![
-                    div()
-                        .px_2()
-                        .py_1()
-                        .text_xs()
-                        .font_medium()
-                        .child(format!("Stack #{}", found.number))
-                        .into_any_element(),
-                ];
-                rows.extend(self.layer_rows(&found, number, repository, cx));
-                rows
-            }
-            Err(text) => vec![div().px_2().py_1().text_sm().child(text).into_any_element()],
-        };
-        v_flex()
-            .id("pr-place-list")
-            .w(px(300.))
-            .max_h(px(360.))
-            .overflow_y_scroll()
-            .children(rows)
-            .into_any_element()
     }
 }

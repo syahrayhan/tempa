@@ -170,25 +170,21 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.panel != Panel::Prs {
-            self.open_prs(window, cx);
-        }
-        if let Some((view, _)) = &self.pr_view {
-            view.update(cx, |view, cx| {
-                view.show_tracker_issue(account, key, window, cx)
+        let Some(source) = self.open_source() else {
+            return;
+        };
+        self.show_list_page(PageKind::Issues, window, cx)
+            .update(cx, |page, cx| {
+                page.show_issue_of(source, IssueKey::Tracker(account, key), window, cx)
             });
-        }
     }
 
     fn show_issue(&mut self, item: ItemRef, window: &mut Window, cx: &mut Context<Self>) {
-        if self.panel != Panel::Prs {
-            self.open_prs(window, cx);
-        }
-        if let Some((view, _)) = &self.pr_view {
-            view.update(cx, |view, cx| {
-                view.show_issue(Some(item.repo), item.number, window, cx)
-            });
-        }
+        let Some(source) = self.open_source() else {
+            return;
+        };
+        self.show_list_page(PageKind::Issues, window, cx)
+            .update(cx, |page, cx| page.show_item(source, item, window, cx));
     }
 
     fn toggle_watch(&mut self, thread_id: &ThreadId, url: &str, cx: &mut Context<Self>) {
@@ -450,7 +446,7 @@ mod tests {
                 assert_eq!(super::label(&item), "OPS-3 Printer");
                 view.settings.pull_request_links_open_in_app = true;
                 assert!(view.open_forge_link(url, window, cx));
-                assert!(view.panel == super::Panel::Prs);
+                assert!(view.panel == super::Panel::Issues);
             });
         })
         .unwrap();
