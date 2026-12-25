@@ -208,8 +208,16 @@ impl Toasts {
     /// Takes in what `source` says now. A new line makes a toast and returns
     /// true; `None` takes back the one the line before made.
     fn hear(&mut self, source: Source, line: Option<&SharedString>, cx: &mut App) -> bool {
-        let before = self.heard.get(&source);
-        if before.map(|(said, _)| said) == line {
+        let told = (source == Source::Window)
+            .then(|| self.told.take())
+            .flatten()
+            .filter(|told| Some(&told.said) == line);
+        // The same words about another chat are another line.
+        let other_chat = self.heard.get(&source).is_some_and(|(_, id)| {
+            let chat = self.manager.get(id).map(|toast| &toast.thread);
+            told.as_ref().is_some_and(|told| chat != Some(&told.thread))
+        });
+        if self.heard.get(&source).map(|(said, _)| said) == line && !other_chat {
             return false;
         }
         let now = cx.background_executor().now();
@@ -224,24 +232,22 @@ impl Toasts {
         // the same line.
         if let Some((old, id)) = &before {
             let progress = self.manager.get(id).map(|t| t.kind) == Some(Kind::Loading);
-            if progress || said.contains(old.as_ref()) {
+            if progress || !other_chat && said.contains(old.as_ref()) {
                 self.dismiss(*id, now);
             }
         }
         // Said again while it is up, it comes to the front instead.
+        let chat = told.as_ref().and_then(|told| told.thread.as_ref());
         let repeated: Vec<u64> = self
             .manager
             .iter()
-            .filter(|(_, t, _)| t.source == source && t.said == said)
+            .filter(|(_, t, _)| t.source == source && t.said == said && t.thread.as_ref() == chat)
             .map(|(id, ..)| *id)
             .collect();
         for id in repeated {
             self.dismiss(id, now);
         }
 
-        let told = self
-            .told
-            .take_if(|told| source == Source::Window && told.said == said);
         let (kind, parts, stays, thread) = match told {
             Some(told) => (told.kind, told.parts, told.stays, told.thread),
             None => {
@@ -542,7 +548,19 @@ impl Workspace {
 
     /// Clears the line a gone toast came from, if it still says so, so that the
     /// same words make a toast again.
-    fn forget_line(&mut self, source: Source, said: &SharedString, cx: &mut Context<Self>) {
+    fn forget_line(&mut self, id: u64, cx: &mut Context<Self>) {
+        let Some(toast) = self.toasts.manager.get(&id) else {
+            return;
+        };
+        let (source, said) = (toast.source, &toast.said.clone());
+        if self
+            .toasts
+            .heard
+            .get(&source)
+            .is_none_or(|(_, last)| *last != id)
+        {
+            return;
+        }
         let line = |line: &mut Option<SharedString>| {
             if line.as_ref() == Some(said) {
                 *line = None;
@@ -572,22 +590,11 @@ impl Workspace {
                 cx.notify();
             });
         }
-        if self
-            .toasts
-            .heard
-            .get(&source)
-            .is_some_and(|(heard, _)| heard == said)
-        {
-            self.toasts.heard.remove(&source);
-        }
+        self.toasts.heard.remove(&source);
     }
 
     fn dismiss_toast(&mut self, id: u64, cx: &mut Context<Self>) {
-        let Some(toast) = self.toasts.manager.get(&id) else {
-            return;
-        };
-        let (source, said) = (toast.source, toast.said.clone());
-        self.forget_line(source, &said, cx);
+        self.forget_line(id, cx);
         let now = cx.background_executor().now();
         self.toasts.dismiss(id, now);
         cx.notify();

@@ -406,3 +406,16 @@ fn a_toast_that_is_not_shown_keeps_its_time(cx: &mut TestAppContext) {
     t.pass(cx, SECOND);
     assert_eq!(t.mounted(cx), 0);
 }
+
+#[gpui_kit::test]
+fn the_same_words_about_another_chat_are_another_toast(cx: &mut TestAppContext) {
+    let t = Fixture::new(cx);
+    let [first, second] = [t.chats[0].clone(), t.chats[1].clone()];
+    for chat in [&first, &second] {
+        t.with(cx, |view, _, _| view.notice_about(chat, "The turn stopped"));
+        t.draw(cx, |_, _| ());
+    }
+    assert_eq!(t.toasts(cx), ["The turn stopped"]);
+    t.with(cx, |view, window, cx| view.open_thread(&second, window, cx));
+    assert_eq!(t.toasts(cx), ["The turn stopped"]);
+}
