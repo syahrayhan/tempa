@@ -284,8 +284,14 @@ impl Workspace {
             return;
         }
         if task.destination == TaskDestination::FreshSession {
-            // Only now: nothing else can be sent to the chat before the run.
-            if let Err(error) = self.engine.start_fresh_context(&thread) {
+            // Only now: nothing else can be sent to the chat before the run. One
+            // that was paused meanwhile is not sent, so the chat keeps its context.
+            let fresh = match self.engine.claim_holds(&dispatch) {
+                Ok(true) => self.engine.start_fresh_context(&thread),
+                Ok(false) => Ok(()),
+                Err(error) => Err(error),
+            };
+            if let Err(error) = fresh {
                 self.task_run_failed(&dispatch, &error.to_string(), cx);
                 return;
             }

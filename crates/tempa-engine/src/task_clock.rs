@@ -65,10 +65,15 @@ fn millis(now: &ZonedDateTime) -> TimestampMs {
     now.timestamp().as_millisecond()
 }
 
-fn new_run(now: TimestampMs, state: RunState, manual: bool, slot: Option<TimestampMs>) -> TaskRun {
+fn new_run(
+    now: &ZonedDateTime,
+    state: RunState,
+    manual: bool,
+    slot: Option<TimestampMs>,
+) -> TaskRun {
     TaskRun {
         id: tempa_core::ItemId::generate().0,
-        started_at: now,
+        started_at: millis(now),
         state,
         manual,
         thread_id: None,
@@ -77,6 +82,9 @@ fn new_run(now: TimestampMs, state: RunState, manual: bool, slot: Option<Timesta
         owner: None,
         turn: None,
         slot,
+        date: slot
+            .and_then(|slot| crate::schedule::zoned(slot, now))
+            .map(|slot| slot.date().to_string()),
     }
 }
 
@@ -101,13 +109,13 @@ impl ScheduledTask {
     }
 
     /// Notes a slot that passes unused, once until a run starts again.
-    fn skip(&mut self, at: TimestampMs, slot: TimestampMs, why: &str) {
+    fn skip(&mut self, now: &ZonedDateTime, slot: TimestampMs, why: &str) {
         let noted = self
             .runs
             .first()
             .is_some_and(|run| run.state == RunState::Skipped);
         if !noted {
-            let mut run = new_run(at, RunState::Skipped, false, Some(slot));
+            let mut run = new_run(now, RunState::Skipped, false, Some(slot));
             run.error = Some(why.into());
             self.push_run(run);
         }
@@ -267,10 +275,12 @@ impl Engine {
                 same
             })?;
         }
-        let last = task.runs.iter().find_map(|run| run.slot);
+        let last = task.runs.iter().find(|run| run.slot.is_some());
+        let ran_on = last.and_then(|run| run.date.as_deref()?.parse().ok());
+        let last = last.and_then(|run| run.slot);
         if task.enabled
             && let Some(slot) = self.scheduled_task(id)?.and_then(|t| t.next_run_at)
-            && let Some(back) = task.schedule.brought_back(slot, last, now)
+            && let Some(back) = task.schedule.brought_back(slot, last, ran_on, now)
         {
             self.change_task(id, |task| {
                 let same = task.next_run_at == Some(slot);
@@ -356,7 +366,7 @@ impl Engine {
                     if open {
                         return false;
                     }
-                    let mut waiting = new_run(at, RunState::Queued, false, Some(due));
+                    let mut waiting = new_run(now, RunState::Queued, false, Some(due));
                     waiting.error = Some(WAITING_FOR_ROOM.into());
                     task.run_count += 1;
                     task.push_run(waiting);
@@ -365,16 +375,16 @@ impl Engine {
                 }
                 // A waiting run stands for the slot, and already shows.
                 if task.is_going() {
-                    task.skip(at, due, STILL_RUNNING);
+                    task.skip(now, due, STILL_RUNNING);
                 } else if !open {
-                    task.skip(at, due, TOO_MANY_OPEN);
+                    task.skip(now, due, TOO_MANY_OPEN);
                 }
                 task.next_run_at = task.schedule.next_run(now, Some(due));
                 return true;
             }
             let next = task.schedule.next_run(now, Some(due));
             let Some(slot) = task.schedule.slot_to_run(due, now) else {
-                let mut missed = new_run(at, RunState::Failed, false, Some(due));
+                let mut missed = new_run(now, RunState::Failed, false, Some(due));
                 missed.error = Some(MISSED_RUN.into());
                 task.push_run(missed);
                 task.next_run_at = next;
@@ -389,7 +399,7 @@ impl Engine {
             } else {
                 RunState::Starting
             };
-            let mut run = new_run(at, state, false, Some(slot));
+            let mut run = new_run(now, state, false, Some(slot));
             if !queued {
                 run.owner = owner.clone();
                 claimed = Some(run.id.clone());
@@ -409,7 +419,6 @@ impl Engine {
         id: &str,
         now: &ZonedDateTime,
     ) -> Result<Option<TaskDispatch>> {
-        let at = millis(now);
         let Some(seen) = self.scheduled_task(id)? else {
             return Err(Error::not_found("scheduled task", id));
         };
@@ -439,7 +448,7 @@ impl Engine {
             } else {
                 RunState::Starting
             };
-            let mut run = new_run(at, state, true, None);
+            let mut run = new_run(now, state, true, None);
             if !queued {
                 run.owner = owner.clone();
                 claimed = Some(run.id.clone());
@@ -459,7 +468,7 @@ impl Engine {
     }
 
     /// Whether the stored run is still the one this dispatch claimed, unsent.
-    fn claim_holds(&self, dispatch: &TaskDispatch) -> Result<bool> {
+    pub fn claim_holds(&self, dispatch: &TaskDispatch) -> Result<bool> {
         Ok(self.scheduled_task(&dispatch.task.id)?.is_some_and(|task| {
             task.runs.iter().any(|run| {
                 run.id == dispatch.run_id
@@ -755,6 +764,23 @@ mod tests {
 
     fn states(task: &ScheduledTask) -> Vec<RunState> {
         task.runs.iter().map(|run| run.state).collect()
+    }
+
+    /// Ends the window `other`, and waits until the system knows. A program that
+    /// another test starts right now holds a copy of the lock until it runs.
+    fn end(other: Engine) {
+        let lock = other.task_owners().join(other.task_owner().unwrap());
+        drop(other);
+        let lock = std::fs::File::open(lock).unwrap();
+        for _ in 0..1000 {
+            if lock.try_lock().is_ok() {
+                // Not by closing it: that can be copied in the same way.
+                lock.unlock().unwrap();
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        panic!("the lock of a window that ended is still held");
     }
 
     fn set_status(f: &Fixture, id: &ThreadId, status: ThreadStatus) {
@@ -1126,7 +1152,7 @@ mod tests {
             .run_scheduled_task_now(&task.id, &at(9, 0))
             .unwrap()
             .unwrap();
-        drop(other);
+        end(other);
         f.engine.tick_scheduled_tasks(&at(9, 11)).unwrap();
         assert!(f.engine.prepare_task_run(&released).is_err());
         assert_eq!(chats(&f), 0);
@@ -1189,9 +1215,9 @@ mod tests {
     #[test]
     fn an_open_run_is_never_forgotten() {
         let mut task = ScheduledTask::default();
-        task.push_run(new_run(0, RunState::Running, false, None));
-        for at in 1..60 {
-            task.push_run(new_run(at, RunState::Failed, false, None));
+        task.push_run(new_run(&at(9, 0), RunState::Running, false, None));
+        for _ in 1..60 {
+            task.push_run(new_run(&at(9, 0), RunState::Failed, false, None));
         }
         assert_eq!(task.runs.len(), RUNS_KEPT + 1);
         assert_eq!(task.runs.last().unwrap().state, RunState::Running);
@@ -1209,7 +1235,7 @@ mod tests {
                 .unwrap()
                 .is_empty()
         );
-        drop(other);
+        end(other);
         assert_eq!(f.engine.tick_scheduled_tasks(&at(9, 31)).unwrap().len(), 1);
         assert_eq!(states(&read(&f, &id)), [RunState::Starting]);
     }
@@ -1228,7 +1254,7 @@ mod tests {
         let id = saved(&f, daily).id;
         let other = Engine::open(&f.dir.path().join("data")).unwrap();
         other.tick_scheduled_tasks(&at(10, 0)).unwrap();
-        drop(other);
+        end(other);
         assert_eq!(f.engine.tick_scheduled_tasks(&at(10, 15)).unwrap().len(), 1);
         let task = read(&f, &id);
         assert_eq!(states(&task), [RunState::Starting]);
@@ -1354,6 +1380,40 @@ mod tests {
         let tomorrow = read(&f, &id).next_run_at;
         f.engine.tick_scheduled_tasks(&at(9, 59)).unwrap();
         assert_eq!(read(&f, &id).next_run_at, tomorrow);
+    }
+
+    #[test]
+    fn a_waiting_one_time_task_moved_to_a_later_time_runs_then_only() {
+        let f = fixture();
+        for _ in 0..5 {
+            saved(&f, task(&f.project));
+        }
+        let going = f.engine.tick_scheduled_tasks(&at(9, 30)).unwrap();
+        let once = |at_| Schedule::Once { at: millis(&at_) };
+        let id = saved(
+            &f,
+            ScheduledTask {
+                schedule: once(at(9, 40)),
+                ..task(&f.project)
+            },
+        )
+        .id;
+        f.engine.tick_scheduled_tasks(&at(9, 40)).unwrap();
+        assert_eq!(states(&read(&f, &id)), [RunState::Queued]);
+        let later = ScheduledTask {
+            schedule: once(at(18, 0)),
+            ..read(&f, &id)
+        };
+        f.engine.save_scheduled_task(later, &at(9, 41)).unwrap();
+        for run in &going {
+            f.engine.delete_scheduled_task(&run.task.id).unwrap();
+        }
+        let sent = |now| {
+            let due = f.engine.tick_scheduled_tasks(&now).unwrap();
+            due.iter().filter(|run| run.task.id == id).count()
+        };
+        assert_eq!(sent(at(9, 42)), 0);
+        assert_eq!(sent(at(18, 0)), 1);
     }
 
     #[test]

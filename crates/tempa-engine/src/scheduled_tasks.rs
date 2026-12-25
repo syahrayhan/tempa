@@ -115,6 +115,9 @@ pub struct TaskRun {
     /// The scheduled time this run was for.
     #[serde(default)]
     pub slot: Option<TimestampMs>,
+    /// The date of `slot` in the time zone it was claimed in, `2026-12-14`.
+    #[serde(default)]
+    pub date: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -355,13 +358,15 @@ impl Engine {
                     t.thread_id.clone(),
                 )
             };
-            let before = goes(stored);
-            if before != goes(&edited) {
-                for run in &mut edited.runs {
-                    if run.state == RunState::Starting {
-                        run.state = RunState::Failed;
-                        run.error = Some(CHANGED_BEFORE_SENT.into());
-                    }
+            let changed = goes(stored) != goes(&edited);
+            // One that waits for the old time would go besides the new one.
+            let moved = stored.schedule != edited.schedule;
+            for run in &mut edited.runs {
+                let unsent = matches!(run.state, RunState::Starting | RunState::Queued);
+                if (changed && run.state == RunState::Starting) || (moved && unsent && !run.manual)
+                {
+                    run.state = RunState::Failed;
+                    run.error = Some(CHANGED_BEFORE_SENT.into());
                 }
             }
             *stored = edited;

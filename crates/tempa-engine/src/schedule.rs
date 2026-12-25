@@ -1,6 +1,6 @@
 //! Time arithmetic of scheduled tasks. It reads no clock and keeps no state.
 
-use jiff::civil::Time;
+use jiff::civil::{Date, Time};
 use jiff::{Timestamp, ZonedDateTime};
 use serde::{Deserialize, Serialize};
 use tempa_core::TimestampMs;
@@ -108,7 +108,7 @@ pub fn relative_due(at: TimestampMs, now: TimestampMs) -> String {
 pub const WEEKDAY_NAMES: [&str; 7] = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 
 /// `at` in the zone of `like`.
-fn zoned(at: TimestampMs, like: &ZonedDateTime) -> Option<ZonedDateTime> {
+pub(crate) fn zoned(at: TimestampMs, like: &ZonedDateTime) -> Option<ZonedDateTime> {
     let instant = Timestamp::from_millisecond(at).ok()?;
     Some(ZonedDateTime::new(instant, like.time_zone().clone()))
 }
@@ -202,13 +202,14 @@ impl Schedule {
 
     /// Where `slot` belongs when it is later than any this schedule could have
     /// set by `now`: the clock was ahead when it was set. `last` is the slot of
-    /// the newest run. A time of day does not run again on the local date of
-    /// that one, after a clock that stepped back or a changed time zone, unless
-    /// it lies too far ahead for either to explain.
+    /// the newest run and `ran_on` its date where it ran. A time of day does not
+    /// run again on that date, after a clock that stepped back or a changed time
+    /// zone, unless it lies too far ahead for either to explain.
     pub fn brought_back(
         &self,
         slot: TimestampMs,
         last: Option<TimestampMs>,
+        ran_on: Option<Date>,
         now: &ZonedDateTime,
     ) -> Option<TimestampMs> {
         let from = match self {
@@ -217,7 +218,9 @@ impl Schedule {
             Self::At { .. } => last
                 .filter(|last| last.saturating_sub(millis(now)) <= MAX_ZONE_SHIFT_MS)
                 .and_then(|last| {
-                    let day = zoned(last, now)?.date().tomorrow().ok()?;
+                    // Runs of an earlier version have no date.
+                    let ran_on = ran_on.or_else(|| Some(zoned(last, now)?.date()))?;
+                    let day = ran_on.tomorrow().ok()?;
                     let midnight = day.at(0, 0, 0, 0);
                     let midnight = midnight.to_zoned_datetime(now.time_zone().clone()).ok()?;
                     zoned(millis(&midnight) - 1, now)
@@ -400,7 +403,7 @@ mod tests {
         last: &ZonedDateTime,
         now: &ZonedDateTime,
     ) -> Option<String> {
-        let at = schedule.brought_back(millis(slot), Some(millis(last)), now)?;
+        let at = schedule.brought_back(millis(slot), Some(millis(last)), Some(last.date()), now)?;
         Some(zoned(at, now).unwrap().datetime().to_string())
     }
 
@@ -424,7 +427,28 @@ mod tests {
             moved,
             millis(&local("America/New_York", 2026, 12, 16, 10, 0))
         );
-        assert_eq!(schedule.brought_back(moved, Some(millis(&ran)), &now), None);
+        assert_eq!(
+            schedule.brought_back(moved, Some(millis(&ran)), Some(ran.date()), &now),
+            None
+        );
+    }
+
+    #[test]
+    fn a_flight_west_does_not_repeat_a_weekly_run() {
+        let mondays = Schedule::At {
+            hour: 9,
+            minute: 0,
+            weekdays: vec![1],
+        };
+        // Monday in Auckland is still Sunday in Los Angeles.
+        let ran = local("Pacific/Auckland", 2026, 12, 14, 9, 0);
+        let saved = local("Pacific/Auckland", 2026, 12, 21, 9, 0);
+        let now = local("America/Los_Angeles", 2026, 12, 14, 6, 0);
+        assert_eq!(mondays.next_run(&ran, None), Some(millis(&saved)));
+        let moved = mondays.rezoned(millis(&saved), &now).unwrap();
+        let slot = local("America/Los_Angeles", 2026, 12, 21, 9, 0);
+        assert_eq!(moved, millis(&slot));
+        assert_eq!(back(&mondays, &slot, &ran, &now), None);
     }
 
     #[test]

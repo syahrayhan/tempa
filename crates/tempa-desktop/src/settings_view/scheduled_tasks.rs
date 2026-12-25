@@ -1279,6 +1279,7 @@ mod tests {
             owner: None,
             turn: None,
             slot: None,
+            date: None,
         };
         let task = ScheduledTask {
             runs: vec![skipped.clone()],
