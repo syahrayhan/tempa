@@ -20,6 +20,8 @@ pub struct ProjectDefaults {
     pub shell: Option<ProjectShell>,
     /// Permission mode of new chats; None inherits the one from Settings.
     pub runtime_mode: Option<RuntimeMode>,
+    /// Whether agents may use the browser here; None inherits Settings.
+    pub agent_browser_access: Option<bool>,
     /// Whether new threads get their own worktree.
     pub new_worktree: Option<bool>,
     pub submodules: Option<crate::Submodules>,

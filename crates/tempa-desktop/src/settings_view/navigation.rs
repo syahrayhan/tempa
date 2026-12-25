@@ -251,7 +251,7 @@ impl Group {
             Self::Browser => (
                 SettingsTab::Browser,
                 "Browsing",
-                "browser pane viewport device phone tablet preset page zoom appearance color scheme light dark system search engine address bar open links default browser in-app external",
+                "browser pane agent floating preview viewport device phone tablet preset page zoom appearance color scheme light dark system search engine address bar open links default browser in-app external",
             ),
             Self::Devices => (
                 SettingsTab::Devices,
@@ -376,6 +376,7 @@ impl Group {
             Self::Type => &[
                 "Interface font",
                 "Word wrap",
+                "Render math",
                 "Separate fonts",
                 "Interface font size (px)",
                 "Monospace font size (px)",
@@ -415,6 +416,8 @@ impl Group {
             Self::UsageLimits => &["Resume after usage limits"],
             Self::Settle => &["Auto-settle inactive threads", "Archive merged threads"],
             Self::Browser => &[
+                "Agent browser access",
+                "Auto-show floating preview",
                 "Open links in",
                 "Default browser viewport",
                 "Default browser zoom",
@@ -650,6 +653,7 @@ impl Group {
                 terminal_font => "Terminal font",
                 separate_fonts => "Separate fonts",
                 word_wrap => "Word wrap",
+                render_math => "Render math",
                 font_size => "Interface font size",
                 mono_font_size => "Monospace font size",
                 chat_width => "Chat width",
@@ -695,6 +699,7 @@ impl Group {
             }
             Self::Settle => restore! { auto_settle_days => "Auto-settle inactive threads" },
             Self::Browser => restore! {
+                browser_auto_float => "Auto-show floating preview",
                 browser_link_target => "Open links in",
                 browser_viewport => "Default browser viewport",
                 browser_zoom => "Default browser zoom",

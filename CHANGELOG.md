@@ -11,6 +11,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Connect Linear and Jira Cloud accounts in Settings → Source control, and choose the teams or projects each project shows. Keys are kept in the system keychain only.
 - Issues of Linear and Jira appear beside those of GitHub and GitLab: search, open, comment, edit and change their state.
 - Start a chat from a Linear or Jira issue, or link one to a chat by pasting its address.
+- Agents can open web pages in tabs of Tempa's browser, read them, click, type and take screenshots (macOS). You see it happen, and "Take control" stops the agent until you release it. Values of password, card and one-time code fields are hidden from the agent, which gets no screenshot while the page shows one; fields in another site's frame are not covered. A page it drives can't open a file dialog. Settings → Browser → "Agent browser access" turns it off, also per project.
+- A tab an agent opens floats over the chat. Settings → Browser → "Auto-show floating preview" turns this off.
 - Stash what you typed with `Cmd+S` (`Ctrl+S` elsewhere), with its attachments, review comments and reply, and bring it back in any chat.
 - A large paste becomes a text file attachment; `Cmd+Shift+V` pastes it as text. A message over 120,000 characters is not sent and says why.
 - Attach up to 100 files and folders to a message. Images over 10 MiB are made smaller, up to 80 MiB of images together.
@@ -40,6 +42,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Keyboard shortcuts depend on what has the focus: `Cmd+N` opens a shell in the terminal and a chat elsewhere. "Toggle appearance" no longer has a key.
 - Closing a terminal asks first while its shell runs. Settings → General → "Terminal close confirmation" turns this off.
 - New shortcuts for the model picker, effort, queued messages, settle, pin, terminals, the browser and the favorite editor. Settings → Keybindings lists every one, also those that were fixed before.
+- Settings → Appearance → "Render math" typesets LaTeX in replies and Markdown previews. It is off by default. Very large formulas, and those with emoji or characters outside the math fonts, stay as written.
 - Code is coloured by its language: in replies, in diffs and in the file editor, for about 200 languages. A theme you import brings its own code colours.
 - Code blocks in replies show their language or file name, copy with one click, and run a one-line shell command in the chat's terminal.
 - Update Codex, Claude Code and Antigravity from Settings → Providers, one at a time or all at once.

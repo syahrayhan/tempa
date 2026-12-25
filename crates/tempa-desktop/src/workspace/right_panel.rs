@@ -33,6 +33,8 @@ pub(super) enum Surface {
     Device(u8),
     Subagents,
     SideChat,
+    /// A tab the chat's agent drives, by its slot.
+    AgentBrowser(u8),
 }
 
 impl Surface {
@@ -59,6 +61,7 @@ impl Surface {
             Self::Device(_) => "Device",
             Self::Subagents => "Subagents",
             Self::SideChat => "Side chat",
+            Self::AgentBrowser(_) => "Browser",
         }
     }
 
@@ -73,6 +76,7 @@ impl Surface {
             Self::Device(_) => IconName::Smartphone,
             Self::Subagents => IconName::Bot,
             Self::SideChat => IconName::MessagesSquare,
+            Self::AgentBrowser(_) => IconName::Globe,
         }
     }
 
@@ -82,7 +86,7 @@ impl Surface {
             Self::Browser => "B",
             Self::Terminal => "T",
             Self::Files => "F",
-            Self::File(_) => "",
+            Self::File(_) | Self::AgentBrowser(_) => "",
             Self::Diff => "D",
             Self::PullRequest => "P",
             Self::Device(_) => "M",
@@ -94,6 +98,7 @@ impl Surface {
     pub(super) fn id(self) -> SharedString {
         match self {
             Self::File(id) => format!("file-{id}").into(),
+            Self::AgentBrowser(slot) => format!("agent-browser-{slot}").into(),
             Self::Device(slot) if slot > 1 => format!("device-{slot}").into(),
             _ => self.label().to_lowercase().replace(' ', "-").into(),
         }
@@ -398,6 +403,43 @@ impl Workspace {
         cx.notify();
     }
 
+    /// Whether `chat`'s open panel shows `surface`.
+    pub(super) fn panel_shows(&self, chat: &ThreadId, surface: Surface) -> bool {
+        self.right
+            .tabs
+            .get(chat)
+            .is_some_and(|tabs| tabs.open && tabs.active == Some(surface))
+    }
+
+    /// Whether the panel would lie over the chat in a window this narrow.
+    pub(super) fn panel_would_cover(&self, window: &Window) -> bool {
+        window.viewport_size().width < px(INLINE_MIN_W)
+    }
+
+    /// Adds a tab to `chat`'s panel, on screen or not, and with `show` brings
+    /// it forward. The keyboard stays where it is.
+    pub(super) fn add_panel_tab(
+        &mut self,
+        chat: &ThreadId,
+        surface: Surface,
+        show: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.right
+            .tab_focus
+            .entry(surface)
+            .or_insert_with(|| cx.focus_handle().tab_stop(true));
+        let tabs = self.right.tabs.entry(chat.clone()).or_default();
+        if show {
+            tabs.show(surface);
+        } else if !tabs.all.contains(&surface) {
+            tabs.all.push(surface);
+            tabs.active.get_or_insert(surface);
+        }
+        self.ensure_surface(window, cx);
+    }
+
     /// Makes the view behind the surface on screen, if it isn't there yet.
     /// Views belong to the open chat, so a visit to another one drops them.
     pub(super) fn ensure_surface(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -421,7 +463,7 @@ impl Workspace {
             Some(Surface::Diff) => self.ensure_review(window, cx),
             Some(Surface::PullRequest) => self.ensure_prs(window, cx),
             Some(Surface::Device(slot)) => self.ensure_devices(slot, window, cx),
-            Some(Surface::Subagents | Surface::SideChat) | None => {}
+            Some(Surface::Subagents | Surface::SideChat | Surface::AgentBrowser(_)) | None => {}
         }
         self.sync_browser_visibility(cx);
     }
@@ -522,12 +564,17 @@ impl Workspace {
                 Surface::Diff => self.review = None,
                 Surface::PullRequest => self.pr_view = None,
                 Surface::Device(slot) => self.devices.close(&(thread.clone(), *slot)),
+                Surface::AgentBrowser(slot) => {
+                    self.agent_browsers.close(&(thread.clone(), *slot));
+                }
                 _ => {}
             }
         }
+        // An agent's closed tab has nothing to reopen.
         self.keys.closed.extend(
             closed
                 .into_iter()
+                .filter(|(tab, _)| !matches!(tab, Surface::AgentBrowser(_)))
                 .map(|(tab, file)| (thread.clone(), tab, file)),
         );
         self.ensure_surface(window, cx);
@@ -539,6 +586,7 @@ impl Workspace {
 
     /// Hides the panel; its tabs stay for the next time.
     pub(super) fn close_right_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.float_panel_browser(window, cx);
         if let Some(tabs) = self.tabs_mut() {
             tabs.open = false;
         }
@@ -611,6 +659,7 @@ impl Workspace {
     /// Forgets the panels of chats that are gone.
     pub(super) fn drop_right_panels(&mut self, gone: impl Fn(&ThreadId) -> bool) {
         self.right.tabs.retain(|thread, _| !gone(thread));
+        self.agent_browsers.drop_chats(&gone);
         self.devices.drop_chats(gone);
     }
 
@@ -673,6 +722,12 @@ impl Workspace {
             Surface::Device(slot) => self
                 .device_view(slot)
                 .and_then(|view| view.read(cx).title()),
+            Surface::AgentBrowser(slot) => self
+                .open
+                .as_ref()
+                .and_then(|open| self.agent_browsers.view(&(open.thread.id.clone(), slot)))
+                .and_then(|view| view.read(cx).url())
+                .and_then(crate::browser_view::host),
             _ => None,
         };
         named.unwrap_or_else(|| surface.label().into())
@@ -700,7 +755,12 @@ impl Workspace {
         if tabs.open
             || matches!(
                 tabs.active,
-                Some(Surface::Browser | Surface::Terminal | Surface::Device(_))
+                Some(
+                    Surface::Browser
+                        | Surface::Terminal
+                        | Surface::Device(_)
+                        | Surface::AgentBrowser(_)
+                )
             )
         {
             return None;
@@ -741,6 +801,12 @@ impl Workspace {
             ),
             Some(Surface::Device(slot)) => view(
                 self.device_view(slot)
+                    .map(|view| view.clone().into_any_element()),
+            ),
+            Some(Surface::AgentBrowser(slot)) => view(
+                self.open
+                    .as_ref()
+                    .and_then(|open| self.agent_browsers.view(&(open.thread.id.clone(), slot)))
                     .map(|view| view.clone().into_any_element()),
             ),
             Some(Surface::Subagents) => self.render_subagents(cx),

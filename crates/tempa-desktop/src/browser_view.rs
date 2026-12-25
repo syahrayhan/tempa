@@ -11,8 +11,12 @@
 //! error page. Errors the page logs (`console.error`, uncaught exceptions and
 //! rejections) are collected so they can be handed to the agent.
 
+#[cfg(target_os = "macos")]
+mod agent_native;
 #[cfg(any(target_os = "macos", test))]
 mod annotate;
+mod automation;
+pub(crate) use automation::Picture;
 pub(crate) mod element_context;
 #[cfg(target_os = "macos")]
 mod find;
@@ -126,6 +130,8 @@ pub enum BrowserEvent {
     },
     /// Go back to the worktree's own app.
     Home,
+    /// The user took or released an agent's tab.
+    ControlChanged,
 }
 
 /// What the pane is doing with its address.
@@ -157,6 +163,8 @@ enum PageMessage {
         request: u64,
         result: Option<String>,
     },
+    /// The user clicked or typed into the page.
+    Human,
     /// Delivered only by the isolated native WebKit completion, never page IPC.
     #[cfg(target_os = "macos")]
     RegionPicked {
@@ -229,6 +237,12 @@ pub struct BrowserView {
     find: Option<find::Find>,
     /// The page asked for find on page; opened at the next render.
     pending_find: bool,
+    /// Set for a tab an agent drives.
+    agent: Option<automation::AgentState>,
+    #[cfg(target_os = "macos")]
+    panel_guard: Option<objc2::rc::Retained<agent_native::PanelGuard>>,
+    /// The page floats over the chat.
+    floating: bool,
     /// Focus the address bar at the next render.
     pending_focus_address: bool,
     /// Page zoom in percent, and the setting it started from.
@@ -306,6 +320,10 @@ impl BrowserView {
             #[cfg(target_os = "macos")]
             find: None,
             pending_find: false,
+            agent: None,
+            #[cfg(target_os = "macos")]
+            panel_guard: None,
+            floating: false,
             pending_focus_address: false,
             zoom: 100,
             default_zoom: 100,
@@ -325,6 +343,10 @@ impl BrowserView {
     /// The page shown or waited for.
     pub fn url(&self) -> Option<&str> {
         self.url.as_deref()
+    }
+
+    pub(crate) fn is_shown(&self) -> bool {
+        self.shown
     }
 
     /// Shows `url`. An address on this machine is loaded once a server
@@ -458,6 +480,10 @@ impl BrowserView {
 
     /// Shows or hides the native page to match [`Self::shown`] and the phase.
     fn sync_native(&mut self, cx: &mut Context<Self>) {
+        // An agent's page is moved off screen instead, so it keeps drawing.
+        if self.agent.is_some() && !self.shown {
+            return self.sync_hidden(cx);
+        }
         #[cfg(target_os = "macos")]
         if let Some(page) = &self.page {
             let visible =
@@ -524,10 +550,20 @@ impl BrowserView {
             }
             #[cfg(target_os = "macos")]
             PageMessage::Found { request, result } => self.found(request, result),
+            PageMessage::OpenHere(url) if self.agent.is_some() => {
+                if tempa_engine::page_url_allowed(&url) {
+                    self.url = Some(url.clone());
+                    self.pending_address = Some(url);
+                    self.phase = Phase::Showing;
+                    #[cfg(target_os = "macos")]
+                    self.sync_page(cx);
+                }
+            }
             PageMessage::OpenHere(url) => {
                 self.navigate(url.clone(), cx);
                 cx.emit(BrowserEvent::Navigated(url));
             }
+            PageMessage::Human => self.human_input(),
         }
         cx.notify();
     }
@@ -577,8 +613,27 @@ impl BrowserView {
                 let _ = windows.try_send(PageMessage::OpenHere(url));
                 wry::NewWindowResponse::Deny
             });
+        // An agent's tab: the web only, and nothing that asks the user.
+        let builder = if self.agent.is_some() {
+            builder
+                .with_navigation_handler(|url| tempa_engine::page_url_allowed(&url))
+                .with_permission_handler(|_| wry::PermissionResponse::Deny)
+                .with_download_started_handler(|_, _| false)
+                .with_focused(false)
+        } else {
+            builder
+        };
         match gpui_webview::WebView::build(builder, window, cx) {
             Ok(page) => {
+                if let Some(agent) = &self.agent {
+                    self.panel_guard =
+                        agent_native::guard(page.raw(), agent.taken.clone(), self.messages.clone());
+                    // Without it, a page could stop the app with a file panel.
+                    if self.panel_guard.is_none() {
+                        self.page_error = Some("The web view could not be guarded.".into());
+                        return;
+                    }
+                }
                 let page = cx.new(|_| page);
                 self.page = Some(page);
                 self.requested = None;
@@ -944,15 +999,18 @@ impl Render for BrowserView {
         });
         #[cfg(not(target_os = "macos"))]
         let page: Option<AnyElement> = None;
-        let toolbar = self.render_toolbar(cx);
-        let errors = self.render_errors(cx);
+        // A floating page is the page alone.
+        let full = !self.floating;
+        let control = self.render_control(cx);
+        let toolbar = full.then(|| self.render_toolbar(cx));
+        let errors = self.render_errors(cx).filter(|_| full);
         #[cfg(target_os = "macos")]
         let element_picker = if self.visual_review.comparing {
             None
         } else {
             self.render_element_picker(cx)
         };
-        let device_toolbar = self.render_device_toolbar(window, cx);
+        let device_toolbar = self.render_device_toolbar(window, cx).filter(|_| full);
         let body = match page {
             Some(page) => self.frame_page(page, cx),
             None => self.render_placeholder(cx),
@@ -967,7 +1025,8 @@ impl Render for BrowserView {
             .key_context(keys::KEY_CONTEXT);
         let pane = self
             .pane_actions(pane, cx)
-            .child(toolbar)
+            .children(control)
+            .children(toolbar)
             .children(errors)
             .children(device_toolbar);
         #[cfg(target_os = "macos")]
@@ -1033,7 +1092,7 @@ fn page_error(body: &str) -> Option<String> {
 }
 
 /// Whether a server accepts connections at `endpoint`.
-fn is_listening((host, port): &(String, u16)) -> bool {
+pub(crate) fn is_listening((host, port): &(String, u16)) -> bool {
     let addrs: Vec<SocketAddr> = match (host.as_str(), *port).to_socket_addrs() {
         Ok(addrs) => addrs.collect(),
         Err(_) => return false,
