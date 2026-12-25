@@ -386,7 +386,7 @@ impl Engine {
         };
         let secret = self.store_vars(&scope, VarKind::Env, &before, vec![token])?;
         // Writing may wait for the user (a keychain prompt), who can give up meanwhile.
-        if old.is_none() && credential.cancelled.load(Ordering::SeqCst) {
+        if credential.cancelled.load(Ordering::SeqCst) {
             self.drop_secrets(&scope, &secret, &before);
             return Err(invalid("Connecting was cancelled."));
         }

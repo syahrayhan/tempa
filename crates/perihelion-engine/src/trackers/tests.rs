@@ -644,3 +644,24 @@ fn a_refusal_before_the_create_request_is_not_an_unknown_outcome() {
         assert!(!refused.contains("couldn't tell whether"), "{refused}");
     }
 }
+
+#[test]
+fn giving_up_while_a_key_is_replaced_keeps_the_old_one() {
+    let f = fixture();
+    fake(vec![viewer("u1"), viewer("u1")]);
+    let account = f
+        .engine
+        .connect_tracker(TrackerKind::Linear, &key_only(KEY), None)
+        .unwrap();
+    let credential = key_only("lin_api_another-key");
+    crate::secrets::tests::DURING_WRITE.set(Some(credential.cancelled.clone()));
+    let error = f
+        .engine
+        .connect_tracker(TrackerKind::Linear, &credential, Some(&account.id))
+        .unwrap_err();
+    crate::secrets::tests::DURING_WRITE.set(None);
+    assert!(error.to_string().contains("cancelled"), "{error}");
+    assert_eq!(f.engine.tracker_accounts().unwrap(), [account.clone()]);
+    assert_eq!(f.engine.tracker_key(&account).unwrap(), KEY);
+    assert_eq!(f.engine.fake_secret_count(), 1);
+}
