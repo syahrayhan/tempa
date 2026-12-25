@@ -100,6 +100,7 @@ mod skills;
 mod snooze;
 mod spec;
 mod spotlight;
+mod task_clock;
 mod text_generation;
 mod theme_color;
 mod theme_file;
@@ -206,7 +207,7 @@ pub use rewind::Rewind;
 pub use row_layout::{
     RowForm, RowItem, RowLayout, RowLine, RowPlace, RowToken, ShownLines, StoredRowLayout,
 };
-pub use schedule::{Schedule, WorkflowSchedule, WorkflowScheduler};
+pub use schedule::{Schedule, WorkflowSchedule, local_now};
 pub use scheduled_tasks::{
     RunState, ScheduledTask, TaskAgent, TaskDelivery, TaskDestination, TaskRun, TaskWorkspace,
 };
@@ -238,6 +239,7 @@ pub use spec::{
     spec_task_prompt,
 };
 pub use spotlight::Spotlight;
+pub use task_clock::{PreparedRun, RUNS_KEPT, TaskDispatch};
 pub use tempa_acp::processes::{Process, child_processes, stop_process};
 pub use tempa_store::{SavedComposerDraft, SearchHit};
 pub use text_generation::{

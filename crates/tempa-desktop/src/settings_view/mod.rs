@@ -533,7 +533,6 @@ pub struct SettingsView {
     mcp: mcp::McpPanel,
     wf_name: Entity<InputState>,
     wf_trigger: Entity<InputState>,
-    wf_schedule: Entity<InputState>,
     wf_prompt: Entity<InputState>,
     /// Project open when settings were opened; a new scheduled workflow
     /// starts its threads there.
@@ -720,12 +719,6 @@ impl SettingsView {
             "Trigger (e.g. /review; words after it fill $ARGUMENTS)",
             "",
         );
-        let wf_schedule = new_input(
-            window,
-            cx,
-            "Schedule (optional: every 30m, daily 09:00, weekdays 09:00)",
-            "",
-        );
         let wf_prompt = new_input(window, cx, "Prompt", "");
         let linear = new_input(
             window,
@@ -814,7 +807,6 @@ impl SettingsView {
             mcp: mcp::McpPanel::new(window, cx),
             wf_name,
             wf_trigger,
-            wf_schedule,
             wf_prompt,
             current_project,
             projects,

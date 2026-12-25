@@ -32,7 +32,6 @@ impl SettingsView {
             &self.auth_code_input,
             &self.wf_name,
             &self.wf_trigger,
-            &self.wf_schedule,
             &self.wf_prompt,
         ]
         .into_iter()

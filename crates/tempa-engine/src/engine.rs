@@ -158,6 +158,9 @@ impl Engine {
         let engine = Engine::with_store(store, data_dir, Secrets::Keychain);
         engine.recover_interrupted_runs()?;
         engine.write_chat_modes()?;
+        if let Err(error) = engine.move_workflow_schedules(&crate::local_now()) {
+            log::warn!("couldn't move the workflow schedules to tasks: {error}");
+        }
         crate::text_generation::sweep_runs(data_dir);
         Ok(engine)
     }

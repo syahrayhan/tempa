@@ -46,8 +46,7 @@ use tempa_core::{
 use tempa_engine::{
     AgentChoice, AppSettings, DiffLayout, Engine, InteractionMode, Isolation, McpRequest,
     ProjectOrder, QuitShortcut, RuleAction, RuntimeMode, SendShortcut, StreamingMode, TurnPlan,
-    TurnRecorder, WorkflowScheduler, acp_mode_for, decide_permission, mode_permission,
-    parse_permission_rules,
+    TurnRecorder, acp_mode_for, decide_permission, mode_permission, parse_permission_rules,
 };
 use tempa_git::{BranchInfo, FileChange, PullRequestInfo};
 
@@ -576,10 +575,6 @@ pub struct Workspace {
     keys: shortcuts::KeyState,
     undo: undo::UndoState,
     settings: AppSettings,
-    /// Next run of each scheduled workflow; only ticks while the app is open.
-    scheduler: WorkflowScheduler,
-    /// Scheduled workflows that came due while another panel was on screen.
-    pending_workflows: Vec<String>,
     window_handle: AnyWindowHandle,
     /// Files picked with the paperclip, sent to the agent as `@path` references.
     attached_files: Vec<String>,
@@ -751,6 +746,7 @@ mod review;
 mod review_comments;
 mod rewind;
 mod right_panel;
+mod scheduled_tasks;
 mod scratch;
 mod scripts;
 mod scroll;
@@ -1210,8 +1206,6 @@ impl Workspace {
             settings,
             keys: Default::default(),
             undo: Default::default(),
-            scheduler: WorkflowScheduler::new(),
-            pending_workflows: Vec::new(),
             _subscriptions: subscriptions,
         };
         this.reload_projects();
@@ -1225,7 +1219,7 @@ impl Workspace {
         this.start_ci_watch(window, cx);
         this.start_agent_requests(window, cx);
         this.start_ship_watch(window, cx);
-        this.start_workflow_schedule(window, cx);
+        this.start_task_clock(window, cx);
         this.start_browser_watch(window, cx);
         this.start_shortcuts(window, cx);
         cx.observe_self(Self::leave_theme_editor).detach();
