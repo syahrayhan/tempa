@@ -834,8 +834,8 @@ impl SettingsView {
 
     fn refresh_agents(&mut self) {
         self.usage.close();
-        let before = std::mem::replace(&mut self.agents, self.engine.agents());
-        self.keep_removed(before);
+        let agents = std::mem::replace(&mut self.agents, self.engine.agents());
+        let accounts = std::mem::take(&mut self.accounts);
         self.writing.refresh_agents(&self.engine);
         self.accounts = tempa_engine::MULTI_ACCOUNT_PROVIDERS
             .iter()
@@ -847,6 +847,7 @@ impl SettingsView {
                 (id.to_owned(), list)
             })
             .collect();
+        self.keep_removed(agents, accounts);
         self.clis = CLI_TOOLS
             .iter()
             .map(|&tool| {

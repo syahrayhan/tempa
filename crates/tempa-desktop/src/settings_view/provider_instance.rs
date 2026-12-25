@@ -243,7 +243,7 @@ impl SettingsView {
             .provider
             .iter()
             .filter(|_| set == RowSet::Provider)
-            .flat_map(|provider| tempa_acp::named_account_denied(provider))
+            .flat_map(|scope| tempa_acp::named_account_denied(tempa_engine::scope_provider(scope)))
             .collect();
         let lines: Vec<AnyElement> = rows
             .0
@@ -342,8 +342,7 @@ impl SettingsView {
     }
 
     fn saved_env(&self, provider: &str) -> Vec<EnvVar> {
-        let saved = self.settings.provider_env.get(provider);
-        saved.cloned().unwrap_or_default()
+        self.settings.env_of(provider).1.to_vec()
     }
 
     fn saved_compact(&self) -> String {
@@ -486,7 +485,7 @@ impl SettingsView {
                         let vars = saved.provider_env;
                         this.adopt_saved(|s| s.provider_env.clone_from(&vars), cx);
                         // They can name another sign-in.
-                        this.probe_provider(&provider, cx);
+                        this.probe_provider(tempa_engine::scope_provider(&provider), cx);
                         this.notice = None;
                         this.status = Some("Environment saved. New agent sessions use it.".into());
                         this.reload_env(&provider, &submitted, window, cx);
@@ -516,12 +515,7 @@ impl SettingsView {
             return;
         };
         self.catch_up(window, cx);
-        let mut models = self
-            .settings
-            .custom_models
-            .get(&provider)
-            .cloned()
-            .unwrap_or_default();
+        let mut models = self.settings.custom_models_of(&provider).to_vec();
         match remove {
             Some(id) => models.retain(|m| m != id),
             None => models.push(self.instance.model.read(cx).value().to_string()),
@@ -552,7 +546,7 @@ impl SettingsView {
             .instance
             .provider
             .as_ref()
-            .and_then(|p| self.settings.custom_models.get(p));
+            .map(|p| self.settings.custom_models_of(p));
         v_flex()
             .gap_2()
             .child(div().text_sm().child("Custom models"))

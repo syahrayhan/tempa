@@ -20,6 +20,32 @@ const LIST_W: f32 = 272.;
 const REMOVED_REASON: &str = "This provider was removed, so nothing here can be saved.";
 /// The row under the providers. No agent has this id.
 const ADD: &str = "add-provider";
+/// T3 Code's order of the providers. What it lacks follows, demos last.
+const ORDER: [&str; 9] = [
+    "codex",
+    "claude-code",
+    "cursor",
+    "fx",
+    "opencode",
+    "antigravity",
+    "kiro",
+    "pi",
+    "gemini",
+];
+
+/// One row of the list: an agent alone, or one of its Tempa accounts.
+struct Instance<'a> {
+    agent: &'a AgentChoice,
+    account: Option<&'a ProviderAccount>,
+}
+
+impl Instance<'_> {
+    /// Its provider scope, which is also the row's id.
+    fn id(&self) -> String {
+        let account = self.account.map(|a| a.id.as_str());
+        tempa_core::provider_scope(&self.agent.id, account)
+    }
+}
 
 /// What the page shows.
 #[derive(Default)]
@@ -93,18 +119,70 @@ impl SettingsView {
             && !self.custom_providers.iter().any(|c| c.id == agent.id)
     }
 
-    /// Keeps the row of an agent that another part of the app removed, while
-    /// this view holds forms for it. `before` is the list until now.
-    pub(in crate::settings_view) fn keep_removed(&mut self, before: Vec<AgentChoice>) {
+    /// Keeps the row of an instance that another part of the app removed,
+    /// while this view holds forms for it. The arguments are the lists until
+    /// now.
+    pub(in crate::settings_view) fn keep_removed(
+        &mut self,
+        agents: Vec<AgentChoice>,
+        accounts: HashMap<String, Vec<ProviderAccount>>,
+    ) {
         self.page.removed.clear();
-        for agent in before {
-            let held = self.page.loaded.as_ref() == Some(&agent.id)
-                || self.page.drafts.contains_key(&agent.id);
-            if held && !self.agents.iter().any(|a| a.id == agent.id) {
-                self.page.removed.insert(agent.id.clone());
-                self.agents.push(agent);
+        let held: Vec<String> = self
+            .page
+            .loaded
+            .iter()
+            .chain(self.page.drafts.keys())
+            .cloned()
+            .collect();
+        for id in held {
+            let (provider, account) = match id.split_once('@') {
+                Some((provider, account)) => (provider, Some(account)),
+                None => (id.as_str(), None),
+            };
+            let kept = |list: &HashMap<String, Vec<ProviderAccount>>| {
+                list.get(provider)
+                    .and_then(|l| l.iter().find(|a| Some(a.id.as_str()) == account))
+                    .cloned()
+            };
+            let agent_gone = !self.agents.iter().any(|a| a.id == provider);
+            let gone = match account {
+                Some(_) => kept(&self.accounts).is_none(),
+                None => agent_gone,
+            };
+            if !gone {
+                continue;
             }
+            if agent_gone {
+                let Some(agent) = agents.iter().find(|a| a.id == provider) else {
+                    continue;
+                };
+                self.agents.push(agent.clone());
+            }
+            if account.is_some() {
+                let Some(account) = kept(&accounts) else {
+                    continue;
+                };
+                self.accounts
+                    .entry(provider.to_owned())
+                    .or_default()
+                    .push(account);
+            }
+            self.page.removed.insert(id);
         }
+    }
+
+    /// Takes a removed instance out of the lists.
+    fn drop_removed(&mut self, id: &str) {
+        match id.split_once('@') {
+            Some((provider, account)) => {
+                if let Some(list) = self.accounts.get_mut(provider) {
+                    list.retain(|a| a.id != account);
+                }
+            }
+            None => self.agents.retain(|a| a.id != id),
+        }
+        self.page.removed.remove(id);
     }
 
     /// Drops the forms of a provider this view removed.
@@ -115,6 +193,11 @@ impl SettingsView {
             self.instance.provider = None;
             self.instance.override_provider = None;
         }
+    }
+
+    /// Whether the row `id` is only kept for what was typed there.
+    pub(super) fn form_is_removed(&self, id: &str) -> bool {
+        self.page.removed.contains(id)
     }
 
     /// Whether the forms shown are of a provider that was removed.
@@ -137,69 +220,112 @@ impl SettingsView {
     /// Forgets what was typed for a removed provider and closes its page.
     fn discard_removed(&mut self, id: &str, cx: &mut Context<Self>) {
         self.forget_forms(id);
-        self.page.removed.remove(id);
-        self.agents.retain(|a| a.id != id);
+        self.drop_removed(id);
         self.notice = None;
         cx.notify();
     }
 
-    /// The agents in the order of the list: installed first.
-    fn listed(&self) -> Vec<&AgentChoice> {
+    /// The instances in T3 Code's order: an agent's terminal login, then its
+    /// Tempa accounts. An agent that only runs on accounts has no login row
+    /// once it has one, unless forms typed there are still unsaved.
+    fn listed(&self) -> Vec<Instance<'_>> {
         let mut agents: Vec<&AgentChoice> = self.agents.iter().collect();
         agents.sort_by_key(|agent| {
-            let facts = self.agent_facts(agent);
-            // Saved accounts stay in reach when an adapter leaves PATH.
-            let last = facts.accounts.is_empty()
-                && listed_last(&agent.id, agent.offline, facts.unavailable);
-            (last, agent.offline)
+            let rank = ORDER.iter().position(|id| *id == agent.id);
+            (agent.offline, rank.unwrap_or(ORDER.len()))
         });
-        agents
+        let mut rows = Vec::new();
+        for agent in agents {
+            let accounts = self
+                .accounts
+                .get(&agent.id)
+                .filter(|_| !agent.offline && supports_accounts(&agent.id))
+                .map_or(&[][..], Vec::as_slice);
+            let held = self.page.loaded.as_ref() == Some(&agent.id)
+                || self.page.drafts.contains_key(&agent.id);
+            if accounts.is_empty() || !is_managed_provider(&agent.id) || held {
+                rows.push(Instance {
+                    agent,
+                    account: None,
+                });
+            }
+            rows.extend(accounts.iter().map(|account| Instance {
+                agent,
+                account: Some(account),
+            }));
+        }
+        rows
+    }
+
+    fn instance_of(&self, id: &str) -> Option<Instance<'_>> {
+        self.listed().into_iter().find(|i| i.id() == id)
     }
 
     fn row_ids(&self) -> Vec<String> {
-        let ids = self.listed().into_iter().map(|a| a.id.clone());
+        let ids = self.listed().into_iter().map(|i| i.id());
         ids.chain([ADD.to_owned()]).collect()
     }
 
-    /// The picked row, or the first one when it is gone.
+    /// The picked row. A provider alone means its account in use, and a row
+    /// that is gone its provider's first one.
     fn shown_id(&self) -> String {
-        match &self.page.picked {
-            Some(id) if id == ADD || self.agents.iter().any(|a| &a.id == id) => id.clone(),
-            _ => self.row_ids().swap_remove(0),
+        let mut ids = self.row_ids();
+        let Some(picked) = &self.page.picked else {
+            return ids.swap_remove(0);
+        };
+        if ids.contains(picked) {
+            return picked.clone();
         }
+        let provider = tempa_engine::scope_provider(picked);
+        let in_use = self
+            .agents
+            .iter()
+            .find(|a| a.id == provider)
+            .map(AgentChoice::provider_scope);
+        if let Some(id) = in_use.filter(|id| ids.contains(id)) {
+            return id;
+        }
+        let first = ids
+            .iter()
+            .position(|id| tempa_engine::scope_provider(id) == provider);
+        ids.swap_remove(first.unwrap_or(0))
     }
 
-    /// Picks the provider of an agent id or provider scope.
+    /// Picks the instance of an agent id or provider scope.
     pub(crate) fn show_provider(&mut self, scope: &str, cx: &mut Context<Self>) {
-        let id = scope.split('@').next().unwrap_or(scope);
-        self.page.pick(id.to_owned());
+        self.page.pick(scope.to_owned());
         cx.notify();
     }
 
     /// Picks a provider that has what a search result leads to.
     pub(in crate::settings_view) fn reveal_provider(&mut self, found: Found) {
         let hidden = !self.settings.hidden_skills.is_empty();
-        let fits = |agent: &AgentChoice| match found.group {
-            Group::Runtime => {
-                let compact = agent.id == "claude-code";
-                let skills = hidden && !agent.offline;
-                match found.title {
-                    "Auto-compact window" => compact,
-                    "Hidden skills" => skills,
-                    _ => compact || skills,
+        let fits = |row: &Instance<'_>| {
+            let agent = row.agent;
+            match found.group {
+                Group::Runtime => {
+                    let compact = agent.id == "claude-code";
+                    let skills = hidden && !agent.offline;
+                    match found.title {
+                        "Auto-compact window" => compact,
+                        "Hidden skills" => skills,
+                        _ => compact || skills,
+                    }
                 }
+                Group::Overrides if found.title == "Command" => {
+                    !agent.offline && !self.is_builtin(agent)
+                }
+                Group::Overrides => self.is_builtin(agent),
+                Group::Accounts if found.title == "Terminal account" => {
+                    self.is_builtin(agent)
+                        && !is_managed_provider(&agent.id)
+                        && row.account.is_none()
+                }
+                Group::Accounts => supports_accounts(&agent.id),
+                // Every provider has a status.
+                Group::Providers => true,
+                _ => !agent.offline,
             }
-            Group::Overrides if found.title == "Command" => {
-                !agent.offline && !self.is_builtin(agent)
-            }
-            Group::Overrides => self.is_builtin(agent),
-            Group::Accounts if found.title == "Terminal account" => {
-                self.is_builtin(agent) && !is_managed_provider(&agent.id)
-            }
-            Group::Accounts => supports_accounts(&agent.id),
-            // Every provider has a status.
-            Group::Providers => true,
-            _ => !agent.offline,
         };
         let in_detail = match found.group {
             Group::Custom | Group::Registry => return self.page.pick(ADD.to_owned()),
@@ -213,11 +339,11 @@ impl SettingsView {
             _ => false,
         };
         let shown = self.shown_id();
-        if !in_detail || self.agents.iter().any(|a| a.id == shown && fits(a)) {
+        let rows = self.listed();
+        if !in_detail || rows.iter().any(|i| i.id() == shown && fits(i)) {
             return;
         }
-        let other = self.listed().into_iter().find(|a| fits(a));
-        match other.map(|a| a.id.clone()) {
+        match rows.iter().find(|i| fits(i)).map(Instance::id) {
             Some(id) => self.page.pick(id),
             // Nothing has it: the top.
             None => self.page.detail_scroll = ScrollHandle::new(),
@@ -232,13 +358,12 @@ impl SettingsView {
         cx: &mut Context<Self>,
     ) {
         self.page.viewport_h = window.viewport_size().height.into();
-        // A removed agent leaves once nothing typed for it is left.
+        // A removed instance leaves once nothing typed for it is left.
         if let Some(id) = self.page.loaded.clone()
             && self.page.removed.contains(&id)
             && !self.instance.typed(cx)
         {
-            self.agents.retain(|a| a.id != id);
-            self.page.removed.remove(&id);
+            self.drop_removed(&id);
         }
         for id in self.row_ids() {
             self.page
@@ -272,9 +397,8 @@ impl SettingsView {
             self.rebase_forms(window, cx);
         } else {
             if self
-                .agents
-                .iter()
-                .any(|a| a.id == shown && self.is_builtin(a))
+                .instance_of(&shown)
+                .is_some_and(|i| self.is_builtin(i.agent))
             {
                 self.select_override_provider(&shown, window, cx);
             }
@@ -288,74 +412,74 @@ impl SettingsView {
         self.shown_id()
     }
 
-    /// The one status line of an agent.
-    fn row_status(&self, agent: &AgentChoice, facts: &AgentFacts) -> (Tone, String) {
+    /// Whether the row's switch is on.
+    fn enabled(&self, row: &Instance<'_>) -> bool {
+        !self.settings.is_off(&row.id())
+            && !self
+                .custom_providers
+                .iter()
+                .any(|c| c.id == row.agent.id && !c.enabled)
+    }
+
+    /// The agent's name, with the account's when the row is one. An account
+    /// that has only a placeholder name goes by its email.
+    fn instance_name(&self, row: &Instance<'_>) -> String {
+        let Some(account) = row.account else {
+            return display_name(row.agent);
+        };
+        let email = self
+            .auth
+            .get(&auth_key(&row.agent.id, Some(&account.id)))
+            .and_then(|p| extract_email(&p.status))
+            .filter(|_| is_default_account_label(&account.label));
+        let label = email.unwrap_or_else(|| account.label.clone());
+        format!("{} ({label})", row.agent.label)
+    }
+
+    /// The one status line of an instance, in T3 Code's words.
+    fn row_status(&self, row: &Instance<'_>, facts: &AgentFacts) -> (Tone, String) {
         let say = |tone, text: &str| (tone, text.to_owned());
-        if self.page.removed.contains(&agent.id) {
+        let agent = row.agent;
+        if self.page.removed.contains(&row.id()) {
             return say(Tone::Warning, "Removed");
         }
         if agent.offline {
             return say(Tone::Neutral, "Works offline");
         }
-        if !agent.enabled {
+        if !self.enabled(row) {
             return say(Tone::Neutral, "Disabled");
         }
-        if facts.unavailable {
-            return say(Tone::Neutral, "Not installed");
+        let key = auth_key(&agent.id, row.account.map(|a| a.id.as_str()));
+        let probe = self.auth.get(&key);
+        if facts.unavailable || probe.is_some_and(|p| p.cli.is_none()) {
+            return say(Tone::Neutral, "Not found");
         }
-        let account_keys: Vec<String> = facts
-            .accounts
-            .iter()
-            .map(|a| auth_key(&agent.id, Some(&a.id)))
-            .collect();
-        let mut keys = account_keys.iter().chain([&facts.key]);
-        if keys.clone().any(|k| self.signing_out.contains(k)) {
+        if self.signing_out.contains(&key) {
             return say(Tone::Neutral, "Signing out…");
         }
-        if keys.any(|k| self.probing.contains(k)) {
-            return say(Tone::Neutral, "Checking…");
+        if self.probing.contains(&key) {
+            return say(Tone::Neutral, "Checking provider status");
         }
         if self.release(&agent.id).is_some_and(|r| r.is_newer()) {
             return say(Tone::Warning, "Update available");
         }
-        let signed_in = |status: Option<&AuthStatus>| {
-            let email = status.and_then(extract_email);
-            match (email, status) {
-                (Some(email), _) => format!("Signed in as {email}"),
-                (None, Some(status)) => status_label(status),
-                (None, None) => "Signed in".to_owned(),
+        // The terminal login of an agent that runs on accounts is never asked.
+        let asked = row.account.is_some() || !facts.managed;
+        match probe.map(|p| &p.status).filter(|_| asked) {
+            Some(status @ AuthStatus::SignedIn { detail }) => {
+                let text = match (extract_email(status), detail) {
+                    (Some(email), _) => format!("Authenticated as {email}"),
+                    (None, Some(method)) => format!("Authenticated · {method}"),
+                    (None, None) => "Authenticated".to_owned(),
+                };
+                (Tone::Ready, text)
             }
-        };
-        // The account new chats run on, else any that is signed in.
-        let active = agent.account.as_ref().map(|a| &a.id);
-        let account = facts
-            .accounts
-            .iter()
-            .filter(|a| {
-                let key = auth_key(&agent.id, Some(&a.id));
-                is_signed_in(self.auth.get(&key).map(|p| &p.status))
-            })
-            .max_by_key(|a| Some(&a.id) == active);
-        let terminal = facts.status.as_ref().filter(|_| !facts.managed);
-        if is_signed_in(terminal) {
-            return (Tone::Ready, signed_in(terminal));
-        }
-        if let Some(account) = account {
-            let status = self.auth.get(&auth_key(&agent.id, Some(&account.id)));
-            let email = status.and_then(|p| extract_email(&p.status));
-            let name = email
-                .filter(|_| is_default_account_label(&account.label))
-                .unwrap_or_else(|| account.label.clone());
-            return (Tone::Ready, format!("Signed in as {name}"));
-        }
-        match terminal {
-            _ if facts.managed && facts.accounts.is_empty() => {
-                say(Tone::Warning, "No Tempa accounts")
+            Some(AuthStatus::SignedOut) => say(Tone::Warning, "Not authenticated"),
+            _ if facts.managed => say(Tone::Warning, "Not authenticated"),
+            Some(AuthStatus::Unknown { .. }) if agent.id == "antigravity" => {
+                say(Tone::Neutral, "Installed · Sign-in not checked")
             }
-            _ if facts.managed => say(Tone::Warning, "Signed out"),
-            Some(status @ AuthStatus::SignedOut) => (Tone::Warning, status_label(status)),
-            Some(status) => (Tone::Neutral, status_label(status)),
-            None => say(Tone::Neutral, "Account status not reported"),
+            _ => say(Tone::Neutral, "Available"),
         }
     }
 
@@ -377,15 +501,17 @@ impl SettingsView {
 
     fn render_list_row(
         &self,
-        agent: &AgentChoice,
+        row: &Instance<'_>,
         picked: bool,
         look: &Look,
         cx: &mut Context<Self>,
     ) -> Button {
+        let agent = row.agent;
         let facts = self.agent_facts(agent);
-        let (tone, status) = self.row_status(agent, &facts);
-        let name = display_name(agent);
-        let id = agent.id.clone();
+        let (tone, status) = self.row_status(row, &facts);
+        let name = self.instance_name(row);
+        let off = !agent.offline && !self.enabled(row);
+        let id = row.id();
         let unsaved = self.page.drafts.contains_key(&id);
         let label = if unsaved {
             format!("{name}, {status}, unsaved changes")
@@ -401,9 +527,9 @@ impl SettingsView {
             .px_4()
             .py_3()
             .rounded_none()
+            .when(off, |b| b.opacity(0.6))
             .accessibility_label(label)
             .toggled(picked)
-            .when(picked, |b| b.bg(look.active))
             .when_some(self.page.rows.get(&id), |b, focus| b.track_focus(focus))
             .on_click(cx.listener(move |this, _, window, cx| this.pick_row(&id, window, cx)))
             .child(
@@ -475,12 +601,12 @@ impl SettingsView {
     }
 
     /// The row's switch: off keeps the instance out of every picker.
-    fn enable_switch(&self, agent: &AgentChoice, cx: &mut Context<Self>) -> AnyElement {
-        let scope = agent.provider_scope();
-        let provider = agent.provider.clone();
-        Switch::new(SharedString::from(format!("provider-enable-{}", agent.id)))
-            .accessibility_label(format!("Enable {}", display_name(agent)))
-            .checked(agent.enabled)
+    fn enable_switch(&self, row: &Instance<'_>, cx: &mut Context<Self>) -> AnyElement {
+        let scope = row.id();
+        let provider = row.agent.id.clone();
+        Switch::new(SharedString::from(format!("provider-enable-{scope}")))
+            .accessibility_label(format!("Enable {}", self.instance_name(row)))
+            .checked(self.enabled(row))
             .on_click(cx.listener(move |this, on: &bool, _, cx| {
                 this.set_enabled(&scope, &provider, *on, cx)
             }))
@@ -543,13 +669,13 @@ impl SettingsView {
     }
 
     fn render_provider_list(&self, shown: &str, look: &Look, cx: &mut Context<Self>) -> AnyElement {
-        let mut rows: Vec<(Button, Option<AnyElement>)> = self
+        let mut rows: Vec<(Button, Option<AnyElement>, bool)> = self
             .listed()
             .into_iter()
-            .map(|agent| {
-                let row = self.render_list_row(agent, agent.id == shown, look, cx);
-                let switch = (!agent.offline).then(|| self.enable_switch(agent, cx));
-                (row, switch)
+            .map(|instance| {
+                let row = self.render_list_row(&instance, instance.id() == shown, look, cx);
+                let switch = (!instance.agent.offline).then(|| self.enable_switch(&instance, cx));
+                (row, switch, instance.id() == shown)
             })
             .collect();
         let add = Button::new(ADD)
@@ -574,7 +700,7 @@ impl SettingsView {
                     .child(Icon::new(IconName::Plus).small())
                     .child(div().text_sm().child("Add provider")),
             );
-        rows.push((add, None));
+        rows.push((add, None, false));
         let border = look.border;
         // The card clips to its box, not to its corners: the fills round themselves.
         let corner = look.radius - px(1.);
@@ -616,31 +742,37 @@ impl SettingsView {
                 this.move_row(down, window, cx);
                 cx.stop_propagation();
             }))
-            .children(rows.into_iter().enumerate().map(|(ix, (row, switch))| {
-                let row = row.when(ix == 0, |row| {
-                    row.rounded_tl(corner)
-                        .when(narrow, |row| row.rounded_tr(corner))
-                });
-                let target = reveal
-                    .as_ref()
-                    .filter(|(id, _)| ids.get(ix) == Some(id))
-                    .map(|(_, target)| target.clone());
-                div()
-                    .flex_none()
-                    .when(ix > 0, |d| d.border_t_1().border_color(border))
-                    .child(
-                        h_flex()
-                            .w_full()
-                            .items_center()
-                            .child(div().flex_1().min_w_0().child(row))
-                            .when_some(switch, |line, switch| {
-                                line.child(div().flex_none().pr_3().child(switch))
-                            }),
-                    )
-                    .when_some(target, |d, target| {
-                        d.on_prepaint(move |bounds, window, _| target.reach(bounds, window))
-                    })
-            }))
+            .children(
+                rows.into_iter()
+                    .enumerate()
+                    .map(|(ix, (row, switch, picked))| {
+                        let row = row.when(ix == 0, |row| {
+                            row.rounded_tl(corner)
+                                .when(narrow, |row| row.rounded_tr(corner))
+                        });
+                        let target = reveal
+                            .as_ref()
+                            .filter(|(id, _)| ids.get(ix) == Some(id))
+                            .map(|(_, target)| target.clone());
+                        div()
+                            .flex_none()
+                            .when(ix > 0, |d| d.border_t_1().border_color(border))
+                            .child(
+                                h_flex()
+                                    .w_full()
+                                    .items_center()
+                                    // Behind the switch too.
+                                    .when(picked, |line| line.bg(look.active))
+                                    .child(div().flex_1().min_w_0().child(row))
+                                    .when_some(switch, |line, switch| {
+                                        line.child(div().flex_none().pr_3().child(switch))
+                                    }),
+                            )
+                            .when_some(target, |d, target| {
+                                d.on_prepaint(move |bounds, window, _| target.reach(bounds, window))
+                            })
+                    }),
+            )
             .into_any_element()
     }
 
@@ -668,12 +800,13 @@ impl SettingsView {
     /// Name, status, version and the update action.
     fn status_block(
         &self,
-        agent: &AgentChoice,
+        row: &Instance<'_>,
         facts: &AgentFacts,
         look: &Look,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let (_, status) = self.row_status(agent, facts);
+        let agent = row.agent;
+        let (_, status) = self.row_status(row, facts);
         let check = self
             .check_status_button(agent, facts, cx)
             .unwrap_or_else(|| div().into_any_element());
@@ -688,7 +821,12 @@ impl SettingsView {
                 18.,
                 look.muted,
             ))
-            .child(div().text_base().font_semibold().child(display_name(agent)))
+            .child(
+                div()
+                    .text_base()
+                    .font_semibold()
+                    .child(self.instance_name(row)),
+            )
             .when_some(self.version(&agent.id), |head, version| {
                 head.child(
                     div()
@@ -702,8 +840,8 @@ impl SettingsView {
             self.antigravity_notice(agent, facts, look),
             self.codex_help(agent, facts, look),
         ];
-        let removed = self.page.removed.contains(&agent.id).then(|| {
-            let id = agent.id.clone();
+        let removed = self.page.removed.contains(&row.id()).then(|| {
+            let id = row.id();
             h_flex()
                 .px_4()
                 .py_3()
@@ -743,27 +881,32 @@ impl SettingsView {
 
     fn accounts_section(
         &self,
-        agent: &AgentChoice,
+        row: &Instance<'_>,
         facts: &AgentFacts,
         look: &Look,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
+        let agent = row.agent;
         let mut rows = Vec::new();
-        let buttons = self.terminal_login_buttons(agent, facts, cx);
-        if !facts.managed && (!buttons.is_empty() || facts.is_signing_out) {
-            let status = if facts.is_signing_out {
-                "Signing out…".to_owned()
-            } else if facts.is_probing {
-                "Checking account…".to_owned()
-            } else {
-                facts.status.as_ref().map(status_label).unwrap_or_default()
-            };
-            rows.push(setting_row(
-                look,
-                "Terminal account",
-                Some(status.into()),
-                h_flex().gap_2().flex_wrap().children(buttons),
-            ));
+        if let Some(account) = row.account {
+            rows.push(self.account_row(agent, facts, account, look, cx));
+        } else {
+            let buttons = self.terminal_login_buttons(agent, facts, cx);
+            if !facts.managed && (!buttons.is_empty() || facts.is_signing_out) {
+                let status = if facts.is_signing_out {
+                    "Signing out…".to_owned()
+                } else if facts.is_probing {
+                    "Checking account…".to_owned()
+                } else {
+                    facts.status.as_ref().map(status_label).unwrap_or_default()
+                };
+                rows.push(setting_row(
+                    look,
+                    "Terminal account",
+                    Some(status.into()),
+                    h_flex().gap_2().flex_wrap().children(buttons),
+                ));
+            }
         }
         if let Some(add) = self.add_account_button(agent, facts) {
             let id = agent.id.clone();
@@ -772,8 +915,7 @@ impl SettingsView {
             );
             rows.push(h_flex().px_4().py_2().child(add).into_any_element());
         }
-        let accounts = self.account_rows(agent, facts, look, cx);
-        if accounts.is_empty() && rows.is_empty() && facts.multi_account {
+        if rows.is_empty() && facts.multi_account && facts.accounts.is_empty() {
             rows.push(
                 div()
                     .px_4()
@@ -784,21 +926,21 @@ impl SettingsView {
                     .into_any_element(),
             );
         }
-        rows.extend(accounts);
         (!rows.is_empty()).then(|| flat_section(look, Group::Accounts, rows))
     }
 
     fn setup_section(
         &self,
-        agent: &AgentChoice,
+        row: &Instance<'_>,
         look: &Look,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
+        let agent = row.agent;
         let mut rows = Vec::new();
         let signing_in = self
             .auth_terminal_target
             .as_ref()
-            .is_some_and(|t| t.provider == agent.id);
+            .is_some_and(|t| t.scope() == row.id());
         if signing_in {
             let scroll = if self.page.narrow.get() {
                 &self.scroll
@@ -891,14 +1033,15 @@ impl SettingsView {
 
     fn agent_sections(
         &self,
-        agent: &AgentChoice,
+        row: &Instance<'_>,
         look: &Look,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
+        let agent = row.agent;
         let facts = self.agent_facts(agent);
-        let mut sections = vec![self.status_block(agent, &facts, look, cx)];
-        sections.extend(self.accounts_section(agent, &facts, look, cx));
-        sections.extend(self.setup_section(agent, look, cx));
+        let mut sections = vec![self.status_block(row, &facts, look, cx)];
+        sections.extend(self.accounts_section(row, &facts, look, cx));
+        sections.extend(self.setup_section(row, look, cx));
         if agent.offline {
             return sections;
         }
@@ -997,8 +1140,8 @@ impl SettingsView {
         {
             target.scroll = self.page.detail_scroll.clone();
         }
-        let sections = match self.agents.iter().find(|a| a.id == shown) {
-            Some(agent) => self.agent_sections(agent, &detail_look, cx),
+        let sections = match self.instance_of(&shown) {
+            Some(row) => self.agent_sections(&row, &detail_look, cx),
             None => self.add_sections(&detail_look, cx),
         };
         let detail = v_flex().gap_6().py_4().children(sections);
@@ -1071,10 +1214,10 @@ impl SettingsView {
             .on_click(cx.listener(|this, _, window, cx| this.choose_supported_account(window, cx)));
         // An agent with its own "Add account" button shows only that one.
         let shown = self.shown_id();
-        let own_add = self
-            .agents
-            .iter()
-            .any(|a| a.id == shown && self.add_account_button(a, &self.agent_facts(a)).is_some());
+        let own_add = self.instance_of(&shown).is_some_and(|i| {
+            self.add_account_button(i.agent, &self.agent_facts(i.agent))
+                .is_some()
+        });
         let actions = h_flex()
             .gap_1()
             .children((!own_add).then_some(add_account))
@@ -1115,7 +1258,7 @@ impl SettingsView {
         let in_detail = self
             .auth_terminal_target
             .as_ref()
-            .is_some_and(|t| t.provider == shown);
+            .is_some_and(|t| t.scope() == shown);
         let sign_in = (!in_detail)
             .then(|| self.sign_in_card(&self.scroll, &look, cx))
             .flatten();
@@ -1252,23 +1395,37 @@ mod tests {
         cx.run_until_parked();
     }
 
+    /// The provider of the shown row, whichever of its accounts it is.
+    fn shown_agent(view: &SettingsView) -> String {
+        tempa_engine::scope_provider(&view.shown_id()).to_owned()
+    }
+
     #[gpui_kit::test]
-    fn the_list_shows_installed_first_and_says_how_each_stands(cx: &mut TestAppContext) {
+    fn the_list_is_in_t3_codes_order_and_says_how_each_stands(cx: &mut TestAppContext) {
         let (_data, view, window) = page(1280., cx);
         frame(window, cx, |w, app| {
             view.update(app, |this, _| {
-                let order: Vec<&str> = this.listed().iter().map(|a| a.id.as_str()).collect();
-                assert_eq!(order.last(), Some(&"opencode"));
+                // T3 Code's order, whether or not they are installed. Claude
+                // Code only runs on accounts, so its row is the account's.
+                let order: Vec<String> = this.listed().iter().map(|i| i.id()).collect();
+                assert_eq!(order.len(), 4);
+                assert_eq!(order[0], "codex");
+                assert!(order[1].starts_with("claude-code@"));
+                assert_eq!(order[2..], ["opencode", "mine"]);
                 let status = |id: &str| {
-                    let agent = this.agents.iter().find(|a| a.id == id).unwrap();
-                    this.row_status(agent, &this.agent_facts(agent))
+                    let row = this
+                        .listed()
+                        .into_iter()
+                        .find(|i| i.agent.id == id)
+                        .unwrap();
+                    this.row_status(&row, &this.agent_facts(row.agent))
                 };
                 assert_eq!(
                     status("codex"),
-                    (Tone::Ready, "Signed in as me@x.dev".into())
+                    (Tone::Ready, "Authenticated as me@x.dev".into())
                 );
-                assert_eq!(status("opencode"), (Tone::Neutral, "Not installed".into()));
-                assert_eq!(status("claude-code").1, "Signed out");
+                assert_eq!(status("opencode"), (Tone::Neutral, "Not found".into()));
+                assert_eq!(status("claude-code").1, "Not authenticated");
             });
             assert!(w.find("provider-row-opencode").visible());
             assert!(w.find(ADD).visible());
@@ -1281,8 +1438,8 @@ mod tests {
         let status = |cx: &mut TestAppContext| {
             cx.update(|app| {
                 let this = view.read(app);
-                let agent = this.agents.iter().find(|a| a.id == "codex").unwrap();
-                this.row_status(agent, &this.agent_facts(agent)).1
+                let row = this.instance_of("codex").unwrap();
+                this.row_status(&row, &this.agent_facts(row.agent)).1
             })
         };
         frame(window, cx, |w, app| w.click("provider-enable-codex", app));
@@ -1290,6 +1447,30 @@ mod tests {
         cx.update(|app| assert!(view.read(app).engine.settings().unwrap().is_off("codex")));
         frame(window, cx, |w, app| w.click("provider-enable-codex", app));
         cx.update(|app| assert!(!view.read(app).engine.settings().unwrap().is_off("codex")));
+    }
+
+    #[gpui_kit::test]
+    fn each_account_has_its_own_row_and_switch(cx: &mut TestAppContext) {
+        let (_data, view, window) = page(1280., cx);
+        let scope = cx.update(|app| {
+            view.update(app, |this, cx| {
+                let account = this
+                    .engine
+                    .add_provider_account("opencode", "Home")
+                    .unwrap();
+                this.accounts
+                    .insert("opencode".into(), vec![account.clone()]);
+                cx.notify();
+                tempa_core::provider_scope("opencode", Some(&account.id))
+            })
+        });
+        frame(window, cx, |w, app| {
+            w.click(SharedString::from(format!("provider-enable-{scope}")), app);
+        });
+        cx.update(|app| {
+            let settings = view.read(app).engine.settings().unwrap();
+            assert!(settings.is_off(&scope) && !settings.is_off("opencode"));
+        });
     }
 
     #[gpui_kit::test]
@@ -1373,11 +1554,11 @@ mod tests {
         frame(window, cx, |w, app| {
             view.update(app, |this, cx| {
                 this.show_provider("claude-code@work", cx);
-                assert_eq!(this.shown_id(), "claude-code");
+                assert_eq!(shown_agent(this), "claude-code");
                 this.show_provider("codex", cx);
                 let found = *Group::search("auto-compact window").first().unwrap();
                 this.open_found(found, w, cx);
-                assert_eq!(this.shown_id(), "claude-code");
+                assert_eq!(shown_agent(this), "claude-code");
             });
         });
         settle(window, cx);
@@ -1446,21 +1627,26 @@ mod tests {
     #[gpui_kit::test]
     fn the_shown_provider_stays_when_the_order_changes(cx: &mut TestAppContext) {
         let (_data, view, window) = page(1280., cx);
+        let codex = cx.update(|app| {
+            view.update(app, |this, cx| {
+                let at = this.agents.iter().position(|a| a.id == "codex").unwrap();
+                cx.notify();
+                this.agents.remove(at)
+            })
+        });
         frame(window, cx, |_, _| {});
         let first = cx.update(|app| view.read(app).shown_id());
-        assert_ne!(first, "opencode");
+        assert!(first.starts_with("claude-code@"), "{first}");
         type_args(&view, "--typed", window, cx);
-        // A late probe finds OpenCode, which then leads the list.
+        // Codex turns up late and leads the list.
         cx.update(|app| {
             view.update(app, |this, cx| {
-                for agent in &mut this.agents {
-                    agent.available = true;
-                }
+                this.agents.push(codex);
                 cx.notify();
             })
         });
         frame(window, cx, |_, app| {
-            assert_eq!(view.read(app).row_ids()[0], "opencode");
+            assert_eq!(view.read(app).row_ids()[0], "codex");
             assert_eq!(view.read(app).shown_id(), first);
         });
         assert_eq!(typed_args(&view, cx), "--typed");
@@ -1570,7 +1756,7 @@ mod tests {
         frame(window, cx, |w, app| {
             view.update(app, |this, cx| {
                 this.open_group(Group::Runtime, w, cx);
-                assert_eq!(this.shown_id(), "claude-code");
+                assert_eq!(shown_agent(this), "claude-code");
                 this.show_provider(ADD, cx);
                 let status = Found {
                     group: Group::Providers,

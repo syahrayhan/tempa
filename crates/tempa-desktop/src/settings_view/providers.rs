@@ -50,12 +50,6 @@ const QUICK_AUTH: [(&str, &str); 2] = [
 
 const CODEX_SETUP_URL: &str = "https://developers.openai.com/codex/cli/";
 
-/// Whether the list puts the agent below the installed ones. Codex stays among
-/// them, so ChatGPT sign-in is found even before Codex is on the GUI's PATH.
-fn listed_last(id: &str, offline: bool, unavailable: bool) -> bool {
-    offline || (unavailable && id != "codex")
-}
-
 /// How long a status probe may run before it reports "unknown".
 const STATUS_TIMEOUT: Duration = Duration::from_secs(15);
 
@@ -480,11 +474,7 @@ impl SettingsView {
     /// The saved binary path and arguments of provider `id`, as the form
     /// writes them.
     pub(super) fn saved_override(&self, id: &str) -> (String, String) {
-        let saved = self
-            .settings
-            .provider_overrides
-            .iter()
-            .find(|o| o.provider_id == id);
+        let saved = self.settings.override_of(id);
         (
             saved
                 .and_then(|o| o.binary_path.clone())
@@ -591,6 +581,10 @@ impl SettingsView {
         }
         if supports_accounts(id) {
             for account in self.accounts.get(id).cloned().unwrap_or_default() {
+                // Its row is only kept for what was typed there.
+                if self.form_is_removed(&tempa_core::provider_scope(id, Some(&account.id))) {
+                    continue;
+                }
                 if let Some(target) = self.account_target(&account) {
                     self.probe_target(target, cx);
                 }
@@ -927,6 +921,9 @@ impl SettingsView {
                 this.auth.remove(&remove_key);
                 this.auth_tasks.remove(&remove_key);
                 this.probing.remove(&remove_key);
+                if removed.is_ok() {
+                    this.forget_forms(&target.scope());
+                }
                 this.adopt_instances(cx);
                 this.refresh_agents();
                 cx.emit(SettingsEvent::ProvidersChanged);
@@ -1106,6 +1103,8 @@ impl SettingsView {
         });
         let observed = cx.observe(&view, |_, _, cx| cx.notify());
         self.page.reveal_sign_in();
+        // The sign-in shows on the row of the instance it is for.
+        self.page.pick(target.scope());
         self.auth_terminal_target = Some(target);
         self.auth_terminal = Some(AuthTerminal {
             label,
@@ -1427,6 +1426,29 @@ impl SettingsView {
         )
     }
 
+    /// The row of one Tempa account, with its sign-in and removal.
+    fn account_row(
+        &self,
+        agent: &AgentChoice,
+        facts: &AgentFacts,
+        account: &ProviderAccount,
+        look: &Look,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let active = facts.managed && agent.account_id() == Some(account.id.as_str());
+        // Its own program can differ from the provider's.
+        let cli = self
+            .auth
+            .get(&auth_key(&agent.id, Some(&account.id)))
+            .and_then(|p| p.cli.as_deref())
+            .or(facts.cli.as_deref());
+        if supported_named_provider(&agent.id) {
+            self.render_supported_account_row(account, cli, look, cx)
+        } else {
+            self.render_account_row(account, facts.managed, active, cli, look, cx)
+        }
+    }
+
     /// Tempa's accounts of an agent, one row each.
     fn account_rows(
         &self,
@@ -1438,22 +1460,10 @@ impl SettingsView {
         if !facts.multi_account {
             return Vec::new();
         }
-        let active_id = facts
-            .managed
-            .then(|| agent.account.as_ref().map(|a| a.id.clone()))
-            .flatten();
-        let cli = facts.cli.as_deref();
         facts
             .accounts
             .iter()
-            .map(|account| {
-                let active = active_id.as_deref() == Some(account.id.as_str());
-                if supported_named_provider(&agent.id) {
-                    self.render_supported_account_row(account, cli, look, cx)
-                } else {
-                    self.render_account_row(account, facts.managed, active, cli, look, cx)
-                }
-            })
+            .map(|account| self.account_row(agent, facts, account, look, cx))
             .collect()
     }
 
@@ -2462,15 +2472,6 @@ mod tests {
                 ["--profile", "my work", "acp"]
             );
         });
-    }
-
-    #[test]
-    fn chatgpt_setup_stays_visible_even_before_codex_is_detected() {
-        assert!(!listed_last("codex", false, true));
-        assert!(!listed_last("codex", false, false));
-        assert!(listed_last("gemini", false, true));
-        assert!(listed_last("tempa-demo", true, false));
-        assert!(!listed_last("opencode", false, false));
     }
 
     #[gpui_kit::test]
