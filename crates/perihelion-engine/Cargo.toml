@@ -1,0 +1,43 @@
+[package]
+name = "perihelion-engine"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+perihelion-core.workspace = true
+perihelion-store.workspace = true
+perihelion-handoff.workspace = true
+perihelion-memory.workspace = true
+perihelion-git.workspace = true
+perihelion-acp.workspace = true
+thiserror.workspace = true
+serde.workspace = true
+serde_json = { workspace = true, features = ["preserve_order"] }
+time = { version = "0.3", features = ["parsing"] }
+log.workspace = true
+toml = "0.8"
+async-channel.workspace = true
+jiff.workspace = true
+# Already built for regex; hides a page's secrets from agents.
+aho-corasick = "1"
+# Already built for perihelion-desktop; checks the addresses agents may open.
+url = "2"
+# Already built for perihelion-store; reads OpenCode and Antigravity histories.
+rusqlite = { version = "0.43", features = ["bundled"] }
+uuid.workspace = true
+# The parser of the Markdown views, which says what in a reply is code or HTML.
+markdown = "1.0.0"
+# Its HTML parser, at its versions, to count how deep an HTML block goes.
+html5ever = "0.27"
+markup5ever_rcdom = "0.3"
+
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "1", features = ["fs"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+security-framework = "3"
+
+[dev-dependencies]
+tempfile.workspace = true

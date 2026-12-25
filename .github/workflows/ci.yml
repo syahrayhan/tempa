@@ -43,7 +43,7 @@ jobs:
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
 
       - name: Build native desktop and bundled mock agent
-        run: cargo build --locked --bin tempa --bin tempa-mock-agent
+        run: cargo build --locked --bin perihelion --bin perihelion-mock-agent
 
       # Check the existing packaging script without signing, creating a DMG, or touching /Applications.
       - name: Validate unsigned macOS app bundle
@@ -51,14 +51,14 @@ jobs:
           CODESIGN_IDENTITY: ''
         run: |
           ./scripts/bundle-macos.sh --debug --no-dmg
-          app=target/debug/bundle/Tempa.app/Contents
-          test -x "$app/MacOS/tempa"
-          test -x "$app/MacOS/tempa-mock-agent"
+          app=target/debug/bundle/Perihelion.app/Contents
+          test -x "$app/MacOS/perihelion"
+          test -x "$app/MacOS/perihelion-mock-agent"
           test -s "$app/Resources/AppIcon.icns"
-          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$app/Info.plist")" = dev.tempa.desktop
-          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$app/Info.plist")" = tempa
-          cmp target/debug/tempa "$app/MacOS/tempa"
-          cmp target/debug/tempa-mock-agent "$app/MacOS/tempa-mock-agent"
+          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$app/Info.plist")" = io.github.syahrayhan.perihelion
+          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$app/Info.plist")" = perihelion
+          cmp target/debug/perihelion "$app/MacOS/perihelion"
+          cmp target/debug/perihelion-mock-agent "$app/MacOS/perihelion-mock-agent"
 
       # Start both build outputs without requiring a window server.
       - name: Smoke-test the desktop helper
@@ -69,12 +69,12 @@ jobs:
           import subprocess
           import tempfile
 
-          for executable in ("target/debug/tempa", "target/debug/bundle/Tempa.app/Contents/MacOS/tempa"):
+          for executable in ("target/debug/perihelion", "target/debug/bundle/Perihelion.app/Contents/MacOS/perihelion"):
               with tempfile.TemporaryDirectory() as data_dir:
                   reply = subprocess.run(
                       [executable, "mcp-server"],
                       input='{"jsonrpc":"2.0","id":1,"method":"ping"}\n',
-                      env={**os.environ, "TEMPA_DATA_DIR": data_dir},
+                      env={**os.environ, "PERIHELION_DATA_DIR": data_dir},
                       stdout=subprocess.PIPE, text=True, check=True, timeout=30,
                   )
                   if json.loads(reply.stdout) != {"jsonrpc": "2.0", "id": 1, "result": {}}:

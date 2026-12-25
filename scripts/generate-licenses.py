@@ -13,7 +13,7 @@ import subprocess
 from collections import Counter
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
-OUTPUT = ROOT / "crates/tempa-engine/assets/licenses.json"
+OUTPUT = ROOT / "crates/perihelion-engine/assets/licenses.json"
 PREFIXES = ("license", "licence", "copying", "notice", "unlicense")
 
 metadata = json.loads(
@@ -26,7 +26,7 @@ packages = {package["id"]: package for package in metadata["packages"]}
 nodes = {node["id"]: node for node in metadata["resolve"]["nodes"]}
 
 # What the app is built from: normal dependencies only, on every platform.
-queue = [i for i, p in packages.items() if p["name"] == "tempa-desktop"]
+queue = [i for i, p in packages.items() if p["name"] == "perihelion-desktop"]
 used = set()
 while queue:
     current = queue.pop()
@@ -81,7 +81,7 @@ def number(text):
     return numbers[text]
 
 
-# What Tempa took from others besides crates, first, under its own heading:
+# What Perihelion took from others besides crates, first, under its own heading:
 # MIT asks for the notice to travel with the app. They have no version.
 notices = (ROOT / "THIRD_PARTY_NOTICES.md").read_text(encoding="utf-8")
 listed = []

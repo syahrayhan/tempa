@@ -5991,6 +5991,178 @@ dependencies = [
 ]
 
 [[package]]
+name = "perihelion-acp"
+version = "0.1.0"
+dependencies = [
+ "async-channel",
+ "log",
+ "perihelion-core",
+ "semver",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "perihelion-core"
+version = "0.1.0"
+dependencies = [
+ "base64 0.22.1",
+ "image",
+ "serde",
+ "serde_json",
+ "uuid",
+]
+
+[[package]]
+name = "perihelion-desktop"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "async-channel",
+ "block2 0.6.2",
+ "cc",
+ "futures-lite",
+ "gpui-kit",
+ "gpui-webview",
+ "html5ever 0.27.0",
+ "image",
+ "log",
+ "markup5ever_rcdom",
+ "objc2 0.6.5",
+ "objc2-app-kit 0.3.2",
+ "objc2-foundation 0.3.2",
+ "objc2-web-kit",
+ "perihelion-acp",
+ "perihelion-core",
+ "perihelion-engine",
+ "perihelion-git",
+ "perihelion-handoff",
+ "perihelion-terminal",
+ "ratex-font",
+ "ratex-katex-fonts",
+ "ratex-layout",
+ "ratex-parser",
+ "ratex-svg",
+ "ratex-types",
+ "raw-window-handle",
+ "resvg",
+ "roxmltree",
+ "rusqlite",
+ "rustix",
+ "serde",
+ "serde_json",
+ "smallvec",
+ "syntect",
+ "tempfile",
+ "time",
+ "ttf-parser",
+ "two-face",
+ "url",
+ "wry",
+]
+
+[[package]]
+name = "perihelion-engine"
+version = "0.1.0"
+dependencies = [
+ "aho-corasick",
+ "async-channel",
+ "html5ever 0.27.0",
+ "jiff 1.1.1",
+ "log",
+ "markdown",
+ "markup5ever_rcdom",
+ "perihelion-acp",
+ "perihelion-core",
+ "perihelion-git",
+ "perihelion-handoff",
+ "perihelion-memory",
+ "perihelion-store",
+ "rusqlite",
+ "rustix",
+ "security-framework",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.21",
+ "time",
+ "toml 0.8.23",
+ "url",
+ "uuid",
+]
+
+[[package]]
+name = "perihelion-git"
+version = "0.1.0"
+dependencies = [
+ "log",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "perihelion-handoff"
+version = "0.1.0"
+dependencies = [
+ "perihelion-core",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "perihelion-memory"
+version = "0.1.0"
+dependencies = [
+ "blake3",
+ "ignore",
+ "log",
+ "perihelion-core",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tree-sitter",
+ "tree-sitter-go",
+ "tree-sitter-javascript",
+ "tree-sitter-python",
+ "tree-sitter-rust",
+ "tree-sitter-typescript",
+]
+
+[[package]]
+name = "perihelion-store"
+version = "0.1.0"
+dependencies = [
+ "log",
+ "perihelion-core",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "perihelion-terminal"
+version = "0.1.0"
+dependencies = [
+ "alacritty_terminal",
+ "anyhow",
+ "async-channel",
+ "libc",
+ "log",
+ "portable-pty",
+ "serde",
+ "tempfile",
+]
+
+[[package]]
 name = "phf"
 version = "0.11.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -8145,178 +8317,6 @@ dependencies = [
  "thiserror 2.0.21",
  "windows 0.62.2",
  "windows-version",
-]
-
-[[package]]
-name = "tempa-acp"
-version = "0.1.0"
-dependencies = [
- "async-channel",
- "log",
- "semver",
- "serde",
- "serde_json",
- "tempa-core",
- "tempfile",
- "thiserror 2.0.21",
-]
-
-[[package]]
-name = "tempa-core"
-version = "0.1.0"
-dependencies = [
- "base64 0.22.1",
- "image",
- "serde",
- "serde_json",
- "uuid",
-]
-
-[[package]]
-name = "tempa-desktop"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "async-channel",
- "block2 0.6.2",
- "cc",
- "futures-lite",
- "gpui-kit",
- "gpui-webview",
- "html5ever 0.27.0",
- "image",
- "log",
- "markup5ever_rcdom",
- "objc2 0.6.5",
- "objc2-app-kit 0.3.2",
- "objc2-foundation 0.3.2",
- "objc2-web-kit",
- "ratex-font",
- "ratex-katex-fonts",
- "ratex-layout",
- "ratex-parser",
- "ratex-svg",
- "ratex-types",
- "raw-window-handle",
- "resvg",
- "roxmltree",
- "rusqlite",
- "rustix",
- "serde",
- "serde_json",
- "smallvec",
- "syntect",
- "tempa-acp",
- "tempa-core",
- "tempa-engine",
- "tempa-git",
- "tempa-handoff",
- "tempa-terminal",
- "tempfile",
- "time",
- "ttf-parser",
- "two-face",
- "url",
- "wry",
-]
-
-[[package]]
-name = "tempa-engine"
-version = "0.1.0"
-dependencies = [
- "aho-corasick",
- "async-channel",
- "html5ever 0.27.0",
- "jiff 1.1.1",
- "log",
- "markdown",
- "markup5ever_rcdom",
- "rusqlite",
- "rustix",
- "security-framework",
- "serde",
- "serde_json",
- "tempa-acp",
- "tempa-core",
- "tempa-git",
- "tempa-handoff",
- "tempa-memory",
- "tempa-store",
- "tempfile",
- "thiserror 2.0.21",
- "time",
- "toml 0.8.23",
- "url",
- "uuid",
-]
-
-[[package]]
-name = "tempa-git"
-version = "0.1.0"
-dependencies = [
- "log",
- "serde",
- "serde_json",
- "tempfile",
- "thiserror 2.0.21",
-]
-
-[[package]]
-name = "tempa-handoff"
-version = "0.1.0"
-dependencies = [
- "serde",
- "serde_json",
- "tempa-core",
- "tempfile",
- "thiserror 2.0.21",
-]
-
-[[package]]
-name = "tempa-memory"
-version = "0.1.0"
-dependencies = [
- "blake3",
- "ignore",
- "log",
- "serde",
- "serde_json",
- "tempa-core",
- "tempfile",
- "thiserror 2.0.21",
- "tree-sitter",
- "tree-sitter-go",
- "tree-sitter-javascript",
- "tree-sitter-python",
- "tree-sitter-rust",
- "tree-sitter-typescript",
-]
-
-[[package]]
-name = "tempa-store"
-version = "0.1.0"
-dependencies = [
- "log",
- "rusqlite",
- "serde",
- "serde_json",
- "tempa-core",
- "tempfile",
- "thiserror 2.0.21",
-]
-
-[[package]]
-name = "tempa-terminal"
-version = "0.1.0"
-dependencies = [
- "alacritty_terminal",
- "anyhow",
- "async-channel",
- "libc",
- "log",
- "portable-pty",
- "serde",
- "tempfile",
 ]
 
 [[package]]

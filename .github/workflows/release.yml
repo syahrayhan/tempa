@@ -13,7 +13,7 @@ permissions:
 
 jobs:
   release-macos:
-    name: Build & publish Tempa (macOS)
+    name: Build & publish Perihelion (macOS)
     runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
@@ -25,7 +25,7 @@ jobs:
         uses: Swatinem/rust-cache@v2
 
       - name: Build release binaries
-        run: cargo build --release --locked --bin tempa --bin tempa-mock-agent
+        run: cargo build --release --locked --bin perihelion --bin perihelion-mock-agent
 
       - name: Bundle app and DMG
         run: ./scripts/bundle-macos.sh
@@ -33,7 +33,7 @@ jobs:
       - name: Upload artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: tempa-macos
+          name: perihelion-macos
           path: |
             target/release/bundle/*.dmg
             target/release/bundle/*.sha256

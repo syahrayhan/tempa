@@ -1,6 +1,6 @@
 ---
 name: Bug Report
-about: Report a bug or unexpected behavior in Tempa
+about: Report a bug or unexpected behavior in Perihelion
 title: "[Bug] "
 labels: bug
 ---
@@ -9,7 +9,7 @@ labels: bug
 A clear and concise description of what went wrong.
 
 ## Steps to Reproduce
-1. Open Tempa
+1. Open Perihelion
 2. ...
 3. Observe error
 
@@ -18,7 +18,7 @@ What you expected to happen.
 
 ## Environment
 - OS & Architecture: (e.g. macOS 15.x Apple Silicon)
-- Tempa Version / Commit:
+- Perihelion Version / Commit:
 - ACP Agent (if applicable):
 
 ## Logs / Screenshots

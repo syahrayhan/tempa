@@ -1,6 +1,6 @@
 ---
 name: Feature Request
-about: Suggest an improvement or new capability for Tempa
+about: Suggest an improvement or new capability for Perihelion
 title: "[Feature] "
 labels: enhancement
 ---
