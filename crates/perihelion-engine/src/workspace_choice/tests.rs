@@ -1039,4 +1039,11 @@ fn a_new_chat_that_cannot_be_made_leaves_none() {
         engine.create_unstarted_thread(&project.id, "New chat", Isolation::Worktree, false, None);
     assert!(made.is_err());
     assert_eq!(chats(), before);
+    // Nor one whose worktree is made at once, as a scheduled run's is.
+    assert!(
+        engine
+            .create_thread(&project.id, "Run", Isolation::Worktree)
+            .is_err()
+    );
+    assert_eq!(chats(), before);
 }

@@ -159,9 +159,14 @@ impl Engine {
         if self.is_scratch_project(project) {
             return Ok(false);
         }
-        match perihelion_git::Repo::discover(&project.root_path) {
+        let root = Path::new(&project.root_path);
+        match perihelion_git::Repo::discover(root) {
             Ok(repo) => Ok(repo.head_commit()?.is_some()),
             Err(perihelion_git::Error::NotARepository(_)) => Ok(false),
+            // Git may not be installed: a plain folder has no worktrees anyway.
+            Err(_) if root.is_dir() && !root.ancestors().any(|dir| dir.join(".git").exists()) => {
+                Ok(false)
+            }
             // Unknown is not "no": the user's choice stays.
             Err(error) => Err(error.into()),
         }

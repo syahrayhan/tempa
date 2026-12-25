@@ -181,6 +181,9 @@ impl Engine {
 
     /// Creates the worktree, or reports `None` when the project cannot have
     /// one (not a git repository, no commits).
+    ///
+    /// # Errors
+    /// Also when git fails: the work would land in the project's checkout.
     fn try_create_worktree(
         &self,
         project: &Project,
@@ -188,13 +191,11 @@ impl Engine {
         title: &str,
         carry: bool,
     ) -> Result<(Option<PathBuf>, Option<String>, usize)> {
-        let root = Path::new(&project.root_path);
-        let Ok(repo) = perihelion_git::Repo::discover(root) else {
-            return Ok((None, None, 0));
-        };
-        if repo.head_commit()?.is_none() {
+        if !self.can_have_worktree(project)? {
             return Ok((None, None, 0));
         }
+        let root = Path::new(&project.root_path);
+        let repo = perihelion_git::Repo::discover(root)?;
         let (dir, branch) = self.worktree_place(project, id, title)?;
         // Carried changes are relative to the checkout's HEAD, so the
         // worktree starts there rather than from the remote branch.
