@@ -30,18 +30,18 @@ fn line_end(text: &str, at: usize) -> usize {
 }
 
 /// The run of backticks or tildes with which `line` opens a code block. As in
-/// T3 Code, a backtick after the backticks makes it code within a line.
+/// T3 Code, it starts the line, and a backtick after the backticks makes it
+/// code within a line.
 fn opening(line: &str) -> Option<&str> {
-    let body = line.trim_start();
-    let mark = body.chars().next().filter(|c| matches!(c, '`' | '~'))?;
-    let info = body.trim_start_matches(mark);
-    let run = &body[..body.len() - info.len()];
+    let mark = line.chars().next().filter(|c| matches!(c, '`' | '~'))?;
+    let info = line.trim_start_matches(mark);
+    let run = &line[..line.len() - info.len()];
     (run.len() >= 3 && !(mark == '`' && info.contains('`'))).then_some(run)
 }
 
 /// Whether `line` closes the block that `fence` opened.
 fn closes(line: &str, fence: &str) -> bool {
-    let body = line.trim();
+    let body = line.trim_end();
     body.len() >= fence.len() && body.chars().all(|c| fence.starts_with(c))
 }
 
@@ -371,6 +371,8 @@ mod tests {
         // A line with words after the backticks closes nothing.
         assert!(enter_stays_in_code("```\n``` not yet", 13));
         assert!(!enter_stays_in_code("~~~\n```\n~~~\nout", 15));
+        // Neither do they open a block further in, as in T3 Code.
+        assert!(!enter_stays_in_code("- a\n  ```", 9));
     }
 
     #[test]

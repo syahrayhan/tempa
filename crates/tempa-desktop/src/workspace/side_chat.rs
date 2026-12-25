@@ -184,8 +184,17 @@ impl Workspace {
             return;
         }
         self.open_surface(Surface::SideChat, window, cx);
-        if !question.trim().is_empty() {
-            self.ask_side_question(question.trim().to_string(), cx);
+        let question = question.trim();
+        if !question.is_empty() && !self.ask_side_question(question.to_owned(), cx) {
+            // The composer is empty by now, so the words wait in the side chat.
+            self.side_chat_input.update(cx, |state, cx| {
+                let typed = state.value();
+                let both = match typed.trim() {
+                    "" => question.to_owned(),
+                    typed => format!("{typed}\n{question}"),
+                };
+                state.set_value(both, window, cx);
+            });
         }
     }
 

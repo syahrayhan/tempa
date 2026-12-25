@@ -137,6 +137,10 @@ impl Workspace {
                 )
                 .into(),
             );
+            // What was typed stays for another try.
+            self.composer.update(cx, |state, cx| {
+                state.set_value(format!("/goal {text}"), window, cx)
+            });
             cx.notify();
             return;
         };
@@ -692,6 +696,23 @@ mod tests {
             assert_eq!(diff.matches("diff --git ").count(), 1, "{diff}");
         });
         assert_eq!(std::fs::read_to_string(main_file).unwrap(), SOURCE);
+    }
+
+    #[gpui_kit::test]
+    fn a_goal_that_cannot_start_stays_in_the_composer(cx: &mut gpui_kit::TestAppContext) {
+        let (owner, window, ids, _dirs) =
+            crate::workspace::shortcuts::tests::window_with_chats(cx, &["One"]);
+        cx.update_window(window, |_, w, app| {
+            owner.update(app, |view, cx| {
+                view.open_thread(&ids[0], w, cx);
+                view.composer
+                    .update(cx, |input, cx| input.set_value("/goal fix it", w, cx));
+                view.submit(w, cx);
+                assert!(view.notice.as_ref().unwrap().contains("check"));
+                assert_eq!(view.composer.read(cx).value().as_ref(), "/goal fix it");
+            });
+        })
+        .unwrap();
     }
 
     #[test]

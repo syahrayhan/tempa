@@ -211,6 +211,8 @@ impl Workspace {
 
     /// Makes each of `large` smaller, in turn, and puts it before the first
     /// of the files given after it.
+    // shortcut: knows only the files given with it, so one attached meanwhile
+    // comes first; a list of places would keep that order too.
     fn shrink_then_attach(
         &mut self,
         thread: ThreadId,
@@ -232,8 +234,12 @@ impl Workspace {
                     this.attached(&thread);
                     match small {
                         Some(small) => {
+                            let had = this.files_of(&thread).map_or(0, |files| files.len());
                             this.attach_to_draft(&thread, &[small], &workdir, true, cx);
-                            this.move_last_before(&thread, &later);
+                            // It may be refused, being still too much with the rest.
+                            if this.files_of(&thread).is_some_and(|f| f.len() > had) {
+                                this.move_last_before(&thread, &later);
+                            }
                         }
                         None => {
                             this.notice = Some(
@@ -252,14 +258,18 @@ impl Workspace {
         .detach();
     }
 
+    /// The files attached to the unsent message of `thread`, on screen or not.
+    fn files_of(&mut self, thread: &ThreadId) -> Option<&mut Vec<String>> {
+        if self.open.as_ref().is_some_and(|o| &o.thread.id == thread) {
+            Some(&mut self.attached_files)
+        } else {
+            Some(&mut self.drafts.get_mut(thread)?.files)
+        }
+    }
+
     /// Moves the file just added to `thread` before the first of `later`.
     fn move_last_before(&mut self, thread: &ThreadId, later: &[String]) {
-        let on_screen = self.open.as_ref().is_some_and(|o| &o.thread.id == thread);
-        let files = if on_screen {
-            &mut self.attached_files
-        } else if let Some(draft) = self.drafts.get_mut(thread) {
-            &mut draft.files
-        } else {
+        let Some(files) = self.files_of(thread) else {
             return;
         };
         if let Some(to) = files.iter().position(|file| later.contains(file))
