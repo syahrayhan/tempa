@@ -519,7 +519,7 @@ fn list_chats(
 }
 
 /// The project whose checkout, or one of whose worktrees, holds `cwd`.
-fn project_for(engine: &Engine, projects: &[Project], cwd: &Path) -> Option<Project> {
+pub(crate) fn project_for(engine: &Engine, projects: &[Project], cwd: &Path) -> Option<Project> {
     let cwd = canonical(cwd);
     projects
         .iter()
