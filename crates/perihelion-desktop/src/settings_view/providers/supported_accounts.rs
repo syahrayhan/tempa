@@ -9,6 +9,8 @@ use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::input::InputState;
 use perihelion_engine::supported_named_provider;
 
+/// The flag that makes `codex login` show a code instead of opening a browser.
+pub(super) const DEVICE_AUTH: &str = "--device-auth";
 pub(super) const CLAUDE_SETUP_URL: &str = "https://code.claude.com/docs/en/setup";
 
 impl SettingsView {
@@ -83,7 +85,7 @@ impl SettingsView {
                                         this.start_supported_login(
                                             "codex",
                                             account.clone(),
-                                            device,
+                                            device.then_some(DEVICE_AUTH),
                                             window,
                                             cx,
                                         )
@@ -230,7 +232,7 @@ impl SettingsView {
         &mut self,
         provider: &str,
         account: Option<ProviderAccount>,
-        device: bool,
+        method: Option<&'static str>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -252,6 +254,10 @@ impl SettingsView {
             cx.notify();
             return;
         };
+        // Claude is asked which account it is before anything is made.
+        if provider == "claude-code" && method.is_none() {
+            return self.choose_claude_method(account, window, cx);
+        }
         let account =
             match account.map_or_else(|| self.engine.add_pending_supported_profile(provider), Ok) {
                 Ok(account) => account,
@@ -271,11 +277,9 @@ impl SettingsView {
             cx.notify();
             return;
         };
-        if provider == "codex" && device {
-            command.args.push("--device-auth".into());
-        }
+        command.args.extend(method.map(str::to_owned));
         self.open_cli_terminal(target, command, window, cx);
-        if device {
+        if method == Some(DEVICE_AUTH) {
             self.show_auth_terminal = true;
         }
         cx.notify();
@@ -470,7 +474,7 @@ impl SettingsView {
                             this.start_supported_login(
                                 &do_sign_in.provider_id,
                                 Some(do_sign_in.clone()),
-                                false,
+                                None,
                                 window,
                                 cx,
                             );

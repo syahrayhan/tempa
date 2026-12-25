@@ -258,7 +258,11 @@ impl Engine {
         let mut vars = self.provider_env(instance)?;
         let provider = scope_provider(instance);
         if instance != provider {
-            let denied: Vec<String> = account_denied(provider).collect();
+            let settings = self.settings()?;
+            let key = self.method_key(instance, settings.env_of(instance).0);
+            let denied: Vec<String> = account_denied(provider)
+                .filter(|name| Some(name.as_str()) != key)
+                .collect();
             vars.retain(|(name, _)| !denied.contains(name) && !HOME_VARS.contains(&name.as_str()));
         }
         Ok(vars)
@@ -278,11 +282,13 @@ impl Engine {
         // What a named account relies on, before anything else is added: what
         // points at its folder, and the fixed deny list.
         let account_vars: Vec<String> = if choice.account.is_some() {
+            let instance = choice.provider_scope();
+            let key = self.method_key(&instance, settings.env_of(&instance).0);
             launch
                 .env
                 .iter()
                 .map(|(name, _)| name.clone())
-                .chain(account_denied(&choice.provider))
+                .chain(account_denied(&choice.provider).filter(|name| Some(name.as_str()) != key))
                 .collect()
         } else {
             Vec::new()

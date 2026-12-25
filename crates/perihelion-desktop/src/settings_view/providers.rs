@@ -6,6 +6,7 @@
 
 mod add_provider;
 mod page;
+mod sign_in_methods;
 mod supported_accounts;
 mod welcome;
 pub(super) use page::EnvWrite;
@@ -153,6 +154,11 @@ fn sign_out_job(
     };
     if settings.env_of(&target.scope()).1 != shown {
         return SignOut::OtherLogin;
+    }
+    if let (Some(account), "antigravity") = (&target.account, target.provider.as_str())
+        && let Err(error) = engine.forget_antigravity_key(account)
+    {
+        return SignOut::Failed(error.to_string());
     }
     match logout(&target.provider, cli, &target.profile(), &vars) {
         Ok(()) => SignOut::Done,
@@ -777,7 +783,7 @@ impl SettingsView {
             if id == "codex" {
                 self.choose_codex_method(None, window, cx);
             } else {
-                self.start_supported_login(id, None, false, window, cx);
+                self.start_supported_login(id, None, None, window, cx);
             }
             return;
         }
@@ -820,6 +826,9 @@ impl SettingsView {
     ) {
         self.confirm_signout = None;
         self.confirm_remove = None;
+        if let ("antigravity", Some(account)) = (target.provider.as_str(), &target.account) {
+            return self.choose_antigravity_method(account.clone(), window, cx);
+        }
         match login_command(&target.provider, cli, &target.profile()) {
             Some(command) => self.open_cli_terminal(target, command, window, cx),
             None => self.notice = Some("This provider has no CLI sign-in.".into()),

@@ -311,6 +311,100 @@ fn write_if_missing(path: &Path, content: &str) -> io::Result<()> {
     }
 }
 
+/// Antigravity's sign-in methods: the ids it keeps in `auth.type` and T3
+/// Code's names for them.
+pub const ANTIGRAVITY_METHODS: [(&str, &str); 4] = [
+    ("oauth-personal", "Google account"),
+    ("oauth-business", "Gemini Enterprise"),
+    ("gemini-api-key", "Gemini API key"),
+    ("agent-platform", "Agent Platform (Vertex AI)"),
+];
+
+/// How an isolated Antigravity account signs in. Never holds a credential.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AntigravitySignIn {
+    /// One of the ids in [`ANTIGRAVITY_METHODS`].
+    pub method: String,
+    /// Google Cloud project, empty when the method takes none.
+    pub project: String,
+    /// Google Cloud location, empty when the method takes none.
+    pub location: String,
+}
+
+impl AntigravitySignIn {
+    /// The variable an API key goes to Antigravity in, for methods that take one.
+    pub fn key_var(&self) -> Option<&'static str> {
+        match self.method.as_str() {
+            "gemini-api-key" => Some("GEMINI_API_KEY"),
+            "agent-platform" => Some("GOOGLE_API_KEY"),
+            _ => None,
+        }
+    }
+
+    /// Whether it signs in on a page in the browser.
+    pub fn uses_browser(&self) -> bool {
+        self.method.starts_with("oauth-")
+    }
+}
+
+/// What the account in `dir` is set to; a Google account when nothing is.
+pub fn antigravity_sign_in(dir: &Path) -> AntigravitySignIn {
+    let json: Value = std::fs::read(dir.join(AGY_APP_DATA).join("settings.json"))
+        .ok()
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+        .unwrap_or_default();
+    let text = |pointer: &str| {
+        json.pointer(pointer)
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_owned()
+    };
+    let method = text("/auth/type");
+    AntigravitySignIn {
+        method: if method.is_empty() {
+            ANTIGRAVITY_METHODS[0].0.to_owned()
+        } else {
+            method
+        },
+        project: text("/gcp/project"),
+        location: text("/gcp/location"),
+    }
+}
+
+/// Writes the method into the account's own settings, keeping what else is there.
+pub fn set_antigravity_sign_in(dir: &Path, sign_in: &AntigravitySignIn) -> io::Result<()> {
+    let folder = dir.join(AGY_APP_DATA);
+    create_private_dir(&folder)?;
+    let path = folder.join("settings.json");
+    let mut json: Value = match std::fs::read(&path) {
+        Ok(bytes) => serde_json::from_slice(&bytes).unwrap_or_default(),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Value::Null,
+        Err(e) => return Err(e),
+    };
+    if !json.is_object() {
+        json = Value::Object(Default::default());
+    }
+    json["auth"] = serde_json::json!({"type": sign_in.method});
+    let mut gcp = serde_json::Map::new();
+    for (name, value) in [
+        ("project", &sign_in.project),
+        ("location", &sign_in.location),
+    ] {
+        if !value.is_empty() {
+            gcp.insert(name.to_owned(), value.clone().into());
+        }
+    }
+    match json.as_object_mut() {
+        Some(object) if gcp.is_empty() => {
+            object.remove("gcp");
+        }
+        _ => json["gcp"] = gcp.into(),
+    }
+    let temporary = folder.join("settings.json.new");
+    std::fs::write(&temporary, format!("{json}\n"))?;
+    std::fs::rename(&temporary, &path)
+}
+
 /// Create the profile directory and the config files the provider needs for a
 /// file-based sign-in. Existing files are left alone.
 pub fn prepare_profile(provider: &str, dir: &Path, _mode: AuthMode) -> io::Result<()> {
@@ -557,9 +651,9 @@ fn parse_opencode(stdout: &str) -> AuthStatus {
 
 /// Ask the vendor CLI who is signed in. Runs at most `timeout`.
 ///
-/// An isolated Antigravity profile is judged by its token file alone, because
-/// `agy login --status` ignores the isolation and reports the default
-/// account. Providers without a known status command report
+/// An isolated Antigravity profile is judged by its token file, or by the key
+/// or project its method needs, because `agy login --status` ignores the
+/// isolation and reports the default account. Providers without a known status command report
 /// [`AuthStatus::Unknown`], never a guessed sign-in. `vars` is what the user
 /// set for the agent, which can name another sign-in.
 pub fn status(
@@ -570,10 +664,24 @@ pub fn status(
     timeout: Duration,
 ) -> AuthStatus {
     if let ("antigravity", Some(dir)) = (provider, profile.dir) {
-        return if has_token(&dir.join(AGY_APP_DATA).join(AGY_TOKEN_FILE)) {
-            AuthStatus::SignedIn { detail: None }
-        } else {
-            AuthStatus::SignedOut
+        let sign_in = antigravity_sign_in(dir);
+        let signed_in = |detail: &str| AuthStatus::SignedIn {
+            detail: Some(detail.to_owned()),
+        };
+        let has_key = sign_in
+            .key_var()
+            .is_some_and(|var| vars.iter().any(|(n, v)| n == var && !v.is_empty()));
+        return match sign_in.method.as_str() {
+            "gemini-api-key" if has_key => signed_in("Gemini API key"),
+            "agent-platform" if has_key => signed_in("Agent Platform"),
+            "agent-platform" if !sign_in.project.is_empty() && !sign_in.location.is_empty() => {
+                signed_in("Application Default Credentials, not checked")
+            }
+            "gemini-api-key" | "agent-platform" => AuthStatus::SignedOut,
+            _ if has_token(&dir.join(AGY_APP_DATA).join(AGY_TOKEN_FILE)) => {
+                AuthStatus::SignedIn { detail: None }
+            }
+            _ => AuthStatus::SignedOut,
         };
     }
     let args: &[&str] = match provider {
@@ -1336,5 +1444,38 @@ fi"#,
                 want => assert_eq!(got, want, "{body}"),
             }
         }
+    }
+
+    #[test]
+    fn an_antigravity_account_keeps_its_sign_in_method_and_is_judged_by_it() {
+        let dir = tempfile::tempdir().unwrap();
+        prepare_profile("antigravity", dir.path(), AuthMode::OfficialCli).unwrap();
+        assert_eq!(antigravity_sign_in(dir.path()).method, "oauth-personal");
+        let check = |vars: &[(String, String)]| {
+            status(
+                "antigravity",
+                Path::new("agy"),
+                &isolated(dir.path()),
+                vars,
+                Duration::from_secs(1),
+            )
+        };
+        let set = |method: &str, project: &str, location: &str| {
+            let sign_in = AntigravitySignIn {
+                method: method.into(),
+                project: project.into(),
+                location: location.into(),
+            };
+            set_antigravity_sign_in(dir.path(), &sign_in).unwrap();
+            assert_eq!(antigravity_sign_in(dir.path()), sign_in);
+        };
+        set("gemini-api-key", "", "");
+        assert_eq!(check(&[]), AuthStatus::SignedOut);
+        let key = [("GEMINI_API_KEY".to_owned(), "fake".to_owned())];
+        assert!(matches!(check(&key), AuthStatus::SignedIn { .. }));
+        set("agent-platform", "proj", "us-central1");
+        assert!(matches!(check(&[]), AuthStatus::SignedIn { .. }));
+        set("oauth-business", "proj", "global");
+        assert_eq!(check(&key), AuthStatus::SignedOut);
     }
 }
