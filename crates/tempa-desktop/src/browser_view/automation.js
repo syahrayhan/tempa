@@ -17,10 +17,14 @@ function dom(node, name) {
 }
 
 // What one call leaves for the next, past any element of the same id.
-const kept = (name) => Object.getOwnPropertyDescriptor(globalThis, name)?.value;
-const keep = (name, value) => Object.defineProperty(globalThis, name, { value, configurable: true });
+const kept = (name, view = globalThis) => Object.getOwnPropertyDescriptor(view, name)?.value;
+const keep = (name, value, view = globalThis) =>
+  Object.defineProperty(view, name, { value, configurable: true });
 
 // Passwords and readable cookies, so the app can hide them in every answer.
+// A cookie counts when it can be a session's: "true" or "dark" is a setting,
+// and hiding it would tear holes in the page's text.
+const isToken = (value) => value.length >= 20 || (value.length >= 8 && /\d/.test(value));
 const secrets = () => {
   const found = [];
   for (const field of everything().filter(isSecret)) {
@@ -30,10 +34,16 @@ const secrets = () => {
   for (const pair of dom(document, "cookie").split(";")) {
     const at = pair.indexOf("=");
     const value = pair.slice(at + 1).trim();
-    if (value) found.push(value);
+    if (isToken(value)) found.push(value);
   }
   return found;
 };
+
+// Whether a picture of the page would show what `secrets` hides. A password
+// field draws dots, and a list of months or years says little.
+const showsSecret = () =>
+  everything().some((e) =>
+    isSecret(e) && dom(e, "tagName") !== "SELECT" && e.type !== "password" && e.value && visible(e));
 
 // Every element, through open shadow roots and frames of the same origin.
 function everything(root = document, out = []) {
@@ -54,8 +64,10 @@ function everything(root = document, out = []) {
 // when the page reveals it.
 function isSecret(element) {
   if (!["INPUT", "TEXTAREA", "SELECT"].includes(dom(element, "tagName"))) return false;
-  if (!kept("tempaSecrets")) keep("tempaSecrets", new WeakSet());
-  const known = kept("tempaSecrets");
+  // The input watch adds to it too, in each frame's own window.
+  const view = viewOf(element);
+  if (!kept("tempaSecrets", view)) keep("tempaSecrets", new WeakSet(), view);
+  const known = kept("tempaSecrets", view);
   // The attribute, not the property, which is empty for a list it dislikes.
   const tokens = (element.getAttribute("autocomplete") || "").toLowerCase().split(/\s+/);
   const secret =
@@ -121,30 +133,31 @@ function role(element) {
 
 const CONTAINERS = ["navigation", "main", "form", "dialog", "table", "list", "listitem", "generic"];
 
+// Unmasked, for comparing; an answer takes it through `short`.
 function name(element, kind) {
   const doc = dom(element, "ownerDocument");
   const content = (node) => (node ? dom(node, "textContent") : "");
   const labelled = attribute(element, "aria-labelledby");
   if (labelled) {
     const text = labelled.split(" ").map((id) => content(dom(doc, "getElementById")(id))).join(" ");
-    if (clean(text)) return short(text);
+    if (clean(text)) return clean(text);
   }
   const direct = attribute(element, "aria-label") || attribute(element, "alt");
-  if (direct) return short(direct);
+  if (direct) return clean(direct);
   const labels = dom(element, "labels");
-  if (labels?.length) return short(content(labels[0]));
+  if (labels?.length) return clean(content(labels[0]));
   if (dom(element, "tagName") === "INPUT" && ["button", "submit", "reset"].includes(element.type)) {
-    return short(element.value);
+    return clean(element.value);
   }
   const hint = dom(element, "placeholder") || dom(element, "title");
-  if (hint) return short(hint);
+  if (hint) return clean(hint);
   if (CONTAINERS.includes(kind) && kind !== "listitem" && kind !== "generic") return "";
   if (["textbox", "combobox", "listbox"].includes(kind)) return "";
-  return short(content(element));
+  return clean(content(element));
 }
 
 function describe(element, kind) {
-  const parts = [`${kind} "${name(element, kind)}"`];
+  const parts = [`${kind} "${short(name(element, kind))}"`];
   const tag = dom(element, "tagName");
   if (isSecret(element)) {
     parts.push(element.value ? "value=[hidden]" : 'value=""');
@@ -223,7 +236,8 @@ function find() {
   const byRole = locator.match(/^role=([a-z]+)(?:\[name=(["'])(.*)\2[^\]]*\])?$/i);
   const byText = locator.match(/^text=(.*)$/s);
   if (byRole) {
-    const wanted = byRole[3]?.toLowerCase();
+    // A long name is cut with "…" in a snapshot.
+    const wanted = byRole[3]?.toLowerCase().replace(/…$/, "");
     return everything().find((e) => {
       const kind = role(e);
       return kind === byRole[1] && visible(e) && (wanted === undefined || name(e, kind).toLowerCase().includes(wanted));
@@ -463,5 +477,9 @@ try {
 // Apart from the operation, so what it did is still reported when this fails.
 // `null` tells the app to send nothing of the page on.
 let found = null;
-try { found = secrets(); } catch (_) {}
-return JSON.stringify({ ...result, secrets: found });
+let shown = true;
+try {
+  found = secrets();
+  shown = showsSecret();
+} catch (_) {}
+return JSON.stringify({ ...result, secrets: found, showsSecret: shown });

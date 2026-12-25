@@ -11,7 +11,7 @@ use gpui_kit::{AsyncWindowContext, Task};
 use serde_json::{Value, json};
 use tempa_engine::{
     BridgeCall, BridgeReply, BrowserCommand, BrowserRequest, EVALUATE_BYTES, MAX_AGENT_TABS,
-    SCREENSHOT_WIDTH, SNAPSHOT_TEXT, cut, mask, page_block, parse_browser_request,
+    SCREENSHOT_WIDTH, SNAPSHOT_TEXT, cut, mask, mask_value, page_block, parse_browser_request,
 };
 
 use super::right_panel::Surface;
@@ -27,6 +27,8 @@ const SILENT: &str = "The page did not answer in time. A busy script may be bloc
 const STOPPED: &str = "The user stopped this turn, so Tempa ended this browser request.";
 const UNCHECKED: &str = "Tempa could not read which values of this page are secret, so it \
                          returns nothing from it.";
+/// In place of a screenshot.
+const WITHHELD: &str = "withheld: the page shows a filled-in password, card or one-time code field";
 /// Looks at a page's answer and at a waiting condition this often.
 const STEP: Duration = Duration::from_millis(20);
 const RETRY: Duration = Duration::from_millis(100);
@@ -137,10 +139,9 @@ fn act_reply(answer: &Value) -> BridgeReply {
         });
     }
     let done = match (answer.get("selected"), secrets) {
-        (Some(selected), Some(secrets)) => mask(
-            &json!({"ok": true, "selected": selected}).to_string(),
-            &secrets,
-        ),
+        (Some(selected), Some(secrets)) => {
+            json!({"ok": true, "selected": mask_value(selected, &secrets)}).to_string()
+        }
         _ => r#"{"ok":true}"#.into(),
     };
     Ok(vec![text_block(done)])
@@ -351,22 +352,21 @@ impl Run {
             .page(cx, slot, "viewport", &json!({}))
             .await
             .unwrap_or(Value::Null);
+        // Without the secrets the script gives no title, its one page text here.
+        let secrets = secrets_of(&page).unwrap_or_default();
         let state = json!({
             "available": true,
             "tabId": tab_id(slot),
-            "url": url,
-            "title": page["title"],
+            "url": mask_value(&json!(url), &secrets),
+            "title": mask_value(&page["title"], &secrets),
             "loading": loading,
             "visible": visible,
             "control": if taken { "human" } else { "agent" },
             "viewportSetting": setting,
             "viewport": {"width": page["width"], "height": page["height"]},
-            "tabs": tabs,
+            "tabs": mask_value(&tabs, &secrets),
         });
-        // Without the secrets the script gives no title, its one page text here.
-        let secrets = secrets_of(&page).unwrap_or_default();
-        let state = mask(&state.to_string(), &secrets);
-        Ok(text_block(page_block(&state)))
+        Ok(text_block(page_block(&state.to_string())))
     }
 
     async fn run(&self, cx: &mut AsyncWindowContext, request: BrowserRequest) -> BridgeReply {
@@ -482,7 +482,7 @@ impl Run {
                 if let Some(error) = answer["error"].as_str() {
                     return Err(page_block(&cut(&mask(error, &secrets), 4_000)));
                 }
-                let value = mask(&answer["value"].to_string(), &secrets);
+                let value = mask_value(&answer["value"], &secrets).to_string();
                 if value.len() > EVALUATE_BYTES {
                     return Err(format!(
                         "Evaluation result is {} bytes; the limit is {EVALUATE_BYTES}.",
@@ -549,9 +549,16 @@ impl Run {
             let width = width.min(f64::from(SCREENSHOT_WIDTH));
             let reply = self.tab(cx, slot, |view, _, cx| view.picture(width, cx))?;
             let shot = self.answer(cx, slot, reply).await?;
-            let (bytes, width, height) = cx.background_spawn(async move { png(&shot) }).await?;
-            head["screenshot"] = json!({"width": width, "height": height});
-            if save {
+            // Asked before and after, since the user may be typing.
+            let after = self.page(cx, slot, "secrets", &json!({})).await?;
+            if [&page, &after].iter().any(|at| at["showsSecret"] != false) {
+                head["screenshot"] = json!(WITHHELD);
+            } else {
+                let (bytes, width, height) = cx.background_spawn(async move { png(&shot) }).await?;
+                head["screenshot"] = json!({"width": width, "height": height});
+                picture = Some(bytes);
+            }
+            if let Some(bytes) = picture.as_ref().filter(|_| save) {
                 let dir = self.on(cx, |this, _, _| this.data_dir.join("screenshots"))?;
                 let path = dir.join(format!("browser-{}.png", tempa_core::now_ms()));
                 let (file, data) = (path.clone(), bytes.clone());
@@ -563,7 +570,6 @@ impl Run {
                 .map_err(|error| format!("The screenshot could not be saved: {error}"))?;
                 head["screenshotPath"] = json!(path);
             }
-            picture = Some(bytes);
         }
         let errors = self.tab(cx, slot, |view, _, _| view.page_errors().join("\n"))?;
         let field = |key: &str| mask(page[key].as_str().unwrap_or(""), &secrets);

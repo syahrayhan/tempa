@@ -395,6 +395,22 @@ pub fn mask(text: &str, secrets: &[String]) -> String {
     })
 }
 
+/// [`mask`] for every string, key and number of `value`, which stays JSON.
+pub fn mask_value(value: &Value, secrets: &[String]) -> Value {
+    match value {
+        Value::String(text) => mask(text, secrets).into(),
+        Value::Number(number) if mask(&number.to_string(), secrets).contains(HIDDEN) => {
+            HIDDEN.into()
+        }
+        Value::Array(items) => items.iter().map(|item| mask_value(item, secrets)).collect(),
+        Value::Object(fields) => (fields.iter())
+            .map(|(key, item)| (mask(key, secrets), mask_value(item, secrets)))
+            .collect::<serde_json::Map<_, _>>()
+            .into(),
+        _ => value.clone(),
+    }
+}
+
 /// Text that comes from a web page, marked as data for the agent.
 pub fn page_block(text: &str) -> String {
     format!(
@@ -617,6 +633,16 @@ mod tests {
         assert_eq!(
             mask(r#"hunter2 x {"v":"a\"b"}"#, &secrets),
             r#"[hidden] x {"v":"[hidden]"}"#
+        );
+        let value = json!({"ok": true, "hunter2": ["my hunter2", 4_111_222], "n": null});
+        let secrets = [
+            "true".to_owned(),
+            "hunter2".to_owned(),
+            "4111222".to_owned(),
+        ];
+        assert_eq!(
+            mask_value(&value, &secrets),
+            json!({"ok": true, "[hidden]": ["my [hidden]", "[hidden]"], "n": null})
         );
         assert_eq!(cut("abc", 3), "abc");
         assert_eq!(cut("abcde", 3), "abc\n[cut: 2 more characters]");

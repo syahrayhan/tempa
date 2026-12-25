@@ -20,10 +20,11 @@ use wry::WebViewExtMacOS as _;
 
 use super::PageMessage;
 
-/// The world the input watch runs in, out of the reach of the page's scripts.
-const WORLD: &str = "tempa-input";
 const HANDLER: &str = "tempaInput";
 /// Events a script makes are not trusted, so the agent's actions do not count.
+/// Also remembers password fields in `tempaSecrets` as `automation.js` does,
+/// since a page can reveal one before that script first looks. Both run in the
+/// client world, out of the reach of the page's scripts.
 const WATCH: &str = r#"(() => {
   let last = 0;
   const tell = (event) => {
@@ -33,6 +34,15 @@ const WATCH: &str = r#"(() => {
   };
   for (const type of ["pointerdown", "keydown", "wheel"]) {
     window.addEventListener(type, tell, { capture: true, passive: true });
+  }
+  const known = new WeakSet();
+  Object.defineProperty(globalThis, "tempaSecrets", { value: known, configurable: true });
+  const note = (event) => {
+    const field = event.composedPath()[0];
+    if (field instanceof HTMLInputElement && field.type === "password") known.add(field);
+  };
+  for (const type of ["focusin", "input"]) {
+    window.addEventListener(type, note, { capture: true, passive: true });
   }
 })();"#;
 
@@ -125,7 +135,7 @@ pub(super) fn guard(
     let webview = page.webview();
     // SAFETY: WebKit calls on the main thread, where this runs.
     unsafe {
-        let world = WKContentWorld::worldWithName(&NSString::from_str(WORLD), mtm);
+        let world = WKContentWorld::defaultClientWorld(mtm);
         let watch = mtm.alloc::<InputWatch>().set_ivars(InputIvars { messages });
         let watch: Retained<InputWatch> = msg_send![super(watch), init];
         let content = page.manager();
