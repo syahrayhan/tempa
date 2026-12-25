@@ -405,6 +405,40 @@ impl Engine {
         Ok((secrets, write))
     }
 
+    /// Puts an account back on its provider's variables, when its own rows are
+    /// the provider's: the same names and values, leaving out `ignored`.
+    pub(crate) fn follow_provider_env(&self, instance: &str, ignored: &[&str]) -> Result<()> {
+        let _secrets = self.secrets_write();
+        let settings = self.settings()?;
+        let Some(own) = settings.provider_env.get(instance) else {
+            return Ok(());
+        };
+        let provider = scope_provider(instance);
+        let theirs: Vec<EnvVar> = settings
+            .env_of(provider)
+            .1
+            .iter()
+            .filter(|row| !ignored.contains(&row.name.as_str()))
+            .cloned()
+            .collect();
+        let shape = |rows: &[EnvVar]| -> Vec<(String, bool)> {
+            rows.iter()
+                .map(|row| (row.name.clone(), row.sensitive))
+                .collect()
+        };
+        if shape(own) != shape(&theirs)
+            || self.load_vars(&scope(instance), own)?
+                != self.load_vars(&scope(provider), &theirs)?
+        {
+            return Ok(());
+        }
+        self.update_settings(|s| {
+            s.provider_env.remove(instance);
+        })?;
+        self.drop_secrets(&scope(instance), own, &[]);
+        Ok(())
+    }
+
     /// Forgets the variables and models of a provider that is being removed or
     /// added. Secrets go first, so a failure keeps the rows that name them. The
     /// caller holds [`Engine::secrets_write`], and gets the settings lock back:

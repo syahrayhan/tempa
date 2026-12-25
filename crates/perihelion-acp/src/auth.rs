@@ -359,14 +359,16 @@ pub fn antigravity_sign_in(dir: &Path) -> AntigravitySignIn {
             .unwrap_or_default()
             .to_owned()
     };
-    let method = text("/auth/type");
+    let project = text("/gcp/project");
+    let method = match text("/auth/type").as_str() {
+        "" => ANTIGRAVITY_METHODS[0].0.to_owned(),
+        // Only Gemini Enterprise keeps a project beside the Google sign-in.
+        "oauth-personal" if !project.is_empty() => "oauth-business".to_owned(),
+        method => method.to_owned(),
+    };
     AntigravitySignIn {
-        method: if method.is_empty() {
-            ANTIGRAVITY_METHODS[0].0.to_owned()
-        } else {
-            method
-        },
-        project: text("/gcp/project"),
+        method,
+        project,
         location: text("/gcp/location"),
     }
 }
@@ -384,7 +386,13 @@ pub fn set_antigravity_sign_in(dir: &Path, sign_in: &AntigravitySignIn) -> io::R
     if !json.is_object() {
         json = Value::Object(Default::default());
     }
-    json["auth"] = serde_json::json!({"type": sign_in.method});
+    // As T3 Code: agy 1.5.29 dropped `oauth-business`, and its Google sign-in
+    // offers Gemini Enterprise itself.
+    let method = match sign_in.method.as_str() {
+        "oauth-business" => "oauth-personal",
+        method => method,
+    };
+    json["auth"] = serde_json::json!({"type": method});
     let mut gcp = serde_json::Map::new();
     for (name, value) in [
         ("project", &sign_in.project),
@@ -1477,5 +1485,8 @@ fi"#,
         assert!(matches!(check(&[]), AuthStatus::SignedIn { .. }));
         set("oauth-business", "proj", "global");
         assert_eq!(check(&key), AuthStatus::SignedOut);
+        let file = dir.path().join(AGY_APP_DATA).join("settings.json");
+        let written = std::fs::read_to_string(file).unwrap();
+        assert!(written.contains(r#""type":"oauth-personal""#), "{written}");
     }
 }

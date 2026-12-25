@@ -10,6 +10,25 @@ use crate::{Engine, EnvVar, Error, Result};
 /// The variables a key can go in: only the one of the method is ever kept.
 const KEY_VARS: [&str; 2] = ["GEMINI_API_KEY", "GOOGLE_API_KEY"];
 
+fn is_key(row: &EnvVar) -> bool {
+    KEY_VARS.contains(&row.name.as_str())
+}
+
+/// `rows` without the keys, each secret kept as it is saved.
+fn without_keys(rows: &[EnvVar]) -> Vec<EnvVar> {
+    rows.iter()
+        .filter(|row| !is_key(row))
+        .map(|row| EnvVar {
+            keep_saved: row.sensitive,
+            ..row.clone()
+        })
+        .collect()
+}
+
+fn scope_of(account: &ProviderAccount) -> String {
+    perihelion_core::provider_scope(&account.provider_id, Some(&account.id))
+}
+
 impl Engine {
     /// What `account` is set to sign in with.
     pub fn antigravity_sign_in(&self, account: &ProviderAccount) -> Result<AntigravitySignIn> {
@@ -18,9 +37,10 @@ impl Engine {
         ))
     }
 
-    /// Signing out of an account that uses a key or a project goes back to
-    /// the Google account and drops the key.
+    /// Signing out drops the account's key, whatever method it is set to, and
+    /// goes from a key or a project back to the Google account.
     pub fn forget_antigravity_key(&self, account: &ProviderAccount) -> Result<()> {
+        self.drop_antigravity_keys(&scope_of(account))?;
         if self.antigravity_sign_in(account)?.uses_browser() {
             return Ok(());
         }
@@ -29,16 +49,27 @@ impl Engine {
             project: String::new(),
             location: String::new(),
         };
-        self.set_antigravity_sign_in(account, google, "")
+        self.set_antigravity_sign_in(account, google, Some(""))
     }
 
-    /// Saves how `account` signs in. An empty `key` keeps the one saved for the
-    /// method. Blocks: the Keychain may ask first.
-    pub fn set_antigravity_sign_in(
+    /// The variable `account` has a key saved in.
+    pub fn antigravity_saved_key(&self, account: &ProviderAccount) -> Result<Option<String>> {
+        let scope = scope_of(account);
+        let settings = self.settings()?;
+        let (owner, rows) = settings.env_of(&scope);
+        Ok(rows
+            .iter()
+            .find(|row| owner == scope && is_key(row))
+            .map(|row| row.name.clone()))
+    }
+
+    /// Says what `sign_in` still misses, without saving anything. `key` is as
+    /// for [`Engine::set_antigravity_sign_in`].
+    pub fn check_antigravity_sign_in(
         &self,
         account: &ProviderAccount,
-        mut sign_in: AntigravitySignIn,
-        key: &str,
+        sign_in: &AntigravitySignIn,
+        key: Option<&str>,
     ) -> Result<()> {
         if account.provider_id != "antigravity"
             || !perihelion_acp::ANTIGRAVITY_METHODS
@@ -47,6 +78,33 @@ impl Engine {
         {
             return Err(Error::Invalid("Unknown sign-in method.".into()));
         }
+        let cloud = !sign_in.project.trim().is_empty() && !sign_in.location.trim().is_empty();
+        let saved = self.antigravity_saved_key(account)?;
+        let has_key = match key.map(str::trim) {
+            None => false,
+            Some("") => saved.is_some() && saved.as_deref() == sign_in.key_var(),
+            Some(_) => true,
+        };
+        let missing = match sign_in.method.as_str() {
+            "oauth-business" if !cloud => "Gemini Enterprise needs a GCP project and location.",
+            "gemini-api-key" if !has_key => "Enter a Gemini API key.",
+            "agent-platform" if !has_key && !cloud => {
+                "Agent Platform needs an API key, or a GCP project and location."
+            }
+            _ => return Ok(()),
+        };
+        Err(Error::Invalid(missing.into()))
+    }
+
+    /// Saves how `account` signs in. An empty `key` keeps the one saved for the
+    /// method and `None` removes it. Blocks: the Keychain may ask first.
+    pub fn set_antigravity_sign_in(
+        &self,
+        account: &ProviderAccount,
+        mut sign_in: AntigravitySignIn,
+        key: Option<&str>,
+    ) -> Result<()> {
+        self.check_antigravity_sign_in(account, &sign_in, key)?;
         let uses_cloud = matches!(sign_in.method.as_str(), "oauth-business" | "agent-platform");
         for field in [&mut sign_in.project, &mut sign_in.location] {
             *field = if uses_cloud {
@@ -55,54 +113,50 @@ impl Engine {
                 String::new()
             };
         }
-        let cloud = !sign_in.project.is_empty() && !sign_in.location.is_empty();
-        if sign_in.method == "oauth-business" && !cloud {
-            return Err(Error::Invalid(
-                "Gemini Enterprise needs a GCP project and location.".into(),
-            ));
-        }
-        let key = key.trim();
-        let scope = perihelion_core::provider_scope(&account.provider_id, Some(&account.id));
-        let settings = self.settings()?;
-        let (owner, shown) = settings.env_of(&scope);
+        let scope = scope_of(account);
         let var = sign_in.key_var();
-        let saved = var.filter(|var| owner == scope && shown.iter().any(|row| row.name == *var));
-        match sign_in.method.as_str() {
-            "gemini-api-key" if key.is_empty() && saved.is_none() => {
-                return Err(Error::Invalid("Enter a Gemini API key.".into()));
-            }
-            "agent-platform" if key.is_empty() && saved.is_none() && !cloud => {
-                return Err(Error::Invalid(
-                    "Agent Platform needs an API key, or a GCP project and location.".into(),
-                ));
-            }
-            _ => {}
-        }
-        let mut rows: Vec<EnvVar> = shown
-            .iter()
-            .filter(|row| !KEY_VARS.contains(&row.name.as_str()))
-            .map(|row| EnvVar {
-                keep_saved: row.sensitive,
-                ..row.clone()
-            })
-            .collect();
+        let typed = key.map(str::trim).unwrap_or_default();
+        let kept = key.is_some()
+            && var.is_some()
+            && self.antigravity_saved_key(account)?.as_deref() == var;
         // Project and location alone mean Application Default Credentials.
-        if let Some(var) = var.filter(|_| !key.is_empty() || saved.is_some()) {
-            rows.push(EnvVar {
-                name: var.to_owned(),
-                value: key.to_owned(),
-                sensitive: true,
-                keep_saved: key.is_empty(),
-                ..EnvVar::default()
-            });
+        match var.filter(|_| !typed.is_empty() || kept) {
+            Some(var) => {
+                let settings = self.settings()?;
+                let shown = settings.env_of(&scope).1;
+                let mut rows = without_keys(shown);
+                rows.push(EnvVar {
+                    name: var.to_owned(),
+                    value: typed.to_owned(),
+                    sensitive: true,
+                    keep_saved: typed.is_empty(),
+                    ..EnvVar::default()
+                });
+                self.merge_provider_env(&scope, shown, rows)?;
+            }
+            None => self.drop_antigravity_keys(&scope)?,
         }
-        // An account without rows of its own keeps following its provider's.
-        let had_key = owner == scope && shown.iter().any(|r| KEY_VARS.contains(&r.name.as_str()));
-        if had_key || rows.iter().any(|r| KEY_VARS.contains(&r.name.as_str())) {
-            self.merge_provider_env(&scope, shown, rows)?;
+        let written = self.provider_account_dir(account).and_then(|dir| {
+            perihelion_acp::set_antigravity_sign_in(&dir, &sign_in)
+                .map_err(|e| Error::io("saving the sign-in method", e))
+        });
+        if written.is_err() {
+            // A key without its method would be kept out of sight.
+            self.drop_antigravity_keys(&scope)?;
         }
-        perihelion_acp::set_antigravity_sign_in(&self.provider_account_dir(account)?, &sign_in)
-            .map_err(|e| Error::io("saving the sign-in method", e))
+        written
+    }
+
+    /// Drops the key rows of the account at `scope`. One left with only what
+    /// its provider has follows the provider again.
+    fn drop_antigravity_keys(&self, scope: &str) -> Result<()> {
+        let settings = self.settings()?;
+        let (owner, shown) = settings.env_of(scope);
+        if owner != scope || !shown.iter().any(is_key) {
+            return Ok(());
+        }
+        self.merge_provider_env(scope, shown, without_keys(shown))?;
+        self.follow_provider_env(scope, &KEY_VARS)
     }
 
     /// The credential variable the named account `instance` gets although named
@@ -153,11 +207,11 @@ mod tests {
         let api = sign_in("gemini-api-key", "ignored", "ignored");
         assert!(
             engine
-                .set_antigravity_sign_in(&work, api.clone(), "")
+                .set_antigravity_sign_in(&work, api.clone(), Some(""))
                 .is_err()
         );
         engine
-            .set_antigravity_sign_in(&work, api.clone(), " fake-key ")
+            .set_antigravity_sign_in(&work, api.clone(), Some(" fake-key "))
             .unwrap();
         assert_eq!(engine.antigravity_sign_in(&work).unwrap().project, "");
         assert!(env_of(&work.id).contains(&key));
@@ -166,15 +220,109 @@ mod tests {
         let rows = &engine.settings().unwrap().provider_env[&scope(&work.id)];
         assert!(rows.iter().all(|row| row.value.is_empty()), "no plain key");
         // Saved again without typing it.
-        engine.set_antigravity_sign_in(&work, api, "").unwrap();
+        engine
+            .set_antigravity_sign_in(&work, api, Some(""))
+            .unwrap();
         assert!(env_of(&work.id).contains(&key));
 
         engine.forget_antigravity_key(&work).unwrap();
         assert!(engine.antigravity_sign_in(&work).unwrap().uses_browser());
         assert!(!env_of(&work.id).contains(&key));
         assert!(!chat_env(&work.id).iter().any(|(n, _)| n == &key.0));
-        assert!(engine.settings().unwrap().provider_env[&scope(&work.id)].is_empty());
+        let settings = engine.settings().unwrap();
+        assert!(!settings.provider_env.contains_key(&scope(&work.id)));
         let business = sign_in("oauth-business", "proj", " ");
-        assert!(engine.set_antigravity_sign_in(&work, business, "").is_err());
+        assert!(
+            engine
+                .set_antigravity_sign_in(&work, business, Some(""))
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn an_account_follows_its_provider_again_once_its_key_is_gone() {
+        let dir = tempfile::tempdir().unwrap();
+        let engine = Engine::in_memory(dir.path()).unwrap();
+        let work = engine.add_provider_account("antigravity", "Work").unwrap();
+        let row = |name: &str, value: &str| EnvVar {
+            name: name.into(),
+            value: value.into(),
+            sensitive: true,
+            ..EnvVar::default()
+        };
+        engine
+            .set_provider_env("antigravity", vec![row("SHARED", "one")])
+            .unwrap();
+        let api = sign_in("gemini-api-key", "", "");
+        engine
+            .set_antigravity_sign_in(&work, api.clone(), Some("fake-key"))
+            .unwrap();
+        engine.forget_antigravity_key(&work).unwrap();
+        let settings = engine.settings().unwrap();
+        assert!(!settings.provider_env.contains_key(&scope_of(&work)));
+
+        // What was changed on the account meanwhile stays its own.
+        engine
+            .set_antigravity_sign_in(&work, api, Some("fake-key"))
+            .unwrap();
+        let settings = engine.settings().unwrap();
+        let scope = scope_of(&work);
+        let shown = settings.env_of(&scope).1;
+        let mut rows = without_keys(shown);
+        rows.push(row("MINE", "two"));
+        rows.push(EnvVar {
+            keep_saved: true,
+            ..shown.iter().find(|r| is_key(r)).unwrap().clone()
+        });
+        engine
+            .merge_provider_env(&scope_of(&work), shown, rows)
+            .unwrap();
+        engine.forget_antigravity_key(&work).unwrap();
+        let env = engine.instance_env(&scope_of(&work)).unwrap();
+        assert!(env.contains(&("MINE".into(), "two".into())), "{env:?}");
+        assert!(!env.iter().any(|(name, _)| name == "GEMINI_API_KEY"));
+    }
+
+    #[test]
+    fn a_key_whose_method_cannot_be_saved_is_taken_back() {
+        let dir = tempfile::tempdir().unwrap();
+        let engine = Engine::in_memory(dir.path()).unwrap();
+        let work = engine.add_provider_account("antigravity", "Work").unwrap();
+        // A folder where the settings file goes can't be written over.
+        let settings = engine
+            .provider_account_dir(&work)
+            .unwrap()
+            .join("antigravity-acp/settings.json");
+        let _ = std::fs::remove_file(&settings);
+        std::fs::create_dir_all(settings.join("in-the-way")).unwrap();
+        let api = sign_in("gemini-api-key", "", "");
+        let saved = engine.set_antigravity_sign_in(&work, api, Some("fake-key"));
+        assert!(saved.is_err());
+        assert_eq!(engine.antigravity_saved_key(&work).unwrap(), None);
+    }
+
+    #[test]
+    fn sign_out_drops_a_key_whatever_the_method_and_a_platform_key_can_be_cleared() {
+        let dir = tempfile::tempdir().unwrap();
+        let engine = Engine::in_memory(dir.path()).unwrap();
+        let work = engine.add_provider_account("antigravity", "Work").unwrap();
+        let platform = sign_in("agent-platform", "proj", "us-central1");
+        engine
+            .set_antigravity_sign_in(&work, platform.clone(), Some("fake-key"))
+            .unwrap();
+        engine
+            .set_antigravity_sign_in(&work, platform.clone(), None)
+            .unwrap();
+        assert_eq!(engine.antigravity_saved_key(&work).unwrap(), None);
+
+        // A key left behind by a method that was never written.
+        engine
+            .set_antigravity_sign_in(&work, platform, Some("fake-key"))
+            .unwrap();
+        let folder = engine.provider_account_dir(&work).unwrap();
+        perihelion_acp::set_antigravity_sign_in(&folder, &sign_in("oauth-personal", "", ""))
+            .unwrap();
+        engine.forget_antigravity_key(&work).unwrap();
+        assert_eq!(engine.antigravity_saved_key(&work).unwrap(), None);
     }
 }

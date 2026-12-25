@@ -1,9 +1,9 @@
 //! The ways to sign in that Perihelion asks about before it starts one:
 //! Claude's two accounts and Antigravity's four methods.
 
-use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::input::InputState;
-use gpui_kit::{Entity, IntoElement, Render, WeakEntity};
+use gpui_kit::component::{ActiveTheme as _, WindowExt as _};
+use gpui_kit::{App, Entity, IntoElement, Render, WeakEntity};
 use perihelion_acp::{ANTIGRAVITY_METHODS, AntigravitySignIn};
 
 use super::*;
@@ -84,8 +84,9 @@ impl SettingsView {
                 return;
             }
         };
+        let saved_key = self.engine.antigravity_saved_key(&account).ok().flatten();
         let owner = cx.entity().downgrade();
-        let form = cx.new(|cx| AntigravityForm::new(owner, account, saved, window, cx));
+        let form = cx.new(|cx| AntigravityForm::new(owner, account, saved, saved_key, window, cx));
         window.open_dialog(cx, move |dialog, _, _| {
             dialog
                 .title("Connect Antigravity")
@@ -105,22 +106,21 @@ impl SettingsView {
         &mut self,
         account: ProviderAccount,
         sign_in: AntigravitySignIn,
-        key: String,
+        key: Option<String>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.auth_running(cx) {
-            self.notice = Some("Finish or cancel the current sign-in first.".into());
-            cx.notify();
-            return;
-        }
         let engine = self.engine.clone();
         cx.spawn_in(window, async move |this, cx| {
             let (job, saved) = (account.clone(), sign_in.clone());
             let result = cx
-                .background_spawn(async move { engine.set_antigravity_sign_in(&job, saved, &key) })
+                .background_spawn(async move {
+                    engine.set_antigravity_sign_in(&job, saved, key.as_deref())
+                })
                 .await;
             let _ = this.update_in(cx, |this, window, cx| {
+                // The rows the status and the sign-in run with, saved just now.
+                this.adopt_saved_env(cx);
                 if let Err(error) = result {
                     this.notice = Some(format!("Couldn't save the sign-in method: {error}").into());
                     cx.notify();
@@ -153,6 +153,12 @@ struct AntigravityForm {
     project: Entity<InputState>,
     location: Entity<InputState>,
     key: Entity<InputState>,
+    /// The variable a key is saved in.
+    saved_key: Option<String>,
+    /// The saved key goes with the next save.
+    remove_key: bool,
+    /// What stopped the last save.
+    problem: Option<SharedString>,
 }
 
 impl AntigravityForm {
@@ -160,6 +166,7 @@ impl AntigravityForm {
         owner: WeakEntity<SettingsView>,
         account: ProviderAccount,
         saved: AntigravitySignIn,
+        saved_key: Option<String>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -172,12 +179,7 @@ impl AntigravityForm {
         };
         let project = input("my-project-id", saved.project);
         let location = input("us-central1", saved.location);
-        let kept = if saved.method == "gemini-api-key" || saved.method == "agent-platform" {
-            "Empty keeps the saved key"
-        } else {
-            "Paste the key"
-        };
-        let key = input(kept, String::new());
+        let key = input("Paste the key", String::new());
         key.update(cx, |key, cx| key.set_masked(true, window, cx));
         Self {
             owner,
@@ -186,7 +188,58 @@ impl AntigravityForm {
             project,
             location,
             key,
+            saved_key,
+            remove_key: false,
+            problem: None,
         }
+    }
+}
+
+impl AntigravityForm {
+    fn picked(&self, cx: &App) -> AntigravitySignIn {
+        AntigravitySignIn {
+            method: self.method.clone(),
+            project: self.project.read(cx).value().to_string(),
+            location: self.location.read(cx).value().to_string(),
+        }
+    }
+
+    /// Whether the chosen method has a key saved already.
+    fn has_saved_key(&self, sign_in: &AntigravitySignIn) -> bool {
+        self.saved_key.is_some() && self.saved_key.as_deref() == sign_in.key_var()
+    }
+
+    /// Closes the dialog and saves, unless something is missing: then it says
+    /// what, and keeps what was typed.
+    fn save(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(owner) = self.owner.upgrade() else {
+            return;
+        };
+        let sign_in = self.picked(cx);
+        let typed = match sign_in.key_var() {
+            Some(_) => self.key.read(cx).value().trim().to_string(),
+            None => String::new(),
+        };
+        let key = (!(typed.is_empty() && self.remove_key)).then_some(typed);
+        let problem = if owner.update(cx, |owner, cx| owner.auth_running(cx)) {
+            Some("Finish or cancel the current sign-in first.".into())
+        } else {
+            let engine = &owner.read(cx).engine;
+            engine
+                .check_antigravity_sign_in(&self.account, &sign_in, key.as_deref())
+                .err()
+                .map(|error| error.to_string().into())
+        };
+        if problem.is_some() {
+            self.problem = problem;
+            cx.notify();
+            return;
+        }
+        window.close_dialog(cx);
+        let account = self.account.clone();
+        owner.update(cx, |owner, cx| {
+            owner.save_antigravity_sign_in(account, sign_in, key, window, cx)
+        });
     }
 }
 
@@ -195,12 +248,10 @@ impl Render for AntigravityForm {
         let Some(look) = self.owner.upgrade().map(|owner| owner.read(cx).look(cx)) else {
             return div();
         };
-        let sign_in = AntigravitySignIn {
-            method: self.method.clone(),
-            project: self.project.read(cx).value().to_string(),
-            location: self.location.read(cx).value().to_string(),
-        };
+        let sign_in = self.picked(cx);
         let cloud = matches!(self.method.as_str(), "oauth-business" | "agent-platform");
+        let saved = self.has_saved_key(&sign_in);
+        let removing = self.remove_key;
         div()
             .flex()
             .flex_col()
@@ -214,10 +265,13 @@ impl Render for AntigravityForm {
                         Button::new(SharedString::from(format!("antigravity-method-{method}")))
                             .small()
                             .label(label)
+                            .toggled(selected)
                             .when(selected, |button| button.primary())
                             .when(!selected, |button| button.outline())
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.method = method.to_owned();
+                                this.remove_key = false;
+                                this.problem = None;
                                 cx.notify();
                             }))
                     })),
@@ -237,6 +291,31 @@ impl Render for AntigravityForm {
             .when(sign_in.key_var().is_some(), |form| {
                 form.child(h_flex().child(labeled_field(&look, "API key", &self.key)))
             })
+            .when(saved, |form| {
+                form.child(div().text_xs().text_color(look.muted).child(if removing {
+                    "The saved key is removed when you save."
+                } else {
+                    "A key is saved. Leave the field empty to keep it."
+                }))
+            })
+            // Gemini API key can't do without one; choose another method there.
+            .when(saved && self.method == "agent-platform", |form| {
+                form.child(
+                    Button::new("antigravity-remove-key")
+                        .small()
+                        .ghost()
+                        .label("Remove saved key")
+                        .toggled(removing)
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.remove_key = !this.remove_key;
+                            this.problem = None;
+                            cx.notify();
+                        })),
+                )
+            })
+            .when_some(self.problem.clone(), |form, problem| {
+                form.child(div().text_sm().text_color(cx.theme().danger).child(problem))
+            })
             .child(
                 Button::new("guided-antigravity-save")
                     .primary()
@@ -245,23 +324,7 @@ impl Render for AntigravityForm {
                     } else {
                         "Save"
                     })
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        let sign_in = AntigravitySignIn {
-                            method: this.method.clone(),
-                            project: this.project.read(cx).value().to_string(),
-                            location: this.location.read(cx).value().to_string(),
-                        };
-                        let key = if sign_in.key_var().is_some() {
-                            this.key.read(cx).value().to_string()
-                        } else {
-                            String::new()
-                        };
-                        window.close_dialog(cx);
-                        let account = this.account.clone();
-                        let _ = this.owner.update(cx, |owner, cx| {
-                            owner.save_antigravity_sign_in(account, sign_in, key, window, cx)
-                        });
-                    })),
+                    .on_click(cx.listener(|this, _, window, cx| this.save(window, cx))),
             )
     }
 }
@@ -269,7 +332,7 @@ impl Render for AntigravityForm {
 #[cfg(test)]
 mod tests {
     use gpui_kit::{base::Root, size, test::TestWindowExt as _};
-    use perihelion_engine::Engine;
+    use perihelion_engine::{Engine, ProviderOverride};
 
     use super::*;
 
@@ -318,18 +381,120 @@ mod tests {
             window.render_frame(app);
             window.click("antigravity-method-gemini-api-key", app);
             window.render_frame(app);
+            let chosen = |window: &Window, id| window.find(id).checked();
+            assert_eq!(
+                chosen(window, "antigravity-method-gemini-api-key"),
+                Some(true)
+            );
+            assert_eq!(
+                chosen(window, "antigravity-method-oauth-personal"),
+                Some(false)
+            );
+            // Something missing is said in the dialog, which stays open.
             window.click("guided-antigravity-save", app);
+            window.render_frame(app);
+            assert!(window.find("guided-antigravity-save").visible());
+            assert!(view.read(app).notice.is_none());
         })
         .unwrap();
-        cx.run_until_parked();
-        cx.update(|app| {
-            let notice = view.read(app).notice.clone().unwrap();
-            assert!(notice.ends_with("Enter a Gemini API key."), "{notice}");
-            assert!(view.read(app).auth_terminal.is_none());
-        });
         assert_eq!(
             engine.antigravity_sign_in(&agy).unwrap().method,
             "oauth-personal"
         );
+    }
+
+    #[gpui_kit::test]
+    fn signing_out_works_straight_after_a_key_is_saved(cx: &mut gpui_kit::TestAppContext) {
+        cx.executor().allow_parking();
+        let data = tempfile::tempdir().unwrap();
+        let engine = Engine::in_memory(data.path()).unwrap();
+        let agy = engine.add_provider_account("antigravity", "Work").unwrap();
+        // Stands in for `agy`, which neither the status nor the sign-out runs.
+        let cli = data.path().join("agy");
+        std::fs::write(&cli, "#!/bin/sh\nexit 1\n").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let scope = perihelion_core::provider_scope("antigravity", Some(&agy.id));
+        engine
+            .update_settings(|settings| {
+                settings.provider_overrides.push(ProviderOverride {
+                    provider_id: scope.clone(),
+                    binary_path: Some(cli.display().to_string()),
+                    extra_args: Vec::new(),
+                });
+            })
+            .unwrap();
+        cx.update(gpui_kit::init);
+        let mut view = None;
+        let handle = cx.open_window(size(px(1180.), px(840.)), |window, app| {
+            let entity = app.new(|cx| {
+                let mut this = SettingsView::new_unprobed(engine.clone(), None, window, cx);
+                this.auth.insert(
+                    "antigravity".into(),
+                    AuthProbe {
+                        cli: Some(cli.clone()),
+                        status: AuthStatus::SignedOut,
+                    },
+                );
+                this
+            });
+            view = Some(entity.clone());
+            Root::new(entity, window, app)
+        });
+        let view = view.unwrap();
+        for _ in 0..2 {
+            cx.update_window(handle.into(), |_, window, app| {
+                view.update(app, |this, cx| {
+                    let sign_in = AntigravitySignIn {
+                        method: "gemini-api-key".into(),
+                        project: String::new(),
+                        location: String::new(),
+                    };
+                    let key = Some("fake-key".to_owned());
+                    this.save_antigravity_sign_in(agy.clone(), sign_in, key, window, cx)
+                });
+            })
+            .unwrap();
+            cx.run_until_parked();
+            cx.update_window(handle.into(), |_, window, app| {
+                view.update(app, |this, cx| {
+                    let target = this.account_target(&agy).unwrap();
+                    this.sign_out(target, window, cx)
+                });
+            })
+            .unwrap();
+            cx.run_until_parked();
+            cx.update(|app| {
+                let this = view.read(app);
+                assert_eq!(this.notice, None);
+                assert_eq!(this.status.as_deref(), Some("Signed out."));
+            });
+            assert!(engine.instance_env(&scope).unwrap().is_empty());
+        }
+
+        // Removing a key is offered only where one is saved.
+        let platform = AntigravitySignIn {
+            method: "agent-platform".into(),
+            project: "proj".into(),
+            location: "us-central1".into(),
+        };
+        for (key, offered) in [(None, false), (Some("fake-key"), true)] {
+            engine
+                .set_antigravity_sign_in(&agy, platform.clone(), key)
+                .unwrap();
+            cx.update_window(handle.into(), |_, window, app| {
+                view.update(app, |this, cx| {
+                    this.choose_antigravity_method(agy.clone(), window, cx)
+                });
+                window.render_frame(app);
+                let button = window.try_find("antigravity-remove-key");
+                assert_eq!(button.is_some(), offered);
+                window.click("guided-antigravity-cancel", app);
+            })
+            .unwrap();
+        }
     }
 }

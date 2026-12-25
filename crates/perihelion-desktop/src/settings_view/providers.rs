@@ -1203,6 +1203,15 @@ impl SettingsView {
         cx.notify();
     }
 
+    /// Takes over the variables the engine saved behind this page's back: a
+    /// probe and a sign-out compare against them.
+    fn adopt_saved_env(&mut self, cx: &mut Context<Self>) {
+        if let Ok(saved) = self.engine.settings() {
+            let vars = saved.provider_env;
+            self.adopt_saved(|s| s.provider_env.clone_from(&vars), cx);
+        }
+    }
+
     /// Signs `target`'s account out through its CLI (off the UI thread). A
     /// CLI that needs interaction runs in the auth terminal instead.
     fn sign_out(&mut self, target: AuthTarget, window: &mut Window, cx: &mut Context<Self>) {
@@ -1227,6 +1236,7 @@ impl SettingsView {
             let _ = this.update_in(cx, |this, window, cx| {
                 this.signing_out.remove(&remove_key);
                 this.signout_tasks.remove(&remove_key);
+                this.adopt_saved_env(cx);
                 match result {
                     SignOut::Done => {
                         this.status = Some("Signed out.".into());
@@ -1251,10 +1261,6 @@ impl SettingsView {
                              may use another login. Check the status, then sign out again."
                                 .into(),
                         );
-                        if let Ok(saved) = this.engine.settings() {
-                            let vars = saved.provider_env;
-                            this.adopt_saved(|s| s.provider_env.clone_from(&vars), cx);
-                        }
                         this.probe_target(target.clone(), cx);
                     }
                     SignOut::Failed(e) => {
