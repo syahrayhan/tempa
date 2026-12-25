@@ -536,6 +536,32 @@ fn an_option_refused_between_turns_takes_no_message_to_the_old_one(
 }
 
 #[gpui_kit::test]
+fn a_pick_taken_back_while_it_is_refused_lets_the_message_go(cx: &mut gpui_kit::TestAppContext) {
+    let fake = Fake::with_agent(cx, AGENT);
+    fake.how("m2 nofast");
+    let off = [("fast", "off")];
+    launch(&fake, cx, InteractionMode::Default, "m2", &off, "go");
+    fake.wait(cx, |ws| fake.prompts().len() == 1 && fake.idle(ws));
+    fake.act(cx, |ws, _, cx| {
+        ws.select_option("fast".into(), "on".into(), cx)
+    });
+    fake.wait(cx, |ws| ws.notice.is_some());
+    fake.act(cx, |ws, w, cx| {
+        let target = TurnTarget {
+            thread_id: fake.thread.clone(),
+            workdir: fake.folder.path().into(),
+            model: Some("m2".into()),
+            options: vec![("fast".into(), "on".into())],
+        };
+        let message = TurnMessage::from("second".to_owned());
+        assert!(ws.launch_turn(target, fake.choice.clone(), message, Vec::new(), w, cx));
+        assert_eq!(fake.prompts().len(), 1, "the answer is waited for");
+        ws.select_option("fast".into(), "off".into(), cx);
+    });
+    fake.wait(cx, |ws| fake.prompts().len() == 2 && fake.idle(ws));
+}
+
+#[gpui_kit::test]
 fn a_model_picked_while_the_worktree_is_made_is_the_one_sent(cx: &mut gpui_kit::TestAppContext) {
     let fake = Fake::with_agent(cx, AGENT);
     fake.how("m1");

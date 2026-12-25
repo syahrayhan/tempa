@@ -159,7 +159,7 @@ fn answered(live: &mut Live, pick: (String, String), ok: bool, unconfirmed: &[(S
              not sent. Pick another in the model picker.",
             pick.1
         )));
-    } else if !ok && unconfirmed.contains(&pick) {
+    } else if !ok && unconfirmed.contains(&pick) && is_picked(live, &pick) {
         live.picking = Some(Picking::Refused(format!(
             "The agent did not switch to \u{201c}{}\u{201d}, so the message was not sent. Pick \
              another, then send it again.",

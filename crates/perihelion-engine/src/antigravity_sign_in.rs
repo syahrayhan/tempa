@@ -194,27 +194,28 @@ impl Engine {
         if google != perihelion_acp::antigravity_enterprise_through_google(dir) {
             if google {
                 sign_in.method = perihelion_acp::ANTIGRAVITY_METHODS[0].0.to_owned();
-            } else if !self.antigravity_mapped(account) {
+            } else if !self.antigravity_mapped(account, &sign_in.project) {
                 return false;
             }
             if let Err(error) = perihelion_acp::set_antigravity_sign_in(dir, &sign_in) {
                 log::warn!("writing the Antigravity sign-in method: {error}");
                 return false;
             }
-            self.set_antigravity_mapped(account, google);
+            self.set_antigravity_mapped(account, google.then_some(&sign_in.project));
         }
         google != read
     }
 
-    /// Whether Perihelion wrote the account's Enterprise as a Google sign-in.
-    /// Kept by Perihelion: the file itself is the user's to edit.
-    fn antigravity_mapped(&self, account: &str) -> bool {
+    /// Whether Perihelion wrote the account's Enterprise as a Google sign-in, for
+    /// this `project`. Kept by Perihelion: the file itself is the user's to edit.
+    fn antigravity_mapped(&self, account: &str, project: &str) -> bool {
         let kept = self.inner.store.get_setting(&mapped_key(account));
-        kept.ok().flatten().is_some_and(|value| value == "true")
+        !project.is_empty() && kept.ok().flatten().is_some_and(|kept| kept == project)
     }
 
-    fn set_antigravity_mapped(&self, account: &str, mapped: bool) {
-        let value = if mapped { "true" } else { "false" };
+    /// Notes the `project` of an account written that way, `None` for one that is not.
+    fn set_antigravity_mapped(&self, account: &str, project: Option<&String>) {
+        let value = project.map_or("", String::as_str);
         if let Err(error) = self.inner.store.set_setting(&mapped_key(account), value) {
             log::warn!("keeping how the Antigravity sign-in was written: {error}");
         }
@@ -315,7 +316,8 @@ impl Engine {
             // A method without its key would not sign in.
             restore()?;
         } else {
-            self.set_antigravity_mapped(&account.id, written.method != sign_in.method);
+            let mapped = written.method != sign_in.method;
+            self.set_antigravity_mapped(&account.id, mapped.then_some(&written.project));
         }
         keys
     }
@@ -732,6 +734,13 @@ mod tests {
             &folder
         ));
         fake_agy(&engine, dir.path(), &other, &old);
+        // Edited since for another project, it is the user's.
+        let settings = perihelion_acp::antigravity_settings_file(&folder);
+        let mapped = std::fs::read_to_string(&settings).unwrap();
+        std::fs::write(&settings, by_hand).unwrap();
+        assert_eq!(starts_taken(&engine, dir.path(), &other), 1);
+        assert_eq!(std::fs::read_to_string(&settings).unwrap(), by_hand);
+        std::fs::write(&settings, mapped).unwrap();
         assert_eq!(starts_taken(&engine, dir.path(), &other), 2);
         assert!(!perihelion_acp::antigravity_enterprise_through_google(
             &folder
