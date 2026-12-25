@@ -22,7 +22,11 @@ impl Workspace {
                 cx.background_executor()
                     .timer(Duration::from_secs(SHIP_WATCH_SECS))
                     .await;
-                let Ok(candidates) = this.update(cx, |this, _| this.ship_candidates()) else {
+                let Ok(candidates) = this.update(cx, |this, _| {
+                    let candidates = this.ship_candidates();
+                    this.ship_waiting.retain(|id| candidates.contains(id));
+                    candidates
+                }) else {
                     break;
                 };
                 if candidates.is_empty() {
@@ -163,6 +167,11 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let title = self.thread_title(thread_id);
+        if matches!(&step, ShipStep::Waiting(note) if tempa_engine::waits_on_checks(note)) {
+            self.ship_waiting.insert(thread_id.clone());
+        } else {
+            self.ship_waiting.remove(thread_id);
+        }
         match step {
             ShipStep::Off | ShipStep::Waiting(_) => {}
             ShipStep::Progress(note) => {

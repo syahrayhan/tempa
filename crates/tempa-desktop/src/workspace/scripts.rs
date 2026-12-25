@@ -271,6 +271,9 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let cwd = self.terminal_dir();
+        if self.held_by_cleanup(&cwd, cx) {
+            return;
+        }
         let existing = self.script_tab(label, cx);
         let view = cx.new(|cx| TerminalView::script(cwd.clone(), label, script, env, window, cx));
         // The Run/Stop button follows the script's state.
