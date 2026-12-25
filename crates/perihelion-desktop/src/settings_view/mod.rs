@@ -738,6 +738,7 @@ impl SettingsView {
         }
         let appearance = appearance::AppearancePanel::new(&engine, &settings, window, cx);
         let writing = writing::WritingPanel::new(&settings, window, cx);
+        let voice_panel = voice::VoicePanel::new(&settings, window, cx);
         let panel_animations = panel_animations::PanelAnimations::new(&settings, window, cx);
         let wf_name = new_input(window, cx, "Name", "");
         let wf_trigger = new_input(
@@ -833,7 +834,7 @@ impl SettingsView {
             _registry_search_changed: registry_search_changed,
             appearance,
             writing,
-            voice: voice::VoicePanel::new(window, cx),
+            voice: voice_panel,
             panel_animations,
             terminal_shell,
             _terminal_shell_changed: terminal_shell_changed,
