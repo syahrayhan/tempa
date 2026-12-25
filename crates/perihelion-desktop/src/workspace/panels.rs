@@ -100,10 +100,9 @@ impl Workspace {
         } else {
             format!("{current}\n\n{text}")
         };
-        self.composer.update(cx, |state, cx| {
-            state.set_value(text, window, cx);
-            state.focus(window, cx);
-        });
+        self.write_draft_text(text, window, cx);
+        self.composer
+            .update(cx, |state, cx| state.focus(window, cx));
     }
 
     /// Toggles the page with the pull requests of the open chat's repository.
@@ -339,10 +338,9 @@ impl Workspace {
         let gap = if current.is_empty() { "" } else { "\n\n" };
         let value = format!("{current}{gap}{}", terminal_excerpt(&output, &label));
         self.uncover_chat(window, cx);
-        self.composer.update(cx, |state, cx| {
-            state.set_value(value, window, cx);
-            state.focus(window, cx);
-        });
+        self.write_draft_text(value, window, cx);
+        self.composer
+            .update(cx, |state, cx| state.focus(window, cx));
         self.schedule_composer_draft_save(cx);
         cx.notify();
     }
@@ -607,9 +605,10 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let end = text.len();
         self.composer.update(cx, |state, cx| {
-            state.set_value("", window, cx);
-            state.replace(text, window, cx);
+            state.set_value(text, window, cx);
+            state.set_selected_range(end..end, cx);
         });
     }
 
