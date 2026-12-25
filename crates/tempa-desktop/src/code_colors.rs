@@ -22,9 +22,7 @@ use gpui_kit::base::input::{
 };
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::{App, AppContext as _, Context, Global, HighlightStyle, SharedString, Task, Window};
-use syntect::parsing::{
-    ParseState, Scope, ScopeStack, SyntaxReference, SyntaxSet, without_compiling,
-};
+use syntect::parsing::{ParseState, Scope, ScopeStack, SyntaxReference, SyntaxSet, parse_until};
 use syntect::util::LinesWithEndings;
 
 static SYNTAXES: LazyLock<SyntaxSet> = LazyLock::new(two_face::syntax::extra_newlines);
@@ -36,8 +34,6 @@ const FRAME: Duration = Duration::from_millis(16);
 const SLICE: Duration = Duration::from_millis(20);
 /// Longer lines stay plain, as in T3 Code: a minified file is one line.
 const MAX_LINE: usize = 1_000;
-/// Longer lines may take a whole budget each, so the UI thread leaves them.
-const LONG_LINE: usize = 300;
 /// How many lines of code blocks are kept before the unused ones go. A block
 /// counts as some more.
 const MAX_LINES: usize = 10_000;
@@ -124,8 +120,8 @@ impl Code {
     }
 
     /// Parses what is stale until the time is up; whether nothing is left. The
-    /// UI thread also stops at a line that may take long: one that is long, or
-    /// one with a pattern of the syntax that is not compiled yet.
+    /// UI thread also stops inside a line, and at one with a pattern of the
+    /// syntax that is not compiled yet.
     fn parse(&mut self, until: Instant, on_ui: bool) -> bool {
         let Some((mut from, to)) = self.stale else {
             return true;
@@ -140,12 +136,11 @@ impl Code {
         let mut names = HashMap::new();
         for at in from..self.lines.len() {
             let line = &self.lines[at];
-            let long = on_ui && (LONG_LINE..=MAX_LINE).contains(&line.text.len());
             let mut spans = || parse_line(&line.text, &mut parser, &mut scopes, &mut names);
-            let spans = match (long || Instant::now() >= until, on_ui) {
-                (true, _) => None,
-                (false, true) => without_compiling(spans),
-                (false, false) => Some(spans()),
+            let spans = match on_ui {
+                _ if Instant::now() >= until => None,
+                true => parse_until(until, spans),
+                false => Some(spans()),
             };
             let Some(spans) = spans else {
                 self.stale = Some((at, to.max(at)));
@@ -240,6 +235,9 @@ impl Code {
 
 /// The parts of `old` within the beginning it has in common with `text`.
 fn spans_of_same_start(old: &Line, text: &str) -> Vec<(Range<usize>, &'static str)> {
+    if old.spans.is_empty() {
+        return Vec::new();
+    }
     let mut same = old.text.char_indices().zip(text.chars());
     let end = same
         .find(|((_, old), new)| old != new)
@@ -921,6 +919,19 @@ mod tests {
         let start = Instant::now();
         assert!(!code.parse_now());
         assert!(code.stale.unwrap().0 == from || start.elapsed() > Duration::from_millis(1));
+    }
+
+    #[test]
+    fn the_ui_thread_stops_inside_a_line_too() {
+        let text = "See [the *guide*](https://example.com/a_b), `code` and __more__. ".repeat(14);
+        let done = named(&parsed("md", &text));
+        let mut code = Code::new(find_syntax("md").unwrap());
+        code.set_text(&text);
+        // It has begun with the line by then, which takes some milliseconds.
+        assert!(!code.parse(Instant::now() + Duration::from_micros(50), true));
+        assert_eq!(code.stale, Some((0, 1)));
+        assert!(code.parse(Instant::now() + Duration::from_secs(60), true));
+        assert_eq!(named(&code), done);
     }
 
     #[test]

@@ -15,9 +15,11 @@ window, or lose a background thread for good.
 - `src/parsing/parser.rs`: the `set` guard of upstream's pull request
   [#706](https://github.com/trishume/syntect/pull/706), plus a limit on matches
   at one place that consume nothing, which ends every other loop.
-- `src/parsing/regex.rs`: `without_compiling`, for the UI thread: it parses only
-  with patterns that are compiled already. Compiling one happens on first use and
-  takes up to a tenth of a second.
+- `src/parsing/regex.rs`: `parse_until`, for the UI thread: it gives up when its
+  time is over, or at a pattern that is not compiled yet. Compiling one happens on
+  first use and takes up to a tenth of a second.
+- The same file: a search ends after 100,000 steps back, a tenth of the default.
+  With that, one search over 200 bytes of Markdown prose took up to 28 ms.
 - The same two files: patterns with the text of an earlier match filled in, such
   as the end of a Markdown fence, are kept (up to 200). 5.3.0 compiles one again
   for each search, up to a dozen times a word.
