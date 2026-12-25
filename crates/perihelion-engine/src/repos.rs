@@ -35,6 +35,9 @@ pub struct ThreadRepo {
     pub path: PathBuf,
 }
 
+/// Repositories one project holds at most, as in T3 Code.
+pub(crate) const MAX_LINKED: usize = 128;
+
 /// With more repositories than this, a new chat starts with none of them.
 const ALL_BY_DEFAULT: usize = 8;
 
@@ -97,6 +100,11 @@ impl Engine {
         let mut repos = self.linked_repos(project_id)?;
         if let Some(existing) = repos.iter().find(|repo| repo.root_path == root_path) {
             return Ok(existing.clone());
+        }
+        if repos.len() >= MAX_LINKED {
+            return Err(Error::Invalid(format!(
+                "A project holds at most {MAX_LINKED} repositories."
+            )));
         }
         let base = root
             .file_name()
