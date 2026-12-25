@@ -172,30 +172,65 @@ impl Workspace {
             for (pick, choice) in targets {
                 let (engine, project) = (engine.clone(), project.clone());
                 let name = format!("{title} \u{b7} {}", pick.label);
+                let is_current = current.0.as_ref() == Some(&pick.scope) && current.1 == pick.model;
+                let (model, options) = if is_current {
+                    (current_model.clone(), current_options.clone())
+                } else {
+                    let model = Some(pick.model.clone()).filter(|model| !model.is_empty());
+                    (model, HashMap::new())
+                };
                 let thread = cx
                     .background_spawn(async move {
                         let thread = engine.create_worktree_thread(&project, &name)?;
                         // Before the setup scripts are read: the mode decides
                         // whether they ask.
-                        engine.set_chat_runtime_mode(&thread.id, mode)?;
-                        let workdir = engine.workdir(&thread)?;
-                        let scripts = engine.worktree_scripts(&thread).ok();
-                        Ok::<_, tempa_engine::Error>((thread, workdir, scripts))
+                        let ready = (engine.set_chat_runtime_mode(&thread.id, mode))
+                            .and_then(|()| engine.workdir(&thread));
+                        match ready {
+                            Ok(workdir) => {
+                                let scripts = engine.worktree_scripts(&thread).ok();
+                                Ok((thread, workdir, scripts))
+                            }
+                            Err(error) => {
+                                let _ = engine.delete_thread(&thread.id, true);
+                                Err(error)
+                            }
+                        }
                     })
                     .await;
                 // Any reload lists it from now on, but it is no empty chat to
-                // write in: the message is on its way.
+                // write in: the message is on its way, and who opens it sees
+                // what it runs with.
                 if let Ok((thread, ..)) = &thread {
-                    let _ = this.update(cx, |this, _| this.preparing.insert(thread.id.clone()));
+                    let _ = this.update(cx, |this, _| {
+                        this.preparing.insert(thread.id.clone());
+                        this.thread_models.insert(
+                            thread.id.clone(),
+                            ChatModelChoice {
+                                agent_id: pick.scope.clone(),
+                                model: model.clone(),
+                                options: options.clone(),
+                            },
+                        );
+                        this.last_runs.insert(
+                            thread.id.clone(),
+                            last_run::LastRun {
+                                scope: pick.scope.clone(),
+                                model: model.clone(),
+                                options: Vec::new(),
+                                interaction,
+                            },
+                        );
+                    });
                 }
-                made.push((pick, choice, thread));
+                made.push((pick, choice, model, options, thread));
             }
             let _ = this.update_in(cx, |this, window, cx| {
                 this.preparing.remove(&source);
                 this.sending_draft.remove(&source);
                 this.reload_projects();
                 let mut started = 0;
-                for (pick, choice, thread) in made {
+                for (pick, choice, model, options, thread) in made {
                     let (thread, workdir, scripts) = match thread {
                         Ok(made) => made,
                         Err(error) => {
@@ -204,31 +239,9 @@ impl Workspace {
                         }
                     };
                     this.preparing.remove(&thread.id);
-                    let is_current =
-                        current.0.as_ref() == Some(&pick.scope) && current.1 == pick.model;
-                    let (model, options) = if is_current {
-                        (current_model.clone(), current_options.clone())
-                    } else {
-                        let model = Some(pick.model.clone()).filter(|model| !model.is_empty());
-                        (model, HashMap::new())
-                    };
-                    this.thread_models.insert(
-                        thread.id.clone(),
-                        ChatModelChoice {
-                            agent_id: pick.scope.clone(),
-                            model: model.clone(),
-                            options: options.clone(),
-                        },
-                    );
-                    this.last_runs.insert(
-                        thread.id.clone(),
-                        last_run::LastRun {
-                            scope: pick.scope.clone(),
-                            model: model.clone(),
-                            options: Vec::new(),
-                            interaction,
-                        },
-                    );
+                    if (this.open.as_ref()).is_some_and(|open| open.thread.id == thread.id) {
+                        this.interaction_mode = interaction;
+                    }
                     let mut message = draft.clone();
                     rebase_attachments(&mut message, &from, &workdir);
                     let (images, _) = split_images(&message.files, &workdir);
@@ -253,11 +266,7 @@ impl Workspace {
                     } else {
                         let why = this.notice.take().unwrap_or_default();
                         failed.push((pick, why.to_string()));
-                        // Nothing went to it: take the empty chat and worktree
-                        // away, unless the user is there already.
-                        if !this.is_used(&thread.id) {
-                            this.remove_thread(thread.id, true, window, cx);
-                        }
+                        this.drop_unused(thread.id, window, cx);
                     }
                 }
                 this.report_models(&source, started, failed, draft, window, cx);
@@ -267,12 +276,21 @@ impl Workspace {
         cx.notify();
     }
 
-    /// Whether the user has the chat open, wrote in it or sent something.
-    pub(super) fn is_used(&self, id: &ThreadId) -> bool {
-        let store = self.engine.store();
-        self.open.as_ref().is_some_and(|open| open.thread.id == *id)
-            || self.drafts.contains_key(id)
-            || !store.list_items(id).is_ok_and(|items| items.is_empty())
+    /// Takes a new chat and its worktree away that nothing went to, unless the
+    /// user is there already or wrote in it.
+    pub(super) fn drop_unused(
+        &mut self,
+        id: ThreadId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let items = self.engine.store().list_items(&id);
+        let used = self.open.as_ref().is_some_and(|open| open.thread.id == id)
+            || self.drafts.contains_key(&id)
+            || !items.is_ok_and(|items| items.is_empty());
+        if !used {
+            self.remove_thread(id, true, window, cx);
+        }
     }
 
     fn report_models(

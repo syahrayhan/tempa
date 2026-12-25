@@ -659,32 +659,70 @@ fn a_chat_made_for_a_model_is_taken_until_its_message_is_sent(cx: &mut TestAppCo
     });
     fake.type_message(cx, "compare this");
     cx.update_window(fake.frame, |_, w, app| {
-        fake.workspace.update(app, |ws, cx| assert!(ws.send(w, cx)));
+        fake.workspace.update(app, |ws, cx| {
+            ws.set_interaction_mode(InteractionMode::Plan, cx);
+            assert!(ws.send(w, cx));
+            ws.set_interaction_mode(InteractionMode::Default, cx);
+        });
     })
     .unwrap();
     // The first of the two new chats is there, the second is not.
     while fake.workspace.read_with(cx, |ws, _| ws.preparing.len() < 2) {
         assert!(cx.executor().tick());
     }
+    let made = fake.workspace.read_with(cx, |ws, _| {
+        let made = ws.preparing.iter().find(|id| **id != fake.thread);
+        made.unwrap().clone()
+    });
     cx.update_window(fake.frame, |_, w, app| {
         fake.workspace.update(app, |ws, cx| {
             ws.reload_projects();
             let project = ws.open.as_ref().unwrap().project.id.clone();
-            let made = ws.preparing.iter().find(|id| **id != fake.thread);
-            let made = made.unwrap().clone();
             assert!(ws.projects.iter().any(|entry| {
                 let mut threads = entry.threads.iter();
                 threads.any(|thread| thread.id == made)
             }));
             assert_ne!(ws.empty_idle_thread(&project), Some(made.clone()));
-            // Someone who looks at it does not lose it when the start fails.
-            assert!(!ws.is_used(&made));
+            // Who opens it sees the agent and the mode the message goes with.
+            ws.agent_ix = usize::MAX;
             ws.open_thread(&made, w, cx);
-            assert!(ws.is_used(&made) && !ws.send(w, cx));
+            assert!(!ws.send(w, cx));
+            assert_eq!(ws.interaction_mode, InteractionMode::Plan);
         });
     })
     .unwrap();
-    fake.wait(cx, |ws| ws.preparing.is_empty());
+    fake.wait(cx, |ws| ws.preparing.is_empty() && ws.last_runs.len() == 2);
+    fake.act(cx, |ws, _, _| {
+        let picked = &ws.agents[ws.agent_ix];
+        assert_eq!(picked.provider_scope(), ws.last_runs[&made].scope);
+        for run in ws.last_runs.values() {
+            assert_eq!(run.interaction, InteractionMode::Plan);
+        }
+    });
+}
+
+#[gpui_kit::test]
+fn a_new_chat_nothing_went_to_goes_unless_the_user_is_there(cx: &mut TestAppContext) {
+    let fake = Fake::new(cx);
+    let (unused, written) = (new_chat(&fake, cx), new_chat(&fake, cx));
+    let draft = ComposerDraft {
+        text: "mine".into(),
+        ..ComposerDraft::default()
+    };
+    fake.act(cx, |ws, w, cx| {
+        ws.drafts.insert(written.clone(), draft);
+        for id in [&unused, &written, &fake.thread] {
+            ws.drop_unused(id.clone(), w, cx);
+        }
+    });
+    let there = |ws: &Workspace, id: &ThreadId| {
+        let thread = ws.engine.store().get_thread(id).unwrap();
+        thread.is_some()
+    };
+    fake.wait(cx, |ws| !there(ws, &unused));
+    fake.workspace.read_with(cx, |ws, _| {
+        assert!(there(ws, &written) && there(ws, &fake.thread));
+    });
 }
 
 /// Another chat of the fake project.
