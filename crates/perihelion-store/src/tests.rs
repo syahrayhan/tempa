@@ -1280,7 +1280,7 @@ fn message_search_gives_each_wanted_chat_its_best_message() {
         found(50, &all),
         [busy.id.clone(), other.id.clone(), quiet.id.clone()]
     );
-    assert_eq!(found(1, &[&quiet, &tool]), [quiet.id.clone()]);
+    assert!(found(1, &[&quiet, &tool]).iter().eq([&quiet.id]));
     assert!(found(0, &all).is_empty());
 }
 
