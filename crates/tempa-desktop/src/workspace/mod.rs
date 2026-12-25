@@ -1653,7 +1653,12 @@ impl Workspace {
                     }
                 }
                 if let Some((thread_id, pr)) = archive {
-                    this.archive_merged(thread_id, pr, cx);
+                    // Tried again with each refresh, so it waits in silence.
+                    let notice = this.notice.clone();
+                    this.archive_merged(thread_id.clone(), pr, cx);
+                    if !this.archiving_merged.contains(&thread_id) {
+                        this.notice = notice;
+                    }
                 }
                 cx.notify();
             });

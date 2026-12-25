@@ -136,6 +136,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - CI runs `cargo clippy` and `cargo test` with `--locked`.
 
 ### Fixed
+- Archiving a chat after its pull request merged, or deleting it, no longer removes a worktree that holds commits on no branch, an unfinished rebase, another repository or changes in a linked repository.
 - Agents can no longer use a looser chat to get around their own permission mode, or a chat outside plan mode while they plan.
 - Agents can no longer write files through Tempa without asking.
 - Tempa no longer sends a message to an agent that is stuck in a looser mode than the chat's.
