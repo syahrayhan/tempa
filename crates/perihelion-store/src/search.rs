@@ -12,6 +12,11 @@ const MATCHING: &str = "FROM items_fts
      LEFT JOIN runs r ON r.id = i.run_id
      WHERE items_fts MATCH ?1
        AND (r.status IS NULL OR r.status != 'rolled_back')";
+/// How many of the newest matches are ranked: a word that is everywhere would
+/// otherwise hold the database for a second.
+// shortcut: a chat whose only match is older than these is missed; read on a
+// connection of its own when histories get that long.
+const RANKED: usize = 20_000;
 const SNIPPET: &str = "snippet(items_fts, 0, '<mark>', '</mark>', '…', 16)";
 
 /// One item matching a search query.
@@ -83,9 +88,13 @@ impl Store {
         };
         self.with_conn(|conn| {
             let mut ranked = conn.prepare(&format!(
-                "SELECT i.seq, i.thread_id {MATCHING}
-                   AND i.kind IN ('user_message', 'assistant_message')
-                 ORDER BY bm25(items_fts), i.seq"
+                "SELECT seq, thread_id FROM (
+                     SELECT i.seq, i.thread_id, bm25(items_fts) AS score {MATCHING}
+                       AND i.kind IN ('user_message', 'assistant_message')
+                     ORDER BY items_fts.rowid DESC
+                     LIMIT {RANKED}
+                 )
+                 ORDER BY score, seq"
             ))?;
             let mut rows = ranked.query(params![fts])?;
             let mut best: Vec<(i64, ThreadId)> = Vec::new();

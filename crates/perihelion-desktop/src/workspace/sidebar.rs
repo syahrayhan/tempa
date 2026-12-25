@@ -739,6 +739,8 @@ impl Workspace {
     fn render_sidebar_search(&self, cx: &mut Context<Self>) -> AnyElement {
         h_flex()
             .track_focus(&self.sidebar_search.header)
+            // A click beside the box leaves the focus where it is.
+            .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
             .flex_none()
             .px_2()
             .py_2()

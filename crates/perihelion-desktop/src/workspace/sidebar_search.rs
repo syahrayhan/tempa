@@ -399,12 +399,18 @@ impl Workspace {
             return;
         }
         let searching = self.sidebar_search.is_searching();
-        if !self.sidebar_search.covers_list() && event.keystroke.key != "escape" {
+        let key = event.keystroke.key.as_str();
+        if !self.sidebar_search.covers_list() && key != "escape" {
+            return;
+        }
+        // Enter on the button in the box presses that button.
+        let boxed = input.focus_handle(cx).is_focused(window);
+        if key == "enter" && !boxed {
             return;
         }
         let rows = self.sidebar_search.rows();
         let (count, lit) = (rows.len(), self.sidebar_search.lit());
-        match event.keystroke.key.as_str() {
+        match key {
             "escape" if searching => self.clear_sidebar_search(window, cx),
             "escape" => self.areas.sidebar.focus(window, cx),
             key @ ("up" | "down") if count > 0 => {
@@ -416,6 +422,9 @@ impl Workspace {
                 };
                 self.sidebar_search.highlight = Some(rows[next].to_owned());
                 self.areas.list_scroll.scroll_to_item(next);
+                self.sidebar_search
+                    .input
+                    .update(cx, |input, cx| input.focus(window, cx));
             }
             "enter" => match lit {
                 Some(at) if searching => self.open_found(at, window, cx),
@@ -782,6 +791,26 @@ mod tests {
             assert!(view.sidebar_search.is_searching(), "the search stays");
             assert_eq!(view.sidebar_search.history, ["login"]);
         });
+
+        // Enter on the button that clears the search clears it.
+        cx.update_window(window, |_, window, app| {
+            let input = owner.read(app).sidebar_search.input.clone();
+            input.update(app, |input, cx| input.focus(window, cx));
+        })
+        .unwrap();
+        let on_button = (0..4).any(|_| {
+            press(cx, window, &["tab"]);
+            cx.update_window(window, |_, window, _| {
+                let button = window.try_find("clear-search");
+                button.is_some_and(|button| button.focused() == Some(true))
+            })
+            .unwrap()
+        });
+        assert!(on_button);
+        press(cx, window, &["enter"]);
+        owner.read_with(cx, |view, _| assert!(!view.sidebar_search.is_searching()));
+        assert_eq!(open(cx, &owner), ids[2]);
+        type_in(cx, at, "login");
 
         // A chat that is gone leaves the results.
         cx.update_window(window, |_, window, app| {
