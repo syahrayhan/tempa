@@ -5,7 +5,7 @@ use perihelion_core::{ThreadId, ThreadStatus};
 use crate::engine::Engine;
 use crate::error::Result;
 use crate::settings::{AppSettings, SettleMark};
-use crate::settle::{PullNow, ended};
+use crate::settle::{PullNow, ended, same_pull};
 use crate::snooze::SnoozeMark;
 
 /// A sidebar list that chats can be dragged into.
@@ -104,10 +104,10 @@ impl Engine {
         let owned = thread.worktree_path.is_some()
             || links
                 .iter()
-                .any(|(item, link)| item.number == number && !link.from_branch);
+                .any(|(item, link)| same_pull(&item.url, &pull.url) && !link.from_branch);
         let open_beside = links
             .iter()
-            .any(|(item, link)| item.number != number && !ended(&link.state));
+            .any(|(item, link)| !same_pull(&item.url, &pull.url) && !ended(&link.state));
         if !owned || open_beside {
             return Ok(None);
         }

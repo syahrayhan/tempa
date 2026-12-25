@@ -37,6 +37,14 @@ fn millis(at: &str) -> TimestampMs {
         .map_or(0, |at| at.as_millisecond())
 }
 
+/// Whether two web addresses name one pull request: repository and number.
+pub(crate) fn same_pull(a: &str, b: &str) -> bool {
+    match (ItemRef::parse(a), ItemRef::parse(b)) {
+        (Some(a), Some(b)) => a.number == b.number && a.repo.same(&b.repo),
+        _ => a == b,
+    }
+}
+
 /// A linked pull request as the host has it now.
 pub(crate) struct PullRead {
     /// "OPEN", "MERGED" or "CLOSED".
@@ -122,7 +130,7 @@ impl Engine {
             // One that ended before the user came back is done with.
             let spoken = self.spoken_at(&thread)?;
             for (item, link) in links {
-                if branch.is_some_and(|pr| pr.number == item.number) {
+                if branch.is_some_and(|pr| same_pull(&pr.url, &item.url)) {
                     continue;
                 }
                 // A merge is final; anything else may have changed.
@@ -306,5 +314,30 @@ mod tests {
         assert!(engine.settle_for_pr(&thread.id, &merged).unwrap().is_none());
         merged.ended_at = thread.created_at + 3000;
         assert!(engine.settle_for_pr(&thread.id, &merged).unwrap().is_some());
+    }
+
+    #[test]
+    fn the_same_number_elsewhere_is_another_pull_request() {
+        let repo = tempfile::tempdir().unwrap();
+        let data = tempfile::tempdir().unwrap();
+        let engine = Engine::in_memory(data.path()).unwrap();
+        let project = engine.add_project(repo.path()).unwrap();
+        let mut thread = engine
+            .create_thread(&project.id, "Two", Isolation::ProjectRoot)
+            .unwrap();
+        let elsewhere = "https://github.com/other/repo/pull/5";
+        engine.auto_link(&thread.id, elsewhere, "Five elsewhere");
+        // Not the one opened here, so not the chat's.
+        let here = pull(5, "MERGED");
+        assert!(engine.settle_for_pr(&thread.id, &here).unwrap().is_none());
+        // In a worktree, the open one elsewhere still holds the chat.
+        thread.worktree_path = Some(repo.path().display().to_string());
+        engine.store().update_thread(&thread).unwrap();
+        assert!(engine.settle_for_pr(&thread.id, &here).unwrap().is_none());
+        let found = engine
+            .ended_pull_request_with(&thread.id, Some(&here), &read_as("OPEN"))
+            .unwrap();
+        assert_eq!(found, None);
+        assert!(same_pull(elsewhere, "https://GitHub.com/Other/Repo/pull/5"));
     }
 }
