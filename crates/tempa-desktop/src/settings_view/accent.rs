@@ -86,16 +86,9 @@ impl SettingsView {
         let (picker, _) = self.accents.pickers.get(&scope)?;
         let name = format!("Accent color for {}", account.label);
         let chosen = self.settings.account_colors.contains_key(&scope);
-        let row = h_flex()
-            .pl_7()
-            .pr_3p5()
-            .pb_2()
-            .gap_2()
-            .items_center()
-            .child(div().text_xs().text_color(look.muted).child("Accent color"))
-            .child(ColorPicker::new(picker).accessibility_label(name).small());
-        Some(
-            row.when(chosen, |row| {
+        let row = h_flex().gap_2().items_center();
+        let control = row
+            .when(chosen, |row| {
                 let picker = picker.clone();
                 row.child(
                     Button::new(SharedString::from(format!("clear-accent-{scope}")))
@@ -111,8 +104,8 @@ impl SettingsView {
                         })),
                 )
             })
-            .into_any_element(),
-        )
+            .child(ColorPicker::new(picker).accessibility_label(name).small());
+        Some(setting_row(look, "Accent color", None, control))
     }
 }
 

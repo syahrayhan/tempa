@@ -1673,7 +1673,7 @@ impl Render for Workspace {
             .on_action(
                 cx.listener(|this, _: &OpenSettings, window, cx| this.open_settings(window, cx)),
             )
-            .on_action(cx.listener(|this, _: &QuitApp, _, cx| this.quit_pressed(cx)))
+            .on_action(cx.listener(|this, _: &QuitApp, window, cx| this.quit_pressed(window, cx)))
             .on_action(cx.listener(|_, _: &MinimizeWindow, window, _| window.minimize_window()))
             .on_action(cx.listener(|_, _: &ZoomWindow, window, _| window.zoom_window()))
             .on_action(
@@ -1831,7 +1831,7 @@ mod motion_tests {
             window.click("connect-provider", app);
             window.render_frame(app);
             assert!(owner.read(app).panel == Panel::Settings);
-            assert!(window.try_find("guided-add-account").is_some());
+            assert!(window.try_find("add-provider-header").is_some());
             let (settings, _) = owner.read(app).settings_view.as_ref().unwrap();
             assert_eq!(settings.read(app).shown_provider(), "codex");
             assert_eq!(

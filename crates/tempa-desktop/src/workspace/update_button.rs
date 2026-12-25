@@ -3,7 +3,7 @@
 
 use gpui_kit::component::{IconName, Sizable as _, button::ButtonVariants as _, spinner::Spinner};
 use gpui_kit::{AnyElement, Context, IntoElement as _, ParentElement as _, Styled as _};
-use tempa_engine::AppSettings;
+use tempa_engine::{AppSettings, ProviderAccount};
 
 use crate::motion::Button;
 use crate::updates::{self, Run, Updates, provider_name};
@@ -29,9 +29,9 @@ struct Pill {
 }
 
 /// What the button says for the current state; `None` hides it.
-fn pill(updates: &Updates, settings: &AppSettings) -> Option<Pill> {
+fn pill(updates: &Updates, settings: &AppSettings, accounts: &[ProviderAccount]) -> Option<Pill> {
     let agents = if settings.check_provider_releases {
-        updates.pending(settings)
+        updates.pending(settings, accounts)
     } else {
         Vec::new()
     };
@@ -106,7 +106,12 @@ impl Workspace {
 
     pub(super) fn update_button(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let updates = updates::shared(&self.engine, cx);
-        let pill = pill(updates.read(cx), &self.settings)?;
+        let accounts: Vec<_> = self
+            .agents
+            .iter()
+            .filter_map(|agent| agent.account.clone())
+            .collect();
+        let pill = pill(updates.read(cx), &self.settings, &accounts)?;
         let summary = pill.lines.join("\n");
         let (click, page) = (pill.click, pill.page);
         let button = Button::new("sidebar-update")
@@ -159,30 +164,36 @@ mod tests {
         let works = Arc::new(AtomicBool::new(false));
         let tools = fake(works.clone(), Arc::new(Mutex::new(Vec::new())));
         updates.update(cx, |this, cx| {
-            assert!(pill(this, &AppSettings::default()).is_none());
+            assert!(pill(this, &AppSettings::default(), &[]).is_none());
             this.tools = tools;
             this.check(Vendor::Codex, true, cx);
         });
         cx.run_until_parked();
         updates.update(cx, |this, cx| {
-            let shown = pill(this, &AppSettings::default()).expect("behind");
+            let shown = pill(this, &AppSettings::default(), &[]).expect("behind");
             assert_eq!(shown.click, Click::UpdateAll);
             assert_eq!(shown.lines, ["Codex 1.0.0 → 2.0.0"]);
             this.update_all(cx);
             assert_eq!(
-                pill(this, &AppSettings::default()).expect("running").click,
+                pill(this, &AppSettings::default(), &[])
+                    .expect("running")
+                    .click,
                 Click::Show
             );
         });
         cx.run_until_parked();
         updates.update(cx, |this, cx| {
-            assert!(pill(this, &AppSettings::default()).expect("failed").failed);
+            assert!(
+                pill(this, &AppSettings::default(), &[])
+                    .expect("failed")
+                    .failed
+            );
             works.store(true, std::sync::atomic::Ordering::SeqCst);
             this.update_all(cx);
         });
         cx.run_until_parked();
         updates.read_with(cx, |this, _| {
-            assert!(pill(this, &AppSettings::default()).is_none())
+            assert!(pill(this, &AppSettings::default(), &[]).is_none())
         });
         // No agent line once the provider checks are off.
         works.store(false, std::sync::atomic::Ordering::SeqCst);
@@ -193,9 +204,9 @@ mod tests {
         cx.run_until_parked();
         updates.read_with(cx, |this, _| {
             let mut settings = AppSettings::default();
-            assert!(pill(this, &settings).is_some());
+            assert!(pill(this, &settings, &[]).is_some());
             settings.check_provider_releases = false;
-            assert!(pill(this, &settings).is_none());
+            assert!(pill(this, &settings, &[]).is_none());
         });
     }
 

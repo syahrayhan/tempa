@@ -1,80 +1,50 @@
 //! Guided account entry points for Codex and Claude Code only. Existing
 //! provider cards, including the Antigravity account flow, are kept separate.
 
+use std::sync::Arc;
+
 use super::*;
+use crate::settings_view::KeySignIn;
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::input::InputState;
 use tempa_engine::supported_named_provider;
 
-const CLAUDE_SETUP_URL: &str = "https://code.claude.com/docs/en/setup";
+pub(super) const CLAUDE_SETUP_URL: &str = "https://code.claude.com/docs/en/setup";
 
 impl SettingsView {
     pub(in crate::settings_view) fn auth_running(&self, cx: &Context<Self>) -> bool {
-        self.auth_terminal
-            .as_ref()
-            .is_some_and(|active| active.cancelling || active.view.read(cx).is_alive())
+        self.auth_starting.is_some()
+            || !self.key_sign_ins.is_empty()
+            || self
+                .auth_terminal
+                .as_ref()
+                .is_some_and(|active| active.cancelling || active.view.read(cx).is_alive())
     }
 
-    pub(super) fn named_override(&self, provider: &str) -> bool {
-        supported_named_provider(provider)
-            && self.settings.provider_overrides.iter().any(|o| {
-                o.provider_id == provider
-                    && (!o.extra_args.is_empty()
-                        || o.binary_path
-                            .as_deref()
-                            .is_some_and(|p| !p.trim().is_empty()))
+    /// Ends the API-key sign-in of the account `id`, if one runs. The result
+    /// closes once its CLI has ended.
+    pub(super) fn cancel_key_sign_in(&mut self, id: &str) -> Option<async_channel::Receiver<()>> {
+        let sign_in = self.key_sign_ins.get(id)?;
+        sign_in.cancel.cancel();
+        self.status = None;
+        Some(sign_in.ended.clone())
+    }
+
+    /// Whether the named accounts of `scope` are blocked by a binary path or
+    /// arguments of their own.
+    pub(super) fn named_override(&self, scope: &str) -> bool {
+        supported_named_provider(tempa_engine::scope_provider(scope))
+            && self.settings.override_of(scope).is_some_and(|o| {
+                !o.extra_args.is_empty()
+                    || o.binary_path
+                        .as_deref()
+                        .is_some_and(|p| !p.trim().is_empty())
             })
-    }
-
-    pub(super) fn choose_supported_account(&self, window: &mut Window, cx: &mut Context<Self>) {
-        let owner = cx.entity().downgrade();
-        let providers = [
-            ("codex", "Codex (ChatGPT)", CODEX_SETUP_URL),
-            ("claude-code", "Claude Code", CLAUDE_SETUP_URL),
-        ]
-        .map(|(id, label, url)| {
-            (
-                id,
-                label,
-                url,
-                self.known_cli(id).is_some(),
-                self.named_override(id),
-            )
-        });
-        window.open_dialog(cx, move |dialog, _, _| {
-            let body = v_flex().gap_2()
-                .child(div().text_sm().child("Choose where to add a named account. Existing accounts stay signed in."))
-                .children(providers.into_iter().map(|(id, label, url, installed, overridden)| {
-                    let selected = owner.clone();
-                    h_flex().gap_2().flex_wrap()
-                        .child(Button::new(SharedString::from(format!("guided-provider-{id}")))
-                            .outline().label(if installed { label.to_owned() } else { format!("{label} · CLI not found") })
-                            .disabled(!installed || overridden)
-                            .on_click(move |_, window, app| {
-                                window.close_dialog(app);
-                                let _ = selected.update(app, |this, cx| {
-                                    if id == "codex" {
-                                        this.choose_codex_method(None, true, window, cx);
-                                    } else {
-                                        this.start_supported_login(id, None, false, window, cx);
-                                    }
-                                });
-                            }))
-                        .when(!installed, |row| row.child(Button::new(SharedString::from(format!("guided-setup-{id}")))
-                            .ghost().label("Setup guide").on_click(move |_, _, app| app.open_url(url))))
-                        .when(overridden, |row| row.child(div().text_xs().child("Reset the provider’s executable and argument overrides first.")))
-                }));
-            dialog.title("Add account").child(body).footer(
-                Button::new("guided-provider-cancel").ghost().label("Cancel")
-                    .on_click(|_, window, app| window.close_dialog(app)),
-            )
-        });
     }
 
     pub(super) fn choose_codex_method(
         &self,
         account: Option<ProviderAccount>,
-        can_go_back: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -148,36 +118,18 @@ impl SettingsView {
                                 });
                             }),
                     );
-            let back = owner.clone();
             dialog.title("Connect Codex").child(body).footer(
-                h_flex()
-                    .gap_2()
-                    .when(can_go_back, |row| {
-                        row.child(
-                            Button::new("guided-codex-back")
-                                .outline()
-                                .label("Back")
-                                .on_click(move |_, window, app| {
-                                    window.close_dialog(app);
-                                    let _ = back.update(app, |this, cx| {
-                                        this.choose_supported_account(window, cx)
-                                    });
-                                }),
-                        )
-                    })
-                    .child(
-                        Button::new("guided-codex-cancel")
-                            .ghost()
-                            .label("Cancel")
-                            .on_click(|_, window, app| window.close_dialog(app)),
-                    ),
+                Button::new("guided-codex-cancel")
+                    .ghost()
+                    .label("Cancel")
+                    .on_click(|_, window, app| window.close_dialog(app)),
             )
         });
     }
 
     /// Hands the key to `codex login` on its standard input, in the
     /// account's own folder, off the UI thread.
-    fn sign_in_codex_with_key(
+    pub(super) fn sign_in_codex_with_key(
         &mut self,
         account: Option<ProviderAccount>,
         key: String,
@@ -219,17 +171,39 @@ impl SettingsView {
             }
         };
         self.status = Some("Signing in to Codex…".into());
-        self.key_sign_ins.insert(account.id.clone());
+        let cancel = Arc::new(tempa_acp::Cancel::default());
+        let (running, ended) = async_channel::bounded::<()>(1);
+        self.key_sign_ins.insert(
+            account.id.clone(),
+            KeySignIn {
+                cancel: cancel.clone(),
+                ended,
+            },
+        );
+        let engine = self.engine.clone();
         cx.spawn(async move |this, cx| {
             let probe = target.clone();
+            let cancelled = cancel.clone();
             let result = cx
                 .background_spawn(async move {
+                    // Dropped last: whoever waits for the end finds the
+                    // account free.
+                    let _running = running;
                     let _lease = lease;
-                    tempa_acp::codex_api_key_login(&cli, &target.profile(), &key)
+                    let vars = login_vars(&engine, &target)
+                        .map_err(|reason| format!("Couldn't sign in: {reason}."))?;
+                    tempa_acp::codex_api_key_login(&cli, &target.profile(), &vars, &key, &cancel)
                 })
                 .await;
             let _ = this.update(cx, |this, cx| {
                 this.key_sign_ins.remove(&account.id);
+                // Cancelled: what it ended with is nobody's answer. It may have
+                // signed in just before.
+                if cancelled.cancelled() {
+                    this.probe_provider(&account.provider_id, cx);
+                    cx.notify();
+                    return;
+                }
                 match result {
                     Ok(()) => {
                         this.notice = None;
@@ -303,66 +277,6 @@ impl SettingsView {
         cx.notify();
     }
 
-    fn rename_supported_account(
-        &self,
-        account: &ProviderAccount,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let input = super::super::new_input(window, cx, "Display name", &account.label);
-        let owner = cx.entity().downgrade();
-        let account = account.clone();
-        window.open_dialog(cx, move |dialog, _, _| {
-            let draft = input.clone();
-            let selected = owner.clone();
-            let account = account.clone();
-            dialog
-                .title("Rename account")
-                .child(Input::new(&input).aria_label("Account display name"))
-                .footer(
-                    h_flex()
-                        .gap_2()
-                        .child(
-                            Button::new("cancel-supported-account-name")
-                                .ghost()
-                                .label("Cancel")
-                                .on_click(|_, window, app| window.close_dialog(app)),
-                        )
-                        .child(
-                            Button::new("save-supported-account-name")
-                                .primary()
-                                .label("Save")
-                                .on_click(move |_, window, app| {
-                                    let name = read_text(&draft, app);
-                                    let _ = selected.update(app, |this, cx| {
-                                        if name.trim().is_empty() {
-                                            return;
-                                        }
-                                        match this.engine.rename_provider_account(
-                                            &account.provider_id,
-                                            &account.id,
-                                            &name,
-                                        ) {
-                                            Ok(()) => {
-                                                this.refresh_agents();
-                                                cx.emit(SettingsEvent::ProvidersChanged);
-                                                window.close_dialog(cx);
-                                            }
-                                            Err(err) => {
-                                                this.notice = Some(
-                                                    format!("Couldn't rename account: {err}")
-                                                        .into(),
-                                                )
-                                            }
-                                        }
-                                        cx.notify();
-                                    });
-                                }),
-                        ),
-                )
-        });
-    }
-
     fn disconnect_supported_account(
         &mut self,
         account: ProviderAccount,
@@ -372,7 +286,10 @@ impl SettingsView {
         let key = auth_key(&account.provider_id, Some(&account.id));
         if self.signing_out.contains(&key)
             || self.probing.contains(&key)
-            || self.named_override(&account.provider_id)
+            || self.named_override(&tempa_core::provider_scope(
+                &account.provider_id,
+                Some(&account.id),
+            ))
         {
             return;
         }
@@ -381,6 +298,8 @@ impl SettingsView {
         cx.emit(SettingsEvent::AccountStatusChanged(
             super::AccountStatus::Acted(Some(account.provider_id.clone())),
         ));
+        let key_sign_in = self.cancel_key_sign_in(&account.id);
+        self.auth_starting.take_if(|(starting, _)| *starting == key);
         let engine = self.engine.clone();
         let cli = self.known_cli(&account.provider_id);
         let preferred: Vec<_> = self
@@ -401,6 +320,10 @@ impl SettingsView {
         let finish_key = key.clone();
         self.signing_out.insert(key.clone());
         let task = cx.spawn_in(window, async move |this, cx| {
+            // It holds the account until its CLI has ended.
+            if let Some(ended) = key_sign_in {
+                let _ = ended.recv().await;
+            }
             let provider = account.provider_id.clone();
             let id = account.id.clone();
             let result = cx
@@ -414,6 +337,7 @@ impl SettingsView {
                 match result {
                     Ok(()) => {
                         this.auth.remove(&finish_key);
+                        this.adopt_instances(cx);
                         this.status = Some(
                             format!(
                                 "Signed out of {}. Existing chats are unchanged.",
@@ -453,7 +377,10 @@ impl SettingsView {
         let signed_in = is_signed_in(status);
         let probing = self.probing.contains(&key);
         let signing_out = self.signing_out.contains(&key);
-        let overrides = self.named_override(&account.provider_id);
+        let overrides = self.named_override(&tempa_core::provider_scope(
+            &account.provider_id,
+            Some(&account.id),
+        ));
         let using_profile = self
             .engine
             .provider_profile_busy(&account.provider_id, &account.id)
@@ -483,12 +410,15 @@ impl SettingsView {
             .items_center()
             .child(Icon::new(IconName::User).xsmall().text_color(look.muted))
             .child(
-                div()
-                    .min_w(px(100.))
-                    .flex_1()
-                    .text_sm()
-                    .truncate()
-                    .child(account.label.clone()),
+                div().min_w(px(100.)).flex_1().text_sm().truncate().child(
+                    self.settings
+                        .name_of(&tempa_core::provider_scope(
+                            &account.provider_id,
+                            Some(&account.id),
+                        ))
+                        .unwrap_or(&account.label)
+                        .to_owned(),
+                ),
             );
         if confirming {
             let account = account.clone();
@@ -525,19 +455,7 @@ impl SettingsView {
                 .into_any_element();
         }
         row = row.child(div().text_xs().text_color(look.muted).child(badge));
-        if signed_in {
-            let rename = account.clone();
-            row = row.child(
-                Button::new(SharedString::from(format!("supported-rename-{key}")))
-                    .ghost()
-                    .small()
-                    .label("Rename")
-                    .disabled(signing_out)
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.rename_supported_account(&rename, window, cx)
-                    })),
-            );
-        } else if cli.is_some() && !probing && !signing_out {
+        if !signed_in && cli.is_some() && !probing && !signing_out {
             let do_sign_in = account.clone();
             row = row.child(
                 Button::new(SharedString::from(format!("supported-finish-{key}")))
@@ -547,7 +465,7 @@ impl SettingsView {
                     .disabled(overrides || self.auth_running(cx))
                     .on_click(cx.listener(move |this, _, window, cx| {
                         if do_sign_in.provider_id == "codex" {
-                            this.choose_codex_method(Some(do_sign_in.clone()), false, window, cx);
+                            this.choose_codex_method(Some(do_sign_in.clone()), window, cx);
                         } else {
                             this.start_supported_login(
                                 &do_sign_in.provider_id,

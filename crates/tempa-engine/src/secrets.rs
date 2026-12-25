@@ -401,6 +401,13 @@ pub(crate) mod tests {
                 Secrets::Keychain => unreachable!("tests use the fake store"),
             }
         }
+
+        /// Lets the fake store delete what it refused to.
+        pub(crate) fn allow_fake_secret_deletes(&self) {
+            if let Secrets::Memory(map) = &self.inner.secrets {
+                lock(map).values_mut().for_each(String::clear);
+            }
+        }
     }
 
     fn var(name: &str, value: &str) -> EnvVar {

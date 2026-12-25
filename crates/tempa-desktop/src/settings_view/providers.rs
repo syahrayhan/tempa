@@ -4,8 +4,11 @@
 //! Tempa can supply named profile directories to CLIs. A signed-in probe alone
 //! does not establish that a vendor isolates its credentials across profiles.
 
+mod add_provider;
 mod page;
 mod supported_accounts;
+
+pub(super) use add_provider::Wizard;
 
 pub(super) use page::ProviderPage;
 
@@ -31,8 +34,8 @@ use tempa_acp::{
     resolve_program,
 };
 use tempa_engine::{
-    AgentChoice, CustomProviderConfig, ProviderAccount, is_managed_provider, literal_args,
-    supported_named_provider, supports_accounts,
+    AgentChoice, CustomProviderConfig, ProviderAccount, instances, is_managed_provider,
+    literal_args, supported_named_provider, supports_accounts,
 };
 
 use super::{
@@ -50,12 +53,6 @@ const QUICK_AUTH: [(&str, &str); 2] = [
 
 const CODEX_SETUP_URL: &str = "https://developers.openai.com/codex/cli/";
 
-/// Whether the list puts the agent below the installed ones. Codex stays among
-/// them, so ChatGPT sign-in is found even before Codex is on the GUI's PATH.
-fn listed_last(id: &str, offline: bool, unavailable: bool) -> bool {
-    offline || (unavailable && id != "codex")
-}
-
 /// How long a status probe may run before it reports "unknown".
 const STATUS_TIMEOUT: Duration = Duration::from_secs(15);
 
@@ -71,6 +68,11 @@ pub(super) struct AuthTarget {
 impl AuthTarget {
     pub(super) fn key(&self) -> String {
         auth_key(&self.provider, self.account.as_ref().map(|a| a.id.as_str()))
+    }
+
+    /// The instance its own settings are saved under.
+    fn scope(&self) -> String {
+        tempa_core::provider_scope(&self.provider, self.account.as_ref().map(|a| a.id.as_str()))
     }
 
     fn profile(&self) -> Profile<'_> {
@@ -106,17 +108,14 @@ fn cli_program<'a>(preset: &'a AgentPreset, binary_override: Option<&'a str>) ->
     }
 }
 
-/// What the user set for the agent, which its terminal login runs with; a Tempa
-/// account gets none of it. Blocks: the Keychain may ask first.
+/// What the user set for the instance, which its CLI runs with as its chats do.
+/// Blocks: the Keychain may ask first.
 fn login_vars(
     engine: &tempa_engine::Engine,
     target: &AuthTarget,
 ) -> Result<Vec<(String, String)>, &'static str> {
-    if target.account.is_some() {
-        return Ok(Vec::new());
-    }
     engine
-        .provider_env(&target.provider)
+        .instance_env(&target.scope())
         .map_err(|_| "the variables set for this agent can't be read")
 }
 
@@ -141,15 +140,12 @@ fn sign_out_job(
         Ok(vars) => vars,
         Err(reason) => return SignOut::Failed(reason.to_owned()),
     };
-    if target.account.is_none() {
-        let settings = match engine.settings() {
-            Ok(settings) => settings,
-            Err(error) => return SignOut::Failed(error.to_string()),
-        };
-        let now = settings.provider_env.get(&target.provider);
-        if now.map_or(&[][..], Vec::as_slice) != shown {
-            return SignOut::OtherLogin;
-        }
+    let settings = match engine.settings() {
+        Ok(settings) => settings,
+        Err(error) => return SignOut::Failed(error.to_string()),
+    };
+    if settings.env_of(&target.scope()).1 != shown {
+        return SignOut::OtherLogin;
     }
     match logout(&target.provider, cli, &target.profile(), &vars) {
         Ok(()) => SignOut::Done,
@@ -358,6 +354,8 @@ impl SettingsView {
             enabled: true,
             registry: None,
         };
+        // The dialog that asked, if one did: closing it takes the answer back.
+        let dialog = self.wizard.as_ref().map(|w| w.cancelled.clone());
         // Off the UI thread: it waits for the Keychain when that is busy.
         let engine = self.engine.clone();
         self.adding_provider = Some(cx.spawn_in(window, async move |this, cx| {
@@ -366,10 +364,20 @@ impl SettingsView {
                 .await;
             let _ = this.update_in(cx, |this, window, cx| {
                 this.adding_provider = None;
+                if dialog.is_some_and(|cancelled| cancelled.get()) {
+                    if let Ok(id) = result {
+                        this.remove_custom_provider(&id, cx);
+                    }
+                    cx.notify();
+                    return;
+                }
                 match result {
                     Ok(id) => {
                         this.custom_provider_added(window, cx);
                         this.page.pick(id);
+                        if this.wizard.is_some() {
+                            this.finish_wizard(window, cx);
+                        }
                     }
                     Err(error) => {
                         this.notice = Some(format!("Couldn't save provider: {error}").into());
@@ -457,14 +465,25 @@ impl SettingsView {
         .detach();
     }
 
+    /// Takes over the per-instance settings the engine just changed.
+    pub(in crate::settings_view) fn adopt_instances(&mut self, cx: &mut Context<Self>) {
+        if let Ok(saved) = self.engine.settings() {
+            self.adopt_saved(
+                |s| {
+                    s.provider_overrides.clone_from(&saved.provider_overrides);
+                    s.provider_env.clone_from(&saved.provider_env);
+                    s.custom_models.clone_from(&saved.custom_models);
+                    s.instances.clone_from(&saved.instances);
+                },
+                cx,
+            );
+        }
+    }
+
     /// The saved binary path and arguments of provider `id`, as the form
     /// writes them.
     pub(super) fn saved_override(&self, id: &str) -> (String, String) {
-        let saved = self
-            .settings
-            .provider_overrides
-            .iter()
-            .find(|o| o.provider_id == id);
+        let saved = self.settings.override_of(id);
         (
             saved
                 .and_then(|o| o.binary_path.clone())
@@ -488,13 +507,8 @@ impl SettingsView {
         cx.notify();
     }
 
-    /// Saves the override form for the selected provider; `reset` removes it.
-    pub(super) fn save_override(
-        &mut self,
-        reset: bool,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    /// Saves the binary path and arguments typed; emptied ones are the default.
+    pub(super) fn save_override(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(id) = self.instance.override_provider.clone() else {
             self.notice = Some("Select a provider first.".into());
             cx.notify();
@@ -503,12 +517,8 @@ impl SettingsView {
         self.catch_up(window, cx);
         let typed_path = read_text(&self.instance.override_path, cx);
         let typed_args = read_text(&self.instance.override_args, cx);
-        let path = (!reset && !typed_path.is_empty()).then_some(typed_path);
-        let extra_args: Vec<String> = typed_args
-            .split_whitespace()
-            .filter(|_| !reset)
-            .map(str::to_owned)
-            .collect();
+        let path = (!typed_path.is_empty()).then_some(typed_path);
+        let extra_args: Vec<String> = typed_args.split_whitespace().map(str::to_owned).collect();
         // The settings here change only once it is saved: what failed stays
         // typed, and unsaved.
         match self.engine.set_provider_override(&id, path, extra_args) {
@@ -534,12 +544,10 @@ impl SettingsView {
             .unwrap_or_else(|| self.engine.data_dir().to_path_buf())
     }
 
-    /// The saved binary override of provider `id`, if any.
-    pub(super) fn binary_override(&self, id: &str) -> Option<String> {
+    /// The saved binary override of an instance, if any.
+    pub(super) fn binary_override(&self, scope: &str) -> Option<String> {
         self.settings
-            .provider_overrides
-            .iter()
-            .find(|o| o.provider_id == id)
+            .override_of(scope)
             .and_then(|o| o.binary_path.as_deref())
             .map(str::trim)
             .filter(|path| !path.is_empty())
@@ -573,6 +581,10 @@ impl SettingsView {
         }
         if supports_accounts(id) {
             for account in self.accounts.get(id).cloned().unwrap_or_default() {
+                // Its row is only kept for what was typed there.
+                if self.form_is_removed(&tempa_core::provider_scope(id, Some(&account.id))) {
+                    continue;
+                }
                 if let Some(target) = self.account_target(&account) {
                     self.probe_target(target, cx);
                 }
@@ -614,7 +626,16 @@ impl SettingsView {
         else {
             return;
         };
-        let binary = self.binary_override(&target.provider);
+        // Nothing asks an instance that is off. Its CLI is still looked up where
+        // accounts run on it: "Add provider" and "Add account" need the path.
+        let off = self.settings.is_off(&target.scope());
+        let cli_only = target.account.is_none()
+            && (is_managed_provider(&target.provider)
+                || (off && supports_accounts(&target.provider)));
+        if off && !cli_only {
+            return;
+        }
+        let binary = self.binary_override(&target.scope());
         let key = target.key();
         self.usage.close_if(&key);
         let insert_key = key.clone();
@@ -623,18 +644,16 @@ impl SettingsView {
         if self.confirm_signout.as_deref() == Some(key.as_str()) {
             self.confirm_signout = None;
         }
-        let vars = match target.account {
-            Some(_) => None,
-            None => self.settings.provider_env.get(&target.provider).cloned(),
-        };
-        self.probed_vars
-            .insert(key.clone(), vars.unwrap_or_default());
-        let cli_only = target.account.is_none() && is_managed_provider(&target.provider);
+        self.probed_vars.insert(
+            key.clone(),
+            self.settings.env_of(&target.scope()).1.to_vec(),
+        );
         let probed_account = target.account.clone();
         let provider = target.provider.clone();
+        let scope = target.scope();
         let supported_named =
             probed_account.is_some() && supported_named_provider(&target.provider);
-        let override_set = supported_named && self.named_override(&target.provider);
+        let override_set = supported_named && self.named_override(&target.scope());
         let engine = self.engine.clone();
         let task = cx.spawn(async move |this, cx| {
             let result = cx
@@ -681,6 +700,12 @@ impl SettingsView {
             let _ = this.update(cx, |this, cx| {
                 this.probing.remove(&insert_key);
                 this.auth_tasks.remove(&insert_key);
+                // It was switched off while being asked.
+                if !cli_only && this.settings.is_off(&scope) {
+                    this.asked.remove(&insert_key);
+                    cx.notify();
+                    return;
+                }
                 if let Some(account) = probed_account.as_ref()
                     && supported_named
                     && is_signed_in(Some(&result.status))
@@ -743,7 +768,7 @@ impl SettingsView {
         }
         if supported_named_provider(id) {
             if id == "codex" {
-                self.choose_codex_method(None, false, window, cx);
+                self.choose_codex_method(None, window, cx);
             } else {
                 self.start_supported_login(id, None, false, window, cx);
             }
@@ -803,23 +828,36 @@ impl SettingsView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if target.account.is_some() || !self.settings.provider_env.contains_key(&target.provider) {
+        if self.settings.env_of(&target.scope()).1.is_empty() {
             return self.start_cli_terminal(target, command, window, cx);
         }
+        if self.auth_running(cx) {
+            self.notice = Some("Finish or cancel the current sign-in first.".into());
+            cx.notify();
+            return;
+        }
         let (engine, job) = (self.engine.clone(), target.clone());
-        cx.spawn_in(window, async move |this, cx| {
+        let key = target.key();
+        // Kept, so that cancelling the sign-in keeps the CLI from starting.
+        let task = cx.spawn_in(window, async move |this, cx| {
             let vars = cx
                 .background_spawn(async move { login_vars(&engine, &job) })
                 .await;
-            let _ = this.update_in(cx, |this, window, cx| match vars {
-                Ok(vars) => this.start_cli_terminal(target, command.with_vars(&vars), window, cx),
-                Err(reason) => {
-                    this.notice = Some(format!("Couldn't start the CLI: {reason}.").into());
-                    cx.notify();
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.auth_starting = None;
+                match vars {
+                    Ok(vars) => {
+                        this.start_cli_terminal(target, command.with_vars(&vars), window, cx)
+                    }
+                    Err(reason) => {
+                        this.notice = Some(format!("Couldn't start the CLI: {reason}.").into());
+                        cx.notify();
+                    }
                 }
             });
-        })
-        .detach();
+        });
+        self.auth_starting = Some((key, task));
+        cx.notify();
     }
 
     /// Makes `account` the one new connections of its provider run on.
@@ -869,32 +907,49 @@ impl SettingsView {
         let cli = self.known_cli(&account.provider_id);
         let remove_key = key.clone();
         self.signing_out.insert(key.clone());
+        let key_sign_in = self.cancel_key_sign_in(&account.id);
+        self.auth_starting.take_if(|(starting, _)| *starting == key);
+        let engine = self.engine.clone();
         let task = cx.spawn_in(window, async move |this, cx| {
+            // It holds the account until its CLI has ended.
+            if let Some(ended) = key_sign_in {
+                let _ = ended.recv().await;
+            }
             let job = target.clone();
-            let signed_out = cx
+            let (signed_out, removed) = cx
                 .background_spawn(async move {
-                    if !was_signed_in {
+                    let signed_out = if !was_signed_in {
                         Ok(())
                     } else {
                         match &cli {
-                            Some(cli) => logout(&job.provider, cli, &job.profile(), &[]),
+                            Some(cli) => {
+                                // The folder alone says which login ends.
+                                let vars = login_vars(&engine, &job).unwrap_or_default();
+                                logout(&job.provider, cli, &job.profile(), &vars)
+                            }
                             None => Err(std::io::Error::new(
                                 std::io::ErrorKind::NotFound,
                                 "the CLI was not found",
                             )),
                         }
-                    }
+                    };
+                    // Off the UI thread: its saved secrets go too.
+                    let removed = job.account.as_ref().map_or(Ok(()), |account| {
+                        engine.remove_provider_account(&account.provider_id, &account.id)
+                    });
+                    (signed_out, removed)
                 })
                 .await;
             let _ = this.update_in(cx, |this, _, cx| {
-                let removed = this
-                    .engine
-                    .remove_provider_account(&account.provider_id, &account.id);
                 this.signing_out.remove(&remove_key);
                 this.signout_tasks.remove(&remove_key);
                 this.auth.remove(&remove_key);
                 this.auth_tasks.remove(&remove_key);
                 this.probing.remove(&remove_key);
+                if removed.is_ok() {
+                    this.forget_forms(&target.scope());
+                }
+                this.adopt_instances(cx);
                 this.refresh_agents();
                 cx.emit(SettingsEvent::ProvidersChanged);
                 match (removed, signed_out) {
@@ -972,6 +1027,9 @@ impl SettingsView {
             .find(|a| a.id == target.provider)
             .map(|a| a.label.as_str())
             .unwrap_or(target.provider.as_str());
+        if let Some(name) = self.settings.name_of(&target.scope()) {
+            return name.to_owned().into();
+        }
         match &target.account {
             Some(account) => format!("{provider_name} · {}", account.label).into(),
             None => provider_name.to_owned().into(),
@@ -1073,6 +1131,8 @@ impl SettingsView {
         });
         let observed = cx.observe(&view, |_, _, cx| cx.notify());
         self.page.reveal_sign_in();
+        // The sign-in shows on the row of the instance it is for.
+        self.page.pick(target.scope());
         self.auth_terminal_target = Some(target);
         self.auth_terminal = Some(AuthTerminal {
             label,
@@ -1196,8 +1256,8 @@ impl SettingsView {
     fn agent_facts(&self, agent: &AgentChoice) -> AgentFacts {
         let managed = !agent.offline && is_managed_provider(&agent.id);
         let probe = self.auth.get(&agent.id);
-        let unavailable =
-            !agent.offline && (!agent.available || probe.is_some_and(|p| p.cli.is_none()));
+        let unavailable = !agent.offline
+            && (agent.enabled && !agent.available || probe.is_some_and(|p| p.cli.is_none()));
         let target = self.default_target(&agent.id);
         let key = target.key();
         let is_signing_out = self.signing_out.contains(&key);
@@ -1371,9 +1431,9 @@ impl SettingsView {
         let hint = if facts.unavailable && facts.cli.is_some() {
             "Codex is installed. To start chats, make sure Node.js (npx) or your configured adapter is on PATH, then choose Refresh."
         } else if facts.unavailable {
-            "Install the Codex CLI and Node.js (npx), then choose Refresh. You can add a separate ChatGPT login for each account."
+            "Install the Codex CLI and Node.js (npx), then choose Refresh. You can then add each ChatGPT login with Add provider."
         } else {
-            "Choose Add account for each ChatGPT login, then pick that account in a new chat. Plain Codex uses your terminal login."
+            "Choose Add provider for each ChatGPT login, then pick that account in a new chat. Plain Codex uses your terminal login."
         };
         Some(
             v_flex()
@@ -1394,6 +1454,29 @@ impl SettingsView {
         )
     }
 
+    /// The row of one Tempa account, with its sign-in and removal.
+    fn account_row(
+        &self,
+        agent: &AgentChoice,
+        facts: &AgentFacts,
+        account: &ProviderAccount,
+        look: &Look,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let active = facts.managed && agent.account_id() == Some(account.id.as_str());
+        // Its own program can differ from the provider's.
+        let cli = self
+            .auth
+            .get(&auth_key(&agent.id, Some(&account.id)))
+            .and_then(|p| p.cli.as_deref())
+            .or(facts.cli.as_deref());
+        if supported_named_provider(&agent.id) {
+            self.render_supported_account_row(account, cli, look, cx)
+        } else {
+            self.render_account_row(account, facts.managed, active, cli, look, cx)
+        }
+    }
+
     /// Tempa's accounts of an agent, one row each.
     fn account_rows(
         &self,
@@ -1405,26 +1488,10 @@ impl SettingsView {
         if !facts.multi_account {
             return Vec::new();
         }
-        let active_id = facts
-            .managed
-            .then(|| agent.account.as_ref().map(|a| a.id.clone()))
-            .flatten();
-        let cli = facts.cli.as_deref();
         facts
             .accounts
             .iter()
-            .map(|account| {
-                let active = active_id.as_deref() == Some(account.id.as_str());
-                let row = if supported_named_provider(&agent.id) {
-                    self.render_supported_account_row(account, cli, look, cx)
-                } else {
-                    self.render_account_row(account, facts.managed, active, cli, look, cx)
-                };
-                v_flex()
-                    .child(row)
-                    .children(self.accent_row(account, look, cx))
-                    .into_any_element()
-            })
+            .map(|account| self.account_row(agent, facts, account, look, cx))
             .collect()
     }
 
@@ -1501,7 +1568,12 @@ impl SettingsView {
                             .gap_2()
                             .flex_wrap()
                             .items_center()
-                            .child(div().text_sm().font_medium().child(display_name(agent)))
+                            .child(div().text_sm().font_medium().child(
+                                match self.settings.name_of(&agent.provider_scope()) {
+                                    Some(name) => name.to_owned(),
+                                    None => display_name(agent),
+                                },
+                            ))
                             .child(
                                 div()
                                     .px_1p5()
@@ -1567,7 +1639,10 @@ impl SettingsView {
         let is_probing = self.probing.contains(&key);
         let is_signing_out = self.signing_out.contains(&key);
         let connected_email = status.and_then(extract_email);
-        let display_name = if is_default_account_label(&account.label) {
+        let named = self.settings.name_of(&target.scope()).map(str::to_owned);
+        let display_name = if let Some(name) = named {
+            name
+        } else if is_default_account_label(&account.label) {
             connected_email
                 .clone()
                 .unwrap_or_else(|| account.label.clone())
@@ -2435,15 +2510,6 @@ mod tests {
         });
     }
 
-    #[test]
-    fn chatgpt_setup_stays_visible_even_before_codex_is_detected() {
-        assert!(!listed_last("codex", false, true));
-        assert!(!listed_last("codex", false, false));
-        assert!(listed_last("gemini", false, true));
-        assert!(listed_last("tempa-demo", true, false));
-        assert!(!listed_last("opencode", false, false));
-    }
-
     #[gpui_kit::test]
     fn the_onboarding_panel_shows_agents_that_are_not_installed(cx: &mut gpui_kit::TestAppContext) {
         use gpui_kit::{base::Root, size, test::TestWindowExt as _};
@@ -2524,12 +2590,15 @@ mod tests {
             window.render_frame(app);
             assert!(window.try_find("codex-setup-guide").is_none());
             assert!(window.try_find("add-account-codex").is_none());
-            window.click("guided-add-account", app);
+            window.click("add-provider-header", app);
             window.render_frame(app);
             assert!(window.find("guided-provider-codex").visible());
             assert!(window.find("guided-provider-claude-code").visible());
-            assert!(window.try_find("guided-provider-antigravity").is_none());
+            // Every agent T3 Code features is offered.
+            assert!(window.try_find("guided-provider-antigravity").is_some());
             window.click("guided-provider-codex", app);
+            window.render_frame(app);
+            window.click("wizard-sign-in-codex", app);
             window.render_frame(app);
             assert!(window.find("guided-codex-browser").visible());
             assert!(window.find("guided-codex-device").visible());
@@ -2653,16 +2722,16 @@ mod tests {
                     .try_find(SharedString::from(format!("supported-signout-{agy_key}")))
                     .is_none()
             );
-            // Its own "Add account" is the only one on its page.
-            assert!(window.try_find("guided-add-account").is_none());
+            // Its own "Add account" sits beside the page's "Add provider".
+            assert!(window.find("add-provider-header").visible());
             owner
                 .as_ref()
                 .unwrap()
                 .update(app, |view, cx| view.show_provider("add-provider", cx));
             window.render_frame(app);
-            window.click("guided-add-account", app);
+            window.click("add-provider-header", app);
             window.render_frame(app);
-            assert!(window.try_find("guided-provider-antigravity").is_none());
+            assert!(window.try_find("guided-provider-antigravity").is_some());
         })
         .unwrap();
     }
