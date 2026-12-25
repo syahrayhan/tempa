@@ -3,13 +3,23 @@
 //! The delimiters and what stays text follow T3 Code (`remark-math` with its
 //! patched tokenizer): `$…$`, `$$…$$`, `\(…\)`, `\[…\]` and fenced `math`
 //! outside code. Each formula becomes a marked `$…$` of hex digits, which no
-//! Markdown rule can take apart, and every other dollar sign is escaped.
+//! Markdown rule can take apart, and every other dollar sign is written as an
+//! entity.
+//!
+//! What is code, HTML or an image is not guessed: the parser the Markdown views
+//! use says it, and those bytes are left alone.
 //!
 //! The text comes from an agent. Every loop moves forward and every search for
-//! an end is paid for from one budget, so the work is linear in the text.
+//! an end is paid for from one budget, so the work here is linear in the text.
+//! The parser's is not, so text that would make it slow is left alone too.
 
 use std::borrow::Cow;
+use std::collections::HashMap;
 use std::ops::Range;
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::rc::Rc;
+
+use markdown::mdast::Node;
 
 /// Longer formulas stay text.
 pub const MAX_FORMULA: usize = 2_000;
@@ -17,6 +27,18 @@ pub const MAX_FORMULA: usize = 2_000;
 const MAX_SOURCE: usize = 256 * 1024;
 /// How deep link labels are looked into.
 const MAX_NESTING: u8 = 2;
+/// The most lines and punctuation, and the most quote and list markers, that
+/// the parser is given; and the deepest nesting of those on a line.
+// shortcut: a very long document keeps its formulas as TeX; raise these, or
+// find them off the UI thread, if someone needs math in one.
+const MAX_MARKS: usize = 12_000;
+const MAX_CONTAINERS: usize = 4_000;
+const MAX_DEPTH: usize = 16;
+/// A dollar sign that is text. Not `\\$`: inside a span the views take for
+/// math, which has no escapes, that still closes it.
+const DOLLAR: &str = "&#36;";
+/// Longer link targets are not compared with their labels.
+const MAX_TARGET: usize = 2_048;
 /// Starts the text of a hidden formula. A private-use character.
 const MARK: char = '\u{e000}';
 
@@ -94,23 +116,12 @@ fn may_contain_math(text: &str) -> bool {
 /// `source` with its formulas hidden. Unchanged when it has none, or when it is
 /// too long or too tangled to look through.
 pub fn hide(source: &str) -> Cow<'_, str> {
-    if source.len() > MAX_SOURCE || !may_contain_math(source) {
+    let Some(edits) = edits(source) else {
         return Cow::Borrowed(source);
-    }
-    let mut scan = Scan {
-        text: source,
-        bytes: source.as_bytes(),
-        budget: 64 * 1024 + 32 * source.len(),
-        definitions: definitions(source),
-        edits: Vec::new(),
     };
-    scan.blocks();
-    if scan.budget == 0 || scan.edits.is_empty() {
-        return Cow::Borrowed(source);
-    }
     let mut out = String::with_capacity(source.len());
     let mut done = 0;
-    for (range, with) in scan.edits {
+    for (range, with) in edits {
         out.push_str(&source[done..range.start]);
         out.push_str(&with);
         done = range.end;
@@ -119,29 +130,140 @@ pub fn hide(source: &str) -> Cow<'_, str> {
     Cow::Owned(out)
 }
 
-/// The link reference definitions, first one wins.
-fn definitions(source: &str) -> Vec<(String, String)> {
-    if !source.contains("]:") {
-        return Vec::new();
+/// What [`hide`] replaces, in order.
+fn edits(source: &str) -> Option<Vec<(Range<usize>, String)>> {
+    if source.len() > MAX_SOURCE || !may_contain_math(source) || tangled(source) {
+        return None;
     }
-    let mut found: Vec<(String, String)> = Vec::new();
-    for line in source.lines() {
-        let rest = line.trim_start_matches([' ', '\t', '>']);
-        let Some((label, url)) = rest
-            .strip_prefix('[')
-            .and_then(|rest| rest.split_once("]:"))
-        else {
-            continue;
-        };
-        let label = label.to_lowercase();
-        if let Some(url) = url.split_whitespace().next()
-            && found.len() < 256
-            && !found.iter().any(|(known, _)| *known == label)
-        {
-            found.push((label, url.to_owned()));
+    let newlines: Vec<usize> = source.match_indices('\n').map(|(at, _)| at).collect();
+    // The parser is asked about a copy without dollar signs, which change how
+    // it reads some lines; the views see none of those left.
+    let mut masked = source.replace('$', "x").into_bytes();
+    let mut scan = Scan::new(source, str::from_utf8(&masked).ok()?, &newlines)?;
+    scan.blocks();
+    // To the views a display block is a block of its own: it ends what is
+    // before it, and code or HTML that seems to start inside it does not. Ask
+    // again with that in the copy, which can show a further block.
+    for _ in 0..2 {
+        if scan.displayed.is_empty() {
+            break;
+        }
+        for range in &scan.displayed {
+            close_block(&mut masked, source, range.clone());
+        }
+        let found = scan.displayed.len();
+        scan = Scan::new(source, str::from_utf8(&masked).ok()?, &newlines)?;
+        scan.blocks();
+        if scan.displayed.len() == found {
+            break;
         }
     }
-    found
+    (scan.budget > 0 && !scan.edits.is_empty()).then_some(scan.edits)
+}
+
+/// Turns each line of the display block at `range` into an empty heading, after
+/// the quotes and indentation it shares with the first one.
+fn close_block(copy: &mut [u8], source: &str, range: Range<usize>) {
+    let column = range.start - source[..range.start].rfind('\n').map_or(0, |n| n + 1);
+    let (mut kept, mut heading) = (0, true);
+    for byte in &mut copy[range] {
+        match *byte {
+            b'\n' | b'\r' => (kept, heading) = (column, true),
+            b' ' | b'\t' | b'>' if kept > 0 => kept -= 1,
+            _ => {
+                kept = 0;
+                *byte = if std::mem::take(&mut heading) {
+                    b'#'
+                } else {
+                    b' '
+                };
+            }
+        }
+    }
+}
+
+/// Whether the parser could take long over the text: it is slower than linear
+/// in the number of blocks and markers, and much slower in their nesting.
+fn tangled(source: &str) -> bool {
+    let (mut marks, mut containers) = (0usize, 0usize);
+    for line in source.split('\n') {
+        let prefix = prefix_len(line);
+        let depth = line.as_bytes()[..prefix]
+            .iter()
+            .filter(|b| matches!(b, b'>' | b'-' | b'*' | b'+' | b'.' | b')'))
+            .count();
+        if depth > MAX_DEPTH || (depth > 0 && prefix > 4 * MAX_DEPTH) {
+            return true;
+        }
+        containers += depth;
+        marks += 1
+            + (line.bytes())
+                .filter(|b| b"[]*_<`|~!&#\\".contains(b))
+                .count();
+    }
+    marks > MAX_MARKS || containers > MAX_CONTAINERS
+}
+
+/// What the parser says is not prose.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    /// Code or a link definition: no formula reaches into it.
+    Literal,
+    /// An image. Its alternative text is left alone but for its dollar signs.
+    Image,
+    /// A fenced block of math.
+    MathFence,
+    /// A formula may hold what looks like a tag.
+    Html,
+}
+
+struct Protected {
+    range: Range<usize>,
+    kind: Kind,
+}
+
+type Definitions = HashMap<String, Rc<str>>;
+
+/// The parts of `source` that are not prose, in order, and its link reference
+/// definitions. Nothing when the parser fails, which it does by panicking too.
+fn parse(source: &str) -> Option<(Vec<Protected>, Definitions)> {
+    let mut options = markdown::ParseOptions::gfm();
+    // The views read math, but what is math is found here.
+    options.constructs.math_text = false;
+    options.constructs.math_flow = false;
+    let body = source.strip_prefix('\u{feff}').unwrap_or(source);
+    let shift = source.len() - body.len();
+    let tree = catch_unwind(AssertUnwindSafe(|| markdown::to_mdast(body, &options).ok()))
+        .ok()
+        .flatten()?;
+    let mut protected = Vec::new();
+    let mut definitions = Definitions::new();
+    let mut nodes = vec![&tree];
+    while let Some(node) = nodes.pop() {
+        let kind = match node {
+            Node::Code(code) if code.lang.as_deref() == Some("math") => Kind::MathFence,
+            Node::Code(_) | Node::InlineCode(_) => Kind::Literal,
+            Node::Image(_) | Node::ImageReference(_) => Kind::Image,
+            Node::Definition(definition) => {
+                definitions
+                    .entry(definition.identifier.clone())
+                    .or_insert_with(|| definition.url.as_str().into());
+                Kind::Literal
+            }
+            Node::Html(_) => Kind::Html,
+            _ => {
+                // Backwards, so the first definition of a name is met first.
+                nodes.extend(node.children().into_iter().flatten().rev());
+                continue;
+            }
+        };
+        if let Some(position) = node.position() {
+            let range = position.start.offset + shift..position.end.offset + shift;
+            protected.push(Protected { range, kind });
+        }
+    }
+    protected.sort_by_key(|p| p.range.start);
+    Some((protected, definitions))
 }
 
 /// Where the block markers of a line end: quotes, list bullets and indentation.
@@ -191,32 +313,100 @@ fn unprefixed<'a>(line: &'a str, prefix: &str) -> Option<&'a str> {
 fn fence(content: &str) -> Option<(u8, usize)> {
     let mark = *content.as_bytes().first()?;
     let length = content.bytes().take_while(|&b| b == mark).count();
-    let opens = matches!(mark, b'`' | b'~')
-        && length >= 3
-        && !(mark == b'`' && content[length..].contains('`'));
+    let opens = matches!(mark, b'`' | b'~') && length >= 3;
     opens.then_some((mark, length))
 }
 
 struct Scan<'a> {
     text: &'a str,
     bytes: &'a [u8],
+    /// Where the lines end.
+    newlines: &'a [usize],
     /// Bytes that searches may still look at.
     budget: usize,
-    definitions: Vec<(String, String)>,
+    protected: Vec<Protected>,
+    definitions: Definitions,
+    /// The line last asked about: where it starts, its markers and whether it
+    /// is quoted.
+    head: (usize, usize, bool),
+    /// Where the display blocks are that are not fenced.
+    displayed: Vec<Range<usize>>,
     /// In order, without overlap.
     edits: Vec<(Range<usize>, String)>,
 }
 
-impl Scan<'_> {
+impl<'a> Scan<'a> {
+    /// `parsed` is what the parser is asked about: `text`, or a masked copy.
+    fn new(text: &'a str, parsed: &str, newlines: &'a [usize]) -> Option<Self> {
+        let (protected, definitions) = parse(parsed)?;
+        Some(Self {
+            text,
+            bytes: text.as_bytes(),
+            newlines,
+            budget: 64 * 1024 + 32 * text.len(),
+            protected,
+            definitions,
+            head: (usize::MAX, 0, false),
+            displayed: Vec::new(),
+            edits: Vec::new(),
+        })
+    }
+
     fn pay(&mut self) -> bool {
         self.budget = self.budget.saturating_sub(1);
         self.budget > 0
     }
 
     fn line_end(&self, at: usize) -> usize {
-        self.text[at..]
-            .find('\n')
-            .map_or(self.text.len(), |n| at + n)
+        let next = self.newlines.partition_point(|&n| n < at);
+        self.newlines.get(next).copied().unwrap_or(self.text.len())
+    }
+
+    fn line_start(&self, at: usize) -> usize {
+        let next = self.newlines.partition_point(|&n| n < at);
+        next.checked_sub(1).map_or(0, |ix| self.newlines[ix] + 1)
+    }
+
+    /// The first protected part that ends after `at`.
+    fn after(&self, at: usize) -> usize {
+        self.protected.partition_point(|p| p.range.end <= at)
+    }
+
+    /// The protected part that `at` is in.
+    fn protected_at(&self, at: usize) -> Option<&Protected> {
+        let found = self.protected.get(self.after(at));
+        found.filter(|p| p.range.start <= at)
+    }
+
+    /// Whether a formula at `range` would take over code, an image or a part
+    /// of some HTML.
+    fn blocked(&self, range: &Range<usize>) -> bool {
+        // Without its backtick, a line of three would open a code block.
+        let line = self.line_start(range.start);
+        let fence_like = self.bytes[line..range.start]
+            .iter()
+            .find(|b| !b" \t>".contains(b))
+            .is_some_and(|&b| b == b'`')
+            && self.text[range.clone()].contains('`');
+        fence_like
+            || (self.protected[self.after(range.start)..].iter())
+                .take_while(|p| p.range.start < range.end)
+                .any(|p| {
+                    p.kind != Kind::Html || p.range.start < range.start || p.range.end > range.end
+                })
+    }
+
+    /// Writes the dollar sign at `at` as text.
+    fn escape(&mut self, at: usize) {
+        // On a line that starts with `$$` inside code, the other dollar signs
+        // are what keeps the views from reading a math block there.
+        let line = self.line_start(at);
+        let start = line + prefix_len(&self.text[line..at]);
+        if self.bytes[start..].starts_with(b"$$") && self.protected_at(start).is_some() {
+            self.edits.push((at..at, "\\".into()));
+        } else {
+            self.edits.push((at..at + 1, DOLLAR.into()));
+        }
     }
 
     /// Splits the text into what stays as it is, display blocks, and runs of
@@ -225,33 +415,36 @@ impl Scan<'_> {
         let mut at = 0;
         // Where the prose that is not looked through yet starts.
         let mut prose: Option<usize> = None;
-        let (mut blank, mut in_list, mut indented) = (true, false, false);
         while at < self.text.len() && self.budget > 0 {
             let end = self.line_end(at);
             let line = &self.text[at..end];
             let prefix = prefix_len(line);
             let content = line[prefix..].trim_end();
-            let quoted = line.trim_start().starts_with('>');
             let item = line[..prefix].contains(['-', '*', '+', '.', ')']);
-            // shortcut: indented code inside a list item, and the later lines of an
-            // HTML block, are read as prose; agents fence their code.
-            let code_indent =
-                !quoted && !in_list && (line.starts_with("    ") || line.starts_with('\t'));
-            indented = code_indent && (blank || indented);
             let mut next = end + 1;
 
-            let definition = content.starts_with('[') && content.contains("]:");
-            let html = content.strip_prefix('<').is_some_and(|rest| {
-                rest.starts_with(['/', '!']) || rest.starts_with(|c: char| c.is_ascii_alphabetic())
-            }) && !content.contains("://");
-            if content.is_empty() || indented || definition || html {
+            let protected = self
+                .protected_at(at + prefix)
+                .map(|p| (p.kind, p.range.clone()));
+            let math_fence = matches!(&protected, Some((Kind::MathFence, range))
+                if range.start <= at + prefix && range.start >= at);
+            if content.is_empty() {
                 self.prose(prose.take(), at);
-            } else if let Some((mark, length)) = fence(content) {
+            } else if math_fence && let Some((_, range)) = protected.clone() {
                 self.prose(prose.take(), at);
-                next = self.code_fence(at, prefix, mark, length);
-            } else if let Some((after, range, source)) = self.display_block(at, prefix) {
+                next = self.math_fence(at, prefix, range.end) + 1;
+            } else if protected
+                .as_ref()
+                .is_some_and(|(_, range)| range.end >= at + prefix + content.len())
+            {
+                // A line of code, HTML or a definition.
+                self.prose(prose.take(), at);
+            } else if protected.is_none()
+                && let Some((after, range, source)) = self.display_block(at, prefix)
+            {
                 // First what comes before, so the edits stay in order.
                 self.prose(prose.take(), at);
+                self.displayed.push(range.clone());
                 self.block(range, &line[..prefix], &source);
                 next = after;
             } else {
@@ -264,12 +457,6 @@ impl Scan<'_> {
                 if heading || row {
                     self.prose(prose.take(), end);
                 }
-            }
-            blank = content.is_empty();
-            if item {
-                in_list = true;
-            } else if !blank && !line.starts_with([' ', '\t']) {
-                in_list = false;
             }
             at = next;
         }
@@ -284,40 +471,34 @@ impl Scan<'_> {
         }
     }
 
-    /// Skips the code block that starts at `at`, or hides it when it is math.
-    /// Returns where the text goes on.
-    fn code_fence(&mut self, at: usize, prefix: usize, mark: u8, length: usize) -> usize {
-        let open_end = self.line_end(at);
-        let opening = &self.text[at..open_end];
-        let math = opening[prefix + length..]
-            .split_whitespace()
-            .next()
-            .is_some_and(|lang| lang == "math");
+    /// Hides the math fence that starts at `at` and ends at `end`, when it is
+    /// closed. Returns the end of its last line.
+    fn math_fence(&mut self, at: usize, prefix: usize, end: usize) -> usize {
+        let last = self.line_end(end.saturating_sub(1).max(at));
+        let mut lines = self.text[at..last].split('\n');
+        let opening = lines.next().unwrap_or_default();
         let head = &opening[..prefix];
         let mut body = opening[prefix..].trim_end().to_owned();
-        let mut line = open_end + 1;
-        while line < self.text.len() {
-            let end = self.line_end(line);
-            let Some(rest) = unprefixed(&self.text[line..end], head) else {
-                // The quote ended, and the block with it.
-                return line;
+        let Some((mark, length)) = fence(&body) else {
+            return last;
+        };
+        let mut closed = false;
+        for line in lines {
+            let Some(rest) = unprefixed(line, head) else {
+                return last;
             };
             let rest = rest.trim_end();
             let closing = rest.trim_start_matches(' ');
             body.push('\n');
             body.push_str(rest);
-            if closing.len() >= length
+            closed = closing.len() >= length
                 && rest.len() - closing.len() <= 3
-                && closing.bytes().all(|b| b == mark)
-            {
-                if math && body.len() <= MAX_FORMULA {
-                    self.block(at + prefix..end, head, &body);
-                }
-                return end + 1;
-            }
-            line = end + 1;
+                && closing.bytes().all(|b| b == mark);
         }
-        self.text.len()
+        if closed && body.len() <= MAX_FORMULA {
+            self.block(at + prefix..last, head, &body);
+        }
+        last
     }
 
     /// The display formula on lines of its own that starts at `at`: where the
@@ -385,9 +566,20 @@ impl Scan<'_> {
     fn inline(&mut self, range: Range<usize>, nesting: u8) {
         let mut at = range.start;
         while at < range.end && self.pay() {
+            if let Some(protected) = self.protected_at(at) {
+                let (kind, part) = (protected.kind, protected.range.clone());
+                if kind == Kind::Image && part.start == at {
+                    self.escape_alt(part.clone());
+                }
+                at = part.end;
+                continue;
+            }
             let next = self.bytes.get(at + 1).copied();
             match self.bytes[at] {
-                b'\\' if matches!(next, Some(b'(' | b'[')) => match self.tex_end(at, range.end) {
+                b'\\' if matches!(next, Some(b'(' | b'[')) => match self
+                    .tex_end(at, range.end)
+                    .filter(|&end| !self.blocked(&(at..end)))
+                {
                     Some(end) => {
                         self.formula(at..end);
                         at = end;
@@ -395,7 +587,8 @@ impl Scan<'_> {
                     None => at += 2,
                 },
                 b'\\' => at += 2,
-                b'`' => at = self.code_span(at, range.end),
+                // A code span was jumped over; these backticks are text.
+                b'`' => at += self.run(at, b'`'),
                 b'<' => at = self.angle(at, range.end),
                 b'h' | b'w' if self.is_url(at) => {
                     at += self.text[at..range.end]
@@ -413,7 +606,10 @@ impl Scan<'_> {
                     }
                     None => at += 1,
                 },
-                b'$' => match self.dollar_end(at, range.end) {
+                b'$' => match self
+                    .dollar_end(at, range.end)
+                    .filter(|&end| !self.blocked(&(at..end)))
+                {
                     Some(end) => {
                         self.formula(at..end);
                         at = end;
@@ -433,12 +629,34 @@ impl Scan<'_> {
         self.bytes[at..].iter().take_while(|&&b| b == byte).count()
     }
 
+    /// The views pair a dollar sign in alternative text with one after the
+    /// image, which would take the image apart.
+    fn escape_alt(&mut self, image: Range<usize>) {
+        let (mut depth, mut code, mut at) = (0usize, false, image.start + 1);
+        while at < image.end && self.pay() {
+            match self.bytes[at] {
+                b'\\' => at += 1,
+                b'`' => code = !code,
+                b'[' => depth += 1,
+                b']' if depth <= 1 => return,
+                b']' => depth -= 1,
+                b'$' if !code => self.escape(at),
+                _ => {}
+            }
+            at += 1;
+        }
+    }
+
     fn escape_all(&mut self, range: Range<usize>) {
         let mut at = range.start;
         while at < range.end {
+            if let Some(protected) = self.protected_at(at) {
+                at = protected.range.end;
+                continue;
+            }
             match self.bytes[at] {
                 b'\\' => at += 1,
-                b'$' => self.edits.push((at..at, "\\".into())),
+                b'$' => self.escape(at),
                 _ => {}
             }
             at += 1;
@@ -446,7 +664,13 @@ impl Scan<'_> {
     }
 
     fn formula(&mut self, range: Range<usize>) {
-        let line = self.text[..range.start].rfind('\n').map_or(0, |n| n + 1);
+        let line = self.line_start(range.start);
+        if self.head.0 != line {
+            let head = &self.text[line..self.line_end(line)];
+            let quoted = head.trim_start().starts_with('>');
+            self.head = (line, prefix_len(head), quoted);
+        }
+        let (_, prefix, quoted) = self.head;
         let head = &self.text[line..range.start];
         // The lines of a quote lose their markers.
         let mut source = String::new();
@@ -454,27 +678,28 @@ impl Scan<'_> {
             if ix > 0 {
                 source.push('\n');
             }
-            let quoted = head.trim_start().starts_with('>');
             source.push_str(if ix > 0 && quoted {
-                unprefixed(part, &head[..prefix_len(head)]).unwrap_or(part)
+                unprefixed(part, &head[..prefix.min(head.len())]).unwrap_or(part)
             } else {
                 part
             });
         }
         let display = Formula::new(source.clone()).display;
-        let alone = prefix_len(head) == head.len()
+        let alone = head.len() <= prefix
             && self.text[range.end..self.line_end(range.end)]
-                .trim()
+                .trim_start()
                 .is_empty();
         if display && alone {
             let head = head.to_owned();
+            self.displayed.push(range.clone());
             self.block(range, &head, &source);
             return;
         }
-        // Two formulas must not run into one `$$`.
+        // Two formulas must not run into one `$$`. An empty comment keeps
+        // them apart and puts nothing into the text.
         let touching = (self.edits.last())
             .is_some_and(|(last, with)| last.end == range.start && with.ends_with('$'));
-        let apart = if touching { "\u{200b}" } else { "" };
+        let apart = if touching { "<!---->" } else { "" };
         let with = format!("{apart}${}$", token(&source));
         self.edits.push((range, with));
     }
@@ -565,24 +790,6 @@ impl Scan<'_> {
         false
     }
 
-    /// Past the code span at `at`, or past its backticks when it never ends.
-    fn code_span(&mut self, at: usize, end: usize) -> usize {
-        let size = self.run(at, b'`');
-        let mut i = at + size;
-        while i < end && self.pay() {
-            if self.bytes[i] == b'`' {
-                let run = self.run(i, b'`');
-                if run == size {
-                    return i + run;
-                }
-                i += run;
-            } else {
-                i += 1;
-            }
-        }
-        at + size
-    }
-
     /// Past the HTML tag or `<autolink>` at `at`.
     fn angle(&mut self, at: usize, end: usize) -> usize {
         let opens = (self.bytes.get(at + 1))
@@ -608,15 +815,20 @@ impl Scan<'_> {
     /// The end of the bracket that opens at `at`. Code and formulas inside bind
     /// tighter than the brackets.
     fn bracket_end(&mut self, at: usize, end: usize) -> Option<usize> {
+        // A bracket inside code opens nothing.
+        if self.protected_at(at).is_some() {
+            return None;
+        }
         let mut depth = 0usize;
         let mut i = at;
         while i < end && self.pay() {
+            // Code binds tighter than brackets.
+            if let Some(protected) = self.protected_at(i) {
+                i = protected.range.end;
+                continue;
+            }
             match self.bytes[i] {
                 b'\\' => i += 1,
-                b'`' => {
-                    i = self.code_span(i, end);
-                    continue;
-                }
                 b'$' => {
                     // `$[0,1)$`; the check for links would start over.
                     if let Some(after) = self.plain_dollar_end(i, end) {
@@ -691,18 +903,18 @@ impl Scan<'_> {
         })
     }
 
-    fn defined(&self, name: Range<usize>) -> Option<String> {
+    fn defined(&self, name: Range<usize>) -> Option<Rc<str>> {
         if self.definitions.is_empty() || name.len() > 999 {
             return None;
         }
-        let name = self.text[name].to_lowercase();
-        (self.definitions.iter())
-            .find(|(known, _)| *known == name)
-            .map(|(_, url)| url.clone())
+        // As the parser read it: without dollar signs.
+        let words: Vec<&str> = self.text[name].split_whitespace().collect();
+        let name = words.join(" ").replace('$', "x").to_lowercase();
+        self.definitions.get(&name).cloned()
     }
 
     /// The URL from `at` to the `)` that ends it, and where the link ends.
-    fn destination(&mut self, at: usize, end: usize) -> Option<(String, usize)> {
+    fn destination(&mut self, at: usize, end: usize) -> Option<(Rc<str>, usize)> {
         let angled = self.bytes.get(at) == Some(&b'<');
         let (mut depth, mut i, mut url_end) = (0usize, at, None);
         while i < end && self.pay() {
@@ -717,7 +929,7 @@ impl Scan<'_> {
                             Some(close) => self.text.get(at + 1..close)?,
                             None => self.text.get(at..i)?.split(' ').next()?,
                         };
-                        return Some((url.to_owned(), i + 1));
+                        return Some((url.into(), i + 1));
                     }
                     depth -= 1;
                 }
@@ -729,23 +941,25 @@ impl Scan<'_> {
     }
 
     /// A label that spells the file it links to: `[routes/$id.ts](…)`.
-    fn literal_label(&self, link: &Link) -> bool {
+    fn literal_label(&mut self, link: &Link) -> bool {
         let label = &self.text[link.label.clone()];
-        if !label.contains('$') || link.url.contains("://") {
+        if !label.contains('$') || link.url.len() > MAX_TARGET || link.url.contains("://") {
             return false;
         }
-        let url = percent_decoded(&link.url);
+        self.budget = self.budget.saturating_sub(link.url.len());
+        // A definition's address was read without dollar signs.
+        let url = percent_decoded(&link.url).replace('$', "x");
         // Without `:12` or `#L12`.
         let path = url.split('#').next().unwrap_or_default();
         let path = path.trim_end_matches(|c: char| c.is_ascii_digit() || c == ':');
-        let label = unescaped(label);
+        let label = unescaped(label).replace('$', "x");
         path.ends_with(&label) || url.ends_with(&label)
     }
 }
 
 struct Link {
     label: Range<usize>,
-    url: String,
+    url: Rc<str>,
     end: usize,
 }
 
@@ -788,8 +1002,11 @@ fn unescaped(label: &str) -> String {
             continue;
         }
         if c == '&'
-            && let Some((number, after)) =
-                rest.strip_prefix('#').and_then(|rest| rest.split_once(';'))
+            && let Some((number, after)) = rest.strip_prefix('#').and_then(|rest| {
+                // A number has few digits; do not look further for its end.
+                let end = rest.bytes().take(8).position(|b| b == b';')?;
+                Some((&rest[..end], &rest[end + 1..]))
+            })
             && let Some(decoded) = number.parse().ok().and_then(char::from_u32)
         {
             out.push(decoded);
@@ -890,8 +1107,8 @@ mod tests {
             "Pay $5\n$10, or $5\r\n$10.",
         ] {
             is(prose, &[]);
-            // Only escapes were added, which Markdown shows as written.
-            assert_eq!(hide(prose).replace("\\$", "$"), prose);
+            // Only entities were added, which Markdown shows as written.
+            assert_eq!(hide(prose).replace(DOLLAR, "$"), prose);
         }
         is("Line\nthen $5 and $x$.", &[(INLINE, "x")]);
     }
@@ -1003,6 +1220,198 @@ mod tests {
     }
 
     #[test]
+    fn code_html_and_images_keep_their_bytes() {
+        for markdown in [
+            "- item\n\n      echo $HOME $x$\n",
+            "1. a\n\n       cost=$x$\n",
+            "> - a\n>\n>       $x$ \\(y\\)\n",
+            "<pre>\n$x$\necho $HOME\n</pre>",
+            "<details>\n<summary>s</summary>\n$x$ and $PATH\n</details>",
+            "![$x$](a.png)",
+            "![a $HOME][r]\n\n[r]: a.png",
+            "text <span title=\"$x$\">t</span>",
+            "`$x$` `` \\(y\\) ``",
+            "``` text\n$x$\n```",
+            "- ```sh\n  echo $A$\n  ```",
+            "> ```\n> $x$\n> ```",
+        ] {
+            assert_eq!(hide(markdown), markdown, "{markdown:?}");
+        }
+        // Around them, formulas still are.
+        is("<pre>\n$a$\n</pre>\n\n$x$", &[(INLINE, "x")]);
+        is("<span>$x$</span>", &[(INLINE, "x")]);
+        is("![$a$](a.png) $x$", &[(INLINE, "x")]);
+    }
+
+    /// The parser reads blank lines, indentation and tags in a display block
+    /// as Markdown; the block is math all the same.
+    #[test]
+    fn a_display_block_is_math_whatever_the_parser_sees_in_it() {
+        for (body, tex) in [
+            ("a\n\nb", "a\n\nb"),
+            ("a\n\n    b", "a\n\n    b"),
+            ("a <b> c", "a <b> c"),
+            ("<div>", "<div>"),
+            ("`a", "`a"),
+            ("```", "```"),
+        ] {
+            for (open, close) in [("$$", "$$"), ("\\[", "\\]")] {
+                let text = format!("{open}\n{body}\n{close}\nthen $y$\n\n`$z$`");
+                is(&text, &[(DISPLAY, tex), (INLINE, "y")]);
+                assert!(hide(&text).ends_with("\n\n`$z$`"), "{text:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn touching_formulas_put_nothing_between_them() {
+        let hidden = hide("\\(x\\)\\(y\\)");
+        assert!(
+            !hidden.contains('\u{200b}') && hidden.contains("$<!---->$"),
+            "{hidden}"
+        );
+    }
+
+    /// The bytes of each code, HTML and image node, in order.
+    fn nodes(text: &str, math: bool) -> Vec<String> {
+        let mut options = markdown::ParseOptions::gfm();
+        options.constructs.math_text = math;
+        options.constructs.math_flow = math;
+        let tree = markdown::to_mdast(text, &options).unwrap();
+        let mut found = Vec::new();
+        let mut stack = vec![&tree];
+        while let Some(node) = stack.pop() {
+            let kind = match node {
+                Node::Code(n) if n.lang.as_deref() != Some("math") => "code",
+                Node::InlineCode(_) => "inline code",
+                Node::Html(n) if n.value != "<!---->" => "html",
+                Node::Image(_) | Node::ImageReference(_) => "image",
+                _ => "",
+            };
+            if let (false, Some(position)) = (kind.is_empty(), node.position()) {
+                let range = position.start.offset..position.end.offset;
+                // An unclosed block may or may not count its last line break.
+                found.push(format!("{kind}: {}", text[range].trim_end_matches('\n')));
+            }
+            stack.extend(node.children().into_iter().flatten().rev());
+        }
+        found
+    }
+
+    /// Compares the text the views get with the text as written, in which what
+    /// a formula replaces is plain letters: whatever is in a formula is math.
+    fn keeps_nodes(text: &str) {
+        // The parser panics on a few texts, which then show as plain text.
+        let parsed =
+            |text: &str| [false, true].map(|math| catch_unwind(|| drop(nodes(text, math))).is_ok());
+        if parsed(text) != [true, true] || parsed(&hide(text)) != [true, true] {
+            return;
+        }
+        let mut written = text.to_owned();
+        for (range, with) in edits(text).unwrap_or_default().into_iter().rev() {
+            if with.starts_with("$$\n") {
+                // A display block is a closed block to the views.
+                let mut bytes = std::mem::take(&mut written).into_bytes();
+                close_block(&mut bytes, text, range);
+                written = String::from_utf8(bytes).unwrap();
+            } else if with == DOLLAR || with == "\\" {
+                written.replace_range(range, &with);
+            } else {
+                // A formula is plain letters, on the lines it was on.
+                let plain: String = (text[range.clone()].chars())
+                    .map(|c| {
+                        if matches!(c, '\n' | '\r' | '>') {
+                            c
+                        } else {
+                            'x'
+                        }
+                    })
+                    .collect();
+                written.replace_range(range, &plain);
+            }
+        }
+        let hidden = hide(text);
+        let what = format!("{text:?} became {hidden:?}");
+        // A formula binds tighter than brackets, so what is around it can
+        // become an image only once it is read as a formula.
+        if nodes(&hidden, true)
+            .iter()
+            .any(|node| node.starts_with("image") && node.contains('\u{e000}'))
+        {
+            return;
+        }
+        // Unchanged text shows as it does with the setting off.
+        if hidden == text {
+            return;
+        }
+        // What the views read, against CommonMark's reading of the text.
+        let letters = |nodes: Vec<String>| {
+            (nodes.into_iter())
+                .map(|node| {
+                    node.replace(DOLLAR, "x")
+                        .replace('$', "x")
+                        .replace('\\', "")
+                })
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            letters(nodes(&hidden, true)),
+            letters(nodes(&written.replace('$', "x"), false)),
+            "{what}"
+        );
+        // No code, tag or image got an entity or a formula put into it.
+        for node in nodes(&hidden, true) {
+            let (kind, slice) = node.split_once(": ").unwrap();
+            let slice = match kind {
+                "image" => slice.replace(DOLLAR, "$"),
+                _ => slice.to_owned(),
+            };
+            // Display blocks are written anew, with their quotes' markers.
+            if !hidden.contains('\u{e000}') {
+                assert!(text.contains(&slice), "{what}: {node}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_hidden_text_has_the_code_html_and_images_of_the_written_one() {
+        for text in [
+            "![$    #](u) text $$ more",
+            "![$a](u) $x$",
+            "$a `$` b$ `$x$`",
+            "$x$ ![$y$](u) `$z$`",
+            "a $<b>$ <i>$c$</i>",
+            "$$\n<pre>\n$$\n\n<pre>\n$x$\n</pre>",
+            "$$x^2\n+y^2$$\n\n`$a$`\n\n    $b$",
+            "- $$\n  x\n  $$\n\n      $y$",
+            "> ```math\n> a\n> ```\n> `$b$`",
+            "[$a$](<u `x`>) `$b$`",
+            "\u{feff}`$a$` $b$",
+            "\t$a$\r\n\r\n\t$b$\r\n$c$ `$d$`",
+        ] {
+            keeps_nodes(text);
+        }
+        let pieces = [
+            "$", "$$", "\\(", "\\)", "\\[", "\\]", "`", "```", "~~~", "math", "    ", "  ", "- ",
+            "1. ", "> ", "<pre>", "</pre>", "<b>", "![", "[", "](", ")", "\n", "\n\n", "x", " ",
+            "\\", "|", "#", "é",
+        ];
+        let mut seed = 0x2545_f491_4f6c_dd1d_u64;
+        let mut random = |below: usize| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed % below as u64) as usize
+        };
+        for _ in 0..30_000 {
+            let text: String = (0..1 + random(24))
+                .map(|_| pieces[random(pieces.len())])
+                .collect();
+            keeps_nodes(&text);
+        }
+    }
+
+    #[test]
     fn hostile_text_ends_soon_and_stays_whole() {
         let started = std::time::Instant::now();
         for piece in [
@@ -1031,7 +1440,42 @@ mod tests {
             let hidden = hide(&text);
             assert!(hidden.len() <= 8 * text.len(), "{piece:?}");
         }
+        // What once made the work quadratic: at full size, and small enough
+        // for the parser to be asked.
+        let size = 250_000;
+        let labels = |n: usize| format!("[{}](u) $a$", "&#".repeat(n));
+        let links = |n: usize| format!("{}\n\n[a]: /{}", "[a] $ ".repeat(n), "u$".repeat(90_000));
+        for text in [
+            "$x$ ".repeat(size / 4),
+            "$$x$$ ".repeat(size / 6),
+            " ".repeat(size / 2) + &"$$a$$ ".repeat(size / 12),
+            "$x$".repeat(100) + &" ".repeat(size),
+            labels(size / 2),
+            labels(5_000),
+            links(size / 8),
+            links(3_000),
+            "- ".repeat(size / 2) + "$x$",
+            "> ".repeat(size / 2) + "$x$",
+            "[$".repeat(5_000),
+        ] {
+            let hidden = hide(&text);
+            assert!(hidden.len() <= 8 * text.len(), "{text:.40}");
+        }
         assert!(started.elapsed() < std::time::Duration::from_secs(20));
+        // Ten times over one long line of formulas: each formula used to search
+        // back and ahead for the ends of its line, which took 12 s here.
+        let line = "$x$ ".repeat(size / 4);
+        let started = std::time::Instant::now();
+        for _ in 0..10 {
+            hide(&line);
+        }
+        assert!(started.elapsed() < std::time::Duration::from_secs(8));
+        // Far past what `hide` takes, so that looking ahead for a `;` from each
+        // `&#` would not end.
+        let entities = "&#".repeat(2_000_000);
+        let started = std::time::Instant::now();
+        assert_eq!(unescaped(&entities).len(), entities.len());
+        assert!(started.elapsed() < std::time::Duration::from_secs(8));
         let long = format!("${}$", "x".repeat(MAX_FORMULA));
         is(&long, &[]);
         assert!(matches!(hide(&"$x$ ".repeat(MAX_SOURCE)), Cow::Borrowed(_)));

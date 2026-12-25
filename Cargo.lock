@@ -8224,6 +8224,7 @@ dependencies = [
  "async-channel",
  "jiff 1.1.1",
  "log",
+ "markdown",
  "rusqlite",
  "rustix",
  "security-framework",
