@@ -74,6 +74,7 @@ mod licenses;
 mod limit_sources;
 mod limits;
 mod linked;
+pub mod markdown_depth;
 pub mod math;
 mod mcp_config;
 mod mcp_import;

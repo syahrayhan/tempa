@@ -29,6 +29,9 @@ rusqlite = { version = "0.43", features = ["bundled"] }
 uuid.workspace = true
 # The parser of the Markdown views, which says what in a reply is code or HTML.
 markdown = "1.0.0"
+# Its HTML parser, at its versions, to count how deep an HTML block goes.
+html5ever = "0.27"
+markup5ever_rcdom = "0.3"
 
 [target.'cfg(unix)'.dependencies]
 rustix = { version = "1", features = ["fs", "net", "process"] }

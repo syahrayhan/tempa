@@ -301,6 +301,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A message going to several models can no longer be sent a second time, and closing or quitting asks first while it is on its way.
 - A resume that cannot start after a usage limit is offered again, and its queued follow-ups keep waiting.
 - Undoing an archive brings back the chat's queued follow-ups.
+- A reply, issue, pull request or file with Markdown nested some hundred levels deep no longer closes Perihelion; it shows as one code block.
 
 ## [0.1.0]
 
