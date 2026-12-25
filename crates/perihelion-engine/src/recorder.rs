@@ -336,6 +336,7 @@ impl TurnRecorder {
             | AgentEvent::CommandsUpdated { .. }
             | AgentEvent::PromptSuggested { .. }
             | AgentEvent::ConfigOptionsUpdated { .. }
+            | AgentEvent::ConfigOptionAnswered { .. }
             | AgentEvent::ModeUpdated { .. }
             | AgentEvent::AuthRequired { .. }
             | AgentEvent::Authenticated { .. } => {}

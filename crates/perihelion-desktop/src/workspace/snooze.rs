@@ -324,13 +324,34 @@ mod tests {
                 view.open_snooze_dialog(ids[0].clone(), window, cx)
             });
             window.render_frame(app);
+            window.click("snooze-indefinitely", app);
+            window.render_frame(app);
+            let settings = &owner.read(app).settings;
+            assert_eq!(settings.snoozed_threads, [ids[0].to_string()]);
+            assert_eq!(settings.snooze_marks[ids[0].as_str()].until, None);
+            owner.update(app, |view, cx| view.snooze_thread(&ids[0], Some(1), cx));
+        })
+        .unwrap();
+        cx.executor().advance_clock(WAKE_CHECK * 2);
+        cx.run_until_parked();
+        cx.update(|app| assert!(owner.read(app).settings.snoozed_threads.is_empty()));
+    }
+
+    #[gpui_kit::test]
+    fn enter_on_a_bad_custom_time_keeps_the_dialog(cx: &mut TestAppContext) {
+        let (owner, window, ids, _dirs) = window_with_chats(cx, &["One"]);
+        cx.update_window(window, |_, window, app| {
+            owner.update(app, |view, cx| {
+                view.open_snooze_dialog(ids[0].clone(), window, cx)
+            });
+            window.render_frame(app);
             // The field sits left of its button.
             let button = window.find("snooze-custom").bounds();
             let field = gpui_kit::point(button.left() - px(60.), button.center().y);
             window.drag(field, field, app);
         })
         .unwrap();
-        // Whether the dialog is still open after these keys.
+        // Whether the dialog is still open after these keys, and the chat snoozed.
         let mut press = |keys: &[&str]| {
             for key in keys {
                 cx.update_window(window, |_, window, app| {
@@ -340,11 +361,15 @@ mod tests {
                 .unwrap();
                 cx.run_until_parked();
             }
-            cx.update_window(window, |_, window, app| window.has_active_dialog(app))
-                .unwrap()
+            cx.update_window(window, |_, window, app| {
+                let snoozed = !owner.read(app).settings.snoozed_threads.is_empty();
+                (window.has_active_dialog(app), snoozed)
+            })
+            .unwrap()
         };
-        assert!(press(&["n", "o", "enter"]));
-        assert!(!press(&["backspace", "backspace", "4", "5", "m", "enter"]));
+        assert_eq!(press(&["n", "o", "enter"]), (true, false));
+        let good = press(&["backspace", "backspace", "4", "5", "m", "enter"]);
+        assert_eq!(good, (false, true));
         owner.read_with(cx, |view, _| {
             let mark = &view.settings.snooze_marks[ids[0].as_str()];
             assert!(mark.until.is_some());

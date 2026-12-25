@@ -8,9 +8,11 @@ mod change_tree;
 mod code_colors;
 pub mod command_palette;
 pub mod device_view;
+mod dock_badge;
 pub mod file_clipboard;
 mod file_explorer;
 mod keybindings;
+mod later;
 mod links;
 mod math;
 mod mermaid;
@@ -27,9 +29,11 @@ pub mod terminal_view;
 pub mod theme;
 pub mod updates;
 pub mod voice;
+pub mod window_place;
 mod working_copy;
 pub mod workspace;
 mod writer;
+pub mod zoom;
 
 /// Posts from Perihelion itself on macOS so Notification Center can use the app
 /// bundle's `CFBundleIconFile` as the sender icon; never route through a helper.

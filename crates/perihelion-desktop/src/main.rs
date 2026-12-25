@@ -4,13 +4,11 @@ use std::io::IsTerminal as _;
 use std::path::{Path, PathBuf};
 
 use gpui_kit::component::{ThemeMode, TitleBar};
-use gpui_kit::{
-    App, AppContext as _, TaskExt as _, TitlebarOptions, WindowBounds, WindowOptions, px, size,
-};
+use gpui_kit::{App, AppContext as _, TitlebarOptions, WindowOptions, px, size};
 use perihelion_desktop::workspace::{self, Workspace};
 use perihelion_engine::Engine;
 
-use perihelion_desktop::motion_preference;
+use perihelion_desktop::{motion_preference, window_place};
 
 /// The folders [`default_data_dir`] chooses from: today's, and the one from when the app was
 /// called Tempa.
@@ -194,6 +192,14 @@ fn main() {
     };
 
     let app = gpui_kit::application().with_assets(gpui_kit::assets::AllAssets);
+    // Web pages dropped on the Dock icon or chosen with "Open With". macOS sends them before
+    // there is a window, so they wait in a channel.
+    let (opened, pages) = async_channel::unbounded();
+    app.on_open_urls(move |urls| {
+        if let Some(page) = workspace::opened_page(&urls) {
+            let _ = opened.try_send(page);
+        }
+    });
     // Closing the window leaves Perihelion running, as Mac apps do; clicking the
     // Dock icon then opens it again.
     app.on_reopen({
@@ -238,15 +244,30 @@ fn main() {
             settings.mono_font_size,
             cx,
         );
-        open_main_window(engine, data_dir, cx);
+        perihelion_desktop::zoom::install(&engine, cx);
+        open_main_window(engine.clone(), data_dir.clone(), cx);
+        cx.spawn(async move |cx| {
+            while let Ok(page) = pages.recv().await {
+                cx.update(|cx| {
+                    if workspace::show_opened_page(page, cx) {
+                        open_main_window(engine.clone(), data_dir.clone(), cx);
+                    }
+                });
+            }
+        })
+        .detach();
     });
 }
 
 /// Opens Perihelion's window and brings the app to the front.
 fn open_main_window(engine: Engine, data_dir: PathBuf, cx: &mut App) {
+    workspace::opening_window(cx);
+    let (display_id, window_bounds) = window_place::restore(&engine, cx);
+    let (width, height) = window_place::SMALLEST;
     let options = WindowOptions {
-        window_bounds: Some(WindowBounds::centered(None, size(px(1240.), px(800.)), cx)),
-        window_min_size: Some(size(px(820.), px(520.))),
+        window_bounds: Some(window_bounds),
+        display_id,
+        window_min_size: Some(size(px(width), px(height))),
         app_id: Some("io.github.syahrayhan.perihelion".into()),
         titlebar: Some(TitlebarOptions {
             traffic_light_position: Some(workspace::traffic_light_position()),
@@ -254,10 +275,23 @@ fn open_main_window(engine: Engine, data_dir: PathBuf, cx: &mut App) {
         }),
         ..TitleBar::window_options()
     };
-    gpui_kit::open_window(options, cx, move |window, cx| {
-        cx.new(|cx| Workspace::at_home(engine, data_dir, window, cx))
+    let opening = gpui_kit::open_window(options, cx, move |window, cx| {
+        cx.new(|cx| {
+            window_place::keep(engine.clone(), window, cx);
+            Workspace::at_home(engine, data_dir, window, cx)
+        })
+    });
+    cx.spawn(async move |cx| {
+        let opened = opening.await;
+        cx.update(|cx| match opened {
+            Ok((window, view)) => workspace::take_opened_pages(window, &view, cx),
+            Err(error) => {
+                log::error!("couldn't open the window: {error:#}");
+                workspace::opening_failed(cx);
+            }
+        });
     })
-    .detach_and_log_err(cx);
+    .detach();
     cx.activate(true);
 }
 

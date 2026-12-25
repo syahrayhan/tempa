@@ -893,6 +893,14 @@ fn set_model_updates_the_config_options() {
     let mut h = Harness::start();
     let session = h.new_session_after_init();
     h.conn.set_model(&session, "demo-pro").unwrap();
+    // This agent answers first and reports the options after.
+    let answered = AgentEvent::ConfigOptionAnswered {
+        session_id: session.clone(),
+        config_id: "model".into(),
+        value: "demo-pro".into(),
+        ok: true,
+    };
+    assert_eq!(h.next_event(), answered);
     match h.next_event() {
         AgentEvent::ConfigOptionsUpdated {
             session_id,
@@ -955,10 +963,25 @@ fn set_config_option_returns_the_updated_options() {
         }
         other => panic!("expected ConfigOptionsUpdated, got {other:?}"),
     }
+    let answered = AgentEvent::ConfigOptionAnswered {
+        session_id: session.clone(),
+        config_id: "thought_level".into(),
+        value: "high".into(),
+        ok: true,
+    };
+    assert_eq!(h.next_event(), answered);
     h.conn
         .set_config_option(&session, "thought_level", "bogus")
         .unwrap();
     assert!(matches!(h.next_event(), AgentEvent::Error { .. }));
+    // A refusal is an answer too: what waits for it must not wait for ever.
+    let refused = AgentEvent::ConfigOptionAnswered {
+        session_id: session,
+        config_id: "thought_level".into(),
+        value: "bogus".into(),
+        ok: false,
+    };
+    assert_eq!(h.next_event(), refused);
 }
 
 #[test]
