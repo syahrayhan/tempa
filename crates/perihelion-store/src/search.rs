@@ -14,8 +14,9 @@ const MATCHING: &str = "FROM items_fts
        AND (r.status IS NULL OR r.status != 'rolled_back')";
 /// How many of the newest matches are ranked: a word that is everywhere would
 /// otherwise hold the database for a second.
-// shortcut: a chat whose only match is older than these is missed; read on a
-// connection of its own when histories get that long.
+// shortcut: a chat whose only match is older than these is missed, also with a
+// filter on a quiet project; read on a connection of its own when histories
+// get that long.
 const RANKED: usize = 20_000;
 const SNIPPET: &str = "snippet(items_fts, 0, '<mark>', '</mark>', '…', 16)";
 
