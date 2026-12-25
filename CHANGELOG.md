@@ -8,6 +8,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- Connect Linear and Jira Cloud accounts in Settings → Source control, and choose the teams or projects each project shows. Keys are kept in the system keychain only.
+- Issues of Linear and Jira appear beside those of GitHub and GitLab: search, open, comment, edit and change their state.
+- Start a chat from a Linear or Jira issue, or link one to a chat by pasting its address.
 - Settings → Scheduled tasks: run a prompt once, every few minutes or hours, or on chosen days and times, in a new chat or an existing one, with its own agent, model and permissions. "Run now" starts one at once, and every task keeps its last 50 runs with their results.
 - "Runs" lists what every scheduled task did, with the ones that wait for an answer first.
 - A scheduled run with nothing to report and no changed files settles its chat without an alert.
