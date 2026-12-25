@@ -52,7 +52,7 @@ use tempa_engine::{
 use tempa_git::{BranchInfo, FileChange, PullRequestInfo};
 
 use crate::browser_view::BrowserView;
-use crate::command_palette::{CommandPaletteView, PaletteEvent};
+use crate::command_palette::{CommandPaletteView, PaletteContext, PaletteEvent, SearchMode};
 use crate::device_view::{DeviceEvent, DeviceView};
 use crate::file_explorer::{FileExplorerEvent, FileExplorerView};
 use crate::notifications::NoticeKind;
@@ -74,7 +74,7 @@ pub(crate) use shortcuts::{
     JumpThread5, JumpThread6, JumpThread7, JumpThread8, JumpThread9, NavigateBack, NavigateForward,
     NextThread, OpenUsage, PreviousThread, ReopenClosedPanel, StopTurn, UndoThreadAction,
 };
-pub(crate) use util::{local_clock, short_path};
+pub(crate) use util::{age, local_clock, short_path};
 
 gpui_kit::actions!(
     tempa,
@@ -86,6 +86,8 @@ gpui_kit::actions!(
         ToggleAppearance,
         ToggleFileExplorer,
         OpenCommandPalette,
+        OpenFilePicker,
+        OpenProjectSearch,
         OpenThreadFind,
         OpenRootThreadFind,
         OpenSettings,
@@ -710,11 +712,13 @@ mod identity;
 pub(crate) use identity::{account_accent, provider_mark};
 mod import;
 mod inline_media;
+pub(crate) use identity::project_tile;
 pub(crate) use inline_media::assistant_markdown;
 mod interrupted;
 mod keep_awake;
 mod markers;
 mod mentions;
+pub(crate) use mentions::rank_paths_by_words;
 mod merged;
 mod missing_folder;
 mod move_project;
@@ -1483,6 +1487,11 @@ impl Workspace {
             self.visited_after.clear();
         }
         self.runtime_mode = self.engine.chat_runtime_mode(&view.thread.id);
+        // Or the same one in another folder.
+        let other_chat = self
+            .open
+            .as_ref()
+            .is_none_or(|open| open.thread.id != view.thread.id || open.workdir != workdir);
         self.open = Some(OpenThread {
             thread: view.thread,
             project: view.project,
@@ -1515,6 +1524,11 @@ impl Workspace {
         self.panel = Panel::Chat;
         self.review = None;
         self.pr_view = None;
+        // The palette lists the chat and the folder it was opened over, so it
+        // goes with them.
+        if other_chat && self.palette.take().is_some() {
+            self.focus_content(window, cx);
+        }
         self.memories.clear();
         self.editing_memory = None;
         self.renaming_thread = None;
