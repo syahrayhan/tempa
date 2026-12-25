@@ -265,17 +265,17 @@ impl Facts {
         });
         let projects =
             (using(group, self).iter().map(|thread| &thread.project_id)).chain(of_repositories);
+        let off = CleanupRules {
+            keep_when: settings.cleanup.keep_when,
+            ..CleanupRules::default()
+        };
         let mut strictest: Option<CleanupRules> = None;
         for project in projects {
             let rules = match self.overrides.get(project) {
                 None => &settings.cleanup,
                 Some(ProjectCleanup::Custom(rules)) => rules,
-                Some(ProjectCleanup::Off) => {
-                    return CleanupRules {
-                        keep_when: settings.cleanup.keep_when,
-                        ..CleanupRules::default()
-                    };
-                }
+                // "Remove unused" still asks what the others keep.
+                Some(ProjectCleanup::Off) => &off,
             };
             strictest = Some(strictest.map_or(*rules, |other| other.stricter(rules)));
         }
@@ -664,9 +664,13 @@ impl Engine {
                 belongs(&repo.root_path);
             }
             // Unreadable defaults say nothing is known about its rules: keep.
+            let unknown = ProjectCleanup::Custom(CleanupRules {
+                keep_when: KeepWhen::AnyLocalFiles,
+                ..CleanupRules::default()
+            });
             if let Some(own) = self
                 .project_defaults(&project.id)
-                .map_or(Some(ProjectCleanup::Off), |d| d.cleanup)
+                .map_or(Some(unknown), |d| d.cleanup)
             {
                 overrides.insert(project.id.clone(), own);
             }

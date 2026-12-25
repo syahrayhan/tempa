@@ -449,6 +449,41 @@ fn a_repository_two_projects_share_takes_the_stricter_cleanup() {
     assert!(!clean.exists());
 }
 
+#[test]
+fn a_project_without_cleanup_does_not_weaken_what_another_one_keeps() {
+    let fx = Fixture::new();
+    std::fs::write(fx.project_dir.join(".gitignore"), ".env\n").unwrap();
+    git(&fx.project_dir, &["add", ".gitignore"]);
+    git(&fx.project_dir, &["commit", "-qm", "ignore"]);
+    let sub = fx.project_dir.join("sub");
+    std::fs::create_dir_all(&sub).unwrap();
+    let inside = fx.engine.add_project(&sub).unwrap();
+    let own = |id, cleanup| {
+        let defaults = ProjectDefaults {
+            cleanup: Some(cleanup),
+            ..Default::default()
+        };
+        fx.engine.save_project_defaults(id, &defaults).unwrap();
+    };
+    let keep_all = CleanupRules {
+        keep_when: KeepWhen::AnyLocalFiles,
+        ..Default::default()
+    };
+    own(&fx.project.id, ProjectCleanup::Custom(keep_all));
+    own(&inside.id, ProjectCleanup::Off);
+    let env = archived(&fx, "Env");
+    std::fs::write(env.join(".env"), "local").unwrap();
+
+    let unused = || {
+        let report = fx.engine.prune_unused_worktrees(&[], now_ms() + LATER);
+        report.unwrap()
+    };
+    assert_eq!(unused().removed, 0);
+    assert!(env.join(".env").exists());
+    own(&fx.project.id, ProjectCleanup::Off);
+    assert_eq!(unused().removed, 1, "both keep what Settings keeps");
+}
+
 #[cfg(unix)]
 #[test]
 fn a_worktree_made_by_hand_where_tempas_was_is_never_removed() {

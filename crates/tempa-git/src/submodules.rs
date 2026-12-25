@@ -176,6 +176,9 @@ fn only_here(repository: &Path, checkout: Option<&Path>) -> Result<Option<&'stat
     if git(&["rev-parse", "--verify", "--quiet", "refs/stash"])?.code == 0 {
         return Ok(Some("A submodule has a stash."));
     }
+    if !repository.join("logs/HEAD").try_exists()? {
+        return Ok(Some("A submodule keeps no record of its earlier commits."));
+    }
     // The reflog too: a commit `git submodule update` left behind, or one of a
     // deleted branch, is in no ref, and its objects go with the repository.
     // `--`: in the git folder `HEAD` is also a file.
@@ -190,7 +193,7 @@ fn only_here(repository: &Path, checkout: Option<&Path>) -> Result<Option<&'stat
         "--",
     ])?;
     if ahead.code != 0 || ahead.text() != "0" {
-        return Ok(Some("A submodule has commits that are not pushed."));
+        return Ok(Some("A submodule has commits that are on no remote."));
     }
     let changed = match checkout {
         Some(dir) => {
@@ -283,7 +286,7 @@ mod tests {
     fn a_submodule_holding_the_only_copy_of_anything_keeps_the_worktree() {
         let tmp = tempfile::tempdir().unwrap();
         let root = project(tmp.path());
-        let cases: [Case; 11] = [
+        let cases: [Case; 12] = [
             ("untracked", |dir| {
                 std::fs::write(dir.join("libs/mid/leaf/note"), "n").unwrap();
             }),
@@ -295,6 +298,15 @@ mod tests {
             }),
             ("left behind", |dir| {
                 let mid = dir.join("libs/mid");
+                git(&mid, &["commit", "-q", "--allow-empty", "-m", "only here"]);
+                git(dir, &["submodule", "update", "-q"]);
+            }),
+            ("no reflog", |dir| {
+                let mid = dir.join("libs/mid");
+                git(&mid, &["config", "core.logAllRefUpdates", "false"]);
+                git(&mid, &["reflog", "delete", "--rewrite", "HEAD@{0}"]);
+                let logs = git_dir(&mid).unwrap().join("logs");
+                std::fs::remove_dir_all(logs).unwrap();
                 git(&mid, &["commit", "-q", "--allow-empty", "-m", "only here"]);
                 git(dir, &["submodule", "update", "-q"]);
             }),
