@@ -26,6 +26,7 @@ use perihelion_engine::{
     vivid_theme_colors,
 };
 
+use super::theme_search::ThemeSearch;
 use super::{
     Group, Look, Sections, SettingsView, card, new_input, read_text, section_with_action,
     setting_row,
@@ -174,10 +175,12 @@ struct Draft {
 
 /// What the Appearance tab keeps between frames.
 pub(super) struct AppearancePanel {
-    themes: Vec<CustomTheme>,
+    pub(super) themes: Vec<CustomTheme>,
     editor: Option<Editor>,
     /// The pasted theme; present while "Add theme" is open.
-    import: Option<Entity<TextareaState>>,
+    pub(super) import: Option<Entity<TextareaState>>,
+    /// The Open VSX search beside it.
+    pub(super) search: Option<ThemeSearch>,
     error: Option<SharedString>,
     fonts: Vec<(FontSlot, FontSelect)>,
     _font_subscriptions: Vec<Subscription>,
@@ -247,6 +250,7 @@ impl AppearancePanel {
             themes: engine.custom_themes().unwrap_or_default(),
             editor: None,
             import: None,
+            search: None,
             error: None,
             fonts,
             _font_subscriptions: subscriptions,
@@ -575,6 +579,8 @@ impl SettingsView {
                 let mut copy = theme.clone();
                 copy.name = unique_theme_name(&format!("{} copy", theme.name), custom).0;
                 copy.id = theme_id_from_name(&copy.name);
+                // A copy is the user's own: an update leaves it alone.
+                copy.collection = None;
                 (None, copy)
             }
             None => {
@@ -640,6 +646,7 @@ impl SettingsView {
         theme::preview(&editor.draft, editor.dark, window, cx);
         self.appearance.editor = Some(editor);
         self.appearance.import = None;
+        self.appearance.search = None;
         self.status = None;
         cx.notify();
     }
@@ -671,8 +678,10 @@ impl SettingsView {
         if let Some(draft) = cx.default_global::<ParkedEditor>().0.take() {
             // "Add theme" may be open next to the editor, with a pasted theme in it.
             let import = self.appearance.import.take();
+            let search = self.appearance.search.take();
             self.open_editor(draft, window, cx);
             self.appearance.import = import;
+            self.appearance.search = search;
         }
     }
 
@@ -805,14 +814,16 @@ impl SettingsView {
             return;
         };
         let title = format!("Remove “{}”?", theme.name);
+        let back = match theme.collection {
+            Some(_) => "You can restore it by installing the extension again.",
+            None => "You can bring it back by importing its JSON file, if you exported it.",
+        };
         let owner = cx.entity().downgrade();
         crate::motion::alert(window, cx, move |alert, _, _| {
             let (owner, id) = (owner.clone(), id.clone());
             alert
                 .title(title.clone())
-                .description(
-                    "You can bring it back by importing its JSON file, if you exported it.",
-                )
+                .description(back)
                 .confirm()
                 .ok_text("Remove theme")
                 .ok_variant(ButtonVariant::Danger)
@@ -887,7 +898,7 @@ impl SettingsView {
         .detach();
     }
 
-    fn toggle_import(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn toggle_import(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.appearance.error = None;
         self.appearance.import = match self.appearance.import {
             Some(_) => None,
@@ -897,6 +908,11 @@ impl SettingsView {
                     .placeholder("Paste a theme file or a VS Code theme (JSON)")
             })),
         };
+        self.appearance.search = self
+            .appearance
+            .import
+            .is_some()
+            .then(|| ThemeSearch::new(window, cx));
         cx.notify();
     }
 
@@ -921,6 +937,7 @@ impl SettingsView {
         let warning = imported.warning.unwrap_or_default();
         self.status = Some(format!("{} added. {now} {warning}", added.name).into());
         self.appearance.import = None;
+        self.appearance.search = None;
         self.appearance.error = None;
         self.apply_themes(window, cx);
         cx.notify();
@@ -1212,7 +1229,21 @@ impl SettingsView {
             v_flex()
                 .p_4()
                 .gap_2()
-                .child(div().text_sm().child("Add theme"))
+                .child(div().text_sm().child("Add a theme"))
+                .children(self.render_theme_search(look, cx))
+                .child(
+                    h_flex()
+                        .gap_3()
+                        .items_center()
+                        .child(div().flex_1().h_px().bg(look.border))
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(look.muted)
+                                .child("OR IMPORT A FILE"),
+                        )
+                        .child(div().flex_1().h_px().bg(look.border)),
+                )
                 .child(div().text_xs().text_color(look.muted).child(
                     "A theme file or a VS Code color theme, up to 256 KB. Importing never \
                      replaces a theme you already have.",

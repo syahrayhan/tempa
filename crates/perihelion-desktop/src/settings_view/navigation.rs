@@ -142,7 +142,7 @@ impl Group {
             Self::Theme => (
                 SettingsTab::Appearance,
                 "Themes",
-                "light dark system mode color scheme appearance theme preset palette custom colour colors accent create import export vs code",
+                "light dark system mode color scheme appearance theme preset palette custom colour colors accent create import export vs code open vsx community search install",
             ),
             Self::Motion => (
                 SettingsTab::Appearance,

@@ -34,6 +34,7 @@ mod scheduled_tasks;
 mod snooze_options;
 mod storage;
 mod tabs;
+mod theme_search;
 mod tool_approvals;
 mod trackers;
 mod unfinished;

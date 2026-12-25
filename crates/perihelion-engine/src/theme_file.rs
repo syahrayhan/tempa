@@ -65,6 +65,9 @@ pub struct CustomTheme {
     pub dark: Option<ThemeColors>,
     pub light_syntax: ThemeSyntax,
     pub dark_syntax: ThemeSyntax,
+    /// The Open VSX extension it was installed from, `open-vsx:namespace.name`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub collection: Option<String>,
 }
 
 impl CustomTheme {
@@ -284,6 +287,7 @@ fn parse_theme_file(value: &Value) -> std::result::Result<CustomTheme, String> {
         dark_syntax: syntax("dark"),
         light: light_colors,
         dark: dark_colors,
+        collection: None,
     })
 }
 
@@ -338,7 +342,7 @@ fn parse_syntax(value: Option<&Value>) -> ThemeSyntax {
 }
 
 /// Comments and trailing commas removed, as VS Code theme files allow them.
-fn strip_jsonc(source: &str) -> String {
+pub(crate) fn strip_jsonc(source: &str) -> String {
     let mut out = String::with_capacity(source.len());
     let mut chars = source.chars().peekable();
     let mut in_string = false;
@@ -466,6 +470,22 @@ impl Engine {
         themes.push(theme.clone());
         self.save_custom_themes(&themes)?;
         Ok(theme)
+    }
+
+    /// Puts an extension's themes where its earlier ones were, replacing them.
+    pub fn install_theme_collection(
+        &self,
+        collection: &str,
+        installed: Vec<CustomTheme>,
+    ) -> Result<()> {
+        let mut themes = self.custom_themes()?;
+        let ours = |theme: &CustomTheme| theme.collection.as_deref() == Some(collection);
+        let at = themes.iter().position(ours).unwrap_or(themes.len());
+        themes.retain(|theme| !ours(theme));
+        themes.retain(|theme| !installed.iter().any(|new| new.id == theme.id));
+        let at = at.min(themes.len());
+        themes.splice(at..at, installed);
+        self.save_custom_themes(&themes)
     }
 
     /// Where the background image of this name is.
