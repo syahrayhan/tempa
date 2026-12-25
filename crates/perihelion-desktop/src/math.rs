@@ -103,7 +103,8 @@ pub(crate) fn shown<'a>(text: &'a str, cx: &App) -> Cow<'a, str> {
         Some(found) => found.clone(),
         None => {
             let view = match shallow(text) {
-                Cow::Borrowed(_) if settings.enabled => hide_shallow(text),
+                // What it let through, not `text`: it can have dropped a mark.
+                Cow::Borrowed(let_through) if settings.enabled => hide_shallow(let_through),
                 view => view,
             };
             let found = match parsed_whole(view) {
@@ -1023,6 +1024,9 @@ mod tests {
             ("<!-- a -->\n\n    ", quotes.clone()),
             ("<div>\n\n```\n", format!("{quotes}\n```")),
             ("```\n", format!("{quotes}\n```")),
+            ("\u{feff}\t```\n", quotes.clone()),
+            ("\u{feff}$$\n", quotes.clone()),
+            ("- a\n  ```\n", format!("  {quotes}\n  ```")),
             ("    a", format!("{}x", "- ".repeat(400))),
             ("[a]: u\n\"", format!("{}\"", "<b>".repeat(400))),
         ] {
@@ -1031,7 +1035,8 @@ mod tests {
         }
         const PARTS: &[&str] = &[
             "a", " ", "    ", "\n", "\n\n", "\"", "[a]: u", "```\n", "~~~\n", "<!--", "-->",
-            "<div>", "</div>", "$$", "\\[", "\\]", "`", "<a x=\"", "\">", "|", "# ",
+            "<div>", "</div>", "$$", "\\[", "\\]", "`", "<a x=\"", "\">", "|", "# ", "\t",
+            "\u{feff}", "- a\n", "  ```\n", "  ", "$$\n",
         ];
         const DEEP: &[&str] = &["> ", "- ", "*a ", "<b>", "<div>", "[^a]: "];
         let mut seed = 0x6c62_272e_07bb_0142_u64;

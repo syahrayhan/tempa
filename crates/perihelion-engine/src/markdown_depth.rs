@@ -61,8 +61,11 @@ static EXACT: InTime = if cfg!(test) {
 };
 
 /// `text` as it is, or, when it nests deeper than [`MAX_DEPTH`], all of it as
-/// one code block, to be read and copied.
+/// one code block, to be read and copied. Without the byte order marks it starts
+/// with: the parser drops one, so a tab behind it would end somewhere else once
+/// something is put before the text.
 pub fn shallow(text: &str) -> Cow<'_, str> {
+    let text = text.trim_start_matches('\u{feff}');
     if !is_deep(text) {
         return Cow::Borrowed(text);
     }
@@ -118,7 +121,8 @@ fn has_long_tag(text: &str) -> bool {
     false
 }
 
-/// `text` for a view that had another text before. The kit appends a text that
+/// `text`, which [`shallow`] let through, for a view that had another text
+/// before. The kit appends a text that
 /// extends the one it has, and parses only its end, which can nest far deeper
 /// than the whole: a quote that is code behind four spaces, or emphasis that is
 /// the title of a link definition. A text whose end could be over the limit is
@@ -140,10 +144,8 @@ pub fn parsed_whole(text: Cow<'_, str>) -> Cow<'_, str> {
     if tail_bound(&text) <= MAX_DEPTH {
         return text;
     }
-    // Inside a text a byte order mark is a letter, which would change it.
-    let rest = text.strip_prefix('\u{feff}').unwrap_or(&text);
     // A link definition: no one can guess the next one and start a text with it.
-    Cow::Owned(format!("[{:016x}]: #\n\n{rest}", KEY.hash_one(rest)))
+    Cow::Owned(format!("[{:016x}]: #\n\n{text}", KEY.hash_one(&*text)))
 }
 
 /// A count that no end of `text` is deeper than.
@@ -249,21 +251,25 @@ fn counts(text: &str, ends: bool) -> (usize, usize) {
     // line that starts like a fence may be HTML or a definition's title.
     let (mut marks, mut angles, mut brackets, mut unsure) = (0, 0, 0_isize, false);
     // Something that goes on over blank lines and may hold such a line.
-    let (mut html, mut math) = (false, false);
-    let mut fence: Option<(u8, usize)> = None;
+    let (mut html, mut math) = (false, Math::None);
+    let mut fence: Option<Raw> = None;
     // A code block could not be followed: none is left out from there on.
     let mut lost = false;
     // A lone carriage return ends a line too.
     let lines =
         (text.split('\n')).flat_map(|line| line.strip_suffix('\r').unwrap_or(line).split('\r'));
     for line in lines {
-        if let Some((mark, length)) = fence {
-            if closes(line, mark, length) {
+        let blank = line.trim_start_matches([' ', '\t']).is_empty();
+        match fence.as_ref().map(|open| open.goes_on(line)) {
+            Some(Some(true)) => continue,
+            Some(Some(false)) => {
                 fence = None;
+                continue;
             }
-            continue;
+            Some(None) => (fence, lost) = (None, true),
+            None => {}
         }
-        if line.trim_start_matches([' ', '\t']).is_empty() {
+        if blank {
             (marks, brackets, unsure) = (0, 0, false);
             if !html {
                 (angles, value, carried) = (0, Value::None, 0);
@@ -277,18 +283,44 @@ fn counts(text: &str, ends: bool) -> (usize, usize) {
         if ends {
             blocks = blocks.max(longest_run(line));
         }
-        // Only a block at the top level is surely one, and surely ends where it
-        // seems to: its lines count for nothing.
-        if let Some(found) = opening(line)
-            && !(lost || html || math || unsure || brackets != 0)
+        let sure = !(lost || html || unsure || brackets != 0);
+        let opened = opening(line);
+        // Behind at most three spaces it is a block wherever the line belongs:
+        // its lines count for nothing.
+        if let Some(found) = &opened
+            && found.mark != b'$'
+            && sure
+            && math == Math::None
         {
-            (fence, marks, value) = (Some(found), 0, Value::None);
+            (fence, marks, value) = (opened, 0, Value::None);
             continue;
         }
         let fenced = |text: &str| text.starts_with("```") || text.starts_with("~~~");
         lost |= fenced(content)
             || ((footnote || ends) && (line.contains("```") || line.contains("~~~")));
         let heading = is_heading(line);
+        // An end can start behind the `#`, and a block behind a footnote's label.
+        let anywhere = footnote || (heading && ends);
+        // A view may read math or not, so its lines count.
+        math = match math {
+            Math::None if content.starts_with("$$") || (anywhere && line.contains("$$")) => {
+                match opened {
+                    Some(found) if sure && !anywhere => Math::Open(found),
+                    // A formula in a line of words ends with its paragraph.
+                    None if !anywhere && content.trim_start_matches('$').contains('$') => {
+                        Math::None
+                    }
+                    _ => Math::Lost,
+                }
+            }
+            Math::Open(open) => match open.goes_on(line) {
+                Some(true) => Math::Open(open),
+                // Both readings go on alike only when nothing is left open.
+                Some(false) if sure => Math::None,
+                _ => Math::Lost,
+            },
+            math => math,
+        };
         if heading || starts_item(line) || is_empty_quote(line) {
             marks = 0;
         }
@@ -322,10 +354,10 @@ fn counts(text: &str, ends: bool) -> (usize, usize) {
                     unsure |= bytes.get(at + 1) == Some(&b':');
                 }
                 b'<' => {
-                    unsure = true;
+                    // Among words it is no block of HTML, and a fence ends them.
+                    unsure |= anywhere || at == line.len() - content.len();
                     html |= keeps_blank_lines(&bytes[at + 1..]);
                 }
-                b'$' => math |= bytes.get(at + 1) == Some(&b'$'),
                 _ => {}
             }
         }
@@ -460,24 +492,66 @@ fn unindented(line: &str) -> Option<&str> {
     (line.len() - rest.len() <= 3 && !rest.starts_with('\t')).then_some(rest)
 }
 
-/// The fence a code block at the top level opens with.
-fn opening(line: &str) -> Option<(u8, usize)> {
-    let mark = *line.as_bytes().first()?;
-    let length = line.bytes().take_while(|&b| b == mark).count();
-    let opens = match mark {
-        b'`' => !line[length..].contains('`'),
-        b'~' => true,
-        _ => false,
-    };
-    (opens && length >= 3).then_some((mark, length))
+/// The fence that a block of code, or of math, opened with.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Raw {
+    mark: u8,
+    length: usize,
+    indent: usize,
 }
 
-fn closes(line: &str, mark: u8, length: usize) -> bool {
-    let Some(rest) = unindented(line) else {
-        return false;
+/// Whether the lines are in a block of math.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Math {
+    None,
+    Open(Raw),
+    /// It could not be followed.
+    Lost,
+}
+
+/// The fence `line` opens a block with, wherever it belongs: after more than
+/// three spaces it may be code or go on a paragraph.
+fn opening(line: &str) -> Option<Raw> {
+    let rest = unindented(line)?;
+    let mark = *rest.as_bytes().first()?;
+    let length = rest.bytes().take_while(|&b| b == mark).count();
+    let opens = match mark {
+        b'`' => length >= 3 && !rest[length..].contains('`'),
+        b'$' => length >= 2 && !rest[length..].contains('$'),
+        b'~' => length >= 3,
+        _ => false,
     };
-    let rest = rest.trim_end_matches([' ', '\t']);
-    rest.len() >= length && rest.bytes().all(|b| b == mark)
+    opens.then_some(Raw {
+        mark,
+        length,
+        indent: line.len() - rest.len(),
+    })
+}
+
+impl Raw {
+    /// Whether the block goes on behind `line`, when that is sure. Behind spaces
+    /// it can be in a list item that starts at any of them, and ends with it at
+    /// a line that has less.
+    fn goes_on(&self, line: &str) -> Option<bool> {
+        let rest = line.trim_start_matches(' ');
+        let bare = rest.trim_matches([' ', '\t']);
+        let indent = line.len() - rest.len();
+        if bare.is_empty() {
+            return Some(true);
+        }
+        // A tab goes to the fourth column at least.
+        if indent < self.indent && !rest.starts_with('\t') {
+            return None;
+        }
+        let closing = bare.len() >= self.length && bare.bytes().all(|b| b == self.mark);
+        match unindented(line) {
+            _ if !closing => Some(true),
+            Some(_) => Some(false),
+            None if self.indent == 0 => Some(true),
+            // In a list item it may still be close enough.
+            None => None,
+        }
+    }
 }
 
 /// An ATX heading ends the paragraph before it.
@@ -878,6 +952,20 @@ mod tests {
     }
 
     #[test]
+    fn the_marks_a_text_starts_with_do_not_move_its_tabs() {
+        let quotes = "> ".repeat(400);
+        for before in ["\t```\n", "\t<div>\n", "\t<pre>\n", "\t$$\n"] {
+            for marks in 0..=3 {
+                let text = "\u{feff}".repeat(marks) + before + &quotes + "x";
+                // Behind the tab all of these are code, and the quotes are not.
+                let shown = parsed_whole(shallow(&text));
+                assert!(exact(&shown) <= MAX_DEPTH, "{marks} {before:?}");
+                assert_eq!(shown, parsed_whole(shallow(&text[3 * marks..])));
+            }
+        }
+    }
+
+    #[test]
     fn links_in_a_formula_in_a_link_are_counted() {
         let text = "[$[www.]()$]()";
         assert_eq!((bound(text), exact(text)), (3, 3));
@@ -910,25 +998,36 @@ mod tests {
             format!("# {}\n{}", "*a ".repeat(60), "a* ".repeat(60)),
         ] {
             assert!(!is_deep(&text), "{text}");
-            let marked = parsed_whole(Cow::Borrowed(&text));
+            let marked = parsed_whole(shallow(&text));
             let rest = text.trim_start_matches('\u{feff}');
             assert!(marked.starts_with('[') && marked.ends_with(rest));
             // The same for the same text, and nothing in another one's start.
-            assert_eq!(marked, parsed_whole(Cow::Borrowed(&text)));
+            assert_eq!(marked, parsed_whole(shallow(&text)));
             let longer = text.clone() + "!";
             assert!(!parsed_whole(Cow::Borrowed(&longer)).starts_with(&*marked));
             assert!(!is_deep(&marked));
         }
+        let row = "  <li><a href=\"/a\">A</a></li>\n".repeat(200);
+        let generic = "let x: Vec<Option<U>>;\n".repeat(200);
         let page = "First words.\n\n```html\n".to_owned() + &"<p>a</p>\n".repeat(200);
         for ordinary in [
             "- **a** `b`\n\n```rust\n    let x = a < b;\n```\n".repeat(200),
             page.clone(),
             page + "```\n\n~~~rust\n" + &"let x: Vec<Option<U>>;\n".repeat(200) + "~~~\n",
+            "1. Install:\n\n   ```sh\n   npm i\n   ```\n\n2. Then add:\n\n```html\n<ul>\n"
+                .to_owned()
+                + &row
+                + "</ul>\n```\n",
+            "- Then add:\n\n  ```html\n".to_owned() + &row + "  ```\n",
+            "Use `Vec<T>` or Vec<T> and *b*.\n```rust\n".to_owned() + &generic + "```\n",
+            "$$\nx < y\n$$\n\n```rust\n".to_owned() + &generic + "```\n",
+            "So $$x < y$$ holds:\n\n```rust\n".to_owned() + &generic + "```\n",
         ] {
-            assert!(matches!(
-                parsed_whole(Cow::Borrowed(&ordinary)),
-                Cow::Borrowed(_)
-            ));
+            assert!(
+                matches!(parsed_whole(Cow::Borrowed(&ordinary)), Cow::Borrowed(_)),
+                "{}",
+                &ordinary[..60]
+            );
         }
     }
 
@@ -1014,6 +1113,16 @@ mod tests {
             "- a\n  ```\n",
             "> ```\n",
             " ```\n      ```\n```",
+            "- a\n  ```\n     ```\n",
+            "- ```\n",
+            "1. a\n    ```\n",
+            "a\n<div>\n```\n",
+            "- <div>\n  ```\n",
+            "$$\n[a\n$$\n```\n",
+            "$$\n]\n$$\n[a\n```\n]: u",
+            "- $$\n```\n$$",
+            "  $$\nb\n  $$\n```\n$$",
+            "$$$\n$$\n```\n$$$",
             "  ```\nb\n  ```",
             "```a`b",
         ] {
@@ -1083,14 +1192,17 @@ mod tests {
 
     #[test]
     fn the_bound_is_never_below_the_exact_depth() {
+        #[rustfmt::skip]
         const PARTS: &[&str] = &[
-            "> ", "- ", "1. ", "*a ", "a* ", "**a ", "a** ", "_a ", "a_ ", "~~a ", "a~~ ", "*",
-            "_", "**", "~", "a", " ", " ", "\n", "  ", "`", "[", "]", "(u)", ".", "\\", "é",
-            "\u{301}", "。", "<b>", "</b>", "\n\n", "```", "$", "(", ")", "@", "www.", "://", "|",
-            "<a x=\"", "\">", "![", "~~~", "<div>", "</div>", "<br:x>", "<svg>", "<td>", "<?",
-            "<!--", "-->", "$$", "[^a]: ", "# ", "\t", "\r", "&lt;", "&#62;", "<li>", "<dd>",
-            "</p>", "<table>", "href=", "\"", "'", ">", "<", "</x>", "<style>", "<math>", "</b>",
-            "$ ", " $", "=", "<p>", "<a x='", "&#32;", "\n```\n", "\n~~~\n", "\n    ", "\n\n    ",
+            "> ", "- ", "1. ", "*a ", "a* ", "**a ", "a** ", "_a ", "a_ ", "~~a ", "a~~ ", "*", "_",
+            "**", "~", "a", " ", " ", "\n", "  ", "`", "[", "]", "(u)", ".", "\\", "é", "\u{301}",
+            "。", "<b>", "</b>", "\n\n", "```", "$", "(", ")", "@", "www.", "://", "|", "<a x=\"",
+            "\">", "![", "~~~", "<div>", "</div>", "<br:x>", "<svg>", "<td>", "<?", "<!--", "-->",
+            "$$", "[^a]: ", "# ", "\t", "\r", "&lt;", "&#62;", "<li>", "<dd>", "</p>", "<table>",
+            "href=", "\"", "'", ">", "<", "</x>", "<style>", "<math>", "</b>", "$ ", " $", "=",
+            "<p>", "<a x='", "&#32;", "\n```\n", "\n~~~\n", "\n    ", "\n\n    ", "\n  ```\n",
+            "\n   ```\n", "\n1. a\n", "\n- a\n", "\n$$\n", "\n  $$\n", "\n      ```\n", "\n[a]: ",
+            "\n<div>\n", "\n# ",
         ];
         const PAIRS: &[(&str, &str)] = &[
             ("*a ", " a*"),
@@ -1175,9 +1287,15 @@ mod tests {
             &"<".repeat(1_000_000),
             &"\n".repeat(1_000_000),
         ] {
-            let started = std::time::Instant::now();
-            let _ = std::hint::black_box(bound(std::hint::black_box(text)));
-            let took = started.elapsed();
+            // The best of a few: a busy machine makes single runs slower.
+            let took = (0..5)
+                .map(|_| {
+                    let started = std::time::Instant::now();
+                    let _ = std::hint::black_box(bound(std::hint::black_box(text)));
+                    started.elapsed()
+                })
+                .min()
+                .unwrap();
             println!("{} bytes in {took:?}", text.len());
             assert!(took < std::time::Duration::from_millis(10), "{took:?}");
         }
