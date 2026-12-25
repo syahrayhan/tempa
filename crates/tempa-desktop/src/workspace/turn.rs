@@ -125,6 +125,8 @@ impl Workspace {
             || self.preparing_open()
             || self.holding_send()
             || !self.check_reply_draft(&draft, cx)
+            || self.still_attaching(cx)
+            || self.refuses_long_message(&draft, cx)
         {
             return false;
         }

@@ -626,6 +626,7 @@ pub struct Workspace {
     mention_loading: Option<PathBuf>,
     suggestion_menu: suggestions::SuggestionMenu,
     stash: stash::StashState,
+    paste: composer_paste::PasteState,
     /// The sent message the up arrow brought back into the composer.
     recalled_prompt: Option<prompt_history::Recalled>,
     /// Threads waiting to continue after a usage limit.
@@ -722,6 +723,7 @@ mod close_guard;
 mod code_block;
 mod compare;
 mod composer_attachments;
+mod composer_paste;
 mod conflicts;
 mod cross_review;
 mod devices;
@@ -1203,6 +1205,7 @@ impl Workspace {
             suggestion_menu: Default::default(),
             recalled_prompt: None,
             stash,
+            paste: Default::default(),
             resumes: HashMap::new(),
             interrupted: HashMap::new(),
             scripts_put_off: HashSet::new(),

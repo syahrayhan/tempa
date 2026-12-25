@@ -146,7 +146,7 @@ impl Workspace {
         if self.stash_menu_row(cx).is_some() {
             return self.close_stash_menu(cx);
         }
-        if self.suggestions_shown(cx) || self.stash.busy {
+        if self.suggestions_shown(cx) || self.stash.busy || self.still_attaching(cx) {
             return;
         }
         let draft = self.current_draft(cx);

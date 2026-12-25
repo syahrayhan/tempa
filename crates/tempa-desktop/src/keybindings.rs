@@ -214,6 +214,13 @@ pub(crate) const SHORTCUTS: &[Shortcut] = &[
     ),
     on(
         Place::Composer,
+        "composer.pasteInline",
+        "Composer: Paste as Text",
+        "mod-shift-v",
+        &PasteInline,
+    ),
+    on(
+        Place::Composer,
         "composer.stash",
         "Composer: Stash Prompt",
         "mod-s",
