@@ -331,6 +331,8 @@ impl Workspace {
             .w_full()
             .max_w(self.chat_max_width())
             .h_full()
+            // In a low window the lines never lie over what is above them.
+            .overflow_hidden()
             .pb(px(LIFT + 16.))
             .px(px(SIDE))
             .flex()
