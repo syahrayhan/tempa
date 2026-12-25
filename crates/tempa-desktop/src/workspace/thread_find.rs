@@ -325,6 +325,52 @@ mod tests {
     }
 
     #[gpui_kit::test]
+    fn find_covers_the_text_of_a_published_page_and_selects_it(cx: &mut gpui_kit::TestAppContext) {
+        let data = tempfile::tempdir().unwrap();
+        let root = tempfile::tempdir().unwrap();
+        let engine = Engine::in_memory(data.path()).unwrap();
+        let project = engine.add_project(root.path()).unwrap();
+        let chat = engine
+            .create_thread(&project.id, "Visual", Isolation::ProjectRoot)
+            .unwrap();
+        cache_agents_for_test(&engine);
+        let prompt = item(&chat.id, ItemKind::UserMessage, "Chart it".into(), 1);
+        let mut page = item(
+            &chat.id,
+            ItemKind::AssistantMessage,
+            "Visual: Sales\nQuarterly revenue by region".into(),
+            2,
+        );
+        page.detail = Some(serde_json::json!({"html_render": {"title": "Sales", "height": 120}}));
+        for entry in [&prompt, &page] {
+            engine.store().insert_item(entry).unwrap();
+        }
+        cx.update(|app| {
+            gpui_kit::init(app);
+            super::super::init(app);
+            app.set_reduce_motion(true);
+        });
+        let mut view = None;
+        let handle = cx.open_window(gpui_kit::size(px(800.), px(680.)), |w, app| {
+            let ws = app.new(|ctx| Workspace::new(engine.clone(), data.path().into(), w, ctx));
+            view = Some(ws.clone());
+            Root::new(ws, w, app)
+        });
+        let view = view.unwrap();
+        cx.run_until_parked();
+        cx.update_window(handle.into(), |_, w, app| {
+            view.update(app, |ws, ctx| ws.open_thread(&chat.id, w, ctx));
+            w.render_frame(app);
+            view.update(app, |ws, ctx| {
+                ws.find_in_thread(&page.id, "REVENUE by", w, ctx)
+            });
+            w.render_frame(app);
+            assert!(view.read(app).is_find_selection(&chat.id, &page.id));
+        })
+        .unwrap();
+    }
+
+    #[gpui_kit::test]
     fn native_find_from_draft_wraps_and_keeps_reader_in_one_long_chat(
         cx: &mut gpui_kit::TestAppContext,
     ) {
