@@ -16,6 +16,8 @@ pub struct Skill {
     pub description: String,
     /// It belongs to the project, not to the person's own agent.
     pub project: bool,
+    /// Its `SKILL.md`.
+    pub file: PathBuf,
 }
 
 /// The `name` and `description` of a SKILL.md front matter.
@@ -48,6 +50,35 @@ fn front_matter(text: &str) -> (Option<String>, String) {
     (name, description)
 }
 
+/// A `SKILL.md`, unless it is too big or cannot be read. Only a real, small file: not a
+/// pipe or a device behind a link.
+fn read_skill(file: &Path) -> Option<String> {
+    if !std::fs::metadata(file).is_ok_and(|m| m.is_file() && m.len() <= MAX_BYTES) {
+        return None;
+    }
+    std::fs::read_to_string(file).ok()
+}
+
+/// What a skill file says to do: its text without the YAML front matter. `None` when it
+/// cannot be read whole or says nothing. Reads a file, so call it off the UI thread.
+pub fn skill_instructions(file: &Path) -> Option<String> {
+    let text = read_skill(file)?;
+    let text = text.strip_prefix('\u{feff}').unwrap_or(&text);
+    let mut body = text;
+    let mut lines = text.split_inclusive('\n');
+    if lines.next().is_some_and(|line| line.trim() == "---") {
+        let mut at = text.find('\n').map_or(text.len(), |at| at + 1);
+        for line in lines {
+            at += line.len();
+            if matches!(line.trim_end(), "---" | "...") {
+                body = &text[at..];
+                break;
+            }
+        }
+    }
+    Some(body.trim().to_owned()).filter(|body| !body.is_empty())
+}
+
 /// Adds the skills under `root`, keeping names already listed.
 fn read_dir(root: &Path, project: bool, skills: &mut Vec<Skill>) {
     let Ok(entries) = std::fs::read_dir(root) else {
@@ -57,11 +88,7 @@ fn read_dir(root: &Path, project: bool, skills: &mut Vec<Skill>) {
     folders.sort();
     for folder in folders {
         let file = folder.join("SKILL.md");
-        // Only a real, small file: not a pipe or a device behind a link.
-        if !std::fs::metadata(&file).is_ok_and(|m| m.is_file() && m.len() <= MAX_BYTES) {
-            continue;
-        }
-        let Ok(text) = std::fs::read_to_string(&file) else {
+        let Some(text) = read_skill(&file) else {
             continue;
         };
         let (name, description) = front_matter(&text);
@@ -75,6 +102,7 @@ fn read_dir(root: &Path, project: bool, skills: &mut Vec<Skill>) {
             name,
             description,
             project,
+            file,
         });
     }
 }
@@ -136,6 +164,26 @@ mod tests {
     fn skill(root: &Path, folder: &str, text: &str) {
         std::fs::create_dir_all(root.join(folder)).unwrap();
         std::fs::write(root.join(folder).join("SKILL.md"), text).unwrap();
+    }
+
+    #[test]
+    fn instructions_come_without_the_front_matter() {
+        let dir = tempfile::tempdir().unwrap();
+        let read = |text: &str| {
+            let file = dir.path().join("SKILL.md");
+            std::fs::write(&file, text).unwrap();
+            skill_instructions(&file)
+        };
+        assert_eq!(
+            read("---\nname: a\n---\n\n# Do it\n---\nnow\n").as_deref(),
+            Some("# Do it\n---\nnow")
+        );
+        // A rule that opens the file and is never closed is text.
+        assert_eq!(read("---\nDo it").as_deref(), Some("---\nDo it"));
+        assert_eq!(read("---\nname: a\n---\n"), None);
+        assert_eq!(read(&"x".repeat(MAX_BYTES as usize + 1)), None);
+        assert_eq!(skill_instructions(dir.path()), None);
+        assert_eq!(skill_instructions(&dir.path().join("missing")), None);
     }
 
     #[test]

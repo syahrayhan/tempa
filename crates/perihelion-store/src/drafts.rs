@@ -33,6 +33,10 @@ pub struct SavedComposerDraft {
     pub comment_boxes: Vec<serde_json::Value>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub files: Vec<SavedFile>,
+    /// Attached chats and pull requests that hold no quoted text, as the desktop app
+    /// serializes them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub references: Vec<serde_json::Value>,
 }
 
 impl Store {
