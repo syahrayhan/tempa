@@ -135,7 +135,7 @@ fn list(
             Err(error) => errors.push(error),
         }
     }
-    let mut value = json!({ "issues": issues, "note": UNTRUSTED });
+    let mut value = json!({ "note": UNTRUSTED, "issues": issues });
     if !errors.is_empty() {
         value["errors"] = json!(errors);
     }
@@ -229,12 +229,14 @@ fn on_tracked(
                 .iter()
                 .map(|(title, url)| json!({"title": title, "url": url}))
                 .collect();
+            // The mark goes first: `answer` cuts what is too long at its end.
             Ok(answer(&json!({
+                "note": UNTRUSTED,
                 "tracker": info.kind.name(), "key": info.key, "title": info.title,
                 "url": info.url, "state": info.state, "states": states,
                 "author": detail.author, "labels": info.labels, "body": detail.body,
                 "comments": comments, "linkedPullRequests": prs,
-                "internalNotes": detail.internal_notes, "note": UNTRUSTED,
+                "internalNotes": detail.internal_notes,
             })))
         }
         "comment_on_issue" => {
@@ -287,12 +289,13 @@ fn on_repository(
             .map(|c| json!({"author": c.author, "body": c.body, "createdAt": c.at}))
             .collect();
         return Ok(answer(&json!({
+            "note": UNTRUSTED,
             "number": number, "key": number.to_string(), "title": detail.info.title,
             "url": detail.info.url,
             "state": if detail.closed { "closed" } else { "open" },
             "states": ["open", "closed"],
             "author": detail.author, "labels": detail.info.labels,
-            "body": detail.info.body, "comments": comments, "note": UNTRUSTED,
+            "body": detail.info.body, "comments": comments,
         })));
     }
     let action = if name == "comment_on_issue" {

@@ -213,6 +213,20 @@ fn an_approval_does_not_follow_a_changed_binding() {
 }
 
 #[test]
+fn a_long_issue_keeps_its_mark_as_other_peoples_text() {
+    let long = "x".repeat(70_000);
+    let big = json!({"data":{"issue":{
+        "identifier":"ENG-7","title":"Crash","url":"https://linear.app/acme/issue/ENG-7",
+        "state":{"name":"Todo","type":"unstarted"},"labels":{"nodes":[]},
+        "description":long,"team":{"states":{"nodes":[]}},
+        "comments":{"nodes":[]},"attachments":{"nodes":[]}}}});
+    let (chat, _requests) = chat(vec![ok(big)]);
+    let read = chat.call("read_issue", json!({"key": "ENG-7"})).unwrap();
+    assert!(read.ends_with("(cut: the answer is too long)"));
+    assert!(read.contains("written by other people"));
+}
+
+#[test]
 fn a_planning_chat_writes_nothing_to_a_tracker() {
     let (chat, requests) = chat(Vec::new());
     chat.engine
