@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Bundle Tempa.app and (by default) a DMG installer + SHA-256 checksum.
+# Bundle Perihelion.app and (by default) a DMG installer + SHA-256 checksum.
 # Usage: scripts/bundle-macos.sh [--dmg | --no-dmg] [--debug (unsigned .app only)]
 # Env:   CODESIGN_IDENTITY  signing identity; when non-empty the app is signed.
 set -euo pipefail
@@ -26,7 +26,7 @@ fi
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 BIN_DIR="$ROOT/target/$PROFILE"
 BUNDLE_DIR="$BIN_DIR/bundle"
-APP_DIR="$BUNDLE_DIR/Tempa.app"
+APP_DIR="$BUNDLE_DIR/Perihelion.app"
 CONTENTS="$APP_DIR/Contents"
 MACOS="$CONTENTS/MacOS"
 RESOURCES="$CONTENTS/Resources"
@@ -42,11 +42,11 @@ if [[ -z "$VERSION" ]]; then
   exit 1
 fi
 
-if [[ ! -f "$BIN_DIR/tempa" ]]; then
+if [[ ! -f "$BIN_DIR/perihelion" ]]; then
   if [[ "$PROFILE" == "release" ]]; then
-    echo "Release binary missing; run: cargo build --release --locked --bin tempa --bin tempa-mock-agent" >&2
+    echo "Release binary missing; run: cargo build --release --locked --bin perihelion --bin perihelion-mock-agent" >&2
   else
-    echo "Debug binary missing; run: cargo build --locked --bin tempa --bin tempa-mock-agent" >&2
+    echo "Debug binary missing; run: cargo build --locked --bin perihelion --bin perihelion-mock-agent" >&2
   fi
   exit 1
 fi
@@ -54,11 +54,11 @@ fi
 rm -rf "$APP_DIR"
 mkdir -p "$MACOS" "$RESOURCES"
 
-cp "$BIN_DIR/tempa" "$MACOS/tempa"
-if [[ -f "$BIN_DIR/tempa-mock-agent" ]]; then
-  cp "$BIN_DIR/tempa-mock-agent" "$MACOS/tempa-mock-agent"
+cp "$BIN_DIR/perihelion" "$MACOS/perihelion"
+if [[ -f "$BIN_DIR/perihelion-mock-agent" ]]; then
+  cp "$BIN_DIR/perihelion-mock-agent" "$MACOS/perihelion-mock-agent"
 fi
-cp "$ROOT/crates/tempa-desktop/assets/AppIcon.icns" "$RESOURCES/AppIcon.icns"
+cp "$ROOT/crates/perihelion-desktop/assets/AppIcon.icns" "$RESOURCES/AppIcon.icns"
 
 cat > "$CONTENTS/Info.plist" << EOF
 <?xml version="1.0" encoding="UTF-8"?>
@@ -68,17 +68,17 @@ cat > "$CONTENTS/Info.plist" << EOF
     <key>CFBundleDevelopmentRegion</key>
     <string>en</string>
     <key>CFBundleDisplayName</key>
-    <string>Tempa</string>
+    <string>Perihelion</string>
     <key>CFBundleExecutable</key>
-    <string>tempa</string>
+    <string>perihelion</string>
     <key>CFBundleIconFile</key>
     <string>AppIcon</string>
     <key>CFBundleIdentifier</key>
-    <string>dev.tempa.desktop</string>
+    <string>io.github.syahrayhan.perihelion</string>
     <key>CFBundleInfoDictionaryVersion</key>
     <string>6.0</string>
     <key>CFBundleName</key>
-    <string>Tempa</string>
+    <string>Perihelion</string>
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>
@@ -112,16 +112,16 @@ case "$DMG_MODE" in
 esac
 
 if [[ "$BUILD_DMG" -eq 1 ]]; then
-  DMG_NAME="Tempa-${VERSION}-${ARCH}.dmg"
+  DMG_NAME="Perihelion-${VERSION}-${ARCH}.dmg"
   DMG_PATH="$BUNDLE_DIR/$DMG_NAME"
-  STAGING="$(mktemp -d "${TMPDIR:-/tmp}/tempa-dmg.XXXXXX")"
+  STAGING="$(mktemp -d "${TMPDIR:-/tmp}/perihelion-dmg.XXXXXX")"
   trap 'rm -rf "$STAGING"' EXIT
 
-  cp -R "$APP_DIR" "$STAGING/Tempa.app"
+  cp -R "$APP_DIR" "$STAGING/Perihelion.app"
   ln -s /Applications "$STAGING/Applications"
 
   rm -f "$DMG_PATH" "$DMG_PATH.sha256"
-  hdiutil create -volname "Tempa" -srcfolder "$STAGING" -ov -format UDZO "$DMG_PATH"
+  hdiutil create -volname "Perihelion" -srcfolder "$STAGING" -ov -format UDZO "$DMG_PATH"
 
   # Checksum file holds the bare file name so `shasum -c` works from the bundle dir.
   (cd "$BUNDLE_DIR" && shasum -a 256 "$DMG_NAME" > "$DMG_NAME.sha256")

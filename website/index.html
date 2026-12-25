@@ -3,20 +3,20 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>Tempa: native macOS workspace for ACP coding agents</title>
+<title>Perihelion: native macOS workspace for ACP coding agents</title>
 <meta name="description" content="Run Claude Code, Codex, and seven more ACP agents in one Rust macOS app with budgeted mid-thread handoffs, per-thread Git worktrees, and /ship.">
 <meta name="color-scheme" content="dark">
 <meta name="theme-color" content="#000000">
 <link rel="canonical" href="https://syahrayhan.github.io/tempa/">
 <meta property="og:type" content="website">
-<meta property="og:site_name" content="Tempa">
+<meta property="og:site_name" content="Perihelion">
 <meta property="og:url" content="https://syahrayhan.github.io/tempa/">
 <meta property="og:title" content="One macOS app for all your coding agents">
 <meta property="og:description" content="Run Claude Code, Codex, and seven more ACP agents in one Rust macOS app with budgeted mid-thread handoffs, per-thread Git worktrees, and /ship.">
 <meta property="og:image" content="https://syahrayhan.github.io/tempa/assets/share.jpg">
 <meta property="og:image:width" content="1200">
 <meta property="og:image:height" content="630">
-<meta property="og:image:alt" content="The Tempa window in front of an ember-coloured star">
+<meta property="og:image:alt" content="The Perihelion window in front of an ember-coloured star">
 <meta name="twitter:card" content="summary_large_image">
 <link rel="icon" href="assets/favicon.png" type="image/png">
 <link rel="apple-touch-icon" href="assets/apple-touch-icon.png">
@@ -42,7 +42,7 @@
 
 <header class="nav" data-nav>
   <div class="wrap nav-row">
-    <a class="brand" href="#top"><img src="assets/logo.webp" width="32" height="32" alt=""><span>Tempa</span></a>
+    <a class="brand" href="#top"><img src="assets/logo.webp" width="32" height="32" alt=""><span>Perihelion</span></a>
     <nav class="nav-links" id="menu" aria-label="Sections">
       <a href="#agents">Agents</a>
       <a href="#worktrees">Worktrees</a>
@@ -68,7 +68,7 @@
     <h1 id="hero-title"><span class="line"><span>One macOS app for</span></span> <span class="line"><span>all your coding agents</span></span></h1>
     <p class="lead">Run Claude Code, Codex, and Gemini CLI in one window. Switch agents <span class="nowrap">mid-thread</span> with intact history, and isolate parallel edits in <span class="nowrap">per-thread</span> worktrees.</p>
     <div class="actions">
-      <a class="btn btn-primary" href="#build">Build Tempa from source<svg aria-hidden="true"><use href="#i-arrow"/></svg></a>
+      <a class="btn btn-primary" href="#build">Build Perihelion from source<svg aria-hidden="true"><use href="#i-arrow"/></svg></a>
       <a class="btn btn-ghost" href="https://github.com/syahrayhan/tempa"><svg aria-hidden="true"><use href="#i-github"/></svg>View source on GitHub</a>
     </div>
     <ul class="facts">
@@ -81,7 +81,7 @@
     <div class="window">
       <picture>
         <source media="(max-width: 640px)" srcset="assets/app/thread-phone.webp" width="920" height="1500">
-        <img src="assets/app/thread.webp" srcset="assets/app/thread-1280.webp 1280w, assets/app/thread.webp 2560w" sizes="(max-width: 1200px) 92vw, 1080px" width="2560" height="1600" alt="A Tempa thread: Claude Code planned an offline sync, the thread was handed off to Codex, and Codex changed four files on the branch feat/offline-sync." fetchpriority="high">
+        <img src="assets/app/thread.webp" srcset="assets/app/thread-1280.webp 1280w, assets/app/thread.webp 2560w" sizes="(max-width: 1200px) 92vw, 1080px" width="2560" height="1600" alt="A Perihelion thread: Claude Code planned an offline sync, the thread was handed off to Codex, and Codex changed four files on the branch feat/offline-sync." fetchpriority="high">
       </picture>
     </div>
   </div>
@@ -91,7 +91,7 @@
   <div class="wrap">
     <div class="split">
       <h2 id="agents-title">Switch agents inside one thread</h2>
-      <p>When you change agents, the next one receives your history inside a default <span class="nowrap">16k-token</span> budget. Tempa carries messages whole or skips them whole, without a model summary. The incoming agent reads skipped items on demand.</p>
+      <p>When you change agents, the next one receives your history inside a default <span class="nowrap">16k-token</span> budget. Perihelion carries messages whole or skips them whole, without a model summary. The incoming agent reads skipped items on demand.</p>
     </div>
 
     <div class="orbit" data-orbit>
@@ -157,8 +157,8 @@
   <div class="wrap">
     <ul class="points">
       <li><h3>Worktree checkpoints</h3><p>Checkpoints snapshot each worktree along the way so you can restore an earlier state.</p></li>
-      <li><h3>Setup and run scripts</h3><p>Store a one-time setup script, a run script, and files to copy like .env in <code>tempa.json</code>.</p></li>
-      <li><h3>Ten ports per worktree</h3><p>Every worktree claims 10 ports from 50000 up through <code>TEMPA_PORT</code>, so dev servers never collide.</p></li>
+      <li><h3>Setup and run scripts</h3><p>Store a one-time setup script, a run script, and files to copy like .env in <code>perihelion.json</code>.</p></li>
+      <li><h3>Ten ports per worktree</h3><p>Every worktree claims 10 ports from 50000 up through <code>PERIHELION_PORT</code>, so dev servers never collide.</p></li>
     </ul>
   </div>
 </section>
@@ -167,7 +167,7 @@
   <div class="wrap">
     <div class="centre">
       <h2 id="review-title">Diffs and pull requests beside chat</h2>
-      <p>Inspect every change in the panel beside chat. Tempa guards protected branches on commit and counts changed pixels across before-and-after page captures.</p>
+      <p>Inspect every change in the panel beside chat. Perihelion guards protected branches on commit and counts changed pixels across before-and-after page captures.</p>
     </div>
     <div class="tabs">
       <div class="tablist js-only" role="tablist" aria-label="Review views">
@@ -178,15 +178,15 @@
       <div class="panels">
         <div class="panel" role="tabpanel" id="panel-diff" aria-labelledby="tab-diff" data-active>
           <div class="panel-text"><h3>Unified or split diffs with a file tree</h3><p>Compare the whole branch, uncommitted work, one turn, or one commit. Revert any hunk or file directly from the diff.</p></div>
-          <div class="window"><picture><source media="(max-width: 640px)" srcset="assets/app/diff-phone.webp" width="920" height="1440"><img src="assets/app/diff.webp" srcset="assets/app/diff-1280.webp 1280w, assets/app/diff.webp 2560w" sizes="(max-width: 1440px) 90vw, 1280px" width="2560" height="1600" alt="The diff of feat/offline-sync against main in Tempa, with changed words marked and a tree of four files." loading="lazy"></picture></div>
+          <div class="window"><picture><source media="(max-width: 640px)" srcset="assets/app/diff-phone.webp" width="920" height="1440"><img src="assets/app/diff.webp" srcset="assets/app/diff-1280.webp 1280w, assets/app/diff.webp 2560w" sizes="(max-width: 1440px) 90vw, 1280px" width="2560" height="1600" alt="The diff of feat/offline-sync against main in Perihelion, with changed words marked and a tree of four files." loading="lazy"></picture></div>
         </div>
         <div class="panel" role="tabpanel" id="panel-lines" aria-labelledby="tab-lines">
           <div class="panel-text"><h3>Batch line comments into one message</h3><p>Mark specific lines as you review a diff. Send every comment to the agent in one message.</p></div>
-          <div class="window"><picture><source media="(max-width: 640px)" srcset="assets/app/comment-phone.webp" width="920" height="1200"><img src="assets/app/comment.webp" srcset="assets/app/comment-1280.webp 1280w, assets/app/comment.webp 2560w" sizes="(max-width: 1440px) 90vw, 1280px" width="2560" height="1600" alt="Comments on lines of a diff in Tempa, waiting to be sent to the agent together." loading="lazy"></picture></div>
+          <div class="window"><picture><source media="(max-width: 640px)" srcset="assets/app/comment-phone.webp" width="920" height="1200"><img src="assets/app/comment.webp" srcset="assets/app/comment-1280.webp 1280w, assets/app/comment.webp 2560w" sizes="(max-width: 1440px) 90vw, 1280px" width="2560" height="1600" alt="Comments on lines of a diff in Perihelion, waiting to be sent to the agent together." loading="lazy"></picture></div>
         </div>
         <div class="panel" role="tabpanel" id="panel-pr" aria-labelledby="tab-pr">
           <div class="panel-text"><h3>GitHub and GitLab PRs via gh and glab</h3><p>Read descriptions, code, timelines, and review threads beside your chat. On GitHub, see checks and forward failing Actions logs to the agent.</p></div>
-          <div class="window"><picture><source media="(max-width: 640px)" srcset="assets/app/pr-phone.webp" width="1078" height="1464"><img src="assets/app/pr.webp" srcset="assets/app/pr-1280.webp 1280w, assets/app/pr.webp 2560w" sizes="(max-width: 1440px) 90vw, 1280px" width="2560" height="1600" alt="Pull request 128 beside its thread in Tempa: reviewers, labels, four checks and a review comment." loading="lazy"></picture></div>
+          <div class="window"><picture><source media="(max-width: 640px)" srcset="assets/app/pr-phone.webp" width="1078" height="1464"><img src="assets/app/pr.webp" srcset="assets/app/pr-1280.webp 1280w, assets/app/pr.webp 2560w" sizes="(max-width: 1440px) 90vw, 1280px" width="2560" height="1600" alt="Pull request 128 beside its thread in Perihelion: reviewers, labels, four checks and a review comment." loading="lazy"></picture></div>
         </div>
       </div>
     </div>
@@ -209,19 +209,19 @@
       <text x="1280" y="24" text-anchor="end">main</text>
     </svg>
     <ol class="steps">
-      <li><h3>Push the branch</h3><p>Tempa pushes your thread branch to the remote repository.</p></li>
+      <li><h3>Push the branch</h3><p>Perihelion pushes your thread branch to the remote repository.</p></li>
       <li><h3>Open the pull request</h3><p>A new pull request opens directly from that branch.</p></li>
       <li><h3>Fix failing checks</h3><p>When checks fail, the agent writes and pushes a fix.</p></li>
       <li><h3>Answer review comments</h3><p>Incoming review comments go to the agent to answer.</p></li>
       <li><h3>Resolve merge conflicts</h3><p>The agent resolves any conflicts that block the pull request.</p></li>
-      <li><h3>Squash-merge the branch</h3><p>Once all checks pass, Tempa squash-merges the pull request.</p></li>
+      <li><h3>Squash-merge the branch</h3><p>Once all checks pass, Perihelion squash-merges the pull request.</p></li>
     </ol>
   </div>
 </section>
 
 <section class="statement" aria-label="The name">
   <div class="wrap">
-    <p data-words>Tempa means forge in Indonesian, a single workbench for software built with coding agents. Like a steady star, it stays on your machine while models and providers change.</p>
+    <p data-words>Perihelion is where an orbit comes closest to its sun: one window that brings your code and your coding agents together. Like a steady star, it stays on your machine while models and providers change.</p>
   </div>
 </section>
 
@@ -231,10 +231,10 @@
     <div class="bento" data-bento>
       <article class="card card-memory">
         <div class="card-text"><h3>Memory anchored to code</h3><p>Tie notes to Rust, Python, TypeScript, JavaScript, or Go functions and types. Edits mark notes stale; every agent reads them.</p></div>
-        <div class="shot"><img src="assets/app/memory.webp" width="1140" height="640" alt="A project note in Tempa tied to a function." loading="lazy"></div>
+        <div class="shot"><img src="assets/app/memory.webp" width="1140" height="640" alt="A project note in Perihelion tied to a function." loading="lazy"></div>
       </article>
       <article class="card card-compare">
-        <div class="card-text"><h3>Parallel runs with /compare</h3><p>Send one task to several agents at once. Tempa puts every result side by side to compare.</p></div>
+        <div class="card-text"><h3>Parallel runs with /compare</h3><p>Send one task to several agents at once. Perihelion puts every result side by side to compare.</p></div>
         <div class="shot"><img src="assets/app/compare.webp" width="1954" height="800" alt="Results of the same task from several agents, side by side." loading="lazy"></div>
       </article>
       <article class="card card-devices">
@@ -246,11 +246,11 @@
         <div class="shot"><img src="assets/app/sidechat.webp" width="1078" height="800" alt="A side chat open beside a running thread." loading="lazy"></div>
       </article>
       <article class="card card-sqlite">
-        <div class="card-text"><h3>Local SQLite storage</h3><p>Projects, threads, notes, settings, and the Cmd+K search index stay in one SQLite database. Tempa never uploads diagnostics.</p></div>
+        <div class="card-text"><h3>Local SQLite storage</h3><p>Projects, threads, notes, settings, and the Cmd+K search index stay in one SQLite database. Perihelion never uploads diagnostics.</p></div>
         <div class="shot"><img src="assets/app/palette.webp" width="1148" height="836" alt="The Cmd+K search over threads and messages." loading="lazy"></div>
       </article>
       <article class="card card-rust">
-        <div class="card-text"><h3>Native Rust desktop app</h3><p>Tempa is written in Rust and drawn with GPUI. You get a native desktop app with no Electron.</p></div>
+        <div class="card-text"><h3>Native Rust desktop app</h3><p>Perihelion is written in Rust and drawn with GPUI. You get a native desktop app with no Electron.</p></div>
         <div class="emblem" aria-hidden="true"><img src="assets/logo.webp" width="180" height="180" alt="" loading="lazy"></div>
       </article>
     </div>
@@ -260,19 +260,19 @@
 <section class="build" id="build" aria-labelledby="build-title">
   <div class="wrap build-grid">
     <div class="build-text">
-      <h2 id="build-title">Building Tempa from source</h2>
-      <p>There is no packaged download yet, so you compile Tempa from source. You need macOS, Git, Rust, and an agent CLI. Use <code>./scripts/bundle-macos.sh</code> to create a Tempa.app bundle.</p>
+      <h2 id="build-title">Building Perihelion from source</h2>
+      <p>There is no packaged download yet, so you compile Perihelion from source. You need macOS, Git, Rust, and an agent CLI. Use <code>./scripts/bundle-macos.sh</code> to create a Perihelion.app bundle.</p>
     </div>
     <div class="terminal">
       <div class="terminal-bar"><i></i><i></i><i></i><button class="btn btn-ghost btn-sm js-only" type="button" data-copy><svg aria-hidden="true"><use href="#i-copy"/></svg><span>Copy build commands</span></button></div>
       <pre tabindex="0" aria-label="Build commands"><code><span>git clone https://github.com/syahrayhan/tempa</span>
 <span>cd tempa</span>
-<span>cargo run --bin tempa</span></code></pre>
+<span>cargo run --bin perihelion</span></code></pre>
       <p class="sr-only" role="status" data-copy-say></p>
     </div>
     <ul class="needs">
       <li><h3>macOS 13.0+</h3><p>CI builds on macOS 15; Linux and Windows are experimental.</p></li>
-      <li><h3>Rust and Git</h3><p>Clone the repo and run <code>cargo run --bin tempa</code>.</p></li>
+      <li><h3>Rust and Git</h3><p>Clone the repo and run <code>cargo run --bin perihelion</code>.</p></li>
       <li><h3>An agent CLI</h3><p>Use your own CLI and login; each talks to its provider.</p></li>
     </ul>
   </div>
@@ -289,7 +289,7 @@
 </main>
 
 <footer class="footer">
-  <p class="wordmark" aria-hidden="true">Tempa</p>
+  <p class="wordmark" aria-hidden="true">Perihelion</p>
   <div class="wrap footer-row">
     <nav aria-label="Project links">
       <a href="https://github.com/syahrayhan/tempa#readme">README</a>
@@ -297,7 +297,7 @@
       <a href="https://github.com/syahrayhan/tempa/blob/develop/CONTRIBUTING.md">Contributing</a>
       <a href="https://github.com/syahrayhan/tempa/blob/develop/LICENSE">License</a>
     </nav>
-    <p>© 2026 Tempa contributors</p>
+    <p>© 2026 Perihelion contributors</p>
   </div>
   <p class="wrap footer-legal">Product names and logos mentioned on this page belong to their respective owners.</p>
 </footer>
