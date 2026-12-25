@@ -13,6 +13,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Get told about new Tempa releases, on the Stable or Nightly track.
 - A sidebar button appears when an agent CLI or Tempa is behind.
 - Provider update checks are on by default.
+- Recent-thread switcher: tap for the previous chat, or hold `Ctrl` to pick from the list. It has no shortcut by default; record `Ctrl+Tab` for it under Settings → Keybindings.
+- Settings → Threads → Snooze options: change what every snooze menu offers.
+- Settings → General → Navigation entries hides sidebar links. "Open Usage" is in the command palette.
+- Swipe two fingers sideways to go back and forward (macOS).
+- Each provider account can have an accent color, shown as a dot on its icon.
 - Settings → Maintenance: keep the computer awake while agents work, and background activity profiles that pause Tempa's own checks when the screen is locked, in low power mode or on battery.
 - Storage cleanup removes worktrees by your rules (with deleted chats, merged, inactive, settled or unchanged) and old browser files and logs, or at once with "Delete now", and reports what it removed, kept and why. It keeps anything git would lose: uncommitted or hidden edits, unfinished git steps, commits on no branch, nested repositories, submodules and locked worktrees, and never touches a folder in use.
 - The next message in a chat whose worktree was cleaned up makes the worktree again.

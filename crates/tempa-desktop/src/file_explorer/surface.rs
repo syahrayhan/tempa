@@ -3,6 +3,7 @@
 use super::*;
 use crate::preview_view::{PreviewKind, PreviewView, detect_preview_kind};
 use crate::workspace::open_in;
+use crate::workspace::scrolls_sideways;
 use gpui_kit::component::{
     Selectable as _,
     menu::{DropdownMenu as _, PopupMenuItem},
@@ -311,6 +312,7 @@ impl FileExplorerView {
             .items_center()
             .text_xs()
             .overflow_x_scroll()
+            .on_scroll(scrolls_sideways)
             .track_scroll(&self.chrome.crumbs)
             .child(
                 div()
@@ -693,7 +695,7 @@ impl FileExplorerView {
                     .min_h_0()
                     .map(|pane| match self.preview {
                         Some(Preview::Text { .. }) if wrap => pane.overflow_y_scroll(),
-                        _ => pane.overflow_scroll(),
+                        _ => pane.overflow_scroll().on_scroll(scrolls_sideways),
                     })
                     .child(body),
             )

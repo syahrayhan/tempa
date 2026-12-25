@@ -1415,11 +1415,15 @@ impl SettingsView {
             .iter()
             .map(|account| {
                 let active = active_id.as_deref() == Some(account.id.as_str());
-                if supported_named_provider(&agent.id) {
+                let row = if supported_named_provider(&agent.id) {
                     self.render_supported_account_row(account, cli, look, cx)
                 } else {
                     self.render_account_row(account, facts.managed, active, cli, look, cx)
-                }
+                };
+                v_flex()
+                    .child(row)
+                    .children(self.accent_row(account, look, cx))
+                    .into_any_element()
             })
             .collect()
     }

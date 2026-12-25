@@ -35,6 +35,7 @@ pub(super) enum Group {
     Mcp,
     Threads,
     Rules,
+    Snooze,
     UsageLimits,
     Settle,
     Titles,
@@ -78,7 +79,7 @@ impl Group {
             Self::Sidebar => (
                 SettingsTab::General,
                 "Sidebar",
-                "density compact thread rows layout customize branch provider title wrap height project order recent sort working section group folder",
+                "density compact thread rows layout customize branch provider title wrap height project order recent sort working section group folder navigation entries hide show links pull requests issues usage",
             ),
             Self::Confirmations => (
                 SettingsTab::General,
@@ -225,6 +226,11 @@ impl Group {
                 "Permission Rules",
                 "allow deny execute edit delete command pattern",
             ),
+            Self::Snooze => (
+                SettingsTab::Threads,
+                "Snooze",
+                "snooze options presets menu later tonight tomorrow next week",
+            ),
             Self::UsageLimits => (
                 SettingsTab::Threads,
                 "Usage limits",
@@ -345,6 +351,7 @@ impl Group {
                 "Notification sound",
             ],
             Self::Sidebar => &[
+                "Navigation entries",
                 "Group threads by project",
                 "Project order",
                 "Working section",
@@ -388,6 +395,7 @@ impl Group {
                 "Response streaming",
                 "Check after each turn",
             ],
+            Self::Snooze => &["Snooze options"],
             Self::UsageLimits => &["Resume after usage limits"],
             Self::Settle => &["Auto-settle inactive threads", "Archive merged threads"],
             Self::Browser => &[
@@ -536,6 +544,7 @@ impl Group {
         Self::Mcp,
         Self::Threads,
         Self::Rules,
+        Self::Snooze,
         Self::UsageLimits,
         Self::Settle,
         Self::Titles,
@@ -582,6 +591,7 @@ impl Group {
                 notification_sound => "Notification sound",
             },
             Self::Sidebar => restore! {
+                hidden_navigation => "Navigation entries",
                 project_folders => "Group threads by project",
                 project_order => "Project order",
                 working_section => "Working section",
@@ -631,6 +641,7 @@ impl Group {
                 open_pr_in_browser => "Open new pull requests in the browser",
             },
             Self::Threads => restore! { streaming_mode => "Response streaming" },
+            Self::Snooze => restore! { snooze_presets => "Snooze options" },
             Self::Titles => {
                 // The user's own instructions stay, as every prompt does.
                 let own = &current.text_generation;
@@ -666,7 +677,7 @@ impl Group {
                 // Explicitly saving the default chord is not a real change.
                 labels.extend(crate::keybindings::SHORTCUTS.iter().filter_map(|shortcut| {
                     current.keybindings.get(shortcut.id).and_then(|stored| {
-                        (stored.as_deref() != Some(shortcut.default)).then_some(shortcut.label)
+                        (stored.as_deref() != shortcut.default_chord()).then_some(shortcut.label)
                     })
                 }));
                 if !labels.is_empty() {

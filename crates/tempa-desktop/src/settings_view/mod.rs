@@ -1,6 +1,7 @@
 //! Settings (`Cmd+,` / `Ctrl+,`): a list of pages beside the open page, laid
 //! out like T3 Code's. The workspace draws it over whatever was open.
 
+mod accent;
 mod app_updates;
 mod appearance;
 mod archive;
@@ -12,6 +13,7 @@ mod licenses;
 mod maintenance;
 mod mcp;
 mod navigation;
+mod navigation_entries;
 mod pages;
 mod panel_animations;
 mod portable;
@@ -24,6 +26,7 @@ pub(crate) use providers::extract_email;
 mod providers;
 mod registry;
 mod row_layout;
+mod snooze_options;
 mod storage;
 mod tabs;
 mod tool_approvals;
@@ -454,6 +457,8 @@ pub struct SettingsView {
     keyboard: keyboard::KeyboardEditor,
     portable: portable::PortablePanel,
     devices: devices::DevicePage,
+    snooze: snooze_options::SnoozeEditor,
+    accents: accent::AccentPickers,
     settings: AppSettings,
     /// The settings as last loaded or saved here, to tell which fields this
     /// view changed from those another part of the app saved meanwhile.
@@ -755,6 +760,8 @@ impl SettingsView {
             keyboard: keyboard::KeyboardEditor::new(window, cx),
             portable: portable::PortablePanel::new(window, cx),
             devices: devices::DevicePage::new(window, cx),
+            snooze: Default::default(),
+            accents: Default::default(),
             saved_settings,
             settings,
             custom_providers,
@@ -1453,7 +1460,9 @@ impl Render for SettingsView {
         }
         if self.tab == SettingsTab::Providers {
             self.sync_provider_page(window, cx);
+            self.sync_accent_pickers(window, cx);
         }
+        self.sync_snooze_editor(window, cx);
         let look = self.look(cx);
         let body = self
             .render_page(self.tab, cx)

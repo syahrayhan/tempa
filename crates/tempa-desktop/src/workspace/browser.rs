@@ -253,15 +253,27 @@ impl Workspace {
         }
     }
 
+    /// Whether something of ours lies over the chat or the panel. A new overlay
+    /// is added here.
+    pub(super) fn overlay_open(&self) -> bool {
+        self.panel == Panel::Settings
+            || self.palette.is_some()
+            || self.recent.lists()
+            || self.link_menu.is_some()
+            || self.right.covers_browser()
+    }
+
+    /// The native views (the browser's page, device screens) draw above all of
+    /// GPUI, so each asks here before it draws.
+    pub(super) fn native_views_covered(&self) -> bool {
+        self.panel != Panel::Chat || self.overlay_open()
+    }
+
     /// The native page draws above everything in its bounds, so it is hidden
-    /// while the pane is closed or the command palette, a dialog or a menu of the panel is up.
+    /// while the pane is closed or [`Self::native_views_covered`].
     pub(super) fn sync_browser_visibility(&mut self, cx: &mut Context<Self>) {
         self.sync_device_visibility(cx);
-        // Settings and the palette lie over the page, which is drawn by the system.
-        let shown = self.surface() == Some(Surface::Browser)
-            && self.panel == Panel::Chat
-            && self.palette.is_none()
-            && !self.right.covers_browser();
+        let shown = self.surface() == Some(Surface::Browser) && !self.native_views_covered();
         if let Some((view, _)) = &self.browser {
             #[cfg(target_os = "macos")]
             let scope = self.local_preview_scope(cx);
