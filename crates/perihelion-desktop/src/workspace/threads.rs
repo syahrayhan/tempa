@@ -40,6 +40,8 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         if self.creating {
+            // Now the user asks for the one that is being made.
+            self.stand_in = None;
             return;
         }
         self.creating = true;
@@ -76,6 +78,7 @@ impl Workspace {
             let _ = this.update_in(cx, |this, window, cx| {
                 this.creating = false;
                 this.reload_projects();
+                let stand_in = this.stand_in.take();
                 match result {
                     Ok((thread, defaults_error)) => {
                         if defaults_error.is_some() {
@@ -96,7 +99,17 @@ impl Workspace {
                         {
                             this.fail("Couldn't save the chat's permissions", error);
                         }
-                        this.open_thread(&thread.id, window, cx);
+                        match &stand_in {
+                            Some(why) if !this.is_wanted(why) => {
+                                // It waits as the next new chat.
+                                this.moving_draft = None;
+                                return cx.notify();
+                            }
+                            Some(_) => {
+                                this.behind_page(|this| this.open_thread(&thread.id, window, cx))
+                            }
+                            None => this.open_thread(&thread.id, window, cx),
+                        }
                         this.land_moving_draft(window, cx);
                         if let Some(error) = defaults_error {
                             this.fail("Couldn't apply chat defaults", error);
@@ -124,12 +137,7 @@ impl Workspace {
                         }
                         this.carried_mode = None;
                         this.show_chat_modes();
-                        // The chat still on screen may be an archived one.
-                        if let Some(open) = &this.open
-                            && this.listed(&open.thread.id).is_none()
-                        {
-                            this.close_last_chat(window, cx);
-                        }
+                        this.fall_back(window, cx);
                         this.fail(context, error)
                     }
                 }
@@ -691,12 +699,11 @@ impl Workspace {
             .as_ref()
             .is_some_and(|open| open.project.id == project_id)
         {
-            let (page, pulls) = (self.panel, self.pr_view.take());
-            self.close_last_chat(window, cx);
-            if page == Panel::Chat {
+            if self.panel == Panel::Chat {
+                self.close_last_chat(window, cx);
                 self.go_home(window, cx);
             } else {
-                (self.panel, self.pr_view) = (page, pulls);
+                self.open_behind_page(window, cx);
             }
         }
         self.drafts.retain(|id, _| !doomed.contains(id));

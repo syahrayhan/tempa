@@ -555,6 +555,8 @@ pub struct Workspace {
     project_picker: render::draft_hero::ProjectPicker,
     /// The blank chat whose message moves to the one being opened.
     moving_draft: Option<ThreadId>,
+    /// Set while a new chat is made that the user did not ask for.
+    stand_in: Option<onward::StandIn>,
     /// The agent and model the next created chat starts with.
     carried_pick: Option<ChatModelChoice>,
     /// The permission mode picked for the next draft while a sent chat showed.
@@ -1216,6 +1218,7 @@ impl Workspace {
             model_search,
             project_picker: render::draft_hero::ProjectPicker::new(window, cx),
             moving_draft: None,
+            stand_in: None,
             carried_pick: None,
             carried_mode: None,
             multi_models: HashMap::new(),
