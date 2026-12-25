@@ -7,11 +7,11 @@ use std::{
     rc::Rc,
 };
 
-use gpui_kit::component::{ActiveTheme as _, ElementExt as _};
+use gpui_kit::component::{ActiveTheme as _, ElementExt as _, switch::Switch};
 use gpui_kit::{App, FocusHandle, KeyDownEvent, ScrollHandle, StatefulInteractiveElement as _};
 
 use super::super::provider_instance::ProviderInstancePanel;
-use super::super::{Found, Sections, Target, disclosure, labeled_field, setting_row};
+use super::super::{Found, Sections, Target, disclosure, setting_row};
 use super::*;
 
 /// The list and the detail stand side by side from this width (48rem).
@@ -20,6 +20,32 @@ const LIST_W: f32 = 272.;
 const REMOVED_REASON: &str = "This provider was removed, so nothing here can be saved.";
 /// The row under the providers. No agent has this id.
 const ADD: &str = "add-provider";
+/// T3 Code's order of the providers. What it lacks follows, demos last.
+const ORDER: [&str; 9] = [
+    "codex",
+    "claude-code",
+    "cursor",
+    "fx",
+    "opencode",
+    "antigravity",
+    "kiro",
+    "pi",
+    "gemini",
+];
+
+/// One row of the list: an agent alone, or one of its Tempa accounts.
+struct Instance<'a> {
+    agent: &'a AgentChoice,
+    account: Option<&'a ProviderAccount>,
+}
+
+impl Instance<'_> {
+    /// Its provider scope, which is also the row's id.
+    fn id(&self) -> String {
+        let account = self.account.map(|a| a.id.as_str());
+        tempa_core::provider_scope(&self.agent.id, account)
+    }
+}
 
 /// What the page shows.
 #[derive(Default)]
@@ -27,13 +53,15 @@ pub(in crate::settings_view) struct ProviderPage {
     /// An agent id or [`ADD`]; `None` is the first row.
     picked: Option<String>,
     /// The agent whose forms are shown.
-    loaded: Option<String>,
+    pub(in crate::settings_view) loaded: Option<String>,
     /// The unsaved forms of the agents that are not shown.
     pub(in crate::settings_view) drafts: HashMap<String, ProviderInstancePanel>,
     /// Agents removed elsewhere that keep their row for their unsaved forms.
     removed: HashSet<String>,
-    /// Agents whose environment is being written.
-    pub(in crate::settings_view) saving_env: HashSet<String>,
+    /// Agents whose environment is being written, until the channel closes.
+    pub(in crate::settings_view) saving_env: HashMap<String, async_channel::Receiver<()>>,
+    /// Those of them to write again once that is done.
+    pub(in crate::settings_view) env_again: HashSet<String>,
     /// The row the keyboard moved to on a narrow page, to scroll into view.
     reveal_row: Option<(String, Rc<Cell<bool>>)>,
     rows: HashMap<String, FocusHandle>,
@@ -93,18 +121,70 @@ impl SettingsView {
             && !self.custom_providers.iter().any(|c| c.id == agent.id)
     }
 
-    /// Keeps the row of an agent that another part of the app removed, while
-    /// this view holds forms for it. `before` is the list until now.
-    pub(in crate::settings_view) fn keep_removed(&mut self, before: Vec<AgentChoice>) {
+    /// Keeps the row of an instance that another part of the app removed,
+    /// while this view holds forms for it. The arguments are the lists until
+    /// now.
+    pub(in crate::settings_view) fn keep_removed(
+        &mut self,
+        agents: Vec<AgentChoice>,
+        accounts: HashMap<String, Vec<ProviderAccount>>,
+    ) {
         self.page.removed.clear();
-        for agent in before {
-            let held = self.page.loaded.as_ref() == Some(&agent.id)
-                || self.page.drafts.contains_key(&agent.id);
-            if held && !self.agents.iter().any(|a| a.id == agent.id) {
-                self.page.removed.insert(agent.id.clone());
-                self.agents.push(agent);
+        let held: Vec<String> = self
+            .page
+            .loaded
+            .iter()
+            .chain(self.page.drafts.keys())
+            .cloned()
+            .collect();
+        for id in held {
+            let (provider, account) = match id.split_once('@') {
+                Some((provider, account)) => (provider, Some(account)),
+                None => (id.as_str(), None),
+            };
+            let kept = |list: &HashMap<String, Vec<ProviderAccount>>| {
+                list.get(provider)
+                    .and_then(|l| l.iter().find(|a| Some(a.id.as_str()) == account))
+                    .cloned()
+            };
+            let agent_gone = !self.agents.iter().any(|a| a.id == provider);
+            let gone = match account {
+                Some(_) => kept(&self.accounts).is_none(),
+                None => agent_gone,
+            };
+            if !gone {
+                continue;
             }
+            if agent_gone {
+                let Some(agent) = agents.iter().find(|a| a.id == provider) else {
+                    continue;
+                };
+                self.agents.push(agent.clone());
+            }
+            if account.is_some() {
+                let Some(account) = kept(&accounts) else {
+                    continue;
+                };
+                self.accounts
+                    .entry(provider.to_owned())
+                    .or_default()
+                    .push(account);
+            }
+            self.page.removed.insert(id);
         }
+    }
+
+    /// Takes a removed instance out of the lists.
+    fn drop_removed(&mut self, id: &str) {
+        match id.split_once('@') {
+            Some((provider, account)) => {
+                if let Some(list) = self.accounts.get_mut(provider) {
+                    list.retain(|a| a.id != account);
+                }
+            }
+            None => self.agents.retain(|a| a.id != id),
+        }
+        self.page.removed.remove(id);
     }
 
     /// Drops the forms of a provider this view removed.
@@ -115,6 +195,11 @@ impl SettingsView {
             self.instance.provider = None;
             self.instance.override_provider = None;
         }
+    }
+
+    /// Whether the row `id` is only kept for what was typed there.
+    pub(in crate::settings_view) fn form_is_removed(&self, id: &str) -> bool {
+        self.page.removed.contains(id)
     }
 
     /// Whether the forms shown are of a provider that was removed.
@@ -137,72 +222,115 @@ impl SettingsView {
     /// Forgets what was typed for a removed provider and closes its page.
     fn discard_removed(&mut self, id: &str, cx: &mut Context<Self>) {
         self.forget_forms(id);
-        self.page.removed.remove(id);
-        self.agents.retain(|a| a.id != id);
+        self.drop_removed(id);
         self.notice = None;
         cx.notify();
     }
 
-    /// The agents in the order of the list: installed first.
-    fn listed(&self) -> Vec<&AgentChoice> {
+    /// The instances in T3 Code's order: an agent's terminal login, then its
+    /// Tempa accounts. An agent that only runs on accounts has no login row
+    /// once it has one, unless forms typed there are still unsaved.
+    fn listed(&self) -> Vec<Instance<'_>> {
         let mut agents: Vec<&AgentChoice> = self.agents.iter().collect();
         agents.sort_by_key(|agent| {
-            let facts = self.agent_facts(agent);
-            // Saved accounts stay in reach when an adapter leaves PATH.
-            let last = facts.accounts.is_empty()
-                && listed_last(&agent.id, agent.offline, facts.unavailable);
-            (last, agent.offline)
+            let rank = ORDER.iter().position(|id| *id == agent.id);
+            (agent.offline, rank.unwrap_or(ORDER.len()))
         });
-        agents
+        let mut rows = Vec::new();
+        for agent in agents {
+            let accounts = self
+                .accounts
+                .get(&agent.id)
+                .filter(|_| !agent.offline)
+                .map_or(&[][..], Vec::as_slice);
+            let held = self.page.loaded.as_ref() == Some(&agent.id)
+                || self.page.drafts.contains_key(&agent.id);
+            if held && instances(&agent.id, accounts).all(|account| account.is_some()) {
+                rows.push(Instance {
+                    agent,
+                    account: None,
+                });
+            }
+            rows.extend(instances(&agent.id, accounts).map(|account| Instance { agent, account }));
+        }
+        rows
+    }
+
+    fn instance_of(&self, id: &str) -> Option<Instance<'_>> {
+        self.listed().into_iter().find(|i| i.id() == id)
     }
 
     fn row_ids(&self) -> Vec<String> {
-        let ids = self.listed().into_iter().map(|a| a.id.clone());
+        let ids = self.listed().into_iter().map(|i| i.id());
         ids.chain([ADD.to_owned()]).collect()
     }
 
-    /// The picked row, or the first one when it is gone.
+    /// The picked row. A provider alone means its account in use, and a row
+    /// that is gone its provider's first one.
     fn shown_id(&self) -> String {
-        match &self.page.picked {
-            Some(id) if id == ADD || self.agents.iter().any(|a| &a.id == id) => id.clone(),
-            _ => self.row_ids().swap_remove(0),
+        let mut ids = self.row_ids();
+        // The "Add provider" row opens a dialog and is never the one shown.
+        if ids.len() > 1 {
+            ids.retain(|id| id != ADD);
         }
+        let Some(picked) = &self.page.picked else {
+            return ids.swap_remove(0);
+        };
+        if ids.contains(picked) {
+            return picked.clone();
+        }
+        let provider = tempa_engine::scope_provider(picked);
+        let in_use = self
+            .agents
+            .iter()
+            .find(|a| a.id == provider)
+            .map(AgentChoice::provider_scope);
+        if let Some(id) = in_use.filter(|id| ids.contains(id)) {
+            return id;
+        }
+        let first = ids
+            .iter()
+            .position(|id| tempa_engine::scope_provider(id) == provider);
+        ids.swap_remove(first.unwrap_or(0))
     }
 
-    /// Picks the provider of an agent id or provider scope.
+    /// Picks the instance of an agent id or provider scope.
     pub(crate) fn show_provider(&mut self, scope: &str, cx: &mut Context<Self>) {
-        let id = scope.split('@').next().unwrap_or(scope);
-        self.page.pick(id.to_owned());
+        self.page.pick(scope.to_owned());
         cx.notify();
     }
 
     /// Picks a provider that has what a search result leads to.
     pub(in crate::settings_view) fn reveal_provider(&mut self, found: Found) {
         let hidden = !self.settings.hidden_skills.is_empty();
-        let fits = |agent: &AgentChoice| match found.group {
-            Group::Runtime => {
-                let compact = agent.id == "claude-code";
-                let skills = hidden && !agent.offline;
-                match found.title {
-                    "Auto-compact window" => compact,
-                    "Hidden skills" => skills,
-                    _ => compact || skills,
+        let fits = |row: &Instance<'_>| {
+            let agent = row.agent;
+            match found.group {
+                Group::Runtime => {
+                    let compact = agent.id == "claude-code";
+                    let skills = hidden && !agent.offline;
+                    match found.title {
+                        "Auto-compact window" => compact,
+                        "Hidden skills" => skills,
+                        _ => compact || skills,
+                    }
                 }
+                Group::Overrides if found.title == "Command" => {
+                    !agent.offline && !self.is_builtin(agent)
+                }
+                Group::Overrides => self.is_builtin(agent),
+                Group::Accounts if found.title == "Terminal account" => {
+                    self.is_builtin(agent)
+                        && !is_managed_provider(&agent.id)
+                        && row.account.is_none()
+                }
+                Group::Accounts => supports_accounts(&agent.id),
+                // Every provider has a status.
+                Group::Providers => true,
+                _ => !agent.offline,
             }
-            Group::Overrides if found.title == "Command" => {
-                !agent.offline && !self.is_builtin(agent)
-            }
-            Group::Overrides => self.is_builtin(agent),
-            Group::Accounts if found.title == "Terminal account" => {
-                self.is_builtin(agent) && !is_managed_provider(&agent.id)
-            }
-            Group::Accounts => supports_accounts(&agent.id),
-            // Every provider has a status.
-            Group::Providers => true,
-            _ => !agent.offline,
         };
         let in_detail = match found.group {
-            Group::Custom | Group::Registry => return self.page.pick(ADD.to_owned()),
             // "Status" is a row of a provider; the section's own name is not.
             Group::Providers => found.title != found.group.title(),
             Group::Accounts
@@ -213,11 +341,11 @@ impl SettingsView {
             _ => false,
         };
         let shown = self.shown_id();
-        if !in_detail || self.agents.iter().any(|a| a.id == shown && fits(a)) {
+        let rows = self.listed();
+        if !in_detail || rows.iter().any(|i| i.id() == shown && fits(i)) {
             return;
         }
-        let other = self.listed().into_iter().find(|a| fits(a));
-        match other.map(|a| a.id.clone()) {
+        match rows.iter().find(|i| fits(i)).map(Instance::id) {
             Some(id) => self.page.pick(id),
             // Nothing has it: the top.
             None => self.page.detail_scroll = ScrollHandle::new(),
@@ -232,13 +360,12 @@ impl SettingsView {
         cx: &mut Context<Self>,
     ) {
         self.page.viewport_h = window.viewport_size().height.into();
-        // A removed agent leaves once nothing typed for it is left.
+        // A removed instance leaves once nothing typed for it is left.
         if let Some(id) = self.page.loaded.clone()
             && self.page.removed.contains(&id)
             && !self.instance.typed(cx)
         {
-            self.agents.retain(|a| a.id != id);
-            self.page.removed.remove(&id);
+            self.drop_removed(&id);
         }
         for id in self.row_ids() {
             self.page
@@ -253,6 +380,7 @@ impl SettingsView {
             self.page.picked = Some(shown.clone());
         }
         if self.page.loaded.as_ref() == agent {
+            self.show_default_name(&shown, window, cx);
             return;
         }
         // Leaving an agent: what is unsaved on its page waits for the return.
@@ -272,15 +400,29 @@ impl SettingsView {
             self.rebase_forms(window, cx);
         } else {
             if self
-                .agents
-                .iter()
-                .any(|a| a.id == shown && self.is_builtin(a))
+                .instance_of(&shown)
+                .is_some_and(|i| self.is_builtin(i.agent))
             {
                 self.select_override_provider(&shown, window, cx);
             }
             self.select_instance(&shown, window, cx);
         }
+        self.show_default_name(&shown, window, cx);
         self.page.loaded = Some(shown);
+    }
+
+    /// The empty Display name field shows the name the row has without one,
+    /// which changes when a sign-in tells the account's email.
+    fn show_default_name(&mut self, shown: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(default) = self.instance_of(shown).map(|row| self.default_name(&row)) else {
+            return;
+        };
+        if self.instance.loaded.default_name != default {
+            self.instance.loaded.default_name.clone_from(&default);
+            self.instance
+                .name
+                .update(cx, |state, cx| state.set_placeholder(default, window, cx));
+        }
     }
 
     #[cfg(test)]
@@ -288,71 +430,82 @@ impl SettingsView {
         self.shown_id()
     }
 
-    /// The one status line of an agent.
-    fn row_status(&self, agent: &AgentChoice, facts: &AgentFacts) -> (Tone, String) {
+    /// Whether the row's switch is on.
+    fn enabled(&self, row: &Instance<'_>) -> bool {
+        !self.settings.is_off(&row.id())
+            && !self
+                .custom_providers
+                .iter()
+                .any(|c| c.id == row.agent.id && !c.enabled)
+    }
+
+    /// The user's name for the instance, else [`Self::default_name`].
+    fn instance_name(&self, row: &Instance<'_>) -> String {
+        match self.settings.name_of(&row.id()) {
+            Some(name) => name.to_owned(),
+            None => self.default_name(row),
+        }
+    }
+
+    /// The agent's name, with the account's when the row is one. An account
+    /// that has only a placeholder name goes by its email.
+    fn default_name(&self, row: &Instance<'_>) -> String {
+        let Some(account) = row.account else {
+            return display_name(row.agent);
+        };
+        let email = self
+            .auth
+            .get(&auth_key(&row.agent.id, Some(&account.id)))
+            .and_then(|p| extract_email(&p.status))
+            .filter(|_| is_default_account_label(&account.label));
+        let label = email.unwrap_or_else(|| account.label.clone());
+        format!("{} ({label})", row.agent.label)
+    }
+
+    /// The one status line of an instance, in T3 Code's words.
+    fn row_status(&self, row: &Instance<'_>, facts: &AgentFacts) -> (Tone, String) {
         let say = |tone, text: &str| (tone, text.to_owned());
-        if self.page.removed.contains(&agent.id) {
+        let agent = row.agent;
+        if self.page.removed.contains(&row.id()) {
             return say(Tone::Warning, "Removed");
         }
         if agent.offline {
             return say(Tone::Neutral, "Works offline");
         }
-        if facts.unavailable {
-            return say(Tone::Neutral, "Not installed");
+        if !self.enabled(row) {
+            return say(Tone::Neutral, "Disabled");
         }
-        let account_keys: Vec<String> = facts
-            .accounts
-            .iter()
-            .map(|a| auth_key(&agent.id, Some(&a.id)))
-            .collect();
-        let mut keys = account_keys.iter().chain([&facts.key]);
-        if keys.clone().any(|k| self.signing_out.contains(k)) {
+        let key = auth_key(&agent.id, row.account.map(|a| a.id.as_str()));
+        let probe = self.auth.get(&key);
+        if facts.unavailable || probe.is_some_and(|p| p.cli.is_none()) {
+            return say(Tone::Neutral, "Not found");
+        }
+        if self.signing_out.contains(&key) {
             return say(Tone::Neutral, "Signing out…");
         }
-        if keys.any(|k| self.probing.contains(k)) {
-            return say(Tone::Neutral, "Checking…");
+        if self.probing.contains(&key) {
+            return say(Tone::Neutral, "Checking provider status");
         }
         if self.release(&agent.id).is_some_and(|r| r.is_newer()) {
             return say(Tone::Warning, "Update available");
         }
-        let signed_in = |status: Option<&AuthStatus>| {
-            let email = status.and_then(extract_email);
-            match (email, status) {
-                (Some(email), _) => format!("Signed in as {email}"),
-                (None, Some(status)) => status_label(status),
-                (None, None) => "Signed in".to_owned(),
+        // The terminal login of an agent that runs on accounts is never asked.
+        let asked = row.account.is_some() || !facts.managed;
+        match probe.map(|p| &p.status).filter(|_| asked) {
+            Some(status @ AuthStatus::SignedIn { detail }) => {
+                let text = match (extract_email(status), detail) {
+                    (Some(email), _) => format!("Authenticated as {email}"),
+                    (None, Some(method)) => format!("Authenticated · {method}"),
+                    (None, None) => "Authenticated".to_owned(),
+                };
+                (Tone::Ready, text)
             }
-        };
-        // The account new chats run on, else any that is signed in.
-        let active = agent.account.as_ref().map(|a| &a.id);
-        let account = facts
-            .accounts
-            .iter()
-            .filter(|a| {
-                let key = auth_key(&agent.id, Some(&a.id));
-                is_signed_in(self.auth.get(&key).map(|p| &p.status))
-            })
-            .max_by_key(|a| Some(&a.id) == active);
-        let terminal = facts.status.as_ref().filter(|_| !facts.managed);
-        if is_signed_in(terminal) {
-            return (Tone::Ready, signed_in(terminal));
-        }
-        if let Some(account) = account {
-            let status = self.auth.get(&auth_key(&agent.id, Some(&account.id)));
-            let email = status.and_then(|p| extract_email(&p.status));
-            let name = email
-                .filter(|_| is_default_account_label(&account.label))
-                .unwrap_or_else(|| account.label.clone());
-            return (Tone::Ready, format!("Signed in as {name}"));
-        }
-        match terminal {
-            _ if facts.managed && facts.accounts.is_empty() => {
-                say(Tone::Warning, "No Tempa accounts")
+            Some(AuthStatus::SignedOut) => say(Tone::Warning, "Not authenticated"),
+            _ if facts.managed => say(Tone::Warning, "Not authenticated"),
+            Some(AuthStatus::Unknown { .. }) if agent.id == "antigravity" => {
+                say(Tone::Neutral, "Installed · Sign-in not checked")
             }
-            _ if facts.managed => say(Tone::Warning, "Signed out"),
-            Some(status @ AuthStatus::SignedOut) => (Tone::Warning, status_label(status)),
-            Some(status) => (Tone::Neutral, status_label(status)),
-            None => say(Tone::Neutral, "Account status not reported"),
+            _ => say(Tone::Neutral, "Available"),
         }
     }
 
@@ -374,15 +527,17 @@ impl SettingsView {
 
     fn render_list_row(
         &self,
-        agent: &AgentChoice,
+        row: &Instance<'_>,
         picked: bool,
         look: &Look,
         cx: &mut Context<Self>,
     ) -> Button {
+        let agent = row.agent;
         let facts = self.agent_facts(agent);
-        let (tone, status) = self.row_status(agent, &facts);
-        let name = display_name(agent);
-        let id = agent.id.clone();
+        let (tone, status) = self.row_status(row, &facts);
+        let name = self.instance_name(row);
+        let off = !agent.offline && !self.enabled(row);
+        let id = row.id();
         let unsaved = self.page.drafts.contains_key(&id);
         let label = if unsaved {
             format!("{name}, {status}, unsaved changes")
@@ -398,9 +553,9 @@ impl SettingsView {
             .px_4()
             .py_3()
             .rounded_none()
+            .when(off, |b| b.opacity(0.6))
             .accessibility_label(label)
             .toggled(picked)
-            .when(picked, |b| b.bg(look.active))
             .when_some(self.page.rows.get(&id), |b, focus| b.track_focus(focus))
             .on_click(cx.listener(move |this, _, window, cx| this.pick_row(&id, window, cx)))
             .child(
@@ -471,6 +626,38 @@ impl SettingsView {
             )
     }
 
+    /// The row's switch: off keeps the instance out of every picker.
+    fn enable_switch(&self, row: &Instance<'_>, cx: &mut Context<Self>) -> AnyElement {
+        let scope = row.id();
+        let provider = row.agent.id.clone();
+        Switch::new(SharedString::from(format!("provider-enable-{scope}")))
+            .accessibility_label(format!("Enable {}", self.instance_name(row)))
+            .checked(self.enabled(row))
+            .on_click(cx.listener(move |this, on: &bool, _, cx| {
+                this.set_enabled(&scope, &provider, *on, cx)
+            }))
+            .into_any_element()
+    }
+
+    fn set_enabled(&mut self, scope: &str, provider: &str, on: bool, cx: &mut Context<Self>) {
+        match self.engine.set_instance_enabled(scope, on) {
+            Ok(_) => {
+                self.notice = None;
+                self.custom_providers = self.engine.custom_providers().unwrap_or_default();
+                self.adopt_instances(cx);
+                self.refresh_agents();
+                if on {
+                    self.probe_provider(provider, cx);
+                }
+                cx.emit(SettingsEvent::ProvidersChanged);
+            }
+            Err(error) => {
+                self.notice = Some(format!("Couldn't switch the provider: {error}").into());
+            }
+        }
+        cx.notify();
+    }
+
     /// A click leaves the keyboard on the row, so the arrows work from there.
     fn pick_row(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
         self.page.pick(id.to_owned());
@@ -508,10 +695,14 @@ impl SettingsView {
     }
 
     fn render_provider_list(&self, shown: &str, look: &Look, cx: &mut Context<Self>) -> AnyElement {
-        let mut rows: Vec<Button> = self
+        let mut rows: Vec<(Button, Option<AnyElement>, bool)> = self
             .listed()
             .into_iter()
-            .map(|agent| self.render_list_row(agent, agent.id == shown, look, cx))
+            .map(|instance| {
+                let row = self.render_list_row(&instance, instance.id() == shown, look, cx);
+                let switch = (!instance.agent.offline).then(|| self.enable_switch(&instance, cx));
+                (row, switch, instance.id() == shown)
+            })
             .collect();
         let add = Button::new(ADD)
             .ghost()
@@ -522,10 +713,8 @@ impl SettingsView {
             .py_3()
             .rounded_none()
             .accessibility_label("Add provider")
-            .toggled(shown == ADD)
-            .when(shown == ADD, |b| b.bg(look.active))
             .when_some(self.page.rows.get(ADD), |b, focus| b.track_focus(focus))
-            .on_click(cx.listener(|this, _, window, cx| this.pick_row(ADD, window, cx)))
+            .on_click(cx.listener(|this, _, window, cx| this.open_wizard(false, false, window, cx)))
             .child(
                 h_flex()
                     .w_full()
@@ -535,7 +724,7 @@ impl SettingsView {
                     .child(Icon::new(IconName::Plus).small())
                     .child(div().text_sm().child("Add provider")),
             );
-        rows.push(add);
+        rows.push((add, None, false));
         let border = look.border;
         // The card clips to its box, not to its corners: the fills round themselves.
         let corner = look.radius - px(1.);
@@ -577,23 +766,41 @@ impl SettingsView {
                 this.move_row(down, window, cx);
                 cx.stop_propagation();
             }))
-            .children(rows.into_iter().enumerate().map(|(ix, row)| {
-                let row = row.when(ix == 0, |row| {
-                    row.rounded_tl(corner)
-                        .when(narrow, |row| row.rounded_tr(corner))
-                });
-                let target = reveal
-                    .as_ref()
-                    .filter(|(id, _)| ids.get(ix) == Some(id))
-                    .map(|(_, target)| target.clone());
-                div()
-                    .flex_none()
-                    .when(ix > 0, |d| d.border_t_1().border_color(border))
-                    .child(row)
-                    .when_some(target, |d, target| {
-                        d.on_prepaint(move |bounds, window, _| target.reach(bounds, window))
-                    })
-            }))
+            .children(
+                rows.into_iter()
+                    .enumerate()
+                    .map(|(ix, (row, switch, picked))| {
+                        let row = row.when(ix == 0, |row| {
+                            row.rounded_tl(corner)
+                                .when(narrow, |row| row.rounded_tr(corner))
+                        });
+                        let target = reveal
+                            .as_ref()
+                            .filter(|(id, _)| ids.get(ix) == Some(id))
+                            .map(|(_, target)| target.clone());
+                        div()
+                            .flex_none()
+                            .when(ix > 0, |d| d.border_t_1().border_color(border))
+                            .child(
+                                h_flex()
+                                    .w_full()
+                                    .items_center()
+                                    // Behind the switch too.
+                                    .when(picked, |line| line.bg(look.active))
+                                    .when(ix == 0, |line| {
+                                        line.rounded_tl(corner)
+                                            .when(narrow, |line| line.rounded_tr(corner))
+                                    })
+                                    .child(div().flex_1().min_w_0().child(row))
+                                    .when_some(switch, |line, switch| {
+                                        line.child(div().flex_none().pr_3().child(switch))
+                                    }),
+                            )
+                            .when_some(target, |d, target| {
+                                d.on_prepaint(move |bounds, window, _| target.reach(bounds, window))
+                            })
+                    }),
+            )
             .into_any_element()
     }
 
@@ -621,12 +828,13 @@ impl SettingsView {
     /// Name, status, version and the update action.
     fn status_block(
         &self,
-        agent: &AgentChoice,
+        row: &Instance<'_>,
         facts: &AgentFacts,
         look: &Look,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let (_, status) = self.row_status(agent, facts);
+        let agent = row.agent;
+        let (_, status) = self.row_status(row, facts);
         let check = self
             .check_status_button(agent, facts, cx)
             .unwrap_or_else(|| div().into_any_element());
@@ -641,7 +849,12 @@ impl SettingsView {
                 18.,
                 look.muted,
             ))
-            .child(div().text_base().font_semibold().child(display_name(agent)))
+            .child(
+                div()
+                    .text_base()
+                    .font_semibold()
+                    .child(self.instance_name(row)),
+            )
             .when_some(self.version(&agent.id), |head, version| {
                 head.child(
                     div()
@@ -651,12 +864,40 @@ impl SettingsView {
                         .child(version),
                 )
             });
+        let name_row = (!agent.offline && !self.page.removed.contains(&row.id())).then(|| {
+            setting_row(
+                look,
+                "Display name",
+                None,
+                div().w(px(240.)).child(
+                    Input::new(&self.instance.name)
+                        .aria_label("Display name")
+                        .px_3()
+                        .h(theme::layout::input_h()),
+                ),
+            )
+        });
+        let accent_row = row
+            .account
+            .and_then(|account| self.accent_row(account, look, cx));
+        let usage_row = tempa_engine::UsageProvider::from_id(&agent.id)
+            .filter(|_| !self.page.removed.contains(&row.id()))
+            .map(|provider| {
+                let scope = row.id();
+                let switch = Switch::new("instance-usage-access")
+                    .accessibility_label(format!("Usage access for {}", self.instance_name(row)))
+                    .checked(self.settings.reads_usage(&scope))
+                    .on_click(cx.listener(move |this, on: &bool, _, cx| {
+                        this.set_usage_access(&scope, *on, cx)
+                    }));
+                setting_row(look, "Usage access", Some(provider.reads().into()), switch)
+            });
         let extras = [
             self.antigravity_notice(agent, facts, look),
             self.codex_help(agent, facts, look),
         ];
-        let removed = self.page.removed.contains(&agent.id).then(|| {
-            let id = agent.id.clone();
+        let removed = self.page.removed.contains(&row.id()).then(|| {
+            let id = row.id();
             h_flex()
                 .px_4()
                 .py_3()
@@ -683,6 +924,9 @@ impl SettingsView {
                     .border_t_1()
                     .border_color(look.border)
                     .child(setting_row(look, "Status", Some(status.into()), check))
+                    .children(name_row)
+                    .children(accent_row)
+                    .children(usage_row)
                     .children(self.release_controls(&agent.id, look, cx))
                     .children(
                         extras
@@ -696,27 +940,32 @@ impl SettingsView {
 
     fn accounts_section(
         &self,
-        agent: &AgentChoice,
+        row: &Instance<'_>,
         facts: &AgentFacts,
         look: &Look,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
+        let agent = row.agent;
         let mut rows = Vec::new();
-        let buttons = self.terminal_login_buttons(agent, facts, cx);
-        if !facts.managed && (!buttons.is_empty() || facts.is_signing_out) {
-            let status = if facts.is_signing_out {
-                "Signing out…".to_owned()
-            } else if facts.is_probing {
-                "Checking account…".to_owned()
-            } else {
-                facts.status.as_ref().map(status_label).unwrap_or_default()
-            };
-            rows.push(setting_row(
-                look,
-                "Terminal account",
-                Some(status.into()),
-                h_flex().gap_2().flex_wrap().children(buttons),
-            ));
+        if let Some(account) = row.account {
+            rows.push(self.account_row(agent, facts, account, look, cx));
+        } else {
+            let buttons = self.terminal_login_buttons(agent, facts, cx);
+            if !facts.managed && (!buttons.is_empty() || facts.is_signing_out) {
+                let status = if facts.is_signing_out {
+                    "Signing out…".to_owned()
+                } else if facts.is_probing {
+                    "Checking account…".to_owned()
+                } else {
+                    facts.status.as_ref().map(status_label).unwrap_or_default()
+                };
+                rows.push(setting_row(
+                    look,
+                    "Terminal account",
+                    Some(status.into()),
+                    h_flex().gap_2().flex_wrap().children(buttons),
+                ));
+            }
         }
         if let Some(add) = self.add_account_button(agent, facts) {
             let id = agent.id.clone();
@@ -725,8 +974,7 @@ impl SettingsView {
             );
             rows.push(h_flex().px_4().py_2().child(add).into_any_element());
         }
-        let accounts = self.account_rows(agent, facts, look, cx);
-        if accounts.is_empty() && rows.is_empty() && facts.multi_account {
+        if rows.is_empty() && facts.multi_account && facts.accounts.is_empty() {
             rows.push(
                 div()
                     .px_4()
@@ -737,22 +985,22 @@ impl SettingsView {
                     .into_any_element(),
             );
         }
-        rows.extend(accounts);
         (!rows.is_empty()).then(|| flat_section(look, Group::Accounts, rows))
     }
 
     fn setup_section(
         &self,
-        agent: &AgentChoice,
+        row: &Instance<'_>,
         look: &Look,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
+        let agent = row.agent;
         let mut rows = Vec::new();
         let signing_in = self
             .auth_terminal_target
             .as_ref()
-            .is_some_and(|t| t.provider == agent.id);
-        if signing_in {
+            .is_some_and(|t| t.scope() == row.id());
+        if signing_in && !self.wizard_signs_in() {
             let scroll = if self.page.narrow.get() {
                 &self.scroll
             } else {
@@ -763,7 +1011,7 @@ impl SettingsView {
             }
         }
         let field = |input, label: &'static str| {
-            div().w(px(240.)).child(
+            div().id(label).test_support().w(px(240.)).child(
                 Input::new(input)
                     .aria_label(label)
                     .px_3()
@@ -783,31 +1031,6 @@ impl SettingsView {
                 Some("Extra arguments the agent starts with.".into()),
                 field(&self.instance.override_args, "Launch arguments"),
             ));
-            rows.push(
-                h_flex()
-                    .px_4()
-                    .py_2()
-                    .gap_2()
-                    .child(
-                        Button::new("override-save")
-                            .primary()
-                            .small()
-                            .label("Save override")
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.save_override(false, window, cx)
-                            })),
-                    )
-                    .child(
-                        Button::new("override-reset")
-                            .outline()
-                            .small()
-                            .label("Reset override")
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.save_override(true, window, cx)
-                            })),
-                    )
-                    .into_any_element(),
-            );
         } else if let Some(provider) = self.custom_providers.iter().find(|c| c.id == agent.id) {
             let id = provider.id.clone();
             let command = format!("{} {}", provider.program, provider.args.join(" "));
@@ -844,14 +1067,15 @@ impl SettingsView {
 
     fn agent_sections(
         &self,
-        agent: &AgentChoice,
+        row: &Instance<'_>,
         look: &Look,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
+        let agent = row.agent;
         let facts = self.agent_facts(agent);
-        let mut sections = vec![self.status_block(agent, &facts, look, cx)];
-        sections.extend(self.accounts_section(agent, &facts, look, cx));
-        sections.extend(self.setup_section(agent, look, cx));
+        let mut sections = vec![self.status_block(row, &facts, look, cx)];
+        sections.extend(self.accounts_section(row, &facts, look, cx));
+        sections.extend(self.setup_section(row, look, cx));
         if agent.offline {
             return sections;
         }
@@ -860,12 +1084,12 @@ impl SettingsView {
         let models = div()
             .px_4()
             .py_3()
-            .child(self.render_custom_models(look, cx))
+            .child(self.render_models(look, cx))
             .into_any_element();
         sections.push(flat_section(look, Group::Models, vec![models]));
         let mut runtime = Vec::new();
         if agent.id == "claude-code" {
-            runtime.push(self.render_compact_window(look, cx));
+            runtime.push(self.render_compact_window(look));
         }
         if !self.settings.hidden_skills.is_empty() {
             runtime.push(self.render_hidden_skills(look, cx));
@@ -874,70 +1098,6 @@ impl SettingsView {
             sections.push(flat_section(look, Group::Runtime, runtime));
         }
         sections
-    }
-
-    /// What "Add provider" shows: a local command, or an agent from the registry.
-    fn add_sections(&self, look: &Look, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let custom = v_flex()
-            .px_4()
-            .py_3()
-            .gap_3()
-            .child(
-                div()
-                    .text_xs()
-                    .text_color(look.muted)
-                    .child("Add one if your ACP agent runs from a local executable."),
-            )
-            .child(
-                h_flex()
-                    .flex_wrap()
-                    .items_end()
-                    .gap_2p5()
-                    .child(labeled_field(look, "Provider name", &self.new_label))
-                    .child(labeled_field(look, "Executable", &self.new_program)),
-            )
-            .child(
-                v_flex()
-                    .gap_1()
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(look.muted)
-                            .child("Arguments, one per line (optional)"),
-                    )
-                    .child(Textarea::new(&self.new_args).aria_label("Arguments, one per line")),
-            )
-            .child(
-                h_flex()
-                    .flex_wrap()
-                    .items_end()
-                    .gap_2p5()
-                    .child(labeled_field(
-                        look,
-                        "Default model (optional)",
-                        &self.new_model,
-                    ))
-                    .child(
-                        Button::new("add-custom-provider")
-                            .primary()
-                            .small()
-                            .label("Add")
-                            .disabled(self.adding_provider.is_some())
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.add_custom_provider(window, cx)
-                            })),
-                    ),
-            )
-            .into_any_element();
-        let registry = div()
-            .px_4()
-            .py_3()
-            .child(self.render_registry_section(look, cx))
-            .into_any_element();
-        vec![
-            flat_section(look, Group::Custom, vec![custom]),
-            flat_section(look, Group::Registry, vec![registry]),
-        ]
     }
 
     /// The card with the list and the detail of the picked row.
@@ -950,11 +1110,22 @@ impl SettingsView {
         {
             target.scroll = self.page.detail_scroll.clone();
         }
-        let sections = match self.agents.iter().find(|a| a.id == shown) {
-            Some(agent) => self.agent_sections(agent, &detail_look, cx),
-            None => self.add_sections(&detail_look, cx),
+        let sections = match self.instance_of(&shown) {
+            Some(row) => self.agent_sections(&row, &detail_look, cx),
+            None => vec![
+                div()
+                    .px_4()
+                    .text_sm()
+                    .text_color(look.muted)
+                    .child("No providers configured.")
+                    .into_any_element(),
+            ],
         };
-        let detail = v_flex().gap_6().py_4().children(sections);
+        let detail = v_flex()
+            .gap_6()
+            .py_4()
+            .on_action(cx.listener(Self::restore_field))
+            .children(sections);
         let list = self.render_provider_list(&shown, look, cx);
         let narrow = self.page.narrow.clone();
         let reached = look.target.as_ref().map(|t| t.reached.clone());
@@ -1015,22 +1186,17 @@ impl SettingsView {
         cx: &mut Context<Self>,
     ) -> Sections {
         let look = self.look(cx);
-        let add_account = Button::new("guided-add-account")
+        let add_account = Button::new("add-provider-header")
             .small()
             .ghost()
             .icon(IconName::Plus)
-            .label("Add account")
-            .disabled(self.auth_running(cx))
-            .on_click(cx.listener(|this, _, window, cx| this.choose_supported_account(window, cx)));
-        // An agent with its own "Add account" button shows only that one.
-        let shown = self.shown_id();
-        let own_add = self
-            .agents
-            .iter()
-            .any(|a| a.id == shown && self.add_account_button(a, &self.agent_facts(a)).is_some());
+            .label("Add provider")
+            .on_click(
+                cx.listener(|this, _, window, cx| this.open_wizard(false, false, window, cx)),
+            );
         let actions = h_flex()
             .gap_1()
-            .children((!own_add).then_some(add_account))
+            .child(add_account)
             .child(self.auto_release_control(cx))
             .child(self.refresh_providers_button(cx))
             .into_any_element();
@@ -1065,11 +1231,12 @@ impl SettingsView {
         });
         // A sign-in the detail pane does not show: a shell, a registry agent,
         // or a provider that is not the picked one.
+        let shown = self.shown_id();
         let in_detail = self
             .auth_terminal_target
             .as_ref()
-            .is_some_and(|t| t.provider == shown);
-        let sign_in = (!in_detail)
+            .is_some_and(|t| t.scope() == shown);
+        let sign_in = (!in_detail && !self.wizard_signs_in())
             .then(|| self.sign_in_card(&self.scroll, &look, cx))
             .flatten();
         let body = v_flex()
@@ -1151,7 +1318,7 @@ mod tests {
         cx: &mut TestAppContext,
     ) -> (tempfile::TempDir, Entity<SettingsView>, AnyWindowHandle) {
         let data = tempfile::tempdir().unwrap();
-        let engine = Engine::open(data.path()).unwrap();
+        let engine = Engine::in_memory(data.path()).unwrap();
         engine.add_provider_account("claude-code", "Work").unwrap();
         engine
             .upsert_custom_provider(CustomProviderConfig {
@@ -1210,26 +1377,81 @@ mod tests {
         cx.run_until_parked();
     }
 
+    /// The provider of the shown row, whichever of its accounts it is.
+    fn shown_agent(view: &SettingsView) -> String {
+        tempa_engine::scope_provider(&view.shown_id()).to_owned()
+    }
+
     #[gpui_kit::test]
-    fn the_list_shows_installed_first_and_says_how_each_stands(cx: &mut TestAppContext) {
+    fn the_list_is_in_t3_codes_order_and_says_how_each_stands(cx: &mut TestAppContext) {
         let (_data, view, window) = page(1280., cx);
         frame(window, cx, |w, app| {
             view.update(app, |this, _| {
-                let order: Vec<&str> = this.listed().iter().map(|a| a.id.as_str()).collect();
-                assert_eq!(order.last(), Some(&"opencode"));
+                // T3 Code's order, whether or not they are installed. Claude
+                // Code only runs on accounts, so its row is the account's.
+                let order: Vec<String> = this.listed().iter().map(|i| i.id()).collect();
+                assert_eq!(order.len(), 4);
+                assert_eq!(order[0], "codex");
+                assert!(order[1].starts_with("claude-code@"));
+                assert_eq!(order[2..], ["opencode", "mine"]);
                 let status = |id: &str| {
-                    let agent = this.agents.iter().find(|a| a.id == id).unwrap();
-                    this.row_status(agent, &this.agent_facts(agent))
+                    let row = this
+                        .listed()
+                        .into_iter()
+                        .find(|i| i.agent.id == id)
+                        .unwrap();
+                    this.row_status(&row, &this.agent_facts(row.agent))
                 };
                 assert_eq!(
                     status("codex"),
-                    (Tone::Ready, "Signed in as me@x.dev".into())
+                    (Tone::Ready, "Authenticated as me@x.dev".into())
                 );
-                assert_eq!(status("opencode"), (Tone::Neutral, "Not installed".into()));
-                assert_eq!(status("claude-code").1, "Signed out");
+                assert_eq!(status("opencode"), (Tone::Neutral, "Not found".into()));
+                assert_eq!(status("claude-code").1, "Not authenticated");
             });
             assert!(w.find("provider-row-opencode").visible());
             assert!(w.find(ADD).visible());
+        });
+    }
+
+    #[gpui_kit::test]
+    fn the_rows_switch_disables_the_provider_and_brings_it_back(cx: &mut TestAppContext) {
+        let (_data, view, window) = page(1280., cx);
+        let status = |cx: &mut TestAppContext| {
+            cx.update(|app| {
+                let this = view.read(app);
+                let row = this.instance_of("codex").unwrap();
+                this.row_status(&row, &this.agent_facts(row.agent)).1
+            })
+        };
+        frame(window, cx, |w, app| w.click("provider-enable-codex", app));
+        assert_eq!(status(cx), "Disabled");
+        cx.update(|app| assert!(view.read(app).engine.settings().unwrap().is_off("codex")));
+        frame(window, cx, |w, app| w.click("provider-enable-codex", app));
+        cx.update(|app| assert!(!view.read(app).engine.settings().unwrap().is_off("codex")));
+    }
+
+    #[gpui_kit::test]
+    fn each_account_has_its_own_row_and_switch(cx: &mut TestAppContext) {
+        let (_data, view, window) = page(1280., cx);
+        let scope = cx.update(|app| {
+            view.update(app, |this, cx| {
+                let account = this
+                    .engine
+                    .add_provider_account("opencode", "Home")
+                    .unwrap();
+                this.accounts
+                    .insert("opencode".into(), vec![account.clone()]);
+                cx.notify();
+                tempa_core::provider_scope("opencode", Some(&account.id))
+            })
+        });
+        frame(window, cx, |w, app| {
+            w.click(SharedString::from(format!("provider-enable-{scope}")), app);
+        });
+        cx.update(|app| {
+            let settings = view.read(app).engine.settings().unwrap();
+            assert!(settings.is_off(&scope) && !settings.is_off("opencode"));
         });
     }
 
@@ -1262,10 +1484,22 @@ mod tests {
             assert!(view.read(app).page.narrow.get());
             w.click(ADD, app);
         });
+        // The row opens the dialog; the command and the registry are in it.
+        frame(window, cx, |w, app| {
+            assert_ne!(view.read(app).shown_id(), ADD);
+            w.click("wizard-more", app);
+        });
+        frame(window, cx, |w, app| {
+            assert!(w.try_find("registry-refresh").is_some());
+            w.click("wizard-manual", app);
+            view.update(app, |this, cx| {
+                this.new_program
+                    .update(cx, |input, cx| input.set_value("mock-acp", w, cx));
+            });
+        });
+        frame(window, cx, |w, app| w.click("wizard-next", app));
         frame(window, cx, |w, _| {
             assert!(w.try_find("add-custom-provider").is_some());
-            assert!(w.try_find("registry-refresh").is_some());
-            assert!(w.try_find("override-save").is_none());
         });
     }
 
@@ -1314,20 +1548,23 @@ mod tests {
         frame(window, cx, |w, app| {
             view.update(app, |this, cx| {
                 this.show_provider("claude-code@work", cx);
-                assert_eq!(this.shown_id(), "claude-code");
+                assert_eq!(shown_agent(this), "claude-code");
                 this.show_provider("codex", cx);
                 let found = *Group::search("auto-compact window").first().unwrap();
                 this.open_found(found, w, cx);
-                assert_eq!(this.shown_id(), "claude-code");
+                assert_eq!(shown_agent(this), "claude-code");
             });
         });
         settle(window, cx);
         frame(window, cx, |w, app| {
-            assert!(w.find("compact-window-save").visible());
+            assert!(w.find("compact-window").visible());
             view.update(app, |this, cx| {
                 this.open_group(Group::Registry, w, cx);
-                assert_eq!(this.shown_id(), ADD);
             });
+        });
+        settle(window, cx);
+        frame(window, cx, |w, _| {
+            assert!(w.try_find("registry-refresh").is_some());
         });
     }
 
@@ -1380,28 +1617,33 @@ mod tests {
         });
         settle(window, cx);
         frame(window, cx, |w, _| {
-            assert!(w.find("compact-window-save").visible());
+            assert!(w.find("compact-window").visible());
         });
     }
 
     #[gpui_kit::test]
     fn the_shown_provider_stays_when_the_order_changes(cx: &mut TestAppContext) {
         let (_data, view, window) = page(1280., cx);
+        let codex = cx.update(|app| {
+            view.update(app, |this, cx| {
+                let at = this.agents.iter().position(|a| a.id == "codex").unwrap();
+                cx.notify();
+                this.agents.remove(at)
+            })
+        });
         frame(window, cx, |_, _| {});
         let first = cx.update(|app| view.read(app).shown_id());
-        assert_ne!(first, "opencode");
+        assert!(first.starts_with("claude-code@"), "{first}");
         type_args(&view, "--typed", window, cx);
-        // A late probe finds OpenCode, which then leads the list.
+        // Codex turns up late and leads the list.
         cx.update(|app| {
             view.update(app, |this, cx| {
-                for agent in &mut this.agents {
-                    agent.available = true;
-                }
+                this.agents.push(codex);
                 cx.notify();
             })
         });
         frame(window, cx, |_, app| {
-            assert_eq!(view.read(app).row_ids()[0], "opencode");
+            assert_eq!(view.read(app).row_ids()[0], "codex");
             assert_eq!(view.read(app).shown_id(), first);
         });
         assert_eq!(typed_args(&view, cx), "--typed");
@@ -1462,7 +1704,11 @@ mod tests {
         });
         settle(window, cx);
         frame(window, cx, |w, app| {
-            w.click("instance-env-save", app);
+            // Leaving a field of a removed provider saves nothing.
+            view.update(app, |this, cx| {
+                this.instance.env.focus_first(w, cx);
+            });
+            w.blur(app);
             w.click("custom-model-add", app);
         });
         settle(window, cx);
@@ -1511,7 +1757,7 @@ mod tests {
         frame(window, cx, |w, app| {
             view.update(app, |this, cx| {
                 this.open_group(Group::Runtime, w, cx);
-                assert_eq!(this.shown_id(), "claude-code");
+                assert_eq!(shown_agent(this), "claude-code");
                 this.show_provider(ADD, cx);
                 let status = Found {
                     group: Group::Providers,

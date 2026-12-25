@@ -13,6 +13,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Search, filter, comment on, edit, close and reopen issues of GitHub and GitLab.
 - Links to pull requests, issues and commits open inside Tempa; `Cmd`-click opens the browser.
 - Filter and sort the pull request list, save such views, and close several pull requests at once.
+- Settings → Providers shows every account as its own row, with its own name, on/off switch, path, arguments, environment, models and usage access. A field saves when you leave it, and Escape puts the old value back.
+- The models of a provider can be filtered, hidden, reordered and given your own names.
+- "Add provider" goes step by step: pick the agent, name the account, sign in. A sign-in with an API key can be cancelled.
+- An account's environment variables also apply when it signs in and reads its limits. A variable that would point an account at another login, such as `CODEX_HOME` or `OPENCODE_CONFIG`, is not used, and its row says so.
 - Settings → Source control → "Remove agent credits when merging".
 - Repositories whose remote uses a host alias of `~/.ssh/config` work with pull requests and issues.
 - Keyboard shortcuts depend on what has the focus: `Cmd+N` opens a shell in the terminal and a chat elsewhere. "Toggle appearance" no longer has a key.

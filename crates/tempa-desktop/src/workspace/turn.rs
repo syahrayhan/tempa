@@ -268,6 +268,11 @@ impl Workspace {
             cx.notify();
             return false;
         }
+        if !choice.enabled {
+            self.notice = Some(tempa_engine::disabled_message(&choice.label).into());
+            cx.notify();
+            return false;
+        }
         if !choice.available {
             self.notice = Some(
                 format!(
@@ -1546,11 +1551,12 @@ impl Workspace {
             return;
         }
         // Ids the user added say nothing about what the agent offers.
-        let custom = self.settings.custom_models.get(&choice.provider);
+        let scope = choice.provider_scope();
+        let custom = self.settings.custom_models_of(&scope);
         let preset_has_models = choice
             .models
             .iter()
-            .any(|m| m.id != "default" && !custom.is_some_and(|c| c.contains(&m.id)));
+            .any(|m| m.id != "default" && !custom.contains(&m.id));
         if preset_has_models || !choice.available || choice.needs_account {
             return;
         }
@@ -2163,6 +2169,13 @@ pub(super) fn live_key(thread_id: &impl std::fmt::Display, choice: &AgentChoice)
 /// A scratch probe's default catalog, never the current options of a real chat.
 pub(super) fn catalog_scope(choice: &AgentChoice) -> String {
     format!("catalog:{}", choice.provider_scope())
+}
+
+/// The models last reported for the instance `scope`, from the store.
+pub(crate) fn kept_models(engine: &Engine, scope: &str) -> Vec<(String, String)> {
+    let key = model_cache_key(&format!("catalog:{scope}"));
+    let stored = engine.store().get_setting(&key).ok().flatten();
+    listed_models(stored.and_then(|raw| serde_json::from_str::<SessionConfig>(&raw).ok()))
 }
 
 /// Store key for the model options reported by one origin.

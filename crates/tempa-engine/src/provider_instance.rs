@@ -3,21 +3,109 @@
 
 use std::sync::MutexGuard;
 
-use tempa_acp::{AgentLaunch, PresetModel, named_account_denied};
+use tempa_acp::{AgentLaunch, PresetModel, isolation_vars, named_account_denied};
 
 use crate::engine::{AgentChoice, Engine};
 use crate::error::{Error, Result};
 use crate::secrets::{EnvVar, VarKind};
-use crate::settings::AppSettings;
+use crate::settings::{AppSettings, InstanceSettings, ProviderOverride};
+use crate::usage::UsageProvider;
 
 /// The window sizes Claude Code takes.
 const COMPACT_WINDOW: std::ops::RangeInclusive<u32> = 100_000..=1_000_000;
 const COMPACT_WINDOW_VAR: &str = "CLAUDE_CODE_AUTO_COMPACT_WINDOW";
 /// Claude Code compacts this far below its window.
 const COMPACT_RESERVE: u32 = 33_000;
+/// A CLI finds its login and configuration under these.
+const HOME_VARS: [&str; 4] = ["HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA"];
+
+/// The variables a Tempa account of `provider` never takes from Settings: they
+/// would move it to another login or folder, or its traffic elsewhere.
+pub fn account_denied(provider: &str) -> impl Iterator<Item = String> {
+    isolation_vars(provider).chain(named_account_denied(provider).map(str::to_owned))
+}
 
 fn scope(provider: &str) -> String {
     format!("env/{provider}")
+}
+
+/// The provider of an instance's scope: the scope itself for the provider's own
+/// sign-in, else what is before its account.
+pub fn scope_provider(scope: &str) -> &str {
+    scope
+        .split_once('@')
+        .map_or(scope, |(provider, _)| provider)
+}
+
+/// An instance (a provider's scope, see [`tempa_core::provider_scope`]) uses
+/// its own value where it has one, and its provider's otherwise.
+impl AppSettings {
+    /// The user's name for the instance `scope`.
+    pub fn name_of(&self, scope: &str) -> Option<&str> {
+        self.instances.get(scope)?.name.as_deref()
+    }
+
+    /// Whether the instance `scope` is switched off.
+    pub fn is_off(&self, scope: &str) -> bool {
+        self.instances.get(scope).is_some_and(|i| i.off)
+    }
+
+    /// Changes what only `scope` has, keeping no entry that says nothing.
+    pub(crate) fn change_instance(
+        &mut self,
+        scope: &str,
+        change: impl FnOnce(&mut InstanceSettings),
+    ) {
+        let mut instance = self.instances.remove(scope).unwrap_or_default();
+        change(&mut instance);
+        if instance != InstanceSettings::default() {
+            self.instances.insert(scope.to_owned(), instance);
+        }
+    }
+
+    /// Whether Tempa may read the sign-in and limits of the instance `scope`.
+    /// An agent without a usage access question is not held back.
+    pub fn reads_usage(&self, scope: &str) -> bool {
+        UsageProvider::from_id(scope_provider(scope)).is_none_or(|provider| {
+            self.usage.allowed(provider) && !self.instances.get(scope).is_some_and(|i| i.usage_off)
+        })
+    }
+
+    /// The binary path and arguments `scope` starts with.
+    pub fn override_of(&self, scope: &str) -> Option<&ProviderOverride> {
+        let of = |id: &str| self.provider_overrides.iter().find(|o| o.provider_id == id);
+        of(scope).or_else(|| of(scope_provider(scope)))
+    }
+
+    /// The variables of `scope`, and the scope they are saved under, which
+    /// names their secrets.
+    pub fn env_of<'a>(&'a self, scope: &'a str) -> (&'a str, &'a [EnvVar]) {
+        let owner = if self.provider_env.contains_key(scope) {
+            scope
+        } else {
+            scope_provider(scope)
+        };
+        (
+            owner,
+            self.provider_env.get(owner).map_or(&[], Vec::as_slice),
+        )
+    }
+
+    /// The user's name for the model `id` as `scope` lists it.
+    pub fn model_name_of(&self, scope: &str, id: &str) -> Option<&str> {
+        [scope, scope_provider(scope)]
+            .into_iter()
+            .find_map(|scope| self.instances.get(scope)?.model_names.get(id))
+            .map(String::as_str)
+    }
+
+    /// The model ids the user added that `scope` lists.
+    pub fn custom_models_of(&self, scope: &str) -> &[String] {
+        self.custom_models
+            .get(scope)
+            .or_else(|| self.custom_models.get(scope_provider(scope)))
+            .map_or(&[], Vec::as_slice)
+    }
 }
 
 /// Where a row of a merged variable list comes from.
@@ -85,59 +173,95 @@ impl Engine {
 
     fn save_provider_env(
         &self,
-        provider: &str,
+        instance: &str,
         base: Option<&[EnvVar]>,
         mut vars: Vec<EnvVar>,
     ) -> Result<AppSettings> {
         // The Keychain work comes first: it may wait on a prompt, and settings
         // changed meanwhile must not be overwritten.
         let _secrets = self.secrets_write();
-        self.check_provider(provider)?;
-        let old = self
-            .settings()?
-            .provider_env
-            .remove(provider)
-            .unwrap_or_default();
+        self.check_instance(instance)?;
+        let settings = self.settings()?;
+        let own = instance != scope_provider(instance);
+        // What the form showed: an account without rows of its own shows its
+        // provider's.
+        let (owner, shown) = settings.env_of(instance);
         if let Some(base) = base {
-            vars = merge_env_rows(base, &vars, &old)
+            vars = merge_env_rows(base, &vars, shown)
                 .into_iter()
                 .map(|from| match from {
                     EnvMerge::Ours(ix) => vars[ix].clone(),
                     EnvMerge::Theirs(ix) => EnvVar {
-                        keep_saved: old[ix].sensitive,
-                        ..old[ix].clone()
+                        keep_saved: shown[ix].sensitive,
+                        ..shown[ix].clone()
                     },
                 })
                 .collect();
         }
-        let new = self.store_vars(&scope(provider), VarKind::Env, &old, vars)?;
+        // A secret kept from the provider's rows is copied, so it is the
+        // account's from now on.
+        if owner != instance {
+            for var in vars
+                .iter_mut()
+                .filter(|v| v.keep_saved && v.value.is_empty())
+            {
+                if let Some(saved) = shown.iter().find(|o| o.sensitive && o.name == var.name) {
+                    let loaded = self.load_vars(&scope(owner), std::slice::from_ref(saved))?;
+                    var.value = loaded
+                        .into_iter()
+                        .next()
+                        .map(|(_, v)| v)
+                        .unwrap_or_default();
+                }
+            }
+        }
+        let old = settings
+            .provider_env
+            .get(instance)
+            .cloned()
+            .unwrap_or_default();
+        let checked = if owner == instance { &old[..] } else { shown };
+        let new = self.store_vars(&scope(instance), VarKind::Env, checked, vars)?;
         let saved = self.update_settings(|s| {
-            s.provider_env.remove(provider);
-            if !new.is_empty() {
-                s.provider_env.insert(provider.to_owned(), new.clone());
+            s.provider_env.remove(instance);
+            // An account keeps its empty list: that is its own, not the provider's.
+            if own || !new.is_empty() {
+                s.provider_env.insert(instance.to_owned(), new.clone());
             }
         });
         let saved = match saved {
             Ok(saved) => saved,
             Err(error) => {
-                self.drop_secrets(&scope(provider), &new, &old);
+                self.drop_secrets(&scope(instance), &new, &old);
                 return Err(error);
             }
         };
-        self.drop_secrets(&scope(provider), &old, &new);
+        self.drop_secrets(&scope(instance), &old, &new);
         self.forget_old_plain_text(&new);
         Ok(saved)
     }
 
-    /// The variables set in Settings for `provider`, which its chats on the
-    /// terminal login get. Fails when a value kept in the Keychain can't be read.
-    /// Blocks: the Keychain may ask first.
-    pub fn provider_env(&self, provider: &str) -> Result<Vec<(String, String)>> {
+    /// The variables set in Settings for an instance, which its chats get.
+    /// Fails when a value kept in the Keychain can't be read. Blocks: the
+    /// Keychain may ask first.
+    pub fn provider_env(&self, instance: &str) -> Result<Vec<(String, String)>> {
         let _secrets = self.secrets_write();
-        match self.settings()?.provider_env.get(provider) {
-            Some(vars) => self.load_vars(&scope(provider), vars),
-            None => Ok(Vec::new()),
+        let settings = self.settings()?;
+        let (owner, vars) = settings.env_of(instance);
+        self.load_vars(&scope(owner), vars)
+    }
+
+    /// [`Engine::provider_env`] as the CLI of `instance` signs in and reads its
+    /// limits with it: a Tempa account gets none that would take it away from its
+    /// own login, nor another home folder. Its chats do get that. Blocks.
+    pub fn instance_env(&self, instance: &str) -> Result<Vec<(String, String)>> {
+        let mut vars = self.provider_env(instance)?;
+        let provider = scope_provider(instance);
+        if instance != provider {
+            let denied: Vec<String> = account_denied(provider).collect();
+            vars.retain(|(name, _)| !denied.contains(name) && !HOME_VARS.contains(&name.as_str()));
         }
+        Ok(vars)
     }
 
     /// Adds the user's variables for this agent to a launch that is about to
@@ -158,7 +282,7 @@ impl Engine {
                 .env
                 .iter()
                 .map(|(name, _)| name.clone())
-                .chain(named_account_denied(&choice.provider).map(str::to_owned))
+                .chain(account_denied(&choice.provider))
                 .collect()
         } else {
             Vec::new()
@@ -172,10 +296,9 @@ impl Engine {
                 .env
                 .push((COMPACT_WINDOW_VAR.to_owned(), window.to_string()));
         }
-        let Some(vars) = settings.provider_env.get(&choice.provider) else {
-            return Ok(());
-        };
-        for (name, value) in self.load_vars(&scope(&choice.provider), vars)? {
+        let instance = choice.provider_scope();
+        let (owner, vars) = settings.env_of(&instance);
+        for (name, value) in self.load_vars(&scope(owner), vars)? {
             if account_vars.contains(&name) {
                 continue;
             }
@@ -201,8 +324,8 @@ impl Engine {
         (provider == "claude-code").then(|| window.saturating_sub(COMPACT_RESERVE))
     }
 
-    /// Replaces the model ids the user added for `provider`.
-    pub fn set_custom_models(&self, provider: &str, models: Vec<String>) -> Result<AppSettings> {
+    /// Replaces the model ids the user added for an instance.
+    pub fn set_custom_models(&self, instance: &str, models: Vec<String>) -> Result<AppSettings> {
         let mut unique: Vec<String> = Vec::new();
         for model in models {
             let model = model.trim();
@@ -210,11 +333,17 @@ impl Engine {
                 unique.push(model.to_owned());
             }
         }
-        self.update_provider_settings(provider, |s| {
-            if unique.is_empty() {
-                s.custom_models.remove(provider);
+        self.update_provider_settings(instance, |s| {
+            if let Some(own) = s.instances.get_mut(instance) {
+                own.model_names.retain(|id, _| unique.contains(id));
+                if *own == InstanceSettings::default() {
+                    s.instances.remove(instance);
+                }
+            }
+            if instance == scope_provider(instance) && unique.is_empty() {
+                s.custom_models.remove(instance);
             } else {
-                s.custom_models.insert(provider.to_owned(), unique);
+                s.custom_models.insert(instance.to_owned(), unique);
             }
         })
     }
@@ -223,14 +352,12 @@ impl Engine {
     pub(crate) fn add_custom_models(&self, choices: &mut [AgentChoice]) {
         let settings = self.settings().unwrap_or_default();
         for choice in choices {
-            let Some(models) = settings.custom_models.get(&choice.provider) else {
-                continue;
-            };
-            for id in models {
+            let scope = choice.provider_scope();
+            for id in settings.custom_models_of(&scope) {
                 if !choice.models.iter().any(|m| &m.id == id) {
                     choice.models.push(PresetModel {
                         id: id.clone(),
-                        label: id.clone(),
+                        label: settings.model_name_of(&scope, id).unwrap_or(id).to_owned(),
                     });
                 }
             }
@@ -247,6 +374,25 @@ impl Engine {
         Ok(())
     }
 
+    /// Forgets everything saved for one account that is being removed, secrets
+    /// first, so a failure keeps the rows that name them.
+    pub(crate) fn forget_account_settings(&self, instance: &str) -> Result<()> {
+        debug_assert_ne!(instance, scope_provider(instance));
+        let _secrets = self.secrets_write();
+        if let Some(rows) = self.settings()?.provider_env.get(instance) {
+            self.delete_secrets(&scope(instance), rows)?;
+        }
+        let _write = self.settings_write();
+        let mut settings = self.settings()?;
+        settings.provider_env.remove(instance);
+        settings.custom_models.remove(instance);
+        settings.instances.remove(instance);
+        settings
+            .provider_overrides
+            .retain(|o| o.provider_id != instance);
+        self.write_settings(&settings)
+    }
+
     /// Forgets the variables and models of a provider that is being removed or
     /// added. Secrets go first, so a failure keeps the rows that name them. The
     /// caller holds [`Engine::secrets_write`], and gets the settings lock back:
@@ -259,6 +405,7 @@ impl Engine {
         let mut settings = self.settings()?;
         settings.provider_env.remove(provider);
         settings.custom_models.remove(provider);
+        settings.instances.remove(provider);
         self.write_settings(&settings)?;
         Ok(write)
     }
@@ -432,6 +579,101 @@ mod tests {
     }
 
     #[test]
+    fn an_instance_that_is_off_is_not_offered_or_started_and_keeps_what_it_has() {
+        let (dir, engine) = engine();
+        engine
+            .set_custom_models("codex", vec!["mine".into()])
+            .unwrap();
+        let before = codex(&engine);
+        engine.set_instance_enabled("codex", false).unwrap();
+        let off = codex(&engine);
+        assert!(!off.enabled && !off.available);
+        // The choice read before the switch is refused too.
+        let error = engine.connect(&before, dir.path()).err().unwrap();
+        assert!(error.to_string().contains("is disabled"), "{error}");
+        let settings = engine.settings().unwrap();
+        assert_eq!(settings.custom_models_of("codex"), ["mine"]);
+
+        engine.set_instance_enabled("codex", true).unwrap();
+        assert!(codex(&engine).enabled);
+        assert!(engine.settings().unwrap().instances.is_empty());
+
+        // Settings saved before the switch existed load as switched on.
+        let old: AppSettings = serde_json::from_str("{}").unwrap();
+        assert!(!old.is_off("codex"));
+    }
+
+    #[test]
+    fn an_account_uses_the_providers_settings_until_it_has_its_own() {
+        let (_dir, engine) = engine();
+        engine
+            .set_provider_env(
+                "codex",
+                vec![var("KEY", "sk-shared", true), var("URL", "http://a", false)],
+            )
+            .unwrap();
+        engine
+            .set_custom_models("codex", vec!["shared".into()])
+            .unwrap();
+        engine
+            .set_provider_override("codex", Some("/opt/codex".into()), Vec::new())
+            .unwrap();
+        let account = engine.add_provider_account("codex", "Work").unwrap();
+        let scope = tempa_core::provider_scope("codex", Some(&account.id));
+        let choice = |engine: &Engine| {
+            engine
+                .workspace_agents()
+                .into_iter()
+                .find(|a| a.provider_scope() == scope)
+                .unwrap()
+        };
+        let settings = engine.settings().unwrap();
+        assert_eq!(choice(&engine).launch.program, "/opt/codex");
+        assert_eq!(settings.custom_models_of(&scope), ["shared"]);
+        assert_eq!(engine.provider_env(&scope).unwrap()[0].1, "sk-shared");
+
+        // Changed for the account: the kept secret becomes its own, and the
+        // provider's stays as it was.
+        let mut rows = settings.env_of(&scope).1.to_vec();
+        rows[0].keep_saved = true;
+        rows[1].value = "http://b".into();
+        engine.set_provider_env(&scope, rows).unwrap();
+        engine.set_custom_models(&scope, Vec::new()).unwrap();
+        engine
+            .set_provider_override(&scope, None, Vec::new())
+            .unwrap();
+        assert_eq!(engine.fake_secret_count(), 2);
+        let own = engine.provider_env(&scope).unwrap();
+        assert_eq!(own[0].1, "sk-shared");
+        assert_eq!(own[1].1, "http://b");
+        assert_eq!(engine.provider_env("codex").unwrap()[1].1, "http://a");
+        let settings = engine.settings().unwrap();
+        assert!(settings.custom_models_of(&scope).is_empty());
+        assert_eq!(settings.custom_models_of("codex"), ["shared"]);
+        assert_ne!(choice(&engine).launch.program, "/opt/codex");
+
+        // Removing the account takes only what is its own.
+        engine
+            .remove_provider_account("codex", &account.id)
+            .unwrap();
+        assert_eq!(engine.fake_secret_count(), 1);
+        let settings = engine.settings().unwrap();
+        assert!(!settings.provider_env.contains_key(&scope));
+        assert!(!settings.custom_models.contains_key(&scope));
+        assert!(
+            settings
+                .provider_overrides
+                .iter()
+                .all(|o| o.provider_id == "codex")
+        );
+        assert!(
+            engine
+                .set_provider_env(&scope, vec![var("A", "1", false)])
+                .is_err()
+        );
+    }
+
+    #[test]
     fn literal_args_keep_spaces_quotes_and_variables() {
         assert_eq!(
             literal_args("--profile\r\n\nmy work\n\"$HOME\"\n  \n"),
@@ -594,5 +836,57 @@ mod tests {
                 .map(|(_, value)| value.as_str());
             assert_eq!(got, expected, "{provider}");
         }
+    }
+
+    #[test]
+    fn usage_access_is_per_instance_and_off_reads_nothing() {
+        let data = tempfile::tempdir().unwrap();
+        let engine = Engine::in_memory(data.path()).unwrap();
+        let account = engine.add_provider_account("opencode", "Work").unwrap();
+        let work = tempa_core::provider_scope("opencode", Some(&account.id));
+        let reads = |scope: &str| engine.settings().unwrap().reads_usage(scope);
+        assert!(!reads("opencode") && !reads(&work));
+
+        // Allowing one instance leaves the others unread.
+        engine.set_instance_usage_access(&work, true).unwrap();
+        assert!(reads(&work) && !reads("opencode"));
+        engine.set_instance_usage_access("opencode", true).unwrap();
+        assert!(reads(&work) && reads("opencode"));
+
+        engine.set_instance_usage_access(&work, false).unwrap();
+        assert!(!reads(&work) && reads("opencode"));
+        // With none left, the agent's history is not read either.
+        engine.set_instance_usage_access("opencode", false).unwrap();
+        let settings = engine.settings().unwrap();
+        assert!(!settings.usage.allowed(crate::UsageProvider::OpenCode));
+
+        // The agent's own switch reads them all again.
+        engine
+            .set_agent_usage_access(crate::UsageProvider::OpenCode, true)
+            .unwrap();
+        assert!(reads(&work) && reads("opencode"));
+    }
+
+    #[test]
+    fn a_model_an_account_inherits_keeps_the_name_given_on_the_provider() {
+        let (_dir, engine) = engine();
+        let work = engine.add_provider_account("codex", "Work").unwrap();
+        engine
+            .set_custom_models("codex", vec!["gpt-own".into()])
+            .unwrap();
+        engine
+            .update_provider_settings("codex", |settings| {
+                settings.change_instance("codex", |i| {
+                    i.model_names.insert("gpt-own".into(), "Mine".into());
+                });
+            })
+            .unwrap();
+        let choices = engine.workspace_agents();
+        let account = choices
+            .iter()
+            .find(|c| c.account_id() == Some(work.id.as_str()))
+            .unwrap();
+        let model = account.models.iter().find(|m| m.id == "gpt-own").unwrap();
+        assert_eq!(model.label, "Mine");
     }
 }

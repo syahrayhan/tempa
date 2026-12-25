@@ -284,12 +284,13 @@ impl Engine {
         } = self.settings()?;
         // Asked again during the scan: the user may refuse an agent meanwhile.
         let allowed = || self.allowed_usage();
+        let live = allowed()?;
         let home = std::env::var_os("HOME")
             .map(PathBuf::from)
             .unwrap_or_default();
         let mut sources = Vec::new();
         for provider in UsageProvider::ALL {
-            if !settings.allowed(provider) {
+            if !live.contains(&provider) {
                 continue;
             }
             // A folder set for the agent in Settings is where its chats write.
@@ -328,12 +329,21 @@ impl Engine {
         Ok(UsageScan { records, sources })
     }
 
+    /// The agents whose histories may be read: allowed, and not switched off on
+    /// every instance they have.
     fn allowed_usage(&self) -> Result<Vec<UsageProvider>> {
-        let settings = self.settings()?.usage;
-        Ok(UsageProvider::ALL
-            .into_iter()
-            .filter(|p| settings.allowed(*p))
-            .collect())
+        let settings = self.settings()?;
+        let mut allowed = Vec::new();
+        for provider in UsageProvider::ALL {
+            let accounts = self.provider_accounts(provider.id())?;
+            if crate::instances(provider.id(), &accounts).any(|account| {
+                let account = account.map(|a| a.id.as_str());
+                settings.reads_usage(&tempa_core::provider_scope(provider.id(), account))
+            }) {
+                allowed.push(provider);
+            }
+        }
+        Ok(allowed)
     }
 
     /// Removes the stored history of agents that are no longer allowed. It
@@ -570,5 +580,60 @@ mod tests {
         assert!(engine.scan_usage().is_err());
         assert!(engine.purge_usage().is_err());
         assert!(keeps(&engine));
+    }
+
+    #[test]
+    fn no_history_is_read_once_every_listed_instance_is_off() {
+        let dir = tempfile::tempdir().unwrap();
+        let engine = Engine::open(dir.path()).unwrap();
+        let account = engine.add_provider_account("claude-code", "Work").unwrap();
+        engine
+            .update_usage_settings(|usage| {
+                usage.access.insert("claude-code".into(), true);
+            })
+            .unwrap();
+        assert!(
+            engine
+                .allowed_usage()
+                .unwrap()
+                .contains(&UsageProvider::Claude)
+        );
+        // The account is the only row Claude Code has.
+        let scope = tempa_core::provider_scope("claude-code", Some(&account.id));
+        engine.set_instance_usage_access(&scope, false).unwrap();
+        assert!(
+            !engine
+                .allowed_usage()
+                .unwrap()
+                .contains(&UsageProvider::Claude)
+        );
+        assert!(
+            !engine
+                .settings()
+                .unwrap()
+                .usage
+                .allowed(UsageProvider::Claude)
+        );
+        // Nor once the one account still read is removed.
+        let other = engine.add_provider_account("claude-code", "Other").unwrap();
+        let other_scope = tempa_core::provider_scope("claude-code", Some(&other.id));
+        engine
+            .set_instance_usage_access(&other_scope, true)
+            .unwrap();
+        assert!(
+            engine
+                .allowed_usage()
+                .unwrap()
+                .contains(&UsageProvider::Claude)
+        );
+        engine
+            .remove_provider_account("claude-code", &other.id)
+            .unwrap();
+        assert!(
+            !engine
+                .allowed_usage()
+                .unwrap()
+                .contains(&UsageProvider::Claude)
+        );
     }
 }

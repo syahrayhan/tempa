@@ -408,7 +408,7 @@ impl Group {
                 "Default browser appearance",
                 "Search engine",
             ],
-            Self::Providers => &["Status"],
+            Self::Providers => &["Status", "Display name", "Accent color", "Usage access"],
             Self::AgentUpdates => &["Update all providers", "Automatically update provider CLIs"],
             Self::Accounts => &["Terminal account"],
             Self::Overrides => &["Binary path", "Launch arguments", "Command"],

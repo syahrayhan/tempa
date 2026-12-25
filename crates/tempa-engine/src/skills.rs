@@ -103,8 +103,8 @@ impl Engine {
             .map(|(_, value)| PathBuf::from(value))
             .or_else(|| {
                 settings
-                    .provider_env
-                    .get(&choice.provider)?
+                    .env_of(&choice.provider_scope())
+                    .1
                     .iter()
                     .find(|var| var.name == home_var && !var.sensitive)
                     .map(|var| PathBuf::from(&var.value))
