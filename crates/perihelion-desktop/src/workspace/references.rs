@@ -54,7 +54,9 @@ impl ChatReference {
     /// The same chat, or the same pull request however its address was written.
     pub(super) fn same(&self, other: &Self) -> bool {
         if self.quote.is_some() || other.quote.is_some() {
-            return self.quote == other.quote;
+            // One marker stands for one quote, whatever its comment says by now.
+            return (self.quote.as_ref().zip(other.quote.as_ref()))
+                .is_some_and(|(a, b)| a.id == b.id);
         }
         if self.pull.is_some() != other.pull.is_some() {
             return false;

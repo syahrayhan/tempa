@@ -1,6 +1,8 @@
 //! Cite: text selected in a reply becomes a chip of the message, with an optional
-//! comment. The message carries it as T3 writes it: `[assistant-quote-N]` where
-//! the cursor was, and one `<assistant_citations>` block the agent reads.
+//! comment. The message carries it as T3 writes it: `[assistant-quote-<id>]` where
+//! the cursor was, and one `<assistant_citations>` block the agent reads. T3 numbers
+//! the quotes when it sends, since its composer holds them whole; here the marker is
+//! plain text that outlives the run, so an id is unique from the start.
 // ponytail: a plan is citable as the reply it arrives as; the step list of a
 // structured plan is not selectable text.
 
@@ -208,25 +210,12 @@ impl Workspace {
         {
             return;
         }
-        let number = self
-            .cites_made
-            .iter()
-            .chain(&self.attached_references)
-            .filter_map(|r| {
-                r.quote
-                    .as_ref()?
-                    .id
-                    .strip_prefix(PREFIX)?
-                    .parse::<u32>()
-                    .ok()
-            })
-            .max()
-            .unwrap_or(0)
-            + 1;
+        // The end of a v7 id is its random part.
+        let random = ItemId::generate().to_string();
         let reference = ChatReference::cite(
             open.thread.id.clone(),
             Citation {
-                id: format!("{PREFIX}{number}"),
+                id: format!("{PREFIX}{}", &random[random.len() - 8..]),
                 message: item.clone(),
                 text: text.to_owned(),
                 comment: String::new(),
@@ -494,9 +483,11 @@ mod tests {
             );
         });
         step(&mut |w, app| w.click(SharedString::from(format!("cite-{}", reply.id)), app));
+        let mut first = String::new();
         step(&mut |w, app| {
             let ws = view.read(app);
-            assert_eq!(ws.composer.read(app).value(), "Why [assistant-quote-1] ");
+            first = marker(ws.attached_references[0].quote.as_ref().unwrap());
+            assert_eq!(ws.composer.read(app).value(), format!("Why {first} "));
             let draft = ws.current_draft(app);
             let sent = draft.prompt();
             assert!(sent.contains("\"text\": \"First answer\""), "{sent}");
@@ -521,7 +512,7 @@ mod tests {
             assert_eq!(ws.composer.read(app).value(), "Why ");
             // Pasting the marker back brings the chip and its comment.
             view.update(app, |ws, ctx| {
-                ws.paste_citations("see [assistant-quote-1]", ctx)
+                ws.paste_citations(&format!("see {first}"), ctx)
             });
             let ws = view.read(app);
             assert_eq!(
@@ -529,8 +520,12 @@ mod tests {
                 "too short?"
             );
         });
-        // The shortcut cites what is selected now.
+        // The shortcut cites what is selected now, here as after a restart.
         step(&mut |w, app| {
+            view.update(app, |ws, _| {
+                ws.cites_made.clear();
+                ws.attached_references.clear();
+            });
             let actions = w
                 .find(SharedString::from(format!("fork-from-{}", reply.id)))
                 .bounds();
@@ -543,8 +538,11 @@ mod tests {
         });
         step(&mut |w, app| view.update(app, |ws, ctx| ws.cite_selection(w, ctx)));
         step(&mut |_, app| {
-            let value = view.read(app).composer.read(app).value().to_string();
-            assert!(value.contains("[assistant-quote-2]"), "{value}");
+            let ws = view.read(app);
+            let second = marker(ws.attached_references[0].quote.as_ref().unwrap());
+            // A draft stashed before the restart must not share it.
+            assert_ne!(second, first);
+            assert!(ws.composer.read(app).value().contains(&second));
         });
     }
 }
