@@ -125,7 +125,15 @@ fn an_approval_given_without_a_repository_never_covers_one() {
     // The tools are handed out while the folder has no remote.
     let own = perihelion_acp::McpServerSpec::default();
     chat.engine.set_builtin_mcp(Some(own.clone()));
-    chat.engine.name_caller_chat(&mut [own], &chat.chat);
+    let early = chat
+        .engine
+        .approve_tool(&chat.chat, "codex", "create_issue");
+    assert!(early.is_err(), "nothing says yet what it would cover");
+    // The bound team is reason enough to hand them out.
+    let mut servers = Vec::new();
+    chat.engine.offer_forge_tools(&mut servers, &chat.chat);
+    assert_eq!(servers.len(), 1);
+    chat.engine.name_caller_chat(&mut servers, &chat.chat);
     chat.engine
         .approve_tool(&chat.chat, "codex", "create_issue")
         .unwrap();

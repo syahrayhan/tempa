@@ -74,16 +74,22 @@ fn resolve(origin: &RepoId, input: &str) -> Result<ItemRef> {
 }
 
 impl Engine {
-    /// Gives a chat on GitHub or GitLab Perihelion's own MCP server, for its pull
-    /// request and issue tools, when chat sharing has not handed it out
-    /// already. Runs `git`, so call it off the UI thread.
+    /// Gives a chat on GitHub or GitLab, or whose project reads an issue tracker,
+    /// Perihelion's own MCP server, for its pull request and issue tools, when chat
+    /// sharing has not handed it out already. Runs `git`, so call it off the UI thread.
     pub fn offer_forge_tools(&self, servers: &mut Vec<McpServerSpec>, chat: &ThreadId) {
         if let Some(own) = self.builtin_mcp()
             && !servers.iter().any(|server| same_server(server, &own))
-            && self.origin_of(chat).is_ok()
+            && (self.origin_of(chat).is_ok() || self.reads_tracker(chat))
         {
             servers.push(own);
         }
+    }
+
+    fn reads_tracker(&self, chat: &ThreadId) -> bool {
+        self.thread_of(chat)
+            .and_then(|thread| self.approved_tracker(&thread.project_id))
+            .is_ok_and(|tracker| tracker.is_some())
     }
 
     /// The repository `chat`'s forge tools act on, as "domain/owner/name"; `None` until

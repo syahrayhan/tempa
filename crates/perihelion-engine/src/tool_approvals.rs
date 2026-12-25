@@ -165,7 +165,10 @@ impl Engine {
             false => None,
         };
         let repository = if is_forge_tool(tool) {
-            let kept = self.tool_repo(chat)?.filter(|slug| !slug.is_empty());
+            let Some(kept) = self.tool_repo(chat)? else {
+                return Err(Error::Invalid("this chat has no tools yet".into()));
+            };
+            let kept = Some(kept).filter(|slug| !slug.is_empty());
             // An issue tool also serves a chat whose project reads a tracker and nothing else.
             if kept.is_none() && tracker.is_none() {
                 return Err(Error::Invalid("this chat has no repository".into()));
@@ -183,7 +186,7 @@ impl Engine {
         })
     }
 
-    fn approved_tracker(&self, project: &ProjectId) -> Result<Option<ApprovedTracker>> {
+    pub(crate) fn approved_tracker(&self, project: &ProjectId) -> Result<Option<ApprovedTracker>> {
         let Some(binding) = self.tracker_binding(project)? else {
             return Ok(None);
         };

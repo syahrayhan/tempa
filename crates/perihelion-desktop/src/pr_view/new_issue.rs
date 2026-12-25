@@ -63,6 +63,8 @@ pub(super) struct Form {
     choices: IssueChoices,
     pub(super) busy: bool,
     pub(super) error: Option<SharedString>,
+    /// `error` tells what became of the last filing.
+    failed: bool,
     /// Only the latest read of the choices is kept.
     revision: u64,
 }
@@ -123,8 +125,10 @@ impl PrView {
             form.shown = true;
             // Read again when the last read came up empty.
             if form.targets.as_ref().is_some_and(Vec::is_empty) {
-                form.targets = None;
-                form.error = None;
+                if !form.failed {
+                    form.targets = None;
+                    form.error = None;
+                }
                 self.read_targets(cx);
             }
             return cx.notify();
@@ -146,6 +150,7 @@ impl PrView {
             choices: IssueChoices::default(),
             busy: false,
             error: None,
+            failed: false,
             revision: 0,
         });
         self.read_targets(cx);
@@ -252,6 +257,7 @@ impl PrView {
         }
         form.busy = true;
         form.error = None;
+        form.failed = false;
         cx.spawn_in(window, async move |this, cx| {
             let filed = cx
                 .background_spawn(async move {
@@ -293,6 +299,7 @@ impl PrView {
                         if let Some(form) = &mut this.new_issue {
                             form.busy = false;
                             form.error = Some(error.into());
+                            form.failed = true;
                         }
                         // What it offers may be what changed.
                         this.read_targets(cx);
@@ -333,16 +340,16 @@ impl PrView {
         if !all.is_empty() {
             let (view, at) = (view.clone(), form.target);
             let names: Vec<String> = all.iter().map(Target::label).collect();
-            let label = form
-                .picked()
-                .map_or_else(|| "Choose a place".to_owned(), Target::label);
+            let label = form.picked().map(Target::label);
+            let spoken = label.as_ref().map(|label| format!("File in {label}"));
+            let unset = || "Choose a place".to_owned();
             column = column.child(
                 h_flex().child(
                     Button::new("new-issue-target")
                         .outline()
                         .xsmall()
-                        .label(label.clone())
-                        .accessibility_label(format!("File in {label}"))
+                        .label(label.unwrap_or_else(unset))
+                        .accessibility_label(spoken.unwrap_or_else(unset))
                         .disabled(form.busy)
                         .dropdown_menu_with_anchor(Anchor::TopLeft, move |menu, _, _| {
                             names.iter().enumerate().fold(
@@ -590,6 +597,8 @@ mod tests {
                 view.show_issue(None, 3, window, cx);
                 assert!(!view.new_issue.as_ref().unwrap().shown);
                 view.open_new_issue(window, cx);
+                // Opened again it still says what became of the filing.
+                assert!(view.new_issue.as_ref().unwrap().error.is_some());
                 let title = view.new_issue.as_ref().unwrap().title.clone();
                 assert_eq!(*title.read(cx).value(), *"Crash");
             });
