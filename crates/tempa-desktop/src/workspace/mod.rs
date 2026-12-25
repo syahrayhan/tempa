@@ -574,6 +574,8 @@ pub struct Workspace {
     queue: queue::FollowUpQueue,
     /// The sidebar thread whose title is being edited in place.
     renaming_thread: Option<ThreadId>,
+    /// Chats whose title is being written again.
+    regenerating_titles: HashSet<ThreadId>,
     /// The title is edited in the header instead of its sidebar row.
     renaming_in_header: bool,
     /// The sidebar row under the pointer (`row-{section}-{id}`), which shows its actions.
@@ -714,6 +716,7 @@ mod usage_page;
 mod usage_prices;
 mod util;
 mod view_position;
+mod written_text;
 
 use drafts::{ComposerDraft, TurnMessage};
 use git::has_open_pr;
@@ -1095,6 +1098,7 @@ impl Workspace {
             unseen: HashSet::new(),
             queue: queue::FollowUpQueue::default(),
             renaming_thread: None,
+            regenerating_titles: HashSet::new(),
             renaming_in_header: false,
             hovered_row: None,
             snoozing_row: None,

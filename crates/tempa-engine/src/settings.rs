@@ -477,7 +477,7 @@ pub fn merge_settings(
     for (key, value) in our_map {
         // Only the engine's own methods write these, together with their
         // secrets: a whole copy would bring back what was removed meanwhile.
-        if key == "mcp_servers" || key == "provider_env" {
+        if key == "mcp_servers" || key == "provider_env" || key == "text_generators" {
             continue;
         }
         if base_map.get(&key) != Some(&value) {
@@ -624,6 +624,10 @@ pub struct AppSettings {
     pub confirm_archive: bool,
     pub confirm_delete: bool,
     pub custom_title_instructions: String,
+    /// Who writes titles, branch names, commits and pull requests, and how.
+    pub text_generation: crate::TextGenerationSettings,
+    /// Model APIs added for that; see [`Engine::add_text_generator`].
+    pub text_generators: Vec<crate::TextGenerator>,
     /// What the sidebar's rows show; read it with [`crate::RowLayout::resolve`].
     #[serde(deserialize_with = "or_default")]
     pub sidebar_row_layout: crate::StoredRowLayout,
@@ -759,6 +763,8 @@ impl Default for AppSettings {
             confirm_archive: false,
             confirm_delete: true,
             custom_title_instructions: String::new(),
+            text_generation: Default::default(),
+            text_generators: Vec::new(),
             sidebar_row_layout: Default::default(),
             project_order: ProjectOrder::default(),
             pinned_threads: Vec::new(),

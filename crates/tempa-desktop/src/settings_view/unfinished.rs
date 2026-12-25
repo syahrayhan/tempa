@@ -39,10 +39,6 @@ impl SettingsView {
         .any(|input| !read_text(input, cx).is_empty())
             || !self.new_args.read(cx).value().trim().is_empty();
         let changed = [
-            (
-                &self.title_instructions,
-                &settings.custom_title_instructions,
-            ),
             (&self.linear, &settings.linear_workspace),
             (&self.jira, &settings.jira_site),
         ]
@@ -54,6 +50,7 @@ impl SettingsView {
             || typed
             || changed
             || self.mcp.typed(cx)
+            || self.writing.unfinished(cx)
             || self.portable.typed(cx)
             || self.appearance.importing(cx)
     }
@@ -68,6 +65,7 @@ impl SettingsView {
     ) {
         self.catch_up(window, cx);
         self.appearance.show_fonts(&self.settings, window, cx);
+        self.writing.show(&self.settings, window, cx);
         self.current_project = current_project;
         self.projects = self.engine.projects().unwrap_or_default();
         self.custom_providers = self.engine.custom_providers().unwrap_or_default();

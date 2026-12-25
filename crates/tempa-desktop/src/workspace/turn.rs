@@ -495,11 +495,14 @@ impl Workspace {
             && thread.title == UNTITLED
         {
             let title = title_from(&plan.user_item.text);
-            if self.engine.rename_thread(&plan.thread_id, &title).is_ok()
-                && let Some(open) = &mut self.open
-                && open.thread.id == plan.thread_id
-            {
-                open.thread.title = title;
+            if self.engine.rename_thread(&plan.thread_id, &title).is_ok() {
+                if let Some(open) = &mut self.open
+                    && open.thread.id == plan.thread_id
+                {
+                    open.thread.title = title.clone();
+                }
+                let message = plan.user_item.text.clone();
+                self.write_names(plan.thread_id.clone(), title, message, cx);
             }
         }
         // Show what planning added: the user's message and any handoff marker.

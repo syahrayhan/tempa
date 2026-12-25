@@ -109,7 +109,7 @@ impl Engine {
             ));
         }
         let title = session.thread_title(&choice.label);
-        let mut thread = self.create_thread(project_id, &title, Isolation::ProjectRoot)?;
+        let thread = self.create_thread(project_id, &title, Isolation::ProjectRoot)?;
         let provider_session = ProviderSession {
             id: ProviderSessionId::generate(),
             thread_id: thread.id.clone(),
@@ -127,10 +127,10 @@ impl Engine {
         };
         let store = &self.inner.store;
         store.upsert_session(&provider_session)?;
-        thread.active_session_id = Some(provider_session.id);
-        thread.updated_at = now_ms();
-        store.update_thread(&thread)?;
-        Ok(thread)
+        Ok(store.modify_thread(&thread.id, |thread| {
+            thread.active_session_id = Some(provider_session.id);
+            thread.updated_at = now_ms();
+        })?)
     }
 
     /// Native session ids of `provider` held by any thread of the project,

@@ -1111,6 +1111,11 @@ impl SettingsView {
                 section_with_action(&look, Group::Providers.title(), Some(actions), body),
             ),
             (Group::UsageAccess, self.render_usage_access(cx)),
+            self.section(
+                &look,
+                Group::Generators,
+                self.text_generator_rows(&look, cx),
+            ),
             (Group::Login, shortcuts),
         ]
     }

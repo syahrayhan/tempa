@@ -1,6 +1,7 @@
 //! Side panels: review, PRs, devices, preview, terminal, explorer, settings, memory.
 
 use super::*;
+use crate::writer::Writer;
 
 impl Workspace {
     pub(super) fn open_review(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -45,6 +46,7 @@ impl Workspace {
             review.set_repositories(repositories, cx);
             review.set_pending_comments(self.review_comments.clone(), self.diff_box.clone(), cx);
             review.set_git_actions(self.settings.show_git_actions, cx);
+            review.set_writer(Writer::new(&self.engine, &open.thread.id), window, cx);
         });
         let subscription = cx.subscribe_in(
             &review,
@@ -158,6 +160,7 @@ impl Workspace {
             view.set_auto_fix(auto_fix, cx);
             view.set_auto_send(auto_send, cx);
             view.set_ship(ship, cx);
+            view.set_writer(Writer::new(&self.engine, &open.thread.id), cx);
         });
         let subscription =
             cx.subscribe_in(&view, window, |this, _, event: &PrViewEvent, window, cx| {
@@ -985,6 +988,11 @@ impl Workspace {
                     PaletteEvent::MoveThread => {
                         if let Some(id) = this.open.as_ref().map(|open| open.thread.id.clone()) {
                             this.open_move_thread(&id, window, cx);
+                        }
+                    }
+                    PaletteEvent::RegenerateTitle => {
+                        if let Some(id) = this.open.as_ref().map(|open| open.thread.id.clone()) {
+                            this.regenerate_title(id, cx);
                         }
                     }
                     PaletteEvent::InitializeGit => {

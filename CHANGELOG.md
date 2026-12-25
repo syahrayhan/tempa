@@ -8,6 +8,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- Titles of new chats, names of new worktree branches, commit messages and pull request text are written for you, by the chat's own agent (Claude Code or Codex, run without tools), a model you pick, or an API you add under Settings → Providers → Text generators. Text goes only to the provider you chose, and the content of files that look like they hold secrets is left out.
+- "Generate" in the commit bar and in the pull request form. Commit with an empty box writes the message first, and takes the chat's title when none can be written in a minute. "Regenerate title" is in a chat's menu.
+- Settings for that text: the model and title instructions under Threads, branch names under Worktrees, and the style of commits and pull requests under Source control. Removing a text generator turns off the settings that used it.
 - Settings → Providers is now a list of providers beside the picked provider's settings: status, accounts, setup, environment, models and runtime. Add provider holds the local command form and the ACP Registry.
 - Providers settings keep each provider's unsaved text, and mark its row.
 - Settings → Appearance → Panel animations: let the sidebar, the right panel and the terminal slide in and out over up to 400 ms. The default is off: panels now open and close at once.
