@@ -105,6 +105,7 @@ mod references;
 mod registry;
 mod repos;
 mod reset_credits;
+mod resource_history;
 mod resume;
 mod review_feedback;
 mod rewind;
@@ -283,6 +284,9 @@ pub use registry::{
 };
 pub use repos::{LinkedRepo, ThreadRepo, repos_note};
 pub use reset_credits::{ResetDone, ResetOutcome, ResetTarget};
+pub use resource_history::{
+    RESOURCE_WINDOWS, ResourceBucket, ResourceHistory, ResourceProcess, ResourceWindow,
+};
 pub use resume::RESTORE_TIMEOUT;
 pub use review_feedback::{FeedbackBatch, review_prompt};
 pub use rewind::Rewind;

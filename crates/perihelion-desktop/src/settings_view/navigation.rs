@@ -581,7 +581,7 @@ impl Group {
                 "Device screenshots",
             ],
             Self::Licenses => &["Open source licenses"],
-            Self::Processes => &["Running processes"],
+            Self::Processes => &["Running processes", "Resource history"],
             Self::Diagnostics => &["Collect local operation diagnostics"],
             Self::AppUpdates => &["Version", "Check for Perihelion updates", "Update track"],
             _ => &[],

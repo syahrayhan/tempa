@@ -5993,6 +5993,7 @@ name = "perihelion-acp"
 version = "0.1.0"
 dependencies = [
  "async-channel",
+ "libc",
  "log",
  "perihelion-core",
  "semver",

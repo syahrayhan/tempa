@@ -207,7 +207,7 @@ impl SettingsView {
         roots: Vec<(u32, ProcessOwner)>,
         cx: &mut Context<Self>,
     ) {
-        if !self.processes.open || self.processes.sampling {
+        if !(self.processes.open || self.resources.open) || self.processes.sampling {
             return;
         }
         self.processes.sampling = true;
@@ -220,6 +220,11 @@ impl SettingsView {
             this.update(cx, |this, cx| {
                 let panel = &mut this.processes;
                 panel.sampling = false;
+                if this.resources.open {
+                    this.resources.history = this.engine.resource_history(this.resources.window);
+                    cx.notify();
+                }
+                let panel = &mut this.processes;
                 if !panel.open {
                     return;
                 }
