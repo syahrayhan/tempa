@@ -10,6 +10,7 @@ use std::{
 
 use gpui_kit::component::{ActiveTheme as _, ElementExt as _, switch::Switch};
 use gpui_kit::{App, FocusHandle, KeyDownEvent, ScrollHandle, StatefulInteractiveElement as _};
+use perihelion_acp::provider_release::Vendor;
 use perihelion_engine::EnvVar;
 
 use super::super::provider_instance::ProviderInstancePanel;
@@ -911,6 +912,7 @@ impl SettingsView {
         let extras = [
             self.antigravity_notice(agent, facts, look),
             self.codex_help(agent, facts, look),
+            self.install_help(agent, facts, look, cx),
         ];
         let removed = self.page.removed.contains(&row.id()).then(|| {
             let id = row.id();
@@ -952,6 +954,44 @@ impl SettingsView {
                     ),
             )
             .into_any_element()
+    }
+
+    /// For a missing agent: the vendor's own installer, and the way to the
+    /// Welcome page, which runs it.
+    fn install_help(
+        &self,
+        agent: &AgentChoice,
+        facts: &AgentFacts,
+        look: &Look,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let missing = self.auth.get(&facts.key).is_some_and(|p| p.cli.is_none());
+        let vendor = Vendor::from_id(&agent.id).filter(|_| missing && !agent.offline)?;
+        Some(
+            v_flex()
+                .gap_1p5()
+                .child(div().text_xs().text_color(look.muted).child(
+                    "Not installed. The Welcome page installs it with the vendor's own installer:",
+                ))
+                .child(
+                    div()
+                        .text_xs()
+                        .font_family(look.mono.clone())
+                        .child(vendor.install_script()),
+                )
+                .child(
+                    h_flex().child(
+                        Button::new("provider-install")
+                            .small()
+                            .outline()
+                            .label("Install on the Welcome page")
+                            .on_click(
+                                cx.listener(|_, _, _, cx| cx.emit(SettingsEvent::OpenOnboarding)),
+                            ),
+                    ),
+                )
+                .into_any_element(),
+        )
     }
 
     fn accounts_section(
@@ -1428,6 +1468,41 @@ mod tests {
             assert!(w.find("provider-row-opencode").visible());
             assert!(w.find(ADD).visible());
         });
+    }
+
+    #[gpui_kit::test]
+    fn a_missing_agent_shows_its_installer_and_the_way_to_run_it(cx: &mut TestAppContext) {
+        let (_data, view, window) = page(1200., cx);
+        cx.update(|app| {
+            view.update(app, |this, cx| {
+                this.auth.insert(
+                    "claude-code".into(),
+                    AuthProbe {
+                        cli: None,
+                        status: AuthStatus::Unknown {
+                            reason: "missing".into(),
+                        },
+                    },
+                );
+                this.show_provider("claude-code", cx);
+            })
+        });
+        let opened = std::rc::Rc::new(std::cell::Cell::new(false));
+        let _subscription = cx.update(|app| {
+            let opened = opened.clone();
+            app.subscribe(&view, move |_, event: &SettingsEvent, _| {
+                if matches!(event, SettingsEvent::OpenOnboarding) {
+                    opened.set(true);
+                }
+            })
+        });
+        cx.update_window(window, |_, window, app| {
+            window.render_frame(app);
+            window.click("provider-install", app);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        assert!(opened.get());
     }
 
     #[gpui_kit::test]
