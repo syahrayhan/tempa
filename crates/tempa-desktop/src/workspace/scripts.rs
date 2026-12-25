@@ -262,7 +262,7 @@ impl Workspace {
 
     /// Opens a new tab running `script`, replacing a finished tab of the
     /// same name, and shows it.
-    fn open_script_tab(
+    pub(super) fn open_script_tab(
         &mut self,
         label: &'static str,
         script: &str,

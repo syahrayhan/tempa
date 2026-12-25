@@ -12,10 +12,11 @@ use crate::workspace::{
     CycleAppearance, FocusNextArea, FocusPreviousArea, JumpThread1, JumpThread2, JumpThread3,
     JumpThread4, JumpThread5, JumpThread6, JumpThread7, JumpThread8, JumpThread9, KEY_CONTEXT,
     MinimizeWindow, NavigateBack, NavigateForward, NewChat, NewLocalChat, NewPanelTab,
-    NewScratchChat, NextThread, OpenCommandPalette, OpenSettings, OpenUsage, PreviousThread,
-    QuitApp, RecentThreadNext, RecentThreadPrevious, ReopenClosedPanel, StopTurn, ToggleAppearance,
-    ToggleBrowser, ToggleDetails, ToggleDiff, ToggleFileExplorer, TogglePanelSize,
-    ToggleRightPanel, ToggleSideChat, ToggleSidebar, ToggleTerminal, UndoThreadAction, ZoomWindow,
+    NewScratchChat, NextThread, OpenCommandPalette, OpenFilePicker, OpenProjectSearch,
+    OpenSettings, OpenUsage, PreviousThread, QuitApp, RecentThreadNext, RecentThreadPrevious,
+    ReopenClosedPanel, StopTurn, ToggleAppearance, ToggleBrowser, ToggleDetails, ToggleDiff,
+    ToggleFileExplorer, TogglePanelSize, ToggleRightPanel, ToggleSideChat, ToggleSidebar,
+    ToggleTerminal, UndoThreadAction, ZoomWindow,
 };
 
 pub(crate) type Overrides = BTreeMap<String, Option<String>>;
@@ -52,6 +53,18 @@ pub(crate) const SHORTCUTS: &[Shortcut] = &[
         label: "Command Palette",
         default: "mod-k",
         action: &OpenCommandPalette,
+    },
+    Shortcut {
+        id: "filePicker.toggle",
+        label: "Go to File",
+        default: "mod-p",
+        action: &OpenFilePicker,
+    },
+    Shortcut {
+        id: "projectSearch.toggle",
+        label: "Search Project Contents",
+        default: "mod-shift-f",
+        action: &OpenProjectSearch,
     },
     Shortcut {
         id: "usage.open",
@@ -630,10 +643,13 @@ pub(crate) fn install(overrides: &Overrides, cx: &mut App) {
         // On Ctrl platforms a remap could consume readline, shell or editor keys
         // that a terminal handles as raw input. Only mask our changed action there,
         // and the defaults a shell can't do without.
-        // Usage never opens from a terminal, as in T3: Ctrl+U clears its line.
-        if item.id == "usage.open"
-            || (cfg!(not(target_os = "macos"))
-                && (chord != item.default || SHELL_KEYS.contains(&chord)))
+        // Usage and the two searches never open from a terminal, as in T3: Ctrl+U clears
+        // its line, Ctrl+P is the previous command.
+        if matches!(
+            item.id,
+            "usage.open" | "filePicker.toggle" | "projectSearch.toggle"
+        ) || (cfg!(not(target_os = "macos"))
+            && (chord != item.default || SHELL_KEYS.contains(&chord)))
         {
             bindings.extend(terminal_guard(*item, &chord_string, cx));
         }
@@ -775,6 +791,37 @@ mod tests {
             assert_eq!(terminal_bindings.len(), 1);
             assert!(terminal_bindings[0].action().partial_eq(&edit::Paste));
             assert_eq!(keymap.bindings_for_action(&NewChat).count(), 1);
+        });
+    }
+
+    #[gpui_kit::test]
+    fn a_focused_terminal_keeps_the_keys_of_both_searches(cx: &mut TestAppContext) {
+        cx.update(|app| {
+            gpui_kit::init(app);
+            install(&Overrides::default(), app);
+            let workspace = KeyContext::parse(KEY_CONTEXT).unwrap();
+            let terminal = KeyContext::parse(TERMINAL_CONTEXT).unwrap();
+            for item in SHORTCUTS {
+                if !matches!(item.id, "filePicker.toggle" | "projectSearch.toggle") {
+                    continue;
+                }
+                let key = keystroke(item.default, app).unwrap();
+                let keymap = app.key_bindings();
+                let keymap = keymap.borrow();
+                let opens = |contexts: &[KeyContext]| {
+                    keymap
+                        .bindings_for_input(std::slice::from_ref(&key), contexts)
+                        .0
+                        .first()
+                        .is_some_and(|binding| binding.action().partial_eq(item.action))
+                };
+                assert!(opens(std::slice::from_ref(&workspace)), "{}", item.id);
+                assert!(
+                    !opens(&[workspace.clone(), terminal.clone()]),
+                    "{}",
+                    item.id
+                );
+            }
         });
     }
 }

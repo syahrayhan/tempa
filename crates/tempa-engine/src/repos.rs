@@ -172,10 +172,26 @@ impl Engine {
         }
     }
 
+    /// The folders of `thread`'s worktree and of the ones
+    /// [`Engine::create_linked_worktrees`] made next to it, as far as they are
+    /// on disk.
+    pub fn thread_worktrees(&self, thread: &Thread) -> Result<Vec<PathBuf>> {
+        let Some(main) = thread.worktree_path.as_deref().map(PathBuf::from) else {
+            return Ok(Vec::new());
+        };
+        let linked = self.linked_repos(&thread.project_id)?;
+        let mut dirs: Vec<PathBuf> = linked
+            .iter()
+            .map(|repo| linked_worktree_dir(&main, &repo.name))
+            .collect();
+        dirs.insert(0, main);
+        dirs.retain(|dir| dir.exists());
+        Ok(dirs)
+    }
+
     /// Removes the worktrees [`Engine::create_linked_worktrees`] made next to
-    /// `main`. Without `force`, one with uncommitted changes or with commits
-    /// that no branch holds is kept.
-    pub(crate) fn remove_linked_worktrees(&self, project_id: &ProjectId, main: &Path, force: bool) {
+    /// `main`. One that holds something that exists only there is kept.
+    pub(crate) fn remove_linked_worktrees(&self, project_id: &ProjectId, main: &Path) {
         let Ok(repos) = self.linked_repos(project_id) else {
             return;
         };
@@ -184,15 +200,12 @@ impl Engine {
             if !dir.exists() {
                 continue;
             }
-            let loses_nothing = || -> tempa_git::Result<bool> {
-                Ok(tempa_git::no_local_work(&dir)? && tempa_git::unreferenced_commits(&dir)? == 0)
-            };
-            if !force && !loses_nothing().is_ok_and(|safe| safe) {
+            if !tempa_git::is_removable(&dir).is_ok_and(|safe| safe) {
                 log::info!("kept worktree {} (work only it holds)", dir.display());
                 continue;
             }
             if let Err(error) = tempa_git::Repo::discover(&repo.root_path)
-                .and_then(|git| git.remove_worktree(&dir, force))
+                .and_then(|git| git.remove_worktree(&dir, false))
             {
                 log::warn!("kept worktree {}: {error}", dir.display());
             }

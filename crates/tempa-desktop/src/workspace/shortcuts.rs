@@ -293,26 +293,27 @@ impl Workspace {
         if self.covered(cx) {
             return;
         }
-        let Some(open) = self
-            .open
-            .as_ref()
-            .filter(|_| !self.terminal_focused(window, cx))
-        else {
+        if self.terminal_focused(window, cx) || !self.copy_reference(number, cx) {
             cx.propagate();
-            return;
+        }
+    }
+
+    /// What the shortcut copies, wherever the focus was: the palette's command calls
+    /// this. `false` when there is nothing to copy.
+    pub(super) fn copy_reference(&mut self, number: bool, cx: &mut Context<Self>) -> bool {
+        let Some(open) = &self.open else {
+            return false;
         };
         let (text, notice) = match &open.current_pr {
             Some(pr) if number => (format!("#{}", pr.number), "Copied pull request number."),
             Some(pr) => (pr.url.clone(), "Copied pull request link."),
-            None if number => {
-                cx.propagate();
-                return;
-            }
+            None if number => return false,
             None => (open.thread.id.to_string(), "Copied thread ID."),
         };
         cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(text));
         self.notice = Some(notice.into());
         cx.notify();
+        true
     }
 
     /// The command palette, listing the themes.
@@ -332,16 +333,6 @@ impl Workspace {
         }
         if let Some((palette, _, _)) = &self.palette {
             palette.update(cx, |palette, cx| palette.show_projects(window, cx));
-        }
-    }
-
-    /// The command palette, listing System, Light and Dark.
-    pub(super) fn open_appearance_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.palette.is_none() {
-            self.open_command_palette(window, cx);
-        }
-        if let Some((palette, _, _)) = &self.palette {
-            palette.update(cx, |palette, cx| palette.show_appearance(window, cx));
         }
     }
 
