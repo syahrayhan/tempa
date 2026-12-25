@@ -1643,7 +1643,7 @@ impl Workspace {
         });
         self.reload_thread_repos();
         self.show_chat_modes();
-        self.restore_view_position();
+        self.restore_view_position(other_chat);
         if !skip_project_model_probe {
             self.ensure_model_list(cx);
         }

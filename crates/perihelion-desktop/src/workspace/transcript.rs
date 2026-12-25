@@ -1179,4 +1179,75 @@ mod tests {
         })
         .unwrap();
     }
+
+    #[gpui_kit::test]
+    fn a_chat_can_open_at_the_last_prompt_instead_of_its_end(cx: &mut gpui_kit::TestAppContext) {
+        use gpui_kit::test::TestWindowExt as _;
+        let dirs = [tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap()];
+        let engine = Engine::in_memory(dirs[0].path()).unwrap();
+        let project = engine.add_project(dirs[1].path()).unwrap();
+        cache_agents_for_test(&engine);
+        engine
+            .update_settings(|settings| settings.open_threads_at_last_message = true)
+            .unwrap();
+        // A long reply under the last prompt, in a chat never laid out before.
+        let chats: Vec<ThreadId> = ["One", "Two"]
+            .iter()
+            .map(|title| {
+                let thread = engine
+                    .create_thread(&project.id, title, Isolation::ProjectRoot)
+                    .unwrap();
+                for at in 0..60 {
+                    let mut entry = item(if at % 2 == 0 {
+                        ItemKind::UserMessage
+                    } else {
+                        ItemKind::AssistantMessage
+                    });
+                    entry.thread_id = thread.id.clone();
+                    entry.created_at = at;
+                    entry.text = if at == 59 {
+                        "A long line of the answer.\n\n".repeat(80)
+                    } else {
+                        format!("Message {at}")
+                    };
+                    engine.store().insert_item(&entry).unwrap();
+                }
+                thread.id
+            })
+            .collect();
+        cx.update(gpui_kit::init);
+        let mut workspace = None;
+        let handle = cx.open_window(gpui_kit::size(px(1100.), px(640.)), |window, cx| {
+            let entity = cx.new(|cx| Workspace::new(engine, dirs[0].path().into(), window, cx));
+            workspace = Some(entity.clone());
+            gpui_kit::base::Root::new(entity, window, cx)
+        });
+        let workspace = workspace.unwrap();
+        cx.run_until_parked();
+        cx.update_window(handle.into(), |_, window, app| {
+            for chat in &chats {
+                workspace.update(app, |ws, cx| ws.open_thread(chat, window, cx));
+                window.render_frame(app);
+                let ws = workspace.read(app);
+                let open = ws.open.as_ref().unwrap();
+                let rows = open.transcript.sync(open, &ws.transcript_scroll);
+                let top = ws.transcript_scroll.logical_scroll_top();
+                assert_eq!(rows.entries[top.item_ix].item(), 58);
+                assert!(!ws.transcript_scroll.is_following_tail());
+            }
+            // Where the reader left a chat still wins.
+            let list = workspace.read(app).transcript_scroll.clone();
+            list.scroll_to(gpui_kit::ListOffset {
+                item_ix: 4,
+                offset_in_item: px(0.),
+            });
+            window.render_frame(app);
+            for chat in [&chats[0], &chats[1]] {
+                workspace.update(app, |ws, cx| ws.open_thread(chat, window, cx));
+                window.render_frame(app);
+            }
+            assert_eq!(list.logical_scroll_top().item_ix, 4);
+        })
+        .unwrap();
+    }
 }

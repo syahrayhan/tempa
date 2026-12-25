@@ -413,9 +413,19 @@ impl SettingsView {
                 cx,
             ),
         ];
+        let opening = vec![self.switch_row(
+            &look,
+            "open-at-last-message",
+            "Open threads at your last message",
+            "Show your last message at the top with the reply below it, instead of jumping to the end.",
+            s.open_threads_at_last_message,
+            |s, v| s.open_threads_at_last_message = v,
+            cx,
+        )];
         vec![
             self.section(&look, Group::Composer, composer),
             self.section(&look, Group::FollowUps, follow_ups),
+            self.section(&look, Group::OpeningThreads, opening),
             self.section(&look, Group::ChatActivity, activity),
             self.section(&look, Group::ScreenReader, screen_reader),
         ]

@@ -15,6 +15,7 @@ pub(super) enum Group {
     Portable,
     Composer,
     FollowUps,
+    OpeningThreads,
     ChatActivity,
     ScreenReader,
     Diffs,
@@ -129,6 +130,11 @@ impl Group {
                 SettingsTab::Chat,
                 "Follow-ups",
                 "queue follow-ups steer busy",
+            ),
+            Self::OpeningThreads => (
+                SettingsTab::Chat,
+                "Opening threads",
+                "open chat scroll position last message end jump reading",
             ),
             Self::ChatActivity => (
                 SettingsTab::Chat,
@@ -403,6 +409,7 @@ impl Group {
                 "Recover unsent drafts",
             ],
             Self::FollowUps => &["Queue follow-ups"],
+            Self::OpeningThreads => &["Open threads at your last message"],
             Self::ChatActivity => &["Tool calls in chat"],
             Self::ScreenReader => &["Screen reader announcements", "Screen reader window title"],
             Self::Diffs => &[
@@ -572,6 +579,7 @@ impl Group {
         Self::Portable,
         Self::Composer,
         Self::FollowUps,
+        Self::OpeningThreads,
         Self::ChatActivity,
         Self::ScreenReader,
         Self::Diffs,
@@ -685,6 +693,9 @@ impl Group {
                 rich_text_composer => "Rich text composer",
             },
             Self::FollowUps => restore! { queue_follow_ups => "Queue follow-ups" },
+            Self::OpeningThreads => restore! {
+                open_threads_at_last_message => "Open threads at your last message",
+            },
             Self::ChatActivity => restore! { tool_calls => "Tool calls in chat" },
             Self::ScreenReader => restore! {
                 screen_reader_announcements => "Screen reader announcements",
