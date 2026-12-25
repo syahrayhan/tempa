@@ -397,3 +397,13 @@ fn fish_skips_its_terminal_query_unless_the_user_chose() {
         wait_for_text(&term, expected);
     }
 }
+
+#[test]
+fn a_missing_folder_is_not_replaced_by_another() {
+    let config = TerminalConfig {
+        cwd: "/no/such/folder".into(),
+        ..sh_config("pwd")
+    };
+    let error = Terminal::spawn(config).err().expect("no terminal");
+    assert!(error.to_string().contains("/no/such/folder is missing"));
+}

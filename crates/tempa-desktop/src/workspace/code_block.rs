@@ -86,28 +86,58 @@ fn bar(block: &CodeBlock, run: Option<(String, RunCommand)>, cx: &App) -> gpui_k
         .child(row)
 }
 
-/// The command of a shell block, when there is exactly one that shows as what
-/// it is and is not the unfinished end of `text`.
+/// The command of a shell block of `text`, when there is exactly one, it is
+/// whole and it shows as what it is. Its comment is left out: zsh takes one at
+/// the prompt for more arguments.
 fn command_of(language: &str, code: &str, text: &str) -> Option<String> {
     const SHELLS: [&str; 7] = ["sh", "bash", "zsh", "fish", "shell", "powershell", "pwsh"];
-    let command = code.trim();
-    let hidden = |c: char| {
-        // Control characters and the invisible format characters of Unicode.
-        c.is_control()
-            || matches!(c,
-                '\u{ad}' | '\u{600}'..='\u{605}' | '\u{61c}' | '\u{6dd}' | '\u{70f}'
-                | '\u{890}'..='\u{891}' | '\u{8e2}' | '\u{180e}' | '\u{200b}'..='\u{200f}'
-                | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}'
-                | '\u{fff9}'..='\u{fffb}' | '\u{110bd}' | '\u{110cd}' | '\u{13430}'..='\u{1343f}'
-                | '\u{1bca0}'..='\u{1bca3}' | '\u{1d173}'..='\u{1d17a}' | '\u{e0001}'..='\u{e007f}')
-    };
-    let unfinished = || text.trim_end().ends_with(command);
-    (SHELLS.contains(&language)
-        && !command.is_empty()
-        && !command.ends_with('\\')
-        && !command.contains(hidden)
-        && !unfinished())
-    .then(|| command.to_owned())
+    /// A terminal takes no longer line while its shell still starts.
+    const LONGEST: usize = 1000;
+    let line = code.trim();
+    // shortcut: only ASCII, which has no invisible or look-alike letters; allow
+    // more once other scripts are common in commands.
+    if !SHELLS.contains(&language)
+        || line.len() > LONGEST
+        || !line.bytes().all(|byte| (b' '..=b'~').contains(&byte))
+        || !has_block(text, line)
+    {
+        return None;
+    }
+    let command = whole_command(line)?;
+    (!command.is_empty()).then(|| command.to_owned())
+}
+
+/// Whether a code block of `text` ends with `line`, and the block has its end.
+/// The blocks on screen can be older than the text.
+fn has_block(text: &str, line: &str) -> bool {
+    fn bare(line: &str) -> &str {
+        line.trim_matches([' ', '\t', '>'])
+    }
+    let line = bare(line);
+    let mut before = "";
+    (text.lines().map(bare).filter(|now| !now.is_empty())).any(|now| {
+        let ends = now.starts_with("```") || now.starts_with("~~~");
+        std::mem::replace(&mut before, now) == line && ends
+    })
+}
+
+/// `line` without its comment. Nothing when the shell would wait for more: a
+/// quote or a here-document stays open, or the line goes on.
+fn whole_command(line: &str) -> Option<&str> {
+    let (mut quote, mut escaped, mut in_word) = (None, false, false);
+    for (at, c) in line.char_indices() {
+        match (quote, c) {
+            _ if escaped => (escaped, in_word) = (false, true),
+            (Some(open), _) if c == open => quote = None,
+            (Some('\''), _) => {}
+            (_, '\\') => escaped = true,
+            (Some(_), _) => {}
+            (None, '"' | '\'' | '`') => (quote, in_word) = (Some(c), true),
+            (None, '#') if !in_word => return Some(line[..at].trim_end()),
+            (None, _) => in_word = !" ;&|()<>".contains(c),
+        }
+    }
+    (quote.is_none() && !escaped && !line.contains("<<")).then_some(line)
 }
 
 /// The file a fence names after its language: `title="a b.ts"`, `file=a.ts` or
@@ -215,8 +245,17 @@ impl Workspace {
     /// Runs `command` in the chat's folder: in the shell on screen while that
     /// one waits for a command, else in a new one.
     fn run_command(&mut self, command: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let folder = self.terminal_dir();
+        if !folder.is_dir() {
+            self.notice = Some(format!("The folder {} is missing.", folder.display()).into());
+            cx.notify();
+            return;
+        }
         let taken = (self.active_terminal_view())
-            .filter(|view| !view.read(cx).is_alive() || view.read(cx).is_busy())
+            .filter(|view| {
+                let shell = view.read(cx);
+                !shell.is_alive() || shell.is_busy() || shell.is_typed_in()
+            })
             .cloned();
         self.show_terminal(window, cx);
         if taken.is_some() {
@@ -233,23 +272,53 @@ impl Workspace {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use gpui_kit::test::TestWindowExt as _;
 
     #[test]
-    fn only_one_finished_command_that_shows_as_it_is_can_run() {
-        let reply = |code: &str| format!("Try:\n```sh\n{code}\n```\n");
-        let command = |language: &str, code: &str| command_of(language, code, &reply(code));
-        assert_eq!(command("sh", "git status\n").as_deref(), Some("git status"));
-        assert_eq!(command("ts", "git status"), None);
-        assert_eq!(command("sh", " \n"), None);
-        assert_eq!(command("sh", "ls\nrm -r x"), None);
-        assert_eq!(command("sh", "ls \\"), None);
-        assert_eq!(command("sh", "echo \u{202e}olleh"), None);
-        assert_eq!(command("sh", "echo a\u{200b}b"), None);
-        // The reply was stopped inside the block.
-        assert_eq!(
-            command_of("sh", "rm -rf build", "Try:\n```sh\nrm -rf build"),
-            None
-        );
+    fn only_one_whole_command_that_shows_as_it_is_can_run() {
+        let command = |code: &str| {
+            let reply = format!("Try:\n- this\n  ```sh\n  {code}\n\n  ```\n");
+            command_of("sh", code, &reply)
+        };
+        for whole in [
+            "git status",
+            "echo 'a # b' \"it's\" a#b \\#c ${#x}",
+            "echo \\\" x",
+        ] {
+            assert_eq!(command(whole).as_deref(), Some(whole));
+        }
+        for (code, runs) in [
+            ("rm -f dist # not src", "rm -f dist"),
+            ("ls;# all", "ls;"),
+            ("echo \\ # a", "echo \\ # a"),
+        ] {
+            assert_eq!(command(code).as_deref(), Some(runs), "{code}");
+        }
+        for not in [
+            " ",
+            "# only a note",
+            "ls\nrm -r x",
+            "ls \\",
+            "echo \"it",
+            "echo 'it",
+            "echo `date",
+            "cat <<EOF",
+            "a\rb",
+            "a\x03b",
+            "\x1b[201~ls",
+            "echo a\u{200b}b",
+            "echo \u{202e}olleh",
+            "echo a\u{3164}b",
+            &"a".repeat(1001),
+        ] {
+            assert_eq!(command(not), None, "{not:?}");
+        }
+        assert_eq!(command_of("ts", "ls", "```ts\nls\n```"), None);
+        // The reply was stopped inside the block, or has grown since.
+        for text in ["```sh\nrm -rf a", "```sh\nrm -rf a/cache\n```"] {
+            assert_eq!(command_of("sh", "rm -rf a", text), None);
+        }
+        assert!(command_of("sh", "ls", "> ```sh\r\n> ls\r\n> ```").is_some());
     }
 
     #[gpui_kit::test]
@@ -290,6 +359,28 @@ mod tests {
             cx,
         );
         assert!(run("echo $((8 * 8))", cx) == second);
+        // The user may have left the start of a command there.
+        cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string("rm -rf ".into()));
+        cx.update_window(window, |_, window, app| {
+            window.focus(&second.read(app).focus_handle(), app);
+            window.render_frame(app);
+            window.dispatch_action(Box::new(crate::terminal_view::PasteClipboard), app);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        assert!(cx.read(|app| second.read(app).is_typed_in()));
+        let third = run("echo $((9 * 9))", cx);
+        assert!(third != second);
+        // Without its folder the command would run in another one.
+        cx.update_window(window, |_, window, app| {
+            owner.update(app, |this, cx| {
+                this.open.as_mut().unwrap().workdir = "/no/such/folder".into();
+                this.run_command("ls", window, cx);
+                assert!(this.active_terminal_view().is_none());
+                assert!(this.notice.as_ref().unwrap().contains("missing"));
+            })
+        })
+        .unwrap();
     }
 
     #[test]
