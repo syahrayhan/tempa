@@ -607,6 +607,13 @@ pub(crate) const SHORTCUTS: &[Shortcut] = &[
         &PinThread,
     ),
     on(
+        Place::OutsideTerminal,
+        "thread.popout",
+        "Thread: Pop Out Into Window",
+        "",
+        &PopOutThread,
+    ),
+    on(
         Place::Anywhere,
         "thread.previous",
         "Thread: Previous",

@@ -72,8 +72,8 @@ pub(crate) use shortcuts::{
     ChangeTheme, ComposerMode, CopyPullRequest, CopyPullRequestNumber, CycleAppearance,
     FocusNextArea, FocusPreviousArea, JumpThread1, JumpThread2, JumpThread3, JumpThread4,
     JumpThread5, JumpThread6, JumpThread7, JumpThread8, JumpThread9, NavigateBack, NavigateForward,
-    NextThread, OpenBranchMenu, OpenUsage, OpenWorkspaceMenu, PreviousThread, ReopenClosedPanel,
-    StopTurn, UndoThreadAction,
+    NextThread, OpenBranchMenu, OpenUsage, OpenWorkspaceMenu, PopOutThread, PreviousThread,
+    ReopenClosedPanel, StopTurn, UndoThreadAction,
 };
 pub(crate) use turn::kept_models;
 pub(crate) use util::{age, favorite_key, local_clock, short_path};
@@ -731,6 +731,7 @@ pub struct Workspace {
     side_chat_input: Entity<InputState>,
     /// A second chat shown beside the open one.
     split: Option<split::SplitPane>,
+    popouts: HashMap<ThreadId, popout::Popout>,
     _subscriptions: Vec<Subscription>,
     /// A dialog asks the user for an outside MCP client.
     asking_for_client: bool,
@@ -780,6 +781,7 @@ pub(crate) use identity::{account_accent, provider_mark};
 mod import;
 mod incoming;
 mod outside_calls;
+mod popout;
 pub use incoming::{Incoming, receive, take_incoming};
 mod inline_media;
 pub(crate) use identity::project_tile;
@@ -1339,6 +1341,7 @@ impl Workspace {
             side_quotes: HashMap::new(),
             side_chat_input,
             split: None,
+            popouts: HashMap::new(),
             settings,
             asking_for_client: false,
             keys: Default::default(),
@@ -1684,6 +1687,8 @@ impl Workspace {
             linked_repositories: false,
         });
         self.reload_thread_repos();
+        // A followed chat left mid-turn keeps what was sent to it.
+        self.reload_popouts();
         self.show_chat_modes();
         self.restore_view_position();
         if !skip_project_model_probe {

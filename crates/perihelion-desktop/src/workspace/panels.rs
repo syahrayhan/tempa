@@ -1058,6 +1058,7 @@ impl Workspace {
                     })
             }),
             browser: self.browser.is_some(),
+            popout: self.settings.thread_popout_windows,
             settings: self.panel == Panel::Settings,
             folder: self
                 .open
@@ -1152,6 +1153,7 @@ impl Workspace {
             PaletteEvent::CopyChatLink => {
                 self.copy_reference(false, cx);
             }
+            PaletteEvent::PopOut => self.pop_out_open(cx),
             PaletteEvent::ShowSubagents => self.open_surface(Surface::Subagents, window, cx),
             PaletteEvent::OpenFile { thread, .. } if *thread != open => {}
             PaletteEvent::OpenFile { path, line, .. } => {

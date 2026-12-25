@@ -41,6 +41,7 @@ pub(super) enum Group {
     ToolApprovals,
     Mcp,
     OutsideAgents,
+    Labs,
     Threads,
     Rules,
     Snooze,
@@ -372,6 +373,11 @@ impl Group {
                 "Diagnostics & Privacy",
                 "local diagnostics operations performance copy export privacy retention clear upload report clipboard",
             ),
+            Self::Labs => (
+                SettingsTab::Labs,
+                "Labs",
+                "beta experimental pop out popout thread chat window",
+            ),
             Self::Licenses => (
                 SettingsTab::About,
                 "Legal",
@@ -559,6 +565,7 @@ impl Group {
                 "Delete now",
                 "Device screenshots",
             ],
+            Self::Labs => &["Thread pop-out windows"],
             Self::Licenses => &["Open source licenses"],
             Self::Processes => &["Running processes"],
             Self::Diagnostics => &["Collect local operation diagnostics"],
@@ -682,6 +689,7 @@ impl Group {
         Self::Storage,
         Self::Processes,
         Self::Diagnostics,
+        Self::Labs,
         Self::About,
         Self::Licenses,
         Self::Archived,
@@ -808,6 +816,7 @@ impl Group {
                 show_git_actions => "Git actions",
                 pull_request_links_open_in_app => "Open pull requests in Perihelion",
             },
+            Self::Labs => restore! { thread_popout_windows => "Thread pop-out windows" },
             Self::PullRequests => restore! {
                 open_pr_in_browser => "Open new pull requests in the browser",
             },

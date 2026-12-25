@@ -12,7 +12,7 @@ use super::util::starts_like_command;
 use super::*;
 
 /// Whether another app's link is a page to show.
-fn is_web_page(link: &str) -> bool {
+pub(super) fn is_web_page(link: &str) -> bool {
     url::Url::parse(link).is_ok_and(|url| matches!(url.scheme(), "http" | "https"))
 }
 

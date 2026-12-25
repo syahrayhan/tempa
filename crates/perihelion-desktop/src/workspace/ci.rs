@@ -179,6 +179,7 @@ impl Workspace {
                 .split
                 .as_ref()
                 .is_some_and(|split| split.thread.id == *thread_id)
+            || self.popouts.contains_key(thread_id)
     }
 
     /// Unsettled chats whose pull request may have ended unseen. A chat on

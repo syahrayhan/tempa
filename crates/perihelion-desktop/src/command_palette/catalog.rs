@@ -293,6 +293,15 @@ fn actions(engine: &Engine, context: &PaletteContext, current: Option<&Project>)
                 "pull request",
             ],
         );
+        if context.popout {
+            add(
+                "Pop out into window",
+                IconName::ExternalLink,
+                emit(PaletteEvent::PopOut),
+                Some(&crate::workspace::PopOutThread),
+                &["pop out", "popout", "window", "thread", "chat"],
+            );
+        }
         if context.subagents {
             add(
                 "Show subagents",

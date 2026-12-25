@@ -15,6 +15,18 @@ pub(super) struct SplitPane {
 }
 
 impl SplitPane {
+    /// A pane on `view`, at its end.
+    pub(super) fn new(view: perihelion_engine::ThreadView) -> Self {
+        let scroll = ScrollHandle::new();
+        scroll.scroll_to_bottom();
+        Self {
+            thread: view.thread,
+            project_name: view.project.name,
+            items: view.items,
+            scroll,
+        }
+    }
+
     pub(super) fn scroll_to_bottom(&self) {
         self.scroll.scroll_to_bottom();
     }
@@ -41,14 +53,7 @@ impl Workspace {
                 return;
             }
         };
-        let scroll = ScrollHandle::new();
-        scroll.scroll_to_bottom();
-        self.split = Some(SplitPane {
-            thread: view.thread,
-            project_name: view.project.name,
-            items: view.items,
-            scroll,
-        });
+        self.split = Some(SplitPane::new(view));
         self.unseen.remove(thread_id);
         self.panel = Panel::Chat;
         cx.notify();
@@ -96,7 +101,7 @@ impl Workspace {
 
     /// Whether an agent is working on `thread_id` right now, and whether it
     /// waits for a permission answer.
-    fn split_state(&self, thread_id: &ThreadId) -> (bool, bool) {
+    pub(super) fn split_state(&self, thread_id: &ThreadId) -> (bool, bool) {
         let live = self
             .live
             .values()
@@ -105,6 +110,40 @@ impl Workspace {
             live.is_some(),
             live.is_some_and(|live| live.permission().is_some()),
         )
+    }
+
+    /// The transcript of a chat that is followed, not typed into.
+    pub(super) fn pane_body(
+        &self,
+        split: &SplitPane,
+        items: &[Item],
+        running: bool,
+        popped: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        if items.is_empty() {
+            v_flex()
+                .flex_1()
+                .p_4()
+                .justify_center()
+                .text_sm()
+                .text_color(cx.theme().muted_foreground)
+                .child("Nothing in this chat yet.")
+                .into_any_element()
+        } else {
+            let rows = items.iter().filter_map(|item| {
+                split_row(item, running, self.settings.streaming_mode, popped, cx)
+            });
+            div()
+                .id("split-scroll")
+                .flex_1()
+                .min_w_0()
+                .min_h_0()
+                .overflow_y_scroll()
+                .track_scroll(&split.scroll)
+                .child(v_flex().w_full().min_w_0().p_4().gap_3().children(rows))
+                .into_any_element()
+        }
     }
 
     pub(super) fn render_split(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
@@ -180,30 +219,7 @@ impl Workspace {
                     .on_click(cx.listener(|this, _, window, cx| this.close_split(window, cx))),
             );
 
-        let body: AnyElement = if split.items.is_empty() {
-            v_flex()
-                .flex_1()
-                .p_4()
-                .justify_center()
-                .text_sm()
-                .text_color(cx.theme().muted_foreground)
-                .child("Nothing in this chat yet.")
-                .into_any_element()
-        } else {
-            let rows = split
-                .items
-                .iter()
-                .filter_map(|item| split_row(item, running, self.settings.streaming_mode, cx));
-            div()
-                .id("split-scroll")
-                .flex_1()
-                .min_w_0()
-                .min_h_0()
-                .overflow_y_scroll()
-                .track_scroll(&split.scroll)
-                .child(v_flex().w_full().min_w_0().p_4().gap_3().children(rows))
-                .into_any_element()
-        };
+        let body = self.pane_body(split, &split.items, running, false, cx);
 
         Some(
             v_flex()
@@ -220,11 +236,26 @@ impl Workspace {
     }
 }
 
+/// The follow window has no panels of its own, so a web link leaves it and any
+/// other link does nothing there.
+fn linked(text: TextView, popped: bool, cx: &mut Context<Workspace>) -> TextView {
+    if popped {
+        text.on_link_click(|url, _, _, cx| {
+            if incoming::is_web_page(url) {
+                cx.open_url(url);
+            }
+        })
+    } else {
+        text.on_link_click(Workspace::link_click(cx))
+    }
+}
+
 /// One item of the split chat, drawn compactly; `None` for items the pane skips.
 fn split_row(
     item: &Item,
     running: bool,
     streaming: StreamingMode,
+    popped: bool,
     cx: &mut Context<Workspace>,
 ) -> Option<AnyElement> {
     let palette = theme::palette(cx);
@@ -279,16 +310,17 @@ fn split_row(
                 .w_full()
                 .min_w_0()
                 .text_sm()
-                .child(
+                .child(linked(
                     inline_media::reply_style(
                         TextView::markdown(
                             id("message"),
                             crate::math::shown(text, cx).into_owned(),
                         ),
                         cx,
-                    )
-                    .on_link_click(Workspace::link_click(cx)),
-                )
+                    ),
+                    popped,
+                    cx,
+                ))
                 .into_any_element()
         }
         ItemKind::Reasoning | ItemKind::HandoffMarker => return None,
