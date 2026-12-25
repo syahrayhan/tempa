@@ -114,6 +114,18 @@ fn run(
 }
 
 /// The first line of `text`, short enough for a notice.
+/// What a program said on failing. It can quote a gateway address or a key it was given, so those
+/// are hidden; before the cut, which could leave the start of one.
+pub(super) fn said(text: &str, launch: &AgentLaunch, settings: &Value) -> String {
+    let mut hidden = private_values(launch, settings);
+    // Longest first: a value can be the start of another.
+    hidden.sort_by_key(|value| std::cmp::Reverse(value.len()));
+    let text = hidden
+        .iter()
+        .fold(text.to_owned(), |text, value| text.replace(value, "***"));
+    brief(&text)
+}
+
 fn brief(text: &str) -> String {
     let line = text.trim().lines().next().unwrap_or_default();
     line.chars().filter(|c| !c.is_control()).take(300).collect()
@@ -230,13 +242,21 @@ pub(super) fn reading_settings(launch: &AgentLaunch) -> Result<Value, String> {
     Ok(settings)
 }
 
-/// The settings an error must not repeat, line by line: `env` values and the helper commands.
-/// Short ones are switches such as `1` or `true`, which would only spoil the message.
-fn private_values(settings: &Value) -> Vec<&str> {
+/// What an error must not repeat, line by line: the variables the agent was given, and of its
+/// settings `env` and the helper commands. Short ones are switches such as `1` or `true`, which
+/// would only spoil the message.
+fn private_values<'a>(launch: &'a AgentLaunch, settings: &'a Value) -> Vec<&'a str> {
+    let helpers = [
+        "apiKeyHelper",
+        "awsAuthRefresh",
+        "awsCredentialExport",
+        "otelHeadersHelper",
+    ];
     let env = settings["env"].as_object().into_iter().flatten();
     env.map(|(_, value)| value)
-        .chain([&settings["apiKeyHelper"], &settings["awsAuthRefresh"]])
+        .chain(helpers.map(|name| &settings[name]))
         .filter_map(Value::as_str)
+        .chain(launch.env.iter().map(|(_, value)| value.as_str()))
         .flat_map(str::lines)
         .map(str::trim)
         .filter(|value| value.len() >= 8)
@@ -304,13 +324,11 @@ fn claude_in(
             || String::from_utf8_lossy(&out.stderr).into_owned(),
             str::to_owned,
         );
-        // It can quote a gateway address or a key it was given; hidden before the cut, which
-        // could leave the start of one.
-        let hidden = reading.map_or_else(Vec::new, |(_, settings)| private_values(settings));
-        let detail = hidden
-            .iter()
-            .fold(detail, |detail, value| detail.replace(value, "***"));
-        return Err(format!("Claude Code failed: {}", brief(&detail)));
+        let settings = reading.map_or(&Value::Null, |(_, settings)| settings);
+        return Err(format!(
+            "Claude Code failed: {}",
+            said(&detail, launch, settings)
+        ));
     }
     messages
         .iter()
@@ -499,7 +517,7 @@ pub(super) fn codex(
     if !out.status.success() {
         return Err(format!(
             "Codex failed: {}",
-            brief(&String::from_utf8_lossy(&out.stderr))
+            said(&String::from_utf8_lossy(&out.stderr), launch, &Value::Null)
         ));
     }
     if !codex_used_no_tool(&out.stdout) {

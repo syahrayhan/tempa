@@ -584,21 +584,22 @@ fn cascade(remote: &str, base: &str, layers: &[&StackLayer], merged: Option<&str
             }
         };
         // What the base already has is left out too, such as a commit merged into this layer
-        // and reverted on the base since. Rebase takes one upstream, so this joins the two.
+        // and reverted on the base since. Rebase takes one upstream, so this joins them.
+        let mut known = vec![upstream.clone(), base.clone()];
+        if index > 0 {
+            // The layer below may have been rebased on its own, and this one starts with its old
+            // copies. Only those it starts with: a later one was picked on purpose.
+            let copies = git(&["cherry", &upstream, &layer.head, &base])
+                .run()
+                .map_err(fail("reading the layer below"))?
+                .text();
+            let copies = copies.lines().map_while(|line| line.strip_prefix("- "));
+            known.extend(copies.map(str::to_owned));
+        }
         let tree = format!("{upstream}^{{tree}}");
-        let left_out = git(&[
-            "commit-tree",
-            &tree,
-            "-p",
-            &upstream,
-            "-p",
-            &base,
-            "-m",
-            "left out",
-        ])
-        .run()
-        .map_err(fail("reading the base"))?
-        .text();
+        let mut join = vec!["commit-tree", &tree, "-m", "left out"];
+        join.extend(known.iter().flat_map(|commit| ["-p", commit.as_str()]));
+        let left_out = git(&join).run().map_err(fail("reading the base"))?.text();
         git(&["checkout", "--quiet", "--detach", &layer.head])
             .run()
             .map_err(fail("checking out"))?;
@@ -618,8 +619,13 @@ fn cascade(remote: &str, base: &str, layers: &[&StackLayer], merged: Option<&str
                 .run()
                 .is_ok_and(|found| !found.text().is_empty());
             return Err(if conflicted {
+                let below = if index > 0 {
+                    "the layer below it"
+                } else {
+                    base.strip_prefix("origin/").unwrap_or(&base)
+                };
                 Error::InvalidInput(format!(
-                    "PR #{number} conflicts with the layer below it. Nothing was rebased; \
+                    "PR #{number} conflicts with {below}. Nothing was rebased; \
                      resolve #{number} with `gh stack rebase` and push."
                 ))
             } else {

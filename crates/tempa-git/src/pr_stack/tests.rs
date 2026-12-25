@@ -244,6 +244,31 @@ fn a_commit_picked_to_the_base_and_reverted_there_stays_in_its_layer() {
 }
 
 #[test]
+fn old_copies_of_a_layer_rebased_on_its_own_do_not_come_back_in_the_one_above() {
+    if !crate::is_git_available() {
+        return;
+    }
+    let remote = Remote::new();
+    // Two commits on one line: put on top of the rebased ones, the first would conflict.
+    git(&remote.work, &["switch", "-q", "a"]);
+    remote.commit("a.txt", "a2", "A2");
+    git(&remote.work, &["switch", "-q", "b"]);
+    git(&remote.work, &["rebase", "-q", "a"]);
+    git(&remote.work, &["switch", "-q", "a"]);
+    git(&remote.work, &["rebase", "-q", "main"]);
+    git(&remote.work, &["push", "-qf", "origin", "a", "b"]);
+    let [a, b] = remote.layers();
+    remote.rebase(&[&a, &b], None).unwrap();
+    assert_eq!(remote.subjects("a..b"), "B");
+    // Nor one that the layer below has reverted since.
+    git(&remote.work, &["revert", "--no-edit", "HEAD"]);
+    git(&remote.work, &["push", "-qf", "origin", "a", "b"]);
+    let [a, b] = remote.layers();
+    remote.rebase(&[&a, &b], None).unwrap();
+    assert_eq!(remote.subjects("a..b"), "B");
+}
+
+#[test]
 fn a_layer_that_would_be_left_empty_stops_the_rebase_before_any_push() {
     if !crate::is_git_available() {
         return;

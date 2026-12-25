@@ -98,6 +98,20 @@ fn text_of_an_agent_shows_no_hidden_character_and_no_other_link() {
 }
 
 #[test]
+fn a_longer_value_is_hidden_whole_when_a_shorter_one_starts_it() {
+    let launch = tempa_acp::AgentLaunch {
+        env: vec![("A".into(), "https://gw.example.test".into())],
+        ..Default::default()
+    };
+    let settings = json!({"env": {"B": "https://gw.example.test/v1?key=k"}, "otelHeadersHelper": "/opt/headers"});
+    let text = "no answer from https://gw.example.test/v1?key=k and /opt/headers";
+    assert_eq!(
+        run::said(text, &launch, &settings),
+        "no answer from *** and ***"
+    );
+}
+
+#[test]
 fn a_config_folder_the_pull_request_could_bring_is_refused() {
     let launch = tempa_acp::AgentLaunch {
         env: vec![("CLAUDE_CONFIG_DIR".into(), "conf".into())],
