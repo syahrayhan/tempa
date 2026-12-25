@@ -76,7 +76,6 @@ fn preview<T: Copy>(chats: Vec<T>, count: usize, is_open: impl Fn(T) -> bool) ->
 impl Workspace {
     /// The active chats below their projects' folders.
     pub(super) fn folder_entries<'a>(&'a self, list: &mut Vec<Entry<'a>>, active: &[Listed<'a>]) {
-        let searching = !self.sidebar_query.is_empty();
         let keys: Vec<ProjectKey> = self
             .projects
             .iter()
@@ -104,15 +103,15 @@ impl Workspace {
                 .collect();
             let hidden = !scope.is_empty() && !scope.iter().any(|scoped| scoped.project.id == *id);
             // An archived project keeps a folder only for its active chats.
-            if hidden || ((searching || entry.meta.archived) && chats.is_empty()) {
+            if hidden || (entry.meta.archived && chats.is_empty()) {
                 continue;
             }
-            let collapsed = !searching && self.collapsed_projects.contains(id);
+            let collapsed = self.collapsed_projects.contains(id);
             let count = if collapsed { 0 } else { PREVIEW };
-            let whole = searching || (!collapsed && self.whole_folders.contains(id));
+            let whole = !collapsed && self.whole_folders.contains(id);
             let (first, rest) =
                 preview(chats.clone(), count, |(thread, _)| Some(&thread.id) == open);
-            let can_shrink = whole && !searching && !rest.is_empty();
+            let can_shrink = whole && !rest.is_empty();
             let (shown, hidden) = if whole {
                 (chats, Vec::new())
             } else {

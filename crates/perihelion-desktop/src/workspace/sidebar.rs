@@ -225,7 +225,6 @@ pub(super) enum Entry<'a> {
     /// A folder's chats beyond its preview: how many there are to show, or
     /// none left and a way back.
     FolderMore(&'a ProjectId, usize),
-    Empty(&'static str),
     /// Nothing is at work; whether there are settled chats.
     Blank(bool),
     /// Where to drop into an empty list.
@@ -332,9 +331,15 @@ impl Workspace {
     }
 
     pub(super) fn render_sidebar(&self, cx: &mut Context<Self>) -> AnyElement {
-        let mut rows: Vec<AnyElement> = Vec::new();
-        rows.extend(self.render_import(cx));
-        let blank = self.push_chats(&mut rows, cx);
+        let (rows, blank) = match self.render_sidebar_results(cx) {
+            Some(results) => (results, false),
+            None => {
+                let mut rows: Vec<AnyElement> = Vec::new();
+                rows.extend(self.render_import(cx));
+                let blank = self.push_chats(&mut rows, cx);
+                (rows, blank)
+            }
+        };
         let chip = self.render_scope_chip(cx).filter(|_| !blank);
         v_flex()
             .size_full()
@@ -417,48 +422,36 @@ impl Workspace {
     /// The sidebar's list, top to bottom, so that what the keyboard steps
     /// through is what is drawn.
     pub(super) fn sidebar_entries(&self) -> Vec<Entry<'_>> {
-        let query = self.sidebar_query.as_str();
-        let searching = !query.is_empty();
         let folders = self.settings.project_folders;
         let scope = self.scoped_projects();
         let in_scope = |project: &ProjectId| {
             scope.is_empty() || scope.iter().any(|entry| entry.project.id == *project)
         };
-        let sections = self.sections(|project, thread| {
-            in_scope(&project.id)
-                && (!searching
-                    || project.name.to_lowercase().contains(query)
-                    || thread.title.to_lowercase().contains(query))
-        });
-        let nothing_found = searching && sections.iter().all(Vec::is_empty);
+        let sections = self.sections(|project, _| in_scope(&project.id));
         let [pinned, active, working, snoozed, settled] = sections;
         let mut drafts: Vec<Listed> = self
             .projects
             .iter()
-            .filter(|entry| !searching && in_scope(&entry.project.id))
+            .filter(|entry| in_scope(&entry.project.id))
             .flat_map(|entry| entry.threads.iter().map(|thread| (thread, &entry.project)))
             .filter(|(thread, _)| self.is_unsent(thread) && self.draft_row(&thread.id).is_some())
             .collect();
         drafts.sort_by_key(|(thread, _)| Reverse(thread.created_at));
         let blank = drafts.is_empty()
             && [&pinned, &active, &working, &snoozed].map(Vec::is_empty) == [true; 4]
-            && !searching
             && (settled.is_empty() || !scope.is_empty());
         let mut list: Vec<Entry> = rows(drafts, "draft", RowKind::Draft).collect();
         if !list.is_empty() {
             list.push(Entry::Line);
         }
-        if pinned.is_empty() && !searching {
+        if pinned.is_empty() {
             list.push(Entry::Zone(SidebarList::Pinned, "Drop here to pin"));
         }
         list.extend(rows(pinned, PINNED_SECTION, RowKind::Card));
-        if nothing_found {
-            list.push(Entry::Empty("No chats match."));
-        }
         if folders {
             self.folder_entries(&mut list, &active);
         } else {
-            if active.is_empty() && !searching {
+            if active.is_empty() {
                 list.push(Entry::Zone(SidebarList::Active, "Drop here to keep active"));
             }
             list.extend(rows(active, "thread", RowKind::Card));
@@ -468,21 +461,21 @@ impl Workspace {
         }
 
         if !working.is_empty() {
-            let open = self.working_open || searching;
+            let open = self.working_open;
             list.push(Entry::Header("working", "Working", working.len(), open));
             if open {
                 list.extend(rows(working, "thread", RowKind::Card));
             }
         }
         if !snoozed.is_empty() {
-            let open = self.snoozed_open || searching;
+            let open = self.snoozed_open;
             list.push(Entry::Header("snoozed", "Snoozed", snoozed.len(), open));
             if open {
                 list.extend(rows(snoozed, "snoozed", RowKind::Slim));
             }
         }
-        if !settled.is_empty() || (!searching && !self.projects.is_empty()) {
-            let open = !settled.is_empty() && (self.settled_open || searching);
+        if !settled.is_empty() || !self.projects.is_empty() {
+            let open = !settled.is_empty() && self.settled_open;
             let count = settled.len();
             list.push(Entry::Header("settled", "Settled", count, open));
             if open {
@@ -499,7 +492,7 @@ impl Workspace {
             .iter()
             .filter(|(project, _)| in_scope(&project.id))
             .collect();
-        if !archived.is_empty() && !searching {
+        if !archived.is_empty() {
             let open = self.archived_open;
             list.push(Entry::Header("archived", "Archived", archived.len(), open));
             if open {
@@ -522,6 +515,9 @@ impl Workspace {
     }
 
     fn list_targets(&self) -> Vec<Target> {
+        if self.sidebar_search.covers_list() {
+            return Vec::new();
+        }
         self.sidebar_entries()
             .into_iter()
             .filter_map(|entry| match entry {
@@ -666,7 +662,6 @@ impl Workspace {
                         }
                     })
                 }
-                Entry::Empty(text) => self.empty_line(text, cx),
                 Entry::Blank(settled) => {
                     blank = true;
                     self.render_blank_list(settled, cx)
@@ -740,41 +735,18 @@ impl Workspace {
             .into_any_element()
     }
 
-    fn empty_line(&self, text: &'static str, cx: &App) -> AnyElement {
-        div()
-            .px_2p5()
-            .py_2()
-            .text_xs()
-            .text_color(cx.theme().muted_foreground)
-            .child(text)
-            .into_any_element()
-    }
-
     /// Search, then the project filter and "new chat".
     fn render_sidebar_search(&self, cx: &mut Context<Self>) -> AnyElement {
         h_flex()
+            .track_focus(&self.sidebar_search.header)
+            // A click beside the box leaves the focus where it is.
+            .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
             .flex_none()
             .px_2()
             .py_2()
             .gap_0p5()
             .items_center()
-            .child(
-                div().flex_1().min_w_0().child(
-                    // `Input::h` only sizes multi-line inputs and shadows
-                    // `Styled::h`, so set the height through the trait.
-                    gpui_kit::Styled::h(
-                        Input::new(&self.sidebar_filter)
-                            .appearance(false)
-                            .px_2()
-                            .prefix(
-                                Icon::new(IconName::Search)
-                                    .small()
-                                    .text_color(cx.theme().muted_foreground),
-                            ),
-                        px(32.),
-                    ),
-                ),
-            )
+            .child(self.render_search_box(cx))
             .when(!self.projects.is_empty(), |line| {
                 line.child(self.render_project_filter(cx))
             })
@@ -1093,31 +1065,8 @@ impl Workspace {
         let palette = theme::palette(cx);
         let flags = self.thread_flags(thread);
         let row_id = |part: &str| SharedString::from(format!("{part}-{section}-{}", thread.id));
-        if self.renaming_thread.as_ref() == Some(&thread.id) && !self.renaming_in_header {
-            return h_flex()
-                .h(px(36.))
-                .px_1()
-                .gap_1()
-                .items_center()
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .child(Input::new(&self.rename_input).small().px_2()),
-                )
-                .child(
-                    Button::new(row_id("rename-cancel"))
-                        .ghost()
-                        .xsmall()
-                        .icon(IconName::X)
-                        .accessibility_label("Cancel rename")
-                        .tooltip("Cancel rename")
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.renaming_thread = None;
-                            cx.notify();
-                        })),
-                )
-                .into_any_element();
+        if let Some(rename) = self.render_rename(thread, section, cx) {
+            return rename;
         }
         let key = thread_key(section, &thread.id);
         let hover_key = row_id("row");
@@ -1221,6 +1170,45 @@ impl Workspace {
                 }),
         );
         self.draggable_row(row, thread, cx).into_any_element()
+    }
+
+    /// The box for a new title, in the place of the row that is renamed.
+    pub(super) fn render_rename(
+        &self,
+        thread: &Thread,
+        section: &str,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        if self.renaming_thread.as_ref() != Some(&thread.id) || self.renaming_in_header {
+            return None;
+        }
+        let cancel = SharedString::from(format!("rename-cancel-{section}-{}", thread.id));
+        Some(
+            h_flex()
+                .h(px(36.))
+                .px_1()
+                .gap_1()
+                .items_center()
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .child(Input::new(&self.rename_input).small().px_2()),
+                )
+                .child(
+                    Button::new(cancel)
+                        .ghost()
+                        .xsmall()
+                        .icon(IconName::X)
+                        .accessibility_label("Cancel rename")
+                        .tooltip("Cancel rename")
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.renaming_thread = None;
+                            cx.notify();
+                        })),
+                )
+                .into_any_element(),
+        )
     }
 
     /// Snooze and settle, in place of a hovered row's status.

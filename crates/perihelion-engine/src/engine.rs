@@ -10,8 +10,8 @@ use perihelion_acp::{
     AgentConnection, AgentEvent, AgentLaunch, ClientOptions, PresetModel, PresetOption,
 };
 use perihelion_core::{
-    ItemStatus, MemoryId, Project, ProjectId, ProviderSessionId, RunStatus, Thread, ThreadStatus,
-    now_ms,
+    ItemStatus, MemoryId, Project, ProjectId, ProviderSessionId, RunStatus, Thread, ThreadId,
+    ThreadStatus, now_ms,
 };
 use perihelion_store::{SearchHit, Store, database_path};
 
@@ -1220,6 +1220,16 @@ impl Engine {
     /// Full-text search over the items of every thread, best match first.
     pub fn search(&self, query: &str, limit: usize) -> Result<Vec<SearchHit>> {
         Ok(self.inner.store.search_items(query, limit)?)
+    }
+
+    /// The best message of each chat `wanted` takes that says `query`, best chat first.
+    pub fn search_messages(
+        &self,
+        query: &str,
+        limit: usize,
+        wanted: impl Fn(&ThreadId) -> bool,
+    ) -> Result<Vec<SearchHit>> {
+        Ok(self.inner.store.search_messages(query, limit, wanted)?)
     }
 }
 

@@ -353,10 +353,7 @@ mod tests {
                 let moved = expected.remove(2);
                 expected.insert(0, moved);
                 assert_eq!(view.list_order(SidebarList::Settled), strings(&expected));
-                // Under a filter that shows Chat 1 and Chat 10 to 12 only.
-                view.sidebar_query = "chat 1".into();
                 view.drop_on_thread(&ids[12], &ids[1], cx);
-                view.sidebar_query.clear();
                 let moved = expected.pop().unwrap();
                 expected.insert(2, moved);
                 assert_eq!(view.list_order(SidebarList::Settled), strings(&expected));

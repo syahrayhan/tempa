@@ -171,7 +171,7 @@ struct KnownChats(Arc<Vec<catalog::Chat>>);
 impl Global for KnownChats {}
 
 /// A message match with the words marked, on one line.
-fn marked(snippet: &str) -> (String, Vec<std::ops::Range<usize>>) {
+pub(crate) fn marked(snippet: &str) -> (String, Vec<std::ops::Range<usize>>) {
     let mut text = String::new();
     let mut marks = Vec::new();
     let mut start = None;
@@ -571,7 +571,7 @@ impl CommandPaletteView {
             let (hits, memories) = cx
                 .background_spawn(async move {
                     (
-                        engine.search(&text, 12),
+                        engine.search_messages(&text, 12, |_| true),
                         engine.search_memories(&text, project_id.as_ref(), 8),
                     )
                 })
