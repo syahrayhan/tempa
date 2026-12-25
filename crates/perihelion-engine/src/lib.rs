@@ -220,6 +220,7 @@ pub use keep_awake::KeepAwake;
 pub use licenses::{Notice, Notices, open_source_notices};
 pub use limit_sources::{
     LimitSource, LimitSourceKind, ResetCredits, ResetOption, SourceAccount, SourceReading,
+    reorders_text,
 };
 pub use limits::{LimitHit, limit_hit, resume_at};
 pub use linked::LinkedItem;

@@ -129,6 +129,7 @@ impl Engine {
         account_id: Option<&str>,
         cli: &Path,
     ) -> ProviderUsage {
+        let began = crate::reset_credits::tick();
         let scope = perihelion_core::provider_scope(provider, account_id);
         let allowed = || self.settings().is_ok_and(|s| s.reads_usage(&scope));
         let usage = match UsageProvider::from_id(provider) {
@@ -187,7 +188,7 @@ impl Engine {
             return MISSING_PROFILE;
         }
         if matches!(result, ProviderUsage::Reported { .. }) {
-            self.account_read(&scope);
+            self.account_read(&scope, began);
         }
         result
     }

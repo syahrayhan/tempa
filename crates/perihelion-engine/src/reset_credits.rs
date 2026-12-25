@@ -8,6 +8,7 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
@@ -92,11 +93,13 @@ impl ResetTarget {
     }
 }
 
+#[derive(Default)]
 struct Pending {
-    request: String,
+    /// The request id of each credit that has no settled answer.
+    requests: HashMap<Option<String>, String>,
     sending: bool,
-    /// No answer came, and the account was not read since.
-    unread: bool,
+    /// When an answer was lost, while the account was not read since.
+    lost: Option<u64>,
 }
 
 static PENDING: Mutex<Option<HashMap<(PathBuf, String), Pending>>> = Mutex::new(None);
@@ -105,50 +108,57 @@ fn pending() -> MutexGuard<'static, Option<HashMap<(PathBuf, String), Pending>>>
     PENDING.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// Runs `send` with the account's request id, unless a reset of it is out or
-/// unanswered. An unanswered one keeps the id for the next try.
+/// Orders reads against lost answers.
+pub(crate) fn tick() -> u64 {
+    static TICKS: AtomicU64 = AtomicU64::new(0);
+    TICKS.fetch_add(1, Ordering::SeqCst)
+}
+
+/// Runs `send` with the request id of `credit`, unless a reset of the account
+/// is out or unanswered. An unanswered one keeps its id for the next try.
 fn redeem(
     key: (PathBuf, String),
+    credit: Option<&str>,
     send: impl FnOnce(&str) -> Result<ResetDone, ResetFailure>,
 ) -> Result<ResetDone, String> {
+    let credit = credit.map(str::to_owned);
     let request = {
         let mut held = pending();
-        let held = held.get_or_insert_default();
-        let request = match held.get(&key) {
-            Some(out) if out.sending => return Err("A reset is already being sent.".into()),
-            Some(out) if out.unread => {
-                return Err("The last reset got no answer. Refresh usage to check first.".into());
-            }
-            Some(out) => out.request.clone(),
-            None => uuid::Uuid::new_v4().to_string(),
-        };
-        let out = Pending {
-            request: request.clone(),
-            sending: true,
-            unread: false,
-        };
-        held.insert(key.clone(), out);
-        request
+        let out = held.get_or_insert_default().entry(key.clone()).or_default();
+        if out.sending {
+            return Err("A reset is already being sent.".into());
+        }
+        if out.lost.is_some() {
+            return Err("The last reset got no answer. Refresh usage to check first.".into());
+        }
+        out.sending = true;
+        let id = out.requests.entry(credit.clone());
+        id.or_insert_with(|| uuid::Uuid::new_v4().to_string())
+            .clone()
     };
     let sent = send(&request);
     let mut held = pending();
     let held = held.get_or_insert_default();
-    match sent {
+    let out = held.entry(key.clone()).or_default();
+    out.sending = false;
+    let result = match sent {
         Ok(done) => {
-            held.remove(&key);
+            out.requests.remove(&credit);
             Ok(done)
         }
         Err(ResetFailure::Settled(message)) => {
-            held.remove(&key);
+            out.requests.remove(&credit);
             Err(message)
         }
         Err(ResetFailure::Unknown(message)) => {
-            if let Some(out) = held.get_mut(&key) {
-                (out.sending, out.unread) = (false, true);
-            }
+            out.lost = Some(tick());
             Err(message)
         }
+    };
+    if out.requests.is_empty() {
+        held.remove(&key);
     }
+    result
 }
 
 impl Engine {
@@ -162,15 +172,17 @@ impl Engine {
         let out = held
             .as_ref()
             .and_then(|held| held.get(&self.reset_key(&target.account_key())));
-        out.is_some_and(|out| out.sending || out.unread)
+        out.is_some_and(|out| out.sending || out.lost.is_some())
     }
 
-    /// The account was read again: the user can see whether a credit is gone.
-    pub fn account_read(&self, account_key: &str) {
+    /// The account was read by a request that began at `began`: one that
+    /// began after a lost answer shows whether the credit is gone.
+    pub(crate) fn account_read(&self, account_key: &str, began: u64) {
         if let Some(held) = pending().as_mut()
             && let Some(out) = held.get_mut(&self.reset_key(account_key))
+            && out.lost.is_some_and(|lost| began > lost)
         {
-            out.unread = false;
+            out.lost = None;
         }
     }
 
@@ -183,7 +195,7 @@ impl Engine {
                 provider,
                 account,
                 credit,
-            } => redeem(key, |request| {
+            } => redeem(key, credit.as_deref(), |request| {
                 self.agent_reset(
                     provider,
                     account.as_deref(),
@@ -196,7 +208,9 @@ impl Engine {
                 source,
                 account,
                 credit,
-            } => redeem(key, |_| self.hub_reset(source, account, credit)),
+            } => redeem(key, Some(credit), |_| {
+                self.hub_reset(source, account, credit)
+            }),
         }
     }
 

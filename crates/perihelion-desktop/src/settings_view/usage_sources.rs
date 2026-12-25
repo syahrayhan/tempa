@@ -143,6 +143,7 @@ impl SettingsView {
         });
         let error = cx.new(|_| None::<String>);
         let owner = cx.entity().downgrade();
+        let address = url.clone();
         window.open_dialog(cx, move |dialog, _, cx| {
             let field = |title: &'static str, state: &Entity<InputState>| {
                 v_flex()
@@ -153,7 +154,8 @@ impl SettingsView {
             let save = {
                 let (owner, url, label) = (owner.clone(), url.clone(), label.clone());
                 let (token, error) = (token.clone(), error.clone());
-                move |_: &_, window: &mut Window, cx: &mut App| {
+                // Whether the dialog may close.
+                move |window: &mut Window, cx: &mut App| {
                     let text = |state: &Entity<InputState>| state.read(cx).value().to_string();
                     let (url, label, token) = (text(&url), text(&label), text(&token));
                     let saved = owner.update(cx, |this, cx| {
@@ -164,16 +166,15 @@ impl SettingsView {
                         }
                         failed
                     });
-                    match saved {
-                        Ok(None) => window.close_dialog(cx),
-                        Ok(Some(failed)) => {
-                            error.update(cx, |error, _| *error = Some(failed));
-                            window.refresh();
-                        }
-                        Err(_) => {}
-                    }
+                    let Ok(Some(failed)) = saved else {
+                        return true;
+                    };
+                    error.update(cx, |error, _| *error = Some(failed));
+                    window.refresh();
+                    false
                 }
             };
+            let entered = save.clone();
             dialog
                 .title(if http {
                     "Add an HTTP quota source"
@@ -181,6 +182,7 @@ impl SettingsView {
                     "Add a CLIProxyAPI hub"
                 })
                 .w(px(460.))
+                .on_ok(move |_, window, cx| entered(window, cx))
                 .child(
                     v_flex()
                         .gap_3()
@@ -225,9 +227,63 @@ impl SettingsView {
                                 .primary()
                                 .small()
                                 .label(if http { "Add source" } else { "Add hub" })
-                                .on_click(save),
+                                .on_click(move |_, window, cx| {
+                                    if save(window, cx) {
+                                        window.close_dialog(cx);
+                                    }
+                                }),
                         ),
                 )
         });
+        address.update(cx, |address, cx| address.focus(window, cx));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui_kit::{TestAppContext, base::Root, test::TestWindowExt as _};
+
+    #[gpui_kit::test]
+    fn enter_saves_a_source_and_a_refused_one_stays_open(cx: &mut TestAppContext) {
+        let data = tempfile::tempdir().unwrap();
+        let engine = Engine::in_memory(data.path()).unwrap();
+        cx.update(gpui_kit::init);
+        let mut view = None;
+        let window = cx.open_window(gpui_kit::size(px(800.), px(700.)), |window, cx| {
+            let settings = cx.new(|cx| SettingsView::new(engine.clone(), None, window, cx));
+            view = Some(settings.clone());
+            Root::new(settings, window, cx)
+        });
+        let view = view.unwrap();
+        macro_rules! frame {
+            (|$w:ident, $app:ident| $body:expr) => {{
+                cx.update_window(window.into(), |_, $w, $app| {
+                    $body;
+                    $w.render_frame($app);
+                })
+                .unwrap();
+                cx.run_until_parked();
+                cx.update_window(window.into(), |_, w, app| w.render_frame(app))
+                    .unwrap();
+            }};
+        }
+        frame!(|w, app| view.update(app, |view, cx| {
+            view.add_usage_source(LimitSourceKind::Http, w, cx)
+        }));
+        // The address has the focus, so it can be typed at once.
+        frame!(|w, app| w.input("http://example.com", app));
+        frame!(|w, app| w.press("enter", app));
+        cx.update_window(window.into(), |_, w, app| {
+            assert!(w.has_active_dialog(app), "a refused address keeps the form");
+        })
+        .unwrap();
+        assert!(engine.settings().unwrap().usage.limit_sources.is_empty());
+        frame!(|w, app| w.press("cmd-a", app));
+        frame!(|w, app| w.input("https://quota.example.com", app));
+        frame!(|w, app| w.press("enter", app));
+        let sources = engine.settings().unwrap().usage.limit_sources;
+        assert_eq!(sources.len(), 1);
+        assert_eq!(sources[0].url, "https://quota.example.com/");
     }
 }

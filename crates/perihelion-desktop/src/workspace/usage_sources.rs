@@ -16,23 +16,36 @@ fn of_agent(account: &SourceAccount, provider: &str, scope: &str) -> bool {
     }
 }
 
-/// A source's line for its own trouble, if it has any.
-fn notice(reading: &SourceReading) -> Option<String> {
+/// How many kinds of unreadable accounts are named.
+const NAMED_UNREAD: usize = 8;
+
+/// A source's lines for its own troubles, if it has any.
+fn notices(reading: &SourceReading) -> Vec<String> {
     if let Some(error) = &reading.error {
-        return Some(error.clone());
+        return vec![error.clone()];
     }
-    let unread = (!reading.unread.is_empty()).then(|| {
-        format!(
-            "Accounts of {} can't be read here.",
-            reading.unread.join(", ")
-        )
-    });
-    unread.or_else(|| {
-        reading
-            .accounts
-            .is_empty()
-            .then(|| "No accounts reported.".to_owned())
-    })
+    let mut lines = Vec::new();
+    if !reading.unread.is_empty() {
+        let names = reading.unread.iter().take(NAMED_UNREAD);
+        let mut names = names
+            .map(|name| public_label(name, "another kind"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let more = reading.unread.len().saturating_sub(NAMED_UNREAD);
+        if more > 0 {
+            names = format!("{names} and {more} more");
+        }
+        lines.push(format!("Accounts of {names} can't be read here."));
+    }
+    match reading.not_shown {
+        0 => {}
+        1 => lines.push("1 more account is not shown.".into()),
+        more => lines.push(format!("{more} more accounts are not shown.")),
+    }
+    if lines.is_empty() && reading.accounts.is_empty() {
+        lines.push("No accounts reported.".into());
+    }
+    lines
 }
 
 impl Workspace {
@@ -49,6 +62,9 @@ impl Workspace {
             let _ = this.update(cx, |this, cx| {
                 this.usage_overview.sources_reading = false;
                 this.usage_overview.sources = Some((OffsetDateTime::now_utc(), readings));
+                if std::mem::take(&mut this.usage_overview.sources_again) {
+                    this.read_limit_sources(cx);
+                }
                 cx.notify();
                 // A dialog over the page does not observe the workspace.
                 cx.refresh_windows();
@@ -56,6 +72,13 @@ impl Workspace {
         })
         .detach();
         cx.notify();
+    }
+
+    /// Reads the sources for what has just changed: a read under way began
+    /// before it, so another follows.
+    pub(super) fn reread_limit_sources(&mut self, cx: &mut Context<Self>) {
+        self.usage_overview.sources_again = self.usage_overview.sources_reading;
+        self.read_limit_sources(cx);
     }
 
     /// Reads the sources when one was never read, or all too long ago. Safe to
@@ -99,14 +122,15 @@ impl Workspace {
         let mut rows = Vec::new();
         for (at, reading) in self.configured_readings() {
             let name = public_label(&reading.name, "Usage source");
-            if let Some(notice) = notice(reading) {
+            let lines = notices(reading);
+            if !lines.is_empty() {
                 rows.push(UsageRow {
                     scope: format!("source:{}", reading.source),
                     title: name.clone(),
                     status: "Usage provider",
                     blocks: vec![UsageBlock {
                         provenance: freshness(Some(at), now, false),
-                        lines: vec![notice],
+                        lines,
                         used: Vec::new(),
                     }],
                     reset: None,
@@ -195,6 +219,29 @@ mod tests {
     use gpui_kit::{TestAppContext, base::Root, size, test::TestWindowExt as _};
 
     use super::*;
+
+    #[test]
+    fn a_hub_cannot_fill_a_row_with_the_kinds_it_names() {
+        let reading = SourceReading {
+            source: "hub".into(),
+            name: "Hub".into(),
+            kind: LimitSourceKind::Hub,
+            accounts: Vec::new(),
+            error: None,
+            unread: (0..5_000)
+                .map(|n| format!("{n}{}", "x".repeat(120)))
+                .collect(),
+            not_shown: 2,
+        };
+        let lines = notices(&reading);
+        assert!(lines[0].chars().count() < 800, "{}", lines[0].len());
+        assert!(lines[0].ends_with("and 4992 more can't be read here."));
+        assert_eq!(lines[1], "2 more accounts are not shown.");
+        assert_eq!(
+            public_label("gem\u{202e}ini", "another kind"),
+            "another kind"
+        );
+    }
 
     #[gpui_kit::test]
     fn an_added_source_shows_under_limits_and_for_its_agent(cx: &mut TestAppContext) {

@@ -5,6 +5,7 @@
 //! The token lives in the secret store, under the address it was given for, and
 //! travels on `curl`'s stdin. No redirect is followed, so it goes nowhere else.
 
+use std::collections::HashMap;
 use std::net::IpAddr;
 use std::path::Path;
 use std::process::Command;
@@ -116,6 +117,15 @@ pub struct SourceReading {
     pub error: Option<String>,
     /// Kinds of hub accounts that Perihelion cannot read.
     pub unread: Vec<String>,
+    /// Accounts past the number that is read.
+    pub not_shown: usize,
+}
+
+#[derive(Default)]
+struct Accounts {
+    accounts: Vec<SourceAccount>,
+    unread: Vec<String>,
+    not_shown: usize,
 }
 
 fn link_local(ip: IpAddr) -> bool {
@@ -151,9 +161,10 @@ fn source_url(text: &str) -> std::result::Result<Url, String> {
     if url.host().is_none() || (!secure && !loopback(&url)) {
         return Err(refused());
     }
-    if !url.username().is_empty() || url.password().is_some() || url.query().is_some() {
+    let signed = !url.username().is_empty() || url.password().is_some();
+    if signed || url.query().is_some() || url.fragment().is_some() {
         return Err(
-            "Leave sign-ins and query text out of the address: put the token in its own field."
+            "Leave sign-ins, query text and # out of the address: put the token in its own field."
                 .to_owned(),
         );
     }
@@ -252,10 +263,16 @@ fn call(
     }
 }
 
+/// Whether `c` changes the order the text around it is shown in.
+pub fn reorders_text(c: char) -> bool {
+    matches!(c, '\u{61c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+}
+
 /// Text of an answer that may be shown: short, one line, not blank.
 fn text(value: &Value) -> Option<String> {
     let text = value.as_str()?.trim();
-    let plain = !text.is_empty() && !text.chars().any(char::is_control);
+    let hidden = |c: char| c.is_control() || reorders_text(c);
+    let plain = !text.is_empty() && !text.chars().any(hidden);
     plain.then(|| text.chars().take(120).collect())
 }
 
@@ -412,14 +429,10 @@ impl Hub {
         }
     }
 
-    fn read_account(&self, account: &Value) -> Option<SourceAccount> {
+    fn read_account(&self, account: &Value, label: String) -> Option<SourceAccount> {
         let id = text(&account["id"])?;
         let codex = account["provider"] == "codex";
         let provider = if codex { "codex" } else { "claude-code" };
-        let mut label = if codex { "Codex" } else { "Claude Code" }.to_owned();
-        if let Some(email) = text(&account["email"]) {
-            label = format!("{label} · {}", masked(&email));
-        }
         let mut credits = None;
         let usage = if codex {
             match self.get(account, &format!("{CODEX_API}/usage")) {
@@ -477,7 +490,7 @@ impl Hub {
 
     /// Every account the hub pools that Perihelion can read, and the kinds of
     /// the others.
-    fn read(&self) -> std::result::Result<(Vec<SourceAccount>, Vec<String>), String> {
+    fn read(&self) -> std::result::Result<Accounts, String> {
         let files = self.auth_files()?;
         let enabled = files.iter().filter(|a| a["disabled"] != true);
         let (readable, other): (Vec<&Value>, Vec<&Value>) =
@@ -485,30 +498,74 @@ impl Hub {
         let mut unread: Vec<String> = other.iter().filter_map(|a| text(&a["provider"])).collect();
         unread.sort();
         unread.dedup();
+        let not_shown = readable.len().saturating_sub(MAX_ACCOUNTS);
+        let labels = labels(&readable[..readable.len() - not_shown]);
         let accounts = std::thread::scope(|scope| {
             let reads: Vec<_> = readable
                 .into_iter()
-                .take(MAX_ACCOUNTS)
-                .map(|account| scope.spawn(move || self.read_account(account)))
+                .zip(labels)
+                .map(|(account, label)| scope.spawn(move || self.read_account(account, label)))
                 .collect();
             reads
                 .into_iter()
                 .filter_map(|read| read.join().ok().flatten())
                 .collect()
         });
-        Ok((accounts, unread))
+        Ok(Accounts {
+            accounts,
+            unread,
+            not_shown,
+        })
     }
 }
 
-/// An address with only its first letter and its host's end left.
-fn masked(email: &str) -> String {
-    match email.split_once('@') {
-        Some((name, host)) => {
-            let first: String = name.chars().take(1).collect();
-            format!("{first}…@{host}")
-        }
-        None => "account".to_owned(),
-    }
+/// What each pooled account is called: its agent and its address with only the
+/// host and the first letter left. Two that would look alike show as much more
+/// of the name as tells them apart, and then a number: a reset credit is spent
+/// by what the row says.
+fn labels(accounts: &[&Value]) -> Vec<String> {
+    let parts: Vec<(&str, Option<String>)> = accounts
+        .iter()
+        .map(|account| {
+            let codex = account["provider"] == "codex";
+            let agent = if codex { "Codex" } else { "Claude Code" };
+            (agent, text(&account["email"]))
+        })
+        .collect();
+    // Cut so that what tells two rows apart stays within a row's title.
+    let split = |email: &Option<String>| -> Option<(String, String)> {
+        let (name, host) = email.as_deref()?.split_once('@')?;
+        Some((name.to_owned(), host.chars().take(32).collect()))
+    };
+    let mut seen: HashMap<String, usize> = HashMap::new();
+    parts
+        .iter()
+        .map(|(agent, email)| {
+            let label = match (split(email), email) {
+                (Some((name, host)), _) => {
+                    let start = |name: &str, n| name.chars().take(n).collect::<String>();
+                    let alike = |n| {
+                        parts.iter().any(|(other, email)| {
+                            other == agent
+                                && split(email).is_some_and(|(n2, h2)| {
+                                    h2 == host && n2 != name && start(&n2, n) == start(&name, n)
+                                })
+                        })
+                    };
+                    let shown = (1..24).find(|n| !alike(*n)).unwrap_or(1);
+                    format!("{agent} · {}…@{host}", start(&name, shown))
+                }
+                (None, Some(_)) => format!("{agent} · account"),
+                (None, None) => (*agent).to_owned(),
+            };
+            let count = seen.entry(label.clone()).or_default();
+            *count += 1;
+            match *count {
+                1 => label,
+                n => format!("{label} ({n})"),
+            }
+        })
+        .collect()
 }
 
 /// The windows of Codex's `wham/usage`.
@@ -648,7 +705,8 @@ impl Engine {
     }
 
     pub(crate) fn read_limit_source(&self, source: &LimitSource) -> SourceReading {
-        let read = || -> std::result::Result<_, String> {
+        let began = crate::reset_credits::tick();
+        let read = || -> std::result::Result<Accounts, String> {
             let token = self.source_token(source).map_err(|e| e.to_string())?;
             match source.kind {
                 LimitSourceKind::Http => {
@@ -660,7 +718,12 @@ impl Engine {
                         account.scope =
                             account.scope.take().and_then(|id| self.instance_named(&id));
                     }
-                    Ok((accounts, Vec::new()))
+                    let total = answer["accounts"].as_array().map_or(0, Vec::len);
+                    Ok(Accounts {
+                        accounts,
+                        unread: Vec::new(),
+                        not_shown: total.saturating_sub(MAX_ACCOUNTS),
+                    })
                 }
                 LimitSourceKind::Hub if token.is_empty() => {
                     Err("No management key is saved.".to_owned())
@@ -668,15 +731,20 @@ impl Engine {
                 LimitSourceKind::Hub => Hub::new(&source.url, token)?.read(),
             }
         };
-        let (accounts, unread, error) = match read() {
-            Ok((accounts, unread)) => (accounts, unread, None),
-            Err(error) => (Vec::new(), Vec::new(), Some(error)),
+        let (read, error) = match read() {
+            Ok(read) => (read, None),
+            Err(error) => (Accounts::default(), Some(error)),
         };
+        let Accounts {
+            accounts,
+            unread,
+            not_shown,
+        } = read;
         for account in &accounts {
             if source.kind == LimitSourceKind::Hub
                 && matches!(account.usage, ProviderUsage::Reported { .. })
             {
-                self.account_read(&format!("hub:{}:{}", source.id, account.id));
+                self.account_read(&format!("hub:{}:{}", source.id, account.id), began);
             }
         }
         SourceReading {
@@ -686,6 +754,7 @@ impl Engine {
             accounts,
             error,
             unread,
+            not_shown,
         }
     }
 

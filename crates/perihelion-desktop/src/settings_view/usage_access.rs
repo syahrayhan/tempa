@@ -70,6 +70,9 @@ impl SettingsView {
 
     /// Sets how long history is kept, asking first when that would delete some.
     fn keep_history(&mut self, days: u32, window: &mut Window, cx: &mut Context<Self>) {
+        // The last press wins over one still looking at the history.
+        self.retention_press += 1;
+        let press = self.retention_press;
         let kept = self.settings.usage.retention_days;
         if days == 0 || (kept != 0 && days >= kept) {
             return self.change_usage(cx, |usage| usage.retention_days = days);
@@ -81,6 +84,9 @@ impl SettingsView {
                 .background_spawn(async move { engine.usage_history_past(days).unwrap_or(true) })
                 .await;
             let _ = this.update_in(cx, |this, window, cx| {
+                if this.retention_press != press {
+                    return;
+                }
                 if !older {
                     return this.change_usage(cx, |usage| usage.retention_days = days);
                 }
@@ -226,6 +232,23 @@ mod tests {
             assert!(window.has_active_dialog(app));
         })
         .unwrap();
+        assert_eq!(engine.settings().unwrap().usage.retention_days, 0);
+    }
+
+    #[gpui_kit::test]
+    fn a_later_press_wins_over_one_still_reading_the_history(cx: &mut TestAppContext) {
+        let data = tempfile::tempdir().unwrap();
+        let engine = Engine::in_memory(data.path()).unwrap();
+        cx.update(gpui_kit::init);
+        let window =
+            cx.add_window(|window, cx| SettingsView::new(engine.clone(), None, window, cx));
+        window
+            .update(cx, |view, window, cx| {
+                view.keep_history(30, window, cx);
+                view.keep_history(0, window, cx);
+            })
+            .unwrap();
+        cx.run_until_parked();
         assert_eq!(engine.settings().unwrap().usage.retention_days, 0);
     }
 

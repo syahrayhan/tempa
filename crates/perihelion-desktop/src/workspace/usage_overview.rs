@@ -37,6 +37,8 @@ pub(super) struct UsageOverview {
     /// What the usage providers last answered, and when.
     sources: Option<(OffsetDateTime, Vec<perihelion_engine::SourceReading>)>,
     sources_reading: bool,
+    /// The read under way began too early: read once more after it.
+    sources_again: bool,
     /// Logins with a reset on its way, and what the last one came to.
     resetting: HashSet<String>,
     reset_status: HashMap<String, String>,
@@ -108,7 +110,9 @@ fn public_label(label: &str, fallback: &str) -> String {
     if label.is_empty()
         || label.starts_with(['/', '\\', '~'])
         || label.contains("://")
-        || label.chars().any(char::is_control)
+        || label
+            .chars()
+            .any(|c| c.is_control() || perihelion_engine::reorders_text(c))
     {
         fallback.to_owned()
     } else {
@@ -932,7 +936,7 @@ fn limits_row(
     let (bar, track) = (cx.theme().chart_1, cx.theme().muted);
     let reset = row.reset.map(|section| {
         let held = |target: &_| engine.reset_held(target);
-        reset::reset_lines(index, section, held, owner, cx)
+        reset::reset_lines(index, &row.title, section, held, owner, cx)
     });
     v_flex()
         .id(SharedString::from(format!("usage-overview-row-{index}")))

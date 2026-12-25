@@ -22,27 +22,32 @@ fn a_reset_without_an_answer_blocks_the_next_until_the_account_is_read_again() {
     let key = engine.reset_key(&target.account_key());
     let mut ids = Vec::new();
 
-    let lost = redeem(key.clone(), |id| {
+    let mut began = 0;
+    let lost = redeem(key.clone(), None, |id| {
         ids.push(id.to_owned());
+        began = tick();
         // A second press while this one is out sends nothing.
-        let second = redeem(key.clone(), |_| unreachable!("sent twice"));
+        let second = redeem(key.clone(), None, |_| unreachable!("sent twice"));
         assert_eq!(second, Err("A reset is already being sent.".into()));
         Err(ResetFailure::Unknown("lost".into()))
     });
     assert_eq!(lost, Err("lost".into()));
     assert!(engine.reset_held(&target));
-    assert!(redeem(key.clone(), |_| unreachable!("sent while unknown")).is_err());
+    assert!(redeem(key.clone(), None, |_| unreachable!("sent while unknown")).is_err());
 
-    engine.account_read("codex");
+    // A read that began before the answer was lost says nothing about it.
+    engine.account_read("codex", began);
+    assert!(engine.reset_held(&target));
+    engine.account_read("codex", tick());
     assert!(!engine.reset_held(&target));
-    let again = redeem(key.clone(), |id| {
+    let again = redeem(key.clone(), None, |id| {
         ids.push(id.to_owned());
         Ok(done(ResetOutcome::AlreadyRedeemed))
     });
     assert_eq!(again, Ok(done(ResetOutcome::AlreadyRedeemed)));
     assert_eq!(ids[0], ids[1], "an unanswered reset keeps its id");
 
-    let _ = redeem(key.clone(), |id| {
+    let _ = redeem(key.clone(), None, |id| {
         ids.push(id.to_owned());
         Err(ResetFailure::Settled("no".into()))
     });
@@ -149,4 +154,25 @@ fn a_hub_reset_spends_the_named_credit_and_clears_the_cooldown() {
             Err(ResetFailure::Settled(_))
         ));
     }
+}
+
+#[test]
+fn another_kind_of_reset_gets_its_own_request_id() {
+    let dir = tempfile::tempdir().unwrap();
+    let engine = Engine::in_memory(dir.path()).unwrap();
+    let key = engine.reset_key("claude-code");
+    let ids = std::cell::RefCell::new(Vec::new());
+    let lose = |credit| {
+        let _ = redeem(key.clone(), Some(credit), |id| {
+            ids.borrow_mut().push(id.to_owned());
+            Err(ResetFailure::Unknown("lost".into()))
+        });
+        engine.account_read("claude-code", tick());
+    };
+    lose("five");
+    lose("week");
+    lose("five");
+    let ids = ids.into_inner();
+    assert_ne!(ids[0], ids[1], "a request id belongs to its grant");
+    assert_eq!(ids[0], ids[2], "and stays with it");
 }

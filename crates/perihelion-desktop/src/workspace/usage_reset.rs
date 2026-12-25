@@ -107,13 +107,19 @@ impl Workspace {
         })
     }
 
-    /// Asks before anything is spent.
-    fn confirm_reset(&mut self, choice: ResetChoice, window: &mut Window, cx: &mut Context<Self>) {
+    /// Asks before anything is spent, naming the login the credit is of.
+    fn confirm_reset(
+        &mut self,
+        login: SharedString,
+        choice: ResetChoice,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let owner = cx.entity().downgrade();
         crate::motion::alert(window, cx, move |alert, _, _| {
             let (owner, target) = (owner.clone(), choice.target.clone());
             alert
-                .title("Use a reset credit?")
+                .title(format!("Use a reset credit for {login}?"))
                 .description(choice.confirm.clone())
                 .button_props(
                     DialogButtonProps::default()
@@ -185,6 +191,13 @@ impl Workspace {
         cx.refresh_windows();
     }
 
+    /// What a read under way brings is older than the reset: it is dropped,
+    /// and the read starts again.
+    fn drop_read_under_way(&mut self, provider: &str) {
+        let epochs = &mut self.usage_overview.epochs;
+        *epochs.entry(Some(provider.to_owned())).or_default() += 1;
+    }
+
     fn read_after_reset(&mut self, target: &ResetTarget, cx: &mut Context<Self>) {
         match target {
             ResetTarget::Agent {
@@ -192,30 +205,41 @@ impl Workspace {
             } if provider == "codex" => {
                 let mut verified = self.verified_codex(cx);
                 verified.retain(|source| source.account_id == *account);
+                if self.usage_overview.checking.contains(account) {
+                    self.drop_read_under_way(provider);
+                }
                 self.refresh_codex(verified, cx);
             }
             ResetTarget::Agent {
                 provider, account, ..
-            } => self.read_again((provider.clone(), account.clone()), cx),
-            ResetTarget::Hub { .. } => self.read_limit_sources(cx),
+            } => {
+                let key = (provider.clone(), account.clone());
+                if self.usage_overview.reading.contains(&key) {
+                    self.drop_read_under_way(provider);
+                }
+                self.read_again(key, cx);
+            }
+            ResetTarget::Hub { .. } => self.reread_limit_sources(cx),
         }
     }
 }
 
 pub(super) fn reset_lines(
     row: usize,
+    login: &str,
     section: ResetSection,
     engine_held: impl Fn(&ResetTarget) -> bool,
     owner: &WeakEntity<Workspace>,
     cx: &App,
 ) -> AnyElement {
     let busy = section.busy;
+    let login = SharedString::from(login.to_owned());
     v_flex()
         .gap_1()
         .text_xs()
         .text_color(cx.theme().muted_foreground)
         .children(section.choices.into_iter().enumerate().map(|(ix, choice)| {
-            let owner = owner.clone();
+            let (owner, login) = (owner.clone(), login.clone());
             let held = engine_held(&choice.target);
             h_flex()
                 .gap_3()
@@ -231,9 +255,10 @@ pub(super) fn reset_lines(
                             button.tooltip("Refresh usage to check the last reset first.")
                         })
                         .on_click(move |_, window, cx| {
-                            let choice = choice.clone();
-                            let _ =
-                                owner.update(cx, |this, cx| this.confirm_reset(choice, window, cx));
+                            let (login, choice) = (login.clone(), choice.clone());
+                            let _ = owner.update(cx, |this, cx| {
+                                this.confirm_reset(login, choice, window, cx)
+                            });
                         }),
                 )
         }))
@@ -248,6 +273,7 @@ pub(super) fn reset_lines(
 #[cfg(test)]
 mod tests {
     use std::io::{BufRead as _, BufReader, Read as _, Write as _};
+    use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::{Arc, Mutex};
 
     use gpui_kit::{TestAppContext, base::Root, size, test::TestWindowExt as _};
@@ -256,8 +282,10 @@ mod tests {
     use super::*;
 
     /// A hub with one Codex account and one credit, on this computer. Keeps the
-    /// consume requests.
-    fn hub() -> (String, Arc<Mutex<Vec<String>>>) {
+    /// consume requests, and counts the reads of its accounts.
+    fn hub() -> (String, Arc<Mutex<Vec<String>>>, Arc<AtomicUsize>) {
+        let listed: Arc<AtomicUsize> = Arc::default();
+        let listings = listed.clone();
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!("http://{}", listener.local_addr().unwrap());
         let spent: Arc<Mutex<Vec<String>>> = Arc::default();
@@ -282,6 +310,7 @@ mod tests {
                     format!(r#"{{"status_code":200,"body":"{body}"}}"#)
                 };
                 let body = if head.contains("/auth-files ") {
+                    listings.fetch_add(1, Ordering::SeqCst);
                     r#"{"files":[{"id":"c.json","auth_index":"1","provider":"codex"}]}"#.into()
                 } else if sent.contains("reset-credits/consume") {
                     seen.lock().unwrap().push(sent);
@@ -302,12 +331,61 @@ mod tests {
                 );
             }
         });
-        (url, spent)
+        (url, spent, listed)
+    }
+
+    #[gpui_kit::test]
+    fn a_read_under_way_at_a_reset_is_followed_by_another(cx: &mut TestAppContext) {
+        let (url, _, listed) = hub();
+        let data = tempfile::tempdir().unwrap();
+        let engine = Engine::in_memory(data.path()).unwrap();
+        engine
+            .add_limit_source(LimitSourceKind::Hub, "Hub", &url, "key")
+            .unwrap();
+        cx.update(gpui_kit::init);
+        let mut workspace = None;
+        cx.open_window(size(px(900.), px(800.)), |w, app| {
+            let entity = app.new(|cx| Workspace::new(engine.clone(), data.path().into(), w, cx));
+            workspace = Some(entity.clone());
+            Root::new(entity, w, app)
+        });
+        let workspace = workspace.unwrap();
+        cx.run_until_parked();
+        let before = listed.load(Ordering::SeqCst);
+        let key = ("claude-code".to_owned(), None);
+        cx.update(|app| {
+            workspace.update(app, |this, cx| {
+                this.read_limit_sources(cx);
+                let source = this.settings.usage.limit_sources[0].id.clone();
+                this.read_after_reset(
+                    &ResetTarget::Hub {
+                        source,
+                        account: "c.json".into(),
+                        credit: "one".into(),
+                    },
+                    cx,
+                );
+                // A login's own read under way is dropped and done again.
+                this.usage_overview.reading.insert(key.clone());
+                let epoch = this.usage_overview.epoch("claude-code");
+                this.read_after_reset(
+                    &ResetTarget::Agent {
+                        provider: key.0.clone(),
+                        account: None,
+                        credit: None,
+                    },
+                    cx,
+                );
+                assert_ne!(this.usage_overview.epoch("claude-code"), epoch);
+            });
+        });
+        cx.run_until_parked();
+        assert_eq!(listed.load(Ordering::SeqCst), before + 2);
     }
 
     #[gpui_kit::test]
     fn a_credit_is_spent_only_after_the_press_and_the_yes(cx: &mut TestAppContext) {
-        let (url, spent) = hub();
+        let (url, spent, _) = hub();
         let data = tempfile::tempdir().unwrap();
         let engine = Engine::in_memory(data.path()).unwrap();
         engine
@@ -344,6 +422,22 @@ mod tests {
         }));
         frame!(|w, app| w.click("use-reset-1-0", app));
         assert!(spent.lock().unwrap().is_empty(), "nothing before the yes");
+        cx.update_window(window.into(), |_, w, app| {
+            w.render_frame(app);
+            let asked = w
+                .find_all("dialog")
+                .into_iter()
+                .chain(w.find_all("surface"));
+            let asked: Vec<_> = asked.chain(w.find_all("dialog-1")).collect();
+            assert!(
+                asked
+                    .iter()
+                    .filter_map(|element| element.label())
+                    .any(|label| label == "Use a reset credit for Codex · Hub?"),
+                "{asked:?}"
+            );
+        })
+        .unwrap();
         frame!(|w, app| w.click("ok", app));
         assert_eq!(spent.lock().unwrap().len(), 1);
         cx.update(|app| {

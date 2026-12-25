@@ -89,6 +89,8 @@ fn a_token_goes_to_https_or_this_computer_only() {
         "https://[::ffff:169.254.169.254]",
         "https://[fe80::1]",
         "not an address",
+        "https://example.com/#secret",
+        "https://example.com/management.html#/quota",
     ] {
         assert!(source_url(url).is_err(), "{url}");
     }
@@ -255,4 +257,55 @@ fn a_hub_reports_each_account_it_pools() {
     );
     assert!(seen.iter().any(|r| r.contains("Bearer $TOKEN$")));
     assert!(!seen.iter().any(|r| r.contains("d.json")));
+}
+
+#[test]
+fn accounts_that_mask_alike_are_told_apart() {
+    let files = [
+        ("codex", "mary@x.io"),
+        ("codex", "mike@x.io"),
+        ("codex", "al@x.io"),
+        ("codex", "ali@x.io"),
+        ("codex", "zed@x.io"),
+        ("codex", "zed@x.io"),
+        ("claude", "mary@x.io"),
+    ]
+    .map(|(provider, email)| json!({"provider": provider, "email": email}));
+    assert_eq!(
+        labels(&files.iter().collect::<Vec<_>>()),
+        [
+            "Codex · ma…@x.io",
+            "Codex · mi…@x.io",
+            "Codex · al…@x.io",
+            "Codex · ali…@x.io",
+            "Codex · z…@x.io",
+            "Codex · z…@x.io (2)",
+            "Claude Code · m…@x.io",
+        ]
+    );
+}
+
+#[test]
+fn a_label_that_would_read_backwards_is_dropped() {
+    for hidden in ['\u{202e}', '\u{2066}', '\u{200f}', '\u{61c}'] {
+        assert_eq!(text(&json!(format!("a{hidden}b"))), None);
+    }
+    assert_eq!(text(&json!("ab")), Some("ab".to_owned()));
+}
+
+#[test]
+fn accounts_past_the_number_read_are_counted() {
+    let (url, _) = serve(|_| {
+        let account = json!({"id": "a", "label": "A", "windows": []});
+        ok(json!({"version": 1, "accounts": vec![account; MAX_ACCOUNTS + 3]}))
+    });
+    let (_dir, engine) = engine();
+    engine
+        .add_limit_source(LimitSourceKind::Http, "", &url, "")
+        .unwrap();
+    let reading = engine.read_limit_sources().remove(0);
+    assert_eq!(
+        (reading.accounts.len(), reading.not_shown),
+        (MAX_ACCOUNTS, 3)
+    );
 }
