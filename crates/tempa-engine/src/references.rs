@@ -8,7 +8,7 @@ const PREVIEW_MESSAGES: i64 = 8;
 const EXCERPT_CHARS: i64 = 800;
 
 /// One selectable quote from the source conversation.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ChatExcerpt {
     pub kind: ItemKind,
     pub text: String,
