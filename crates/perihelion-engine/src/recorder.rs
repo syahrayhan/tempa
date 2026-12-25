@@ -7,6 +7,7 @@ use std::time::{Duration, Instant};
 use perihelion_acp::{
     AgentEvent, PermissionOption, PlanEntry, PlanStatus, ToolDiff, ToolKind, ToolStatus,
 };
+use perihelion_core::assistant_image::{TOOL_IMAGES_KEY, ToolImage};
 use perihelion_core::{
     DeliveryStatus, HandoffId, Item, ItemId, ItemKind, ItemStatus, ProviderSession, Run, RunStatus,
     ThreadId, ThreadStatus, now_ms,
@@ -57,6 +58,10 @@ struct ToolState {
     stats: Option<(u32, u32)>,
     raw_input: Value,
     locations: Vec<String>,
+    /// How many pictures the call returned.
+    image_count: usize,
+    /// Pictures not yet stored: they wait for the item's row.
+    images: Vec<ToolImage>,
 }
 
 struct Tracked {
@@ -271,6 +276,11 @@ impl TurnRecorder {
                 diff.as_ref(),
                 &mut changes,
             ),
+            AgentEvent::ToolImages {
+                tool_call_id,
+                images,
+                ..
+            } => self.tool_images(tool_call_id, images, &mut changes),
             AgentEvent::Plan { entries, .. } => self.plan(entries, &mut changes),
             AgentEvent::Usage {
                 used_tokens,
@@ -508,6 +518,8 @@ impl TurnRecorder {
             stats: None,
             raw_input: call.raw_input.clone(),
             locations: call.locations.to_vec(),
+            image_count: 0,
+            images: Vec::new(),
         };
         let item_kind = match kind {
             ToolKind::Execute => ItemKind::CommandExecution,
@@ -548,6 +560,8 @@ impl TurnRecorder {
                     stats: None,
                     raw_input: Value::Null,
                     locations: Vec::new(),
+                    image_count: 0,
+                    images: Vec::new(),
                 };
                 let item = self.new_item(
                     ItemKind::ToolCall,
@@ -595,6 +609,50 @@ impl TurnRecorder {
         self.refresh_tool_item(idx);
         self.persist(idx, done || diff.is_some());
         changes.push(self.change(idx, created));
+    }
+
+    /// The pictures of a call replace the ones it sent before.
+    fn tool_images(
+        &mut self,
+        tool_call_id: &str,
+        images: &[ToolImage],
+        changes: &mut Vec<ItemChange>,
+    ) {
+        let Some(&idx) = self.tools.get(tool_call_id) else {
+            return;
+        };
+        let Some(state) = self.tracked[idx].tool.as_mut() else {
+            return;
+        };
+        state.image_count = images.len();
+        state.images = images.to_vec();
+        self.refresh_tool_item(idx);
+        self.persist(idx, false);
+        changes.push(self.change(idx, false));
+    }
+
+    /// Writes the pictures waiting for their item's row, and how many it has.
+    fn save_tool_images(&mut self, idx: usize) {
+        let tracked = &mut self.tracked[idx];
+        let Some(state) = tracked.tool.as_mut() else {
+            return;
+        };
+        if !tracked.persisted || state.images.is_empty() {
+            return;
+        }
+        let images = std::mem::take(&mut state.images);
+        let store = &self.engine.inner.store;
+        let stored = store
+            .set_tool_images(&tracked.item.id, &images)
+            .and_then(|()| {
+                store.update_item_detail(&tracked.item.id, tracked.item.detail.as_ref())
+            });
+        if let Err(error) = stored {
+            log::warn!(
+                "could not store the pictures of {}: {error}",
+                tracked.item.id
+            );
+        }
     }
 
     /// Rebuilds the text and detail of a tool item from its state.
@@ -662,6 +720,10 @@ impl TurnRecorder {
                 (text, detail)
             }
         };
+        let mut detail = detail;
+        if state.image_count > 0 {
+            detail[TOOL_IMAGES_KEY] = state.image_count.into();
+        }
         tracked.item.text = text;
         tracked.item.detail = Some(detail);
         tracked.dirty = true;
@@ -932,6 +994,7 @@ impl TurnRecorder {
                 Err(error) => log::warn!("could not update item {}: {error}", tracked.item.id),
             }
         }
+        self.save_tool_images(idx);
     }
 
     fn update_session(&mut self, change: impl FnOnce(&mut ProviderSession)) {

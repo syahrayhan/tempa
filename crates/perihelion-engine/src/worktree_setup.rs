@@ -375,9 +375,7 @@ impl Engine {
         };
         let env = thread.and_then(|thread| self.worktree_env(&thread));
         match env {
-            Ok(env) => {
-                self.connect_with(&with_env(choice, env), workdir, options, Some(thread_id))
-            }
+            Ok(env) => self.connect_with(&with_env(choice, env), workdir, options, Some(thread_id)),
             Err(error) => {
                 log::warn!("starting the agent without PERIHELION_* variables: {error}");
                 self.connect_with(choice, workdir, options, Some(thread_id))

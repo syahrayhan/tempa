@@ -101,6 +101,23 @@ impl TraceLine {
             .into_any_element()
     }
 
+    /// The head of a step whose details are something other than text.
+    pub(super) fn head(
+        self,
+        id: SharedString,
+        expanded: bool,
+        toggle: impl Fn(&gpui_kit::ClickEvent, &mut Window, &mut App) + 'static,
+        cx: &App,
+    ) -> AnyElement {
+        let name = match &self.subject {
+            Some(subject) => format!("{} {subject}", self.verb),
+            None => self.verb.to_owned(),
+        };
+        activity_disclosure(id, name, self.icon, expanded, self.caption(cx), cx)
+            .on_click(toggle)
+            .into_any_element()
+    }
+
     fn caption(self, cx: &App) -> AnyElement {
         h_flex()
             .text_sm()

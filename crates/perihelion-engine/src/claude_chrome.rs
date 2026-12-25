@@ -192,8 +192,7 @@ mod tests {
         assert!(wanted(&claude(), &here));
         let empty = tempfile::tempdir().unwrap();
         let nowhere = empty.path().to_str().unwrap().to_owned();
-        assert!(!wanted(&claude(), &|name| (name == "HOME")
-            .then(|| nowhere.clone())));
+        assert!(!wanted(&claude(), &|name| (name == "HOME").then(|| nowhere.clone())));
 
         let with_env = |name: &str| {
             let mut launch = claude();

@@ -12,6 +12,7 @@ pub(super) mod draft_hero;
 mod model_picker;
 pub(super) mod permission_menu;
 mod timeline;
+mod tool_images;
 mod transcript_actions;
 
 use super::*;
@@ -106,7 +107,7 @@ impl Workspace {
             ItemKind::Reasoning
             | ItemKind::CommandExecution
             | ItemKind::ToolCall
-            | ItemKind::FileChange => self.render_step(item, expanded, toggle, cx),
+            | ItemKind::FileChange => self.render_step(item, expanded, toggle, window, cx),
             ItemKind::ProposedPlan => {
                 let entries: Vec<(String, String)> = item
                     .detail
