@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- A line under the composer shows where a new chat works: the project folder, a new worktree or one that is there, and the branch it starts from. `Cmd+Shift+X` and `Cmd+Shift+G` open its menus. Settings → Appearance → "Composer context" keeps the line after the chat has started.
 - Agents can open web pages in tabs of Tempa's browser, read them, click, type and take screenshots (macOS). You see it happen, and "Take control" stops the agent until you release it. Values of password, card and one-time code fields are hidden from the agent, which gets no screenshot while the page shows one; fields in another site's frame are not covered. A page it drives can't open a file dialog. Settings → Browser → "Agent browser access" turns it off, also per project.
 - A tab an agent opens floats over the chat. Settings → Browser → "Auto-show floating preview" turns this off.
 - Stash what you typed with `Cmd+S` (`Ctrl+S` elsewhere), with its attachments, review comments and reply, and bring it back in any chat.
@@ -146,6 +147,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `/side`, "Ask in side chat" for text selected in a reply, "Add to chat" on a side chat answer, and "Fork from this response".
 
 ### Changed
+- A new chat's worktree is made when you send its first message, so a chat you leave empty leaves nothing on disk.
 - "Recover unsent drafts" brings the attachments of a draft back too.
 - Stopping a turn pauses its goal instead of removing it.
 - `tempa.json` can now send new chats to the project folder instead of a new worktree, also when "New worktree" was chosen in Settings before this version. Choose it again in Settings to keep it.

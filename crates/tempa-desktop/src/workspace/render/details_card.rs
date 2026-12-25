@@ -205,7 +205,9 @@ impl Workspace {
             place.extend(self.render_script_row(cx));
         }
         let mut git: Vec<AnyElement> = Vec::new();
-        if show("branch") {
+        // The project's branch and changes are not those of a worktree still to be made.
+        let waiting = matches!(open.workspace, WorkspaceChoice::NewWorktree { .. });
+        if show("branch") && !waiting {
             git.push(self.render_branch_row(open, cx));
             git.extend(open.current_pr.clone().map(|pr| {
                 row(
@@ -222,7 +224,7 @@ impl Workspace {
                 .into_any_element()
             }));
         }
-        if !open.branches.is_empty() {
+        if !open.branches.is_empty() && !waiting {
             if show("git") {
                 git.extend(self.render_git_row(open, cx));
             }

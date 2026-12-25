@@ -106,7 +106,13 @@ impl Workspace {
 
     pub(super) fn permission_chip(&self, labelled: bool, cx: &mut Context<Self>) -> AnyElement {
         let mode = self.runtime_mode;
-        let foreground = cx.theme().foreground.opacity(0.8);
+        // On the line under the composer it looks like its neighbours.
+        let strip = self.strip_has_permissions();
+        let (foreground, icon) = if strip {
+            (cx.theme().muted_foreground, px(14.))
+        } else {
+            (cx.theme().foreground.opacity(0.8), px(16.))
+        };
         let trigger = Button::new("runtime-mode-chip")
             .custom(timeline::quiet(cx))
             .small()
@@ -121,11 +127,17 @@ impl Workspace {
             .child(
                 h_flex()
                     .gap_1p5()
-                    .font_medium()
+                    .map(|row| {
+                        if strip {
+                            row.text_xs()
+                        } else {
+                            row.font_medium()
+                        }
+                    })
                     .text_color(foreground)
                     .child(
                         Icon::new(permission_icon(mode))
-                            .size(px(16.))
+                            .size(icon)
                             .text_color(foreground),
                     )
                     .when(labelled, |row| row.child(mode.label())),
