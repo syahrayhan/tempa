@@ -537,6 +537,7 @@ impl Workspace {
                     engine.offer_forge_tools(&mut mcp.servers, &planned);
                     if needs_connection || plan.needs_new_native_session || !native_alive {
                         engine.offer_browser_tools(&mut mcp, &planned);
+                        engine.offer_html_render(&mut mcp.servers);
                     }
                     engine.name_caller_chat(&mut mcp.servers, &planned);
                     // Set when this turn opens or restores a session.

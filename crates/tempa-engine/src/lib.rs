@@ -54,6 +54,7 @@ mod file_link;
 pub mod file_log;
 mod fork;
 mod history_swipe;
+mod html_render;
 mod import;
 mod interrupted;
 mod keep_awake;
@@ -187,6 +188,9 @@ pub use file_link::{FileLink, is_web_link, parse_file_link};
 pub use fork::MergeBack;
 pub use history_swipe::{
     HistorySwipe, SwipeDirection, SwipePhase, SwipeProgress, is_momentum_tail,
+};
+pub use html_render::{
+    HTML_RENDER_MAX_HEIGHT, HTML_RENDER_MIN_HEIGHT, HTML_RENDER_TOOL, HtmlRender, html_render_of,
 };
 pub use import::{ImportableSession, LIST_TIMEOUT};
 pub use interrupted::{InterruptedTurn, continue_prompt};

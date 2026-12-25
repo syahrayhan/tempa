@@ -16,6 +16,7 @@ mod drafts;
 mod error;
 mod handoffs;
 pub mod history_backup;
+mod html_renders;
 mod items;
 mod memories;
 mod projects;
@@ -29,6 +30,7 @@ mod tests;
 
 pub use drafts::{SavedComposerDraft, SavedFile};
 pub use error::{Result, StoreError};
+pub use html_renders::HTML_RENDER_DETAIL;
 pub use search::SearchHit;
 
 use rusqlite::{Connection, Transaction, TransactionBehavior};
