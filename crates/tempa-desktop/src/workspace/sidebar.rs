@@ -143,6 +143,21 @@ pub(super) fn local_only_note(engine: &Engine, id: &ThreadId) -> Option<CommitsN
     Some(CommitsNote { text, only_there })
 }
 
+/// What to say once a chat is deleted: about its commits, and about the
+/// worktrees that stay.
+pub(super) fn after_delete(note: Option<CommitsNote>, kept: &[PathBuf]) -> Option<String> {
+    let told = note.as_ref().is_some_and(|note| note.only_there);
+    let mut said: Vec<String> = note.map(|note| note.text).into_iter().collect();
+    if !told && !kept.is_empty() {
+        let kept: Vec<_> = kept.iter().map(|dir| dir.display().to_string()).collect();
+        said.push(format!(
+            "Locked, or with work that is nowhere else, so it stays on disk: {}.",
+            kept.join(", ")
+        ));
+    }
+    (!said.is_empty()).then(|| said.join(" "))
+}
+
 /// How long a turn has been going: `41s`, `12m`, `1h 5m`.
 fn working_label(elapsed_ms: i64) -> String {
     let seconds = elapsed_ms.max(0) / 1000;

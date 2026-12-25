@@ -222,7 +222,22 @@ fn deleting_removes_the_clean_worktrees_beside_one_that_stays() {
     let thread = fx.thread("Locked", Isolation::Worktree);
     let dirs = fx.engine.thread_worktrees(&thread).unwrap();
     git(&dirs[0], &["worktree", "lock", "."]);
-    fx.engine.delete_thread(&thread.id, true).unwrap();
+    let kept = fx.engine.delete_thread(&thread.id, true).unwrap();
+    assert_eq!(kept, dirs[..1]);
     assert!(dirs[0].is_dir());
     assert!(!dirs[1].exists());
+}
+
+#[test]
+fn a_worktree_another_chat_was_given_stays() {
+    let fx = Fixture::new();
+    let thread = fx.thread("Merged", Isolation::Worktree);
+    let dir = PathBuf::from(thread.worktree_path.clone().unwrap());
+    let other = fx.thread("Beside", Isolation::ProjectRoot);
+    assert!(!fx.engine.shares_worktree(&thread).unwrap());
+    fx.engine.choose_chat_folder(&other.id, &dir).unwrap();
+    assert!(fx.engine.shares_worktree(&thread).unwrap());
+    let kept = fx.engine.delete_thread(&thread.id, true).unwrap();
+    assert!(kept.is_empty(), "nothing in it holds it back");
+    assert!(dir.is_dir());
 }

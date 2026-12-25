@@ -230,8 +230,8 @@ mod tests {
             assert!(owner.notice.as_ref().unwrap().contains("is archived"));
         });
 
-        // Nor does a delete take a folder a script runs in.
-        let script = engine.use_folder(&deleted).unwrap();
+        // Nor does a delete take a folder an agent or a script works in.
+        let agent = engine.use_folder(&deleted).unwrap();
         let delete = |cx: &mut gpui_kit::TestAppContext| {
             cx.update_window(window.into(), |_, window, app| {
                 owner.update(app, |owner, cx| {
@@ -247,7 +247,23 @@ mod tests {
         });
         cx.run_until_parked();
         assert!(deleted.is_dir() && engine.store().get_thread(&gone.id).unwrap().is_some());
-        drop(script);
+        drop(agent);
+        cx.update_window(window.into(), |_, window, app| {
+            owner.update(app, |owner, cx| {
+                owner.open_thread(&gone.id, window, cx);
+                owner.open_script_tab("Setup", "sleep 600", Vec::new(), window, cx);
+            });
+        })
+        .unwrap();
+        delete(cx);
+        owner.update(cx, |owner, _| {
+            let notice = owner.notice.as_ref().unwrap();
+            assert!(notice.contains("still runs something"), "{notice}");
+        });
+        cx.run_until_parked();
+        assert!(deleted.is_dir() && engine.store().get_thread(&gone.id).unwrap().is_some());
+        // Its end is seen by the terminal, not by this test's clock.
+        owner.update(cx, |owner, _| owner.terminals.clear());
         delete(cx);
         assert!(engine.being_removed(&deleted));
         cx.run_until_parked();

@@ -709,7 +709,7 @@ impl Workspace {
                     let result = if delete {
                         engine.delete_thread(&target, true)
                     } else {
-                        engine.archive_thread(&target, false)
+                        engine.archive_thread(&target, false).map(|()| Vec::new())
                     };
                     (before, note, result)
                 })
@@ -719,11 +719,11 @@ impl Workspace {
             }
             let _ = this.update_in(cx, |this, window, cx| {
                 match result {
-                    Ok(()) => {
+                    Ok(kept) => {
                         this.thread_removed(&thread_id, window, cx);
                         // Said here too, for those who turned the question off.
-                        if let Some(note) = note {
-                            this.notice = Some(note.text.into());
+                        if let Some(text) = sidebar::after_delete(note, &kept) {
+                            this.notice = Some(text.into());
                         }
                         if delete {
                             this.drop_right_panels(|gone| *gone == thread_id);

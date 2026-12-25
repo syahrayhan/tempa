@@ -141,18 +141,47 @@ impl Workspace {
         id: &ThreadId,
         cx: &mut Context<Self>,
     ) -> Option<Hold> {
-        let thread = self.engine.store().get_thread(id).ok().flatten();
-        let dirs = thread
-            .filter(|thread| !self.engine.shares_worktree(thread).unwrap_or(false))
-            .and_then(|thread| self.engine.thread_worktrees(&thread).ok())
-            .unwrap_or_default();
-        let hold = self.hold_for_removal(&dirs, cx);
+        let dirs = match self.worktrees_that_go(id) {
+            Ok(dirs) => dirs,
+            Err(error) => {
+                self.fail("Couldn't read the chat's folders", error);
+                cx.notify();
+                return None;
+            }
+        };
+        // It would lose the files under it, or put new ones back.
+        let runs = self.terminals.iter().any(|(at, tabs)| {
+            dirs.iter().any(|dir| at.starts_with(dir))
+                && tabs.iter().any(|tab| tab.read(cx).is_busy())
+        });
+        let hold = if runs {
+            None
+        } else {
+            self.hold_for_removal(&dirs, cx)
+        };
         if hold.is_none() {
-            self.notice =
-                Some("Tempa is working in this chat's folder. Try again in a moment.".into());
+            self.notice = Some(
+                if runs {
+                    "A terminal of this chat still runs something. Stop it, then try again."
+                } else {
+                    "Tempa is working in this chat's folder. Try again in a moment."
+                }
+                .into(),
+            );
             cx.notify();
         }
         hold
+    }
+
+    /// The worktrees that go with the chat `id`; none while another chat works
+    /// in them.
+    fn worktrees_that_go(&self, id: &ThreadId) -> tempa_engine::Result<Vec<PathBuf>> {
+        match self.engine.store().get_thread(id)? {
+            Some(thread) if !self.engine.shares_worktree(&thread)? => {
+                self.engine.thread_worktrees(&thread)
+            }
+            _ => Ok(Vec::new()),
+        }
     }
 
     /// Takes `dirs` for a removal; `None` when a git step or another cleanup

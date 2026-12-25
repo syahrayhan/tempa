@@ -320,8 +320,12 @@ impl Engine {
     /// handoffs. With `remove_worktree`, also removes its git worktree if no
     /// other live thread shares it. A worktree that holds something that
     /// exists only there is left on disk untouched, and deleting the thread
-    /// still succeeds.
-    pub fn delete_thread(&self, thread_id: &ThreadId, remove_worktree: bool) -> Result<()> {
+    /// still succeeds. Returns the worktrees that stay for that reason.
+    pub fn delete_thread(
+        &self,
+        thread_id: &ThreadId,
+        remove_worktree: bool,
+    ) -> Result<Vec<PathBuf>> {
         let thread = self.thread_of(thread_id)?;
         self.end_spotlight_of(&thread)?;
         // The chat's run checkpoints can't be rewound to any more.
@@ -332,6 +336,7 @@ impl Engine {
                 crate::rewind::is_thread_checkpoint(&c.label, thread_id)
             });
         }
+        let mut kept = Vec::new();
         if remove_worktree
             && let Some(main) = &thread.worktree_path
             && !self.shares_worktree(&thread)?
@@ -341,20 +346,37 @@ impl Engine {
                 log::warn!("kept worktree {}: {error}", main.display());
             }
             self.remove_linked_worktrees(&thread.project_id, main);
+            kept = self.thread_worktrees(&thread)?;
         }
         self.inner.store.delete_thread(thread_id)?;
-        Ok(())
+        Ok(kept)
     }
 
-    /// Whether another live thread (a fork) works in `thread`'s worktree.
+    /// Whether another live thread works in one of `thread`'s worktrees: a
+    /// fork, or a chat of any project that was given that folder.
     pub fn shares_worktree(&self, thread: &Thread) -> Result<bool> {
-        let threads = self.inner.store.list_threads(&thread.project_id)?;
-        Ok(thread.worktree_path.is_some()
-            && threads.iter().any(|other| {
-                other.id != thread.id
-                    && other.status != ThreadStatus::Archived
-                    && other.worktree_path == thread.worktree_path
-            }))
+        // A chosen folder is stored without links in its path.
+        let real = |dir: PathBuf| dir.canonicalize().unwrap_or(dir);
+        let dirs: Vec<PathBuf> = self
+            .thread_worktrees(thread)?
+            .into_iter()
+            .map(real)
+            .collect();
+        if dirs.is_empty() {
+            return Ok(false);
+        }
+        for project in self.inner.store.list_projects()? {
+            for other in self.inner.store.list_threads(&project.id)? {
+                if other.id == thread.id || other.status == ThreadStatus::Archived {
+                    continue;
+                }
+                let folder = real(self.workdir(&other)?);
+                if dirs.iter().any(|dir| folder.starts_with(dir)) {
+                    return Ok(true);
+                }
+            }
+        }
+        Ok(false)
     }
 
     /// Removes `thread`'s worktree `main`, or fails when it holds something
