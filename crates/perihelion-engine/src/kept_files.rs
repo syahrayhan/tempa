@@ -38,6 +38,44 @@ fn keep(source: &Path, to: &Path) -> std::io::Result<()> {
     std::fs::rename(&part, to)
 }
 
+/// The name the app gives a recording, alone in a folder named by an id.
+const RECORDING: &str = "recording.wav";
+/// How old a recording no draft names must be before it is swept.
+const RECORDING_KEPT: std::time::Duration = std::time::Duration::from_secs(24 * 60 * 60);
+
+/// Whether `path` is a recording the app wrote under `root`, with no link
+/// anywhere on the way.
+fn is_recording(root: &Path, path: &Path) -> bool {
+    let Some(folder) = path.parent() else {
+        return false;
+    };
+    let is = |path: &Path, dir: bool| {
+        std::fs::symlink_metadata(path)
+            .is_ok_and(|found| if dir { found.is_dir() } else { found.is_file() })
+    };
+    path.file_name().is_some_and(|name| name == RECORDING)
+        && folder.parent() == Some(root)
+        && folder
+            .file_name()
+            .and_then(|name| name.to_str())
+            .is_some_and(|name| uuid::Uuid::try_parse(name).is_ok())
+        && is(root, true)
+        && is(folder, true)
+        && is(path, false)
+}
+
+/// Removes `path` if it is a recording the app wrote under `root`; any other
+/// file stays.
+pub fn remove_recording(root: &Path, path: &Path) {
+    if !is_recording(root, path) || std::fs::remove_file(path).is_err() {
+        return;
+    }
+    if let Some(folder) = path.parent() {
+        // Only an empty folder goes.
+        let _ = std::fs::remove_dir(folder);
+    }
+}
+
 /// Puts back, from `dir`, each file that has gone from where it was. One
 /// failure does not stop the rest.
 pub(crate) fn put_back(dir: &Path, files: &[SavedFile]) -> Result<()> {
@@ -172,22 +210,50 @@ impl Engine {
         }
     }
 
+    /// Removes the recordings under `root` that no saved draft names and that
+    /// are older than a day: what a crash or a lapsed undo left behind.
+    pub fn sweep_recordings(&self, root: &Path) {
+        let Some(named) = self.saved_drafts().map(|drafts| {
+            drafts
+                .into_iter()
+                .flat_map(|draft| draft.files)
+                .map(|file| file.path)
+                .collect::<HashSet<_>>()
+        }) else {
+            return;
+        };
+        for entry in std::fs::read_dir(root).into_iter().flatten().flatten() {
+            let path = entry.path().join(RECORDING);
+            let old = std::fs::symlink_metadata(&path)
+                .and_then(|found| found.modified())
+                .is_ok_and(|at| at.elapsed().is_ok_and(|age| age > RECORDING_KEPT));
+            if old && !named.contains(&path) {
+                remove_recording(root, &path);
+            }
+        }
+    }
+
     /// `None` when a row can't be read: nothing it may name is removed then.
-    fn folders_drafts_name(&self) -> Option<HashSet<String>> {
-        let mut named = HashSet::new();
+    fn saved_drafts(&self) -> Option<Vec<SavedComposerDraft>> {
+        let mut saved = Vec::new();
         for (key, value) in self.inner.store.settings_with_prefix(DRAFT_ROWS).ok()? {
             let drafts: Vec<SavedComposerDraft> = if key.starts_with(SPARE_ROWS) {
                 serde_json::from_str(&value).ok()?
             } else {
                 vec![serde_json::from_str(&value).ok()?]
             };
-            named.extend(
-                drafts
-                    .into_iter()
-                    .flat_map(|draft| draft.files)
-                    .filter_map(|file| Some(file.copy?.split_once('/')?.0.to_owned())),
-            );
+            saved.extend(drafts);
         }
+        Some(saved)
+    }
+
+    fn folders_drafts_name(&self) -> Option<HashSet<String>> {
+        let named = self
+            .saved_drafts()?
+            .into_iter()
+            .flat_map(|draft| draft.files)
+            .filter_map(|file| Some(file.copy?.split_once('/')?.0.to_owned()))
+            .collect();
         Some(named)
     }
 }
@@ -254,5 +320,60 @@ mod tests {
         let engine = Engine::open(data.path()).unwrap();
         assert!(!stray.exists());
         drop(engine);
+    }
+
+    #[test]
+    fn only_the_apps_old_recordings_that_no_draft_names_are_swept() {
+        let data = tempfile::tempdir().unwrap();
+        let project = tempfile::tempdir().unwrap();
+        let root = tempfile::tempdir().unwrap();
+        let elsewhere = tempfile::tempdir().unwrap();
+        let engine = Engine::in_memory(data.path()).unwrap();
+        engine
+            .update_settings(|s| s.recover_composer_drafts = true)
+            .unwrap();
+        let project = engine.add_project(project.path()).unwrap();
+        let thread = engine
+            .create_thread(&project.id, "Chat", Isolation::ProjectRoot)
+            .unwrap()
+            .id;
+        let day_old = std::time::SystemTime::now() - RECORDING_KEPT * 2;
+        let write = |folder: &str, name: &str, old: bool| {
+            let path = root.path().join(folder).join(name);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            let file = std::fs::File::create(&path).unwrap();
+            if old {
+                file.set_modified(day_old).unwrap();
+            }
+            path
+        };
+        let id = || uuid::Uuid::now_v7().to_string();
+        let left = write(&id(), RECORDING, true);
+        let drafted = write(&id(), RECORDING, true);
+        let new = write(&id(), RECORDING, false);
+        let other_name = write(&id(), "notes.wav", true);
+        let other_folder = write("mine", RECORDING, true);
+        // A link to a file elsewhere is left alone, and so is what it names.
+        let target = elsewhere.path().join(RECORDING);
+        std::fs::File::create(&target)
+            .unwrap()
+            .set_modified(day_old)
+            .unwrap();
+        let linked = root.path().join(id());
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(elsewhere.path(), &linked).unwrap();
+        let draft = SavedComposerDraft {
+            files: vec![SavedFile {
+                path: drafted.clone(),
+                copy: None,
+            }],
+            ..Default::default()
+        };
+        engine.save_composer_draft(&thread, &draft).unwrap();
+        engine.sweep_recordings(root.path());
+        assert!(!left.exists() && !left.parent().unwrap().exists());
+        for kept in [&drafted, &new, &other_name, &other_folder, &target] {
+            assert!(kept.exists(), "{}", kept.display());
+        }
     }
 }

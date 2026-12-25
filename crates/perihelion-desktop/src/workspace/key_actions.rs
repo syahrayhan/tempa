@@ -34,6 +34,7 @@ gpui_kit::actions!(
         PreviousTurn,
         NextTurn,
         StashPrompt,
+        Dictate,
         PasteInline
     ]
 );
@@ -105,6 +106,7 @@ impl Workspace {
             PreviousTurn => |this, window, cx| this.step_prompt(-1, window, cx),
             NextTurn => |this, window, cx| this.step_prompt(1, window, cx),
             StashPrompt => |this, window, cx| this.stash_key(window, cx),
+            Dictate => |this, window, cx| this.toggle_dictation(true, window, cx),
             PasteInline => |this, window, cx| this.paste_inline(window, cx),
         )
     }

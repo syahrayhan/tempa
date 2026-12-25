@@ -31,6 +31,11 @@ fn main() {
             .file("src/preview_view/native/mac.m")
             .flag("-fobjc-arc")
             .compile("perihelion_local_preview");
+        println!("cargo:rerun-if-changed=src/voice/mac.m");
+        cc::Build::new()
+            .file("src/voice/mac.m")
+            .flag("-fobjc-arc")
+            .compile("perihelion_voice");
         for framework in [
             "AppKit",
             "AVKit",
@@ -39,6 +44,7 @@ fn main() {
             "CoreGraphics",
             "ImageIO",
             "CoreMedia",
+            "Speech",
         ] {
             println!("cargo:rustc-link-lib=framework={framework}");
         }

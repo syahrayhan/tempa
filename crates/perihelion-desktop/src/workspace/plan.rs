@@ -79,6 +79,9 @@ impl Workspace {
 
     /// Leaves Plan mode and asks the same agent to build the plan.
     pub(super) fn approve_plan(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.dictation_refuses_prompt(cx) {
+            return;
+        }
         let notes = self.take_plan_notes(window, cx);
         self.set_interaction_mode(InteractionMode::Default, cx);
         self.composer.update(cx, |state, cx| {
@@ -94,6 +97,9 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.dictation_refuses_prompt(cx) {
+            return;
+        }
         let Some(open) = &self.open else { return };
         let title = format!("{} (build)", open.thread.title);
         let parent = open.thread.id.clone();
@@ -116,6 +122,9 @@ impl Workspace {
     /// Opens the compare bar with the plan as the task, so several agents
     /// build it side by side.
     pub(super) fn compare_plan(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.dictation_refuses_prompt(cx) {
+            return;
+        }
         let Some(open) = &self.open else { return };
         let Some((_, plan)) = pending_plan(&open.items) else {
             return;
