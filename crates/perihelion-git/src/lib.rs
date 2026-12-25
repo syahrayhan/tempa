@@ -33,6 +33,7 @@ mod pr_activity;
 mod pr_checkout;
 mod pr_detail;
 mod pr_diff;
+mod pr_list;
 mod pr_review;
 mod pr_stack;
 mod publish;
@@ -78,7 +79,7 @@ pub use git::{
 };
 pub use issues::{
     Assignee, IssueAction, IssueChoices, IssueComment, IssueDetail, IssueFilter, IssueInfo,
-    IssueState, NewIssue, Person, change_issue, create_issue, issue_choices, issue_detail,
+    IssueState, Mine, NewIssue, Person, change_issue, create_issue, issue_choices, issue_detail,
     list_issues, list_issues_in, list_open_issues, parse_github_issue_list,
     parse_gitlab_issue_list,
 };
@@ -107,6 +108,7 @@ pub use pr_detail::{
     checks_state, pr_detail, pr_detail_in, primary_control,
 };
 pub use pr_diff::{OmittedPatch, PrDiff, pr_diff};
+pub use pr_list::{PrRow, list_pr_rows, viewer_login};
 pub use pr_review::{
     DraftComment, Posted, ReviewError, ReviewResult, ReviewSubmission, Verdict,
     check_review_thread, line_draft, moved_drafts, pr_collaborators, pr_labels, reply_to_thread,

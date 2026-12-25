@@ -446,7 +446,7 @@ fn check_total(pr: &Value) -> u64 {
 
 /// `statusCheckRollup` entries, check runs and commit statuses alike. Of the runs that share a
 /// workflow, event and name, the latest one counts.
-fn github_checks(v: &Value, events: &HashMap<String, String>) -> Vec<DetailCheck> {
+pub(crate) fn github_checks(v: &Value, events: &HashMap<String, String>) -> Vec<DetailCheck> {
     let mut runs: Vec<((String, String, String), String, DetailCheck)> = Vec::new();
     for raw in array(v, "statusCheckRollup") {
         let Some(name) = some_str(raw, "name").or_else(|| some_str(raw, "context")) else {

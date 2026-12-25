@@ -506,6 +506,7 @@ mod tests {
             assignee: Some(Assignee::Me),
             labels: vec!["x\"y".into()],
             newest: true,
+            ..IssueFilter::default()
         };
         let asked = super::jql(&projects, IssueState::All, "", true, (None, &mine));
         assert!(

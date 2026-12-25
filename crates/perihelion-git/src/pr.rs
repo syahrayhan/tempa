@@ -627,17 +627,16 @@ pub fn list_open_prs(dir: &Path, limit: usize) -> Result<Vec<PullRequestInfo>> {
     }
 }
 
-/// Pull requests of `repo` in `state` (`open`, `closed`, `merged` or `all`), narrowed to
-/// what the host matches for `query`.
-pub fn search_prs(
-    dir: &Path,
+/// The program and arguments that list the pull requests of `repo`; `fields` is what `gh`
+/// is asked for.
+pub(crate) fn list_args(
     repo: &RepoId,
     state: &str,
     query: &str,
     limit: usize,
     recently_updated: bool,
-) -> Result<Vec<PullRequestInfo>> {
-    let dir = absolute(dir)?;
+    fields: &str,
+) -> (&'static str, Vec<String>) {
     let limit = limit.to_string();
     let slug = format!("{}/{}", repo.domain, repo.path);
     let github = repo.host == PrHost::GitHub;
@@ -652,7 +651,7 @@ pub fn search_prs(
                 format!("--state={state}"),
                 format!("--limit={limit}"),
                 "--json".into(),
-                "number,title,url,state,isDraft,headRefName,baseRefName,headRefOid".into(),
+                fields.into(),
             ],
         )
     } else {
@@ -678,6 +677,23 @@ pub fn search_prs(
     if recently_updated && !github {
         args.push("--order=updated_at".into());
     }
+    (program, args)
+}
+
+/// Pull requests of `repo` in `state` (`open`, `closed`, `merged` or `all`), narrowed to
+/// what the host matches for `query`.
+pub fn search_prs(
+    dir: &Path,
+    repo: &RepoId,
+    state: &str,
+    query: &str,
+    limit: usize,
+    recently_updated: bool,
+) -> Result<Vec<PullRequestInfo>> {
+    let dir = absolute(dir)?;
+    let github = repo.host == PrHost::GitHub;
+    let fields = "number,title,url,state,isDraft,headRefName,baseRefName,headRefOid";
+    let (program, args) = list_args(repo, state, query, limit, recently_updated, fields);
     let out = run_cli(&dir, program, &args)?
         .ok_or_else(|| Error::InvalidInput(format!("`{program}` CLI not found on PATH")))?;
     if out.code != Some(0) {

@@ -21,10 +21,19 @@ pub enum Assignee {
     Named(String),
 }
 
+/// Issues the signed-in account has something to do with besides being assigned. Only
+/// GitHub lists them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Mine {
+    Authored,
+    Mentioned,
+}
+
 /// What else narrows and orders a list of issues.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct IssueFilter {
     pub assignee: Option<Assignee>,
+    pub mine: Option<Mine>,
     /// An issue has all of them.
     pub labels: Vec<String>,
     /// Newest first instead of the most recently updated first.
@@ -199,6 +208,11 @@ fn github_list_args(
     match &filter.assignee {
         Some(Assignee::Me) => args.push("--assignee=@me".to_owned()),
         Some(Assignee::Named(name)) => args.push(format!("--assignee={name}")),
+        None => {}
+    }
+    match filter.mine {
+        Some(Mine::Authored) => args.push("--author=@me".to_owned()),
+        Some(Mine::Mentioned) => args.push("--mention=@me".to_owned()),
         None => {}
     }
     args.extend(["-R".to_string(), repo.slug()]);
@@ -622,11 +636,13 @@ mod tests {
             assignee: Some(Assignee::Named("--web".into())),
             labels: vec!["good first".into()],
             newest: true,
+            mine: Some(Mine::Mentioned),
         };
         let args = github_list_args(&repo, IssueState::Open, "crash", &filter, 5);
         for wanted in [
             "--search=crash label:\"good first\" sort:created-desc",
             "--assignee=--web",
+            "--mention=@me",
         ] {
             assert!(args.iter().any(|arg| arg == wanted), "{args:?}");
         }

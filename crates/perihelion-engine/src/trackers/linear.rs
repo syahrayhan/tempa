@@ -547,6 +547,7 @@ mod tests {
             assignee: Some(Assignee::Me),
             labels: vec!["bug".into()],
             newest: false,
+            ..IssueFilter::default()
         };
         let mine = filter(&["ENG".into()], IssueState::Open, "", &mine);
         assert_eq!(mine["assignee"]["isMe"]["eq"], true);
