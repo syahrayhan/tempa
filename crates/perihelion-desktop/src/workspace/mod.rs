@@ -812,7 +812,9 @@ mod proactive;
 pub(crate) use app_menu::{
     About, BringAllToFront, CheckForUpdates, Hide, HideOthers, ShowAll, ToggleFullScreen,
 };
-pub use opened_pages::{opened_page, opening_window, show_opened_page, take_opened_pages};
+pub use opened_pages::{
+    opened_page, opening_failed, opening_window, show_opened_page, take_opened_pages,
+};
 mod processes;
 mod project_actions;
 mod project_defaults;

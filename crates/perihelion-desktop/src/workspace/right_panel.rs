@@ -126,7 +126,7 @@ pub(super) struct Tabs {
 
 impl Tabs {
     /// Whether another tab is on show, or the panel was opened or closed, since [`Self::seen`].
-    pub(super) fn moved(&self) -> bool {
+    fn moved(&self) -> bool {
         self.seen != (self.open, self.active)
     }
 
@@ -221,6 +221,11 @@ impl RightPanel {
         if let Some(tabs) = self.tabs.get_mut(thread) {
             tabs.seen = (tabs.open, tabs.active);
         }
+    }
+
+    /// Whether the user changed the panel of `thread` since [`Self::note`].
+    pub(super) fn moved(&self, thread: &ThreadId) -> bool {
+        self.tabs.get(thread).is_some_and(Tabs::moved)
     }
 }
 

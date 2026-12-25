@@ -282,11 +282,16 @@ fn open_main_window(engine: Engine, data_dir: PathBuf, cx: &mut App) {
         })
     });
     cx.spawn(async move |cx| {
-        let (window, view) = opening.await?;
-        cx.update(|cx| workspace::take_opened_pages(window, &view, cx));
-        anyhow::Ok(())
+        let opened = opening.await;
+        cx.update(|cx| match opened {
+            Ok((window, view)) => workspace::take_opened_pages(window, &view, cx),
+            Err(error) => {
+                log::error!("couldn't open the window: {error:#}");
+                workspace::opening_failed(cx);
+            }
+        });
     })
-    .detach_and_log_err(cx);
+    .detach();
     cx.activate(true);
 }
 

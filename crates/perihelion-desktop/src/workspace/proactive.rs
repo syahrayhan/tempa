@@ -35,9 +35,10 @@ impl Workspace {
                     let open = this.open.as_ref().map(|open| &open.thread.id);
                     let elsewhere = open != Some(&id) || this.panel != Panel::Chat;
                     if elsewhere
-                        || this.tabs_mut().is_some_and(|tabs| {
-                            tabs.moved() || tabs.all.contains(&Surface::PullRequest)
-                        })
+                        || this.right.moved(&id)
+                        || this
+                            .tabs_mut()
+                            .is_some_and(|tabs| tabs.all.contains(&Surface::PullRequest))
                     {
                         return;
                     }

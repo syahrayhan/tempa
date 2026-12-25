@@ -745,7 +745,12 @@ impl Workspace {
         let on_screen = self.panel_shows(chat, surface);
         let float = show != Some(false) && (auto || show == Some(true)) && !narrow;
         let dock = show != Some(false) && !auto && show.is_none() && !narrow;
+        let moved = self.right.moved(chat);
         self.add_panel_tab(chat, surface, dock, window, cx);
+        if !moved {
+            // What the agent shows is not the user's choice.
+            self.right.note(chat);
+        }
         if float && !on_screen {
             self.agent_browsers
                 .floating
@@ -756,6 +761,7 @@ impl Workspace {
 
     fn close_agent_tab(&mut self, key: &Key, window: &mut Window, cx: &mut Context<Self>) {
         let surface = Surface::AgentBrowser(key.1);
+        let moved = self.right.moved(&key.0);
         if self
             .open
             .as_ref()
@@ -764,6 +770,9 @@ impl Workspace {
             self.close_surface(surface, window, cx);
         } else {
             self.forget_tab(&key.0, surface);
+        }
+        if !moved {
+            self.right.note(&key.0);
         }
         self.agent_browsers.close(key);
         cx.notify();
@@ -1074,6 +1083,29 @@ mod tests {
             this.present_agent_tab(&chat, docked, None, window, cx);
             assert!(this.panel_shows(&chat, Surface::AgentBrowser(docked)));
             assert_eq!(this.agent_browsers.floating(&chat), None);
+        });
+    }
+
+    #[gpui_kit::test]
+    fn an_agents_tab_is_not_the_users_choice(cx: &mut TestAppContext) {
+        let (owner, window, ids, _keep) = window_with_chats(cx, &["One"]);
+        let chat = ids[0].clone();
+        on(cx, (&owner, window), |this, window, cx| {
+            this.open_thread(&chat, window, cx);
+            for float in [true, false] {
+                this.settings.browser_auto_float = float;
+                let slot = this.new_agent_tab(&chat, window, cx).unwrap();
+                this.present_agent_tab(&chat, slot, None, window, cx);
+                assert!(!this.right.moved(&chat), "float {float}");
+                this.close_agent_tab(&(chat.clone(), slot), window, cx);
+                assert!(!this.right.moved(&chat), "float {float}");
+            }
+            // What the user chose stays theirs when the agent opens and closes a page.
+            this.open_surface(Surface::Files, window, cx);
+            let slot = this.new_agent_tab(&chat, window, cx).unwrap();
+            this.present_agent_tab(&chat, slot, None, window, cx);
+            this.close_agent_tab(&(chat.clone(), slot), window, cx);
+            assert!(this.right.moved(&chat));
         });
     }
 

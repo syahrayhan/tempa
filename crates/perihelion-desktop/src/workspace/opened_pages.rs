@@ -41,6 +41,11 @@ pub fn opening_window(cx: &mut App) {
     cx.default_global::<OpenedPages>().opening = true;
 }
 
+/// Called when that window could not be opened: the next page asks for another.
+pub fn opening_failed(cx: &mut App) {
+    cx.default_global::<OpenedPages>().opening = false;
+}
+
 /// Shows the page in the app's window, or keeps it until there is one. True when there is
 /// none, neither here nor on its way: the caller opens one.
 pub fn show_opened_page(page: String, cx: &mut App) -> bool {
@@ -154,6 +159,8 @@ mod tests {
             assert!(!show_opened_page("file:///c.html".into(), cx));
             let pending = &cx.global::<OpenedPages>().pending;
             assert_eq!(pending.as_deref(), Some("file:///c.html"));
+            opening_failed(cx);
+            assert!(show_opened_page("file:///d.html".into(), cx));
         });
     }
 }
