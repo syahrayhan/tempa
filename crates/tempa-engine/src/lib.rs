@@ -50,6 +50,7 @@ mod file_copy;
 mod file_link;
 pub mod file_log;
 mod fork;
+mod history_import;
 mod history_swipe;
 mod import;
 mod interrupted;
@@ -169,6 +170,9 @@ pub use error::{Error, Result};
 pub use file_copy::copy_file_over;
 pub use file_link::{FileLink, is_web_link, parse_file_link};
 pub use fork::MergeBack;
+pub use history_import::{
+    FoundProject, HistoryHomes, HistoryScan, HistorySource, ImportReport, LeftOut,
+};
 pub use history_swipe::{
     HistorySwipe, SwipeDirection, SwipePhase, SwipeProgress, is_momentum_tail,
 };
