@@ -40,6 +40,11 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         if self.creating {
+            if self.stand_in.is_some() {
+                self.asked = Some(Box::new(move |this, window, cx| {
+                    this.create_chat_inner(context, prepare, isolation, carry, window, cx)
+                }));
+            }
             return;
         }
         self.creating = true;
@@ -76,18 +81,23 @@ impl Workspace {
             let _ = this.update_in(cx, |this, window, cx| {
                 this.creating = false;
                 this.reload_projects();
+                let stand_in = this.stand_in.take();
+                if let Ok((thread, Some(_))) = &result {
+                    this.thread_models.insert(
+                        thread.id.clone(),
+                        ChatModelChoice {
+                            agent_id: "codex@unresolved-project-default".into(),
+                            model: None,
+                            options: Default::default(),
+                        },
+                    );
+                }
+                if let Some(ask) = this.asked.take() {
+                    // The chat nobody asked for waits as the next new one there.
+                    return ask(this, window, cx);
+                }
                 match result {
                     Ok((thread, defaults_error)) => {
-                        if defaults_error.is_some() {
-                            this.thread_models.insert(
-                                thread.id.clone(),
-                                ChatModelChoice {
-                                    agent_id: "codex@unresolved-project-default".into(),
-                                    model: None,
-                                    options: Default::default(),
-                                },
-                            );
-                        }
                         if let Some(pick) = this.carried_pick.take() {
                             this.thread_models.insert(thread.id.clone(), pick);
                         }
@@ -96,22 +106,39 @@ impl Workspace {
                         {
                             this.fail("Couldn't save the chat's permissions", error);
                         }
-                        this.open_thread(&thread.id, window, cx);
-                        this.land_moving_draft(window, cx);
+                        if let Some(stand_in) = stand_in {
+                            this.show_stand_in(&thread, stand_in, window, cx);
+                        } else {
+                            this.open_thread(&thread.id, window, cx);
+                            this.fall_back(window, cx);
+                            if this.open.is_none() {
+                                this.go_home(window, cx);
+                            }
+                            if !this.creating {
+                                this.land_moving_draft(window, cx);
+                            }
+                        }
+                        if this.open.as_ref().is_none_or(|o| o.thread.id != thread.id) {
+                            return cx.notify();
+                        }
                         if let Some(error) = defaults_error {
                             this.fail("Couldn't apply chat defaults", error);
                         }
                         if carry {
                             this.notice = Some(carry_note(&this.engine, &thread.id).into());
                         }
-                        this.composer
-                            .update(cx, |state, cx| state.focus(window, cx));
+                        if this.panel == Panel::Chat {
+                            this.composer
+                                .update(cx, |state, cx| state.focus(window, cx));
+                        }
                     }
                     Err(error) => {
                         // The composer is this chat's again.
-                        let stays = this.moving_draft.take().is_some_and(|id| {
-                            this.open.as_ref().is_some_and(|open| open.thread.id == id)
-                        });
+                        let moving = this.moving_draft.take();
+                        let stays = this
+                            .open
+                            .as_ref()
+                            .is_some_and(|open| moving.as_ref() == Some(&open.thread.id));
                         let own_agent = (this.agents.iter())
                             .position(|agent| agent.provider_scope() == shown_pick.agent_id);
                         if this.carried_pick.take().is_some()
@@ -124,6 +151,16 @@ impl Workspace {
                         }
                         this.carried_mode = None;
                         this.show_chat_modes();
+                        this.fall_back(window, cx);
+                        // Words in a chat that is gone would be out of sight.
+                        this.moving_draft = moving.filter(|id| this.listed(id).is_none());
+                        // One try, so that it ends when none can be made.
+                        if this.open.is_none() && stand_in.is_none() {
+                            this.go_home(window, cx);
+                        }
+                        if !this.creating {
+                            this.land_moving_draft(window, cx);
+                        }
                         this.fail(context, error)
                     }
                 }
@@ -140,12 +177,11 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         // Already looking at an empty chat of this project: just refocus it.
-        if self.open.as_ref().is_some_and(|open| {
-            open.project.id == *project_id
-                && open.items.is_empty()
-                && open.running.is_none()
-                && self.draft_beside(&open.thread.id).is_none()
-        }) && self.current_draft(cx).label().is_none()
+        if self
+            .open
+            .as_ref()
+            .is_some_and(|open| open.project.id == *project_id && self.open_is_new(open))
+            && self.current_draft(cx).label().is_none()
         {
             self.panel = Panel::Chat;
             self.composer
@@ -246,10 +282,12 @@ impl Workspace {
                 return;
             };
             let _ = this.update_in(cx, |this, window, cx| {
-                if this.creating {
+                if this.creating && this.stand_in.is_none() {
                     return;
                 }
-                this.moving_draft = draft;
+                if draft.is_some() {
+                    this.moving_draft = draft;
+                }
                 this.create_chat(
                     "Couldn't open the folder",
                     move |engine| Ok(engine.add_project(&path)?.id),
@@ -412,6 +450,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let before = self.settings.placement(thread_id.as_str());
+        let onward = settled.then(|| self.onward(thread_id, true)).flatten();
         if settled {
             self.engine.unwatch_all(thread_id);
         }
@@ -423,6 +462,9 @@ impl Workspace {
                     self.offer_undo("Settled", revert, cx);
                 } else {
                     self.undo.forget(thread_id);
+                }
+                if let Some(onward) = onward {
+                    self.go_onward(onward, cx);
                 }
             }
             Err(error) => self.fail("Couldn't settle the thread", error),
@@ -683,9 +725,11 @@ impl Workspace {
             .as_ref()
             .is_some_and(|open| open.project.id == project_id)
         {
-            match self.latest_thread_id() {
-                Some(next) => self.open_thread(&next, window, cx),
-                None => self.close_last_chat(window, cx),
+            if self.panel == Panel::Chat {
+                self.close_last_chat(window, cx);
+                self.go_home(window, cx);
+            } else {
+                self.open_behind_page(window, cx);
             }
         }
         self.drafts.retain(|id, _| !doomed.contains(id));
@@ -815,14 +859,11 @@ impl Workspace {
         {
             return;
         }
-        match self.latest_thread_id() {
-            Some(next) => self.open_thread(&next, window, cx),
-            None => self.close_last_chat(window, cx),
-        }
+        self.leave_removed(window, cx);
     }
 
     /// The open chat went and no other is left.
-    fn close_last_chat(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn close_last_chat(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.park_open_draft(cx);
         self.open = None;
         self.review = None;

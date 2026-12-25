@@ -571,6 +571,10 @@ pub struct Workspace {
     project_picker: render::draft_hero::ProjectPicker,
     /// The blank chat whose message moves to the one being opened.
     moving_draft: Option<ThreadId>,
+    /// Set while a new chat is made that the user did not ask for.
+    stand_in: Option<onward::StandIn>,
+    /// The new chat the user asked for while that one was made.
+    asked: Option<onward::Asked>,
     /// The agent and model the next created chat starts with.
     carried_pick: Option<ChatModelChoice>,
     /// The permission mode picked for the next draft while a sent chat showed.
@@ -807,6 +811,7 @@ mod multi_model;
 mod multitask;
 mod needs_you;
 mod next_prompt;
+mod onward;
 pub(crate) mod open_in;
 mod panels;
 mod plan;
@@ -907,9 +912,30 @@ struct ProjectKey {
 }
 
 impl Workspace {
+    /// The window as the app starts it: a new chat in the project used last.
+    pub fn at_home(
+        engine: Engine,
+        data_dir: PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        Self::build(engine, data_dir, true, window, cx)
+    }
+
+    /// The window with the newest chat open.
     pub fn new(
         engine: Engine,
         data_dir: PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        Self::build(engine, data_dir, false, window, cx)
+    }
+
+    fn build(
+        engine: Engine,
+        data_dir: PathBuf,
+        home: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -1219,6 +1245,8 @@ impl Workspace {
             model_search,
             project_picker: render::draft_hero::ProjectPicker::new(window, cx),
             moving_draft: None,
+            asked: None,
+            stand_in: None,
             carried_pick: None,
             carried_mode: None,
             multi_models: HashMap::new(),
@@ -1332,7 +1360,9 @@ impl Workspace {
         };
         this.reload_projects();
         this.load_saved_drafts();
-        if let Some(thread_id) = this.latest_thread_id() {
+        if home {
+            this.go_home(window, cx);
+        } else if let Some(thread_id) = this.latest_thread_id() {
             this.open_thread(&thread_id, window, cx);
         }
         if !this.settings.onboarding_completed && this.projects.is_empty() {

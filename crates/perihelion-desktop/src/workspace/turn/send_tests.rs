@@ -1051,9 +1051,12 @@ fn undoing_an_archive_brings_the_queued_follow_ups_back(cx: &mut TestAppContext)
         // A deleted chat's follow-ups go with it.
         ws.remove_thread(fake.thread.clone(), true, w, cx);
     });
-    fake.wait(cx, |ws| ws.open.is_none());
-    fake.workspace
-        .read_with(cx, |ws, _| assert!(!ws.queue.has(&fake.thread)));
+    fake.wait(cx, |ws| ws.listed(&fake.thread).is_none());
+    fake.workspace.read_with(cx, |ws, _| {
+        assert!(!ws.queue.has(&fake.thread));
+        let open = ws.open.as_ref().map(|open| &open.thread.id);
+        assert_ne!(open, Some(&fake.thread));
+    });
 }
 
 #[gpui_kit::test]
