@@ -1,5 +1,13 @@
 # Third-party notices
 
+## GPUI
+
+`vendor/gpui-pre-macos` is a copy of the `gpui-pre-macos` crate 0.3.16, the macOS
+part of GPUI, and `vendor/gpui-webview` one of the `gpui-webview` crate of
+[GPUI Kit](https://github.com/longbridge/gpui-kit), both with a zoom of the whole
+window added, as their `README.md` says. Both are under the Apache License 2.0
+(see `LICENSE`).
+
 ## T3 Code
 
 Perihelion's default colours, the layout of its sidebar and headers, the project
