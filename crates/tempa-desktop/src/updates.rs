@@ -528,7 +528,7 @@ impl Updates {
     fn cancel_all(&mut self) {
         self.queue.clear();
         for agent in self.agents.values() {
-            agent.cancel.cancel();
+            agent.cancel.cancel_now();
         }
     }
 

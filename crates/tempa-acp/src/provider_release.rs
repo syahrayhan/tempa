@@ -384,6 +384,13 @@ pub fn run_update(
         Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {
             failed("Update cancelled.".into(), String::new())
         }
+        Err(error) if error.kind() == std::io::ErrorKind::TimedOut => failed(
+            format!(
+                "The update command did not finish within {} minutes.",
+                UPDATE_TIMEOUT.as_secs() / 60
+            ),
+            error.to_string(),
+        ),
         Err(error) => failed(
             format!("Could not run the update command: {error}."),
             String::new(),

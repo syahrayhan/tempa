@@ -177,7 +177,7 @@ pub use permission_rules::{
 pub use preview::{
     default_preview_url, expand_vars, find_local_url, local_endpoint, normalize_address, same_page,
 };
-pub use processes::{Process, ProcessOwner, child_processes, stop_process};
+pub use processes::ProcessOwner;
 pub use project_defaults::{ProjectChatDefault, ProjectDefaults, ProjectShell};
 pub use project_meta::{ProjectIcon, ProjectMeta};
 pub use projects::{NewProject, default_clone_destination, expand_home, project_folder_name};
@@ -220,6 +220,7 @@ pub use spec::{
     spec_task_prompt,
 };
 pub use spotlight::Spotlight;
+pub use tempa_acp::processes::{Process, child_processes, stop_process};
 pub use tempa_store::{SavedComposerDraft, SearchHit};
 pub use text_generation::{
     BranchNaming, FALLBACK_TIMEOUT, GeneratorKind, TextGenerationSettings, TextGenerator,

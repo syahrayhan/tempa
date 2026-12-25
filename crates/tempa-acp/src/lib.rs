@@ -40,6 +40,7 @@ mod error;
 mod event;
 mod fsops;
 mod launch;
+pub mod processes;
 pub mod provider_release;
 mod shell_env;
 mod wire;
