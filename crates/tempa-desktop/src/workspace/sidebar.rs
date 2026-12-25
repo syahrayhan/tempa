@@ -1536,15 +1536,6 @@ impl Workspace {
                 }),
             )
             .item(
-                context_menu::command("Link pull request or issue…").on_click(
-                    move |_, window, cx| {
-                        let _ = link_owner.update(cx, |this, cx| {
-                            this.open_link_dialog(link_id.clone(), window, cx)
-                        });
-                    },
-                ),
-            )
-            .item(
                 context_menu::command("Copy thread ID").on_click(move |_, _, cx| {
                     cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(copy_id.clone()));
                 }),
@@ -1566,6 +1557,13 @@ impl Workspace {
         } else {
             menu
         };
+        let menu = menu.item(
+            context_menu::command("Link pull request or issue…").on_click(move |_, window, cx| {
+                let _ = link_owner.update(cx, |this, cx| {
+                    this.open_link_dialog(link_id.clone(), window, cx)
+                });
+            }),
+        );
         menu.separator()
             .item(
                 context_menu::command("Archive thread").on_click(move |_, window, cx| {
