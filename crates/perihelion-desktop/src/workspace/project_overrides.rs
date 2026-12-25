@@ -22,6 +22,10 @@ struct Choice<T> {
     apply: fn(&mut ProjectDefaults, T),
 }
 
+/// What "Default merge method" says it does, here and in Settings.
+pub(crate) const MERGE_METHOD_NOTE: &str =
+    "Pull requests start with this method. Last selected reuses whatever you chose most recently.";
+
 /// The methods of "Default merge method" and what each is called.
 pub(crate) const MERGE_METHODS: [(&str, &str); 4] = [
     ("Last selected", ""),
@@ -277,7 +281,7 @@ impl Editor {
             id: "project-merge-method",
             title: "Default merge method",
             note: format!(
-                "Pull requests in this project start with this method, unless one was picked for the repository. {}",
+                "{MERGE_METHOD_NOTE} {}",
                 source_note(
                     draft.merge_method.as_deref(),
                     from,
@@ -397,4 +401,13 @@ fn cleanup_rows(rules: CleanupRules, cx: &mut Context<Editor>) -> Vec<AnyElement
         choice(settled, cx),
         choice(keep, cx),
     ]
+}
+
+#[cfg(test)]
+mod tests {
+    /// The setting comes before the last pick, so it must not say otherwise.
+    #[test]
+    fn the_merge_method_note_says_what_choosing_one_does() {
+        assert!(super::MERGE_METHOD_NOTE.starts_with("Pull requests start with this method."));
+    }
 }

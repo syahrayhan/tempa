@@ -6,7 +6,7 @@ use super::{
 };
 use crate::motion::Button;
 use crate::theme;
-use crate::workspace::project_overrides::MERGE_METHODS;
+use crate::workspace::project_overrides::{MERGE_METHOD_NOTE, MERGE_METHODS};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
     ActiveTheme as _, Sizable as _,
@@ -811,7 +811,7 @@ impl SettingsView {
         repositories.push(setting_row(
             &look,
             "Default merge method",
-            Some("Pull requests start with the method picked last for their repository, else with this one.".into()),
+            Some(MERGE_METHOD_NOTE.into()),
             method,
         ));
         vec![
