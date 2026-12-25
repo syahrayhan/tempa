@@ -251,7 +251,7 @@ pub fn apply_typography(font_size: u16, mono_font_size: u16, cx: &mut App) {
     let (font_size, mono_font_size) = clamp_typography(font_size, mono_font_size);
     FONT_SIZE.store(font_size, Ordering::Relaxed);
     MONO_FONT_SIZE.store(mono_font_size, Ordering::Relaxed);
-    Theme::update(cx, |theme| {
+    update_theme(cx, |theme| {
         theme.font_size = px(font_size as f32);
         theme.mono_font_size = px(mono_font_size as f32);
     });
@@ -296,7 +296,13 @@ pub fn apply_fonts(settings: &AppSettings, cx: &mut App) {
         terminal: separate(&settings.terminal_font),
     });
     WORD_WRAP.store(settings.word_wrap, Ordering::Relaxed);
-    Theme::update(cx, write_fonts);
+    update_theme(cx, write_fonts);
+}
+
+/// `Theme::update`, which also puts the component library's code colours back.
+fn update_theme(cx: &mut App, change: impl FnOnce(&mut Theme)) {
+    Theme::update(cx, change);
+    crate::code_colors::install(cx);
 }
 
 fn write_fonts(theme: &mut Theme) {
@@ -1190,21 +1196,59 @@ pub fn set_mode(mode: ThemeMode, window: Option<&mut Window>, cx: &mut App) {
     Theme::change(mode, window, cx);
     // Colours are edited in a second step: `change` reloads the mode's theme
     // and would overwrite edits made in the same update.
-    Theme::update(cx, |theme| {
+    update_theme(cx, |theme| {
         write_colors(theme, &look.scheme);
-        if let Some(highlight) = highlight_with(&theme.highlight_theme, &look.syntax) {
+        if let Some(highlight) =
+            highlight_with(&theme.highlight_theme, look.scheme.dark, &look.syntax)
+        {
             theme.highlight_theme = highlight;
         }
     });
 }
 
-/// `base` with a theme's code colours over it; `None` when it has none.
-fn highlight_with(base: &HighlightTheme, syntax: &ThemeSyntax) -> Option<Arc<HighlightTheme>> {
-    if syntax.is_empty() {
-        return None;
-    }
+/// Code colours for light and dark, from Pierre's `pierre-light` and `pierre-dark`
+/// as T3 Code shows them: the light ones are darkened until they read on a
+/// changed line. Names with a dot fall back to the part before it.
+const CODE_COLORS: [(&str, &str, &str); 24] = [
+    ("attribute", "#0e6944", "#60d199"),
+    ("boolean", "#0b5267", "#68cdf2"),
+    ("comment", "#5c5c5c", "#737373"),
+    ("comment.doc", "#5c5c5c", "#737373"),
+    ("constant", "#735b02", "#ffd452"),
+    ("function", "#693acf", "#9d6afb"),
+    ("keyword", "#b12251", "#ff678d"),
+    ("label", "#7e540e", "#ffab16"),
+    ("link_text", "#00609f", "#009fff"),
+    ("link_uri", "#b12251", "#ff678d"),
+    ("number", "#0b5267", "#68cdf2"),
+    ("operator", "#006781", "#08c0ef"),
+    ("preproc", "#b12251", "#ff678d"),
+    ("property", "#8f4e17", "#ffa359"),
+    ("punctuation", "#4b4b4b", "#636363"),
+    ("string", "#106a2b", "#5ecc71"),
+    ("string.escape", "#0b685b", "#61d5c0"),
+    ("string.regex", "#0d6971", "#64d1db"),
+    ("tag", "#a43d23", "#ff855e"),
+    ("text.literal", "#106a2b", "#5ecc71"),
+    ("title", "#a43d23", "#ff855e"),
+    ("type", "#912ba7", "#d568ea"),
+    ("variable", "#8f4e17", "#ffa359"),
+    ("variable.special", "#7e540e", "#ffab16"),
+];
+
+/// `base` with the code colours of `dark` or light, and a theme's own over them.
+fn highlight_with(
+    base: &HighlightTheme,
+    dark: bool,
+    syntax: &ThemeSyntax,
+) -> Option<Arc<HighlightTheme>> {
     let mut value = serde_json::to_value(base).ok()?;
     let tokens = value.pointer_mut("/style/syntax")?.as_object_mut()?;
+    for (token, light_color, dark_color) in CODE_COLORS {
+        let color = if dark { dark_color } else { light_color };
+        tokens.insert(token.to_owned(), serde_json::json!({ "color": color }));
+    }
+    tokens["title"]["font_weight"] = 700.into();
     for (token, style) in syntax {
         tokens.insert(token.clone(), serde_json::to_value(style).ok()?);
     }
@@ -1821,8 +1865,18 @@ mod tests {
     }
 
     #[test]
-    fn code_colours_lay_over_the_default_highlight_theme() {
+    fn code_colours_follow_the_mode_and_a_theme_lays_its_own_over_them() {
         let base = HighlightTheme::default_dark();
+        let plain = ThemeSyntax::default();
+        let color = |theme: &HighlightTheme, token: &str| theme.style.syntax.style(token)?.color;
+        let dark = highlight_with(&base, true, &plain).expect("valid code colours");
+        let light = highlight_with(&base, false, &plain).expect("valid code colours");
+        for (token, on_light, on_dark) in CODE_COLORS {
+            let parse = |hex: &str| Some(hsla(Rgba::try_from(hex).unwrap()));
+            assert_eq!(color(&light, token), parse(on_light), "{token}");
+            assert_eq!(color(&dark, token), parse(on_dark), "{token}");
+        }
+
         let syntax = ThemeSyntax::from([(
             "keyword".to_owned(),
             tempa_engine::SyntaxStyle {
@@ -1830,9 +1884,9 @@ mod tests {
                 ..Default::default()
             },
         )]);
-        let highlight = highlight_with(&base, &syntax).expect("valid code colours");
-        assert_ne!(highlight.style, base.style);
-        assert!(highlight_with(&base, &ThemeSyntax::default()).is_none());
+        let own = highlight_with(&base, true, &syntax).expect("valid code colours");
+        assert_ne!(color(&own, "keyword"), color(&dark, "keyword"));
+        assert_eq!(color(&own, "string"), color(&dark, "string"));
     }
 
     #[test]

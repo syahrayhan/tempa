@@ -262,9 +262,15 @@ fn seed(engine: &Engine, root: &Path) -> ThreadId {
                 ),
             ]
         } else {
+            // One reply shows code in its colours.
+            let reply = if chat.title == "Cache search results" {
+                "Results are kept for a minute:\n\n```ts\n// One entry per query and page.\nconst TTL_MS = 60_000;\n\nexport async function search(query: string, page = 1): Promise<Result[]> {\n  const key = `${query.trim()}:${page}`;\n  const hit = cache.get(key);\n  if (hit && Date.now() - hit.at < TTL_MS) return hit.results;\n  const results = await db.search(query, { page, limit: 20 });\n  cache.set(key, { at: Date.now(), results });\n  return results;\n}\n```\n\nTry it:\n\n```sh\ncurl -s \"localhost:3000/search?q=boats\" | jq '.results | length'\n```"
+            } else {
+                "Done."
+            };
             vec![
                 item(0, ItemKind::UserMessage, chat.title, None),
-                item(134_000, ItemKind::AssistantMessage, "Done.", None),
+                item(134_000, ItemKind::AssistantMessage, reply, None),
             ]
         };
         for item in &items {
