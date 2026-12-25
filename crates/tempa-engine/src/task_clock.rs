@@ -693,8 +693,7 @@ impl Engine {
             let Some(old) = workflow.schedule else {
                 continue;
             };
-            let task =
-                self.task_of_workflow(workflow, old.into(), settings.default_worktree, now)?;
+            let task = self.task_of_workflow(workflow, old.into(), now)?;
             self.store()
                 .insert_scheduled_task(&task.id, &encode(&task)?)?;
         }
@@ -712,10 +711,12 @@ impl Engine {
         &self,
         workflow: &WorkflowConfig,
         schedule: Schedule,
-        worktree: bool,
         now: &ZonedDateTime,
     ) -> Result<ScheduledTask> {
         let project = workflow.project_id.clone();
+        let worktree = (project.as_ref())
+            .and_then(|id| self.new_worktree(id).ok())
+            .is_none_or(|new| new.value);
         let mut task = ScheduledTask {
             id: format!("workflow-{}", workflow.id),
             name: workflow.name.clone(),

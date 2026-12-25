@@ -76,6 +76,7 @@ mod preview;
 mod processes;
 mod project_defaults;
 mod project_meta;
+mod project_settings;
 mod projects;
 mod provider_auto_update;
 mod provider_instance;
@@ -131,6 +132,7 @@ pub use pr_prompts::{
 };
 pub use pr_timeline::{TimelineEvent, timeline};
 pub use pr_views::{PrListFilter, PrListSort, PrListState, SavedPrView};
+pub use project_settings::{InheritedDefaults, Resolved, Source, Submodules, ThreadEnv};
 pub use provider_instance::{
     EnvMerge, account_denied, literal_args, merge_env_rows, scope_provider,
 };
@@ -153,7 +155,7 @@ pub use check::{CHECK_TIMEOUT, CheckOutcome, CheckProblem, Severity, run_check_s
 pub use ci_fix::{CiFix, CiWatch, MAX_CI_FIX_ATTEMPTS, ci_fix_prompt, issue_prompt};
 pub use cleanup::{
     CleanupCandidate, CleanupEntry, CleanupOutcome, CleanupPlan, CleanupReport, CleanupRules,
-    CleanupScope, FolderUse, KeepWhen, LocalCommits, PrOf, RemovalClaim,
+    CleanupScope, FolderUse, KeepWhen, LocalCommits, PrOf, ProjectCleanup, RemovalClaim,
 };
 pub use compare::{
     CandidateStatus, CompareCandidate, Comparison, ComparisonPick, MAX_COMPARE_AGENTS,

@@ -66,7 +66,7 @@ impl Engine {
         title: &str,
         isolation: Isolation,
     ) -> Result<Thread> {
-        self.create_thread_inner(project_id, title, isolation, false, None)
+        self.create_thread_inner(project_id, title, isolation, false, None, None)
             .map(|(thread, _)| thread)
     }
 
@@ -81,8 +81,21 @@ impl Engine {
         &self,
         project_id: &ProjectId,
         title: &str,
+        from: Option<&ThreadId>,
     ) -> Result<(Thread, usize)> {
-        self.create_thread_inner(project_id, title, Isolation::Worktree, true, None)
+        self.create_thread_inner(project_id, title, Isolation::Worktree, true, None, from)
+    }
+
+    /// Like [`Engine::create_thread`], for a chat made from the chat `from`.
+    pub(crate) fn create_thread_from(
+        &self,
+        project_id: &ProjectId,
+        title: &str,
+        isolation: Isolation,
+        from: Option<&ThreadId>,
+    ) -> Result<Thread> {
+        self.create_thread_inner(project_id, title, isolation, false, None, from)
+            .map(|(thread, _)| thread)
     }
 
     /// A new thread under `parent`, in its project, with `isolation`. The
@@ -99,6 +112,7 @@ impl Engine {
             isolation,
             false,
             Some(parent.id.clone()),
+            Some(&parent.id),
         )
         .map(|(thread, _)| thread)
     }
@@ -110,9 +124,13 @@ impl Engine {
         isolation: Isolation,
         carry: bool,
         parent: Option<ThreadId>,
+        from: Option<&ThreadId>,
     ) -> Result<(Thread, usize)> {
         let project = self.project_of(project_id)?;
         let id = ThreadId::generate();
+        if let Some(from) = from {
+            self.leave_out_like(&id, from)?;
+        }
         let (worktree_path, branch, carried) = match isolation {
             Isolation::ProjectRoot => (None, None, 0),
             Isolation::Worktree => self.try_create_worktree(&project, &id, title, carry)?,
@@ -182,9 +200,7 @@ impl Engine {
         let leaf = format!("{}-{suffix}", tempa_git::sanitize_branch_name(title));
         let branch = format!("tempa/{leaf}");
         let dir = self
-            .inner
-            .data_dir
-            .join("worktrees")
+            .worktrees_root()?
             .join(path_component(&project.name))
             .join(&leaf);
         if let Some(parent) = dir.parent() {
@@ -196,9 +212,9 @@ impl Engine {
         let base = if carry {
             None
         } else {
-            self.remote_base(&repo, root)
+            self.remote_base(&project.id, &repo, root)
         };
-        let worktree = repo.create_worktree(&dir, &branch, base.as_deref())?;
+        let worktree = self.make_worktree(&repo, &dir, &branch, base.as_deref())?;
         let carried = if carry {
             match tempa_git::carry_changes(root, &worktree.path) {
                 Ok(carried) => carried.files(),
@@ -211,18 +227,16 @@ impl Engine {
             0
         };
         self.prepare_new_worktree(root, &worktree.path);
-        self.create_linked_worktrees(project, &worktree.path, &branch);
+        self.leave_out_many_repos(project, id)?;
+        self.create_linked_worktrees(project, id, &worktree.path, &branch);
+        self.init_worktree_submodules(&project.id, &worktree.path);
         Ok((Some(worktree.path), Some(branch), carried))
     }
 
     /// `origin/<default>` when `start_worktree_from_remote` is on and that
     /// remote branch exists locally; `None` otherwise.
-    fn remote_base(&self, repo: &tempa_git::Repo, root: &Path) -> Option<String> {
-        if !self
-            .settings()
-            .ok()
-            .is_some_and(|s| s.start_worktree_from_remote)
-        {
+    fn remote_base(&self, id: &ProjectId, repo: &tempa_git::Repo, root: &Path) -> Option<String> {
+        if !self.start_from_remote(id).unwrap_or(false) {
             return None;
         }
         let remote = format!("origin/{}", repo.default_branch().ok()?);
@@ -361,23 +375,26 @@ impl Engine {
     /// Whether another live thread works in one of `thread`'s worktrees: a
     /// fork, or a chat of any project that was given that folder.
     pub fn shares_worktree(&self, thread: &Thread) -> Result<bool> {
+        self.used_by_another(&thread.id, self.thread_worktrees(thread)?)
+    }
+
+    /// Whether a live thread other than `thread_id` has one of `dirs`, or a
+    /// folder in one, as its own: as its workdir or a linked repository.
+    pub(crate) fn used_by_another(&self, thread_id: &ThreadId, dirs: Vec<PathBuf>) -> Result<bool> {
         // A chosen folder is stored without links in its path.
         let real = |dir: PathBuf| dir.canonicalize().unwrap_or(dir);
-        let dirs: Vec<PathBuf> = self
-            .thread_worktrees(thread)?
-            .into_iter()
-            .map(real)
-            .collect();
+        let dirs: Vec<PathBuf> = dirs.into_iter().map(real).collect();
         if dirs.is_empty() {
             return Ok(false);
         }
         for project in self.inner.store.list_projects()? {
             for other in self.inner.store.list_threads(&project.id)? {
-                if other.id == thread.id || other.status == ThreadStatus::Archived {
+                if other.id == *thread_id || other.status == ThreadStatus::Archived {
                     continue;
                 }
-                let folder = real(self.workdir(&other)?);
-                if dirs.iter().any(|dir| folder.starts_with(dir)) {
+                let linked = self.thread_repos(&other)?.into_iter().map(|repo| repo.path);
+                let mut folders = linked.chain([self.workdir(&other)?]).map(real);
+                if folders.any(|folder| dirs.iter().any(|dir| folder.starts_with(dir))) {
                     return Ok(true);
                 }
             }
@@ -398,7 +415,8 @@ impl Engine {
             ));
         }
         let project = self.project_of(&thread.project_id)?;
-        tempa_git::Repo::discover(&project.root_path)?.remove_worktree(main, false)?;
+        let repo = tempa_git::Repo::discover(&project.root_path)?;
+        self.remove_worktree_at(&repo, main, false)?;
         Ok(())
     }
 
@@ -602,7 +620,7 @@ mod tests {
         std::fs::write(root.join("new-note.txt"), "untracked\n").unwrap();
 
         let (thread, carried) = engine
-            .create_thread_with_changes(&project.id, "carry")
+            .create_thread_with_changes(&project.id, "carry", None)
             .unwrap();
         assert_eq!(carried, 2);
         let wt = PathBuf::from(thread.worktree_path.as_deref().unwrap());
@@ -621,7 +639,7 @@ mod tests {
 
         // Carrying again copies the same changes into another worktree.
         let (plain, carried) = engine
-            .create_thread_with_changes(&project.id, "nothing")
+            .create_thread_with_changes(&project.id, "nothing", None)
             .unwrap();
         assert!(plain.worktree_path.is_some());
         assert_eq!(carried, 2);

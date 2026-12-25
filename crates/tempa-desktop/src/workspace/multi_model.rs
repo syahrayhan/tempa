@@ -109,6 +109,7 @@ impl Workspace {
                 !self.agents.iter().any(|agent| {
                     agent.provider_scope() == left.scope
                         && composer_pick_allowed(&self.engine, agent)
+                        && !self.off_here(agent)
                 })
             });
         if stays {
@@ -153,6 +154,9 @@ impl Workspace {
                 agent.provider_scope() == pick.scope && composer_pick_allowed(&self.engine, agent)
             });
             match choice {
+                Some(choice) if self.off_here(choice) => {
+                    failed.push((pick, "its agent is turned off for this project".to_owned()));
+                }
                 Some(choice) if can_compare(choice) => targets.push((pick, choice.clone())),
                 _ => failed.push((pick, "its agent isn't set up".to_owned())),
             }
@@ -166,12 +170,14 @@ impl Workspace {
         self.sending_draft.insert(source.clone());
         // Holds the composer: nothing sends twice while the worktrees are made.
         self.preparing.insert(source.clone());
+        self.watch_submodules(cx);
         self.clear_composer(window, cx);
         let engine = self.engine.clone();
         cx.spawn_in(window, async move |this, cx| {
             let mut made = Vec::new();
             for (pick, choice) in targets {
                 let (engine, project) = (engine.clone(), project.clone());
+                let from_chat = source.clone();
                 let name = format!("{title} \u{b7} {}", pick.label);
                 let is_current = current.0.as_ref() == Some(&pick.scope) && current.1 == pick.model;
                 let (model, options) = if is_current {
@@ -182,7 +188,8 @@ impl Workspace {
                 };
                 let thread = cx
                     .background_spawn(async move {
-                        let thread = engine.create_worktree_thread(&project, &name)?;
+                        let thread =
+                            engine.create_worktree_thread(&project, &name, Some(&from_chat))?;
                         // Before the setup scripts are read: the mode decides
                         // whether they ask.
                         let ready = (engine.set_chat_runtime_mode(&thread.id, mode))

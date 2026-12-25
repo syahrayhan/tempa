@@ -44,12 +44,14 @@ impl Workspace {
     ) {
         let query = query.trim();
         let agent = if query.is_empty() {
-            self.agents.get(self.agent_ix).cloned()
+            (self.agents.get(self.agent_ix))
+                .filter(|agent| !self.off_here(agent))
+                .cloned()
         } else {
             let choices: Vec<(String, String)> = self
                 .agents
                 .iter()
-                .filter(|agent| can_compare(agent))
+                .filter(|agent| can_compare(agent) && !self.off_here(agent))
                 .map(|agent| (agent.id.clone(), agent.label.to_string()))
                 .collect();
             pick_by_name(&choices, query)

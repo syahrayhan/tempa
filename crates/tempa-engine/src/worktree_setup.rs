@@ -22,6 +22,7 @@
 //! directory with the variables of [`Engine::worktree_env`].
 
 use std::collections::BTreeMap;
+use std::io::Read;
 use std::net::TcpListener;
 use std::path::{Component, Path, PathBuf};
 use std::sync::Mutex;
@@ -37,6 +38,8 @@ use crate::settings::RuntimeMode;
 
 /// Name of the per-project configuration file at the project root.
 pub const PROJECT_CONFIG_FILE: &str = "tempa.json";
+
+const MAX_CONFIG_BYTES: u64 = 1024 * 1024;
 
 /// First port handed out to a working directory.
 const PORT_BASE: u16 = 50_000;
@@ -73,6 +76,15 @@ pub struct ProjectConfig {
     /// Folders, relative to the project root, whose repositories are not
     /// linked by themselves.
     pub ignore_repositories: Vec<String>,
+    /// Where new threads start: `local` or `worktree`.
+    #[serde(deserialize_with = "crate::settings::or_default")]
+    pub default_thread_env_mode: Option<crate::ThreadEnv>,
+    /// How new worktrees fill submodules: `recursive`, `top-level` or `none`.
+    #[serde(deserialize_with = "crate::settings::or_default")]
+    pub worktree_submodules: Option<crate::Submodules>,
+    /// A file of non-cone sparse-checkout patterns, relative to the project
+    /// root and committed with it.
+    pub worktree_sparse_patterns_path: Option<String>,
 }
 
 /// Shell commands of a project.
@@ -145,13 +157,35 @@ fn trust_key(project_id: &tempa_core::ProjectId) -> String {
 
 impl ProjectConfig {
     /// Reads `tempa.json` from `root`. A missing file is an empty config.
+    /// The file comes from the repository, so only a regular file of a sane
+    /// size is read: never through a link, which could name anything.
     pub fn load(root: &Path) -> Result<Self> {
         let path = root.join(PROJECT_CONFIG_FILE);
-        let raw = match std::fs::read_to_string(&path) {
-            Ok(raw) => raw,
+        let reading = |e| Error::io(format!("reading {}", path.display()), e);
+        let meta = match std::fs::symlink_metadata(&path) {
+            Ok(meta) => meta,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Self::default()),
-            Err(e) => return Err(Error::io(format!("reading {}", path.display()), e)),
+            Err(e) => return Err(reading(e)),
         };
+        if !meta.is_file() || meta.len() > MAX_CONFIG_BYTES {
+            return Err(Error::Invalid(format!(
+                "{PROJECT_CONFIG_FILE} must be a file of at most 1 MiB, not a link."
+            )));
+        }
+        let mut options = std::fs::OpenOptions::new();
+        options.read(true);
+        // The file can be replaced with a link or a pipe after the look above.
+        #[cfg(unix)]
+        {
+            use rustix::fs::OFlags;
+            use std::os::unix::fs::OpenOptionsExt as _;
+            options.custom_flags((OFlags::NOFOLLOW | OFlags::NONBLOCK).bits() as i32);
+        }
+        let mut raw = String::new();
+        options
+            .open(&path)
+            .and_then(|file| file.take(MAX_CONFIG_BYTES).read_to_string(&mut raw))
+            .map_err(reading)?;
         serde_json::from_str(&raw)
             .map_err(|e| Error::Invalid(format!("{PROJECT_CONFIG_FILE} is not valid: {e}")))
     }
@@ -261,6 +295,7 @@ impl Engine {
         choice: &AgentChoice,
         workdir: &Path,
     ) -> Result<(AgentConnection, Receiver<AgentEvent>)> {
+        self.check_agent_on(thread_id, choice)?;
         let thread = self.thread_of(thread_id);
         // The project's other repositories are open to the agent's file
         // requests too.
@@ -561,6 +596,21 @@ mod tests {
         assert_eq!(config.copy_files, vec![".env".to_owned()]);
 
         std::fs::write(tmp.path().join(PROJECT_CONFIG_FILE), "{ nope").unwrap();
+        assert!(ProjectConfig::load(tmp.path()).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn tempa_json_is_never_read_through_a_link_or_without_end() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join(PROJECT_CONFIG_FILE);
+        let elsewhere = tmp.path().join("elsewhere.json");
+        std::fs::write(&elsewhere, r#"{"copyFiles":[".env"]}"#).unwrap();
+        std::os::unix::fs::symlink(&elsewhere, &path).unwrap();
+        assert!(ProjectConfig::load(tmp.path()).is_err());
+        std::fs::remove_file(&path).unwrap();
+        let huge = format!("{{}}{}", " ".repeat(MAX_CONFIG_BYTES as usize));
+        std::fs::write(&path, huge).unwrap();
         assert!(ProjectConfig::load(tmp.path()).is_err());
     }
 
