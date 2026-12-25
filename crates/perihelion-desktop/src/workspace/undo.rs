@@ -92,7 +92,11 @@ impl Workspace {
             cx.background_executor().timer(UNDO_FOR).await;
             let _ = this.update(cx, |this, cx| {
                 if this.undo.round == round {
-                    this.undo.reverts.clear();
+                    for revert in std::mem::take(&mut this.undo.reverts) {
+                        if let Revert::Draft(id, draft) = revert {
+                            this.drop_recordings(&id, &draft.files);
+                        }
+                    }
                     cx.notify();
                 }
             });

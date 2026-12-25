@@ -647,6 +647,8 @@ pub struct Workspace {
     mention_loading: Option<PathBuf>,
     suggestion_menu: suggestions::SuggestionMenu,
     stash: stash::StashState,
+    dictation: dictation::Dictation,
+    read_aloud: read_aloud::ReadAloud,
     paste: composer_paste::PasteState,
     next_prompt: next_prompt::NextPrompt,
     rich_text: composer_rich::RichText,
@@ -755,6 +757,7 @@ mod conflicts;
 mod cross_review;
 mod devices;
 pub use devices::stop_devices_on_quit;
+mod dictation;
 mod discover;
 mod drafts;
 mod drag;
@@ -799,6 +802,7 @@ mod prompt_history;
 mod publish_repository;
 mod pull_mentions;
 mod queue;
+mod read_aloud;
 mod recent_threads;
 pub(crate) use recent_threads::{RecentThreadNext, RecentThreadPrevious};
 mod cleanup_preview;
@@ -956,8 +960,11 @@ impl Workspace {
             }),
             cx.on_app_quit(|this, cx| {
                 this.awake.set(false);
+                let busy = this.end_all_dictation();
                 this.flush_composer_draft(cx);
-                std::future::ready(())
+                // Time for a stopped request to remove its audio file.
+                let wait = Duration::from_millis(if busy { 90 } else { 0 });
+                cx.background_executor().timer(wait)
             }),
             // macOS can close its only window without quitting.
             cx.on_release(|this, cx| this.flush_composer_draft(cx)),
@@ -1253,6 +1260,8 @@ impl Workspace {
             suggestion_menu: Default::default(),
             recalled_prompt: None,
             stash,
+            dictation: Default::default(),
+            read_aloud: Default::default(),
             paste: Default::default(),
             next_prompt: Default::default(),
             rich_text: Default::default(),

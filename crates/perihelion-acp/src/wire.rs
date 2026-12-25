@@ -1025,6 +1025,8 @@ struct McpCapabilities {
 struct PromptCapabilities {
     #[serde(default)]
     image: bool,
+    #[serde(default)]
+    audio: bool,
 }
 
 #[derive(Deserialize)]
@@ -1061,6 +1063,10 @@ impl InitializeResult {
 
     pub(crate) fn supports_images(&self) -> bool {
         self.agent_capabilities.prompt_capabilities.image
+    }
+
+    pub(crate) fn supports_audio(&self) -> bool {
+        self.agent_capabilities.prompt_capabilities.audio
     }
 
     /// The sign-in methods the agent advertised; the name falls back to the
