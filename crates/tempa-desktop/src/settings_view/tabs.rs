@@ -10,7 +10,7 @@ use gpui_kit::{
     AnyElement, AppContext as _, ClipboardItem, Context, IntoElement as _, ParentElement as _,
     SharedString, Styled as _, Window, div, img, prelude::FluentBuilder as _, px,
 };
-use tempa_engine::{WorkflowConfig, WorkflowSchedule};
+use tempa_engine::WorkflowConfig;
 
 use super::{
     Group, Look, Sections, SettingsEvent, SettingsView, card, clear_input, format_bytes,
@@ -33,28 +33,12 @@ impl SettingsView {
     pub(super) fn add_workflow(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let name = read_text(&self.wf_name, cx);
         let trigger = tempa_engine::normalize_trigger(&read_text(&self.wf_trigger, cx));
-        let schedule_text = read_text(&self.wf_schedule, cx);
         let prompt = read_text(&self.wf_prompt, cx);
-        if name.is_empty() || prompt.is_empty() || (trigger.is_empty() && schedule_text.is_empty())
-        {
-            self.notice =
-                Some("Enter a workflow name, a prompt, and a trigger or schedule.".into());
+        if name.is_empty() || prompt.is_empty() || trigger.is_empty() {
+            self.notice = Some("Enter a workflow name, a prompt, and a slash command.".into());
             cx.notify();
             return;
         }
-        let schedule = if schedule_text.is_empty() {
-            None
-        } else {
-            match WorkflowSchedule::parse(&schedule_text) {
-                Ok(schedule) => Some(schedule),
-                Err(message) => {
-                    self.notice = Some(message.into());
-                    cx.notify();
-                    return;
-                }
-            }
-        };
-        let project_id = schedule.and(self.current_project.clone());
         let id = format!("wf-{}", slugify(&name));
         let previous = self.settings.workflows.clone();
         self.settings.workflows.retain(|w| w.id != id);
@@ -64,8 +48,8 @@ impl SettingsView {
             trigger,
             prompt,
             enabled: true,
-            schedule,
-            project_id,
+            schedule: None,
+            project_id: None,
         });
         if !self.try_save_settings(cx) {
             self.settings.workflows = previous;
@@ -74,7 +58,6 @@ impl SettingsView {
         for input in [
             self.wf_name.clone(),
             self.wf_trigger.clone(),
-            self.wf_schedule.clone(),
             self.wf_prompt.clone(),
         ] {
             clear_input(&input, window, cx);
@@ -83,26 +66,9 @@ impl SettingsView {
         cx.notify();
     }
 
-    /// The second line of a workflow row: trigger, schedule (with its
-    /// project) and prompt.
+    /// The second line of a workflow row: slash command and prompt.
     fn workflow_summary(&self, workflow: &WorkflowConfig) -> String {
-        let mut parts = Vec::new();
-        if !workflow.trigger.is_empty() {
-            parts.push(workflow.trigger.clone());
-        }
-        if let Some(schedule) = workflow.schedule {
-            let project = workflow
-                .project_id
-                .as_ref()
-                .and_then(|id| self.projects.iter().find(|p| p.id == *id))
-                .map(|p| p.name.as_str());
-            parts.push(match project {
-                Some(name) => format!("{schedule} in {name}"),
-                None => format!("{schedule} in the open project"),
-            });
-        }
-        parts.push(workflow.prompt.clone());
-        parts.join("  ·  ")
+        format!("{}  ·  {}", workflow.trigger, workflow.prompt)
     }
     // ----- Storage -----------------------------------------------------------
 
@@ -273,21 +239,18 @@ impl SettingsView {
                 v_flex()
                     .gap_2()
                     .child(if workflow_rows.is_empty() {
-                        empty_row("No workflows yet. Add a prompt to run with a slash command, on a schedule, or both.")
+                        empty_row("No workflows yet. Add a prompt to run with a slash command.")
                     } else {
                         card(&look, workflow_rows)
                     })
                     .when(self.show_add_workflow, |this| {
                         this.child(form_box(&look, vec![
-                            div().text_xs().text_color(muted).child("Enter a name and prompt, then set a slash command, a schedule, or both. A matching name replaces the existing workflow.").into_any_element(),
+                            div().text_xs().text_color(muted).child("Enter a name, a prompt and a slash command. A matching name replaces the existing workflow.").into_any_element(),
                             h_flex().flex_wrap().items_end()
                                 .gap_2p5()
                                 .child(labeled_field(&look, "Workflow name", &self.wf_name))
                                 .child(
                                     labeled_field(&look, "Slash command", &self.wf_trigger),
-                                )
-                                .child(
-                                    labeled_field(&look, "Schedule", &self.wf_schedule),
                                 )
                                 .into_any_element(),
                             h_flex().flex_wrap().items_end()
@@ -309,7 +272,13 @@ impl SettingsView {
                     })
                     .into_any_element(),
             );
-        vec![(Group::Workflows, section_workflows)]
+        vec![
+            (
+                Group::ScheduledTasks,
+                self.scheduled_tasks_section(&look, cx),
+            ),
+            (Group::Workflows, section_workflows),
+        ]
     }
 
     /// Links to the team's issue trackers.

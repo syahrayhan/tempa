@@ -64,6 +64,7 @@ impl Workspace {
     pub(super) fn handle_usage_limit(
         &mut self,
         thread_id: &ThreadId,
+        scheduled: bool,
         cx: &mut Context<Self>,
     ) -> bool {
         let hit = match self.engine.usage_limit_hit(thread_id) {
@@ -82,8 +83,11 @@ impl Workspace {
             if failed && self.resume_failed(thread_id, cx) {
                 return true;
             }
-            // A turn that got through ends the retries.
-            self.resumes.remove(thread_id);
+            // A turn that got through ends the retries. A scheduled run is not
+            // the turn the user waits to see continued.
+            if !(scheduled && self.resumes.get(thread_id).is_some_and(|r| !r.fired)) {
+                self.resumes.remove(thread_id);
+            }
             return false;
         };
         // Waiting follow-ups would only hit the same limit.
@@ -235,8 +239,11 @@ impl Workspace {
         let run = self.last_runs.get(thread_id)?;
         let thread = self.engine.store().get_thread(thread_id).ok()??;
         let workdir = self.engine.workdir(&thread).ok()?;
+        let off = self.engine.providers_off(&thread.project_id).ok()?;
         let choice = self.agents.iter().find(|agent| {
-            agent.provider_scope() == run.scope && composer_pick_allowed(&self.engine, agent)
+            agent.provider_scope() == run.scope
+                && composer_pick_allowed(&self.engine, agent)
+                && !off.contains(&agent.provider)
         })?;
         // Effort and the like may have been changed since the stop.
         let options = self

@@ -96,6 +96,7 @@ impl Engine {
         project_id: &ProjectId,
         prompt: &str,
         agents: &[AgentChoice],
+        from: Option<&ThreadId>,
     ) -> Result<Comparison> {
         let prompt = prompt.trim();
         if prompt.is_empty() {
@@ -122,7 +123,7 @@ impl Engine {
         let mut candidates: Vec<CompareCandidate> = Vec::with_capacity(agents.len());
         for agent in agents {
             let title = format!("{topic} \u{b7} {}", agent.label);
-            let made = self.create_worktree_thread(project_id, &title);
+            let made = self.create_worktree_thread(project_id, &title, from);
             match made {
                 Ok(thread) => candidates.push(CompareCandidate {
                     thread_id: thread.id,
@@ -154,8 +155,13 @@ impl Engine {
     /// A new thread on a worktree of its own. Fails, leaving nothing behind,
     /// when the project can't have worktrees: agents sharing one checkout
     /// would overwrite each other's work.
-    pub fn create_worktree_thread(&self, project_id: &ProjectId, title: &str) -> Result<Thread> {
-        let thread = self.create_thread(project_id, title, Isolation::Worktree)?;
+    pub fn create_worktree_thread(
+        &self,
+        project_id: &ProjectId,
+        title: &str,
+        from: Option<&ThreadId>,
+    ) -> Result<Thread> {
+        let thread = self.create_thread_from(project_id, title, Isolation::Worktree, from)?;
         if thread.worktree_path.is_some() {
             return Ok(thread);
         }

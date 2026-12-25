@@ -139,11 +139,25 @@ impl Repo {
         branch: &str,
         base_ref: Option<&str>,
     ) -> Result<Worktree> {
+        self.add_worktree(dir, branch, base_ref, true)
+    }
+
+    /// [`Repo::create_worktree`], with the files left out when `checkout` is false.
+    pub(crate) fn add_worktree(
+        &self,
+        dir: &Path,
+        branch: &str,
+        base_ref: Option<&str>,
+        checkout: bool,
+    ) -> Result<Worktree> {
         validate_branch_name(&self.root, branch)?;
         if let Some(base) = base_ref {
             reject_option_like(base, "base ref")?;
         }
         let mut git = Git::new(&self.root, ["worktree", "add"]).timeout(crate::git::LONG_TIMEOUT);
+        if !checkout {
+            git = git.arg("--no-checkout");
+        }
         if !branch_exists(&self.root, branch)? {
             git = git.arg("-b").arg(branch);
             git = git.arg("--").arg(dir);
@@ -173,7 +187,14 @@ impl Repo {
     /// Without `force`, git refuses when the worktree has uncommitted changes or untracked
     /// files. With `force` they are discarded. Locked worktrees are never removed. The branch
     /// is kept.
+    ///
+    /// Git takes no worktree with filled submodules without `force`: their
+    /// repositories are checked and cleared first, and it stays when anything
+    /// in them exists only there.
     pub fn remove_worktree(&self, dir: &Path, force: bool) -> Result<()> {
+        if !force && dir.join(".git").is_file() {
+            crate::submodules::clear_submodules(dir)?;
+        }
         // git's own last look before it deletes must not miss what the user's
         // settings hide from `status`.
         let mut git = Git::new(&self.root, ["worktree", "remove"])
@@ -187,7 +208,9 @@ impl Repo {
     }
 }
 
-fn branch_exists(dir: &Path, name: &str) -> Result<bool> {
+/// Whether the local branch `name` is there. One git call, however many
+/// branches the repository has.
+pub fn branch_exists(dir: &Path, name: &str) -> Result<bool> {
     let full = format!("refs/heads/{name}");
     let out = Git::new(dir, ["rev-parse", "--verify", "--quiet", &full])
         .allow_exit(1)

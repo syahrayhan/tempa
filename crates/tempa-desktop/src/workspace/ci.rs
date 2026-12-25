@@ -242,7 +242,7 @@ impl Workspace {
         let Ok(workdir) = self.engine.workdir(&thread) else {
             return;
         };
-        let Some((choice, model)) = self.agent_for(hint) else {
+        let Some((choice, model)) = self.agent_for(&thread.project_id, hint) else {
             return;
         };
         let target = TurnTarget {
@@ -276,8 +276,16 @@ impl Workspace {
 
     /// The agent a session of `hint` ran on, with its model; otherwise the
     /// agent picked in the composer.
-    pub(super) fn agent_for(&self, hint: SessionHint) -> Option<(AgentChoice, Option<String>)> {
-        let usable = |agent: &&AgentChoice| agent.available && !agent.needs_account;
+    pub(super) fn agent_for(
+        &self,
+        project: &ProjectId,
+        hint: SessionHint,
+    ) -> Option<(AgentChoice, Option<String>)> {
+        // The chat need not be the open one: ask for its own project.
+        let off = self.engine.providers_off(project).ok()?;
+        let usable = |agent: &&AgentChoice| {
+            agent.available && !agent.needs_account && !off.contains(&agent.provider)
+        };
         if let Some((provider, model)) = hint {
             // An account-scoped hint is binding; never send its work to the
             // current composer selection if that account is missing.

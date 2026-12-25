@@ -693,11 +693,13 @@ impl Workspace {
                     SettingsEvent::ProvidersChanged => this.reload_agents(),
                     SettingsEvent::OpenOnboarding => this.open_onboarding(window, cx),
                     SettingsEvent::RunWorkflow(id) => this.run_workflow(id.clone(), window, cx),
+                    SettingsEvent::RunTask(id) => this.run_task_now(id, window, cx),
+                    SettingsEvent::OpenThread(id) => this.open_task_thread(id, window, cx),
                     SettingsEvent::CleanUpNow => {
-                        this.run_cleanup(tempa_engine::CleanupScope::Rules, cx)
+                        this.preview_cleanup(tempa_engine::CleanupScope::Rules, window, cx)
                     }
                     SettingsEvent::RemoveUnused => {
-                        this.run_cleanup(tempa_engine::CleanupScope::Unused, cx)
+                        this.preview_cleanup(tempa_engine::CleanupScope::Unused, window, cx)
                     }
                     SettingsEvent::ReadProcesses => this.read_processes(cx),
                     SettingsEvent::RestoreArchived(id) => this.restore_thread(id, cx),
@@ -817,7 +819,9 @@ impl Workspace {
                         .position(|agent| agent.provider == provider)
                 })
             })
-            .or_else(|| self.agents.iter().position(|agent| agent.available))
+            .or_else(|| {
+                (self.agents.iter()).position(|agent| agent.available && !self.off_here(agent))
+            })
             .unwrap_or(0);
         if self.blocked_named_scope.is_some() {
             self.agent_ix = usize::MAX;
@@ -885,7 +889,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.start_workflow(workflow_id, false, window, cx);
+        self.start_workflow(workflow_id, window, cx);
     }
 
     /// The project a run of `workflow_id` starts in: the workflow's own
@@ -906,13 +910,7 @@ impl Workspace {
 
     /// Opens a new thread for `workflow_id` and starts a turn with its prompt.
     /// When no agent can take the prompt it waits in the composer instead.
-    fn start_workflow(
-        &mut self,
-        workflow_id: String,
-        scheduled: bool,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    fn start_workflow(&mut self, workflow_id: String, window: &mut Window, cx: &mut Context<Self>) {
         let Some(project_id) = self.workflow_project(&workflow_id) else {
             self.notice = Some("Open a project before running a workflow.".into());
             self.panel = Panel::Chat;
@@ -942,21 +940,12 @@ impl Workspace {
                         if let Some(scripts) = &scripts {
                             this.start_setup(scripts, window, cx);
                         }
-                        if this.start_turn(
+                        if !this.start_turn(
                             TurnMessage::Typed(prompt.clone()),
                             Vec::new(),
                             window,
                             cx,
                         ) {
-                            if scheduled {
-                                this.notify_thread(
-                                    &thread.id,
-                                    NoticeKind::Other,
-                                    "started on its schedule",
-                                    cx,
-                                );
-                            }
-                        } else {
                             this.composer
                                 .update(cx, |state, cx| state.set_value(prompt, window, cx));
                         }
@@ -967,57 +956,6 @@ impl Workspace {
             });
         })
         .detach();
-    }
-
-    /// Checks the workflow schedules every half minute for as long as the
-    /// workspace lives. Nothing runs while the app is closed.
-    pub(super) fn start_workflow_schedule(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        // Arm the timers now so intervals count from app start.
-        self.scheduler.due_now(&self.settings.workflows);
-        cx.spawn_in(window, async move |this, cx| {
-            loop {
-                cx.background_executor()
-                    .timer(Duration::from_secs(30))
-                    .await;
-                let alive = this.update_in(cx, |this, window, cx| {
-                    this.run_due_workflows(window, cx);
-                    // Keep the sidebar's working times moving.
-                    if !this.working_since.is_empty() {
-                        cx.notify();
-                    }
-                });
-                if alive.is_err() {
-                    break;
-                }
-            }
-        })
-        .detach();
-    }
-
-    /// Starts the scheduled workflows that are due. Runs that come due while
-    /// settings, onboarding or the palette are on screen wait until the user
-    /// is back in the chat, so a run never closes what they are doing.
-    fn run_due_workflows(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        for id in self.scheduler.due_now(&self.settings.workflows) {
-            if !self.pending_workflows.contains(&id) {
-                self.pending_workflows.push(id);
-            }
-        }
-        if self.pending_workflows.is_empty() || self.panel != Panel::Chat || self.palette.is_some()
-        {
-            return;
-        }
-        for id in std::mem::take(&mut self.pending_workflows) {
-            // Skip workflows switched off or removed since they came due.
-            let still_on = self
-                .settings
-                .workflows
-                .iter()
-                .any(|w| w.id == id && w.enabled && w.schedule.is_some());
-            if still_on {
-                self.start_workflow(id, true, window, cx);
-            }
-        }
     }
 
     pub(super) fn open_command_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1143,6 +1081,7 @@ impl Workspace {
             PaletteEvent::NewChat => self.new_chat(window, cx),
             PaletteEvent::NewChatIn(project) => self.new_thread(project, window, cx),
             PaletteEvent::NewScratchChat => self.new_scratch_chat(window, cx),
+            PaletteEvent::OpenWorkflows => self.open_runs(window, cx),
             PaletteEvent::MoveTo(thread, target) => {
                 self.open_move_thread(thread, Some(target.clone()), window, cx)
             }
