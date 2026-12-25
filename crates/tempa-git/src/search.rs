@@ -98,7 +98,7 @@ fn names(dir: &Path, tracked: bool) -> Result<(Vec<String>, bool)> {
         ],
     )
     .config("core.fsmonitor=false")
-    .keep(MAX_OUTPUT)
+    .limit(MAX_OUTPUT)
     .run()?;
     let files = out
         .stdout
@@ -279,7 +279,7 @@ fn grep(
         .env("LC_ALL", "")
         .env("LC_CTYPE", UTF8)
         .env("LC_MESSAGES", "C")
-        .keep(if colour { MAX_OUTPUT } else { MAX_PLAIN_OUTPUT })
+        .limit(if colour { MAX_OUTPUT } else { MAX_PLAIN_OUTPUT })
         .timeout(timeout)
         // Uncoloured lines have no marks to tell a whole word by.
         .partial(enough_matches(colour && query.whole_word))

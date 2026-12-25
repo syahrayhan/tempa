@@ -304,6 +304,13 @@ fn actions(engine: &Engine, context: &PaletteContext, current: Option<&Project>)
             &["move", "thread", "project"],
         );
         add(
+            "Regenerate title",
+            IconName::Redo,
+            emit(PaletteEvent::RegenerateTitle),
+            None,
+            &["rename", "title", "thread"],
+        );
+        add(
             "Initialize Git",
             IconName::GitBranch,
             emit(PaletteEvent::InitializeGit),

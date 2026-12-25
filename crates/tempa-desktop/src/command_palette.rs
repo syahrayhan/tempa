@@ -107,6 +107,7 @@ pub enum PaletteEvent {
     OpenUsage,
     /// `true` moves to the next area.
     FocusArea(bool),
+    RegenerateTitle,
     ToggleTerminal,
     ToggleFileExplorer,
     ToggleBrowser,

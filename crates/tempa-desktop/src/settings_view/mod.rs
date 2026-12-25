@@ -23,8 +23,10 @@ mod providers;
 mod registry;
 mod row_layout;
 mod tabs;
+mod tool_approvals;
 mod unfinished;
 mod usage_access;
+mod writing;
 
 use crate::motion::Button;
 use std::{
@@ -457,10 +459,10 @@ pub struct SettingsView {
     new_program: Entity<InputState>,
     new_args: Entity<TextareaState>,
     new_model: Entity<InputState>,
-    override_provider: Option<String>,
-    override_path: Entity<InputState>,
-    override_args: Entity<InputState>,
+    /// The forms of the shown provider.
     instance: provider_instance::ProviderInstancePanel,
+    /// Which provider the Providers page shows.
+    page: providers::ProviderPage,
     auth_terminal: Option<AuthTerminal>,
     /// Native input for pasting OAuth verification codes or callback URLs into the sign-in CLI.
     auth_code_input: Entity<InputState>,
@@ -492,9 +494,10 @@ pub struct SettingsView {
     _registry_search_changed: Subscription,
     // Appearance
     appearance: appearance::AppearancePanel,
+    // Text generation
+    writing: writing::WritingPanel,
     panel_animations: panel_animations::PanelAnimations,
     // Threads
-    title_instructions: Entity<InputState>,
     /// "Terminal shell", saved as it is typed.
     terminal_shell: Entity<InputState>,
     _terminal_shell_changed: Subscription,
@@ -538,17 +541,12 @@ pub struct SettingsView {
     /// terminal), for the onboarding's sign-in step.
     sign_in_only: bool,
     // Progressive disclosure toggles (collapsed by default to keep settings calm).
-    show_title_instructions: bool,
     show_permission_rules: bool,
-    show_registry: bool,
     show_quick_auth: bool,
-    show_overrides: bool,
-    show_add_custom_provider: bool,
     /// A new provider being saved.
     adding_provider: Option<Task<()>>,
     show_add_mcp: bool,
     show_add_workflow: bool,
-    show_unavailable_agents: bool,
 }
 
 impl EventEmitter<SettingsEvent> for SettingsView {}
@@ -622,8 +620,6 @@ impl SettingsView {
                 .placeholder("One argument per line, e.g.\n--profile\nacp")
         });
         let new_model = new_input(window, cx, "Default model (default)", "");
-        let override_path = new_input(window, cx, "Binary path (blank = default)", "");
-        let override_args = new_input(window, cx, "Extra args (e.g. --verbose)", "");
         let auth_code_input = new_input(window, cx, "Paste verification code or callback URL…", "");
         let auth_code_enter = cx.subscribe_in(
             &auth_code_input,
@@ -675,12 +671,6 @@ impl SettingsView {
                 }
             },
         );
-        let title_instructions = new_input(
-            window,
-            cx,
-            "e.g. Keep titles under 6 words",
-            &settings.custom_title_instructions,
-        );
         let permission_rules = cx.new(|cx| {
             TextareaState::new(window, cx)
                 .auto_grow(4, 12)
@@ -692,6 +682,7 @@ impl SettingsView {
             });
         }
         let appearance = appearance::AppearancePanel::new(&engine, &settings, window, cx);
+        let writing = writing::WritingPanel::new(&settings, window, cx);
         let panel_animations = panel_animations::PanelAnimations::new(&settings, window, cx);
         let wf_name = new_input(window, cx, "Name", "");
         let wf_trigger = new_input(
@@ -744,10 +735,8 @@ impl SettingsView {
             new_program,
             new_args,
             new_model,
-            override_provider: None,
-            override_path,
-            override_args,
             instance: provider_instance::ProviderInstancePanel::new(window, cx),
+            page: Default::default(),
             auth_terminal: None,
             auth_code_input,
             _auth_code_enter: auth_code_enter,
@@ -767,8 +756,8 @@ impl SettingsView {
             registry_search,
             _registry_search_changed: registry_search_changed,
             appearance,
+            writing,
             panel_animations,
-            title_instructions,
             terminal_shell,
             _terminal_shell_changed: terminal_shell_changed,
             browser_search_url,
@@ -802,16 +791,11 @@ impl SettingsView {
             notice: None,
             status: None,
             sign_in_only: false,
-            show_title_instructions: false,
             show_permission_rules: false,
-            show_registry: false,
             show_quick_auth: false,
-            show_overrides: false,
-            show_add_custom_provider: false,
             adding_provider: None,
             show_add_mcp: false,
             show_add_workflow: false,
-            show_unavailable_agents: false,
         }
     }
 
@@ -826,7 +810,9 @@ impl SettingsView {
 
     fn refresh_agents(&mut self) {
         self.usage.close();
-        self.agents = self.engine.agents();
+        let before = std::mem::replace(&mut self.agents, self.engine.agents());
+        self.keep_removed(before);
+        self.writing.refresh_agents(&self.engine);
         self.accounts = tempa_engine::MULTI_ACCOUNT_PROVIDERS
             .iter()
             .map(|&id| {
@@ -867,13 +853,9 @@ impl SettingsView {
             reached: Rc::default(),
         });
         match found.group {
-            Group::Titles => self.show_title_instructions = true,
             Group::Rules => self.show_permission_rules = true,
-            Group::Registry => self.show_registry = true,
-            Group::Overrides => self.show_overrides = true,
-            Group::Environment => self.instance.open = true,
             Group::Login => self.show_quick_auth = true,
-            _ => {}
+            _ => self.reveal_provider(found),
         }
         cx.notify();
     }
@@ -966,6 +948,7 @@ impl SettingsView {
         }
         clear_input(&self.terminal_shell.clone(), window, cx);
         self.appearance.show_fonts(&self.settings, window, cx);
+        self.writing.show(&self.settings, window, cx);
         self.panel_animations
             .show(self.settings.panel_animation_ms, window, cx);
         theme::apply_fonts(&self.settings, cx);
@@ -1421,6 +1404,9 @@ impl Render for SettingsView {
                 .child(self.render_agents_section(cx))
                 .child(self.render_auth_terminal_section(cx))
                 .into_any_element();
+        }
+        if self.tab == SettingsTab::Providers {
+            self.sync_provider_page(window, cx);
         }
         let look = self.look(cx);
         let body = self

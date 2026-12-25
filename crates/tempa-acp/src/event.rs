@@ -424,6 +424,48 @@ pub enum AgentEvent {
         /// What the session has cost so far, when the agent reports it.
         cost: Option<UsageCost>,
     },
+    /// What a tool call, or a permission request for it, says it changes.
+    /// Sent beside [`AgentEvent::ToolCall`] and its updates, and ahead of
+    /// [`AgentEvent::PermissionRequest`].
+    ToolPaths {
+        /// Tool call this is about.
+        tool_call_id: String,
+        /// The kind, when this message states one.
+        kind: Option<ToolKind>,
+        /// Every path named as changed; `None` when some part of the change
+        /// could not be read, so no folder check may approve it.
+        paths: Option<Vec<String>>,
+        /// The commands its raw input names, empty text for an unreadable one.
+        commands: Vec<String>,
+        /// Every path it names anywhere, for rules and protected files.
+        named: Vec<String>,
+    },
+    /// A tool call that codex-acp says is an MCP server's tool.
+    McpCall {
+        /// The tool call.
+        tool_call_id: String,
+        /// Name of the server it goes to.
+        server: String,
+        /// Name of the tool on that server.
+        tool: String,
+    },
+    /// codex-acp did not start a server it was handed, or it failed: a server
+    /// of that name in this session is not the one handed over.
+    McpUnavailable {
+        /// The server's name.
+        server: String,
+    },
+    /// The permission request that follows is for running an MCP tool. Sent
+    /// ahead of [`AgentEvent::PermissionRequest`].
+    McpApproval {
+        /// The tool call of the request.
+        tool_call_id: String,
+        /// Server and tool, when the request names them itself
+        /// (claude-agent-acp, for a server this client handed it). `None` when
+        /// they are those of the [`AgentEvent::McpCall`] with this id
+        /// (codex-acp).
+        named: Option<(String, String)>,
+    },
     /// The agent asks for permission. Answer with
     /// [`crate::AgentConnection::respond_permission`].
     PermissionRequest {
@@ -437,11 +479,6 @@ pub enum AgentEvent {
         title: String,
         /// Choices to present.
         options: Vec<PermissionOption>,
-    },
-    /// The agent wrote a file through `fs/write_text_file`.
-    FileWritten {
-        /// Canonical path of the written file.
-        path: PathBuf,
     },
     /// A prompt turn ended.
     PromptFinished {

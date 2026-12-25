@@ -102,10 +102,15 @@ impl Workspace {
         let engine = self.engine.clone();
         let prompt = task.clone();
         let agents = picks.clone();
+        // Every compared chat runs in the composer's mode.
+        let mode = self.runtime_mode;
         cx.spawn_in(window, async move |this, cx| {
             let result = cx
                 .background_spawn(async move {
                     let comparison = engine.start_comparison(&project_id, &prompt, &agents)?;
+                    for candidate in &comparison.candidates {
+                        engine.set_chat_runtime_mode(&candidate.thread_id, mode)?;
+                    }
                     let targets = comparison
                         .candidates
                         .iter()

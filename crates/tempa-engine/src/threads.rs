@@ -54,7 +54,7 @@ pub struct ThreadReadChunk {
 }
 
 /// Characters of the thread id that end up in the branch name.
-const BRANCH_ID_CHARS: usize = 6;
+pub(crate) const BRANCH_ID_CHARS: usize = 6;
 
 impl Engine {
     /// Creates a thread in `project_id`. With [`Isolation::Worktree`] the
@@ -149,6 +149,12 @@ impl Engine {
             }
             return Err(error.into());
         }
+        match &thread.parent_thread_id {
+            Some(parent) => self.inherit_runtime_mode(&thread.id, parent)?,
+            // Takes the project's default now and keeps it.
+            None => self
+                .set_chat_runtime_mode(&thread.id, self.default_runtime_mode(&thread.project_id))?,
+        }
         if let Some(folder) = &folder {
             self.set_thread_folder(&thread.id, Some(folder))?;
         }
@@ -241,10 +247,11 @@ impl Engine {
 
     /// Changes a thread's title. The branch name does not change.
     pub fn rename_thread(&self, thread_id: &ThreadId, title: &str) -> Result<()> {
-        let mut thread = self.thread_of(thread_id)?;
-        thread.title = title.to_owned();
-        thread.updated_at = now_ms();
-        Ok(self.inner.store.update_thread(&thread)?)
+        self.inner.store.modify_thread(thread_id, |thread| {
+            thread.title = title.to_owned();
+            thread.updated_at = now_ms();
+        })?;
+        Ok(())
     }
 
     /// Archives a thread (it disappears from [`Engine::threads`] but keeps
@@ -252,7 +259,7 @@ impl Engine {
     /// is removed too, unless another live thread (a fork) still uses it; the
     /// branch is kept.
     pub fn archive_thread(&self, thread_id: &ThreadId, remove_worktree: bool) -> Result<()> {
-        let mut thread = self.thread_of(thread_id)?;
+        let thread = self.thread_of(thread_id)?;
         self.end_spotlight_of(&thread)?;
         if remove_worktree && let Some(path) = thread.worktree_path.clone() {
             let shared = self
@@ -272,17 +279,21 @@ impl Engine {
                 repo.remove_worktree(Path::new(&path), true)?;
             }
         }
-        thread.status = ThreadStatus::Archived;
-        thread.updated_at = now_ms();
-        Ok(self.inner.store.update_thread(&thread)?)
+        // Removing the worktree takes a while; the row may have changed.
+        self.inner.store.modify_thread(thread_id, |thread| {
+            thread.status = ThreadStatus::Archived;
+            thread.updated_at = now_ms();
+        })?;
+        Ok(())
     }
 
     /// Restores an archived thread to [`ThreadStatus::Idle`].
     pub fn unarchive_thread(&self, thread_id: &ThreadId) -> Result<()> {
-        let mut thread = self.thread_of(thread_id)?;
-        thread.status = ThreadStatus::Idle;
-        thread.updated_at = now_ms();
-        Ok(self.inner.store.update_thread(&thread)?)
+        self.inner.store.modify_thread(thread_id, |thread| {
+            thread.status = ThreadStatus::Idle;
+            thread.updated_at = now_ms();
+        })?;
+        Ok(())
     }
 
     /// Takes an archive back: the chat returns with the status and age it had,
@@ -293,10 +304,11 @@ impl Engine {
         status: ThreadStatus,
         updated_at: i64,
     ) -> Result<()> {
-        let mut thread = self.thread_of(thread_id)?;
-        thread.status = status;
-        thread.updated_at = updated_at;
-        Ok(self.inner.store.update_thread(&thread)?)
+        self.inner.store.modify_thread(thread_id, |thread| {
+            thread.status = status;
+            thread.updated_at = updated_at;
+        })?;
+        Ok(())
     }
 
     /// The project's archived threads, most recently updated first.

@@ -1,6 +1,7 @@
 //! Low-level plumbing: running `git`, temporary index files and work-tree snapshots.
 
 use std::cell::RefCell;
+use std::collections::HashSet;
 use std::ffi::{OsStr, OsString};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
@@ -77,7 +78,7 @@ pub(crate) struct Git<'a> {
     stdin: Option<Vec<u8>>,
     ok_codes: Vec<i32>,
     timeout: Duration,
-    keep: u64,
+    limit: u64,
     enough: Option<Enough>,
 }
 
@@ -101,20 +102,20 @@ impl<'a> Git<'a> {
             stdin: None,
             ok_codes: vec![0],
             timeout: DEFAULT_TIMEOUT,
-            keep: u64::MAX,
+            limit: u64::MAX,
             enough: None,
         }
+    }
+
+    /// Keeps at most `bytes` + 1 of each output, so a longer one can be told.
+    pub fn limit(mut self, bytes: u64) -> Self {
+        self.limit = bytes;
+        self
     }
 
     /// Overrides the default 60 s time limit.
     pub fn timeout(mut self, timeout: Duration) -> Self {
         self.timeout = timeout;
-        self
-    }
-
-    /// Keeps at most `bytes` + 1 of each output, so a longer one can be told.
-    pub fn keep(mut self, bytes: u64) -> Self {
-        self.keep = bytes;
         self
     }
 
@@ -188,7 +189,7 @@ impl<'a> Git<'a> {
             &mut cmd,
             self.stdin,
             self.timeout,
-            self.keep,
+            self.limit,
             false,
             self.enough,
         )
@@ -327,8 +328,8 @@ pub(crate) fn run_keeping_tail(
 }
 
 /// [`run_command_with_timeout`] that also feeds `input` to the child's stdin from a thread and
-/// keeps at most `limit` + 1 bytes of each output.
-pub(crate) fn run_with_input(
+/// keeps at most `limit` + 1 bytes of each output. Stops when [`cancellable`] says so.
+pub fn run_with_input(
     cmd: &mut Command,
     input: Option<Vec<u8>>,
     timeout: Duration,
@@ -473,6 +474,35 @@ pub fn is_ignored(dir: &Path, path: &Path) -> bool {
         .env("GIT_LITERAL_PATHSPECS", "0")
         .run()
         .is_ok()
+}
+
+/// Which of `paths`, relative to the checkout at `dir`, git ignores. Empty outside a
+/// checkout. The names go through stdin, so none can be read as an option.
+pub fn ignored_paths(dir: &Path, paths: &[String]) -> HashSet<String> {
+    let mut input = Vec::new();
+    for path in paths {
+        // The `./` keeps a name that starts with `:` from being read as pathspec magic.
+        input.extend_from_slice(b"./");
+        input.extend_from_slice(path.as_bytes());
+        input.push(0);
+    }
+    if paths.is_empty() {
+        return HashSet::new();
+    }
+    let Ok(out) = Git::new(dir, ["check-ignore", "-z", "--stdin"])
+        .env("GIT_LITERAL_PATHSPECS", "0")
+        .stdin(input)
+        // Status 1: none of them is ignored.
+        .allow_exit(1)
+        .run()
+    else {
+        return HashSet::new();
+    };
+    out.stdout
+        .split(|byte| *byte == 0)
+        .filter_map(|name| std::str::from_utf8(name).ok()?.strip_prefix("./"))
+        .map(str::to_string)
+        .collect()
 }
 
 /// Returns true when a working `git` binary is on `PATH`.
@@ -636,6 +666,26 @@ pub(crate) fn snapshot_tree(dir: &Path) -> Result<String> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn names_the_ignored_paths_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let none = std::collections::HashSet::new();
+        let names = ["build".to_string(), "a.txt".into(), ":(top)x".into()];
+        assert_eq!(
+            super::ignored_paths(dir.path(), &names),
+            none,
+            "not a checkout"
+        );
+        super::Git::new(dir.path(), ["init", "-q"]).run().unwrap();
+        std::fs::write(dir.path().join(".gitignore"), "build\n").unwrap();
+        std::fs::create_dir(dir.path().join("build")).unwrap();
+        assert_eq!(
+            super::ignored_paths(dir.path(), &names),
+            std::collections::HashSet::from(["build".to_string()])
+        );
+        assert_eq!(super::ignored_paths(dir.path(), &names[1..]), none);
+    }
+
     use super::*;
 
     #[test]

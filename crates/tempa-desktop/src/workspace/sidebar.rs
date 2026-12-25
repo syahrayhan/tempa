@@ -56,6 +56,8 @@ pub(super) struct ThreadFlags {
     pub(super) confirm_delete: bool,
     /// A chat without a project.
     pub(super) scratch: bool,
+    /// Its title is being written again.
+    pub(super) regenerating: bool,
 }
 
 impl ThreadFlags {
@@ -194,6 +196,7 @@ impl Workspace {
             approval: thread.status == ThreadStatus::NeedsApproval,
             confirm_archive: self.settings.confirm_archive,
             confirm_delete: self.settings.confirm_delete,
+            regenerating: self.regenerating_titles.contains(&thread.id),
             scratch: self
                 .projects
                 .iter()
@@ -1462,11 +1465,13 @@ impl Workspace {
             confirm_archive,
             confirm_delete,
             scratch,
+            regenerating,
         } = flags;
         let (auto_owner, auto_id) = (owner.clone(), thread_id.clone());
         let (settle_owner, settle_id) = (owner.clone(), thread_id.clone());
         let (pin_owner, pin_id) = (owner.clone(), thread_id.clone());
         let (rename_owner, rename_id) = (owner.clone(), thread_id.clone());
+        let (title_owner, title_id) = (owner.clone(), thread_id.clone());
         let copy_id = thread_id.to_string();
         let (fork_owner, fork_id) = (owner.clone(), thread_id.clone());
         let (split_owner, split_id) = (owner.clone(), thread_id.clone());
@@ -1515,6 +1520,18 @@ impl Workspace {
                     let _ = rename_owner.update(cx, |this, cx| {
                         this.start_rename(rename_id.clone(), in_header, window, cx)
                     });
+                }),
+            )
+            .item(
+                context_menu::command(if regenerating {
+                    "Regenerating…"
+                } else {
+                    "Regenerate title"
+                })
+                .disabled(regenerating)
+                .on_click(move |_, _, cx| {
+                    let _ = title_owner
+                        .update(cx, |this, cx| this.regenerate_title(title_id.clone(), cx));
                 }),
             )
             .item(

@@ -307,6 +307,11 @@ pub fn chat_note_prompt(pr: &PrRef, note: &PrNote) -> String {
     lines.join("\n")
 }
 
+/// "Add to agent" on lines of the diff: what goes above the quoted lines.
+pub fn chat_lines_prompt(pr: &PrRef) -> String {
+    pr.context().join("\n")
+}
+
 /// "Resolve conflicts" on a pull request that is not the chat's branch.
 pub fn resolve_conflicts_prompt(pr: &PrRef) -> String {
     let (_, short) = pr.words();

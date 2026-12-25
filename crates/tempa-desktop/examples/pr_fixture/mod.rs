@@ -1,10 +1,47 @@
 //! A pull request for the sample chat without a network. `TEMPA_PR` picks the state: `ready`,
-//! `loading`, `none`, `failed`, `conflict` or `long`. A fake `gh` and `glab` are put first on
-//! `PATH` and answer from files in the throwaway folder; the remote name never resolves.
+//! `loading`, `none`, `failed`, `conflict`, `long`, `review` (line comments waiting), `moved`
+//! (waiting comments written on an older commit), `unread` (the diff and the conversation cannot
+//! be read) or `empty`. A fake `gh` and `glab` are put first on `PATH` and answer from files in
+//! the throwaway folder; the remote name never resolves.
 
 use std::path::Path;
 
 use serde_json::{Value, json};
+use tempa_engine::{Engine, PrDrafts};
+use tempa_git::{DraftComment, RepoId};
+
+/// Two changed files and a test; line 4 of the first has a conversation.
+const PATCH: &str = "\
+diff --git a/src/queue.ts b/src/queue.ts
+--- a/src/queue.ts
++++ b/src/queue.ts
+@@ -1,6 +1,10 @@
+ import { open } from './db';
+ 
+ export async function drain() {
+-  return send(memory);
++  const db = await open();
++  for (const edit of await db.all()) {
++    await send(edit);
++    await db.delete(edit.id);
++  }
+ }
+ 
+diff --git a/src/db.ts b/src/db.ts
+new file mode 100644
+--- /dev/null
++++ b/src/db.ts
+@@ -0,0 +1,3 @@
++export function open() {
++  return indexedDB.open('notes', 1);
++}
+diff --git a/tests/queue.test.ts b/tests/queue.test.ts
+--- a/tests/queue.test.ts
++++ b/tests/queue.test.ts
+@@ -1 +1 @@
+-it('sends', send);
++it('sends every queued edit in order', drain);
+";
 
 const HEAD: &str = "4f2a9c1d7b3e5a8f0c6d2b4e9a1f7c3d5e8b0a2c";
 const URL: &str = "https://github.example.invalid/harbor/app/pull/128";
@@ -25,8 +62,24 @@ pub fn install(root: &Path, state: &str) {
         std::fs::write(bin.join(name), text).expect("write a fixture");
     };
     write("view.json", view(state).to_string());
-    write("repo.json", repo().to_string());
-    write("activity.json", activity().to_string());
+    write("repo.json", repo(state).to_string());
+    write("activity.json", activity(state).to_string());
+    let patch = if state == "empty" { "" } else { PATCH };
+    write("diff.patch", patch.to_string());
+    write(
+        "head.json",
+        json!({"id": "PR_1", "state": "OPEN", "headRefOid": HEAD}).to_string(),
+    );
+    write(
+        "people.json",
+        json!([{"login": "ana"}, {"login": "bo"}, {"login": "cat"}, {"login": "dee"}]).to_string(),
+    );
+    write(
+        "labels.json",
+        json!([{"name": "offline", "color": "1d76db"}, {"name": "needs review",
+            "color": "fbca04"}, {"name": "bug", "color": "d73a4a"}])
+        .to_string(),
+    );
     write("list.json", list(state).to_string());
     let view_command = match state {
         "loading" => "sleep 30".to_string(),
@@ -34,11 +87,21 @@ pub fn install(root: &Path, state: &str) {
         "failed" => "echo 'HTTP 503: Service Unavailable' >&2; exit 1".to_string(),
         _ => "cat \"$dir/view.json\"".to_string(),
     };
+    let unread = "echo 'HTTP 503: Service Unavailable' >&2; exit 1";
+    let (diff_command, activity_command) = if state == "unread" {
+        (unread, unread)
+    } else {
+        ("cat \"$dir/diff.patch\"", "cat \"$dir/activity.json\"")
+    };
     let script = format!(
         "#!/bin/sh\ndir=\"$(dirname \"$0\")\"\ncase \"$*\" in\n  \
+         \"pr view\"*\"--json id,state,headRefOid\"*) cat \"$dir/head.json\" ;;\n  \
          \"pr view\"*) {view_command} ;;\n  \
+         \"pr diff\"*) {diff_command} ;;\n  \
+         *collaborators*) cat \"$dir/people.json\" ;;\n  \
+         *labels?per_page*) cat \"$dir/labels.json\" ;;\n  \
          \"pr list\"*) cat \"$dir/list.json\" ;;\n  \
-         *graphql*reviewThreads*) cat \"$dir/activity.json\" ;;\n  \
+         *graphql*reviewThreads*) {activity_command} ;;\n  \
          *graphql*) cat \"$dir/repo.json\" ;;\n  \
          *) echo '[]' ;;\nesac\n"
     );
@@ -52,6 +115,61 @@ pub fn install(root: &Path, state: &str) {
     let path = std::env::join_paths(paths).expect("join PATH");
     // SAFETY: called at the start of `main`, while this is the only thread.
     unsafe { std::env::set_var("PATH", path) };
+}
+
+/// Line comments waiting for their review, for the states that show one being written.
+pub fn seed(engine: &Engine, state: &str) {
+    if !matches!(state, "review" | "moved") {
+        return;
+    }
+    let written = if state == "moved" {
+        "1111111111111111111111111111111111111111"
+    } else {
+        HEAD
+    };
+    // The first still finds its line in the newer diff, the second no longer does.
+    let comment = |id, line, row: &str, body: &str| DraftComment {
+        id,
+        path: "src/queue.ts".into(),
+        old_path: None,
+        line,
+        old_side: false,
+        start_line: None,
+        start_old_side: false,
+        other_line: None,
+        body: body.into(),
+        head: written.into(),
+        quoted: vec![row.into()],
+        // What is around the first one, which it is told by.
+        before: vec!["+    await send(edit);".into()],
+        after: vec!["+  }".into()],
+        old_lines: vec![None; 3],
+        alone: true,
+        moved_from: None,
+    };
+    let drafts = PrDrafts {
+        comments: vec![
+            comment(
+                1,
+                // On the older head the row sat one line higher.
+                if state == "moved" { 6 } else { 7 },
+                "+    await db.delete(edit.id);",
+                "Delete only after the server has answered.",
+            ),
+            comment(
+                2,
+                40,
+                "+    await retry(edit);",
+                "Retry with a backoff here.",
+            ),
+        ],
+        summary: "Two small things before this goes in.".into(),
+        ..PrDrafts::default()
+    };
+    let repository = RepoId::from_pr_url(URL).expect("the sample URL names a repository");
+    engine
+        .save_pr_drafts(&PrDrafts::key(&repository, 128), &drafts)
+        .expect("save the sample drafts");
 }
 
 #[cfg(not(unix))]
@@ -98,8 +216,12 @@ fn view(state: &str) -> Value {
         "additions": 214,
         "deletions": 37,
         "changedFiles": 6,
-        "labels": [{"name": "offline", "color": "1d76db"}, {"name": "needs review", "color": "fbca04"}],
-        "reviewRequests": [{"__typename": "User", "login": "cat"}],
+        "labels": if state == "empty" { json!([]) } else {
+            json!([{"name": "offline", "color": "1d76db"}, {"name": "needs review", "color": "fbca04"}])
+        },
+        "reviewRequests": if state == "empty" { json!([]) } else {
+            json!([{"__typename": "User", "login": "cat"}])
+        },
         "reviewDecision": "REVIEW_REQUIRED",
         "mergeable": if conflict { "CONFLICTING" } else { "MERGEABLE" },
         "mergeStateStatus": if conflict { "DIRTY" } else { "BEHIND" },
@@ -114,11 +236,28 @@ fn view(state: &str) -> Value {
     })
 }
 
-fn repo() -> Value {
+fn repo(state: &str) -> Value {
     let commit = |oid: &str, subject: &str| {
         json!({"commit": {"oid": oid, "messageHeadline": subject,
             "committedDate": "2026-12-24T09:00:00Z",
             "authors": {"nodes": [{"name": "Ana", "user": {"login": "ana"}}]}}})
+    };
+    let commits = if state == "empty" {
+        json!([])
+    } else {
+        json!([
+            commit(
+                "1111111111111111111111111111111111111111",
+                "Queue edits locally"
+            ),
+            commit(HEAD, "Replay the queue on reconnect"),
+        ])
+    };
+    let reviews = if state == "empty" {
+        json!([])
+    } else {
+        json!([{"author": {"login": "bo"}, "state": "CHANGES_REQUESTED",
+            "commit": {"oid": HEAD}}])
     };
     json!({"data": {"viewer": {"login": "ben"}, "repository": {
         "isPrivate": true,
@@ -128,19 +267,21 @@ fn repo() -> Value {
         "autoMergeAllowed": false,
         "viewerPermission": "WRITE",
         "pullRequest": {
-            "latestReviews": {"nodes": [{"author": {"login": "bo"}, "state": "CHANGES_REQUESTED",
-                "commit": {"oid": HEAD}}]},
-            "commits": {"totalCount": 2, "nodes": [
-                commit("1111111111111111111111111111111111111111", "Queue edits locally"),
-                commit(HEAD, "Replay the queue on reconnect"),
-            ]},
+            "latestReviews": {"nodes": reviews},
+            "commits": {"totalCount": if state == "empty" { 0 } else { 2 }, "nodes": commits},
             "head": {"nodes": []},
         },
     }}})
 }
 
-fn activity() -> Value {
+fn activity(state: &str) -> Value {
     let author = |login: &str, kind: &str| json!({"__typename": kind, "login": login});
+    if state == "empty" {
+        let none = json!({"pageInfo": {"hasNextPage": false, "hasPreviousPage": false},
+            "nodes": []});
+        return json!({"data": {"repository": {"pullRequest": {
+            "reviewThreads": none, "reviews": none, "comments": none}}}});
+    }
     json!({"data": {"repository": {"pullRequest": {
         "reviewThreads": {"pageInfo": {"hasNextPage": false}, "nodes": [{
             "id": "PRRT_1", "isResolved": false, "isOutdated": false, "path": "src/queue.ts",

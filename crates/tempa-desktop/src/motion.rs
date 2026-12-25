@@ -388,6 +388,7 @@ impl Button {
     forward!(label(value: impl Into<SharedString>));
     forward!(outline());
     forward!(toggled(value: bool));
+    forward!(track_focus(value: &gpui_kit::FocusHandle));
     forward!(tooltip(value: impl Into<SharedString>));
 }
 
