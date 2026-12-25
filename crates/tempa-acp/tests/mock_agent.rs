@@ -597,6 +597,34 @@ fn cancel_mid_prompt_finishes_with_cancelled() {
     );
 }
 
+/// An agent may go on after Stop: what it asks then is cancelled unseen, and
+/// the next prompt is asked about as before.
+#[test]
+fn a_request_that_arrives_after_cancel_is_cancelled() {
+    let mut h = Harness::start_with(
+        &[],
+        ClientOptions {
+            allow_fs_read: true,
+            ..ClientOptions::default()
+        },
+    );
+    std::fs::write(h.cwd.join("kept.txt"), "secret").unwrap();
+    let session = h.new_session_after_init();
+    h.conn.prompt(&session, "stubborn").unwrap();
+    h.collect_until(|e| matches!(e, AgentEvent::MessageChunk { text, .. } if text == "waiting. "));
+    h.conn.cancel(&session).unwrap();
+    // An answer the test never gives would end this in a time-out.
+    let rest = h.collect_until(|e| matches!(e, AgentEvent::PromptFinished { .. }));
+    assert!(!rest.iter().any(is_permission_request), "{rest:#?}");
+    assert_eq!(
+        message_text(&rest),
+        r#"asked: "cancelled"; read: "the user stopped this turn""#
+    );
+
+    h.conn.prompt(&session, "edit it").unwrap();
+    h.collect_until(is_permission_request);
+}
+
 /// The modes may come before the answer that starts the session: they are kept
 /// with it, and switched the way they were offered.
 #[test]

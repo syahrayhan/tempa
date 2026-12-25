@@ -24,7 +24,7 @@ case "$line" in
     confirm) reply '"result":{}' ;;
     refuse|stuck) reply '"error":{"code":-32603,"message":"not now"}' ;;
   esac ;;
-*'"method":"session/prompt"'*) reply '"result":{"stopReason":"end_turn"}' ;;
+*'"method":"session/prompt"'*) [ "$how" = hang ] || reply '"result":{"stopReason":"end_turn"}' ;;
 esac
 done"#;
 
@@ -375,4 +375,47 @@ fn nothing_is_sent_to_an_agent_left_looser_than_the_chat(cx: &mut gpui_kit::Test
         });
         assert!(fake.prompts().is_empty(), "{how}");
     }
+}
+
+/// A request already on its way when Stop was pressed gets no card, and the
+/// next message is sent as usual.
+#[gpui_kit::test]
+fn a_request_that_arrives_after_stop_waits_for_nobody(cx: &mut gpui_kit::TestAppContext) {
+    let fake = Fake::new(cx);
+    fake.how("hang");
+    fake.send(cx, TurnMessage::Typed("go".into()));
+    fake.wait(cx, |_| fake.prompts().len() == 1);
+    fake.act(cx, |ws, _, cx| {
+        ws.stop(cx);
+        let live = &ws.live[&fake.key];
+        assert!(live.stop_requested);
+        let generation = live.generation;
+        let late = AgentEvent::PermissionRequest {
+            request_id: "late".into(),
+            session_id: "s1".into(),
+            tool_call_id: "t".into(),
+            title: "bash".into(),
+            options: Vec::new(),
+        };
+        ws.on_agent_event(&fake.key, generation, late, cx);
+        assert!(ws.live[&fake.key].permission().is_none());
+        assert!(ws.open.as_ref().unwrap().permission.is_none());
+    });
+    fake.how("confirm");
+    fake.act(cx, |ws, _, cx| {
+        let generation = ws.live[&fake.key].generation;
+        let ended = AgentEvent::PromptFinished {
+            session_id: "s1".into(),
+            stop_reason: "cancelled".into(),
+        };
+        ws.on_agent_event(&fake.key, generation, ended, cx);
+    });
+    fake.send(cx, TurnMessage::Typed("again".into()));
+    fake.wait(cx, |ws| fake.prompts().len() == 2 && fake.idle(ws));
+    assert!(!fake.workspace.read_with(cx, |ws, _| {
+        ws.live
+            .get(&fake.key)
+            .is_some_and(|live| live.stop_requested)
+    }));
+    fake.end_session(cx);
 }

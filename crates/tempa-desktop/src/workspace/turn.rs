@@ -970,7 +970,10 @@ impl Workspace {
                     .tool_subjects
                     .get(tool_call_id)
                     .and_then(|subject| decide_permission(&rules, subject));
+                // Asked after Stop: nothing approves it, and no card waits.
+                let stopped = live.stop_requested;
                 let decision = match &ruled {
+                    _ if stopped => Some(PermissionDecision::Cancelled),
                     Some(hit) if hit.action == RuleAction::Deny => {
                         rule_decision(hit.action, options)
                     }
@@ -987,13 +990,17 @@ impl Workspace {
                     }),
                 };
                 if let Some(decision) = decision
-                    && live
+                    && (live
                         .connection
                         .respond_permission(request_id, decision)
                         .is_ok()
+                        // The connection may have cancelled it already.
+                        || stopped)
                 {
                     live.answered.insert(request_id.clone());
-                    if let Some(hit) = ruled.filter(|hit| hit.action == RuleAction::Deny) {
+                    if let Some(hit) =
+                        ruled.filter(|hit| !stopped && hit.action == RuleAction::Deny)
+                    {
                         notice = Some(format!(
                             "Refused \"{}\" because of your rule \"{}\".",
                             hit.subject, hit.rule

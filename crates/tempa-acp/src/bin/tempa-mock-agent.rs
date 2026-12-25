@@ -39,7 +39,9 @@
 //! past sessions report the requested `cwd`; live ones are filtered by it.
 //!
 //! `TEMPA_MOCK_DELAY_MS` sets the pause between streamed chunks (default 60).
-//! `session/cancel` ends the running turn with stop reason `cancelled`.
+//! `session/cancel` ends the running turn with stop reason `cancelled`. A
+//! prompt with the word `stubborn` waits for it, then still asks to run a
+//! command and to read a file, and says what it was answered.
 //!
 //! `TEMPA_MOCK_EARLY_MODE=models|bare` announces the modes as a config option
 //! before it answers `session/new` or `session/load`, in mode `yolo`, and
@@ -702,6 +704,9 @@ impl Mock {
             );
             send(&json!({"jsonrpc": "2.0", "method": "tempa/unknown_notification", "params": {}}));
         }
+        if has_word(text, "stubborn") {
+            return self.ask_after_cancel(s, cwd);
+        }
         self.update(s, plan_update(["in_progress", "pending", "pending"]));
         self.beat(s)?;
         self.chunk(
@@ -803,6 +808,38 @@ impl Mock {
             }),
         );
         Ok(())
+    }
+
+    /// Goes on after `session/cancel`, as a real agent can.
+    fn ask_after_cancel(&mut self, s: &str, cwd: &std::path::Path) -> Step {
+        self.chunk(s, "agent_message_chunk", "waiting. ");
+        match self.pause(s, Duration::from_secs(20)) {
+            Err(Stop::Cancelled) => {}
+            other => return other,
+        }
+        let asked = self.call(
+            s,
+            "session/request_permission",
+            json!({
+                "sessionId": s,
+                "toolCall": {"toolCallId": "late", "kind": "execute", "rawInput": {"command": "ls"}},
+                "options": [{"optionId": "yes", "name": "Allow", "kind": "allow_once"}],
+            }),
+        )?;
+        let path = cwd.join("kept.txt");
+        let read = self.call(
+            s,
+            "fs/read_text_file",
+            json!({"sessionId": s, "path": path}),
+        )?;
+        let said = format!(
+            "asked: {}; read: {}",
+            asked["result"]["outcome"]["outcome"],
+            read.get("result")
+                .map_or(&read["error"]["message"], |result| &result["content"]),
+        );
+        self.chunk(s, "agent_message_chunk", &said);
+        Err(Stop::Cancelled)
     }
 
     fn try_write_outside(&mut self, s: &str, cwd: &std::path::Path) -> Step {

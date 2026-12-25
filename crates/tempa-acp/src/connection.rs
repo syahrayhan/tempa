@@ -177,6 +177,9 @@ struct State {
     /// Config options an agent sent for a session before it answered with it.
     early_options: HashMap<String, Vec<ConfigOption>>,
     next_permission: u64,
+    /// The turn was cancelled and no prompt has gone since: whatever the agent
+    /// still asks for is cancelled too.
+    stopped: bool,
     // Connection-local only. An auth boundary also invalidates in-flight responses.
     quota_epoch: u64,
     quota_enabled: bool,
@@ -632,6 +635,16 @@ impl Core {
     }
 
     fn handle_request(&self, method: &str, id: Value, params: Option<&Value>) {
+        if lock(&self.state).stopped {
+            match method {
+                "session/request_permission" => self.respond(
+                    id,
+                    Core::permission_response(&PermissionDecision::Cancelled),
+                ),
+                _ => self.respond_error(id, -32800, "the user stopped this turn"),
+            }
+            return;
+        }
         match method {
             "session/request_permission" => self.handle_permission_request(id, params),
             "fs/read_text_file" => self.handle_read(id, params),
@@ -1536,6 +1549,7 @@ impl AgentConnection {
             })
             .collect();
         let params = json!({"sessionId": session_id, "prompt": prompt});
+        lock(&self.core.state).stopped = false;
         if blocks
             .iter()
             .any(|block| matches!(block, PromptBlock::Image { .. }))
@@ -1635,6 +1649,7 @@ impl AgentConnection {
             // Drop any in-flight previews as soon as cancellation starts.
             // Future prompts on this stopped native session stay text-only.
             state.image_sessions.remove(session_id);
+            state.stopped = true;
             let ids: Vec<String> = state
                 .permissions
                 .iter()
