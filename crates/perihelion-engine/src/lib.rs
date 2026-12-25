@@ -69,6 +69,7 @@ mod mcp_config;
 mod mcp_import;
 mod mcp_server;
 mod memory;
+mod mentionable;
 mod merged;
 mod multitask;
 mod opencode_rules;
@@ -153,7 +154,7 @@ pub use provider_instance::{
 };
 pub use references::{ChatExcerpt, ChatReferencePreview, REFERENCE_DIVIDER};
 pub use secrets::EnvVar;
-pub use skills::Skill;
+pub use skills::{Skill, skill_instructions};
 pub use text_generation::guide::{
     Attention, AttentionKind, Excerpt, GUIDES_OFF, GuideFile, GuideNote, GuideRun, GuideStop,
     GuideTarget, ReviewGuide,
@@ -218,6 +219,7 @@ pub use limits::{LimitHit, limit_hit, resume_at};
 pub use linked::LinkedItem;
 pub use mcp_server::{MCP_SERVER_ARG, MCP_SERVER_NAME, serve_mcp, serve_mcp_as};
 pub use memory::{ContextPreamble, UsedMemory};
+pub use mentionable::{rank_chats, rank_models, rank_projects, rank_pulls};
 pub use merged::MergedCleanup;
 pub use multitask::{
     MAX_SUBTASKS, MIN_SUBTASKS, SUBTASKS_FENCE, Subtask, multitask_goal, multitask_prompt,

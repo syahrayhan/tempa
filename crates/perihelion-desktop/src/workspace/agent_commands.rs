@@ -24,6 +24,8 @@ pub(super) struct OfferedSkill {
     pub(super) description: String,
     /// Whose it is, as the picker says it.
     pub(super) source: &'static str,
+    /// Its `SKILL.md`; none for one only the provider knows.
+    pub(super) file: Option<PathBuf>,
 }
 
 /// The skills on disk and those a session offers as `$name`, one per name.
@@ -37,12 +39,14 @@ fn offered_skills(
         name: skill.name.clone(),
         description: skill.description.clone(),
         source: if skill.project { "Project" } else { "Personal" },
+        file: Some(skill.file.clone()),
     });
     let offered = offered.iter().filter_map(|command| {
         Some(OfferedSkill {
             name: command.name.strip_prefix('$')?.to_owned(),
             description: command.description.clone(),
             source: "Provider",
+            file: None,
         })
     });
     let mut found: Vec<OfferedSkill> = Vec::new();
@@ -279,6 +283,7 @@ mod tests {
             name: "deploy".into(),
             description: String::new(),
             project: true,
+            file: PathBuf::new(),
         }];
         let offered = commands(&["compact", "$deploy", "$review-it"]);
         let names = |hidden: &[String]| -> Vec<(String, &'static str)> {
@@ -311,6 +316,7 @@ mod tests {
             name: "deploy".into(),
             description: String::new(),
             project: false,
+            file: PathBuf::new(),
         }];
         let sent =
             |provider: &str, text: &str| as_agent_command(provider, &skills, &[], text.to_owned());

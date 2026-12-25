@@ -57,7 +57,7 @@ fn preview(prompt: &StashedPrompt) -> String {
     } else if comments > 0 {
         count(comments, "review comment")
     } else if !prompt.references.is_empty() {
-        count(prompt.references.len(), "attached chat")
+        count(prompt.references.len(), "attached reference")
     } else {
         "Quoted reply".into()
     }
@@ -86,8 +86,9 @@ fn merged(
         );
     }
     for reference in restored.references {
-        if !draft.references.contains(&reference) {
-            draft.references.push(reference);
+        match draft.references.iter_mut().find(|r| r.same(&reference)) {
+            Some(held) => held.take_quotes_of(reference),
+            None => draft.references.push(reference),
         }
     }
     draft.reply = draft.reply.or(restored.reply);
@@ -167,7 +168,11 @@ impl Workspace {
         let prompt = StashedPrompt {
             project: open.project.name.clone(),
             thread: Some(thread.clone()),
-            draft: drafts::saved_form(&thread, &draft),
+            // The stash keeps every reference beside the draft, quoted ones too.
+            draft: perihelion_engine::SavedComposerDraft {
+                references: Vec::new(),
+                ..drafts::saved_form(&thread, &draft)
+            },
             references: draft
                 .references
                 .iter()
@@ -489,6 +494,7 @@ impl Workspace {
 
 #[cfg(test)]
 mod tests {
+    use super::super::references::ChatReference;
     use super::super::shortcuts::tests::window_with_chats;
     use super::*;
     use gpui_kit::{TestAppContext, test::TestWindowExt as _};
@@ -649,5 +655,43 @@ mod tests {
             });
         })
         .unwrap();
+    }
+
+    #[test]
+    fn a_restored_reference_is_found_by_what_it_names() {
+        let chip = |source: &str, quotes: &[&str], number: Option<u64>| -> ChatReference {
+            serde_json::from_value(serde_json::json!({
+                "source": source,
+                "title": "t",
+                "messages": quotes
+                    .iter()
+                    .map(|text| serde_json::json!({
+                        "kind": perihelion_core::ItemKind::UserMessage,
+                        "text": text,
+                        "truncated": false,
+                    }))
+                    .collect::<Vec<_>>(),
+                "pull": number.map(|number| serde_json::json!({
+                    "number": number, "url": source, "title": "t", "state": "",
+                    "draft": false, "head": "", "base": "",
+                })),
+            }))
+            .unwrap()
+        };
+        let draft = |references| ComposerDraft {
+            references,
+            ..ComposerDraft::default()
+        };
+        let pull = "https://github.com/up/r/pull/7";
+        let held = draft(vec![chip("a", &[], None), chip(pull, &[], Some(7))]);
+        let restored = draft(vec![
+            chip("a", &["kept"], None),
+            chip("https://github.com/Up/R/pull/7/", &[], Some(7)),
+        ]);
+        let merged = merged(held, restored, &[], std::path::Path::new("/"));
+        assert_eq!(
+            merged.references,
+            [chip("a", &["kept"], None), chip(pull, &[], Some(7))]
+        );
     }
 }

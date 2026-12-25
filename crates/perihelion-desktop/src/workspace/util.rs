@@ -249,8 +249,14 @@ pub(super) fn streamed_text(mode: StreamingMode, text: &str) -> &str {
 /// What a sent message says: its typed words, or its first comment when it has only files.
 pub(super) fn words_of(sent: &str) -> std::borrow::Cow<'_, str> {
     let (prompt, mut comments) = crate::review_comment::split_comments(sent);
+    let (prompt, references) = super::references::split_references(prompt);
     if !comments.is_empty() && (prompt.is_empty() || only_mentions(prompt)) {
         return comments.swap_remove(0).text.into();
+    }
+    if let Some(first) = references.first()
+        && (prompt.is_empty() || only_mentions(prompt))
+    {
+        return first.title().to_owned().into();
     }
     without_attachment_line(prompt).into()
 }

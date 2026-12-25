@@ -154,7 +154,7 @@ impl Workspace {
     }
 
     /// Opens the pull request `item` names beside the chat.
-    fn show_pr(&mut self, item: ItemRef, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn show_pr(&mut self, item: ItemRef, window: &mut Window, cx: &mut Context<Self>) {
         self.open_surface(Surface::PullRequest, window, cx);
         if let Some((view, _)) = &self.pr_view {
             view.update(cx, |view, cx| {
