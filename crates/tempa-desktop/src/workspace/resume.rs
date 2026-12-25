@@ -64,6 +64,7 @@ impl Workspace {
     pub(super) fn handle_usage_limit(
         &mut self,
         thread_id: &ThreadId,
+        scheduled: bool,
         cx: &mut Context<Self>,
     ) -> bool {
         let hit = match self.engine.usage_limit_hit(thread_id) {
@@ -82,8 +83,11 @@ impl Workspace {
             if failed && self.resume_failed(thread_id, cx) {
                 return true;
             }
-            // A turn that got through ends the retries.
-            self.resumes.remove(thread_id);
+            // A turn that got through ends the retries. A scheduled run is not
+            // the turn the user waits to see continued.
+            if !(scheduled && self.resumes.get(thread_id).is_some_and(|r| !r.fired)) {
+                self.resumes.remove(thread_id);
+            }
             return false;
         };
         // Waiting follow-ups would only hit the same limit.

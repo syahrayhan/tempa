@@ -45,6 +45,9 @@ pub(super) enum TurnMessage {
     Text(String),
     /// Words the user wrote somewhere else than the chat's composer.
     Typed(String),
+    /// The prompt of a claimed scheduled run. It leaves the chat's composer,
+    /// drafts, queue and planned resume alone.
+    Task(Box<tempa_engine::TaskDispatch>),
     Composer(ComposerDraft),
     /// The user decided to send earlier, but automatic dispatch is not a fresh
     /// scroll gesture and must not move a reader who has since navigated.
@@ -67,6 +70,7 @@ impl TurnMessage {
     pub(super) fn into_parts(self) -> (String, Option<ComposerDraft>, bool) {
         match self {
             Self::Text(text) | Self::Typed(text) => (text, None, true),
+            Self::Task(dispatch) => (dispatch.task.prompt, None, false),
             Self::Composer(draft) => (draft.prompt(), Some(draft), true),
             Self::Queued(draft) => (draft.prompt(), Some(draft), false),
         }

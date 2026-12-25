@@ -451,3 +451,273 @@ fn the_subagent_notice_says_what_else_does_not_run_and_how_to_end_a_wait() {
         assert!(notice.contains(part), "{part}: {notice}");
     }
 }
+
+/// Saves a task that the fake agent runs: in a new chat, or bound to the
+/// fake's own.
+fn fake_task(
+    fake: &Fake,
+    cx: &mut gpui_kit::TestAppContext,
+    change: impl FnOnce(&mut tempa_engine::ScheduledTask),
+) -> String {
+    let mut id = String::new();
+    fake.act(cx, |ws, _, _| {
+        let chat = ws.engine.store().get_thread(&fake.thread).unwrap().unwrap();
+        let mut task = tempa_engine::ScheduledTask {
+            name: "Check".into(),
+            prompt: "Check the build.".into(),
+            project_id: Some(chat.project_id),
+            agent: Some(tempa_engine::TaskAgent {
+                scope: fake.choice.provider_scope(),
+                model: None,
+            }),
+            workspace: tempa_engine::TaskWorkspace::Project,
+            ..Default::default()
+        };
+        change(&mut task);
+        id = ws
+            .engine
+            .save_scheduled_task(task, &tempa_engine::local_now())
+            .unwrap()
+            .id;
+    });
+    id
+}
+
+fn bound_to(fake: &Fake) -> impl FnOnce(&mut tempa_engine::ScheduledTask) + '_ {
+    |task| {
+        task.destination = tempa_engine::TaskDestination::Continue;
+        task.thread_id = Some(fake.thread.clone());
+    }
+}
+
+/// "Run now", sent as the workspace sends it.
+fn send_run(fake: &Fake, cx: &mut gpui_kit::TestAppContext, id: &str) {
+    fake.act(cx, |ws, w, cx| {
+        // The test opened the chat before the fake agent had worked in it.
+        ws.thread_models.remove(&fake.thread);
+        let due = ws
+            .engine
+            .run_scheduled_task_now(id, &tempa_engine::local_now())
+            .unwrap()
+            .unwrap();
+        ws.send_task_run(due, w, cx);
+    });
+}
+
+fn last_run(ws: &Workspace, id: &str) -> Option<tempa_engine::TaskRun> {
+    ws.engine.scheduled_task(id).unwrap()?.runs.first().cloned()
+}
+
+#[gpui_kit::test]
+fn a_scheduled_run_ends_as_its_own_turn_does(cx: &mut gpui_kit::TestAppContext) {
+    let fake = Fake::new(cx);
+    let id = fake_task(&fake, cx, |_| {});
+    // Nothing to say: the new chat settles without an alert.
+    fake.how("ok");
+    send_run(&fake, cx, &id);
+    fake.wait(cx, |ws| {
+        last_run(ws, &id).is_some_and(|run| run.state == tempa_engine::RunState::Succeeded)
+    });
+    cx.run_until_parked();
+    fake.act(cx, |ws, _, _| {
+        let run = last_run(ws, &id).unwrap();
+        assert_eq!(run.turn, Some(1));
+        let chat = run.thread_id.unwrap();
+        assert_ne!(chat, fake.thread);
+        assert!(!ws.unseen.contains(&chat));
+        assert!(ws.settings.settle_marks[&chat.to_string()].settled);
+    });
+    // Something to say: it alerts like any turn.
+    fake.how("say");
+    send_run(&fake, cx, &id);
+    fake.wait(cx, |ws| {
+        last_run(ws, &id)
+            .and_then(|run| run.thread_id)
+            .is_some_and(|chat| ws.unseen.contains(&chat))
+    });
+}
+
+#[gpui_kit::test]
+fn a_run_in_a_chat_is_not_read_off_an_earlier_turn(cx: &mut gpui_kit::TestAppContext) {
+    use tempa_core::RunStatus;
+    for earlier in [RunStatus::Completed, RunStatus::Failed] {
+        let fake = Fake::new(cx);
+        fake.act(cx, |ws, _, _| {
+            let plan = ws
+                .engine
+                .begin_turn(&fake.thread, &fake.choice, "before", false)
+                .unwrap();
+            let store = ws.engine.store();
+            store.finish_run(&plan.run.id, earlier, now_ms()).unwrap();
+            store
+                .modify_thread(&fake.thread, |t| t.status = tempa_core::ThreadStatus::Idle)
+                .unwrap();
+        });
+        // Once, at a time that passes while it waits to be run by hand.
+        let id = fake_task(&fake, cx, |task| {
+            bound_to(&fake)(task);
+            task.schedule = tempa_engine::Schedule::Once { at: now_ms() + 300 };
+        });
+        std::thread::sleep(Duration::from_millis(400));
+        fake.how("hang");
+        send_run(&fake, cx, &id);
+        fake.wait(cx, |_| fake.prompts().len() == 1);
+        fake.act(cx, |ws, _, _| {
+            ws.engine
+                .finish_scheduled_runs(&Default::default())
+                .unwrap();
+            let run = last_run(ws, &id).expect("the task is still there");
+            assert_eq!(run.state, tempa_engine::RunState::Running, "{earlier:?}");
+            assert_eq!(run.turn, Some(2), "{earlier:?}");
+        });
+    }
+}
+
+#[gpui_kit::test]
+fn a_run_that_cannot_start_fails_and_leaves_the_chat_alone(cx: &mut gpui_kit::TestAppContext) {
+    let fake = Fake::new(cx);
+    let id = fake_task(&fake, cx, bound_to(&fake));
+    // The chat is archived while the run is on its way.
+    fake.act(cx, |ws, w, cx| {
+        let due = ws
+            .engine
+            .run_scheduled_task_now(&id, &tempa_engine::local_now())
+            .unwrap()
+            .unwrap();
+        let target = TurnTarget {
+            thread_id: fake.thread.clone(),
+            workdir: fake.folder.path().into(),
+            model: None,
+            options: Vec::new(),
+        };
+        let task = TurnMessage::Task(Box::new(due));
+        assert!(ws.launch_turn(target, fake.choice.clone(), task, Vec::new(), w, cx));
+        ws.engine
+            .store()
+            .modify_thread(&fake.thread, |t| {
+                t.status = tempa_core::ThreadStatus::Archived
+            })
+            .unwrap();
+    });
+    fake.wait(cx, |ws| {
+        last_run(ws, &id).is_some_and(|run| run.state == tempa_engine::RunState::Failed)
+    });
+    fake.act(cx, |ws, _, cx| {
+        assert_eq!(ws.composer.read(cx).value().as_ref(), "");
+        assert!(!ws.queue.has(&fake.thread));
+        let notice = ws.notice.clone().unwrap();
+        assert!(notice.contains("didn't run"), "{notice}");
+    });
+    assert!(fake.prompts().is_empty());
+}
+
+#[gpui_kit::test]
+fn a_scheduled_run_leaves_a_planned_resume(cx: &mut gpui_kit::TestAppContext) {
+    let fake = Fake::new(cx);
+    fake.how("later");
+    fake.act(cx, |ws, w, cx| {
+        let target = TurnTarget {
+            thread_id: fake.thread.clone(),
+            workdir: fake.folder.path().into(),
+            model: None,
+            options: Vec::new(),
+        };
+        let words = TurnMessage::Typed("work".into());
+        assert!(ws.launch_turn(target, fake.choice.clone(), words, Vec::new(), w, cx));
+    });
+    fake.wait(cx, |ws| {
+        ws.resumes.contains_key(&fake.thread) && fake.idle(ws)
+    });
+    let id = fake_task(&fake, cx, bound_to(&fake));
+    fake.how("say");
+    send_run(&fake, cx, &id);
+    fake.wait(cx, |ws| {
+        last_run(ws, &id).is_some_and(|run| run.state == tempa_engine::RunState::Succeeded)
+    });
+    cx.run_until_parked();
+    fake.act(cx, |ws, _, _| {
+        assert!(ws.resumes.contains_key(&fake.thread));
+    });
+}
+
+#[gpui_kit::test]
+fn a_task_without_an_agent_takes_the_app_s_default(cx: &mut gpui_kit::TestAppContext) {
+    let fake = Fake::new(cx);
+    let id = fake_task(&fake, cx, |task| task.agent = None);
+    fake.act(cx, |ws, _, _| {
+        ws.settings.default_provider_id = Some(fake.choice.provider_scope());
+        // The composer shows another agent, for whatever is on screen.
+        ws.agent_ix = ws
+            .agents
+            .iter()
+            .position(|a| a.offline && a.available)
+            .unwrap();
+    });
+    send_run(&fake, cx, &id);
+    fake.wait(cx, |ws| {
+        last_run(ws, &id).is_some_and(|run| run.turn.is_some())
+    });
+    fake.act(cx, |ws, _, _| {
+        let chat = last_run(ws, &id).unwrap().thread_id.unwrap();
+        let sessions = ws.engine.store().list_sessions(&chat).unwrap();
+        assert_eq!(sessions[0].provider, fake.choice.provider);
+    });
+}
+
+#[gpui_kit::test]
+fn a_chat_no_agent_worked_in_takes_the_task_s_agent(cx: &mut gpui_kit::TestAppContext) {
+    let fake = Fake::new(cx);
+    let id = fake_task(&fake, cx, bound_to(&fake));
+    // What its composer happens to show is left in place.
+    fake.act(cx, |ws, w, cx| {
+        let due = ws
+            .engine
+            .run_scheduled_task_now(&id, &tempa_engine::local_now())
+            .unwrap()
+            .unwrap();
+        ws.send_task_run(due, w, cx);
+    });
+    fake.wait(cx, |ws| {
+        last_run(ws, &id).is_some_and(|run| run.turn.is_some())
+    });
+}
+
+#[gpui_kit::test]
+fn a_run_waits_for_what_was_sent_while_its_chat_was_made_ready(cx: &mut gpui_kit::TestAppContext) {
+    let fake = Fake::new(cx);
+    fake.send(cx, TurnMessage::Typed("hello".into()));
+    fake.wait(cx, |ws| fake.prompts().len() == 1 && fake.idle(ws));
+    let id = fake_task(&fake, cx, |task| {
+        bound_to(&fake)(task);
+        task.destination = tempa_engine::TaskDestination::FreshSession;
+    });
+    fake.act(cx, |ws, w, cx| {
+        ws.thread_models.remove(&fake.thread);
+        let due = ws
+            .engine
+            .run_scheduled_task_now(&id, &tempa_engine::local_now())
+            .unwrap()
+            .unwrap();
+        ws.send_task_run(due, w, cx);
+        // A message of the person's own, on its way.
+        ws.preparing.insert(fake.thread.clone());
+    });
+    fake.wait(cx, |ws| {
+        last_run(ws, &id).is_some_and(|run| run.state == tempa_engine::RunState::Queued)
+    });
+    fake.act(cx, |ws, _, _| {
+        assert!(ws.live.contains_key(&fake.key), "its agent was shut down");
+    });
+    // Sent once the chat is free, to a session that was told nothing.
+    fake.act(cx, |ws, w, cx| {
+        ws.preparing.remove(&fake.thread);
+        let due = ws
+            .engine
+            .tick_scheduled_tasks(&tempa_engine::local_now())
+            .unwrap();
+        ws.send_task_run(due.into_iter().next().unwrap(), w, cx);
+    });
+    fake.wait(cx, |ws| fake.prompts().len() == 2 && fake.idle(ws));
+    let sent = fake.prompts().remove(1);
+    assert!(!sent.contains("hello"), "{sent}");
+}
