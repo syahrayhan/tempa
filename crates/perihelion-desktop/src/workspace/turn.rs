@@ -901,10 +901,17 @@ impl Workspace {
                 .session_config
                 .as_ref()
                 .and_then(|config| config.config_options.iter().find(|o| is_model_option(o)));
+            let (backend, others) = picked_options(&live.options, live.session_config.as_ref());
+            // Fx's backend goes first: it decides which models there are.
+            if let Some(backend) = &backend {
+                let _ = live
+                    .connection
+                    .set_config_option(session_id, "provider", backend);
+            }
             // Best effort: an agent that can't switch model or option just says so.
             match (wanted_model, model_option) {
                 (Some(model), Some(option)) => {
-                    if option.current_value != model {
+                    if option.current_value != model || backend.is_some() {
                         let _ = live
                             .connection
                             .set_config_option(session_id, &option.id, model);
@@ -926,14 +933,7 @@ impl Workspace {
             if let Some(mode) = switch {
                 let _ = request_mode(live, session_id, mode);
             }
-            // Only options this agent reported: a preset id it doesn't know
-            // (OpenCode has no `agent` or `variant`) is refused with an error.
-            let known = |id: &str| {
-                live.session_config
-                    .as_ref()
-                    .is_some_and(|config| config.config_options.iter().any(|o| o.id == id))
-            };
-            for (id, value) in live.options.iter().filter(|(id, _)| known(id)) {
+            for (id, value) in &others {
                 let _ = live.connection.set_config_option(session_id, id, value);
             }
         }
@@ -1729,7 +1729,7 @@ impl Workspace {
             .flat_map(|config| config.config_options.iter())
             .filter(|option| is_tuning_option(&option.id, option.category.as_deref()))
         {
-            out.push(OptionSpec {
+            out.push(in_t3_words(OptionSpec {
                 id: option.id.clone(),
                 label: option.name.clone(),
                 current: self
@@ -1742,7 +1742,7 @@ impl Workspace {
                     .iter()
                     .map(|choice| (choice.value.clone(), choice.name.clone()))
                     .collect(),
-            });
+            }));
         }
         // The preset's options only stand in until the agent reports its own:
         // their ids differ from the agent's (OpenCode: `variant` vs its
@@ -1754,7 +1754,7 @@ impl Workspace {
                 {
                     continue;
                 }
-                out.push(OptionSpec {
+                out.push(in_t3_words(OptionSpec {
                     id: option.id.clone(),
                     label: option.label.clone(),
                     current: self
@@ -1767,7 +1767,7 @@ impl Workspace {
                         .iter()
                         .map(|v| (v.clone(), v.clone()))
                         .collect(),
-                });
+                }));
             }
         }
         out

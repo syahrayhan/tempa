@@ -23,6 +23,40 @@ pub(super) fn is_tuning_option(id: &str, category: Option<&str>) -> bool {
         || category.is_some_and(|category| TUNING_OPTIONS.contains(&category))
 }
 
+/// An option in T3 Code's words: reasoning effort is "Reasoning" and its
+/// `xhigh` level "Extra High".
+pub(super) fn in_t3_words(mut spec: OptionSpec) -> OptionSpec {
+    if ["effort", "reasoning_effort", "effortLevel"].contains(&spec.id.as_str()) {
+        spec.label = "Reasoning".to_owned();
+        for (value, label) in &mut spec.values {
+            if value == "xhigh" {
+                *label = "Extra High".to_owned();
+            }
+        }
+    }
+    spec
+}
+
+/// The chat's picks to send a session that just started: the backend (Fx's
+/// `provider`), then the others. Only options the agent reported: a preset id
+/// it doesn't know (OpenCode has no `agent` or `variant`) is refused.
+pub(super) fn picked_options(
+    picks: &[(String, String)],
+    config: Option<&SessionConfig>,
+) -> (Option<String>, Vec<(String, String)>) {
+    let known =
+        |id: &str| config.is_some_and(|config| config.config_options.iter().any(|o| o.id == id));
+    let (mut backend, mut others) = (None, Vec::new());
+    for (id, value) in picks.iter().filter(|(id, _)| known(id)) {
+        if id == "provider" {
+            backend = Some(value.clone());
+        } else {
+            others.push((id.clone(), value.clone()));
+        }
+    }
+    (backend, others)
+}
+
 /// A readable name for a model id that has no label.
 pub(super) fn model_label(id: &str) -> String {
     if id == "default" {
@@ -1535,5 +1569,61 @@ mod tests {
         );
         assert_eq!(image_mime(std::path::Path::new("x.svg")), None);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The ids and categories the Codex, Claude, Fx and Kiro adapters report.
+    #[test]
+    fn speed_reasoning_and_backend_options_are_offered_in_t3_words() {
+        for (id, category) in [
+            ("reasoning_effort", Some("thought_level")),
+            ("fast-mode", Some("speed")),
+            ("fast", Some("speed")),
+            ("ultracode", Some("model_config")),
+            ("effortLevel", None),
+            ("provider", None),
+            ("ultrafast", None),
+        ] {
+            assert!(is_tuning_option(id, category), "{id}");
+        }
+        assert!(!is_tuning_option("mode", Some("mode")));
+        assert!(!is_tuning_option("model", Some("model")));
+
+        let spec = |id: &str| {
+            in_t3_words(OptionSpec {
+                id: id.into(),
+                label: "Reasoning effort".into(),
+                current: "xhigh".into(),
+                values: vec![
+                    ("xhigh".into(), "Xhigh".into()),
+                    ("persistent".into(), "Persistent".into()),
+                ],
+            })
+        };
+        let codex = spec("reasoning_effort");
+        assert_eq!(codex.label, "Reasoning");
+        assert_eq!(codex.values[0].1, "Extra High");
+        assert_eq!(codex.values[1].1, "Persistent");
+        assert_eq!(spec("agent").label, "Reasoning effort");
+    }
+
+    #[test]
+    fn the_backend_is_picked_before_the_other_options() {
+        let option = |id: &str| ConfigOption {
+            id: id.into(),
+            name: id.into(),
+            category: None,
+            current_value: String::new(),
+            options: Vec::new(),
+        };
+        let config = SessionConfig {
+            config_options: vec![option("provider"), option("effort")],
+            ..SessionConfig::default()
+        };
+        let picks = [("provider", "grok"), ("effort", "high"), ("variant", "max")]
+            .map(|(id, value)| (id.to_owned(), value.to_owned()));
+        let (backend, others) = picked_options(&picks, Some(&config));
+        assert_eq!(backend.as_deref(), Some("grok"));
+        assert_eq!(others, [("effort".to_owned(), "high".to_owned())]);
+        assert_eq!(picked_options(&picks, None), (None, Vec::new()));
     }
 }
