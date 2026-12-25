@@ -219,6 +219,8 @@ pub struct VoiceSettings {
     pub words: Vec<CustomWord>,
     /// By project id; these win over `words`.
     pub project_words: BTreeMap<String, Vec<CustomWord>>,
+    /// Attach the recording instead, for an agent that takes audio.
+    pub raw_audio: bool,
     pub remove_fillers: bool,
     pub silence_filtering: bool,
     pub cleanup: bool,
@@ -244,6 +246,7 @@ impl Default for VoiceSettings {
             translate: false,
             words: Vec::new(),
             project_words: BTreeMap::new(),
+            raw_audio: false,
             remove_fillers: true,
             silence_filtering: true,
             cleanup: false,

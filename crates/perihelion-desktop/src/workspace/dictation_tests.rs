@@ -38,7 +38,7 @@ fn setup(cx: &mut TestAppContext, destination: Option<Destination>) -> Setup {
     Setup {
         owner,
         window,
-        ids: ids.into(),
+        ids,
         fake,
         _dirs: Box::new(dirs),
     }
@@ -178,4 +178,14 @@ fn off_hides_the_button_and_ignores_the_shortcut(cx: &mut TestAppContext) {
     .unwrap();
     cx.run_until_parked();
     assert!(t.fake.0.lock().unwrap().opened.is_empty());
+}
+
+#[test]
+fn a_recording_is_written_only_to_be_attached() {
+    let path = write_recording(&[1, 2, 3]).unwrap();
+    assert_eq!(
+        std::fs::read(&path).unwrap(),
+        perihelion_engine::wav(&[1, 2, 3])
+    );
+    std::fs::remove_file(path).unwrap();
 }

@@ -293,6 +293,15 @@ impl SettingsView {
         );
         vec![
             setting_row(look, "Transcribe with", Some(note), destination),
+            self.switch_row(
+                look,
+                "voice-raw-audio",
+                "Raw audio",
+                "Attach a recording instead of transcribing it when the model supports audio.",
+                voice.raw_audio,
+                |s, v| s.voice.raw_audio = v,
+                cx,
+            ),
             setting_row(
                 look,
                 "Dictation shortcut",

@@ -8,7 +8,7 @@ use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::spinner::Spinner;
 use perihelion_engine::{
     Access, Capture, Destination, DraftAround, MAX_RECORDING_SAMPLES, SAMPLE_RATE, VoiceHost,
-    pick_microphone, spaced,
+    pick_microphone, spaced, wav,
 };
 
 use super::*;
@@ -38,6 +38,8 @@ struct Session {
     pressed: Option<Instant>,
     /// The user pressed Send while recording.
     send: bool,
+    /// The recording is attached as it is, not transcribed.
+    raw: bool,
     _escape: Subscription,
 }
 
@@ -58,10 +60,20 @@ enum Opened {
     Failed(String),
 }
 
-/// Asks for what `destination` needs and starts recording. Blocks.
+/// Writes a recording where pasted files are kept, so it can be attached.
+fn write_recording(samples: &[i16]) -> std::io::Result<PathBuf> {
+    let dir = crate::attachment_preview::pasted_root().join(ItemId::generate().to_string());
+    std::fs::create_dir_all(&dir)?;
+    let path = dir.join("recording.wav");
+    std::fs::write(&path, wav(samples))?;
+    Ok(path)
+}
+
+/// Asks for what `destination` needs and starts recording. Blocks. Nothing is
+/// transcribed without one.
 fn open(
     host: &dyn VoiceHost,
-    destination: Destination,
+    destination: Option<Destination>,
     priority: &[perihelion_engine::Microphone],
 ) -> Opened {
     match host.microphone_access() {
@@ -71,7 +83,7 @@ fn open(
         }
         Access::Unavailable(why) => return Opened::Failed(why),
     }
-    if destination == Destination::Mac {
+    if destination == Some(Destination::Mac) {
         match host.speech_access() {
             Access::Granted => {}
             Access::Denied => {
@@ -118,10 +130,23 @@ impl Workspace {
             return;
         }
         match self.settings.voice.destination {
+            _ if self.records_raw() => self.start_dictation(None, by_key, window, cx),
             None => self.open_voice_settings(window, cx),
             Some(Destination::Off) => {}
-            Some(destination) => self.start_dictation(destination, by_key, window, cx),
+            destination => self.start_dictation(destination, by_key, window, cx),
         }
+    }
+
+    /// Whether a press records audio for the chat's running agent.
+    // shortcut: only a connected agent says it takes audio, so a new chat's
+    // first recording is dictated.
+    fn records_raw(&self) -> bool {
+        let Some(open) = &self.open else { return false };
+        self.settings.voice.raw_audio
+            && self
+                .live
+                .values()
+                .any(|live| live.thread_id == open.thread.id && live.connection.supports_audio())
     }
 
     fn open_voice_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -135,7 +160,7 @@ impl Workspace {
 
     fn start_dictation(
         &mut self,
-        destination: Destination,
+        destination: Option<Destination>,
         by_key: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -167,6 +192,7 @@ impl Workspace {
             phase: Phase::Starting,
             pressed: by_key.then(Instant::now),
             send: false,
+            raw: destination.is_none(),
             _escape: escape,
         });
         self.composer
@@ -259,10 +285,13 @@ impl Workspace {
         samples.truncate(MAX_RECORDING_SAMPLES);
         // Dropping the capture here releases the microphone.
         session.phase = Phase::Transcribing;
-        let (id, project) = (session.id, session.project.clone());
+        let (id, project, raw) = (session.id, session.project.clone(), session.raw);
         cx.notify();
         if samples.is_empty() {
             return self.end_dictation_quietly("No speech heard.", cx);
+        }
+        if raw {
+            return self.attach_recording(id, samples, window, cx);
         }
         let engine = self.engine.clone();
         let host = voice::devices(cx);
@@ -286,6 +315,44 @@ impl Workspace {
                         this.fail("Couldn't transcribe the recording", error);
                     }
                 }
+            });
+        })
+        .detach();
+    }
+
+    fn attach_recording(
+        &mut self,
+        id: u64,
+        samples: Vec<i16>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        cx.spawn_in(window, async move |this, cx| {
+            let written = cx
+                .background_spawn(async move { write_recording(&samples) })
+                .await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                let Some(session) = this.dictation.session.take_if(|s| s.id == id) else {
+                    // Discarded while it was written.
+                    if let Ok(path) = written {
+                        let _ = std::fs::remove_file(path);
+                    }
+                    return;
+                };
+                let open = this.open.as_ref().filter(|o| o.thread.id == session.thread);
+                let Some(workdir) = open.map(|o| o.workdir.clone()) else {
+                    return;
+                };
+                match written {
+                    Ok(path) => {
+                        this.attach_to_draft(&session.thread, &[path], &workdir, true, cx);
+                        if session.send {
+                            this.send(window, cx);
+                        }
+                    }
+                    Err(error) => this.fail("Couldn't attach the recording", error),
+                }
+                cx.notify();
             });
         })
         .detach();
@@ -423,7 +490,8 @@ impl Workspace {
 
     /// The controls beside Send.
     pub(super) fn render_dictation(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        if self.settings.voice.destination == Some(Destination::Off) {
+        let off = self.settings.voice.destination == Some(Destination::Off);
+        if off && !self.settings.voice.raw_audio {
             return None;
         }
         let row = h_flex()
@@ -494,7 +562,13 @@ impl Workspace {
             }
             Some(Phase::Transcribing) => row
                 .child(Spinner::new())
-                .child(note("Transcribing…".to_owned()))
+                .child(note(
+                    if self.dictation.session.as_ref().is_some_and(|s| s.raw) {
+                        "Attaching…".to_owned()
+                    } else {
+                        "Transcribing…".to_owned()
+                    },
+                ))
                 .child(discard()),
             Some(Phase::Cleaning(_)) => row
                 .child(Spinner::new())

@@ -425,7 +425,7 @@ impl Group {
                 "Chat column width (px)",
             ],
             Self::Background => &["Background image"],
-            Self::Transcription => &["Transcribe with", "Dictation shortcut"],
+            Self::Transcription => &["Transcribe with", "Raw audio", "Dictation shortcut"],
             Self::SpeechServices => &[
                 "OpenAI",
                 "OpenRouter",
@@ -735,6 +735,10 @@ impl Group {
                 if current.voice.shortcut != default.voice.shortcut {
                     current.voice.shortcut = default.voice.shortcut;
                     labels.push("Dictation shortcut");
+                }
+                if current.voice.raw_audio != default.voice.raw_audio {
+                    current.voice.raw_audio = default.voice.raw_audio;
+                    labels.push("Raw audio");
                 }
             }
             Self::Recognition => {

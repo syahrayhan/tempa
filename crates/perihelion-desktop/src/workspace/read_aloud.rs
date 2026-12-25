@@ -273,7 +273,7 @@ mod tests {
         };
         let speaking = || fake.0.lock().unwrap().speaking;
         let read = |cx: &mut TestAppContext| {
-            cx.update_window(window.into(), |_, w, app| {
+            cx.update_window(window, |_, w, app| {
                 owner.update(app, |view, cx| {
                     view.open_thread(&ids[0], w, cx);
                     view.read_reply(&reply, w, cx);
@@ -285,20 +285,20 @@ mod tests {
         read(cx);
         assert_eq!(speaking(), 1);
         assert_eq!(fake.0.lock().unwrap().spoken, ["Done now."]);
-        cx.update_window(window.into(), |_, w, app| {
+        cx.update_window(window, |_, w, app| {
             w.click("read-aloud-speed", app);
             assert_eq!(owner.read(app).settings.voice.read_speed, 125);
         })
         .unwrap();
         assert_eq!(speaking(), 1, "the old voice was dropped");
-        cx.update_window(window.into(), |_, w, app| {
+        cx.update_window(window, |_, w, app| {
             w.render_frame(app);
             w.click("read-aloud-stop", app);
         })
         .unwrap();
         assert_eq!(speaking(), 0);
         read(cx);
-        cx.update_window(window.into(), |_, w, app| {
+        cx.update_window(window, |_, w, app| {
             owner.update(app, |view, cx| view.open_thread(&ids[1], w, cx));
         })
         .unwrap();
