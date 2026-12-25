@@ -3,7 +3,7 @@
 
 use std::path::Path;
 
-use perihelion_core::{ItemKind, Thread, ThreadId, TimestampMs};
+use perihelion_core::{Thread, ThreadId, TimestampMs};
 use perihelion_git::{ItemRef, PrState, PullRequestInfo};
 
 use crate::engine::Engine;
@@ -85,13 +85,8 @@ impl Engine {
 
     /// When the user last asked something of `thread`, or made it.
     pub(crate) fn spoken_at(&self, thread: &Thread) -> Result<TimestampMs> {
-        Ok(self
-            .store()
-            .list_items(&thread.id)?
-            .iter()
-            .filter(|item| item.kind == ItemKind::UserMessage)
-            .map(|item| item.created_at)
-            .fold(thread.created_at, TimestampMs::max))
+        let last = self.store().last_user_message_at(&thread.id)?;
+        Ok(last.unwrap_or_default().max(thread.created_at))
     }
 
     /// The latest merged or closed pull request that may settle `thread_id`
@@ -296,7 +291,7 @@ mod tests {
                 run_id: None,
                 run_ordinal: 0,
                 session_id: None,
-                kind: ItemKind::UserMessage,
+                kind: perihelion_core::ItemKind::UserMessage,
                 text: "one more thing".into(),
                 detail: None,
                 status: ItemStatus::Completed,
@@ -376,7 +371,7 @@ mod tests {
         assert!(!engine.has_pull_request(&one));
         engine.auto_link(&one, url, "One");
         assert!(engine.has_pull_request(&one) && !engine.has_pull_request(&two));
-        // Behind the engine's back: the store is not asked again.
+        // Behind the engine's back: the links are not read again.
         engine
             .store()
             .delete_setting(&crate::linked::link_key(&one))
@@ -386,5 +381,29 @@ mod tests {
         assert!(!engine.has_pull_request(&one) && engine.has_pull_request(&two));
         engine.unlink_item(&two, url).unwrap();
         assert!(!engine.has_pull_request(&two));
+    }
+
+    /// The pull request tool of an agent runs in a process of its own.
+    #[test]
+    fn a_pull_request_another_process_links_is_seen_at_once() {
+        let repo = tempfile::tempdir().unwrap();
+        let data = tempfile::tempdir().unwrap();
+        let db = data.path().join("test.db");
+        let app = Engine::on_file(data.path(), &db).unwrap();
+        let project = app.add_project(repo.path()).unwrap();
+        let chat = app
+            .create_thread(&project.id, "Chat", Isolation::ProjectRoot)
+            .unwrap()
+            .id;
+        let settings = AppSettings {
+            settle_keep_pr: true,
+            auto_settle_days: 7,
+            ..Default::default()
+        };
+        assert_eq!(app.quiet_days(&settings, &chat), 7);
+        let tool = Engine::on_file(data.path(), &db).unwrap();
+        tool.auto_link(&chat, "https://github.com/o/r/pull/1", "One");
+        assert!(app.has_pull_request(&chat));
+        assert_eq!(app.quiet_days(&settings, &chat), 0);
     }
 }

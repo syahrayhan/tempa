@@ -17,6 +17,7 @@ fn pushes_are_told_from_other_commands() {
         "glab mr new",
         "env git push",
         "env -u A B=1 /usr/bin/git -C b push",
+        "sudo git push",
     ] {
         assert!(asks_to_push(yes), "{yes}");
     }
@@ -29,6 +30,8 @@ fn pushes_are_told_from_other_commands() {
         "gh -R o/r pr view",
         "gh issue create",
         "env git status",
+        // Runs no hook.
+        "git push --no-verify",
     ] {
         assert!(!asks_to_push(no), "{no}");
     }

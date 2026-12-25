@@ -87,8 +87,9 @@ impl Workspace {
 
     /// Fast-forwards `root` unless a git step, a turn, a script or a terminal
     /// is at work in its checkout.
-    // shortcut: a turn that starts while the merge runs is not held back; a
-    // claim that a starting turn waits for, when the app has one.
+    // shortcut: a turn that starts after the claim, while git looks at the checkout and
+    // merges, is not held back; git then refuses to overwrite its edits. A claim that a
+    // starting turn waits for, when the app has one.
     pub(super) async fn pull_root(
         this: &WeakEntity<Self>,
         engine: &Engine,

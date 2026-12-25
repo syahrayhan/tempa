@@ -158,7 +158,7 @@ impl Engine {
         Ok(())
     }
 
-    fn pull_chats(&self) -> MutexGuard<'_, Option<HashSet<String>>> {
+    fn pull_chats(&self) -> MutexGuard<'_, Option<(i64, HashSet<String>)>> {
         self.inner
             .pull_chats
             .lock()
@@ -166,10 +166,15 @@ impl Engine {
     }
 
     /// Whether a pull request is linked to `thread_id`. The sidebar asks for
-    /// every chat on each draw, so all are read at once and kept.
+    /// every chat on each draw, so all are read at once and kept until this process
+    /// saves a link or another one, such as an agent's tools, writes anything.
     pub fn has_pull_request(&self, thread_id: &ThreadId) -> bool {
+        let version = self.inner.store.changes_elsewhere().unwrap_or_default();
         let mut chats = self.pull_chats();
-        if chats.is_none() {
+        if chats
+            .as_ref()
+            .is_none_or(|(read_at, _)| *read_at != version)
+        {
             let rows = match self.inner.store.settings_with_prefix(LINK_PREFIX) {
                 Ok(rows) => rows,
                 Err(error) => {
@@ -182,11 +187,11 @@ impl Engine {
                 let pull = record.items.iter().any(|item| !item.issue);
                 pull.then(|| key[LINK_PREFIX.len()..].to_owned())
             });
-            *chats = Some(with_pull.collect());
+            *chats = Some((version, with_pull.collect()));
         }
         chats
             .as_ref()
-            .is_some_and(|chats| chats.contains(thread_id.as_str()))
+            .is_some_and(|(_, chats)| chats.contains(thread_id.as_str()))
     }
 
     /// The pull requests and issues linked to `thread_id`, oldest link first.

@@ -57,7 +57,7 @@ pub(crate) struct Inner {
     /// Watches on linked pull requests; in memory, so quitting ends them.
     pub(crate) watches: Mutex<crate::watch::Watches>,
     /// The chats with a linked pull request, read once until a link changes.
-    pub(crate) pull_chats: Mutex<Option<HashSet<String>>>,
+    pub(crate) pull_chats: Mutex<Option<(i64, HashSet<String>)>>,
     /// Made on first use: helper processes must not touch the device hub.
     pub(crate) devices: OnceLock<Arc<crate::Devices>>,
     /// The app's end of the bridge to the browser tools, while the app runs.

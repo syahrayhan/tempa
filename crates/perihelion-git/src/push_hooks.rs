@@ -8,14 +8,19 @@ use crate::git::Git;
 /// Characters of a name from the repository that are shown.
 const SHOWN_CHARS: usize = 120;
 
-/// Whether the shell command pushes, or opens a pull request (which pushes).
+/// Whether the shell command pushes, or opens a pull request (which pushes), with the
+/// repository's hooks.
+// shortcut: a push inside another shell's `-c "…"` is not seen; parse the quotes if agents do that.
 pub fn asks_to_push(command: &str) -> bool {
     command.split([';', '&', '|', '\n', '(', ')']).any(|part| {
         let mut words = part
             .split_whitespace()
             .map(|word| word.trim_matches(['`', '"', '\'']))
             // `NAME=value git push`.
-            .skip_while(|word| word.contains('=') && !word.starts_with('-'));
+            .skip_while(|word| {
+                (word.contains('=') && !word.starts_with('-'))
+                    || matches!(*word, "sudo" | "command" | "exec" | "time")
+            });
         let mut program = words.next().and_then(program_name);
         // `env -u X NAME=value git push`.
         if program == Some("env") {
@@ -37,7 +42,10 @@ pub fn asks_to_push(command: &str) -> bool {
                             words.next();
                         }
                         flag if flag.starts_with('-') => {}
-                        subcommand => return subcommand == "push",
+                        subcommand => {
+                            return subcommand == "push"
+                                && !words.any(|word| word == "--no-verify");
+                        }
                     }
                 }
                 false
