@@ -809,15 +809,17 @@ impl Engine {
         choice: &AgentChoice,
         workdir: &Path,
     ) -> Result<(AgentConnection, Receiver<AgentEvent>)> {
-        self.connect_with(choice, workdir, ClientOptions::default())
+        self.connect_with(choice, workdir, ClientOptions::default(), None)
     }
 
-    /// [`Engine::connect`] with the given client capabilities.
+    /// [`Engine::connect`] with the given client capabilities, for `chat` when
+    /// the agent works on one of its own.
     pub(crate) fn connect_with(
         &self,
         choice: &AgentChoice,
         workdir: &Path,
         options: ClientOptions,
+        chat: Option<&ThreadId>,
     ) -> Result<(AgentConnection, Receiver<AgentEvent>)> {
         use crate::diagnostics::{Operation, Outcome};
         let watch = self.diagnostic_start();
@@ -837,6 +839,9 @@ impl Engine {
             let mut launch = self.validated_account_launch(choice)?;
             // Added here so secret values never sit in an `AgentChoice`.
             self.apply_provider_env(choice, &mut launch)?;
+            if let Some(chat) = chat {
+                self.offer_claude_in_chrome(chat, &mut launch, &|name| std::env::var(name).ok());
+            }
             if options.asks_first {
                 crate::opencode_rules::make_opencode_ask(&mut launch, workdir)?;
             }
