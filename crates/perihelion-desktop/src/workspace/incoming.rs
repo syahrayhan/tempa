@@ -20,6 +20,8 @@ pub(super) fn is_web_page(link: &str) -> bool {
 pub enum Incoming {
     /// A `perihelion://` link, or a web link opened by another app.
     Link(String),
+    /// A web page on this machine opened with the app, as [`opened_page`] gives it.
+    Page(String),
     /// From a second start or the command line; it waits for an answer.
     Call(AppCall),
     /// `perihelion app` started this app for the folder.
@@ -32,21 +34,43 @@ pub enum Incoming {
 #[derive(Default)]
 struct Inbox {
     pending: Vec<Incoming>,
+    /// A window is on its way, so nothing asks for another.
+    opening: bool,
     window: Option<(AnyWindowHandle, WeakEntity<Workspace>)>,
 }
 
 impl Global for Inbox {}
 
-/// Hands `what` to the app's window, or keeps it until there is one.
-pub fn receive(what: Incoming, cx: &mut App) {
-    cx.default_global::<Inbox>().pending.push(what);
+/// Called when the app starts to open its window.
+pub fn opening_window(cx: &mut App) {
+    cx.default_global::<Inbox>().opening = true;
+}
+
+/// Called when that window could not be opened: what comes in next asks for another.
+pub fn opening_failed(cx: &mut App) {
+    cx.default_global::<Inbox>().opening = false;
+}
+
+/// Hands `what` to the app's window, or keeps it until there is one. True when there is
+/// none, neither here nor on its way: the caller opens one.
+pub fn receive(what: Incoming, cx: &mut App) -> bool {
+    let none = cx.windows().is_empty();
+    let inbox = cx.default_global::<Inbox>();
+    // The browser shows one page, so a later one takes an earlier one's place.
+    if matches!(what, Incoming::Page(_)) {
+        (inbox.pending).retain(|earlier| !matches!(earlier, Incoming::Page(_)));
+    }
+    inbox.pending.push(what);
+    let wanted = none && !inbox.opening;
     cx.defer(flush);
+    wanted
 }
 
 /// `view`'s window takes what comes in from now on.
 pub fn take_incoming(window: AnyWindowHandle, view: &Entity<Workspace>, cx: &mut App) {
-    cx.default_global::<Inbox>().window = Some((window, view.downgrade()));
-    // The window is still being built.
+    let inbox = cx.default_global::<Inbox>();
+    inbox.opening = false;
+    inbox.window = Some((window, view.downgrade()));
     cx.defer(flush);
 }
 
@@ -81,6 +105,7 @@ impl Workspace {
         match what {
             Incoming::Link(link) if is_web_page(&link) => self.open_outside_page(link, window, cx),
             Incoming::Link(link) => self.open_deep_link(&link, window, cx),
+            Incoming::Page(page) => self.show_page(page, window, cx),
             Incoming::Call(call) if matches!(call.command, AppCommand::Mcp { .. }) => {
                 self.take_outside_call(call, window, cx);
             }
@@ -651,6 +676,24 @@ mod tests {
             assert!(view.asking_to_add.upgrade().is_none());
             let notice = view.notice.clone().unwrap_or_default();
             assert!(notice.contains("There is no folder"), "{notice}");
+        });
+    }
+
+    #[gpui_kit::test]
+    fn what_comes_without_a_window_asks_for_one(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            let page = |name: &str| Incoming::Page(format!("file:///{name}.html"));
+            assert!(receive(page("a"), cx));
+            opening_window(cx);
+            assert!(!receive(Incoming::Link("perihelion://new".into()), cx));
+            assert!(!receive(page("b"), cx));
+            let pending = &cx.global::<Inbox>().pending;
+            assert!(matches!(
+                pending.as_slice(),
+                [Incoming::Link(_), Incoming::Page(page)] if page == "file:///b.html"
+            ));
+            opening_failed(cx);
+            assert!(receive(page("c"), cx));
         });
     }
 }

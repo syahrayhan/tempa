@@ -5,13 +5,11 @@ use std::io::IsTerminal as _;
 use std::path::{Path, PathBuf};
 
 use gpui_kit::component::{ThemeMode, TitleBar};
-use gpui_kit::{
-    App, AppContext as _, TaskExt as _, TitlebarOptions, WindowBounds, WindowOptions, px, size,
-};
+use gpui_kit::{App, AppContext as _, TitlebarOptions, WindowOptions, px, size};
 use perihelion_desktop::workspace::{self, Workspace};
 use perihelion_engine::{AppCall, AppCallError, AppClaim, AppCommand, Engine};
 
-use perihelion_desktop::motion_preference;
+use perihelion_desktop::{motion_preference, window_place};
 
 /// The folders [`default_data_dir`] chooses from: today's, and the one from when the app was
 /// called Tempa.
@@ -249,9 +247,13 @@ fn main() {
     };
 
     let app = gpui_kit::application().with_assets(gpui_kit::assets::AllAssets);
-    // Links arrive before there is a window, so they wait in a channel.
+    // What the system asks the app to open comes before there is a window, so it waits in a
+    // channel: links, and web pages dropped on the Dock icon or chosen with "Open With".
     let (links, opened) = async_channel::unbounded();
     app.on_open_urls(move |urls| {
+        if let Some(page) = workspace::opened_page(&urls) {
+            let _ = links.try_send(workspace::Incoming::Page(page));
+        }
         for url in urls {
             // Web links come when Perihelion is the default browser, which it can
             // be where it has a browser of its own.
@@ -306,6 +308,7 @@ fn main() {
             settings.mono_font_size,
             cx,
         );
+        perihelion_desktop::zoom::install(&engine, cx);
         open_main_window(engine.clone(), data_dir.clone(), cx);
         cx.spawn({
             let (engine, data_dir) = (engine.clone(), data_dir.clone());
@@ -335,10 +338,9 @@ fn main() {
 
 /// Hands `what` to the window, which is opened again when it was closed.
 fn deliver(what: workspace::Incoming, engine: &Engine, data_dir: &std::path::Path, cx: &mut App) {
-    if cx.windows().is_empty() {
+    if workspace::receive(what, cx) {
         open_main_window(engine.clone(), data_dir.to_path_buf(), cx);
     }
-    workspace::receive(what, cx);
 }
 
 /// Answers one command of the `perihelion` command line or a second start.
@@ -373,9 +375,13 @@ async fn answer(
 
 /// Opens Perihelion's window and brings the app to the front.
 fn open_main_window(engine: Engine, data_dir: PathBuf, cx: &mut App) {
+    workspace::opening_window(cx);
+    let (display_id, window_bounds) = window_place::restore(&engine, cx);
+    let (width, height) = window_place::SMALLEST;
     let options = WindowOptions {
-        window_bounds: Some(WindowBounds::centered(None, size(px(1240.), px(800.)), cx)),
-        window_min_size: Some(size(px(820.), px(520.))),
+        window_bounds: Some(window_bounds),
+        display_id,
+        window_min_size: Some(size(px(width), px(height))),
         app_id: Some("io.github.syahrayhan.perihelion".into()),
         titlebar: Some(TitlebarOptions {
             traffic_light_position: Some(workspace::traffic_light_position()),
@@ -383,12 +389,23 @@ fn open_main_window(engine: Engine, data_dir: PathBuf, cx: &mut App) {
         }),
         ..TitleBar::window_options()
     };
-    gpui_kit::open_window(options, cx, move |window, cx| {
-        let view = cx.new(|cx| Workspace::at_home(engine, data_dir, window, cx));
-        workspace::take_incoming(window.window_handle(), &view, cx);
-        view
+    let opening = gpui_kit::open_window(options, cx, move |window, cx| {
+        cx.new(|cx| {
+            window_place::keep(engine.clone(), window, cx);
+            Workspace::at_home(engine, data_dir, window, cx)
+        })
+    });
+    cx.spawn(async move |cx| {
+        let opened = opening.await;
+        cx.update(|cx| match opened {
+            Ok((window, view)) => workspace::take_incoming(window, &view, cx),
+            Err(error) => {
+                log::error!("couldn't open the window: {error:#}");
+                workspace::opening_failed(cx);
+            }
+        });
     })
-    .detach_and_log_err(cx);
+    .detach();
     cx.activate(true);
 }
 

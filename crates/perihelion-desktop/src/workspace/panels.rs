@@ -736,6 +736,9 @@ impl Workspace {
     /// read them on every render.
     pub(super) fn apply_settings(&mut self, settings: AppSettings, cx: &mut Context<Self>) {
         self.apply_device_settings(&settings, cx);
+        if !settings.desktop_notifications {
+            crate::dock_badge::clear(cx);
+        }
         let recover_changed =
             self.settings.recover_composer_drafts != settings.recover_composer_drafts;
         if self.settings.keybindings != settings.keybindings {

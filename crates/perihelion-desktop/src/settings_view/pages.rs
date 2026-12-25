@@ -510,8 +510,8 @@ impl SettingsView {
             self.switch_row(
                 &look,
                 "open-changes-proactively",
-                "Open the changes panel proactively",
-                "Open Changes after a turn that edits at least 3 files or 50 lines.",
+                "Open pull requests and changes panels proactively",
+                "Open linked pull requests first. Otherwise, open Changes for edits to at least 3 files or 50 lines.",
                 s.open_changes_proactively,
                 |s, v| s.open_changes_proactively = v,
                 cx,

@@ -445,6 +445,34 @@ mod tests {
     }
 
     #[gpui_kit::test]
+    fn enter_in_the_link_dialog_links_what_was_typed(cx: &mut TestAppContext) {
+        use gpui_kit::{component::WindowExt as _, test::TestWindowExt as _};
+        let (owner, window, ids, _dirs) = window_with_chats(cx, &["One"]);
+        cx.update_window(window, |_, window, app| {
+            owner.update(app, |view, cx| {
+                view.open_link_dialog(ids[0].clone(), window, cx)
+            });
+            window.render_frame(app);
+        })
+        .unwrap();
+        for key in ["7", "enter"] {
+            cx.update_window(window, |_, window, app| {
+                window.render_frame(app);
+                window.press(key, app);
+            })
+            .unwrap();
+            cx.run_until_parked();
+        }
+        cx.update_window(window, |_, window, app| {
+            assert!(!window.has_active_dialog(app));
+            // The folder has no remote, so the link is refused, but it was asked for.
+            let notice = owner.read(app).notice.clone().unwrap_or_default();
+            assert!(notice.contains("link it"), "{notice}");
+        })
+        .unwrap();
+    }
+
+    #[gpui_kit::test]
     fn a_pasted_tracker_address_links_and_opens_on_the_issues_page(cx: &mut TestAppContext) {
         let (owner, window, ids, _dirs) = window_with_chats(cx, &["One"]);
         // A connected account without its key: nothing is asked of Jira.

@@ -799,6 +799,15 @@ impl Workspace {
 
     pub(super) fn render_full_visual(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let full = self.visuals.full.as_ref()?;
+        // The frame grows with the window's zoom; the page's own content must follow.
+        if let Some(page) = &full.page {
+            let (view, zoom) = (page.view.read(cx), f64::from(crate::zoom::factor()));
+            if view.zoom() != zoom
+                && let Err(error) = view.set_zoom(zoom)
+            {
+                log::warn!("zooming a visual's web view: {error}");
+            }
+        }
         let palette = theme::palette(cx);
         let (item, title) = (full.item.clone(), full.title.clone());
         let header = h_flex()

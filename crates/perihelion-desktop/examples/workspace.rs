@@ -344,6 +344,7 @@ fn main() {
         workspace::init_with_settings(&settings, cx);
         theme::apply_settings(&settings, &themes, mode, None, cx);
         theme::apply_typography(settings.font_size, settings.mono_font_size, cx);
+        perihelion_desktop::zoom::install(&engine, cx);
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::centered(None, size(px(1440.), px(900.)), cx)),
             titlebar: Some(TitlebarOptions {
