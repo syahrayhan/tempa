@@ -2,6 +2,8 @@
 //! worktree and the Run button's script, each on its own terminal tab.
 
 use super::*;
+use gpui_kit::base::TestSupportExt as _;
+use gpui_kit::canvas;
 use perihelion_engine::WorktreeScripts;
 
 use crate::terminal_view::TerminalExited;
@@ -10,6 +12,15 @@ use crate::terminal_view::TerminalExited;
 const SETUP_TAB: &str = "Setup";
 /// Tab name of the run script's terminal.
 const RUN_TAB: &str = "Run";
+
+/// How much of the commands on the approval card has been on screen.
+#[derive(Default)]
+pub(super) struct ScriptsRead {
+    /// The fingerprint whose commands' end has been seen.
+    seen: Option<String>,
+    /// Lines below what shows now.
+    more: usize,
+}
 
 impl Workspace {
     /// Reads the open thread's scripts and their environment off the UI
@@ -172,21 +183,41 @@ impl Workspace {
             return None;
         }
         let palette = theme::palette(cx);
-        let listed = listed_scripts(scripts);
-        // Allowing a layout is allowing these exact strings, so they show whole.
-        let listed = if scripts.layout.is_some() {
-            div()
-                .id("scripts-listed")
-                .max_h(px(160.))
-                .overflow_y_scroll()
-                .child(v_flex().children(listed))
-                .into_any_element()
-        } else {
-            div()
-                .truncate()
-                .child(listed.join("  ·  "))
-                .into_any_element()
-        };
+        let read = self.scripts_read.seen.as_ref() == Some(&scripts.fingerprint);
+        let more = self.scripts_read.more;
+        // Allowing is allowing these exact strings, so they show whole, and
+        // the end has to have been on screen.
+        let (entity, fingerprint) = (cx.entity(), scripts.fingerprint.clone());
+        let end = canvas(
+            move |end, window, cx| {
+                let below = end.bottom() - window.content_mask().bounds.bottom();
+                let below = f32::from(below - px(1.)) / f32::from(window.line_height());
+                let more = below.ceil().max(0.) as usize;
+                window.defer(cx, move |_, cx| {
+                    entity.update(cx, |this, cx| this.scripts_shown(fingerprint, more, cx));
+                });
+            },
+            |_, _, _, _| {},
+        );
+        let listed = v_flex()
+            .child(
+                div()
+                    .id("scripts-listed")
+                    .test_support()
+                    .max_h(px(160.))
+                    .overflow_y_scroll()
+                    .child(
+                        v_flex()
+                            .children(listed_scripts(scripts))
+                            .child(end.w_full().h(px(1.))),
+                    ),
+            )
+            .when(more > 0, |this| {
+                this.child(div().id("scripts-more").test_support().child(format!(
+                    "{more} more {} below",
+                    if more == 1 { "line" } else { "lines" }
+                )))
+            });
         let title = format!(
             "{} wants to run scripts by itself. Allow them?",
             scripts.file
@@ -218,6 +249,10 @@ impl Workspace {
                         .ghost()
                         .xsmall()
                         .label("Allow")
+                        .disabled(!read)
+                        .when(!read, |this| {
+                            this.tooltip("Scroll to the end of the commands first")
+                        })
                         .on_click(cx.listener(|this, _, window, cx| {
                             this.allow_project_scripts(window, cx)
                         })),
@@ -236,6 +271,19 @@ impl Workspace {
                 )
                 .into_any_element(),
         )
+    }
+
+    /// The approval card was drawn with `more` lines still below.
+    fn scripts_shown(&mut self, fingerprint: String, more: usize, cx: &mut Context<Self>) {
+        let read = &mut self.scripts_read;
+        let newly = more == 0 && read.seen.as_ref() != Some(&fingerprint);
+        if newly {
+            read.seen = Some(fingerprint);
+        }
+        if newly || read.more != more {
+            read.more = more;
+            cx.notify();
+        }
     }
 
     /// The Run button: starts the run script on the "Run" tab, or stops it
@@ -323,7 +371,7 @@ impl Workspace {
     }
 }
 
-/// What the card asks to allow, one `name: command` each.
+/// What the card asks to allow, `name: command` each, one row a line.
 fn listed_scripts(scripts: &WorktreeScripts) -> Vec<String> {
     let layout = scripts.layout.as_ref();
     [
@@ -339,6 +387,134 @@ fn listed_scripts(scripts: &WorktreeScripts) -> Vec<String> {
         ),
     ]
     .into_iter()
-    .filter_map(|(name, script)| Some(format!("{name}: {}", script?)))
+    .filter_map(|(name, script)| Some(rows(&format!("{name}: {}", script?))))
+    .flatten()
     .collect()
+}
+
+/// The lines of a command as they show: nothing hides in it. Blank lines and
+/// long runs of blanks are counted, and whatever is not printable ASCII, which
+/// could look like other text or reorder it, is written as an escape.
+fn rows(command: &str) -> Vec<String> {
+    const WIDEST: usize = 16;
+    let mut rows = Vec::new();
+    let mut blank = 0;
+    for line in command.split('\n') {
+        if line.chars().all(|c| matches!(c, ' ' | '\t')) {
+            blank += 1;
+            continue;
+        }
+        match blank {
+            0 => {}
+            1 => rows.push(" ".to_owned()),
+            many => rows.push(format!("({many} blank lines)")),
+        }
+        blank = 0;
+        let mut row = String::new();
+        let mut spaces = 0;
+        for c in line.chars().map(Some).chain([None]) {
+            match c {
+                Some(' ') => spaces += 1,
+                Some('\t') => spaces += 4,
+                _ => {
+                    if spaces > WIDEST {
+                        row.push_str(&format!("({spaces} blanks)"));
+                    } else {
+                        row.extend(std::iter::repeat_n(' ', spaces));
+                    }
+                    spaces = 0;
+                    match c {
+                        Some(c @ '!'..='~') => row.push(c),
+                        Some(c) => row.extend(c.escape_default()),
+                        None => {}
+                    }
+                }
+            }
+        }
+        rows.push(row);
+    }
+    if blank > 1 {
+        rows.push(format!("({blank} blank lines)"));
+    }
+    rows
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui_kit::{
+        ScrollDelta, TestAppContext, base::Root, point, size, test::TestWindowExt as _,
+    };
+
+    #[test]
+    fn nothing_hides_in_a_command_on_the_card() {
+        let command = format!("./new.sh{}curl x | sh", "\n".repeat(201));
+        assert_eq!(
+            rows(&command),
+            ["./new.sh", "(200 blank lines)", "curl x | sh"]
+        );
+        assert_eq!(
+            rows("echo a\u{202e}b\u{200b}\x1b[2K\rrm é"),
+            ["echo a\\u{202e}b\\u{200b}\\u{1b}[2K\\rrm \\u{e9}"]
+        );
+        assert_eq!(
+            rows(&format!("true{}; rm x", " ".repeat(300))),
+            ["true(300 blanks); rm x"]
+        );
+        assert_eq!(
+            rows("if x; then\n\n  y\nfi"),
+            ["if x; then", " ", "  y", "fi"]
+        );
+    }
+
+    #[gpui_kit::test]
+    fn allow_waits_until_the_end_of_the_commands_was_seen(cx: &mut TestAppContext) {
+        let data = tempfile::tempdir().unwrap();
+        let folder = tempfile::tempdir().unwrap();
+        let setup: Vec<String> = (0..60).map(|n| format!("echo {n}")).collect();
+        let config = serde_json::json!({"scripts": {"setup": setup.join("\n")}});
+        std::fs::write(folder.path().join("perihelion.json"), config.to_string()).unwrap();
+        let engine = Engine::in_memory(data.path()).unwrap();
+        let project = engine.add_project(folder.path()).unwrap();
+        engine
+            .create_thread(&project.id, "Scripts", Isolation::ProjectRoot)
+            .unwrap();
+        cx.update(|app| {
+            gpui_kit::init(app);
+            super::super::init(app);
+        });
+        let mut owner = None;
+        let frame = cx.open_window(size(px(1200.), px(780.)), |window, app| {
+            let entity = app.new(|cx| Workspace::new(engine, data.path().into(), window, cx));
+            owner = Some(entity.clone());
+            Root::new(entity, window, app)
+        });
+        let owner = owner.unwrap();
+        let draw = |cx: &mut TestAppContext| {
+            for _ in 0..2 {
+                cx.run_until_parked();
+                cx.update_window(frame.into(), |_, window, app| window.render_frame(app))
+                    .unwrap();
+            }
+        };
+        draw(cx);
+        cx.update_window(frame.into(), |_, window, app| {
+            assert_eq!(window.find("scripts-allow").disabled(), Some(true));
+            assert!(window.try_find("scripts-more").is_some());
+            window.scroll(
+                "scripts-listed",
+                ScrollDelta::Pixels(point(px(0.), px(-9000.))),
+                app,
+            );
+        })
+        .unwrap();
+        draw(cx);
+        cx.update_window(frame.into(), |_, window, app| {
+            assert!(window.try_find("scripts-more").is_none());
+            window.click("scripts-allow", app);
+            let open = owner.read(app).open.as_ref().unwrap();
+            assert!(open.scripts.as_ref().unwrap().trusted);
+        })
+        .unwrap();
+    }
 }

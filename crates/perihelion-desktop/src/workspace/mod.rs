@@ -655,6 +655,7 @@ pub struct Workspace {
     interrupted: HashMap<ThreadId, perihelion_engine::InterruptedTurn>,
     /// Projects whose unapproved scripts card was put off for this session.
     scripts_put_off: HashSet<ProjectId>,
+    scripts_read: scripts::ScriptsRead,
     /// New worktree threads whose setup script waits for the user to allow it.
     setup_waiting: HashSet<ThreadId>,
     /// The open picker of an agent's earlier sessions.
@@ -1254,6 +1255,7 @@ impl Workspace {
             resumes: HashMap::new(),
             interrupted: HashMap::new(),
             scripts_put_off: HashSet::new(),
+            scripts_read: Default::default(),
             setup_waiting: HashSet::new(),
             importer: None,
             unseen: HashSet::new(),
