@@ -450,7 +450,7 @@ fn a_repository_two_projects_share_takes_the_stricter_cleanup() {
 }
 
 #[test]
-fn a_project_without_cleanup_does_not_weaken_what_another_one_keeps() {
+fn no_project_of_a_repository_weakens_what_another_one_keeps() {
     let fx = Fixture::new();
     std::fs::write(fx.project_dir.join(".gitignore"), ".env\n").unwrap();
     git(&fx.project_dir, &["add", ".gitignore"]);
@@ -479,8 +479,13 @@ fn a_project_without_cleanup_does_not_weaken_what_another_one_keeps() {
         report.unwrap()
     };
     assert_eq!(unused().removed, 0);
-    assert!(env.join(".env").exists());
+    // The stricter one's folder is not on the branch that is checked out.
     own(&fx.project.id, ProjectCleanup::Off);
+    own(&inside.id, ProjectCleanup::Custom(keep_all));
+    std::fs::remove_dir_all(&sub).unwrap();
+    assert_eq!(unused().removed, 0);
+    assert!(env.join(".env").exists());
+    own(&inside.id, ProjectCleanup::Off);
     assert_eq!(unused().removed, 1, "both keep what Settings keeps");
 }
 

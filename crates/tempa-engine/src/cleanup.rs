@@ -244,9 +244,11 @@ struct Facts {
     roots: Vec<PathBuf>,
     /// Chats a message from another agent waits for.
     messaged: HashSet<ThreadId>,
-    /// Every folder above whose repository has a worktree: a project can be a
-    /// subfolder of another one's repository.
+    /// Every root whose repository has a worktree: a project can be a subfolder
+    /// of another one's repository.
     shared_by: HashMap<PathBuf, Vec<PathBuf>>,
+    /// Roots whose repository git could not read.
+    unread: Vec<PathBuf>,
     /// Which projects each repository belongs to, as their own or linked.
     project_roots: HashMap<PathBuf, Vec<ProjectId>>,
     /// Projects with their own cleanup.
@@ -258,11 +260,16 @@ impl Facts {
     /// repository several projects share takes the strictest of theirs, where
     /// a project without its own has those of Settings.
     fn rules(&self, group: &Group, settings: &AppSettings) -> CleanupRules {
-        let of_repositories = group.dirs.iter().flat_map(|dir| {
-            (self.shared_by.get(&canonical(dir)).into_iter().flatten())
-                .filter_map(|root| self.project_roots.get(root))
-                .flatten()
-        });
+        let of_repositories = group
+            .dirs
+            .iter()
+            .filter_map(|dir| self.shared_by.get(&canonical(dir)))
+            .flatten();
+        // One git could not read may be any project's.
+        let of_repositories = of_repositories
+            .chain(&self.unread)
+            .filter_map(|root| self.project_roots.get(root))
+            .flatten();
         let projects =
             (using(group, self).iter().map(|thread| &thread.project_id)).chain(of_repositories);
         let off = CleanupRules {
@@ -700,11 +707,17 @@ impl Engine {
             .into_iter()
             .map(|request| request.thread_id)
             .collect();
-        let (owners, locked, shared_by) = worktree_owners(&roots);
+        let Worktrees {
+            owners,
+            locked,
+            shared_by,
+            unread,
+        } = worktrees_of(&roots);
         Ok(Facts {
             owners,
             locked,
             shared_by,
+            unread,
             roots: roots
                 .iter()
                 .map(|root| canonical(Path::new(root)))
@@ -979,36 +992,49 @@ fn kept(group: &Group, facts: &Facts, reason: String) -> CleanupEntry {
     }
 }
 
-/// Every linked worktree of the repositories at `roots`, by folder, the locked
-/// ones, and for each all of the `roots` it belongs to.
-#[allow(clippy::type_complexity)]
-fn worktree_owners(
-    roots: &[String],
-) -> (
-    HashMap<PathBuf, PathBuf>,
-    HashSet<PathBuf>,
-    HashMap<PathBuf, Vec<PathBuf>>,
-) {
-    let mut owners = HashMap::new();
-    let mut locked = HashSet::new();
-    let mut shared_by: HashMap<PathBuf, Vec<PathBuf>> = HashMap::new();
+/// The linked worktrees of the repositories of some folders.
+#[derive(Default)]
+struct Worktrees {
+    owners: HashMap<PathBuf, PathBuf>,
+    locked: HashSet<PathBuf>,
+    shared_by: HashMap<PathBuf, Vec<PathBuf>>,
+    unread: Vec<PathBuf>,
+}
+
+fn worktrees_of(roots: &[String]) -> Worktrees {
+    let mut found = Worktrees::default();
     for root in roots {
-        let Ok(repo) = tempa_git::Repo::discover(root) else {
+        let root = PathBuf::from(root);
+        // A branch without the folder may be checked out: its repository is
+        // that of the nearest folder that is there.
+        let Some(near) = root.ancestors().find(|folder| folder.is_dir()) else {
             continue;
         };
-        for worktree in repo.list_worktrees().unwrap_or_default() {
+        let listed = match tempa_git::Repo::discover(near) {
+            Err(tempa_git::Error::NotARepository(_)) => continue,
+            repo => repo.and_then(|repo| repo.list_worktrees()),
+        };
+        let worktrees = match listed {
+            Ok(worktrees) => worktrees,
+            Err(error) => {
+                log::warn!("couldn't list the worktrees of a project: {error}");
+                found.unread.push(root);
+                continue;
+            }
+        };
+        for worktree in worktrees {
             if !worktree.is_main {
                 let path = canonical(&worktree.path);
                 if worktree.locked {
-                    locked.insert(path.clone());
+                    found.locked.insert(path.clone());
                 }
-                let roots = shared_by.entry(path.clone()).or_default();
-                roots.push(PathBuf::from(root));
-                owners.insert(path, PathBuf::from(root));
+                let shared = found.shared_by.entry(path.clone()).or_default();
+                shared.push(root.clone());
+                found.owners.insert(path, near.to_owned());
             }
         }
     }
-    (owners, locked, shared_by)
+    found
 }
 
 /// Empty folders git does not know, which a cleanup by hand takes away.

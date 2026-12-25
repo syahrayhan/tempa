@@ -288,7 +288,9 @@ pub fn init_submodules(dir: &Path, recursive: bool) -> Result<()> {
     if committed_file(dir, "HEAD", ".gitmodules")?.is_none() {
         return Ok(());
     }
-    let mut git = Git::new(dir, ["submodule", "update", "--init", "--checkout"]);
+    // A cleanup asks the reflog whether a commit was left behind.
+    let mut git = Git::new(dir, ["submodule", "update", "--init", "--checkout"])
+        .config("core.logAllRefUpdates=true");
     if recursive {
         git = git.arg("--recursive");
     }
