@@ -187,12 +187,32 @@ impl SettingsView {
         )
     }
     pub(super) fn agent_update_rows(&self, look: &Look, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        vec![setting_row(
-            look,
-            "Update all providers",
-            Some("Running chats keep the version they started with.".into()),
-            self.update_all_button(cx),
-        )]
+        let automatic = self.toggle(
+            "auto-update-providers",
+            "Automatically update provider CLIs",
+            self.settings.auto_update_providers,
+            |s, on| s.auto_update_providers = on,
+            cx,
+        );
+        vec![
+            setting_row(
+                look,
+                "Update all providers",
+                Some("Running chats keep the version they started with.".into()),
+                self.update_all_button(cx),
+            ),
+            setting_row(
+                look,
+                "Automatically update provider CLIs",
+                Some(
+                    "Install newer provider CLIs when no agent is working, a day after their \
+                     release. Needs provider update checks; pinned or manually installed CLIs \
+                     are left alone."
+                        .into(),
+                ),
+                automatic,
+            ),
+        ]
     }
     /// "Update all", ready while some agent can be updated.
     fn update_all_button(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -248,7 +268,7 @@ mod tests {
                         status: tempa_acp::AuthStatus::SignedOut,
                     },
                 );
-                assert!(!view.settings.check_provider_releases);
+                view.settings.check_provider_releases = false;
                 view.updates.update(cx, |updates, _| {
                     updates.tools.inspect = Arc::new(|vendor| {
                         assert_eq!(vendor, Vendor::Codex);

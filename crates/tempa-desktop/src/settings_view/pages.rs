@@ -741,6 +741,15 @@ impl SettingsView {
         let background = vec![
             self.switch_row(
                 &look,
+                "provider-update-checks",
+                "Provider update checks",
+                "Ask which installed agent CLIs have a newer release.",
+                s.check_provider_releases,
+                |s, v| s.check_provider_releases = v,
+                cx,
+            ),
+            self.switch_row(
+                &look,
                 "continue-interrupted-turns",
                 "Continue threads after restarts",
                 "At launch, carry on turns that stopped because Tempa closed.",

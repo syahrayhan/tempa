@@ -14,6 +14,9 @@ use tempa_acp::{
 };
 use tempa_engine::Engine;
 
+/// The first look waits out the app's start; later ones follow this pace.
+const FIRST_LOOK: Duration = Duration::from_secs(15);
+const LOOK_EVERY: Duration = Duration::from_secs(30 * 60);
 /// How long a good answer and a failed check are reused.
 const TTL: Duration = Duration::from_secs(6 * 60 * 60);
 const RETRY: Duration = Duration::from_secs(5 * 60);
@@ -50,6 +53,17 @@ pub(crate) struct Tools {
 }
 
 impl Default for Tools {
+    /// No test runs a real CLI, sends a request or installs anything unless it
+    /// puts its own fakes here.
+    #[cfg(test)]
+    fn default() -> Self {
+        Self {
+            inspect: Arc::new(|_| ReleaseCheck::default()),
+            install: Arc::new(|_, _, _| panic!("a test installed without a fake")),
+        }
+    }
+
+    #[cfg(not(test))]
     fn default() -> Self {
         Self {
             inspect: Arc::new(tempa_acp::provider_release::check_installed),
@@ -95,6 +109,12 @@ impl Agent {
     }
 }
 
+fn now_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX))
+}
+
 fn fresh(at: Instant, check: &ReleaseCheck, now: Instant) -> bool {
     let complete = check.release.is_some() && check.installed.is_some();
     now.saturating_duration_since(at) < if complete { TTL } else { RETRY }
@@ -128,6 +148,7 @@ pub(crate) struct Updates {
     /// Waiting updates, and whether each was started by itself.
     queue: VecDeque<(Vendor, bool)>,
     worker: Option<Task<()>>,
+    watcher: Option<Task<()>>,
 }
 
 struct Shared(Entity<Updates>);
@@ -151,10 +172,16 @@ pub(crate) fn shared(engine: &Engine, cx: &mut App) -> Entity<Updates> {
             agents: HashMap::new(),
             queue: VecDeque::new(),
             worker: None,
+            watcher: None,
         }
     });
     cx.set_global(Shared(updates.clone()));
     updates
+}
+
+/// Starts looking for updates; the app calls this once, after its start.
+pub fn watch(engine: &Engine, cx: &mut App) {
+    shared(engine, cx).update(cx, |updates, cx| updates.watch(cx));
 }
 
 impl Updates {
@@ -245,6 +272,71 @@ impl Updates {
         cx.notify();
     }
 
+    /// Looks for updates by itself for as long as the app runs. Only the app
+    /// starts this, so tests run no program and send no request of their own.
+    pub(crate) fn watch(&mut self, cx: &mut Context<Self>) {
+        self.watcher = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(FIRST_LOOK).await;
+            while this.update(cx, |this, cx| this.look(cx)).is_ok() {
+                cx.background_executor().timer(LOOK_EVERY).await;
+            }
+        }));
+    }
+
+    /// Checks what the settings allow, then updates by itself what may be.
+    pub(crate) fn look(&mut self, cx: &mut Context<Self>) {
+        let Ok(settings) = self.engine.settings() else {
+            return;
+        };
+        if !settings.check_provider_releases {
+            return;
+        }
+        for vendor in VENDORS {
+            self.check(vendor, false, cx);
+        }
+        let checks: Vec<_> = self
+            .agents
+            .values_mut()
+            .filter_map(|agent| agent.checking.take())
+            .collect();
+        cx.spawn(async move |this, cx| {
+            for check in checks {
+                check.await;
+            }
+            let _ = this.update(cx, |this, cx| this.update_by_itself(now_ms(), cx));
+        })
+        .detach();
+    }
+
+    fn may_update_by_itself(&self) -> bool {
+        self.engine
+            .settings()
+            .is_ok_and(|s| s.auto_update_providers && s.check_provider_releases)
+            && !self.engine.agents_busy()
+    }
+
+    pub(crate) fn update_by_itself(&mut self, now_ms: i64, cx: &mut Context<Self>) {
+        if !self.may_update_by_itself() {
+            return;
+        }
+        for vendor in VENDORS {
+            let release = self
+                .agents
+                .get(&vendor)
+                .filter(|a| a.updatable())
+                .and_then(|a| a.check.as_ref())
+                .filter(|(_, c)| c.is_newer())
+                .and_then(|(_, c)| c.release.clone());
+            if let Some(release) = release
+                && self
+                    .engine
+                    .auto_update_due(provider_id(vendor), &release.to_string(), now_ms)
+            {
+                self.update(vendor, true, cx);
+            }
+        }
+    }
+
     pub(crate) fn update_all(&mut self, cx: &mut Context<Self>) {
         for vendor in VENDORS {
             self.update(vendor, false, cx);
@@ -274,16 +366,23 @@ impl Updates {
         cx.spawn(async move |this, cx| {
             loop {
                 let next = this.update(cx, |this, _| {
-                    let next = this.queue.pop_front();
-                    if next.is_none() {
-                        this.worker = None;
+                    while let Some((vendor, auto)) = this.queue.pop_front() {
+                        // An agent may have started work while this one waited.
+                        let dropped = auto && !this.may_update_by_itself();
+                        let Some(agent) = this.agents.get_mut(&vendor) else {
+                            continue;
+                        };
+                        let command = agent.check.as_ref().and_then(|(_, c)| c.update.clone());
+                        let Some(command) = command.filter(|_| !dropped) else {
+                            agent.run = Run::Idle;
+                            continue;
+                        };
+                        return Some((vendor, auto, command, agent.cancel.clone()));
                     }
-                    let (vendor, auto) = next?;
-                    let agent = this.agents.get(&vendor)?;
-                    let command = agent.check.as_ref()?.1.update.clone()?;
-                    Some((vendor, auto, command, agent.cancel.clone()))
+                    this.worker = None;
+                    None
                 });
-                let Ok(Some((vendor, _auto, command, cancel))) = next else {
+                let Ok(Some((vendor, auto, command, cancel))) = next else {
                     break;
                 };
                 let Ok(tools) = this.update(cx, |this, cx| {
@@ -308,6 +407,10 @@ impl Updates {
                 let inspect = tools.inspect.clone();
                 let after = cx.background_spawn(async move { inspect(vendor) }).await;
                 let finished = this.update(cx, |this, cx| {
+                    if auto && !cancel.cancelled() {
+                        this.engine
+                            .auto_update_attempted(provider_id(vendor), now_ms());
+                    }
                     this.finish(vendor, result, after, cancel.cancelled(), cx);
                 });
                 if finished.is_err() {
@@ -460,6 +563,37 @@ pub(crate) mod tests {
         });
         cx.run_until_parked();
         assert!(ran.lock().expect("ran").is_empty());
+    }
+
+    #[gpui_kit::test]
+    fn an_automatic_update_needs_the_setting_and_a_day_old_release(cx: &mut TestAppContext) {
+        let data = tempfile::tempdir().expect("tempdir");
+        let engine = Engine::open(data.path()).expect("engine");
+        let ran = Arc::new(Mutex::new(Vec::new()));
+        let updates = cx.update(|cx| shared(&engine, cx));
+        let tools = fake(Arc::new(AtomicBool::new(true)), ran.clone());
+        updates.update(cx, |this, cx| {
+            this.tools = tools;
+            this.check(Vendor::Codex, true, cx);
+        });
+        cx.run_until_parked();
+        let day = 86_400_000;
+        updates.update(cx, |this, cx| {
+            this.update_by_itself(0, cx);
+            this.update_by_itself(2 * day, cx);
+        });
+        cx.run_until_parked();
+        assert!(ran.lock().expect("ran").is_empty(), "off by default");
+        engine
+            .update_settings(|s| s.auto_update_providers = true)
+            .expect("save");
+        updates.update(cx, |this, cx| this.update_by_itself(0, cx));
+        updates.update(cx, |this, cx| this.update_by_itself(day - 1, cx));
+        cx.run_until_parked();
+        assert!(ran.lock().expect("ran").is_empty(), "too young");
+        updates.update(cx, |this, cx| this.update_by_itself(day, cx));
+        cx.run_until_parked();
+        assert_eq!(ran.lock().expect("ran").len(), 1);
     }
 
     #[test]

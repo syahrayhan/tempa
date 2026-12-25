@@ -362,7 +362,7 @@ impl Group {
                 "Search engine",
             ],
             Self::Providers => &["Status"],
-            Self::AgentUpdates => &["Update all providers"],
+            Self::AgentUpdates => &["Update all providers", "Automatically update provider CLIs"],
             Self::Accounts => &["Terminal account"],
             Self::Overrides => &["Binary path", "Launch arguments", "Command"],
             Self::Runtime => &["Auto-compact window", "Hidden skills"],
@@ -390,6 +390,7 @@ impl Group {
             Self::NewWorktrees => &["Start from remote", "Worktree branch naming"],
             Self::Cleanup => &["Unused worktrees"],
             Self::Activity => &[
+                "Provider update checks",
                 "Continue threads after restarts",
                 "Power profile",
                 "Git fetch interval",

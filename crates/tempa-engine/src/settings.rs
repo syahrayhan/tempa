@@ -700,8 +700,10 @@ pub struct AppSettings {
     pub notification_sound: bool,
     pub power_profile: PowerProfile,
     // Integrations
-    /// Check vendor CLI release metadata when visiting Providers. Never installs updates.
+    /// Ask which agent CLIs have a newer release. Never installs by itself.
     pub check_provider_releases: bool,
+    /// Install those releases too, when no agent is at work.
+    pub auto_update_providers: bool,
     pub provider_overrides: Vec<ProviderOverride>,
     /// Environment variables per provider id; see [`Engine::set_provider_env`].
     pub provider_env: BTreeMap<String, Vec<crate::EnvVar>>,
@@ -817,7 +819,8 @@ impl Default for AppSettings {
             notify_only_in_background: false,
             notification_sound: true,
             power_profile: PowerProfile::default(),
-            check_provider_releases: false,
+            check_provider_releases: true,
+            auto_update_providers: false,
             provider_overrides: Vec::new(),
             provider_env: BTreeMap::new(),
             custom_models: BTreeMap::new(),

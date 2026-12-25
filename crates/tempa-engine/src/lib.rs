@@ -64,6 +64,7 @@ mod preview;
 mod project_defaults;
 mod project_meta;
 mod projects;
+mod provider_auto_update;
 mod provider_instance;
 mod provider_usage;
 mod recorder;
