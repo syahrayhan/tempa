@@ -55,6 +55,8 @@ pub(crate) struct Inner {
     pub(crate) watches: Mutex<crate::watch::Watches>,
     /// Made on first use: helper processes must not touch the device hub.
     pub(crate) devices: OnceLock<Arc<crate::Devices>>,
+    /// The app's end of the bridge to the browser tools, while the app runs.
+    pub(crate) bridge: OnceLock<crate::bridge::Bridge>,
     /// Folders a cleanup removes or a step works in right now.
     pub(crate) folders: Mutex<crate::cleanup::Folders>,
     /// Why a new worktree is not quite as asked, by folder, until it is shown.
@@ -352,6 +354,7 @@ impl Engine {
                 builtin_mcp: Mutex::new(None),
                 watches: Mutex::default(),
                 devices: OnceLock::new(),
+                bridge: OnceLock::new(),
                 folders: Mutex::default(),
                 worktree_warnings: Mutex::default(),
                 submodule_checkouts: Mutex::default(),

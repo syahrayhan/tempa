@@ -8,6 +8,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- Agents can open web pages in tabs of Tempa's browser, read them, click, type and take screenshots (macOS). You see it happen, and "Take control" stops the agent until you release it. Values of password, card and one-time code fields are hidden from the agent, which gets no screenshot while the page shows one; fields in another site's frame are not covered. A page it drives can't open a file dialog. Settings → Browser → "Agent browser access" turns it off, also per project.
+- A tab an agent opens floats over the chat. Settings → Browser → "Auto-show floating preview" turns this off.
 - Stash what you typed with `Cmd+S` (`Ctrl+S` elsewhere), with its attachments, review comments and reply, and bring it back in any chat.
 - A large paste becomes a text file attachment; `Cmd+Shift+V` pastes it as text. A message over 120,000 characters is not sent and says why.
 - Attach up to 100 files and folders to a message. Images over 10 MiB are made smaller, up to 80 MiB of images together.

@@ -253,6 +253,8 @@ const ALWAYS_ALLOW: &str = "tempa:always-allow-project";
 struct McpSeen {
     /// The session was handed Tempa's own MCP server.
     own_server: bool,
+    /// Lets that server reach this app, for as long as the session lives.
+    bridge: Option<std::sync::Arc<tempa_engine::BridgeSession>>,
     /// The agent said it runs something else under that name.
     replaced: bool,
     calls: HashMap<String, (String, String)>,
@@ -464,6 +466,8 @@ pub struct Workspace {
     /// Pull request views, kept as `reviews` are.
     pull_requests: Vec<(PathBuf, Entity<PrView>)>,
     devices: devices::DeviceTabs,
+    /// The browser tabs agents drive.
+    agent_browsers: agent_browser::AgentBrowsers,
     /// The browser pane beside the chat, created when first opened.
     browser: Option<(Entity<BrowserView>, Subscription)>,
     right: right_panel::RightPanel,
@@ -592,6 +596,9 @@ pub struct Workspace {
     creating: bool,
     notice: Option<SharedString>,
     link_menu: Option<file_links::LinkMenu>,
+    /// A popover, menu, list or dialog is open, as of the frame being drawn;
+    /// `None` before the first one. See [`Self::note_popups`].
+    popup_open: Option<bool>,
     /// Bumped when the open thread changes, so late background results are dropped.
     revision: usize,
     /// The saved preferences, kept current by the settings view and toggles.
@@ -707,6 +714,7 @@ pub struct Workspace {
 
 mod account_quota;
 mod add_project;
+mod agent_browser;
 mod agent_commands;
 mod agent_images;
 mod agent_requests;
@@ -1116,6 +1124,7 @@ impl Workspace {
             pr_view: None,
             pull_requests: Vec::new(),
             devices: Default::default(),
+            agent_browsers: Default::default(),
             browser: None,
             right: right_panel::RightPanel::new(cx),
             columns: sidebar.columns(cx),
@@ -1194,6 +1203,7 @@ impl Workspace {
             creating: false,
             notice: startup_notice,
             link_menu: None,
+            popup_open: None,
             revision: 0,
             window_handle: window.window_handle(),
             attached_files: Vec::new(),
@@ -1277,6 +1287,7 @@ impl Workspace {
         this.start_ship_watch(window, cx);
         this.start_task_clock(window, cx);
         this.start_browser_watch(window, cx);
+        this.start_agent_browser(window, cx);
         this.start_shortcuts(window, cx);
         cx.observe_self(Self::leave_theme_editor).detach();
         this.watch_window_title(window, cx);

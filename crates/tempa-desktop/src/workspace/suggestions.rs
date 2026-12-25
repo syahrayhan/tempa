@@ -199,7 +199,7 @@ impl Workspace {
     }
 
     /// The word at the caret, unless its list was put away or turned off.
-    fn suggestion_trigger(&self, cx: &App) -> Option<Trigger> {
+    pub(super) fn suggestion_trigger(&self, cx: &App) -> Option<Trigger> {
         let composer = self.composer.read(cx);
         let trigger = trigger_at(composer.value().as_ref(), composer.cursor())?;
         let hidden = trigger.kind == TriggerKind::Slash && !self.settings.show_slash_menu;

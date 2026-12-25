@@ -35,6 +35,11 @@ impl DeviceTabs {
         }
     }
 
+    /// Whether a device floats over `chat`.
+    pub(super) fn floats_over(&self, chat: &ThreadId) -> bool {
+        self.floating.as_ref().is_some_and(|key| key.0 == *chat)
+    }
+
     /// Forgets the view of a tab that closed.
     pub(super) fn close(&mut self, key: &Key) {
         self.views.remove(key);

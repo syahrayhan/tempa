@@ -75,6 +75,7 @@ impl Engine {
         };
         let launch = mcp.get_or_insert_with(|| self.mcp_launch());
         self.offer_forge_tools(&mut launch.servers, thread_id);
+        self.offer_browser_tools(launch, thread_id);
         self.name_caller_chat(&mut launch.servers, thread_id);
         match connection.restore_session(
             &native,
