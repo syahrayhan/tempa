@@ -363,12 +363,12 @@ impl SettingsView {
     ) -> AnyElement {
         let id = format!("{set:?}").to_lowercase();
         // Names the engine never gives a named account.
-        let denied: HashSet<&str> = self
+        let denied: HashSet<String> = self
             .instance
             .provider
             .iter()
             .filter(|_| set == RowSet::Provider)
-            .flat_map(|scope| tempa_acp::named_account_denied(tempa_engine::scope_provider(scope)))
+            .flat_map(|scope| tempa_engine::account_denied(tempa_engine::scope_provider(scope)))
             .collect();
         let lines: Vec<AnyElement> = rows
             .0
@@ -562,6 +562,11 @@ impl SettingsView {
         }
     }
 
+    /// Each closes once the variables it stands for are written.
+    pub(crate) fn env_writes(&self) -> Vec<async_channel::Receiver<()>> {
+        self.page.saving_env.values().cloned().collect()
+    }
+
     /// Runs `act` with the forms of `scope` as the shown ones.
     fn with_forms(
         &mut self,
@@ -613,6 +618,24 @@ impl SettingsView {
         });
     }
 
+    /// Leaves a variable in the rows, its value still focused.
+    #[cfg(test)]
+    pub(crate) fn type_variable(
+        &mut self,
+        name: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let var = EnvVar {
+            name: name.into(),
+            value: "typed".into(),
+            ..EnvVar::default()
+        };
+        self.instance.env = VarRows::new(&[var], false, window, cx);
+        let value = self.instance.env.0[0].value.clone();
+        value.update(cx, |input, cx| input.focus(window, cx));
+    }
+
     /// Leaves `text` in the model id field, not added.
     #[cfg(test)]
     pub(crate) fn type_model_id(
@@ -655,7 +678,7 @@ impl SettingsView {
         }
         match &self.instance.provider {
             // A field left while a save runs: it is written after it.
-            Some(id) if self.page.saving_env.contains(id) => {
+            Some(id) if self.page.saving_env.contains_key(id) => {
                 self.page.env_again.insert(id.clone());
             }
             _ => self.save_instance_env(window, cx),
@@ -863,9 +886,11 @@ impl SettingsView {
             return;
         };
         // A second save would start from rows the first has yet to report.
-        if !self.page.saving_env.insert(provider.clone()) {
+        if self.page.saving_env.contains_key(&provider) {
             return;
         }
+        let (running, written) = async_channel::bounded::<()>(1);
+        self.page.saving_env.insert(provider.clone(), written);
         self.catch_up(window, cx);
         // What the rows are an edit of: the engine applies only that edit.
         let base = self.instance.loaded.env.clone();
@@ -873,10 +898,13 @@ impl SettingsView {
         let engine = self.engine.clone();
         let id = provider.clone();
         let submitted = rows.clone();
+        // Started here: on a quit nothing polls the task below any more.
+        let write = cx.background_spawn(async move {
+            let _running = running;
+            engine.merge_provider_env(&id, &base, rows)
+        });
         cx.spawn_in(window, async move |this, cx| {
-            let result = cx
-                .background_spawn(async move { engine.merge_provider_env(&id, &base, rows) })
-                .await;
+            let result = write.await;
             let _ = this.update_in(cx, |this, window, cx| {
                 this.page.saving_env.remove(&provider);
                 match result {

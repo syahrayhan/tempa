@@ -21,9 +21,8 @@ const HOME_VARS: [&str; 4] = ["HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA"];
 
 /// The variables a Tempa account of `provider` never takes from Settings: they
 /// would move it to another login or folder, or its traffic elsewhere.
-fn account_denied(provider: &str) -> impl Iterator<Item = String> {
-    let fixed = named_account_denied(provider).chain(HOME_VARS);
-    isolation_vars(provider).chain(fixed.map(str::to_owned))
+pub fn account_denied(provider: &str) -> impl Iterator<Item = String> {
+    isolation_vars(provider).chain(named_account_denied(provider).map(str::to_owned))
 }
 
 fn scope(provider: &str) -> String {
@@ -252,14 +251,15 @@ impl Engine {
         self.load_vars(&scope(owner), vars)
     }
 
-    /// [`Engine::provider_env`] as the CLI of `instance` runs with it: a Tempa
-    /// account gets none that would take it away from its own login. Blocks.
+    /// [`Engine::provider_env`] as the CLI of `instance` signs in and reads its
+    /// limits with it: a Tempa account gets none that would take it away from its
+    /// own login, nor another home folder. Its chats do get that. Blocks.
     pub fn instance_env(&self, instance: &str) -> Result<Vec<(String, String)>> {
         let mut vars = self.provider_env(instance)?;
         let provider = scope_provider(instance);
         if instance != provider {
             let denied: Vec<String> = account_denied(provider).collect();
-            vars.retain(|(name, _)| !denied.contains(name));
+            vars.retain(|(name, _)| !denied.contains(name) && !HOME_VARS.contains(&name.as_str()));
         }
         Ok(vars)
     }

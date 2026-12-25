@@ -58,8 +58,8 @@ pub(in crate::settings_view) struct ProviderPage {
     pub(in crate::settings_view) drafts: HashMap<String, ProviderInstancePanel>,
     /// Agents removed elsewhere that keep their row for their unsaved forms.
     removed: HashSet<String>,
-    /// Agents whose environment is being written.
-    pub(in crate::settings_view) saving_env: HashSet<String>,
+    /// Agents whose environment is being written, until the channel closes.
+    pub(in crate::settings_view) saving_env: HashMap<String, async_channel::Receiver<()>>,
     /// Those of them to write again once that is done.
     pub(in crate::settings_view) env_again: HashSet<String>,
     /// The row the keyboard moved to on a narrow page, to scroll into view.
@@ -1318,7 +1318,7 @@ mod tests {
         cx: &mut TestAppContext,
     ) -> (tempfile::TempDir, Entity<SettingsView>, AnyWindowHandle) {
         let data = tempfile::tempdir().unwrap();
-        let engine = Engine::open(data.path()).unwrap();
+        let engine = Engine::in_memory(data.path()).unwrap();
         engine.add_provider_account("claude-code", "Work").unwrap();
         engine
             .upsert_custom_provider(CustomProviderConfig {

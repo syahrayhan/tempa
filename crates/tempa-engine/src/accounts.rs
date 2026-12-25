@@ -668,6 +668,16 @@ impl Engine {
                 "This provider does not use the supported named logout.".into(),
             ));
         }
+        let book = self.account_book()?;
+        let listed = book.find(provider, id);
+        let dir = listed.map(|a| self.provider_account_dir(a)).transpose()?;
+        // Signed out and deleted before, by a removal that failed after it.
+        if dir.is_some_and(|dir| {
+            std::fs::symlink_metadata(dir).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
+        }) {
+            let _reservation = self.reserve_disconnect(provider, id)?;
+            return self.remove_account_with_fallback(provider, id, Some(preferred));
+        }
         let cli = self.managed_logout_cli(provider, id, cli)?;
         let _reservation = self.reserve_disconnect(provider, id)?;
         let book = self.account_book()?;
@@ -957,6 +967,33 @@ mod tests {
             drop(other_use);
         }
         assert!(!ran.exists());
+    }
+
+    #[test]
+    fn a_removal_that_failed_after_the_folder_went_can_be_done_again() {
+        let dir = tempfile::tempdir().unwrap();
+        // The fake secret store.
+        let engine = Engine::in_memory(dir.path()).unwrap();
+        let work = engine.add_provider_account("codex", "Work").unwrap();
+        let scope = tempa_core::provider_scope("codex", Some(&work.id));
+        let secret = |value: &str| crate::EnvVar {
+            name: "KEY".into(),
+            value: value.into(),
+            sensitive: true,
+            ..crate::EnvVar::default()
+        };
+        let refused = vec![secret(crate::secrets::FAIL_DELETE)];
+        engine.set_provider_env(&scope, refused).unwrap();
+        assert!(engine.remove_provider_account("codex", &work.id).is_err());
+        assert!(!engine.provider_account_dir(&work).unwrap().exists());
+        // The Keychain still refuses, so the account stays; no CLI is asked.
+        let again = || engine.disconnect_supported_profile("codex", &work.id, None, &[]);
+        let error = again().unwrap_err().to_string();
+        assert!(!error.contains("directory"), "{error}");
+        assert_eq!(engine.provider_accounts("codex").unwrap().len(), 1);
+        engine.allow_fake_secret_deletes();
+        again().unwrap();
+        assert!(engine.provider_accounts("codex").unwrap().is_empty());
     }
 
     #[test]

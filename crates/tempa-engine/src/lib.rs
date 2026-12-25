@@ -127,7 +127,9 @@ pub use pr_prompts::{
 };
 pub use pr_timeline::{TimelineEvent, timeline};
 pub use pr_views::{PrListFilter, PrListSort, PrListState, SavedPrView};
-pub use provider_instance::{EnvMerge, literal_args, merge_env_rows, scope_provider};
+pub use provider_instance::{
+    EnvMerge, account_denied, literal_args, merge_env_rows, scope_provider,
+};
 pub use references::{ChatExcerpt, ChatReferencePreview, REFERENCE_DIVIDER};
 pub use secrets::EnvVar;
 pub use skills::Skill;

@@ -29,7 +29,14 @@ impl Workspace {
         let handle = window.window_handle();
         cx.on_app_quit(move |workspace, cx| {
             let _ = handle.update(cx, |_, window, cx| workspace.commit_settings(window, cx));
-            async {}
+            let view = workspace.settings_view.as_ref();
+            let writes = view.map_or_else(Vec::new, |(view, _)| view.read(cx).env_writes());
+            // The system gives this a moment, no more.
+            async move {
+                for write in writes {
+                    let _ = write.recv().await;
+                }
+            }
         })
         .detach();
         window.on_window_should_close(cx, move |window, cx| {
@@ -205,9 +212,16 @@ mod tests {
         })
         .unwrap();
         cx.run_until_parked();
-        cx.update(|app| {
-            let settings = owner.read(app).engine.settings().unwrap();
-            assert_eq!(settings.name_of("codex"), Some("Work"));
-        });
+        let engine = owner.read_with(cx, |ws, _| ws.engine.clone());
+        assert_eq!(engine.settings().unwrap().name_of("codex"), Some("Work"));
+        // Quitting from the Dock waits for a variable that is written elsewhere.
+        cx.update_window(window, |_, w, app| {
+            let settings = owner.read(app).settings_view.as_ref().unwrap().0.clone();
+            settings.update(app, |this, cx| this.type_variable("TYPED", w, cx));
+        })
+        .unwrap();
+        cx.quit();
+        let saved = engine.settings().unwrap();
+        assert_eq!(saved.provider_env["codex"][0].name, "TYPED");
     }
 }

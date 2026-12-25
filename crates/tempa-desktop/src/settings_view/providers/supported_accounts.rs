@@ -197,8 +197,10 @@ impl SettingsView {
                 .await;
             let _ = this.update(cx, |this, cx| {
                 this.key_sign_ins.remove(&account.id);
-                // Cancelled: what it ended with is nobody's answer.
+                // Cancelled: what it ended with is nobody's answer. It may have
+                // signed in just before.
                 if cancelled.cancelled() {
+                    this.probe_provider(&account.provider_id, cx);
                     cx.notify();
                     return;
                 }

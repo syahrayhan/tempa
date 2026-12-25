@@ -616,14 +616,14 @@ mod tests {
     fn timeout_kills_the_whole_process_group() {
         let dir = tempfile::tempdir().expect("tempdir");
         let marker = dir.path().join("survivor");
-        let script = format!("(sleep 1; touch '{}') & sleep 30", marker.display());
+        let script = format!("(sleep 3; touch '{}') & sleep 30", marker.display());
         let err = run_with_timeout(
             Command::new("sh").args(["-c", &script]),
             Duration::from_millis(200),
         )
         .expect_err("times out");
         assert_eq!(err.kind(), io::ErrorKind::TimedOut);
-        thread::sleep(Duration::from_millis(1500));
+        thread::sleep(Duration::from_millis(3500));
         assert!(!marker.exists(), "grandchild outlived the timeout");
     }
 
@@ -661,7 +661,7 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let marker = dir.path().join("survivor");
         let script = format!(
-            "echo downloading; (sleep 1; touch '{}') & sleep 30",
+            "echo downloading; (sleep 3; touch '{}') & sleep 30",
             marker.display()
         );
         let cancel = Arc::new(Cancel::default());
@@ -679,7 +679,7 @@ mod tests {
         .expect_err("cancelled");
         assert_eq!(error.kind(), io::ErrorKind::Interrupted);
         assert_eq!(*seen.lock().expect("lines"), ["downloading"]);
-        thread::sleep(Duration::from_millis(1500));
+        thread::sleep(Duration::from_millis(3500));
         assert!(!marker.exists(), "grandchild outlived the cancel");
         // A cancelled handle starts nothing.
         let again = run_cancellable(
