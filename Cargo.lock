@@ -8226,9 +8226,11 @@ version = "0.1.0"
 dependencies = [
  "aho-corasick",
  "async-channel",
+ "html5ever 0.27.0",
  "jiff 1.1.1",
  "log",
  "markdown",
+ "markup5ever_rcdom",
  "rusqlite",
  "rustix",
  "security-framework",

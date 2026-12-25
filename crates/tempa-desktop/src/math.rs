@@ -921,6 +921,15 @@ mod tests {
             third("> - ") + &third("*a ") + &third("a* "),
             "> ".repeat(5_000) + &"<div>".repeat(5_000),
             third("*a ") + &third("<b>b ") + &third("c</b> a* "),
+            "- > ~~~\n".to_owned() + &many("> ") + "x",
+            "<div>".to_owned() + &many("<br:x>"),
+            "<div>".to_owned() + &many("<div>a</div:x>"),
+            "<div>".to_owned() + &many("<div>a<?x </div>"),
+            "<div><svg>".to_owned() + &many("<td>"),
+            "a ".to_owned() + &many("<b-x>") + "x" + &many("</b-x>"),
+            many("[^a\\]b]: ") + "x",
+            // The minifier writes the value without quotes.
+            format!("<div x={}>a</div>", many("&lt;div&gt;")),
         ];
         cx.update(gpui_kit::init);
         cx.update(|cx| set_enabled(true, cx));
