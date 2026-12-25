@@ -8,6 +8,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- Open chats, projects and prompts from `perihelion://` links.
+- One running app, and a `perihelion` command line.
+- Outside agents over MCP, with access tiers and Revoke.
+- Perihelion can be chosen as the default browser.
+- Beta: follow a chat in its own window.
 - Usage: count only, or leave out, chosen models.
 - Settings: add an HTTP usage source or a CLIProxyAPI hub.
 - Usage limits: see banked Codex and Claude reset credits and use one.
@@ -248,6 +253,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - CI runs `cargo clippy` and `cargo test` with `--locked`.
 
 ### Fixed
+- A page dropped on the app or opened with it shows also when no chat is open.
 - Antigravity: Gemini Enterprise keeps working after `agy` updates, and a sign-in you edit by hand is left as it is.
 - A failed save of a provider's environment no longer loses the key or overwrites an unreadable `settings.json`.
 - A double click on the chat title renames it.
