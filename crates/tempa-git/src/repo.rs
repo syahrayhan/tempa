@@ -142,11 +142,25 @@ impl Repo {
         branch: &str,
         base_ref: Option<&str>,
     ) -> Result<Worktree> {
+        self.add_worktree(dir, branch, base_ref, true)
+    }
+
+    /// [`Repo::create_worktree`], with the files left out when `checkout` is false.
+    pub(crate) fn add_worktree(
+        &self,
+        dir: &Path,
+        branch: &str,
+        base_ref: Option<&str>,
+        checkout: bool,
+    ) -> Result<Worktree> {
         validate_branch_name(&self.root, branch)?;
         if let Some(base) = base_ref {
             reject_option_like(base, "base ref")?;
         }
         let mut git = Git::new(&self.root, ["worktree", "add"]).timeout(crate::git::LONG_TIMEOUT);
+        if !checkout {
+            git = git.arg("--no-checkout");
+        }
         if !branch_exists(&self.root, branch)? {
             git = git.arg("-b").arg(branch);
             git = git.arg("--").arg(dir);
@@ -190,7 +204,7 @@ impl Repo {
     }
 }
 
-fn branch_exists(dir: &Path, name: &str) -> Result<bool> {
+pub(crate) fn branch_exists(dir: &Path, name: &str) -> Result<bool> {
     let full = format!("refs/heads/{name}");
     let out = Git::new(dir, ["rev-parse", "--verify", "--quiet", &full])
         .allow_exit(1)

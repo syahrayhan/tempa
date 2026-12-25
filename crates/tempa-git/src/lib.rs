@@ -35,6 +35,7 @@ mod publish;
 mod repo;
 mod safety;
 mod search;
+mod setup;
 mod spotlight;
 mod sync;
 mod writing;
@@ -100,6 +101,7 @@ pub use search::{
     ContentMatches, ContentQuery, LineMatch, MAX_FILES, MAX_MATCHES, PatternError, list_files,
     pattern_error, search_contents,
 };
+pub use setup::{Checkout, committed_file, init_submodules};
 pub use spotlight::{SpotlightRecord, spotlight_off, spotlight_on};
 pub use sync::{
     BaseMerge, conflicted_files, files_with_conflict_markers, finish_merge, merge_base_in,
