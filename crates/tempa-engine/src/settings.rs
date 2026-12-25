@@ -624,6 +624,9 @@ pub struct AppSettings {
     pub confirm_archive: bool,
     pub confirm_delete: bool,
     pub custom_title_instructions: String,
+    /// The accent colour of each account, `#rrggbb` by `provider@account`.
+    #[serde(deserialize_with = "or_default")]
+    pub account_colors: BTreeMap<String, String>,
     /// Optional sidebar links the user turned off: `pullRequests`, `usage`.
     #[serde(deserialize_with = "or_default")]
     pub hidden_navigation: Vec<String>,
@@ -765,6 +768,7 @@ impl Default for AppSettings {
             confirm_archive: false,
             confirm_delete: true,
             custom_title_instructions: String::new(),
+            account_colors: BTreeMap::new(),
             hidden_navigation: Vec::new(),
             sidebar_row_layout: Default::default(),
             project_order: ProjectOrder::default(),

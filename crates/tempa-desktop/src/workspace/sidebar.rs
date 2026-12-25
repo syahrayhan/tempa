@@ -982,10 +982,19 @@ impl Workspace {
             worktree: thread.worktree_path.is_some(),
             terminals,
             subagents,
-            provider: self
+            // A named account is `provider@profile`.
+            provider: self.thread_providers.get(&thread.id).map(|scope| {
+                scope
+                    .split('@')
+                    .next()
+                    .unwrap_or_default()
+                    .to_owned()
+                    .into()
+            }),
+            accent: self
                 .thread_providers
                 .get(&thread.id)
-                .map(|provider| provider.clone().into()),
+                .and_then(|scope| identity::account_accent(&self.settings, scope)),
             pinned: flags.pinned,
             draft: self
                 .drafts

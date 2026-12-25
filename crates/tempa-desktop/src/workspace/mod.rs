@@ -658,7 +658,7 @@ mod git;
 mod header;
 mod history_swipe;
 mod identity;
-pub(crate) use identity::provider_mark;
+pub(crate) use identity::{account_accent, provider_mark};
 mod import;
 mod inline_media;
 pub(crate) use inline_media::assistant_markdown;
@@ -1235,8 +1235,6 @@ impl Workspace {
                 Some(store.get_session(id).ok()??.provider)
             });
             if let Some(provider) = provider {
-                // A named account is `provider@profile`.
-                let provider = provider.split('@').next().unwrap_or_default().to_owned();
                 providers.insert(thread.id.clone(), provider);
             }
             if thread.status == ThreadStatus::Running

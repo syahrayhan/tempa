@@ -358,11 +358,12 @@ impl Workspace {
                                         .child(row.project.clone()),
                                 )
                                 .children(row.provider.as_ref().map(|provider| {
-                                    identity::provider_mark(
+                                    let mark = identity::provider_mark(
                                         provider,
                                         14.,
                                         cx.theme().muted_foreground,
-                                    )
+                                    );
+                                    identity::with_accent(mark, row.accent, cx.theme().popover)
                                 })),
                         ),
                 )
