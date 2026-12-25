@@ -8,6 +8,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- Link several pull requests and issues to a chat, by hand or by branch. Watch a linked pull request to wake the agent on failed checks, comments, reviews, conflicts and the merge.
+- Agents can list, read, open, update, comment on, review and merge pull requests, read CI logs, and manage issues, only in the chat's own repository and under the chat's permissions.
+- Search, filter, comment on, edit, close and reopen issues of GitHub and GitLab.
+- Links to pull requests, issues and commits open inside Tempa; `Cmd`-click opens the browser.
+- Filter and sort the pull request list, save such views, and close several pull requests at once.
+- Settings → Source control → "Remove agent credits when merging".
+- Repositories whose remote uses a host alias of `~/.ssh/config` work with pull requests and issues.
 - Keyboard shortcuts depend on what has the focus: `Cmd+N` opens a shell in the terminal and a chat elsewhere. "Toggle appearance" no longer has a key.
 - Closing a terminal asks first while its shell runs. Settings → General → "Terminal close confirmation" turns this off.
 - New shortcuts for the model picker, effort, queued messages, settle, pin, terminals, the browser and the favorite editor. Settings → Keybindings lists every one, also those that were fixed before.
@@ -118,6 +125,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `/side`, "Ask in side chat" for text selected in a reply, "Add to chat" on a side chat answer, and "Fork from this response".
 
 ### Changed
+- The Git actions in the thread details are hidden until you turn them on in Settings or in the row's menu.
+- In a clone of a fork, the pull request page, its issues and checkouts all use the repository `gh` or `glab` treats as the base.
 - The permissions of a chat sit beside the model picker while they differ from your default, and open their own small menu. In a narrow composer only the icon shows.
 - The command palette has a new look, with groups, shortcuts at the right and a footer. Moving a chat from it asks first.
 - Deleting a chat keeps a worktree that holds another repository, and asks first when commits on no branch would be lost, also with "Delete confirmation" off.

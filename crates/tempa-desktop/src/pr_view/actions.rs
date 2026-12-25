@@ -197,6 +197,7 @@ impl PrView {
             return None;
         }
         let number = detail.info.number;
+        let repository = detail.repository.clone();
         Some(
             Button::new("pr-checkout")
                 .outline()
@@ -207,7 +208,11 @@ impl PrView {
                 .loading(self.checking_out == Some(number))
                 .disabled(self.busy(cx))
                 .when(!self.compact(), |this| this.label("Check out"))
-                .on_click(cx.listener(move |this, _, _, cx| this.checkout(number, cx)))
+                .on_click(
+                    cx.listener(move |this, _, _, cx| {
+                        this.checkout(repository.clone(), number, cx)
+                    }),
+                )
                 .into_any_element(),
         )
     }
@@ -749,6 +754,19 @@ impl PrView {
             this.close_menu(cx);
             this.copy("pr-copy-link", url.clone(), cx);
         }));
+        let (url, title) = (detail.info.url.clone(), detail.info.title.clone());
+        rows.push(
+            Row::new("pr-menu-link", "Link to this thread", IconName::Link2).render(
+                cx,
+                move |this, _, cx| {
+                    this.close_menu(cx);
+                    cx.emit(PrViewEvent::LinkToThread {
+                        url: url.clone(),
+                        title: title.clone(),
+                    });
+                },
+            ),
+        );
         let mut copy_number = Row::new(
             "pr-menu-copy-number",
             format!("Copy {} number", noun(host)),

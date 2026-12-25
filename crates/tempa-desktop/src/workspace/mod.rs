@@ -745,6 +745,7 @@ pub(crate) use inline_media::assistant_markdown;
 mod interrupted;
 mod keep_awake;
 mod last_run;
+mod linked;
 mod markers;
 mod mentions;
 pub(crate) use mentions::rank_paths_by_words;

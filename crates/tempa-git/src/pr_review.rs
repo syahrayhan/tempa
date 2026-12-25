@@ -525,6 +525,15 @@ pub fn reply_to_thread(
     Ok(())
 }
 
+/// Refuses a review thread that is not of pull request `number`, which resolving would
+/// change just the same. GitLab's path names the merge request itself.
+pub fn check_review_thread(dir: &Path, repository: &RepoId, number: u64, id: &str) -> Result<()> {
+    if repository.host != PrHost::GitHub {
+        return Ok(());
+    }
+    check_thread(&absolute(dir)?, repository, number, thread_id(id)?)
+}
+
 /// The first 100 of a repository's `list`, and whether that may not be all of them.
 fn first_page(dir: &Path, repo: &RepoId, github: &str, gitlab: &str) -> Result<(Vec<Value>, bool)> {
     let dir = absolute(dir)?;

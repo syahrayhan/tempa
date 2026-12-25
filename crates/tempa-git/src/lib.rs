@@ -23,7 +23,9 @@ mod error;
 mod feedback;
 mod git;
 mod issues;
+mod items;
 mod log;
+mod merge_message;
 mod patch;
 mod pr;
 mod pr_actions;
@@ -67,28 +69,38 @@ pub use commit::{
 pub use error::{Error, Result};
 pub use feedback::{FeedbackItem, FeedbackKind, parse_github_feedback, pr_feedback};
 pub use git::{cancellable, ignored_paths, is_git_available, is_ignored, run_with_input};
-pub use issues::{IssueInfo, list_open_issues, parse_github_issue_list, parse_gitlab_issue_list};
-pub use log::{COMMIT_LIMIT, CommitInfo, branch_commits, commit_diff};
+pub use issues::{
+    IssueAction, IssueComment, IssueDetail, IssueInfo, IssueState, change_issue, create_issue,
+    issue_detail, list_issues, list_issues_in, list_open_issues, parse_github_issue_list,
+    parse_gitlab_issue_list,
+};
+pub use items::{
+    ItemRef, alias_refusal, origin_alias_refusal, origin_repo, page_repo, parse_commit_url,
+    repo_of_remote,
+};
+pub use log::{COMMIT_LIMIT, CommitInfo, branch_commits, commit_diff, find_commit};
 pub use patch::{
     DiffLine, DiffLineKind, FilePatch, Hunk, changes_from_patch, is_test_path, parse_patch,
     revert_hunk, split_patch_sections, without_whitespace_changes,
 };
 pub use pr::{
-    PrCheck, PrHost, PullRequestInfo, checkout_pr, create_pr, current_pr, detect_pr_host,
-    list_open_prs, parse_github_pr, parse_github_pr_checks, parse_github_pr_list, parse_gitlab_mr,
-    pr_checks, pr_comment, pr_host_from_url, pr_number_from_url,
+    PrCheck, PrHost, PullRequestInfo, branch_pr_in, checkout_pr, create_pr, create_pr_in,
+    create_pr_into, current_pr, default_branch_of, detect_pr_host, list_open_prs, parse_github_pr,
+    parse_github_pr_checks, parse_github_pr_list, parse_gitlab_mr, pr_checks, pr_comment,
+    pr_host_from_url, pr_number_from_url, push_for_pull_request, search_prs,
 };
-pub use pr_actions::{PrAction, run_pr_change};
+pub use pr_actions::{PrAction, run_pr_change, run_pr_change_with};
 pub use pr_activity::{PrActivity, PrNote, PrReview, PrThread, pr_activity};
 pub use pr_detail::{
     CheckStatus, ChecksState, DetailCheck, MergeMethod, Mergeability, PrCommit, PrDetail, PrLabel,
     PrState, PrimaryControl, RepoId, ReviewDecision, ReviewOutcome, Reviewer, check_summary,
-    checks_state, pr_detail, primary_control,
+    checks_state, pr_detail, pr_detail_in, primary_control,
 };
 pub use pr_diff::{OmittedPatch, PrDiff, pr_diff};
 pub use pr_review::{
-    DraftComment, Posted, ReviewError, ReviewResult, ReviewSubmission, Verdict, line_draft,
-    moved_drafts, pr_collaborators, pr_labels, reply_to_thread, submit_review,
+    DraftComment, Posted, ReviewError, ReviewResult, ReviewSubmission, Verdict,
+    check_review_thread, line_draft, moved_drafts, pr_collaborators, pr_labels, reply_to_thread,
+    submit_review,
 };
 pub use publish::{init_repository, publish_repository, scaffold_repository};
 pub use repo::{Repo, Worktree, repair_worktrees};

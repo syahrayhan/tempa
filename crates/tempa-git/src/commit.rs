@@ -3,7 +3,8 @@
 use std::path::{Component, Path};
 
 use crate::git::{
-    Git, NETWORK_TIMEOUT, TempIndex, absolute, head_sha, head_tree, index_entries, uncancellable,
+    Git, NETWORK_TIMEOUT, TempIndex, absolute, head_branch, head_sha, head_tree, index_entries,
+    uncancellable,
 };
 use crate::{Error, Result};
 
@@ -211,15 +212,11 @@ pub fn commit_staged(dir: &Path, message: &str) -> Result<String> {
 /// itself; [`Error::Git`] when the push is rejected or fails.
 pub fn push_branch(dir: &Path) -> Result<String> {
     let dir = absolute(dir)?;
-    let head = Git::new(&dir, ["symbolic-ref", "--quiet", "--short", "HEAD"])
-        .allow_exit(1)
-        .run()?;
-    if head.code != 0 {
+    let Some(branch) = head_branch(&dir)? else {
         return Err(Error::InvalidInput(
             "cannot push a detached HEAD".to_string(),
         ));
-    }
-    let branch = head.text();
+    };
     let config = |key: &str| -> Result<String> {
         Ok(Git::new(&dir, ["config", "--get"])
             .arg(format!("branch.{branch}.{key}"))
@@ -230,7 +227,8 @@ pub fn push_branch(dir: &Path) -> Result<String> {
     let (remote, merge) = (config("remote")?, config("merge")?);
     let out = if remote.is_empty() || merge.is_empty() {
         Git::new(&dir, ["push", "--porcelain", "-u", "origin"])
-            .arg(&branch)
+            // Full refs: a tag of the same name makes the short one ambiguous.
+            .arg(format!("refs/heads/{branch}:refs/heads/{branch}"))
             .timeout(NETWORK_TIMEOUT)
             .run()?
     } else if remote == "." {

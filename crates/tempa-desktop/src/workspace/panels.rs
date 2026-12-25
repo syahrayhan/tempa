@@ -81,7 +81,7 @@ impl Workspace {
                         this.pick_candidate(&comparison_id, &thread_id, window, cx);
                     }
                     &ReviewEvent::ShowGitActions(shown) => {
-                        this.edit_settings(|settings| settings.show_git_actions = shown, cx);
+                        this.show_git_actions(shown, cx);
                     }
                 }
                 cx.notify();
@@ -190,6 +190,11 @@ impl Workspace {
                     PrViewEvent::OpenPage if this.panel != Panel::Prs => this.open_prs(window, cx),
                     PrViewEvent::OpenPage => {}
                     PrViewEvent::Changed(_) => this.refresh_side_data(cx),
+                    PrViewEvent::LinkToThread { url, title } => {
+                        if let Some(id) = this.open.as_ref().map(|open| open.thread.id.clone()) {
+                            this.link_item(id, url.clone(), title.clone(), cx);
+                        }
+                    }
                 }
                 cx.notify();
             });
@@ -731,6 +736,10 @@ impl Workspace {
         let usage = std::mem::take(&mut self.settings.usage);
         self.settings = settings;
         self.settings.usage = usage;
+        if let Some((review, _)) = &self.review {
+            let shown = self.settings.show_git_actions;
+            review.update(cx, |review, cx| review.set_git_actions(shown, cx));
+        }
         self.provider_env_changed(cx);
         // An open chat keeps its own permissions; Settings only sets new chats'.
         self.show_chat_modes();
