@@ -177,6 +177,8 @@ struct Facts {
     threads: HashMap<PathBuf, Vec<Thread>>,
     /// Every linked worktree of every repository, by folder.
     owners: HashMap<PathBuf, PathBuf>,
+    /// Worktrees git has locked against removal.
+    locked: HashSet<PathBuf>,
     /// Folders of projects and linked repositories.
     roots: Vec<PathBuf>,
     /// Chats a message from another agent waits for.
@@ -334,9 +336,16 @@ impl Engine {
         }
         self.remember_branch(&group, &facts);
         let title = title(&group, &facts);
-        // Linked repositories' worktrees first, the main one last.
-        for dir in group.dirs.iter().rev() {
-            report.add(remove(dir, &facts.owners, wanted.rule, title.clone()));
+        // The main worktree first, and nothing after a failure: with it gone,
+        // the next message makes it and the linked ones again, while linked
+        // ones gone from beside it would not come back.
+        for dir in &group.dirs {
+            let entry = remove(dir, &facts.owners, wanted.rule, title.clone());
+            let failed = entry.outcome == CleanupOutcome::Failed;
+            report.add(entry);
+            if failed {
+                break;
+            }
         }
         Ok(())
     }
@@ -427,8 +436,10 @@ impl Engine {
             .into_iter()
             .map(|request| request.thread_id)
             .collect();
+        let (owners, locked) = worktree_owners(&roots);
         Ok(Facts {
-            owners: worktree_owners(&roots),
+            owners,
+            locked,
             roots: roots
                 .iter()
                 .map(|root| canonical(Path::new(root)))
@@ -524,6 +535,11 @@ impl Engine {
                 .any(|root| dir.starts_with(root) || root.starts_with(dir))
         }) {
             return Err("It holds, or lies in, a project's folder.".to_owned());
+        }
+        // Before anything of the group goes: a lock found halfway would leave
+        // the chat without some of its folders.
+        if dirs.iter().any(|dir| facts.locked.contains(dir)) {
+            return Err("Git has it locked.".to_owned());
         }
         if using.iter().any(|t| {
             matches!(
@@ -680,20 +696,26 @@ fn kept(group: &Group, facts: &Facts, reason: String) -> CleanupEntry {
     }
 }
 
-/// Every linked worktree of the repositories at `roots`, by folder.
-fn worktree_owners(roots: &[String]) -> HashMap<PathBuf, PathBuf> {
+/// Every linked worktree of the repositories at `roots`, by folder, and the
+/// locked ones.
+fn worktree_owners(roots: &[String]) -> (HashMap<PathBuf, PathBuf>, HashSet<PathBuf>) {
     let mut owners = HashMap::new();
+    let mut locked = HashSet::new();
     for root in roots {
         let Ok(repo) = tempa_git::Repo::discover(root) else {
             continue;
         };
         for worktree in repo.list_worktrees().unwrap_or_default() {
             if !worktree.is_main {
-                owners.insert(canonical(&worktree.path), PathBuf::from(root));
+                let path = canonical(&worktree.path);
+                if worktree.locked {
+                    locked.insert(path.clone());
+                }
+                owners.insert(path, PathBuf::from(root));
             }
         }
     }
-    owners
+    (owners, locked)
 }
 
 /// Empty folders git does not know, which a cleanup by hand takes away.

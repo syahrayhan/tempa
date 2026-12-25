@@ -59,3 +59,26 @@ fn a_repository_inside_an_ignored_folder_keeps_the_worktree() {
     assert_eq!((report.removed, report.kept), (0, 1));
     assert_eq!(report.entries[0].reason, "It holds another git repository.");
 }
+
+#[test]
+fn a_locked_worktree_keeps_its_linked_ones_too() {
+    let fx = Fixture::new();
+    let api = fx.project_dir.parent().unwrap().join("api");
+    std::fs::create_dir_all(&api).unwrap();
+    git(&api, &["init", "-q"]);
+    git(&api, &["commit", "-qm", "init", "--allow-empty"]);
+    fx.engine.link_repo(&fx.project.id, &api).unwrap();
+    let (_, dir) = worktree(&fx, "Locked");
+    let linked = dir.with_file_name(format!("{}+api", dir.file_name().unwrap().to_str().unwrap()));
+    assert!(linked.is_dir());
+    git(
+        &fx.project_dir,
+        &["worktree", "lock", dir.to_str().unwrap()],
+    );
+    rules(&fx, inactive());
+
+    let report = sweep(&fx);
+    assert!(dir.is_dir() && linked.is_dir(), "{report:?}");
+    assert_eq!((report.removed, report.kept, report.failed), (0, 1, 0));
+    assert_eq!(report.entries[0].reason, "Git has it locked.");
+}
