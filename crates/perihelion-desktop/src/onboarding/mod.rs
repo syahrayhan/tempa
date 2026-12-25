@@ -329,8 +329,9 @@ impl OnboardingView {
         let events = cx.subscribe(&panel, |this, _, event: &SettingsEvent, cx| {
             this.on_sign_in_event(event, cx)
         });
-        let changes = cx.observe(&panel, |this, _, cx| {
+        let changes = cx.observe_in(&panel, window, |this, _, window, cx| {
             this.advance(cx);
+            this.begin_sign_in(window, cx);
             cx.notify();
         });
         self.panel = Some((panel, [events, changes]));

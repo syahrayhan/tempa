@@ -2,7 +2,7 @@
 //! installing it, signing in and "Add to PATH". The order and words follow
 //! T3 Code; signing in is the code of Settings → Providers.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 
 use perihelion_acp::Cancel;
@@ -28,6 +28,9 @@ pub(super) struct Setup {
     /// The last line the running installer printed.
     line: String,
     failed: HashMap<String, String>,
+    /// Agents whose sign-in this opening of their row already started, so a
+    /// cancelled or failed one does not start again by itself.
+    pub(super) begun: HashSet<String>,
     show_command: bool,
     other_ways: bool,
     show_more: bool,
@@ -129,6 +132,7 @@ impl OnboardingView {
 
     fn open_row(&mut self, id: &str, cx: &mut Context<Self>) {
         self.setup.open = Some(id.to_owned());
+        self.setup.begun.remove(id);
         self.setup.show_command = false;
         self.setup.other_ways = false;
         cx.notify();
@@ -141,6 +145,24 @@ impl OnboardingView {
         let id = id.to_owned();
         self.with_panel(cx, |panel, cx| panel.welcome_cancel_sign_in(&id, cx));
         cx.notify();
+    }
+
+    /// Starts the sign-in of the open agent once it is installed and signed out,
+    /// as T3 Code does: installing leads on to signing in with no further press.
+    pub(super) fn begin_sign_in(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(id) = self.setup.open.clone() else {
+            return;
+        };
+        let signed_out = self
+            .welcome_agents(cx)
+            .iter()
+            .any(|a| a.id == id && a.state == WelcomeState::SignedOut);
+        if !signed_out || !self.setup.begun.insert(id.clone()) {
+            return;
+        }
+        if let Some((panel, _)) = &self.panel {
+            panel.update(cx, |panel, cx| panel.welcome_sign_in(&id, window, cx));
+        }
     }
 
     /// Closes the row of an agent that became ready and, during "Set up all",
@@ -470,10 +492,7 @@ impl OnboardingView {
                     }
                     WelcomeState::SignedOut => {
                         this.open_row(&id, cx);
-                        let id = id.clone();
-                        if let Some((panel, _)) = &this.panel {
-                            panel.update(cx, |panel, cx| panel.welcome_sign_in(&id, window, cx));
-                        }
+                        this.begin_sign_in(window, cx);
                     }
                     _ => this.open_row(&id, cx),
                 }))
