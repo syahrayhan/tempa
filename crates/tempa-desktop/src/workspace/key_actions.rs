@@ -137,9 +137,11 @@ impl Workspace {
     }
 
     /// Whether the key is the composer's: where Mod+Enter sends, the default
-    /// Mod+Shift+Enter steers with what is typed, as in T3.
+    /// Mod+Shift+Enter steers with what is typed, as in T3. The extra Ctrl+Enter of macOS
+    /// is not the composer's.
     fn steers_with_this_key(&self, window: &Window, cx: &App) -> bool {
         self.settings.send_shortcut == SendShortcut::CmdEnter
+            && !(cfg!(target_os = "macos") && window.modifiers().control)
             && !(self.settings.keybindings).contains_key("thread.steerQueuedMessage")
             && self.turn_running()
             && self.composer.focus_handle(cx).is_focused(window)

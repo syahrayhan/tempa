@@ -432,12 +432,13 @@ impl Workspace {
                 .ok_variant(ButtonVariant::Danger)
                 .on_ok(move |_, window, cx| {
                     let _ = owner.update(cx, |this, cx| {
-                        // The tabs may have changed under the question.
-                        let tabs = this.terminals.get(&this.terminal_dir());
-                        let ix = tabs
-                            .and_then(|tabs| tabs.iter().position(|tab| tab.entity_id() == shell));
-                        if let Some(ix) = ix {
-                            this.close_terminal_tab(ix, window, cx);
+                        // The tabs and the chat may have changed under the question.
+                        let found = this.terminals.iter().find_map(|(dir, tabs)| {
+                            let ix = tabs.iter().position(|tab| tab.entity_id() == shell)?;
+                            Some((dir.clone(), ix))
+                        });
+                        if let Some((dir, ix)) = found {
+                            this.close_terminal_in(dir, ix, window, cx);
                         }
                     });
                     true
@@ -463,7 +464,19 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let cwd = self.terminal_dir();
+        self.close_terminal_in(self.terminal_dir(), ix, window, cx);
+    }
+
+    /// [`Self::close_terminal_tab`] in folder `cwd`. In another folder than the open chat's
+    /// the panels and the focus stay.
+    fn close_terminal_in(
+        &mut self,
+        cwd: PathBuf,
+        ix: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let shown = cwd == self.terminal_dir();
         let Some(tabs) = self.terminals.get_mut(&cwd) else {
             return;
         };
@@ -473,9 +486,11 @@ impl Workspace {
         if tabs.is_empty() {
             self.terminals.remove(&cwd);
             self.active_terminal.remove(&cwd);
-            self.terminal_open = false;
-            self.close_surface(Surface::Terminal, window, cx);
-            self.focus_content(window, cx);
+            if shown {
+                self.terminal_open = false;
+                self.close_surface(Surface::Terminal, window, cx);
+                self.focus_content(window, cx);
+            }
         } else {
             let last = tabs.len() - 1;
             let active = self.active_terminal.entry(cwd).or_insert(0);
@@ -483,7 +498,9 @@ impl Workspace {
                 *active -= 1;
             }
             *active = (*active).min(last);
-            self.focus_terminal(window, cx);
+            if shown {
+                self.focus_terminal(window, cx);
+            }
         }
         cx.notify();
     }
@@ -1489,6 +1506,19 @@ mod terminal_tab_tests {
         assert_eq!(step(&unasked, close), (0, false, false));
         // With nothing left to close, the window stays.
         assert_eq!(step(&|_, _, _| {}, close), (0, false, false));
+        // A chat with another folder came up under the question.
+        let again = |view: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>| {
+            view.settings.confirm_terminal_close = true;
+            view.toggle_terminal(window, cx);
+        };
+        step(&again, "");
+        assert_eq!(step(&|_, _, _| {}, close), (1, true, false));
+        let elsewhere = |view: &mut Workspace, _: &mut Window, _: &mut Context<Workspace>| {
+            let tabs = view.terminals.remove(&view.terminal_dir()).unwrap();
+            view.terminals.insert("/elsewhere".into(), tabs);
+        };
+        step(&elsewhere, "enter");
+        owner.read_with(cx, |view, _| assert!(view.terminals.is_empty()));
     }
 
     #[gpui_kit::test]
