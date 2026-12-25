@@ -2,7 +2,7 @@
 
 A copy of [syntect](https://github.com/trishume/syntect) 5.3.0 (MIT, see
 `LICENSE.txt`), used through `[patch.crates-io]` in the workspace's `Cargo.toml`
-by Tempa and by GPUI Kit.
+by Perihelion and by GPUI Kit.
 
 ## Why
 
@@ -23,9 +23,9 @@ window, or lose a background thread for good.
 - The same two files: patterns with the text of an earlier match filled in, such
   as the end of a Markdown fence, are kept (up to 200). 5.3.0 compiles one again
   for each search, up to a dozen times a word.
-- `src/dumps.rs`: the syntaxes that come with syntect are left out, Tempa uses
+- `src/dumps.rs`: the syntaxes that come with syntect are left out, Perihelion uses
   the ones of `two-face`.
-- `Cargo.toml`: only the features Tempa builds.
+- `Cargo.toml`: only the features Perihelion builds.
 
 Compare with `diff -r` against the published 5.3.0 to check.
 
