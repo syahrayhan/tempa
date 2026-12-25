@@ -32,6 +32,7 @@ use gpui_kit::{
 use ratex_font::{FontId, katex_ttf_glyph_char};
 use ratex_types::display_item::{DisplayItem, DisplayList};
 use ratex_types::math_style::MathStyle;
+use tempa_engine::markdown_depth::shallow;
 use tempa_engine::math::{Formula, MAX_FORMULA, formula, hide};
 
 const INLINE: &str = "tempa-math";
@@ -70,7 +71,7 @@ struct Settings {
 
 impl Global for Settings {}
 
-/// What [`hide`] made of the texts it was asked about, oldest first out.
+/// What [`shown`] made of the texts it was asked about, oldest first out.
 #[derive(Default)]
 struct Seen {
     texts: HashMap<Rc<str>, Option<Rc<str>>>,
@@ -80,24 +81,34 @@ struct Seen {
 
 /// "Render math" in the settings.
 pub(crate) fn set_enabled(on: bool, cx: &mut App) {
-    cx.default_global::<Settings>().enabled = on;
+    let settings = cx.default_global::<Settings>();
+    if settings.enabled != on {
+        settings.enabled = on;
+        *settings.seen.get_mut() = Seen::default();
+    }
 }
 
-/// `text` as a Markdown view is to get it: with its formulas hidden from the
-/// Markdown parser, when they are to be typeset. Looked through once per text,
-/// not once per frame.
+/// `text` as a Markdown view is to get it: as one code block when it nests too
+/// deeply for the view, else with its formulas hidden from the Markdown parser,
+/// when they are to be typeset. Every text of an agent or another person goes
+/// through here. Looked through once per text, not once per frame.
 pub(crate) fn shown<'a>(text: &'a str, cx: &App) -> Cow<'a, str> {
-    let Some(settings) = cx.try_global::<Settings>().filter(|s| s.enabled) else {
-        return Cow::Borrowed(text);
+    let Some(settings) = cx.try_global::<Settings>() else {
+        return shallow(text);
     };
     let mut seen = settings.seen.borrow_mut();
     let found = match seen.texts.get(text) {
         Some(found) => found.clone(),
         None => {
-            let found = match hide(text) {
+            let found = match shallow(text) {
+                Cow::Owned(code) => Some(code),
+                Cow::Borrowed(_) if settings.enabled => match hide(text) {
+                    Cow::Borrowed(_) => None,
+                    Cow::Owned(hidden) => Some(hidden),
+                },
                 Cow::Borrowed(_) => None,
-                Cow::Owned(hidden) => Some(Rc::<str>::from(hidden)),
-            };
+            }
+            .map(Rc::<str>::from);
             // shortcut: each piece of a streaming reply is a text of its own
             // and stays until it is the oldest.
             let key: Rc<str> = text.into();
@@ -886,6 +897,41 @@ mod tests {
                     assert!(block.size.height > inline.size.height, "{block:?}");
                     assert!(!drawn(("math", starts[2])), "broken TeX is not drawn");
                 }
+            });
+        }
+    }
+
+    #[gpui_kit::test]
+    fn deeply_nested_markdown_is_drawn_as_one_code_block(cx: &mut gpui_kit::TestAppContext) {
+        let many = |part: &str| part.repeat(10_000);
+        let third = |part: &str| part.repeat(3_334);
+        let texts = [
+            many("> ") + "x",
+            many("- ") + "x",
+            many("1. ") + "x",
+            (0..200).map(|i| "  ".repeat(i) + "- x\n").collect(),
+            many("*a ") + &many("a* "),
+            many("**a ") + &many("a** "),
+            many("_a ") + &many("a_ "),
+            many("~~a ") + &many("a~~ "),
+            many("<div>") + "x" + &many("</div>"),
+            "a ".to_owned() + &many("<b>") + "x" + &many("</b>"),
+            many("<ul><li>") + "x",
+            many("[^a]: ") + "x",
+            third("> - ") + &third("*a ") + &third("a* "),
+            "> ".repeat(5_000) + &"<div>".repeat(5_000),
+            third("*a ") + &third("<b>b ") + &third("c</b> a* "),
+        ];
+        cx.update(gpui_kit::init);
+        cx.update(|cx| set_enabled(true, cx));
+        for text in texts {
+            let written = format!("$x$\n\n{text}");
+            let (state, view) = draw(&written, 2, cx);
+            view.update(|window, app| {
+                let drawn = state.read(app).rendered_text().as_str().to_owned();
+                // As it was written: the dollar signs and every marker.
+                assert!(drawn.starts_with(&written[..40]), "{:?}", &written[..40]);
+                window.remove_window();
             });
         }
     }

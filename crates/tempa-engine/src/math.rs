@@ -132,7 +132,12 @@ pub fn hide(source: &str) -> Cow<'_, str> {
 
 /// What [`hide`] replaces, in order.
 fn edits(source: &str) -> Option<Vec<(Range<usize>, String)>> {
-    if source.len() > MAX_SOURCE || !may_contain_math(source) || tangled(source) {
+    // The tree of a deep text takes one call per level to drop.
+    if source.len() > MAX_SOURCE
+        || !may_contain_math(source)
+        || tangled(source)
+        || crate::markdown_depth::is_deep(source)
+    {
         return None;
     }
     let newlines: Vec<usize> = source.match_indices('\n').map(|(at, _)| at).collect();

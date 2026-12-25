@@ -61,6 +61,7 @@ mod kept_files;
 mod licenses;
 mod limits;
 mod linked;
+pub mod markdown_depth;
 pub mod math;
 mod mcp_config;
 mod mcp_import;
