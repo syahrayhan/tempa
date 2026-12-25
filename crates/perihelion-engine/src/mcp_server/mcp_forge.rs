@@ -55,7 +55,14 @@ fn repository(
 ) -> Result<(PathBuf, RepoId), String> {
     let (dir, repo) = origin(engine, cwd, caller)?;
     if let Some(chat) = caller {
-        let kept = engine.pin_tool_repo(chat, &repo).map_err(shown)?;
+        let kept = engine.pin_tool_repo(chat, &repo.slug()).map_err(shown)?;
+        if kept.is_empty() {
+            return Err(format!(
+                "This chat's tools were given when its folder had no GitHub or GitLab remote, so \
+                 Perihelion did nothing. Start a new chat to use {}.",
+                repo.slug()
+            ));
+        }
         if !kept.eq_ignore_ascii_case(&repo.slug()) {
             return Err(format!(
                 "`origin` now names {}, but this chat's tools were given for {kept}, so Perihelion \

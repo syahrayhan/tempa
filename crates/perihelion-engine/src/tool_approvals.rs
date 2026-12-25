@@ -149,7 +149,7 @@ impl Engine {
             .get_thread(chat)?
             .ok_or_else(|| Error::not_found("thread", chat))?;
         let repository = if is_forge_tool(tool) {
-            let kept = self.tool_repo(chat)?;
+            let kept = self.tool_repo(chat)?.filter(|slug| !slug.is_empty());
             // An issue tool also serves a chat whose project reads a tracker and nothing else.
             let tracked =
                 is_issue_tool(tool) && self.tracker_binding(&thread.project_id)?.is_some();

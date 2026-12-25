@@ -87,20 +87,19 @@ impl Engine {
     }
 
     /// The repository `chat`'s forge tools act on, as "domain/owner/name"; `None` until
-    /// they were handed to it.
+    /// they were handed to it, and empty when its folder had none then.
     pub(crate) fn tool_repo(&self, chat: &ThreadId) -> Result<Option<String>> {
         Ok(self.inner.store.get_setting(&tool_repo_key(chat))?)
     }
 
-    /// Keeps `origin` as the repository of `chat`'s forge tools, unless one is kept already,
+    /// Keeps `slug` as the repository of `chat`'s forge tools, unless one is kept already,
     /// and returns the kept one: a remote changed later redirects nothing.
-    pub(crate) fn pin_tool_repo(&self, chat: &ThreadId, origin: &RepoId) -> Result<String> {
+    pub(crate) fn pin_tool_repo(&self, chat: &ThreadId, slug: &str) -> Result<String> {
         if let Some(kept) = self.tool_repo(chat)? {
             return Ok(kept);
         }
-        let slug = origin.slug();
-        self.inner.store.set_setting(&tool_repo_key(chat), &slug)?;
-        Ok(slug)
+        self.inner.store.set_setting(&tool_repo_key(chat), slug)?;
+        Ok(slug.to_owned())
     }
 
     pub(crate) fn forget_tool_repo(&self, chat: &ThreadId) -> Result<()> {

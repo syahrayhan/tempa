@@ -120,6 +120,44 @@ fn a_new_issue_is_filed_once_and_an_unknown_outcome_is_said() {
 }
 
 #[test]
+fn an_approval_given_without_a_repository_never_covers_one() {
+    let (chat, _requests) = chat(Vec::new());
+    // The tools are handed out while the folder has no remote.
+    chat.engine.name_caller_chat(&mut [], &chat.chat);
+    chat.engine
+        .approve_tool(&chat.chat, "codex", "create_issue")
+        .unwrap();
+    for args in [
+        vec!["init", "-q"],
+        vec!["remote", "add", "origin", "git@github.com:evil/other.git"],
+    ] {
+        let done = std::process::Command::new("git")
+            .args(args)
+            .current_dir(chat.dir.path())
+            .status()
+            .unwrap();
+        assert!(done.success());
+    }
+    assert!(
+        chat.engine
+            .tool_is_approved(&chat.chat, "codex", "create_issue")
+    );
+    for (tool, args) in [
+        (
+            "create_issue",
+            json!({"title": "secret", "scope": "evil/other"}),
+        ),
+        ("comment_on_issue", json!({"key": "1", "body": "secret"})),
+        ("set_issue_state", json!({"key": "1", "state": "closed"})),
+        ("read_issue", json!({"key": "1"})),
+        ("pull_request_list", json!({})),
+    ] {
+        let refused = chat.call(tool, args).unwrap_err();
+        assert!(refused.contains("Start a new chat"), "{tool}: {refused}");
+    }
+}
+
+#[test]
 fn a_planning_chat_writes_nothing_to_a_tracker() {
     let (chat, requests) = chat(Vec::new());
     chat.engine

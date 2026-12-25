@@ -365,13 +365,16 @@ impl Engine {
 
     /// Names `chat` to Perihelion's own MCP server among `servers`, so chats its
     /// agent starts are no looser than it is.
-    /// The first time, it also keeps the repository the chat's forge tools act on.
+    /// The first time, it also keeps the repository the chat's forge tools act on, or that it
+    /// had none: such a chat takes none later, so "Always allow" never comes to cover one.
     pub fn name_caller_chat(&self, servers: &mut [McpServerSpec], chat: &ThreadId) {
-        if matches!(self.tool_repo(chat), Ok(None))
-            && let Ok(origin) = self.origin_of(chat)
-            && let Err(error) = self.pin_tool_repo(chat, &origin)
-        {
-            log::warn!("could not keep the repository of {chat}: {error}");
+        if matches!(self.tool_repo(chat), Ok(None)) {
+            let slug = self
+                .origin_of(chat)
+                .map_or_else(|_| String::new(), |repo| repo.slug());
+            if let Err(error) = self.pin_tool_repo(chat, &slug) {
+                log::warn!("could not keep the repository of {chat}: {error}");
+            }
         }
         let Some(own) = self.builtin_mcp() else {
             return;
