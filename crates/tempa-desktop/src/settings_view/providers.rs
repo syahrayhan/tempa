@@ -73,6 +73,11 @@ impl AuthTarget {
         auth_key(&self.provider, self.account.as_ref().map(|a| a.id.as_str()))
     }
 
+    /// The instance its own settings are saved under.
+    fn scope(&self) -> String {
+        tempa_core::provider_scope(&self.provider, self.account.as_ref().map(|a| a.id.as_str()))
+    }
+
     fn profile(&self) -> Profile<'_> {
         Profile {
             dir: self.dir.as_deref(),
@@ -457,6 +462,20 @@ impl SettingsView {
         .detach();
     }
 
+    /// Takes over the per-instance settings the engine just changed.
+    pub(super) fn adopt_instances(&mut self, cx: &mut Context<Self>) {
+        if let Ok(saved) = self.engine.settings() {
+            self.adopt_saved(
+                |s| {
+                    s.provider_overrides.clone_from(&saved.provider_overrides);
+                    s.provider_env.clone_from(&saved.provider_env);
+                    s.custom_models.clone_from(&saved.custom_models);
+                },
+                cx,
+            );
+        }
+    }
+
     /// The saved binary path and arguments of provider `id`, as the form
     /// writes them.
     pub(super) fn saved_override(&self, id: &str) -> (String, String) {
@@ -534,12 +553,10 @@ impl SettingsView {
             .unwrap_or_else(|| self.engine.data_dir().to_path_buf())
     }
 
-    /// The saved binary override of provider `id`, if any.
-    pub(super) fn binary_override(&self, id: &str) -> Option<String> {
+    /// The saved binary override of an instance, if any.
+    pub(super) fn binary_override(&self, scope: &str) -> Option<String> {
         self.settings
-            .provider_overrides
-            .iter()
-            .find(|o| o.provider_id == id)
+            .override_of(scope)
             .and_then(|o| o.binary_path.as_deref())
             .map(str::trim)
             .filter(|path| !path.is_empty())
@@ -614,7 +631,7 @@ impl SettingsView {
         else {
             return;
         };
-        let binary = self.binary_override(&target.provider);
+        let binary = self.binary_override(&target.scope());
         let key = target.key();
         self.usage.close_if(&key);
         let insert_key = key.clone();
@@ -634,7 +651,7 @@ impl SettingsView {
         let provider = target.provider.clone();
         let supported_named =
             probed_account.is_some() && supported_named_provider(&target.provider);
-        let override_set = supported_named && self.named_override(&target.provider);
+        let override_set = supported_named && self.named_override(&target.scope());
         let engine = self.engine.clone();
         let task = cx.spawn(async move |this, cx| {
             let result = cx
@@ -869,11 +886,12 @@ impl SettingsView {
         let cli = self.known_cli(&account.provider_id);
         let remove_key = key.clone();
         self.signing_out.insert(key.clone());
+        let engine = self.engine.clone();
         let task = cx.spawn_in(window, async move |this, cx| {
             let job = target.clone();
-            let signed_out = cx
+            let (signed_out, removed) = cx
                 .background_spawn(async move {
-                    if !was_signed_in {
+                    let signed_out = if !was_signed_in {
                         Ok(())
                     } else {
                         match &cli {
@@ -883,18 +901,21 @@ impl SettingsView {
                                 "the CLI was not found",
                             )),
                         }
-                    }
+                    };
+                    // Off the UI thread: its saved secrets go too.
+                    let removed = job.account.as_ref().map_or(Ok(()), |account| {
+                        engine.remove_provider_account(&account.provider_id, &account.id)
+                    });
+                    (signed_out, removed)
                 })
                 .await;
             let _ = this.update_in(cx, |this, _, cx| {
-                let removed = this
-                    .engine
-                    .remove_provider_account(&account.provider_id, &account.id);
                 this.signing_out.remove(&remove_key);
                 this.signout_tasks.remove(&remove_key);
                 this.auth.remove(&remove_key);
                 this.auth_tasks.remove(&remove_key);
                 this.probing.remove(&remove_key);
+                this.adopt_instances(cx);
                 this.refresh_agents();
                 cx.emit(SettingsEvent::ProvidersChanged);
                 match (removed, signed_out) {

@@ -383,14 +383,13 @@ impl Engine {
         Ok(lease)
     }
 
-    fn reject_managed_account_override(&self, provider: &str) -> Result<()> {
-        if self.settings()?.provider_overrides.iter().any(|o| {
-            o.provider_id == provider
-                && (o
-                    .binary_path
-                    .as_deref()
-                    .is_some_and(|p| !p.trim().is_empty())
-                    || !o.extra_args.is_empty())
+    fn reject_managed_account_override(&self, provider: &str, id: &str) -> Result<()> {
+        let instance = tempa_core::provider_scope(provider, Some(id));
+        if self.settings()?.override_of(&instance).is_some_and(|o| {
+            o.binary_path
+                .as_deref()
+                .is_some_and(|p| !p.trim().is_empty())
+                || !o.extra_args.is_empty()
         }) {
             return Err(Error::Invalid("Reset this provider’s executable and argument overrides before using a named account.".into()));
         }
@@ -399,8 +398,13 @@ impl Engine {
 
     /// Resolve the built-in vendor CLI again; a stale or overridden caller
     /// cannot send a logout command into an arbitrary executable.
-    fn managed_logout_cli(&self, provider: &str, supplied: Option<&Path>) -> Result<PathBuf> {
-        self.reject_managed_account_override(provider)?;
+    fn managed_logout_cli(
+        &self,
+        provider: &str,
+        id: &str,
+        supplied: Option<&Path>,
+    ) -> Result<PathBuf> {
+        self.reject_managed_account_override(provider, id)?;
         let preset = tempa_acp::presets()
             .into_iter()
             .find(|p| p.id == provider)
@@ -438,7 +442,7 @@ impl Engine {
                 "Finish sign-in before using this account.".into(),
             ));
         }
-        self.reject_managed_account_override(&choice.provider)?;
+        self.reject_managed_account_override(&choice.provider, &account.id)?;
         let home = self.provider_account_dir(account)?;
         let Some(mut preset) = tempa_acp::presets()
             .into_iter()
@@ -647,7 +651,7 @@ impl Engine {
                 "This provider does not use the supported named logout.".into(),
             ));
         }
-        let cli = self.managed_logout_cli(provider, cli)?;
+        let cli = self.managed_logout_cli(provider, id, cli)?;
         let _reservation = self.reserve_disconnect(provider, id)?;
         let book = self.account_book()?;
         let account = book
@@ -659,7 +663,7 @@ impl Engine {
             isolated_directory(path)
                 .map_err(|e| Error::io("checking the isolated account directory", e))?;
         }
-        self.reject_managed_account_override(provider)?;
+        self.reject_managed_account_override(provider, id)?;
         tempa_acp::logout(
             provider,
             &cli,
@@ -799,6 +803,8 @@ impl Engine {
             .cloned()
             .ok_or_else(|| Error::not_found("account", id))?;
         let dir = self.provider_account_dir(&account)?;
+        // Before the account goes: a secret that can't be deleted keeps it.
+        self.forget_account_settings(&tempa_core::provider_scope(provider, Some(id)))?;
         match std::fs::remove_dir_all(&dir) {
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
                 return Err(Error::io(format!("removing {}", dir.display()), e));

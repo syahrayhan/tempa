@@ -1074,8 +1074,9 @@ impl Engine {
         self.write_custom_providers(&list)
     }
 
-    /// Saves the binary path and extra arguments of `provider`; neither removes
-    /// its override. Those of other providers stay as they are.
+    /// Saves the binary path and extra arguments of an instance. For a provider,
+    /// neither removes its override; an account keeps the empty one, which is
+    /// its own. Those of others stay as they are.
     pub fn set_provider_override(
         &self,
         provider: &str,
@@ -1084,7 +1085,8 @@ impl Engine {
     ) -> Result<AppSettings> {
         self.update_provider_settings(provider, |s| {
             s.provider_overrides.retain(|o| o.provider_id != provider);
-            if binary_path.is_some() || !extra_args.is_empty() {
+            let own = provider != crate::scope_provider(provider);
+            if own || binary_path.is_some() || !extra_args.is_empty() {
                 s.provider_overrides.push(ProviderOverride {
                     provider_id: provider.to_owned(),
                     binary_path,
@@ -1144,19 +1146,36 @@ impl Engine {
         Ok(settings)
     }
 
-    /// [`Engine::update_settings`] for what is kept per provider: refused, under
-    /// the same lock, when no agent has that id.
+    /// [`Engine::update_settings`] for what is kept per instance: refused, under
+    /// the same lock, when no agent or account has that scope.
     pub(crate) fn update_provider_settings(
         &self,
         provider: &str,
         change: impl FnOnce(&mut AppSettings),
     ) -> Result<AppSettings> {
         let _write = self.settings_write();
-        self.check_provider(provider)?;
+        self.check_instance(provider)?;
         let mut settings = self.settings()?;
         change(&mut settings);
         self.write_settings(&settings)?;
         Ok(settings)
+    }
+
+    /// [`Engine::check_provider`] for an instance: its account must exist too.
+    pub(crate) fn check_instance(&self, instance: &str) -> Result<()> {
+        let Some((provider, account)) = instance.split_once('@') else {
+            return self.check_provider(instance);
+        };
+        if self
+            .provider_accounts(provider)?
+            .iter()
+            .any(|a| a.id == account)
+        {
+            return Ok(());
+        }
+        Err(crate::error::Error::Invalid(
+            "This account was removed, so nothing was saved for it.".into(),
+        ))
     }
 
     /// Fails for an agent that is neither built in nor added, so nothing is

@@ -133,6 +133,17 @@ impl AgentChoice {
     }
 }
 
+/// Puts the user's binary path and arguments into what `preset` starts.
+fn apply_override(preset: &mut tempa_acp::AgentPreset, over: Option<&crate::ProviderOverride>) {
+    let Some(over) = over else { return };
+    if let Some(bin) = over.binary_path.as_deref().map(str::trim)
+        && !bin.is_empty()
+    {
+        preset.launch.program = bin.to_owned();
+    }
+    preset.launch.args.extend(over.extra_args.iter().cloned());
+}
+
 /// Backend guard: committing straight to `main`, `master` or `trunk` is refused.
 fn refuse_protected_branch(dir: &Path) -> Result<()> {
     let branch = tempa_git::Repo::discover(dir)
@@ -504,19 +515,8 @@ impl Engine {
             demo("tempa-demo", "Tempa Demo Agent", "demo"),
             demo("tempa-demo-b", "Tempa Demo Agent B", "demo-b"),
         ];
-        let overrides = self
-            .settings()
-            .map(|s| s.provider_overrides)
-            .unwrap_or_default();
+        let settings = self.settings().unwrap_or_default();
         choices.extend(tempa_acp::presets().into_iter().map(|mut preset| {
-            if let Some(over) = overrides.iter().find(|o| o.provider_id == preset.id) {
-                if let Some(bin) = over.binary_path.as_deref().map(str::trim)
-                    && !bin.is_empty()
-                {
-                    preset.launch.program = bin.to_owned();
-                }
-                preset.launch.args.extend(over.extra_args.iter().cloned());
-            }
             let default_model = preset
                 .models
                 .first()
@@ -528,6 +528,9 @@ impl Engine {
             let account = managed
                 .then(|| self.active_provider_account(&preset.id).ok().flatten())
                 .flatten();
+            let instance =
+                tempa_core::provider_scope(&preset.id, account.as_ref().map(|a| a.id.as_str()));
+            apply_override(&mut preset, settings.override_of(&instance));
             let account_dir = account
                 .as_ref()
                 .and_then(|a| crate::accounts::account_dir_in(&self.inner.data_dir, a));
@@ -622,21 +625,9 @@ impl Engine {
             demo("tempa-demo", "Tempa Demo Agent", "demo"),
             demo("tempa-demo-b", "Tempa Demo Agent B", "demo-b"),
         ];
-        let overrides = self
-            .settings()
-            .map(|s| s.provider_overrides)
-            .unwrap_or_default();
+        let settings = self.settings().unwrap_or_default();
         let pending = self.pending_supported_profiles();
-        for mut preset in tempa_acp::presets() {
-            if let Some(over) = overrides.iter().find(|o| o.provider_id == preset.id) {
-                if let Some(bin) = over.binary_path.as_deref().map(str::trim)
-                    && !bin.is_empty()
-                {
-                    preset.launch.program = bin.to_owned();
-                }
-                preset.launch.args.extend(over.extra_args.iter().cloned());
-            }
-            let available = tempa_acp::is_preset_available(&preset);
+        for preset in tempa_acp::presets() {
             let default_model = preset
                 .models
                 .first()
@@ -657,7 +648,12 @@ impl Engine {
                 });
             }
             let build_choice = |account: Option<crate::ProviderAccount>, qualified: bool| {
-                let mut launch = preset.launch.clone();
+                let mut own = preset.clone();
+                let instance =
+                    tempa_core::provider_scope(&preset.id, account.as_ref().map(|a| a.id.as_str()));
+                apply_override(&mut own, settings.override_of(&instance));
+                let available = tempa_acp::is_preset_available(&own);
+                let mut launch = own.launch;
                 let account_dir = account
                     .as_ref()
                     .and_then(|a| crate::accounts::account_dir_in(&self.inner.data_dir, a));

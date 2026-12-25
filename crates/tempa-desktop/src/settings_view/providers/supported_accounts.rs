@@ -15,14 +15,15 @@ impl SettingsView {
             .is_some_and(|active| active.cancelling || active.view.read(cx).is_alive())
     }
 
-    pub(super) fn named_override(&self, provider: &str) -> bool {
-        supported_named_provider(provider)
-            && self.settings.provider_overrides.iter().any(|o| {
-                o.provider_id == provider
-                    && (!o.extra_args.is_empty()
-                        || o.binary_path
-                            .as_deref()
-                            .is_some_and(|p| !p.trim().is_empty()))
+    /// Whether the named accounts of `scope` are blocked by a binary path or
+    /// arguments of their own.
+    pub(super) fn named_override(&self, scope: &str) -> bool {
+        supported_named_provider(tempa_engine::scope_provider(scope))
+            && self.settings.override_of(scope).is_some_and(|o| {
+                !o.extra_args.is_empty()
+                    || o.binary_path
+                        .as_deref()
+                        .is_some_and(|p| !p.trim().is_empty())
             })
     }
 
@@ -372,7 +373,10 @@ impl SettingsView {
         let key = auth_key(&account.provider_id, Some(&account.id));
         if self.signing_out.contains(&key)
             || self.probing.contains(&key)
-            || self.named_override(&account.provider_id)
+            || self.named_override(&tempa_core::provider_scope(
+                &account.provider_id,
+                Some(&account.id),
+            ))
         {
             return;
         }
@@ -414,6 +418,7 @@ impl SettingsView {
                 match result {
                     Ok(()) => {
                         this.auth.remove(&finish_key);
+                        this.adopt_instances(cx);
                         this.status = Some(
                             format!(
                                 "Signed out of {}. Existing chats are unchanged.",
@@ -453,7 +458,10 @@ impl SettingsView {
         let signed_in = is_signed_in(status);
         let probing = self.probing.contains(&key);
         let signing_out = self.signing_out.contains(&key);
-        let overrides = self.named_override(&account.provider_id);
+        let overrides = self.named_override(&tempa_core::provider_scope(
+            &account.provider_id,
+            Some(&account.id),
+        ));
         let using_profile = self
             .engine
             .provider_profile_busy(&account.provider_id, &account.id)
