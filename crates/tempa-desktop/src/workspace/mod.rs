@@ -135,6 +135,7 @@ pub fn init(cx: &mut App) {
 pub fn init_with_settings(settings: &AppSettings, cx: &mut App) {
     crate::command_palette::init(cx);
     thread_find::init(cx);
+    render::permission_menu::init(cx);
     clone_jobs::init(cx);
     usage_page::init(cx);
     crate::review_view::init(cx);
@@ -533,6 +534,10 @@ pub struct Workspace {
     clones: Vec<clone_jobs::CloneJob>,
     model_query: String,
     model_menu_open: bool,
+    permission_menu_open: bool,
+    /// The mode the permission menu describes before it is picked.
+    permission_preview: Option<RuntimeMode>,
+    permission_focus: gpui_kit::FocusHandle,
     /// What the picker's rail shows instead of the picked agent's models:
     /// another agent's scope, or the favorites.
     model_rail: Option<String>,
@@ -1118,6 +1123,9 @@ impl Workspace {
             clones: Vec::new(),
             model_query: String::new(),
             model_menu_open: false,
+            permission_menu_open: false,
+            permission_preview: None,
+            permission_focus: cx.focus_handle(),
             model_rail: None,
             runtime_mode: settings.runtime_mode,
             interaction_mode: settings.interaction_mode,
@@ -1486,6 +1494,7 @@ impl Workspace {
         {
             self.visited_before.push(previous.clone());
             self.visited_after.clear();
+            self.close_composer_menus(window, cx);
         }
         self.runtime_mode = self.engine.chat_runtime_mode(&view.thread.id);
         // Or the same one in another folder.
