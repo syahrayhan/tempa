@@ -31,7 +31,9 @@ uuid.workspace = true
 markdown = "1.0.0"
 
 [target.'cfg(unix)'.dependencies]
-rustix = { version = "1", features = ["fs"] }
+rustix = { version = "1", features = ["fs", "net", "process"] }
+# Already built for perihelion-terminal; says who is at the other end of a socket.
+libc = "0.2"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 security-framework = "3"

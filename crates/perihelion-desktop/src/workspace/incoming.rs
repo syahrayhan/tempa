@@ -1,11 +1,11 @@
-//! What comes into the app from outside: `perihelion://` links, and later the
-//! command line. All of it is untrusted: it decides what is shown, never what
+//! What comes into the app from outside: `perihelion://` links, a second start
+//! and the command line. All of it is untrusted: it decides what is shown, never what
 //! is sent or run.
 
 use std::path::Path;
 
 use gpui_kit::{Global, WeakEntity};
-use perihelion_engine::{DeepLink, LinkedPrompt};
+use perihelion_engine::{AppCall, AppCommand, DeepLink, LinkedPrompt};
 
 use super::util::starts_like_command;
 use super::*;
@@ -14,6 +14,8 @@ use super::*;
 pub enum Incoming {
     /// A `perihelion://` link.
     Link(String),
+    /// From a second start or the command line; it waits for an answer.
+    Call(AppCall),
 }
 
 /// The window it goes to, and what arrived before there was one.
@@ -63,6 +65,13 @@ impl Workspace {
     fn take(&mut self, what: Incoming, window: &mut Window, cx: &mut Context<Self>) {
         match what {
             Incoming::Link(link) => self.open_deep_link(&link, window, cx),
+            Incoming::Call(call) => {
+                match call.command.clone() {
+                    AppCommand::Activate => {}
+                    AppCommand::Open { link } => self.open_deep_link(&link, window, cx),
+                }
+                call.answer(Ok(serde_json::Value::Null));
+            }
         }
         cx.notify();
     }

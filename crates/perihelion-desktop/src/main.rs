@@ -8,7 +8,7 @@ use gpui_kit::{
     App, AppContext as _, TaskExt as _, TitlebarOptions, WindowBounds, WindowOptions, px, size,
 };
 use perihelion_desktop::workspace::{self, Workspace};
-use perihelion_engine::Engine;
+use perihelion_engine::{AppCallError, AppClaim, AppCommand, Engine};
 
 use perihelion_desktop::motion_preference;
 
@@ -108,6 +108,32 @@ fn serve_mcp(data_dir: &std::path::Path) -> ! {
     std::process::exit(i32::from(result.is_err()));
 }
 
+/// What a second start hands to the running app.
+fn handed_over(args: &[std::ffi::OsString]) -> AppCommand {
+    let prefix = format!("{}:", perihelion_engine::LINK_SCHEME);
+    args.iter()
+        .filter_map(|arg| arg.to_str())
+        .find(|arg| arg.starts_with(&prefix))
+        .map_or(AppCommand::Activate, |link| AppCommand::Open {
+            link: link.to_owned(),
+        })
+}
+
+/// Gives the running app what this start was asked to do, and ends.
+fn hand_over(data_dir: &std::path::Path, command: &AppCommand) -> ! {
+    // It may still be starting.
+    for _ in 0..50 {
+        match perihelion_engine::call_app(data_dir, command) {
+            Ok(_) => std::process::exit(0),
+            Err(AppCallError::NotRunning) => {
+                std::thread::sleep(std::time::Duration::from_millis(100));
+            }
+            Err(error) => give_up(&error.to_string()),
+        }
+    }
+    give_up("Perihelion is already open and does not answer.")
+}
+
 /// How agents start [`serve_mcp`]: this executable with `mcp-server`, and
 /// the data folder in `PERIHELION_DATA_DIR`.
 fn builtin_mcp_spec(data_dir: &std::path::Path) -> Option<perihelion_acp::McpServerSpec> {
@@ -137,6 +163,16 @@ fn main() {
     if args.first().and_then(|arg| arg.to_str()) == Some(perihelion_engine::MCP_SERVER_ARG) {
         serve_mcp(&data_dir);
     }
+    // Before the data folder is opened: opening it takes the turns a running app
+    // records for dead.
+    let (instance, calls) = match perihelion_engine::claim_app(&data_dir) {
+        Ok(AppClaim::First(instance, calls)) => (Some(instance), calls),
+        Ok(AppClaim::Running) => hand_over(&data_dir, &handed_over(&args)),
+        Err(error) => {
+            eprintln!("perihelion: the command line can't reach this window: {error}");
+            (None, async_channel::unbounded().1)
+        }
+    };
     // Both would write the same chats, and this one would take the other's running turns for dead.
     #[cfg(target_os = "macos")]
     if data_dir == default_data_dirs(&home)[1] && tempa_is_open() {
@@ -248,18 +284,32 @@ fn main() {
             cx,
         );
         open_main_window(engine.clone(), data_dir.clone(), cx);
+        cx.spawn({
+            let (engine, data_dir) = (engine.clone(), data_dir.clone());
+            async move |cx| {
+                while let Ok(what) = opened.recv().await {
+                    cx.update(|cx| deliver(what, &engine, &data_dir, cx));
+                }
+            }
+        })
+        .detach();
         cx.spawn(async move |cx| {
-            while let Ok(what) = opened.recv().await {
-                cx.update(|cx| {
-                    if cx.windows().is_empty() {
-                        open_main_window(engine.clone(), data_dir.clone(), cx);
-                    }
-                    workspace::receive(what, cx);
-                });
+            // Held while commands are taken: it is what says this app runs.
+            let _instance = instance;
+            while let Ok(call) = calls.recv().await {
+                cx.update(|cx| deliver(workspace::Incoming::Call(call), &engine, &data_dir, cx));
             }
         })
         .detach();
     });
+}
+
+/// Hands `what` to the window, which is opened again when it was closed.
+fn deliver(what: workspace::Incoming, engine: &Engine, data_dir: &std::path::Path, cx: &mut App) {
+    if cx.windows().is_empty() {
+        open_main_window(engine.clone(), data_dir.to_path_buf(), cx);
+    }
+    workspace::receive(what, cx);
 }
 
 /// Opens Perihelion's window and brings the app to the front.
@@ -299,6 +349,18 @@ mod tests {
         std::fs::create_dir_all(&now).unwrap();
         std::fs::write(now.join("perihelion.db"), "").unwrap();
         assert_eq!(default_data_dir(home.path()), now);
+    }
+
+    #[test]
+    fn a_second_start_hands_over_a_link_or_comes_to_the_front() {
+        let link = "perihelion://new?prompt=hi";
+        assert_eq!(
+            handed_over(&["-x".into(), link.into()]),
+            AppCommand::Open {
+                link: link.to_owned()
+            }
+        );
+        assert_eq!(handed_over(&["/some/folder".into()]), AppCommand::Activate);
     }
 
     /// Else a new, empty history would take the place of the one on the disk, for good.
