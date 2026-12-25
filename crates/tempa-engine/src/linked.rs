@@ -39,6 +39,15 @@ pub(crate) fn link_key(thread_id: &ThreadId) -> String {
     format!("linked:{thread_id}")
 }
 
+fn tool_repo_key(thread_id: &ThreadId) -> String {
+    format!("tool_repo:{thread_id}")
+}
+
+/// Whether two specs start the same server; its environment also names the calling chat.
+pub(crate) fn same_server(a: &McpServerSpec, b: &McpServerSpec) -> bool {
+    a.name == b.name && a.command == b.command && a.args == b.args && a.url == b.url
+}
+
 /// What `input` (a web address, or `12` / `#12`) names, on the host of `origin`.
 fn resolve(origin: &RepoId, input: &str) -> Result<ItemRef> {
     let input = input.trim();
@@ -70,11 +79,33 @@ impl Engine {
     /// already. Runs `git`, so call it off the UI thread.
     pub fn offer_forge_tools(&self, servers: &mut Vec<McpServerSpec>, chat: &ThreadId) {
         if let Some(own) = self.builtin_mcp()
-            && !servers.contains(&own)
+            && !servers.iter().any(|server| same_server(server, &own))
             && self.origin_of(chat).is_ok()
         {
             servers.push(own);
         }
+    }
+
+    /// The repository `chat`'s forge tools act on, as "domain/owner/name"; `None` until
+    /// they were handed to it.
+    pub(crate) fn tool_repo(&self, chat: &ThreadId) -> Result<Option<String>> {
+        Ok(self.inner.store.get_setting(&tool_repo_key(chat))?)
+    }
+
+    /// Keeps `origin` as the repository of `chat`'s forge tools, unless one is kept already,
+    /// and returns the kept one: a remote changed later redirects nothing.
+    pub(crate) fn pin_tool_repo(&self, chat: &ThreadId, origin: &RepoId) -> Result<String> {
+        if let Some(kept) = self.tool_repo(chat)? {
+            return Ok(kept);
+        }
+        let slug = origin.slug();
+        self.inner.store.set_setting(&tool_repo_key(chat), &slug)?;
+        Ok(slug)
+    }
+
+    pub(crate) fn forget_tool_repo(&self, chat: &ThreadId) -> Result<()> {
+        self.inner.store.delete_setting(&tool_repo_key(chat))?;
+        Ok(())
     }
 
     fn link_record(&self, thread_id: &ThreadId) -> Result<LinkRecord> {
@@ -220,6 +251,17 @@ mod tests {
         engine.name_caller_chat(&mut servers, &chat.id);
         assert_eq!(servers.len(), 1);
         assert_eq!(servers[0].env.len(), 1);
+        // A restore offered and named them already; the turn does both again.
+        engine.offer_forge_tools(&mut servers, &chat.id);
+        engine.name_caller_chat(&mut servers, &chat.id);
+        assert_eq!(servers.len(), 1);
+        assert_eq!(servers[0].env.len(), 1);
+        let claude = engine
+            .agents()
+            .into_iter()
+            .find(|choice| choice.provider == "claude-code")
+            .unwrap();
+        assert!(engine.hands_own_server(&claude, folder.path(), &servers));
     }
 
     #[test]

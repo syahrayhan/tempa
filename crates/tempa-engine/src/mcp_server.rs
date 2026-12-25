@@ -23,6 +23,7 @@ use crate::permission_modes::CALLER_CHAT_ENV;
 use crate::threads::Isolation;
 
 mod mcp_forge;
+pub(crate) use mcp_forge::is_forge_tool;
 
 /// The name agents see the server under.
 pub const MCP_SERVER_NAME: &str = "tempa";
@@ -66,7 +67,7 @@ impl Access {
         Self {
             read,
             manage,
-            forge: mcp_forge::repository(engine, cwd, caller).is_ok(),
+            forge: mcp_forge::origin(engine, cwd, caller).is_ok(),
         }
     }
 }

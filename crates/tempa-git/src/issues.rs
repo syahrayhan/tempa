@@ -105,11 +105,34 @@ pub fn list_issues(
     limit: usize,
 ) -> Result<Vec<IssueInfo>> {
     let dir = absolute(dir)?;
+    issues_of(&dir, detect_pr_host(&dir), None, state, query, limit)
+}
+
+/// [`list_issues`] of `repo` and no other: without a name, a fork's `gh` lists the parent's.
+pub fn list_issues_in(
+    dir: &Path,
+    repo: &RepoId,
+    state: IssueState,
+    query: &str,
+    limit: usize,
+) -> Result<Vec<IssueInfo>> {
+    let dir = absolute(dir)?;
+    issues_of(&dir, repo.host, Some(repo), state, query, limit)
+}
+
+fn issues_of(
+    dir: &Path,
+    host: PrHost,
+    repo: Option<&RepoId>,
+    state: IssueState,
+    query: &str,
+    limit: usize,
+) -> Result<Vec<IssueInfo>> {
     let query = query.trim();
-    if detect_pr_host(&dir) == PrHost::GitLab {
-        return gitlab_issues(&dir, state, query, limit);
+    if host == PrHost::GitLab {
+        return gitlab_issues(dir, repo, state, query, limit);
     }
-    if detect_pr_host(&dir) != PrHost::GitHub {
+    if host != PrHost::GitHub {
         return Ok(Vec::new());
     }
     let limit_arg = limit.to_string();
@@ -128,7 +151,10 @@ pub fn list_issues(
     if !query.is_empty() {
         args.push(format!("--search={query}"));
     }
-    let Some(out) = run_cli(&dir, "gh", &args)? else {
+    if let Some(repo) = repo {
+        args.extend(["-R".to_string(), repo.slug()]);
+    }
+    let Some(out) = run_cli(dir, "gh", &args)? else {
         return Ok(Vec::new());
     };
     if out.code != Some(0) {
@@ -144,11 +170,13 @@ pub fn list_issues(
 
 fn gitlab_issues(
     dir: &Path,
+    repo: Option<&RepoId>,
     state: IssueState,
     query: &str,
     limit: usize,
 ) -> Result<Vec<IssueInfo>> {
-    let mut path = format!("projects/:id/issues?per_page={}", limit.min(100));
+    let id = repo.map_or_else(|| ":id".to_string(), |repo| encode(&repo.path));
+    let mut path = format!("projects/{id}/issues?per_page={}", limit.min(100));
     match state {
         IssueState::Open => path.push_str("&state=opened"),
         IssueState::Closed => path.push_str("&state=closed"),
@@ -157,7 +185,10 @@ fn gitlab_issues(
     if !query.is_empty() {
         path.push_str(&format!("&search={}", encode(query)));
     }
-    let args = ["api".to_string(), path];
+    let mut args = vec!["api".to_string(), path];
+    if let Some(repo) = repo {
+        args.extend(["--hostname".to_string(), repo.domain.clone()]);
+    }
     let Some(out) = run_cli(dir, "glab", &args)? else {
         return Ok(Vec::new());
     };

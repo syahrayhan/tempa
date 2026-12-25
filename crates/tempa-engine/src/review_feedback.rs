@@ -11,6 +11,7 @@ use tempa_git::{FeedbackItem, FeedbackKind, PullRequestInfo};
 
 use crate::engine::{Engine, is_git_repo};
 use crate::error::{Error, Result};
+use crate::untrusted::{inside_tags, one_line};
 
 /// How many sent ids are remembered per chat.
 const SENT_MEMORY: usize = 500;
@@ -71,8 +72,11 @@ pub fn review_prompt(pr: &PullRequestInfo, items: &[FeedbackItem]) -> String {
             body
         };
         quoted.push(format!(
-            "<feedback from=\"{who}\" where=\"{what}\" url=\"{}\">\n{body}\n</feedback>",
-            item.url
+            "<feedback from=\"{}\" where=\"{}\" url=\"{}\">\n{}\n</feedback>",
+            one_line(&who),
+            one_line(&what),
+            one_line(&item.url),
+            inside_tags(&body)
         ));
     }
     format!(

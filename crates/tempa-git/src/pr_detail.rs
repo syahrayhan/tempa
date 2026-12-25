@@ -25,6 +25,16 @@ pub struct RepoId {
 }
 
 impl RepoId {
+    /// "domain/owner/name", as `gh -R` takes it.
+    pub fn slug(&self) -> String {
+        format!("{}/{}", self.domain, self.path)
+    }
+
+    /// Whether both name one repository; hosts ignore the letters' case.
+    pub fn same(&self, other: &RepoId) -> bool {
+        self.host == other.host && self.slug().eq_ignore_ascii_case(&other.slug())
+    }
+
     /// Reads `https://domain/owner/repo/pull/N` or `https://domain/group/project/-/merge_requests/N`.
     /// `None` when the URL has another shape or a part that could be read as a flag.
     pub fn from_pr_url(url: &str) -> Option<Self> {

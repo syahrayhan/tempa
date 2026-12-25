@@ -315,6 +315,10 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // Turned off, stopped, archived or deleted while the pull request was read.
+        if !self.engine.wake_wanted(&wake) {
+            return;
+        }
         if let Some(prompt) = wake.prompt.clone() {
             let thread = self
                 .projects

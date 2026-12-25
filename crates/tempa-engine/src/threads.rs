@@ -334,6 +334,7 @@ impl Engine {
         self.inner
             .store
             .delete_setting(&crate::linked::link_key(thread_id))?;
+        self.forget_tool_repo(thread_id)?;
         // The chat's run checkpoints can't be rewound to any more.
         if self.is_repo(&thread)
             && let Ok(workdir) = self.workdir(&thread)

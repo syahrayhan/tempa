@@ -108,6 +108,7 @@ mod threads;
 mod tool_approvals;
 mod tour;
 mod turn;
+mod untrusted;
 mod usage;
 mod watch;
 mod workspace_folder;
