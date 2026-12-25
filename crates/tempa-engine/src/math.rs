@@ -683,10 +683,11 @@ impl<'a> Scan<'a> {
         if tex.is_empty() {
             return false;
         }
+        // Markdown takes no other white space after a block's closing `$$`.
         let alone = head.len() <= prefix
             && self.text[range.end..self.line_end(range.end)]
-                .trim_start()
-                .is_empty();
+                .bytes()
+                .all(|b| matches!(b, b' ' | b'\t' | b'\r'));
         if display && alone {
             let head = head.to_owned();
             self.displayed.push(range.clone());
@@ -1378,8 +1379,8 @@ mod tests {
         let mut stack = vec![&tree];
         while let Some(node) = stack.pop() {
             let shown = match node {
-                Node::InlineMath(n) => formula(&n.value).is_some(),
-                Node::Math(n) => formula(&n.value).is_some(),
+                Node::InlineMath(n) => !n.value.contains(MARK) || formula(&n.value).is_some(),
+                Node::Math(n) => !n.value.contains(MARK) || formula(&n.value).is_some(),
                 Node::Text(n) => !n.value.contains(MARK),
                 _ => true,
             };
@@ -1430,6 +1431,10 @@ mod tests {
             "[$a$](<u `x`>) `$b$`",
             "\u{feff}`$a$` $b$",
             "\t$a$\r\n\r\n\t$b$\r\n$c$ `$d$`",
+            "\\[a\\]\u{a0}\n\n$5 `b`\n\n- `c`",
+            "> \\[a\\]\u{3000}\n\n`b`",
+            "$$\na\n$$\u{a0}\n\n`b`",
+            "```math\na\n```\u{a0}\n\n`b`",
         ] {
             keeps_nodes(text);
         }
