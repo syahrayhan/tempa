@@ -2,7 +2,7 @@
 
 use std::path::Path;
 
-use crate::error::Result;
+use crate::error::{Error, Result};
 use crate::git::Git;
 
 /// Files and folders git leaves in a worktree's git folder while a step waits.
@@ -17,6 +17,44 @@ const UNFINISHED: [&str; 8] = [
     "REVERT_HEAD",
     "BISECT_LOG",
 ];
+
+/// How many files and folders [`holds_repository`] looks at before it gives up.
+const WALK_LIMIT: usize = 2_000_000;
+
+/// Whether another repository or a submodule lies below the worktree at `dir`,
+/// ignored folders included: its commits and stashes exist there alone. Links
+/// are not followed. An error, also for a folder too big to look through,
+/// means that nothing is known.
+pub fn holds_repository(dir: &Path) -> Result<bool> {
+    holds_repository_within(dir, WALK_LIMIT)
+}
+
+fn holds_repository_within(dir: &Path, limit: usize) -> Result<bool> {
+    let mut folders = vec![dir.to_path_buf()];
+    let mut seen = 0;
+    while let Some(folder) = folders.pop() {
+        for entry in std::fs::read_dir(&folder)? {
+            let entry = entry?;
+            seen += 1;
+            if seen > limit {
+                return Err(Error::InvalidInput(format!(
+                    "{} holds too many files to look through",
+                    dir.display()
+                )));
+            }
+            // Any case: the disk of a Mac takes `.GIT` for `.git` too.
+            if entry.file_name().eq_ignore_ascii_case(".git") {
+                // The worktree's own one is at the top.
+                if folder != dir {
+                    return Ok(true);
+                }
+            } else if entry.file_type()?.is_dir() {
+                folders.push(entry.path());
+            }
+        }
+    }
+    Ok(false)
+}
 
 /// The state of one worktree. Anything git cannot say is an error, and the
 /// caller keeps the worktree.
@@ -138,4 +176,20 @@ pub fn worktree_safety(dir: &Path, default_branch: &str) -> Result<WorktreeSafet
         in_default,
         head: text(&["rev-parse", "HEAD"])?,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_walk_that_hits_its_limit_says_nothing_is_known() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(tmp.path().join("a/b")).unwrap();
+        std::fs::write(tmp.path().join("a/b/c"), "").unwrap();
+        assert!(!holds_repository_within(tmp.path(), 3).unwrap());
+        assert!(holds_repository_within(tmp.path(), 2).is_err());
+        std::fs::write(tmp.path().join("a/b/.git"), "gitdir: x").unwrap();
+        assert!(holds_repository_within(tmp.path(), 9).unwrap());
+    }
 }

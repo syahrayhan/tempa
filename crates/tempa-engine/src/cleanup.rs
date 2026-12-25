@@ -788,6 +788,12 @@ fn may_remove(
     if !safety.commits_are_safe() && merged_head != Some(safety.head.as_str()) {
         return Err("It has commits that are not pushed.".to_owned());
     }
+    // Whatever `keep` says: what another repository holds is nowhere else.
+    match tempa_git::holds_repository(dir) {
+        Ok(false) => {}
+        Ok(true) => return Err("It holds another git repository.".to_owned()),
+        Err(error) => return Err(format!("Couldn't check it: {error}")),
+    }
     if keep == KeepWhen::AnyLocalFiles && safety.ignored {
         return Err("It has ignored files.".to_owned());
     }
