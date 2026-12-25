@@ -742,6 +742,7 @@ mod ci;
 mod clone_jobs;
 mod close_guard;
 mod code_block;
+mod code_workspace;
 mod compare;
 mod composer_attachments;
 mod composer_limits;

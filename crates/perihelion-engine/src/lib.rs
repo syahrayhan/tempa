@@ -41,6 +41,7 @@ mod check;
 mod ci_fix;
 mod cleanup;
 mod cli_path;
+mod code_workspace;
 mod compare;
 mod composer_text;
 mod conflicts;
@@ -183,6 +184,7 @@ pub use cleanup::{
     CleanupScope, FolderUse, KeepWhen, LocalCommits, PrOf, ProjectCleanup, RemovalClaim,
 };
 pub use cli_path::CliPath;
+pub use code_workspace::{WorkspaceFolder, WorkspaceImport};
 pub use compare::{
     CandidateStatus, CompareCandidate, Comparison, ComparisonPick, MAX_COMPARE_AGENTS,
     MIN_COMPARE_AGENTS,

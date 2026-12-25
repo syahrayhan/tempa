@@ -1380,6 +1380,7 @@ impl Workspace {
         let path = project.root_path.clone();
         let (rm_owner, rm_project) = (owner.clone(), project.clone());
         let (link_owner, link_id) = (owner.clone(), project.id.clone());
+        let (import_folders_owner, import_folders_id) = (owner.clone(), project.id.clone());
         let (defaults_owner, defaults_project) = (owner.clone(), project.clone());
         let (publish_owner, publish_root) = (owner.clone(), project.root_path.clone());
         let menu = menu
@@ -1430,7 +1431,16 @@ impl Workspace {
                 move |_, window, cx| {
                     let _ = link_owner.update(cx, |this, cx| this.link_repo(&link_id, window, cx));
                 },
-            ));
+            ))
+            .item(
+                context_menu::command("Add folders from .code-workspace…").on_click(
+                    move |_, window, cx| {
+                        let _ = import_folders_owner.update(cx, |this, cx| {
+                            this.import_code_workspace(&import_folders_id, window, cx)
+                        });
+                    },
+                ),
+            );
         let menu = repos.iter().fold(menu, |menu, repo| {
             let (owner, project_id, repo) = (owner.clone(), project.id.clone(), repo.clone());
             menu.item(
