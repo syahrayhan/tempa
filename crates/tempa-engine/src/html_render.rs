@@ -13,6 +13,11 @@ use crate::settings::RuntimeMode;
 
 mod checks;
 mod markup;
+mod proxy;
+mod sandbox;
+
+pub use proxy::public_proxy_port;
+pub use sandbox::{PageEvent, browser_document, content_rules, page_event, visual_document};
 
 /// The tool agents publish with.
 pub const HTML_RENDER_TOOL: &str = "html_render";

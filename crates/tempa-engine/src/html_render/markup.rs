@@ -10,6 +10,8 @@ pub(super) enum Part {
     Tag {
         name: String,
         attrs: Vec<(String, Range<usize>)>,
+        /// Just past the `>`.
+        end: usize,
     },
     /// What `script`, `style`, `textarea` or `title` holds.
     Raw { element: String, body: Range<usize> },
@@ -45,6 +47,7 @@ pub(super) fn parts(html: &str) -> Vec<Part> {
             parts.push(Part::Tag {
                 name: name.clone(),
                 attrs,
+                end,
             });
             if raw {
                 let body_end = close_of(html, at, &name);
