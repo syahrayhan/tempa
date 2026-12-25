@@ -124,8 +124,9 @@ impl Workspace {
         .on_action(
             cx.listener(|this, _: &CycleAppearance, window, cx| this.cycle_appearance(window, cx)),
         )
-        // Permissions sit along the model menu's bottom edge.
-        .on_action(cx.listener(|this, _: &ComposerMode, _, cx| this.open_model_menu(cx)))
+        .on_action(
+            cx.listener(|this, _: &ComposerMode, window, cx| this.open_permissions(window, cx)),
+        )
         .on_action(cx.listener(|this, _: &OpenUsage, window, cx| this.toggle_usage(window, cx)))
         .on_action(cx.listener(|this, _: &ReopenClosedPanel, window, cx| {
             this.reopen_closed_panel(window, cx)
@@ -236,7 +237,7 @@ impl Workspace {
         if self.covered(cx) {
             return;
         }
-        if self.model_menu_open {
+        if self.composer_menu_open(window) {
             cx.propagate();
             return;
         }
@@ -275,7 +276,7 @@ impl Workspace {
             && idle_focus
             && self.panel == Panel::Chat
             && self.palette.is_none()
-            && !self.model_menu_open
+            && !self.composer_menu_open(window)
             && self.thread_find.is_none()
             // There Escape puts the panel away first.
             && !self.right_panel_floats(window)
