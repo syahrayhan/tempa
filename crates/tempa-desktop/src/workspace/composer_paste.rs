@@ -313,13 +313,14 @@ mod tests {
                 view.notice = None;
                 assert!(!view.ask_side_question(long.clone(), cx));
                 assert!(view.notice.as_ref().unwrap().contains("over the 120,000"));
-                // Sent from the composer, it waits in the side chat's input.
+                // Sent from the composer, it stays there with its lines.
                 view.attached_files.clear();
-                view.composer.update(cx, |input, cx| {
-                    input.set_value(format!("/btw {long}"), w, cx)
-                });
+                let lines = format!("/btw if x:\n\treturn 1\n{long}");
+                view.composer
+                    .update(cx, |input, cx| input.set_value(lines.clone(), w, cx));
                 view.submit(w, cx);
-                assert_eq!(view.side_chat_input.read(cx).value().len(), long.len());
+                assert!(view.composer.read(cx).value() == lines);
+                assert!(view.side_chat_input.read(cx).value().is_empty());
                 view.compare_input
                     .update(cx, |input, cx| input.set_value(long, w, cx));
                 view.notice = None;

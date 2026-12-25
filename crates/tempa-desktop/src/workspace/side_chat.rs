@@ -186,14 +186,10 @@ impl Workspace {
         self.open_surface(Surface::SideChat, window, cx);
         let question = question.trim();
         if !question.is_empty() && !self.ask_side_question(question.to_owned(), cx) {
-            // The composer is empty by now, so the words wait in the side chat.
-            self.side_chat_input.update(cx, |state, cx| {
-                let typed = state.value();
-                let both = match typed.trim() {
-                    "" => question.to_owned(),
-                    typed => format!("{typed}\n{question}"),
-                };
-                state.set_value(both, window, cx);
+            // What was typed stays for another try. Not in the side chat's own
+            // input: that has one line and would join the question's lines.
+            self.composer.update(cx, |state, cx| {
+                state.set_value(format!("/btw {question}"), window, cx)
             });
         }
     }
@@ -245,7 +241,12 @@ impl Workspace {
         }
         let thread_id = open.thread.id.clone();
         let workdir = open.workdir.clone();
-        if self.side_chat_busy() || self.held_by_cleanup(&workdir, cx) {
+        if self.side_chat_busy() {
+            self.notice = Some("The side chat is still answering. Ask again after that.".into());
+            cx.notify();
+            return false;
+        }
+        if self.held_by_cleanup(&workdir, cx) {
             return false;
         }
 
