@@ -8,6 +8,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- Speed, Ultracode, backend and Kiro reasoning options show in the model picker.
+- Antigravity accounts can sign in with Google, Gemini Enterprise, a Gemini API key or Agent Platform.
+- Claude Code asks for a subscription or Console sign-in.
+- Settings shows the installer for a missing agent.
 - Zoom the whole window with ⌘+, ⌘−, ⌘0 or Ctrl+scroll (macOS).
 - The menu bar has About, Check for Updates, Services, Hide, Paste as Text, zoom, full screen and Bring All to Front.
 - The Dock icon counts chats that notified you while you were away.
@@ -180,6 +184,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `/side`, "Ask in side chat" for text selected in a reply, "Add to chat" on a side chat answer, and "Fork from this response".
 
 ### Changed
+- "Auto-compact window" is now "Auto-compact after".
+- A message waits or comes back, with the reason, when the chosen backend is gone, plan mode is refused, or the agent refuses or does not answer a model or option change.
+- A backend, model or option you pick while a chat is starting or its worktree is made applies to that message.
 - The sidebar, the chat header and icon buttons have T3 Code's sizes, spacing and colours.
 - The window reopens where you left it.
 - Project scripts you allowed before are asked about once more: an approval now holds their whole text.
@@ -237,6 +244,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - CI runs `cargo clippy` and `cargo test` with `--locked`.
 
 ### Fixed
+- Antigravity: Gemini Enterprise keeps working after `agy` updates, and a sign-in you edit by hand is left as it is.
+- A failed save of a provider's environment no longer loses the key or overwrites an unreadable `settings.json`.
 - A double click on the chat title renames it.
 - Enter in a dialog presses the button that has the focus: on Cancel it no longer deletes, sends or quits.
 - An edit of a Linear or Jira issue whose answer was lost counts as saved when it was.

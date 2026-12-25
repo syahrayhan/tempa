@@ -35,6 +35,7 @@ mod accounts;
 mod agent_browser;
 mod agent_requests;
 mod announce;
+mod antigravity_sign_in;
 mod background;
 mod bridge;
 mod browser;
