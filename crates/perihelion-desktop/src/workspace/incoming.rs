@@ -221,8 +221,18 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // One question at a time: links cannot bury the window in them.
+        if self.asking_to_add.upgrade().is_some() {
+            self.notice = Some(
+                "Answer the question about the first folder, then open the link again.".into(),
+            );
+            return;
+        }
+        let asking = std::rc::Rc::new(());
+        self.asking_to_add = std::rc::Rc::downgrade(&asking);
         let owner = cx.entity().downgrade();
         crate::motion::alert(window, cx, move |alert, _, _| {
+            let _ = &asking;
             let (owner, folder, prompt) = (owner.clone(), folder.clone(), prompt.clone());
             alert
                 .title("Add this folder as a project?")

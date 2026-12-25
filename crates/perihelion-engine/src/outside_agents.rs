@@ -74,10 +74,12 @@ pub struct OutsideClient {
 /// What the app does with a client's call.
 pub enum OutsideStep {
     Answer(std::result::Result<Value, String>),
-    /// A person is to allow it first; `what` says what would happen.
+    /// A person is to allow it first; `what` says what would happen, `message` is
+    /// what the chat would get.
     Ask {
         client: String,
         what: String,
+        message: Option<String>,
     },
     /// Allowed: the window stops this chat's turn.
     Stop(ThreadId),
@@ -87,6 +89,12 @@ type Answer = std::result::Result<Value, String>;
 
 fn token_hash(token: &str) -> String {
     crate::sha256::hex(&crate::sha256::digest(token.as_bytes()))
+}
+
+/// The start of a client's text, on one line.
+fn short_line(text: &str) -> String {
+    let words: Vec<&str> = text.split_whitespace().collect();
+    words.join(" ").chars().take(60).collect()
 }
 
 impl Engine {
@@ -221,20 +229,33 @@ impl Engine {
             let project = self
                 .project_of(&ProjectId::from(text("project_id")))
                 .map_err(|_| "project_id must be an id from list_projects.".to_owned())?;
+            let title = Some(text("title"))
+                .filter(|title| !title.is_empty())
+                .unwrap_or_else(|| message.lines().next().unwrap_or("").to_owned());
+            let title = short_line(&title);
+            let worktree = args
+                .get("worktree")
+                .and_then(Value::as_bool)
+                .unwrap_or(true);
             if supervised && !allowed {
+                let place = if worktree {
+                    "in a worktree of its own"
+                } else {
+                    "in the project folder itself"
+                };
+                let with = agent.as_deref().map_or_else(String::new, |agent| {
+                    format!(", with the agent \u{201c}{}\u{201d}", short_line(agent))
+                });
                 return Ok(OutsideStep::Ask {
                     client: client.name,
-                    what: format!("Start a chat in {} with:\n\n{message}", project.name),
+                    what: format!(
+                        "Start the chat \u{201c}{title}\u{201d} in {}, {place}{with}.",
+                        project.name
+                    ),
+                    message: Some(message),
                 });
             }
-            let title: String = Some(text("title"))
-                .filter(|title| !title.is_empty())
-                .unwrap_or_else(|| message.lines().next().unwrap_or("").to_owned())
-                .chars()
-                .take(60)
-                .collect();
-            let worktree = args.get("worktree").and_then(Value::as_bool);
-            let isolation = if worktree.unwrap_or(true) {
+            let isolation = if worktree {
                 Isolation::Worktree
             } else {
                 Isolation::ProjectRoot
@@ -264,14 +285,18 @@ impl Engine {
             ));
         }
         if supervised && !allowed {
-            let what = if tool == "stop_chat" {
-                format!("Stop the chat \u{201c}{}\u{201d}.", thread.title)
-            } else {
-                format!("Send to \u{201c}{}\u{201d}:\n\n{message}", thread.title)
-            };
+            let stop = tool == "stop_chat";
+            let with = agent.as_deref().map_or_else(String::new, |agent| {
+                format!(", for the agent \u{201c}{}\u{201d}", short_line(agent))
+            });
             return Ok(OutsideStep::Ask {
                 client: client.name,
-                what,
+                what: if stop {
+                    format!("Stop the chat \u{201c}{}\u{201d}.", thread.title)
+                } else {
+                    format!("Send to \u{201c}{}\u{201d}{with}.", thread.title)
+                },
+                message: (!stop).then_some(message),
             });
         }
         if tool == "stop_chat" {
@@ -572,12 +597,23 @@ mod tests {
         let (_, watched) = engine
             .add_outside_client("Watched", ClientTier::Supervised)
             .unwrap();
-        let OutsideStep::Ask { client, what } =
-            engine.outside_step(&watched, "create_chat", &create, false)
+        let mut bold = create.clone();
+        bold["worktree"] = json!(false);
+        bold["agent"] = json!("codex\nand more");
+        let OutsideStep::Ask {
+            client,
+            what,
+            message,
+        } = engine.outside_step(&watched, "create_chat", &bold, false)
         else {
             panic!("a person is asked");
         };
-        assert_eq!((client.as_str(), what.ends_with("go")), ("Watched", true));
+        assert_eq!(
+            (client.as_str(), message.as_deref()),
+            ("Watched", Some("go"))
+        );
+        assert!(what.contains("in the project folder itself"), "{what}");
+        assert!(what.contains("codex and more"), "{what}");
         assert!(engine.pending_agent_requests().unwrap().is_empty());
         let made = answer(engine.outside_step(&watched, "create_chat", &create, true)).unwrap();
         let chat = ThreadId::from(made["chat_id"].as_str().unwrap().to_owned());

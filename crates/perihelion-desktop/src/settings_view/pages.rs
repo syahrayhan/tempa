@@ -582,7 +582,8 @@ impl SettingsView {
                 &look,
                 "agents-manage-chats",
                 "Let agents start and message chats",
-                "Agents can open chats in their project, hand them work and wait for the reply.",
+                "Agents can open chats in their project, hand them work and wait for the reply. \
+                 The perihelion command counts as you, also when an agent runs it in a shell.",
                 s.agents_manage_chats,
                 |s, v| s.agents_manage_chats = v,
                 cx,

@@ -165,6 +165,7 @@ pub(crate) fn dispatch(args: &[OsString], data_dir: &Path) -> Option<PathBuf> {
         .collect();
     let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
     let parsed = parse(&args, &cwd, &read_stdin)?;
+    let mut folder = None;
     let code = match parsed.and_then(|parsed| match parsed {
         Parsed::Help => {
             println!("{USAGE}");
@@ -175,16 +176,15 @@ pub(crate) fn dispatch(args: &[OsString], data_dir: &Path) -> Option<PathBuf> {
             command,
             wait,
             json,
-        } => send(data_dir, command, wait, json),
+        } => {
+            if let AppCommand::App { path } = &command {
+                folder = Some(path.clone());
+            }
+            send(data_dir, command, wait, json)
+        }
     }) {
         Ok(Some(code)) => code,
-        Ok(None) => {
-            return args
-                .get(1)
-                .map_or_else(|| cwd.clone(), |path| cwd.join(path))
-                .canonicalize()
-                .ok();
-        }
+        Ok(None) => return folder,
         Err(error) => {
             eprintln!("perihelion: {}", plain(&error));
             1
@@ -293,10 +293,12 @@ fn doctor(data_dir: &Path, fix: bool) -> Result<i32, String> {
         database.display(),
         size(&database) / 1_000_000
     );
-    // Held until the end: an app started now waits instead of writing under VACUUM.
+    // With `fix` held until the end: no app writes under VACUUM.
     let claim = claim_app(data_dir).map_err(|error| error.to_string())?;
     let running = matches!(claim, AppClaim::Running);
     println!("Perihelion is {}", if running { "open" } else { "closed" });
+    // Only looked at: an app started now opens as usual.
+    let _claim = fix.then_some(claim);
     let engine = Engine::open_for_helper(data_dir)
         .map_err(|error| format!("The database can't be opened: {error}"))?;
     let mut code = 0;

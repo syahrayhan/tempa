@@ -29,8 +29,13 @@ impl Workspace {
         {
             OutsideStep::Answer(answer) => call.answer(answer),
             OutsideStep::Stop(chat) => call.answer(self.stop_chat(chat, window, cx)),
-            OutsideStep::Ask { client, what } => {
-                self.ask_for_client(call, client, what, window, cx)
+            OutsideStep::Ask {
+                client,
+                what,
+                message,
+            } => {
+                let title = format!("Allow {client}?");
+                self.ask_for_client(call, title, what, message, window, cx)
             }
         }
     }
@@ -38,22 +43,24 @@ impl Workspace {
     fn ask_for_client(
         &mut self,
         call: AppCall,
-        client: String,
+        title: String,
         what: String,
+        message: Option<String>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         // One question at a time: a client cannot bury the window in them.
-        if self.asking_for_client {
+        let waits = self.asking_for_client.upgrade();
+        if waits.is_some_and(|call| call.borrow().is_some()) {
             return call.answer(Err(
                 "Another request waits for the user. Try again later.".into()
             ));
         }
-        self.asking_for_client = true;
         let owner = cx.entity().downgrade();
         let call = Rc::new(RefCell::new(Some(call)));
+        self.asking_for_client = Rc::downgrade(&call);
         let asked = Instant::now();
-        crate::motion::alert(window, cx, move |alert, _, _| {
+        crate::motion::alert(window, cx, move |alert, _, cx| {
             let decide = |allow: bool| {
                 let (owner, call) = (owner.clone(), call.clone());
                 move |_: &gpui_kit::ClickEvent, window: &mut Window, cx: &mut App| {
@@ -67,8 +74,9 @@ impl Workspace {
                 }
             };
             alert
-                .title(format!("Allow {client}?"))
+                .title(title.clone())
                 .description(what.clone())
+                .children(message.as_deref().map(|message| message_box(message, cx)))
                 .confirm()
                 .ok_text("Allow")
                 .cancel_text("Don't allow")
@@ -84,7 +92,6 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.asking_for_client = false;
         if !allow {
             return call.answer(Err("The user did not allow this.".into()));
         }
@@ -146,11 +153,39 @@ impl Workspace {
     }
 }
 
+/// All of a client's message: it scrolls, and says how long it is, so nothing in it is out of
+/// sight unnoticed.
+fn message_box(message: &str, cx: &App) -> AnyElement {
+    let lines = message.lines().count();
+    let length = if lines > 1 {
+        format!("Message, {lines} lines:")
+    } else {
+        "Message:".to_owned()
+    };
+    v_flex()
+        .gap_1()
+        .text_sm()
+        .child(div().text_color(cx.theme().muted_foreground).child(length))
+        .child(
+            div()
+                .id("client-message")
+                .max_h(px(240.))
+                .p_2()
+                .border_1()
+                .border_color(cx.theme().border)
+                .rounded(cx.theme().radius)
+                .overflow_y_scroll()
+                .child(message.to_owned()),
+        )
+        .into_any_element()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use gpui_kit::base::Root;
-    use gpui_kit::{TestAppContext, size};
+    use gpui_kit::component::WindowExt as _;
+    use gpui_kit::{TestAppContext, size, test::TestWindowExt as _};
     use perihelion_engine::{AppAnswer, ClientTier};
 
     #[gpui_kit::test]
@@ -202,6 +237,30 @@ mod tests {
         assert!(asked(cx, Some(false)).try_recv().unwrap().is_err());
         assert!(engine.pending_agent_requests().unwrap().is_empty());
         assert!(asked(cx, Some(true)).try_recv().unwrap().is_ok());
+        assert_eq!(engine.pending_agent_requests().unwrap().len(), 1);
+
+        // The question can go without an answer, when something else closes it.
+        let mut on = |act: &dyn Fn(&mut Window, &mut App)| {
+            cx.update_window(window, |_, window, app| {
+                window.render_frame(app);
+                act(window, app);
+            })
+            .unwrap();
+            cx.run_until_parked();
+        };
+        on(&|window, app| window.close_dialog(app));
+        on(&|window, app| assert!(!window.has_active_dialog(app)));
+        assert!(waiting.try_recv().is_err());
+        let waiting = asked(cx, None);
+        assert!(waiting.try_recv().is_err(), "the next one is asked");
+        // Enter pressed while the question comes up allows nothing.
+        cx.update_window(window, |_, window, app| {
+            window.render_frame(app);
+            window.press("enter", app);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        assert!(waiting.try_recv().unwrap().is_err());
         assert_eq!(engine.pending_agent_requests().unwrap().len(), 1);
     }
 }

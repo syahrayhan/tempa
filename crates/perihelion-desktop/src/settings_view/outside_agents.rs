@@ -46,9 +46,14 @@ fn commands(exe: &str, data_dir: &str, token: &str) -> [(&'static str, String); 
             .collect();
         format!("{start} {} -- {} mcp-server", env.join(" "), quoted(exe))
     };
+    // Not `perihelion`: that is the server the app hands its own agents, and one in the
+    // agent's settings takes its place.
     [
-        ("Claude Code", line("claude mcp add perihelion", "--env")),
-        ("Codex", line("codex mcp add perihelion", "--env")),
+        (
+            "Claude Code",
+            line("claude mcp add perihelion-chats", "--env"),
+        ),
+        ("Codex", line("codex mcp add perihelion-chats", "--env")),
     ]
 }
 
@@ -201,8 +206,8 @@ mod tests {
         let [(_, claude), (_, codex)] = commands("/A b/pe'ri", "/data", "t0k");
         assert_eq!(
             claude,
-            r#"claude mcp add perihelion --env 'PERIHELION_MCP_TOKEN=t0k' --env 'PERIHELION_DATA_DIR=/data' -- '/A b/pe'\''ri' mcp-server"#
+            r#"claude mcp add perihelion-chats --env 'PERIHELION_MCP_TOKEN=t0k' --env 'PERIHELION_DATA_DIR=/data' -- '/A b/pe'\''ri' mcp-server"#
         );
-        assert!(codex.starts_with("codex mcp add perihelion --env "));
+        assert!(codex.starts_with("codex mcp add perihelion-chats --env "));
     }
 }

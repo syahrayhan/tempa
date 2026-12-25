@@ -738,8 +738,10 @@ pub struct Workspace {
     split: Option<split::SplitPane>,
     popouts: HashMap<ThreadId, popout::Popout>,
     _subscriptions: Vec<Subscription>,
-    /// A dialog asks the user for an outside MCP client.
-    asking_for_client: bool,
+    /// The call a dialog asks the user about, for an outside MCP client. It goes with the dialog.
+    asking_for_client: std::rc::Weak<std::cell::RefCell<Option<perihelion_engine::AppCall>>>,
+    /// Goes with the dialog that asks to add the folder of a link.
+    asking_to_add: std::rc::Weak<()>,
 }
 
 mod account_quota;
@@ -1349,7 +1351,8 @@ impl Workspace {
             split: None,
             popouts: HashMap::new(),
             settings,
-            asking_for_client: false,
+            asking_for_client: Default::default(),
+            asking_to_add: Default::default(),
             keys: Default::default(),
             undo: Default::default(),
             _subscriptions: subscriptions,

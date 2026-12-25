@@ -83,10 +83,12 @@ pub fn parse_deep_link(link: &str) -> Result<DeepLink, String> {
     }
 }
 
-/// A folder named by a link or a command: a full path without control characters.
+/// A folder named by a link or a command: a full path without control characters, or ones that
+/// make it look like another.
 fn linked_folder(path: &str) -> Result<PathBuf, String> {
     let path = PathBuf::from(path);
-    if !path.is_absolute() || path.to_string_lossy().chars().any(char::is_control) {
+    if !path.is_absolute() || (path.to_string_lossy().chars()).any(|c| c.is_control() || hidden(c))
+    {
         return Err("The folder in the link must be a full path.".into());
     }
     Ok(path)
