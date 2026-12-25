@@ -260,7 +260,7 @@ impl Workspace {
         let asking = std::rc::Rc::new(());
         self.asking_to_add = std::rc::Rc::downgrade(&asking);
         let owner = cx.entity().downgrade();
-        crate::motion::alert(window, cx, move |alert, _, _| {
+        crate::dialogs::alert(window, cx, move |alert, _, _| {
             let _ = &asking;
             let (owner, folder, prompt) = (owner.clone(), folder.clone(), prompt.clone());
             alert

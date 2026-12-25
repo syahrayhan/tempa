@@ -424,7 +424,7 @@ mod tests {
         cx.update_window(window.into(), |_, w, app| {
             w.render_frame(app);
             assert_eq!(
-                w.find("question").label().as_deref(),
+                w.find("question").label(),
                 Some("Use a reset credit for Codex · Hub?")
             );
         })

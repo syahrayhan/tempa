@@ -46,6 +46,7 @@ pub(crate) struct Question {
     cancels: bool,
     ok_text: SharedString,
     ok_variant: ButtonVariant,
+    cancel_text: SharedString,
 }
 
 impl Question {
@@ -59,6 +60,7 @@ impl Question {
             cancels: false,
             ok_text: "OK".into(),
             ok_variant: ButtonVariant::Primary,
+            cancel_text: "Cancel".into(),
         }
     }
 
@@ -97,6 +99,11 @@ impl Question {
 
     pub(crate) fn ok_variant(mut self, variant: ButtonVariant) -> Self {
         self.ok_variant = variant;
+        self
+    }
+
+    pub(crate) fn cancel_text(mut self, text: impl Into<SharedString>) -> Self {
+        self.cancel_text = text.into();
         self
     }
 
@@ -155,7 +162,7 @@ impl Question {
                 // Never focused: it tells the buttons which dialog they stand in.
                 .child(div().absolute().size_0().track_focus(&host))
                 .when(self.cancels, |row| {
-                    row.child(answer("cancel", "Cancel".into(), &host, Cancel).outline())
+                    row.child(answer("cancel", self.cancel_text, &host, Cancel).outline())
                 })
                 .child(
                     answer("ok", self.ok_text, &host, Confirm { secondary: false })
