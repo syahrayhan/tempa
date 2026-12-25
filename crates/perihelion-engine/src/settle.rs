@@ -79,16 +79,8 @@ impl Engine {
             .iter()
             .any(|id| id == thread_id.as_str())
             || self.watches_any(thread_id)
-            // shortcut: reads the chat's links each time; cache them if the
-            // sidebar gets slow with this on.
             || (settings.settle_keep_pr && self.has_pull_request(thread_id));
         if held { 0 } else { settings.auto_settle_days }
-    }
-
-    /// Whether a pull request is linked to `thread_id`.
-    pub fn has_pull_request(&self, thread_id: &ThreadId) -> bool {
-        self.pull_links(thread_id)
-            .is_ok_and(|links| !links.is_empty())
     }
 
     /// When the user last asked something of `thread`, or made it.
@@ -365,5 +357,34 @@ mod tests {
         assert_eq!(found, None);
         let merged = pull(3, "MERGED");
         assert!(engine.settle_for_pr(&thread.id, &merged).unwrap().is_none());
+    }
+
+    #[test]
+    fn which_chats_have_a_pull_request_is_read_once_until_a_link_changes() {
+        let repo = tempfile::tempdir().unwrap();
+        let data = tempfile::tempdir().unwrap();
+        let engine = Engine::in_memory(data.path()).unwrap();
+        let project = engine.add_project(repo.path()).unwrap();
+        let chat = || {
+            engine
+                .create_thread(&project.id, "Chat", Isolation::ProjectRoot)
+                .unwrap()
+                .id
+        };
+        let (one, two) = (chat(), chat());
+        let url = "https://github.com/o/r/pull/1";
+        assert!(!engine.has_pull_request(&one));
+        engine.auto_link(&one, url, "One");
+        assert!(engine.has_pull_request(&one) && !engine.has_pull_request(&two));
+        // Behind the engine's back: the store is not asked again.
+        engine
+            .store()
+            .delete_setting(&crate::linked::link_key(&one))
+            .unwrap();
+        assert!(engine.has_pull_request(&one));
+        engine.auto_link(&two, url, "One");
+        assert!(!engine.has_pull_request(&one) && engine.has_pull_request(&two));
+        engine.unlink_item(&two, url).unwrap();
+        assert!(!engine.has_pull_request(&two));
     }
 }

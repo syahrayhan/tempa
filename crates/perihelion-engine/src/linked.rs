@@ -2,8 +2,9 @@
 //! by the issue a chat started from. They are of the host the chat's `origin` is on, and may
 //! be of other repositories there.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::path::Path;
+use std::sync::{MutexGuard, PoisonError};
 
 use perihelion_acp::McpServerSpec;
 use perihelion_core::ThreadId;
@@ -60,8 +61,10 @@ impl PullLink {
 /// How many removed links are remembered per chat.
 const REMOVED_MEMORY: usize = 100;
 
+const LINK_PREFIX: &str = "linked:";
+
 pub(crate) fn link_key(thread_id: &ThreadId) -> String {
-    format!("linked:{thread_id}")
+    format!("{LINK_PREFIX}{thread_id}")
 }
 
 fn tool_repo_key(thread_id: &ThreadId) -> String {
@@ -151,7 +154,39 @@ impl Engine {
         let json = serde_json::to_string(record)
             .map_err(|e| Error::Invalid(format!("couldn't save the link: {e}")))?;
         self.inner.store.set_setting(&link_key(thread_id), &json)?;
+        *self.pull_chats() = None;
         Ok(())
+    }
+
+    fn pull_chats(&self) -> MutexGuard<'_, Option<HashSet<String>>> {
+        self.inner
+            .pull_chats
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Whether a pull request is linked to `thread_id`. The sidebar asks for
+    /// every chat on each draw, so all are read at once and kept.
+    pub fn has_pull_request(&self, thread_id: &ThreadId) -> bool {
+        let mut chats = self.pull_chats();
+        if chats.is_none() {
+            let rows = match self.inner.store.settings_with_prefix(LINK_PREFIX) {
+                Ok(rows) => rows,
+                Err(error) => {
+                    log::warn!("couldn't read the linked pull requests: {error}");
+                    return false;
+                }
+            };
+            let with_pull = rows.into_iter().filter_map(|(key, json)| {
+                let record: LinkRecord = serde_json::from_str(&json).ok()?;
+                let pull = record.items.iter().any(|item| !item.issue);
+                pull.then(|| key[LINK_PREFIX.len()..].to_owned())
+            });
+            *chats = Some(with_pull.collect());
+        }
+        chats
+            .as_ref()
+            .is_some_and(|chats| chats.contains(thread_id.as_str()))
     }
 
     /// The pull requests and issues linked to `thread_id`, oldest link first.
