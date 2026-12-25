@@ -1638,6 +1638,20 @@ impl Workspace {
                 },
             ),
         );
+        let unread = owner
+            .upgrade()
+            .and_then(|owner| owner.read(cx).unread(thread_id));
+        let (read_owner, read_id) = (owner.clone(), thread_id.clone());
+        let menu = menu.when_some(unread, |menu, unread| {
+            let label = if unread {
+                "Mark as read"
+            } else {
+                "Mark unread"
+            };
+            menu.item(context_menu::command(label).on_click(move |_, _, cx| {
+                let _ = read_owner.update(cx, |this, cx| this.toggle_read(&read_id, cx));
+            }))
+        });
         let menu = if approval && !snoozed {
             menu.item(context_menu::command("Snooze thread").disabled(true))
         } else {

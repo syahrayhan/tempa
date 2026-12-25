@@ -8,6 +8,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- Settings → Chat → Tool calls in chat: Show all, Hide successful, Hide all or Zen. Find in thread, or a jump to a message, shows what is hidden.
+- Settings → Chat: screen reader announcements (Status only, Status and messages, Everything) and Screen reader window title.
+- Settings → Chat → Open threads at your last message.
+- Mark a chat read or unread from its menu, the command palette or a shortcut you set. Unread chats stay unread after a restart.
 - Dictate into the composer with the microphone button or Mod+Shift+D, using Apple Speech or your own cloud speech service (macOS).
 - A Voice page in Settings: language, dictionaries, clean-up, microphone priority and test.
 - Read replies aloud with the system voice, long ones as plain text (macOS).
@@ -168,6 +172,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `/side`, "Ask in side chat" for text selected in a reply, "Add to chat" on a side chat answer, and "Fork from this response".
 
 ### Changed
+- Edit from here is one dialog: "Revert and keep changes" or "Revert files too" (only in a worktree that no other chat of any project uses). "Rewind chat and files" is gone.
+- The window title is now "project / chat".
 - Send and Steer wait for a dictation to finish, and send its words along.
 - "Always allow" for an issue tool asks again when the teams or projects bound to the project change, and once for approvals saved earlier in a project with a tracker.
 - A chat started in a folder without a GitHub or GitLab remote needs a new chat, or a move to another folder, before its agent can use a remote added later.

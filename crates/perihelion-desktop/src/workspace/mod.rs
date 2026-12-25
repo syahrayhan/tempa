@@ -138,6 +138,7 @@ pub fn init(cx: &mut App) {
 pub fn init_with_settings(settings: &AppSettings, cx: &mut App) {
     crate::command_palette::init(cx);
     thread_find::init(cx);
+    edit_from_here::init(cx);
     render::permission_menu::init(cx);
     clone_jobs::init(cx);
     usage_page::init(cx);
@@ -628,6 +629,7 @@ pub struct Workspace {
     areas: focus::Areas,
     /// The window's title as last set.
     window_title: String,
+    voice: announcer::Voice,
     /// The preview of the sidebar chat being dragged, while it lasts.
     dragged_row: Option<WeakEntity<drag::DraggedThread>>,
     attachment_previews: composer_attachments::DraftAttachmentPreviews,
@@ -669,6 +671,8 @@ pub struct Workspace {
     importer: Option<import::ImportPicker>,
     /// Threads whose latest turn finished while another was on screen.
     unseen: HashSet<ThreadId>,
+    /// `unseen` as last written.
+    unseen_saved: HashSet<ThreadId>,
     /// A follow-up typed while the agent was busy, sent when its turn ends.
     queue: queue::FollowUpQueue,
     /// The sidebar thread whose title is being edited in place.
@@ -738,6 +742,7 @@ mod agent_browser;
 mod agent_commands;
 mod agent_images;
 mod agent_requests;
+mod announcer;
 mod archive;
 mod at_mentions;
 mod background;
@@ -763,6 +768,7 @@ mod dictation;
 mod discover;
 mod drafts;
 mod drag;
+mod edit_from_here;
 mod file_links;
 mod file_tabs;
 mod focus;
@@ -812,6 +818,7 @@ pub(crate) use recent_threads::{RecentThreadNext, RecentThreadPrevious};
 mod cleanup_preview;
 mod key_actions;
 pub(crate) use key_actions::*;
+mod read_state;
 mod references;
 mod render;
 mod reply;
@@ -922,6 +929,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> Self {
         let stash = stash::StashState::load(&engine);
+        let unseen = read_state::saved_unseen(&engine);
         let composer = cx.new(|cx| {
             TextareaState::new(window, cx)
                 .auto_grow(1, 8)
@@ -1262,6 +1270,7 @@ impl Workspace {
             attachment_origins: Default::default(),
             areas: focus::Areas::new(cx),
             window_title: String::new(),
+            voice: Default::default(),
             dragged_row: None,
             attachment_previews: Default::default(),
             attached_references: Vec::new(),
@@ -1288,7 +1297,8 @@ impl Workspace {
             scripts_put_off: HashSet::new(),
             setup_waiting: HashSet::new(),
             importer: None,
-            unseen: HashSet::new(),
+            unseen_saved: unseen.clone(),
+            unseen,
             queue: queue::FollowUpQueue::default(),
             renaming_thread: None,
             regenerating_titles: HashSet::new(),
@@ -1645,7 +1655,7 @@ impl Workspace {
             items: view.items,
             linked_repos: Default::default(),
             runs: view.runs,
-            transcript: transcript::Index::default(),
+            transcript: transcript::Index::new(self.settings.tool_calls),
             sessions: view.sessions,
             changes: Vec::new(),
             branches: Vec::new(),
@@ -1674,7 +1684,7 @@ impl Workspace {
         }
         self.reload_thread_repos();
         self.show_chat_modes();
-        self.restore_view_position();
+        self.restore_view_position(other_chat);
         if !skip_project_model_probe {
             self.ensure_model_list(cx);
         }

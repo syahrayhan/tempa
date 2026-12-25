@@ -2,6 +2,7 @@
 //! queries another thread, or stores the user's query in project data.
 use super::*;
 use perihelion_core::ReplyContext;
+use perihelion_engine::ToolCallVisibility;
 use std::cell::RefCell;
 
 pub(super) fn init(cx: &mut App) {
@@ -108,7 +109,22 @@ impl Workspace {
         }
         self.find_input
             .update(cx, |input, cx| input.focus(window, cx));
+        self.apply_tool_calls();
         cx.notify();
+    }
+
+    /// The tool calls the chat shows: everything while Find is open over it.
+    pub(super) fn shown_tool_calls(&self, thread: &ThreadId) -> ToolCallVisibility {
+        match &self.thread_find {
+            Some(find) if find.thread == *thread => ToolCallVisibility::ShowAll,
+            _ => self.settings.tool_calls,
+        }
+    }
+
+    fn apply_tool_calls(&self) {
+        if let Some(open) = &self.open {
+            open.transcript.show(self.shown_tool_calls(&open.thread.id));
+        }
     }
 
     /// Finds `term` in the open chat with `item` as the match in view.
@@ -142,8 +158,9 @@ impl Workspace {
         }
     }
 
-    fn close_thread_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn close_thread_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.thread_find = None;
+        self.apply_tool_calls();
         self.find_input
             .update(cx, |input, cx| input.set_value("", window, cx));
         self.composer

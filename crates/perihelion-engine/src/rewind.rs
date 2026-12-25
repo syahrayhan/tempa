@@ -39,12 +39,11 @@ impl Engine {
     /// turn starts a fresh one and hands over what is left.
     ///
     /// With `restore_files` the work tree also goes back to the checkpoint
-    /// taken before that message. When there is no such checkpoint (not a
-    /// repository, an older or pruned one, or one of another folder) the chat is rewound anyway and
-    /// [`Rewind::files_restored`] says so.
+    /// taken before that message.
     ///
     /// Fails when the thread is busy or the item is not one of its user
-    /// messages.
+    /// messages, and with `restore_files` when
+    /// [`Engine::file_rewind_blocker`] names a reason. Nothing changes then.
     pub fn rewind_thread(
         &self,
         thread_id: &ThreadId,
@@ -76,21 +75,13 @@ impl Engine {
 
         // Files first: when the restore fails, nothing else has changed.
         let mut files_restored = false;
-        if restore_files && self.is_repo(&thread) {
+        if restore_files {
+            // Asked again: the folder may have changed since the dialog opened.
+            if let Some(why) = self.file_rewind_blocker(thread_id, item_id)? {
+                return Err(Error::Invalid(why.to_owned()));
+            }
             let workdir = self.workdir(&thread)?;
-            let label = run_checkpoint_label(&thread.id, ordinal);
-            let unmoved = store
-                .get_setting(&crate::workspace_folder::moved_key(&thread.id))?
-                .is_none();
-            let checkpoint = perihelion_git::list_checkpoints(&workdir)
-                .map_err(|error| Error::Invalid(format!("could not read checkpoints: {error}")))?
-                .into_iter()
-                // One taken in another folder would overwrite this one with it.
-                .filter(|checkpoint| {
-                    checkpoint.label == label && checkpoint.taken_in(&workdir).unwrap_or(unmoved)
-                })
-                .max_by_key(|checkpoint| checkpoint.created_at_ms);
-            if let Some(checkpoint) = checkpoint {
+            if let Some(checkpoint) = self.run_checkpoint(&thread, &workdir, ordinal)? {
                 perihelion_git::restore_checkpoint(&workdir, &checkpoint.id).map_err(|error| {
                     Error::Invalid(format!("could not restore the files: {error}"))
                 })?;

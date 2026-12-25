@@ -666,6 +666,13 @@ pub(crate) const SHORTCUTS: &[Shortcut] = &[
     ),
     on(
         Place::OutsideTerminal,
+        "thread.toggleRead",
+        "Thread: Toggle Read/Unread",
+        "",
+        &ToggleRead,
+    ),
+    on(
+        Place::OutsideTerminal,
         "thread.undo",
         "Thread: Undo",
         "mod-z",
