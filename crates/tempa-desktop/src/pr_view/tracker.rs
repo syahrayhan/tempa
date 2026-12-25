@@ -13,8 +13,8 @@ use gpui_kit::component::{
     v_flex,
 };
 use gpui_kit::{
-    Anchor, AnyElement, App, AppContext as _, Context, Entity, EntityId,
-    InteractiveElement as _, IntoElement, ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _,
+    Anchor, AnyElement, App, AppContext as _, Context, Entity, EntityId, InteractiveElement as _,
+    IntoElement, ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _,
     Task, Window, div, prelude::FluentBuilder as _, px,
 };
 use tempa_core::ProjectId;
@@ -58,8 +58,8 @@ pub(super) struct Pane {
     /// A service desk comment goes to the customer instead of staying internal.
     reply_to_customer: bool,
     busy: bool,
-    /// The comment in the box was posted; it is emptied when next drawn.
-    posted: bool,
+    /// The comment that was posted; a box still holding it is emptied when next drawn.
+    posted: Option<String>,
     _task: Task<()>,
 }
 
@@ -70,12 +70,19 @@ impl Pane {
 
     /// Whether dropping the pane would lose something typed or a step it runs.
     pub(super) fn holds_state(&self, cx: &App) -> bool {
-        let typed = !self.posted && !self.comment.read(cx).value().is_empty();
+        let value = self.comment.read(cx).value();
+        let typed = !value.is_empty() && !self.was_posted(&value);
         typed || self.editing.is_some() || self.busy
     }
 
+    /// Whether the comment box only waits to be emptied.
+    fn was_posted(&self, value: &str) -> bool {
+        self.posted.as_deref() == Some(value)
+    }
+
     pub(super) fn has_unsaved_text(&self, cx: &App) -> bool {
-        let typed = !self.posted && !self.comment.read(cx).value().trim().is_empty();
+        let value = self.comment.read(cx).value();
+        let typed = !value.trim().is_empty() && !self.was_posted(&value);
         typed
             || self.editing.as_ref().is_some_and(|editing| {
                 *editing.title.read(cx).value() != editing.was_title
@@ -84,6 +91,28 @@ impl Pane {
                         .as_ref()
                         .is_some_and(|body| *body.read(cx).value() != editing.was_body)
             })
+    }
+}
+
+impl Pane {
+    /// Closes the boxes that still hold what was saved. Typed into since, they stay.
+    fn saved(&mut self, title: String, body: Option<String>, cx: &App) {
+        let Some(editing) = &mut self.editing else {
+            return;
+        };
+        let same = *editing.title.read(cx).value() == title
+            && (editing.body.as_ref().zip(body.as_ref()))
+                .is_none_or(|(input, sent)| *input.read(cx).value() == *sent);
+        if same {
+            self.editing = None;
+            return;
+        }
+        // The next save starts from what the tracker holds now.
+        let held = self.detail.as_ref();
+        (editing.was_title, editing.was_body) = match held {
+            Some(detail) => (detail.info.title.clone(), detail.body.clone()),
+            None => (title, body.unwrap_or_else(|| editing.was_body.clone())),
+        };
     }
 }
 
@@ -130,7 +159,7 @@ impl PrView {
                 editing: None,
                 reply_to_customer: false,
                 busy: false,
-                posted: false,
+                posted: None,
                 _task: Task::ready(()),
             });
         }
@@ -214,9 +243,9 @@ impl PrView {
         }
         if done {
             match action {
-                Some(TrackerAction::Edit { .. }) => pane.editing = None,
-                Some(TrackerAction::Comment { .. }) => {
-                    pane.posted = true;
+                Some(TrackerAction::Edit { title, body, .. }) => pane.saved(title, body, cx),
+                Some(TrackerAction::Comment { body, .. }) => {
+                    pane.posted = Some(body);
                     // The next comment is internal again.
                     pane.reply_to_customer = false;
                 }
@@ -343,8 +372,11 @@ impl PrView {
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let pane = self.shown_tracker_pane()?;
-        // Clearing the box needs the window, which the answer does not have.
-        if std::mem::take(&mut pane.posted) {
+        // Clearing the box needs the window, which the answer does not have. Text
+        // typed while the comment was sent stays.
+        if let Some(sent) = pane.posted.take()
+            && *pane.comment.read(cx).value() == sent
+        {
             pane.comment
                 .update(cx, |state, cx| state.set_value("", window, cx));
         }
@@ -624,7 +656,9 @@ mod tests {
     use super::super::PrLayout;
     use super::super::tests::open;
     use gpui_kit::{AppContext as _, TestAppContext, test::TestWindowExt as _};
-    use tempa_engine::{TrackerAction, TrackerIssue, TrackerIssueDetail, TrackerKind, TrackerState};
+    use tempa_engine::{
+        TrackerAction, TrackerIssue, TrackerIssueDetail, TrackerKind, TrackerState,
+    };
 
     #[gpui_kit::test]
     fn a_tracker_issue_draws_its_row_and_pane(cx: &mut TestAppContext) {
@@ -721,7 +755,60 @@ mod tests {
                 view.start_tracker_edit(window, cx);
                 let pane = view.shown_tracker_pane().unwrap();
                 assert!(pane.detail.is_none());
-                assert!(pane.editing.as_ref().is_none_or(|editing| editing.was_body != "old"));
+                assert!(
+                    pane.editing
+                        .as_ref()
+                        .is_none_or(|editing| editing.was_body != "old")
+                );
+            });
+        })
+        .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn what_is_typed_while_a_request_runs_is_kept(cx: &mut TestAppContext) {
+        let (view, window, _data) = open(cx);
+        let comment = |body: &str| TrackerAction::Comment {
+            body: body.into(),
+            reply_to_customer: false,
+        };
+        cx.update_window(window.into(), |_, window, app| {
+            view.update(app, |view, cx| {
+                view.set_layout(PrLayout::Page, cx);
+                view.show_tracker_issue("a".into(), "OPS-3".into(), window, cx);
+                view.shown_tracker_pane().unwrap().detail = Some(read("old"));
+                view.start_tracker_edit(window, cx);
+                let pane = view.shown_tracker_pane().unwrap();
+                let of = pane.comment.entity_id();
+                let (input, editing) = (pane.comment.clone(), pane.editing.clone().unwrap());
+                input.update(cx, |s, cx| s.set_value("sent and more", window, cx));
+                assert!(view.has_unsaved_text(cx), "while it is being posted");
+                view.tracker_answered(of, Some(comment("sent")), Ok(()), Ok(read("old")), cx);
+                editing
+                    .title
+                    .update(cx, |s, cx| s.set_value("Printer 2", window, cx));
+                let edit = TrackerAction::Edit {
+                    title: "Printer".into(),
+                    body: Some("old".into()),
+                    was_title: "Printer".into(),
+                    was_body: "old".into(),
+                };
+                view.tracker_answered(of, Some(edit), Ok(()), Ok(read("old")), cx);
+                assert!(view.shown_tracker_pane().unwrap().editing.is_some());
+            });
+            window.render_frame(app);
+            view.update(app, |view, cx| {
+                let input = view.shown_tracker_pane().unwrap().comment.clone();
+                assert_eq!(*input.read(cx).value(), *"sent and more");
+                // Posted whole, the box empties.
+                let of = input.entity_id();
+                let all = comment("sent and more");
+                view.tracker_answered(of, Some(all), Ok(()), Ok(read("old")), cx);
+            });
+            window.render_frame(app);
+            view.update(app, |view, cx| {
+                let input = &view.shown_tracker_pane().unwrap().comment;
+                assert_eq!(*input.read(cx).value(), *"");
             });
         })
         .unwrap();
