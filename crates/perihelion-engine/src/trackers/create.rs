@@ -23,9 +23,11 @@ fn filing_failed(service: &str, refused: http::Refused) -> Error {
 }
 
 impl Engine {
-    /// Files `issue` in the team or project `scope` of `account`. Never retried.
+    /// Files `issue` in the team or project `scope` of `account`, which `project` must still
+    /// read when the create request goes out. Never retried.
     pub fn create_tracker_issue(
         &self,
+        project: &ProjectId,
         account: &str,
         scope: &str,
         issue: &NewIssue,
@@ -38,16 +40,37 @@ impl Engine {
         let made = match account.kind {
             TrackerKind::Linear => {
                 let variables = linear::new_issue(&key, scope, issue).map_err(invalid)?;
+                self.still_tracks(project, &account, scope)?;
                 linear::create(&key, &variables)
             }
             TrackerKind::Jira => {
                 let site = site_of(&account, &key);
                 let body = jira::new_issue(&site, scope, issue).map_err(invalid)?;
+                self.still_tracks(project, &account, scope)?;
                 jira::create(&site, &body)
             }
         };
         let (key, url) = made.map_err(|refused| filing_failed(account.kind.name(), refused))?;
         Ok(CreatedIssue { key, url })
+    }
+
+    /// Asked last: the binding may have changed while a form stood open or a read ran.
+    fn still_tracks(
+        &self,
+        project: &ProjectId,
+        account: &TrackerAccount,
+        scope: &str,
+    ) -> Result<()> {
+        let tracks = self.tracker_binding(project)?.is_some_and(|binding| {
+            binding.account == account.id && binding.scopes.iter().any(|each| each == scope)
+        });
+        tracks.then_some(()).ok_or_else(|| {
+            invalid(format!(
+                "This project does not track {} {} {scope} any more, so nothing was filed.",
+                account.kind.name(),
+                account.kind.scope_noun(),
+            ))
+        })
     }
 
     /// The labels and people a team or project offers.

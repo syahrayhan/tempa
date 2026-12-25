@@ -14,6 +14,7 @@ use gpui_kit::{
     IntoElement, ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _,
     Window, div, px,
 };
+use perihelion_core::ProjectId;
 use perihelion_engine::TrackerKind;
 use perihelion_git::{IssueChoices, NewIssue, RepoId};
 
@@ -25,6 +26,8 @@ use crate::motion::Button;
 pub(super) enum Target {
     Repository(RepoId),
     Tracker {
+        /// The project it was bound to.
+        project: ProjectId,
         account: String,
         kind: TrackerKind,
         scope: String,
@@ -89,11 +92,14 @@ pub(super) fn targets(
     });
     match bound {
         Some(Ok(Some((account, scopes)))) => {
-            targets.extend(scopes.into_iter().map(|scope| Target::Tracker {
-                account: account.id.clone(),
-                kind: account.kind,
-                scope,
-            }));
+            if let Some(project) = project {
+                targets.extend(scopes.into_iter().map(|scope| Target::Tracker {
+                    project: project.clone(),
+                    account: account.id.clone(),
+                    kind: account.kind,
+                    scope,
+                }));
+            }
         }
         Some(Err(failed)) => error = Some(failed.to_string()),
         _ => {}
@@ -113,6 +119,7 @@ impl PrView {
             // Read again when the last read came up empty.
             if form.targets.as_ref().is_some_and(Vec::is_empty) {
                 form.targets = None;
+                form.error = None;
                 self.read_targets(cx);
             }
             return cx.notify();
@@ -151,9 +158,24 @@ impl PrView {
                 let Some(form) = &mut this.new_issue else {
                     return;
                 };
+                let picked = form
+                    .targets
+                    .as_ref()
+                    .and_then(|all| all.get(form.target))
+                    .cloned();
+                let kept = picked.and_then(|picked| found.iter().position(|each| *each == picked));
                 form.targets = Some(found);
-                form.error = error.map(Into::into);
-                this.pick_new_issue_target(0, cx);
+                if let Some(error) = error {
+                    form.error = Some(error.into());
+                }
+                // The same place keeps its labels and person.
+                match kept {
+                    Some(at) => {
+                        form.target = at;
+                        cx.notify();
+                    }
+                    None => this.pick_new_issue_target(0, cx),
+                }
             });
         })
         .detach();
@@ -241,8 +263,13 @@ impl PrView {
                                 .map(|made| Filed::Repository(repo, made.number))
                                 .map_err(error_text)
                         }
-                        Target::Tracker { account, scope, .. } => engine
-                            .create_tracker_issue(&account, &scope, &issue)
+                        Target::Tracker {
+                            project,
+                            account,
+                            scope,
+                            ..
+                        } => engine
+                            .create_tracker_issue(&project, &account, &scope, &issue)
                             .map(|made| Filed::Tracker(account, made.key))
                             .map_err(|error| error.to_string()),
                     }
@@ -269,6 +296,8 @@ impl PrView {
                             form.busy = false;
                             form.error = Some(error.into());
                         }
+                        // What it offers may be what changed.
+                        this.read_targets(cx);
                     }
                 }
                 cx.notify();

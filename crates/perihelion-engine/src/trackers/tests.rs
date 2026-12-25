@@ -637,7 +637,7 @@ fn a_refusal_before_the_create_request_is_not_an_unknown_outcome() {
             .unwrap();
         let refused = f
             .engine
-            .create_tracker_issue(&account, "ENG", &issue(label))
+            .create_tracker_issue(&f.project, &account, "ENG", &issue(label))
             .unwrap_err()
             .to_string();
         assert!(refused.contains(said), "{refused}");
@@ -664,4 +664,35 @@ fn giving_up_while_a_key_is_replaced_keeps_the_old_one() {
     assert_eq!(f.engine.tracker_accounts().unwrap(), [account.clone()]);
     assert_eq!(f.engine.tracker_key(&account).unwrap(), KEY);
     assert_eq!(f.engine.fake_secret_count(), 1);
+}
+
+#[test]
+fn a_team_unbound_meanwhile_is_not_filed_in() {
+    let f = fixture();
+    let requests = fake(vec![
+        viewer("u1"),
+        ok(json!({"data":{
+            "teams":{"nodes":[{"id":"t1","labels":{"nodes":[]},"members":{"nodes":[]}}]},
+            "issueLabels":{"nodes":[]}}})),
+    ]);
+    let account = f
+        .engine
+        .connect_tracker(TrackerKind::Linear, &key_only(KEY), None)
+        .unwrap()
+        .id;
+    f.engine
+        .bind_tracker(&f.project, &account, vec!["OPS".into()])
+        .unwrap();
+    let issue = NewIssue {
+        title: "Broken".into(),
+        ..NewIssue::default()
+    };
+    let refused = f
+        .engine
+        .create_tracker_issue(&f.project, &account, "ENG", &issue)
+        .unwrap_err()
+        .to_string();
+    assert!(refused.contains("any more"), "{refused}");
+    // The account and the team were read; nothing was created.
+    assert_eq!(requests.lock().unwrap().len(), 2);
 }

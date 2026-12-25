@@ -165,14 +165,14 @@ fn create(
             .chain(repo.path.rsplit('/').next().iter())
             .any(|each| each.eq_ignore_ascii_case(name))
     };
-    if let Some((_, binding)) = &tracked {
+    if let Some((project, binding)) = &tracked {
         let scope = match &named {
             Some(name) => binding.scopes.iter().find(|s| s.eq_ignore_ascii_case(name)),
             None => binding.scopes.first(),
         };
         if let Some(scope) = scope {
             let made = engine
-                .create_tracker_issue(&binding.account, scope, &issue)
+                .create_tracker_issue(project, &binding.account, scope, &issue)
                 .map_err(shown)?;
             if let Some(caller) = caller
                 && let Some(Err(error)) = engine.link_tracker_issue(caller, &made.url, &issue.title)
