@@ -466,9 +466,15 @@ fn the_send_chord_and_steer_keep_their_kind(cx: &mut TestAppContext) {
     queueing(&t, cx);
     t.update(cx, |view, w, cx| {
         view.send_chord(w, cx);
-        assert_eq!(view.dictating().unwrap().send, Some(SendAs::Chord));
+        assert_eq!(
+            view.dictating().unwrap().send.as_ref().unwrap().0,
+            SendAs::Chord
+        );
         view.steer(w, cx);
-        assert_eq!(view.dictating().unwrap().send, Some(SendAs::Steer));
+        assert_eq!(
+            view.dictating().unwrap().send.as_ref().unwrap().0,
+            SendAs::Steer
+        );
     });
 }
 
@@ -609,6 +615,42 @@ fn the_draft_is_frozen_until_it_goes_out(cx: &mut TestAppContext) {
     cx.run_until_parked();
     assert_eq!(t.draft(cx), "Please ship the fix");
     assert!(t.notice(cx).contains("Not sent"), "{}", t.notice(cx));
+}
+
+#[gpui_kit::test]
+fn a_draft_that_was_replaced_is_not_sent(cx: &mut TestAppContext) {
+    type Act = fn(&mut Workspace, &ThreadId, &mut Window, &mut Context<Workspace>);
+    let acts: [(Act, &str); 3] = [
+        (|view, id, w, cx| view.discard_draft(id, w, cx), ""),
+        (
+            |view, _, w, cx| view.mention_file("src/a.rs", w, cx),
+            "Please @src/a.rs ship the fix",
+        ),
+        (
+            |view, _, w, cx| {
+                let old = drafts::ComposerDraft {
+                    text: "Queued".into(),
+                    ..Default::default()
+                };
+                view.apply_composer_draft(old, false, w, cx);
+            },
+            "ship the fix Queued",
+        ),
+    ];
+    for (act, left) in acts {
+        let t = setup(cx, Some(Destination::Mac));
+        t.click(cx, "dictate");
+        queueing(&t, cx);
+        t.update(cx, |view, w, cx| {
+            view.submit(w, cx);
+            act(view, &t.ids[0], w, cx);
+        });
+        cx.run_until_parked();
+        assert!(queued(&t, cx).is_empty(), "{left}");
+        assert_eq!(t.draft(cx), left);
+        assert_eq!(t.open_microphones(), 0);
+        assert_eq!(t.notice(cx).contains("Not sent"), !left.is_empty());
+    }
 }
 
 #[gpui_kit::test]

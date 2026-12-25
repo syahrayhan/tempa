@@ -42,7 +42,8 @@ fn plain(markdown: &str, code: bool) -> String {
             let mark = line.chars().next().filter(|c| matches!(c, '`' | '~'));
             let run = mark.map_or(0, |mark| line.chars().take_while(|c| *c == mark).count());
             let ends = match (mark, fence) {
-                (Some(mark), None) if run >= 3 => {
+                // With another backtick after them they are inline code.
+                (Some(mark), None) if run >= 3 && !(mark == '`' && line[run..].contains('`')) => {
                     fence = Some((mark, run));
                     true
                 }

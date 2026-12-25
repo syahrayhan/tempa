@@ -41,8 +41,9 @@ struct Session {
     phase: Phase,
     /// When the shortcut that started it went down, while it is still down.
     pressed: Option<Instant>,
-    /// How the user asked to send it, to do once the words are in.
-    send: Option<SendAs>,
+    /// How the user asked to send it, to do once the words are in, and the
+    /// draft they saw then.
+    send: Option<(SendAs, Box<drafts::ComposerDraft>)>,
     /// The words are only the start of what was said, so nothing sends them.
     partial: bool,
     /// The recording is attached as it is, not transcribed.
@@ -516,15 +517,17 @@ impl Workspace {
             return;
         };
         let on_screen = self.composer_holds(thread);
+        let changed = on_screen
+            && session
+                .send
+                .as_ref()
+                .is_some_and(|(_, draft)| **draft != self.draft_to_send(cx));
         match heard {
             // The draft was reloaded since, so its cursor means nothing.
             Heard::Words(text) if on_screen && session.left => {
                 let mut draft = self.composer.read(cx).value().to_string();
                 draft.push_str(&spaced(&draft, &text, ""));
-                self.composer.update(cx, |input, cx| {
-                    input.set_value("", window, cx);
-                    input.replace(draft, window, cx);
-                });
+                self.write_draft_text(draft, window, cx);
             }
             Heard::Words(text) if on_screen => {
                 let around = self.draft_around(thread, cx);
@@ -556,9 +559,13 @@ impl Workspace {
                 }
             }
         }
-        let Some(how) = session.send else { return };
+        let Some((how, _)) = session.send else {
+            return;
+        };
         if !on_screen || session.held || self.panel != Panel::Chat {
             self.notice = Some(format!("Not sent: your message waits in “{}”.", chat.title).into());
+        } else if changed {
+            self.notice = Some("Not sent: the message changed meanwhile. Check it first.".into());
         } else if session.partial {
             self.notice =
                 Some("Not sent: speech recognition stopped early. Check the words first.".into());
@@ -708,6 +715,23 @@ impl Workspace {
         }
     }
 
+    fn draft_to_send(&self, cx: &App) -> drafts::ComposerDraft {
+        let mut draft = self.current_draft(cx);
+        // A comment still being typed stays in its box.
+        draft.boxes.clear();
+        draft
+    }
+
+    /// Whether words are still coming for the chat.
+    pub(super) fn dictates_in(&self, thread: &ThreadId) -> bool {
+        self.dictation.sessions.iter().any(|s| s.thread == *thread)
+    }
+
+    /// The draft of `thread` was discarded: what is still being said goes too.
+    pub(super) fn discard_dictation(&mut self, thread: &ThreadId) {
+        self.dictation.sessions.retain(|s| s.thread != *thread);
+    }
+
     /// Discards the recording or the pending text of the chat on screen, and
     /// releases the microphone.
     pub(super) fn cancel_dictation(&mut self, cx: &mut Context<Self>) {
@@ -736,13 +760,14 @@ impl Workspace {
         let Some(id) = self.dictating().map(|s| s.id) else {
             return false;
         };
+        let draft = Box::new(self.draft_to_send(cx));
         let Some(session) = self.session(id) else {
             return false;
         };
         if matches!(session.phase, Phase::Starting) {
             return false;
         }
-        session.send = Some(how);
+        session.send = Some((how, draft));
         // The user is here and asks.
         session.held = false;
         self.finish_dictation(id, cx);

@@ -362,8 +362,9 @@ fn a_long_reply_is_not_parsed() {
 #[test]
 fn other_marks_inside_a_fence_do_not_end_it() {
     let filler = "word ".repeat(10_000);
-    let reply = format!("Before\n````sh\n~~~\nrm -rf x\n```\nrm -rf y\n````\nAfter {filler}");
+    let reply =
+        format!("```x``` before\n````sh\n~~~\nrm -rf x\n```\nrm -rf y\n````\nAfter {filler}");
     let read = speakable(&reply, false);
     assert!(!read.contains("rm -rf"), "{}", &read[..80]);
-    assert!(read.starts_with("Before") && read.contains("After"));
+    assert!(read.starts_with("x before") && read.contains("After"));
 }

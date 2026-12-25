@@ -595,9 +595,22 @@ impl Workspace {
             " "
         };
         let text = format!("{current}{gap}{} ", mention_ref(path));
-        self.composer
-            .update(cx, |state, cx| state.set_value(text, window, cx));
+        self.write_draft_text(text, window, cx);
         self.schedule_composer_draft_save(cx);
+    }
+
+    /// Replaces the composer's text and leaves the cursor at its end, where
+    /// `set_value` alone puts it at the start.
+    pub(super) fn write_draft_text(
+        &mut self,
+        text: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.composer.update(cx, |state, cx| {
+            state.set_value("", window, cx);
+            state.replace(text, window, cx);
+        });
     }
 
     pub(super) fn open_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {

@@ -521,6 +521,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.discard_dictation(id);
         let on_screen = self.open.as_ref().is_some_and(|open| &open.thread.id == id);
         let draft = if on_screen {
             let mut draft = self.current_draft(cx);
