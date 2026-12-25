@@ -10,12 +10,18 @@ use super::render::details_card::row as details_row;
 use super::*;
 use crate::workspace::header::icon_button;
 
+/// `#12`, or the key of a Linear or Jira issue.
+fn reference(item: &LinkedItem) -> String {
+    tempa_engine::tracker_url_key(&item.url).unwrap_or_else(|| format!("#{}", item.number))
+}
+
 /// What a linked item is called in the card.
 fn label(item: &LinkedItem) -> String {
+    let reference = reference(item);
     if item.title.is_empty() {
-        format!("#{}", item.number)
+        reference
     } else {
-        format!("#{} {}", item.number, item.title)
+        format!("{reference} {}", item.title)
     }
 }
 
@@ -78,7 +84,7 @@ impl Workspace {
                 .await;
             let _ = this.update(cx, |this, cx| {
                 match result {
-                    Ok(item) => this.notice = Some(format!("Linked #{}.", item.number).into()),
+                    Ok(item) => this.notice = Some(format!("Linked {}.", reference(&item)).into()),
                     Err(error) => this.fail("Couldn't link it", error),
                 }
                 cx.notify();
@@ -97,6 +103,12 @@ impl Workspace {
     ) -> bool {
         if !self.settings.pull_request_links_open_in_app {
             return false;
+        }
+        if self.open.is_some()
+            && let Some((account, key)) = self.engine.tracker_of_url(url)
+        {
+            self.show_tracker_issue(account, key, window, cx);
+            return true;
         }
         let item = ItemRef::parse(url);
         let commit = tempa_git::parse_commit_url(url).map(|(_, sha)| sha);
@@ -147,6 +159,23 @@ impl Workspace {
         if let Some((view, _)) = &self.pr_view {
             view.update(cx, |view, cx| {
                 view.show_of(Some(item.repo), item.number, cx)
+            });
+        }
+    }
+
+    fn show_tracker_issue(
+        &mut self,
+        account: String,
+        key: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.panel != Panel::Prs {
+            self.open_prs(window, cx);
+        }
+        if let Some((view, _)) = &self.pr_view {
+            view.update(cx, |view, cx| {
+                view.show_tracker_issue(account, key, window, cx)
             });
         }
     }
@@ -401,6 +430,30 @@ mod tests {
             view.unlink_item(id, &item.url, cx);
             assert!(view.engine.watched_threads().is_empty());
         });
+    }
+
+    #[gpui_kit::test]
+    fn a_pasted_tracker_address_links_and_opens_on_the_issues_page(cx: &mut TestAppContext) {
+        let (owner, window, ids, _dirs) = window_with_chats(cx, &["One"]);
+        // A connected account without its key: nothing is asked of Jira.
+        let url = "https://acme.atlassian.net/browse/OPS-3";
+        cx.update_window(window, |_, window, app| {
+            owner.update(app, |view, cx| {
+                let saved = r#"{"accounts":[{"id":"a","kind":"jira","name":"Kim","user":"u",
+                    "site":"acme.atlassian.net","email":"kim@example.com","secret":[]}]}"#;
+                view.engine
+                    .store()
+                    .set_setting("issue_trackers", saved)
+                    .unwrap();
+                view.open_thread(&ids[0], window, cx);
+                let item = view.engine.link_item(&ids[0], url, "Printer").unwrap();
+                assert_eq!(super::label(&item), "OPS-3 Printer");
+                view.settings.pull_request_links_open_in_app = true;
+                assert!(view.open_forge_link(url, window, cx));
+                assert!(view.panel == super::Panel::Prs);
+            });
+        })
+        .unwrap();
     }
 
     #[gpui_kit::test]
