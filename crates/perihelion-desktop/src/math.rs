@@ -29,7 +29,7 @@ use gpui_kit::{
     Pixels, Position, RenderImage, Rgba, Role, SharedString, StatefulInteractiveElement as _,
     Styled as _, SvgRenderer, SvgSize, Window, WindowId, div, px, size,
 };
-use perihelion_engine::markdown_depth::shallow;
+use perihelion_engine::markdown_depth::{parsed_whole, shallow};
 use perihelion_engine::math::{Formula, MAX_FORMULA, formula, hide_shallow};
 use ratex_font::{FontId, katex_ttf_glyph_char};
 use ratex_types::display_item::{DisplayItem, DisplayList};
@@ -90,25 +90,26 @@ pub(crate) fn set_enabled(on: bool, cx: &mut App) {
 
 /// `text` as a Markdown view is to get it: as one code block when it nests too
 /// deeply for the view, else with its formulas hidden from the Markdown parser,
-/// when they are to be typeset. Every text of an agent or another person goes
-/// through here. Looked through once per text, not once per frame.
+/// when they are to be typeset, and marked when the view must not append it to
+/// what it has. Every text of an agent or another person goes through here, and
+/// nothing may change what comes out of it. Looked through once per text, not
+/// once per frame.
 pub(crate) fn shown<'a>(text: &'a str, cx: &App) -> Cow<'a, str> {
     let Some(settings) = cx.try_global::<Settings>() else {
-        return shallow(text);
+        return parsed_whole(shallow(text));
     };
     let mut seen = settings.seen.borrow_mut();
     let found = match seen.texts.get(text) {
         Some(found) => found.clone(),
         None => {
-            let found = match shallow(text) {
-                Cow::Owned(code) => Some(code),
-                Cow::Borrowed(_) if settings.enabled => match hide_shallow(text) {
-                    Cow::Borrowed(_) => None,
-                    Cow::Owned(hidden) => Some(hidden),
-                },
-                Cow::Borrowed(_) => None,
-            }
-            .map(Rc::<str>::from);
+            let view = match shallow(text) {
+                Cow::Borrowed(_) if settings.enabled => hide_shallow(text),
+                view => view,
+            };
+            let found = match parsed_whole(view) {
+                Cow::Borrowed(same) if same == text => None,
+                view => Some(Rc::<str>::from(view)),
+            };
             // shortcut: each piece of a streaming reply is a text of its own
             // and stays until it is the oldest.
             let key: Rc<str> = text.into();
@@ -969,6 +970,98 @@ mod tests {
                 assert!(drawn.starts_with(&written[..40]), "{:?}", &written[..40]);
                 window.remove_window();
             });
+        }
+    }
+
+    /// Without their formulas these would nest, which the text as written
+    /// does not.
+    #[gpui_kit::test]
+    fn hiding_a_formula_does_not_let_depth_through(cx: &mut gpui_kit::TestAppContext) {
+        let stars = "*a ".repeat(400) + &"a* ".repeat(400);
+        let quotes = "> ".repeat(400) + "x";
+        cx.update(gpui_kit::init);
+        cx.update(|cx| set_enabled(true, cx));
+        for text in [
+            format!("\\[\nx\n```\n\\]\n{stars}"),
+            format!("$$x\n~~~\ny$$\n{stars}"),
+            format!("\\[\n<!--\n\\]\n{stars}"),
+            format!("\\[\nx\n```\n\\]\n{quotes}"),
+            format!("$$\n<pre>\n$$\n{}", "<div>".repeat(400)),
+        ] {
+            let (_, view) = draw(&text, 2, cx);
+            view.update(|window, _| window.remove_window());
+        }
+    }
+
+    /// Gives the view each of `pieces` of a reply in turn, as the app does.
+    fn stream(text: &str, cuts: &[usize], cx: &mut gpui_kit::TestAppContext) {
+        let mut ends: Vec<usize> = cuts.to_vec();
+        ends.push(text.len());
+        ends.sort_unstable();
+        let (state, view) = draw(&text[..ends[0]], 1, cx);
+        for end in ends {
+            view.update(|_, app| {
+                let piece = shown(&text[..end], app).into_owned();
+                state.update(app, |state, cx| state.set_text(&piece, cx));
+            });
+            redraw(2, view);
+        }
+        view.update(|window, _| window.remove_window());
+    }
+
+    #[gpui_kit::test]
+    fn a_streamed_reply_never_nests_deeper_than_a_whole_one(cx: &mut gpui_kit::TestAppContext) {
+        let stars = "*a ".repeat(400) + &"a* ".repeat(400);
+        let quotes = "> ".repeat(400) + "x";
+        cx.update(gpui_kit::init);
+        cx.update(|cx| set_enabled(true, cx));
+        // Each is cut where its second piece alone would nest.
+        for (first, rest) in [
+            ("[a]: u\n\"x", format!(" {stars}\"\n")),
+            ("    ", quotes.clone()),
+            ("\n\n    ", quotes.clone()),
+            ("<!-- a -->\n\n    ", quotes.clone()),
+            ("<div>\n\n```\n", format!("{quotes}\n```")),
+            ("```\n", format!("{quotes}\n```")),
+            ("    a", format!("{}x", "- ".repeat(400))),
+            ("[a]: u\n\"", format!("{}\"", "<b>".repeat(400))),
+        ] {
+            let text = first.to_owned() + &rest;
+            stream(&text, &[first.len()], cx);
+        }
+        const PARTS: &[&str] = &[
+            "a", " ", "    ", "\n", "\n\n", "\"", "[a]: u", "```\n", "~~~\n", "<!--", "-->",
+            "<div>", "</div>", "$$", "\\[", "\\]", "`", "<a x=\"", "\">", "|", "# ",
+        ];
+        const DEEP: &[&str] = &["> ", "- ", "*a ", "<b>", "<div>", "[^a]: "];
+        let mut seed = 0x6c62_272e_07bb_0142_u64;
+        let mut next = move |below: usize| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed % below as u64) as usize
+        };
+        for _ in 0..300 {
+            let mut some = |most: usize| -> String {
+                (0..next(most)).map(|_| PARTS[next(PARTS.len())]).collect()
+            };
+            let (before, between, after) = (some(6), some(3), some(4));
+            let deep = DEEP[next(DEEP.len())];
+            let text = before.clone() + &between + &deep.repeat(150 + next(150)) + "x" + &after;
+            let at = |place: usize| {
+                let mut place = place.min(text.len());
+                while !text.is_char_boundary(place) {
+                    place -= 1;
+                }
+                place
+            };
+            // One cut where the run starts, two anywhere.
+            let cuts = [
+                at(before.len() + between.len()),
+                at(next(text.len())),
+                at(next(text.len())),
+            ];
+            stream(&text, &cuts, cx);
         }
     }
 

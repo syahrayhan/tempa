@@ -6,15 +6,18 @@
 //!
 //! [`bound`] is a quick count that is never below the depth. Only a text over
 //! the limit by it is built as the kit builds it and counted, by [`exact`], on
-//! a thread that is waited for only so long.
+//! a thread that is waited for only so long. A view that is given a longer
+//! text must not parse just its end: see [`parsed_whole`].
 
 use std::borrow::Cow;
 use std::collections::HashMap;
+use std::collections::hash_map::RandomState;
+use std::hash::BuildHasher as _;
 use std::io::Cursor;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
-use std::sync::{Mutex, PoisonError};
+use std::sync::{LazyLock, Mutex, PoisonError};
 use std::thread;
 use std::time::Duration;
 
@@ -38,16 +41,23 @@ pub const MAX_DEPTH: usize = 48;
 /// take a parser, a minifier and HTML5's tree rules that deep.
 const MAX_BOUND: usize = 1_000;
 /// So is a longer text over the limit.
-const MAX_PARSED: usize = 512 * 1024;
+const MAX_PARSED: usize = 384 * 1024;
+/// And one with a longer tag: the minifier writes its values once for each copy
+/// of the element, gigabytes of them.
+const MAX_TAG: usize = 4 * 1024;
 /// The stack of the thread [`exact`] runs on: the parser's own calls get room.
 const STACK: usize = 16 * 1024 * 1024;
 
 /// What [`exact`] may hold the caller up for, and how many threads of it may
 /// run at once. The tests are not to depend on how busy the machine is.
+///
+/// shortcut: a thread that ran over its time goes on until it is done, and only
+/// these limits bound what it takes; a process of its own would, if a parser
+/// that takes minutes is met in use.
 static EXACT: InTime = if cfg!(test) {
     InTime::new(Duration::from_secs(10), 64)
 } else {
-    InTime::new(Duration::from_millis(100), 4)
+    InTime::new(Duration::from_millis(100), 2)
 };
 
 /// `text` as it is, or, when it nests deeper than [`MAX_DEPTH`], all of it as
@@ -68,9 +78,74 @@ pub fn shallow(text: &str) -> Cow<'_, str> {
 /// Whether `text` may nest deeper than [`MAX_DEPTH`].
 pub(crate) fn is_deep(text: &str) -> bool {
     let text = text.strip_prefix('\u{feff}').unwrap_or(text);
-    let (plain, copied) = counts(text);
+    let (plain, copied) = counts(text, false);
     plain + copied > MAX_DEPTH
-        && (plain > MAX_BOUND || text.len() > MAX_PARSED || EXACT.is_deep(text, exact))
+        && (plain > MAX_BOUND
+            || text.len() > MAX_PARSED
+            || has_long_tag(text)
+            || EXACT.is_deep(text, exact))
+}
+
+/// Whether a tag of `text` is longer than [`MAX_TAG`], quoted values and all.
+fn has_long_tag(text: &str) -> bool {
+    let bytes = text.as_bytes();
+    let mut at = 0;
+    while at < bytes.len() {
+        let start = at;
+        at += 1;
+        if bytes[start] != b'<' || !bytes.get(at).is_some_and(u8::is_ascii_alphabetic) {
+            continue;
+        }
+        let (mut quote, mut last) = (None, b'<');
+        while let Some(&byte) = bytes.get(at) {
+            if at - start > MAX_TAG {
+                return true;
+            }
+            at += 1;
+            match quote {
+                Some(open) if byte == open => quote = None,
+                Some(_) => {}
+                None if byte == b'>' => break,
+                None if last == b'=' && matches!(byte, b'"' | b'\'') => quote = Some(byte),
+                None => {}
+            }
+            if !byte.is_ascii_whitespace() {
+                last = byte;
+            }
+        }
+    }
+    false
+}
+
+/// `text` for a view that had another text before. The kit appends a text that
+/// extends the one it has, and parses only its end, which can nest far deeper
+/// than the whole: a quote that is code behind four spaces, or emphasis that is
+/// the title of a link definition. A text whose end could be over the limit is
+/// given a first line that no other text has, which draws nothing, so the kit
+/// parses all of it.
+///
+/// No end of a text is over the limit when [`counts`] of all its ends is not.
+/// That count never leaves a line out for being code, takes the markers of a
+/// line from wherever they stand and lets emphasis go on behind a heading, which
+/// an end that starts inside it does not see. Its other numbers cannot be larger for an
+/// end than for the whole: a paragraph, an HTML block or a value that the end
+/// starts in the middle of has less before it, not more. The cut may let one
+/// `_` count that stood inside a word, for which one is added.
+pub fn parsed_whole(text: Cow<'_, str>) -> Cow<'_, str> {
+    static KEY: LazyLock<RandomState> = LazyLock::new(RandomState::new);
+    if tail_bound(&text) <= MAX_DEPTH {
+        return text;
+    }
+    // Inside a text a byte order mark is a letter, which would change it.
+    let rest = text.strip_prefix('\u{feff}').unwrap_or(&text);
+    // A link definition: no one can guess the next one and start a text with it.
+    Cow::Owned(format!("[{:016x}]: #\n\n{rest}", KEY.hash_one(rest)))
+}
+
+/// A count that no end of `text` is deeper than.
+fn tail_bound(text: &str) -> usize {
+    let (plain, copied) = counts(text, true);
+    plain + copied + 1
 }
 
 /// Counts on a thread of its own and waits only so long: the parser takes
@@ -145,7 +220,8 @@ impl InTime {
 /// A count that is never below the depth, in one pass: the most block markers
 /// of a line, the most emphasis of a stretch and the most tags of a stretch.
 /// The second number is what copies of attribute values can add to it. That
-/// one only calls for [`exact`], as [`MAX_BOUND`] is about the first.
+/// one only calls for [`exact`], as [`MAX_BOUND`] is about the first. With
+/// `ends` it is for every end of the text too: see [`parsed_whole`].
 ///
 /// - A container that goes on takes two columns of space or a `>` on the line,
 ///   and a new one takes a marker.
@@ -161,7 +237,7 @@ impl InTime {
 /// - The tree rules copy a formatting element into each block that follows,
 ///   once for each `<` at most, and the minifier writes a value without spaces
 ///   or quotes as it reads it: every tag in it, once for each copy.
-fn counts(text: &str) -> (usize, usize) {
+fn counts(text: &str, ends: bool) -> (usize, usize) {
     let (mut blocks, mut emphasis, mut tags, mut copied) = (0, 0, 0, 0);
     // Of the stretch: the tags that may stand in such a value.
     let (mut value, mut carried) = (Value::None, 0);
@@ -194,10 +270,13 @@ fn counts(text: &str) -> (usize, usize) {
         let footnote = line.as_bytes().windows(2).any(|pair| pair == b"[^");
         let (level, content) = leading(line, footnote);
         blocks = blocks.max(level);
+        if ends {
+            blocks = blocks.max(longest_run(line));
+        }
         // Only a block at the top level is surely one, and surely ends where it
         // seems to: its lines count for nothing.
         if let Some(found) = opening(line)
-            && !(lost || html || math || unsure || brackets != 0)
+            && !(ends || lost || html || math || unsure || brackets != 0)
         {
             (fence, marks, value) = (Some(found), 0, Value::None);
             continue;
@@ -250,7 +329,8 @@ fn counts(text: &str) -> (usize, usize) {
         value = value.after(b'\n');
         tags = tags.max(angles);
         copied = copied.max(angles * carried);
-        if heading {
+        // An end that starts inside the line does not see the heading.
+        if heading && !ends {
             marks = 0;
         }
     }
@@ -293,7 +373,7 @@ impl Value {
 /// [`counts`] as one number.
 #[cfg(test)]
 fn bound(text: &str) -> usize {
-    let (plain, copied) = counts(text);
+    let (plain, copied) = counts(text, false);
     plain + copied
 }
 
@@ -345,6 +425,28 @@ fn leading(line: &str, footnote: bool) -> (usize, &str) {
         }
     }
     (columns / 2 + quotes + items, &line[at..])
+}
+
+/// The most containers that the spaces and markers from any place in `line` on
+/// can stand for.
+fn longest_run(line: &str) -> usize {
+    let bytes = line.as_bytes();
+    let (mut at, mut columns, mut quotes, mut items, mut most) = (0, 0, 0, 0, 0);
+    while let Some(&byte) = bytes.get(at) {
+        let mut length = 1;
+        match byte {
+            b' ' => columns += 1,
+            b'\t' => columns += 4,
+            b'>' => quotes += 1,
+            _ => match marker(&bytes[at..]) {
+                Some(marker) => (items, length) = (items + 1, marker),
+                None => (columns, quotes, items) = (0, 0, 0),
+            },
+        }
+        at += length;
+        most = most.max(columns / 2 + quotes + items);
+    }
+    most
 }
 
 /// `line` without up to three spaces: more make it code or a continuation.
@@ -765,6 +867,48 @@ mod tests {
     }
 
     #[test]
+    fn a_long_tag_over_the_limit_is_not_looked_at() {
+        let text = |value: usize| {
+            format!(
+                "<a x=\"{}\">x</a>\n{}",
+                "y".repeat(value),
+                "<br>".repeat(60)
+            )
+        };
+        assert!(!is_deep(&text(100)));
+        assert!(is_deep(&text(5_000)));
+    }
+
+    #[test]
+    fn a_text_whose_end_could_be_deep_is_parsed_whole() {
+        let stars = "*a ".repeat(400) + &"a* ".repeat(400);
+        for text in [
+            format!("    {}x", "> ".repeat(400)),
+            format!("[a]: u\n\"x {stars}\"\n"),
+            format!("```\n{}x\n```", "> ".repeat(400)),
+            format!("a{}x", "- ".repeat(400)),
+            format!("\u{feff}    {}x", "> ".repeat(400)),
+            // From inside the heading on, both halves are one paragraph.
+            format!("# {}\n{}", "*a ".repeat(60), "a* ".repeat(60)),
+        ] {
+            assert!(!is_deep(&text), "{text}");
+            let marked = parsed_whole(Cow::Borrowed(&text));
+            let rest = text.trim_start_matches('\u{feff}');
+            assert!(marked.starts_with('[') && marked.ends_with(rest));
+            // The same for the same text, and nothing in another one's start.
+            assert_eq!(marked, parsed_whole(Cow::Borrowed(&text)));
+            let longer = text.clone() + "!";
+            assert!(!parsed_whole(Cow::Borrowed(&longer)).starts_with(&*marked));
+            assert!(!is_deep(&marked));
+        }
+        let ordinary = "- **a** `b`\n\n```rust\n    let x = a < b;\n```\n".repeat(200);
+        assert!(matches!(
+            parsed_whole(Cow::Borrowed(&ordinary)),
+            Cow::Borrowed(_)
+        ));
+    }
+
+    #[test]
     fn tags_in_a_value_that_is_copied_are_counted() {
         let tags = "<li><dd>".repeat(8);
         let written = "&lt;li&gt;&lt;dd&gt;".repeat(6);
@@ -784,7 +928,7 @@ mod tests {
                     "<p>x".repeat(14)
                 ),
             ] {
-                let (plain, _) = counts(&text);
+                let (plain, _) = counts(&text, false);
                 let (bound, exact) = (bound(&text), exact(&text));
                 assert!(
                     plain <= MAX_DEPTH && exact > MAX_DEPTH,
@@ -970,6 +1114,18 @@ mod tests {
             }
             let (bound, exact) = (bound(&text), exact(&text));
             assert!(bound >= exact, "{bound} < {exact}: {text:?}");
+            // No end of it counts more, or is deeper.
+            let whole = tail_bound(&text);
+            for cut in [0, 1, 2, 3].map(|_| next(text.len() + 1)) {
+                let cut = text.floor_char_boundary(cut);
+                let end = &text[cut..];
+                let (plain, copied) = counts(end, true);
+                let (count, exact) = (plain + copied, super::exact(end));
+                assert!(
+                    whole >= count.max(exact),
+                    "{whole} < {count} {exact}: {cut} {text:?}"
+                );
+            }
             over += usize::from(exact > MAX_DEPTH);
         }
         assert!(over > 20, "only {over} texts were deep");

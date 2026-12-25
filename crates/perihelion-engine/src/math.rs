@@ -113,8 +113,9 @@ fn may_contain_math(text: &str) -> bool {
     text.contains('$') || text.contains("\\(") || text.contains("\\[") || math_fence()
 }
 
-/// `source` with its formulas hidden. Unchanged when it has none, or when it is
-/// too long or too tangled to look through.
+/// `source` with its formulas hidden. Unchanged when it has none, when it is
+/// too long or too tangled to look through, or when it would nest too deeply
+/// without them.
 pub fn hide(source: &str) -> Cow<'_, str> {
     // The tree of a deep text takes one call per level to drop.
     if may_contain_math(source) && crate::markdown_depth::is_deep(source) {
@@ -137,6 +138,10 @@ pub fn hide_shallow(source: &str) -> Cow<'_, str> {
         done = range.end;
     }
     out.push_str(&source[done..]);
+    // Without a formula and the fence in it, what was code may nest.
+    if crate::markdown_depth::is_deep(&out) {
+        return Cow::Borrowed(source);
+    }
     Cow::Owned(out)
 }
 
@@ -1536,6 +1541,10 @@ mod tests {
         let long = format!("${}$", "x".repeat(MAX_FORMULA));
         is(&long, &[]);
         assert!(matches!(hide(&"$x$ ".repeat(MAX_SOURCE)), Cow::Borrowed(_)));
+        // Code, until the formula and the fence in it are gone.
+        let text = "\\[\nx\n```\n\\]\n".to_owned() + &"> ".repeat(100) + "x";
+        assert!(!crate::markdown_depth::is_deep(&text));
+        assert!(matches!(hide(&text), Cow::Borrowed(_)));
         for junk in [
             "\u{e000}",
             "\u{e000}0",
