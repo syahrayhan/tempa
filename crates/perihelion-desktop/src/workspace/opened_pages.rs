@@ -1,8 +1,6 @@
 //! Web pages opened with the app: dropped on its Dock icon or chosen with "Open With". They open
 //! in the in-app browser, with no more rights than a page opened from the file panel.
 
-use super::*;
-
 /// The address to show for what the system asked the app to open: the last web page on this
 /// machine among `urls`, never anything of another kind or scheme. One drop opens one page.
 pub fn opened_page(urls: &[String]) -> Option<String> {
