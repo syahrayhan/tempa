@@ -109,10 +109,10 @@ const SECOND: Duration = Duration::from_secs(1);
 fn a_new_toast_goes_in_front_and_none_takes_back_only_its_own(cx: &mut TestAppContext) {
     let t = Fixture::new(cx);
     t.say(cx, Some("First"));
-    t.say(cx, Some("Second"));
-    assert_eq!(t.toasts(cx), ["Second", "First"]);
+    t.say(cx, Some("Second…"));
+    assert_eq!(t.toasts(cx), ["Second…", "First"]);
     let notice = t.with(cx, |view, _, _| view.notice.clone());
-    assert_eq!(notice.as_deref(), Some("Second"));
+    assert_eq!(notice.as_deref(), Some("Second…"));
 
     t.say(cx, None);
     assert_eq!(t.toasts(cx), ["First"]);
@@ -418,4 +418,17 @@ fn the_same_words_about_another_chat_are_another_toast(cx: &mut TestAppContext) 
     assert_eq!(t.toasts(cx), ["The turn stopped"]);
     t.with(cx, |view, window, cx| view.open_thread(&second, window, cx));
     assert_eq!(t.toasts(cx), ["The turn stopped"]);
+}
+
+#[gpui_kit::test]
+fn an_action_takes_back_only_its_own_progress(cx: &mut TestAppContext) {
+    let t = Fixture::new(cx);
+    t.say(cx, Some("Preparing worktree…"));
+    t.with(cx, |view, _, _| {
+        view.fail_and_keep("Couldn't push", "rejected")
+    });
+    t.draw(cx, |_, _| ());
+    // The worktree is ready.
+    t.say(cx, None);
+    assert_eq!(t.toasts(cx), ["Couldn't push: rejected"]);
 }

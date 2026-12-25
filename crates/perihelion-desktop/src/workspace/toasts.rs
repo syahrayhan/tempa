@@ -3,7 +3,7 @@
 //!
 //! A caller still writes one line to `notice` (Settings and the Welcome screen
 //! to theirs). Each frame the lines are heard here: a new one joins the stack in
-//! front, and `None` takes back the toast that line made, and no other.
+//! front, and `None` takes back the progress that line made, and nothing else.
 
 use std::cell::Cell;
 use std::rc::Rc;
@@ -206,7 +206,7 @@ impl Toasts {
     }
 
     /// Takes in what `source` says now. A new line makes a toast and returns
-    /// true; `None` takes back the one the line before made.
+    /// true; `None` takes back the progress the line before made.
     fn hear(&mut self, source: Source, line: Option<&SharedString>, cx: &mut App) -> bool {
         let told = (source == Source::Window)
             .then(|| self.told.take())
@@ -223,7 +223,12 @@ impl Toasts {
         let now = cx.background_executor().now();
         let before = self.heard.remove(&source);
         let Some(said) = line.cloned() else {
-            if let Some((_, id)) = before {
+            // What came of something stays: an action clearing its own
+            // progress must not take another's error with it.
+            if let Some((old, id)) = before
+                && (old == super::thread_repos::SUBMODULES_NOTICE
+                    || self.manager.get(&id).map(|t| t.kind) == Some(Kind::Loading))
+            {
                 self.dismiss(id, now);
             }
             return false;

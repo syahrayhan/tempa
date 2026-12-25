@@ -462,7 +462,8 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.notice = Some(format!("Creating {name}…").into());
+        let progress = SharedString::from(format!("Creating {name}…"));
+        self.notice = Some(progress.clone());
         cx.notify();
         let engine = self.engine.clone();
         let task = cx.background_spawn(async move {
@@ -473,7 +474,9 @@ impl Workspace {
             let _ = this.update_in(cx, |this, window, cx| {
                 match created {
                     Ok(created) => {
-                        this.notice = None;
+                        if this.notice.as_ref() == Some(&progress) {
+                            this.notice = None;
+                        }
                         this.reload_projects();
                         if draft.is_some() {
                             this.moving_draft = draft;

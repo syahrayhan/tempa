@@ -6,6 +6,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use super::*;
 
+const PREPARING: &str = "Preparing worktree…";
+
 impl Workspace {
     /// Whether the worktree of the open chat is being made.
     pub(super) fn making_open(&self) -> bool {
@@ -58,7 +60,7 @@ impl Workspace {
             .making
             .insert(thread_id.clone(), (stop.clone(), root.clone()));
         self.preparing.insert(thread_id.clone());
-        self.notice = Some("Preparing worktree…".into());
+        self.notice = Some(PREPARING.into());
         self.watch_submodules(cx);
         // The saved draft keeps the message until it is sent or back in the
         // composer: the composer is cleared now, and quitting warns.
@@ -93,7 +95,8 @@ impl Workspace {
                 if !this.strip.making.values().any(|(_, held)| *held == root) {
                     release_git(&this.git_busy.clone(), &root, cx);
                 }
-                this.notice = None;
+                // Only this one's progress goes: what another action said stays.
+                let other = this.notice.take().filter(|said| said != PREPARING);
                 this.reload_projects();
                 if from_composer {
                     this.release_sending_draft(&thread_id, cx);
@@ -183,6 +186,7 @@ impl Workspace {
                         this.not_sent(&thread_id, draft_of(&message), task, window, cx);
                     }
                 }
+                this.notice = this.notice.take().or(other);
                 cx.notify();
             });
         })
