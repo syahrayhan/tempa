@@ -666,6 +666,8 @@ pub struct Workspace {
     importer: Option<import::ImportPicker>,
     /// Threads whose latest turn finished while another was on screen.
     unseen: HashSet<ThreadId>,
+    /// `unseen` as last written.
+    unseen_saved: HashSet<ThreadId>,
     /// A follow-up typed while the agent was busy, sent when its turn ends.
     queue: queue::FollowUpQueue,
     /// The sidebar thread whose title is being edited in place.
@@ -807,6 +809,7 @@ pub(crate) use recent_threads::{RecentThreadNext, RecentThreadPrevious};
 mod cleanup_preview;
 mod key_actions;
 pub(crate) use key_actions::*;
+mod read_state;
 mod references;
 mod render;
 mod reply;
@@ -895,6 +898,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> Self {
         let stash = stash::StashState::load(&engine);
+        let unseen = read_state::saved_unseen(&engine);
         let composer = cx.new(|cx| {
             TextareaState::new(window, cx)
                 .auto_grow(1, 8)
@@ -1265,7 +1269,8 @@ impl Workspace {
             scripts_put_off: HashSet::new(),
             setup_waiting: HashSet::new(),
             importer: None,
-            unseen: HashSet::new(),
+            unseen_saved: unseen.clone(),
+            unseen,
             queue: queue::FollowUpQueue::default(),
             renaming_thread: None,
             regenerating_titles: HashSet::new(),

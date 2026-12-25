@@ -72,7 +72,8 @@ impl Workspace {
             .is_some_and(|open| open.thread.id == thread.id);
         needs_you_reason(
             thread.status,
-            self.unseen.contains(&thread.id) && !on_screen,
+            // A chat on screen is unread only when the user marked it so.
+            self.unseen.contains(&thread.id),
             check_failed && !on_screen,
             paused && !on_screen,
         )

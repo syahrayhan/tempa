@@ -440,6 +440,7 @@ impl Workspace {
                 this.window_title = title;
             }
             this.announce(cx);
+            this.save_unseen();
         })
         .detach();
     }

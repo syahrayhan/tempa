@@ -69,6 +69,8 @@ pub struct PaletteContext {
     pub settings: bool,
     /// The open chat has subagents, or is one.
     pub subagents: bool,
+    /// Whether the open chat is unread; `None` when that can't be changed.
+    pub unread: Option<bool>,
     pub browser: bool,
     /// The open chat's folder, and its project's name.
     pub folder: Option<(PathBuf, SharedString)>,
@@ -114,6 +116,7 @@ pub enum PaletteEvent {
     /// `true` moves to the next area.
     FocusArea(bool),
     RegenerateTitle(ThreadId),
+    ToggleRead(ThreadId),
     ToggleTerminal,
     ToggleFileExplorer,
     ToggleBrowser,
