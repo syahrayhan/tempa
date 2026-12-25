@@ -188,6 +188,35 @@ mod tests {
     }
 
     #[gpui_kit::test]
+    fn a_copied_link_pastes_as_the_chat_s_chip(cx: &mut TestAppContext) {
+        let (view, window, ids, _dirs) = typed(cx, true, "");
+        cx.update_window(window, |_, w, app| {
+            w.right_click(SharedString::from(format!("thread-{}", ids[1])), app);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, w, app| {
+            w.render_frame(app);
+            let mut menu = w.within("popup-menu");
+            assert!(menu.find_by_label("Copy link").visible());
+            menu.click(7usize, app);
+            let copied = app.read_from_clipboard().and_then(|item| item.text());
+            let link = format!("tempa://thread/{}", ids[1]);
+            assert_eq!(copied.as_deref(), Some(link.as_str()));
+            view.update(app, |view, cx| {
+                assert!(view.paste_chat_reference(&link, cx));
+                assert_eq!(view.attached_references.len(), 1);
+                // A link to this chat, or to none, pastes as the text it is.
+                let own = format!("tempa://thread/{}", ids[0]);
+                assert!(!view.paste_chat_reference(&own, cx));
+                let gone = format!("tempa://thread/{}", ThreadId::generate());
+                assert!(!view.paste_chat_reference(&gone, cx));
+            });
+        })
+        .unwrap();
+    }
+
+    #[gpui_kit::test]
     fn a_chat_dragged_onto_the_composer_joins_it(cx: &mut TestAppContext) {
         let (view, window, ids, _dirs) = typed(cx, true, "");
         cx.update_window(window, |_, w, app| {

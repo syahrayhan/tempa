@@ -6,6 +6,8 @@ use gpui_kit::base::TestSupportExt as _;
 use tempa_engine::{ChatExcerpt, ChatReferencePreview, REFERENCE_DIVIDER};
 
 const MAX_REFERENCES: usize = 3;
+/// What "Copy link" puts before a chat's id. Pasted, it becomes that chat's chip.
+pub(super) const THREAD_LINK: &str = "tempa://thread/";
 /// Chats attached without quotes, for the agent to read.
 const MAX_POINTERS: usize = 20;
 
@@ -140,6 +142,10 @@ impl Workspace {
     }
 
     pub(super) fn paste_chat_reference(&mut self, text: &str, cx: &mut Context<Self>) -> bool {
+        let link = text.trim().strip_prefix(THREAD_LINK);
+        if let Some(source) = link.and_then(copied_thread_id) {
+            return self.reference_chat(&source, cx);
+        }
         let (Some(source), Some(open)) = (copied_thread_id(text), self.open.as_ref()) else {
             return false;
         };
