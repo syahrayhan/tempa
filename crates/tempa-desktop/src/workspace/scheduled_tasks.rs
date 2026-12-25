@@ -171,6 +171,12 @@ impl Workspace {
     /// The agent a run of `task` uses: its chat's, else the task's, else the
     /// one the project's new chats use. `None` when that one can't be used.
     fn task_pick(&self, task: &ScheduledTask, bound: Option<&ThreadId>) -> Option<Pick> {
+        // Its agent can be turned off there.
+        let project = match (bound, &task.project_id) {
+            (Some(thread), _) => self.engine.store().get_thread(thread).ok()??.project_id,
+            (None, Some(project)) => project.clone(),
+            (None, None) => self.engine.scratch_project().ok()?.id,
+        };
         // A chat no agent has worked in yet has no agent of its own: what its
         // composer shows is the app's default, not a choice.
         if let Some(thread) = bound
@@ -178,10 +184,10 @@ impl Workspace {
         {
             if let Some(saved) = self.saved_chat_pick(thread) {
                 let hint = (saved.agent_id, saved.model.unwrap_or_default());
-                let (agent, model) = self.agent_for(Some(hint))?;
+                let (agent, model) = self.agent_for(&project, Some(hint))?;
                 return Some((agent, model, saved.options.into_iter().collect()));
             }
-            let (agent, model) = self.agent_for(Some(hint))?;
+            let (agent, model) = self.agent_for(&project, Some(hint))?;
             return Some((agent, model, Vec::new()));
         }
         let project_default = || {
@@ -195,13 +201,15 @@ impl Workspace {
             .map(|agent| (agent.scope.clone(), agent.model.clone().unwrap_or_default()))
             .or_else(project_default);
         let (agent, model) = match hint {
-            Some(hint) => self.agent_for(Some(hint))?,
+            Some(hint) => self.agent_for(&project, Some(hint))?,
             // What a new chat starts with, whatever the composer shows now.
             None => {
+                let off = self.engine.providers_off(&project).ok()?;
                 let agent = self
                     .agents
-                    .get(default_agent_ix(&self.settings, &self.agents))
-                    .filter(|agent| agent.available && !agent.needs_account)?;
+                    .get(default_agent_ix(&self.settings, &self.agents, &off))
+                    .filter(|agent| agent.available && !agent.needs_account)
+                    .filter(|agent| !off.contains(&agent.provider))?;
                 (agent.clone(), None)
             }
         };
