@@ -15,7 +15,7 @@ const KEY: &str = "lin_api_very-secret-key";
 
 /// Answers each request with the next of `replies` as `(status line, extra header,
 /// body)`, points this thread's requests at it and keeps what it was sent.
-fn fake(replies: Vec<(&'static str, String, String)>) -> Arc<Mutex<Vec<String>>> {
+pub(crate) fn fake(replies: Vec<(&'static str, String, String)>) -> Arc<Mutex<Vec<String>>> {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
     super::http::FAKE.set(Some(url));
@@ -57,11 +57,11 @@ fn fake(replies: Vec<(&'static str, String, String)>) -> Arc<Mutex<Vec<String>>>
     seen
 }
 
-fn ok(body: serde_json::Value) -> (&'static str, String, String) {
+pub(crate) fn ok(body: serde_json::Value) -> (&'static str, String, String) {
     ("200 OK", String::new(), body.to_string())
 }
 
-fn viewer(user: &str) -> (&'static str, String, String) {
+pub(crate) fn viewer(user: &str) -> (&'static str, String, String) {
     ok(json!({"data":{
         "viewer":{"id":user,"name":"Kim Doe","displayName":"kim"},
         "organization":{"urlKey":"acme"}}}))
@@ -254,7 +254,7 @@ fn a_jira_account_lists_reads_and_changes_its_bound_project() {
     // Unbound, nothing is asked.
     let none = f
         .engine
-        .tracker_issues(&f.project, IssueState::Open, "", 10)
+        .tracker_issues(&f.project, IssueState::Open, "", &Default::default(), 10)
         .unwrap();
     assert!(none.is_empty());
     assert!(
@@ -267,7 +267,7 @@ fn a_jira_account_lists_reads_and_changes_its_bound_project() {
         .unwrap();
     let issues = f
         .engine
-        .tracker_issues(&f.project, IssueState::Open, "", 10)
+        .tracker_issues(&f.project, IssueState::Open, "", &Default::default(), 10)
         .unwrap();
     assert_eq!(issues[0].url, "https://acme.atlassian.net/browse/OPS-3");
     let comment = TrackerAction::Comment {
@@ -438,7 +438,7 @@ fn jira_is_asked_again_only_after_a_400_and_never_guesses_who_reads_a_comment() 
         .unwrap();
     let search = || {
         f.engine
-            .tracker_issues(&f.project, IssueState::Open, "7", 10)
+            .tracker_issues(&f.project, IssueState::Open, "7", &Default::default(), 10)
     };
     let error = search().unwrap_err().to_string();
     assert!(error.contains("rate-limiting"), "{error}");
@@ -490,4 +490,212 @@ fn a_key_given_up_on_while_it_is_checked_is_not_saved() {
             .is_err()
     );
     assert!(f.engine.tracker_accounts().unwrap().is_empty());
+}
+
+#[test]
+fn a_key_given_up_on_while_it_is_saved_is_not_kept() {
+    let f = fixture();
+    fake(vec![viewer("u1")]);
+    let credential = key_only(KEY);
+    crate::secrets::tests::DURING_WRITE.set(Some(credential.cancelled.clone()));
+    let error = f
+        .engine
+        .connect_tracker(TrackerKind::Linear, &credential, None)
+        .unwrap_err();
+    crate::secrets::tests::DURING_WRITE.set(None);
+    assert!(error.to_string().contains("cancelled"), "{error}");
+    assert!(f.engine.tracker_accounts().unwrap().is_empty());
+    assert_eq!(f.engine.fake_secret_count(), 0);
+}
+
+#[test]
+fn an_edit_the_tracker_already_holds_counts_as_saved() {
+    let f = fixture();
+    let requests = fake(vec![
+        ok(json!({"accountId":"a1","displayName":"Kim"})),
+        ok(json!({"key":"OPS-3","fields":{"summary":"Printer jams",
+            "description": adf::from_markdown("* one"),
+            "status":{"name":"Open","statusCategory":{"key":"new"}}}})),
+        ok(json!({"comments":[]})),
+    ]);
+    let account = f
+        .engine
+        .connect_tracker(TrackerKind::Jira, &jira_credential(), None)
+        .unwrap();
+    let edit = TrackerAction::Edit {
+        title: "Printer jams".into(),
+        body: Some("* one".into()),
+        was_title: "Printer".into(),
+        was_body: "It jams.".into(),
+    };
+    f.engine
+        .change_tracker_issue(&account.id, "OPS-3", &edit)
+        .unwrap();
+    // The two reads and the account; nothing was written.
+    assert_eq!(requests.lock().unwrap().len(), 3);
+}
+
+#[test]
+fn a_reaction_is_added_or_taken_back_on_this_issue_only() {
+    let f = fixture();
+    let read = ok(
+        json!({"data":{"viewer":{"id":"u1"},"issue":{"id":"i1","reactions":[],
+        "comments":{"nodes":[{"id":"c1","reactions":[
+            {"id":"r1","emoji":"heart","user":{"id":"u1"}}]}]}}}}),
+    );
+    let done = |name: &str| ok(json!({"data":{name:{"success":true}}}));
+    let requests = fake(vec![
+        viewer("u1"),
+        read.clone(),
+        done("reactionCreate"),
+        read.clone(),
+        done("reactionDelete"),
+        read,
+    ]);
+    let account = f
+        .engine
+        .connect_tracker(TrackerKind::Linear, &key_only(KEY), None)
+        .unwrap();
+    let react = |comment: Option<&str>, content, on| {
+        let action = TrackerAction::React {
+            comment: comment.map(str::to_owned),
+            content,
+            on,
+        };
+        f.engine.change_tracker_issue(&account.id, "ENG-7", &action)
+    };
+    react(None, perihelion_git::Reaction::Rocket, true).unwrap();
+    react(Some("c1"), perihelion_git::Reaction::Heart, false).unwrap();
+    let elsewhere = react(Some("other"), perihelion_git::Reaction::Heart, true);
+    assert!(
+        elsewhere
+            .unwrap_err()
+            .to_string()
+            .contains("not on this issue")
+    );
+    let requests = requests.lock().unwrap();
+    assert!(
+        requests[2].contains("\"issueId\":\"i1\""),
+        "{}",
+        requests[2]
+    );
+    assert!(requests[4].contains("\"id\":\"r1\""), "{}", requests[4]);
+    assert_eq!(requests.len(), 6);
+}
+
+#[test]
+fn a_refusal_before_the_create_request_is_not_an_unknown_outcome() {
+    let gateway = || ("502 Bad Gateway", String::new(), "{}".to_owned());
+    let team = ok(json!({"data":{
+        "teams":{"nodes":[{"id":"t1","labels":{"nodes":[]},"members":{"nodes":[]}}]},
+        "issueLabels":{"nodes":[]}}}));
+    let issue = |label: &str| NewIssue {
+        title: "Broken".into(),
+        labels: vec![label.into()],
+        ..NewIssue::default()
+    };
+    let jira_viewer = ok(json!({"accountId":"a1","displayName":"Kim"}));
+    for (kind, credential, replies, label, said) in [
+        (
+            TrackerKind::Linear,
+            key_only(KEY),
+            vec![viewer("u1"), team],
+            "nope",
+            "no label named",
+        ),
+        (
+            TrackerKind::Linear,
+            key_only(KEY),
+            vec![viewer("u1"), gateway()],
+            "bug",
+            "",
+        ),
+        (
+            TrackerKind::Jira,
+            jira_credential(),
+            vec![jira_viewer.clone()],
+            "two words",
+            "no spaces",
+        ),
+        (
+            TrackerKind::Jira,
+            jira_credential(),
+            vec![jira_viewer, gateway()],
+            "bug",
+            "",
+        ),
+    ] {
+        let f = fixture();
+        fake(replies);
+        let account = f
+            .engine
+            .connect_tracker(kind, &credential, None)
+            .unwrap()
+            .id;
+        f.engine
+            .bind_tracker(&f.project, &account, vec!["ENG".into()])
+            .unwrap();
+        let refused = f
+            .engine
+            .create_tracker_issue(&f.project, &account, "ENG", &issue(label))
+            .unwrap_err()
+            .to_string();
+        assert!(refused.contains(said), "{refused}");
+        assert!(!refused.contains("couldn't tell whether"), "{refused}");
+    }
+}
+
+#[test]
+fn giving_up_while_a_key_is_replaced_keeps_the_old_one() {
+    let f = fixture();
+    fake(vec![viewer("u1"), viewer("u1")]);
+    let account = f
+        .engine
+        .connect_tracker(TrackerKind::Linear, &key_only(KEY), None)
+        .unwrap();
+    let credential = key_only("lin_api_another-key");
+    crate::secrets::tests::DURING_WRITE.set(Some(credential.cancelled.clone()));
+    let error = f
+        .engine
+        .connect_tracker(TrackerKind::Linear, &credential, Some(&account.id))
+        .unwrap_err();
+    crate::secrets::tests::DURING_WRITE.set(None);
+    assert!(error.to_string().contains("cancelled"), "{error}");
+    assert_eq!(
+        f.engine.tracker_accounts().unwrap(),
+        std::slice::from_ref(&account)
+    );
+    assert_eq!(f.engine.tracker_key(&account).unwrap(), KEY);
+    assert_eq!(f.engine.fake_secret_count(), 1);
+}
+
+#[test]
+fn a_team_unbound_meanwhile_is_not_filed_in() {
+    let f = fixture();
+    let requests = fake(vec![
+        viewer("u1"),
+        ok(json!({"data":{
+            "teams":{"nodes":[{"id":"t1","labels":{"nodes":[]},"members":{"nodes":[]}}]},
+            "issueLabels":{"nodes":[]}}})),
+    ]);
+    let account = f
+        .engine
+        .connect_tracker(TrackerKind::Linear, &key_only(KEY), None)
+        .unwrap()
+        .id;
+    f.engine
+        .bind_tracker(&f.project, &account, vec!["OPS".into()])
+        .unwrap();
+    let issue = NewIssue {
+        title: "Broken".into(),
+        ..NewIssue::default()
+    };
+    let refused = f
+        .engine
+        .create_tracker_issue(&f.project, &account, "ENG", &issue)
+        .unwrap_err()
+        .to_string();
+    assert!(refused.contains("any more"), "{refused}");
+    // The account and the team were read; nothing was created.
+    assert_eq!(requests.lock().unwrap().len(), 2);
 }

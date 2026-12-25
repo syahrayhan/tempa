@@ -17,8 +17,11 @@ mod drafts;
 mod guide;
 mod header;
 mod issue;
+mod issue_filters;
 mod list;
+mod new_issue;
 mod pickers;
+mod reactions;
 mod review;
 mod stack;
 mod summary;
@@ -274,6 +277,8 @@ pub struct PrView {
     parked_issues: Vec<issue::Pane>,
     /// The project's Linear and Jira issues.
     tracked: tracker::Tracked,
+    new_issue: Option<new_issue::Form>,
+    issue_filter: issue_filters::Filters,
     _issue_search: Subscription,
 
     /// The list's filter, saved views and closing several.
@@ -508,6 +513,8 @@ impl PrView {
             issue: None,
             parked_issues: Vec::new(),
             tracked: tracker::Tracked::default(),
+            new_issue: None,
+            issue_filter: Default::default(),
             _issue_search,
             views: views::Views::new(window, cx),
             checking_out: None,
@@ -640,6 +647,10 @@ impl PrView {
             || !self.body_input.read(cx).value().is_empty()
             || self.issue_panes().any(|pane| pane.holds_state(cx))
             || self.tracked.panes.iter().any(|pane| pane.holds_state(cx))
+            || self
+                .new_issue
+                .as_ref()
+                .is_some_and(|form| form.busy || form.has_unsaved_text(cx))
     }
 
     /// Whether something the user typed would be lost with the window. Saved drafts stay.
@@ -665,6 +676,10 @@ impl PrView {
                 .panes
                 .iter()
                 .any(|pane| pane.has_unsaved_text(cx))
+            || self
+                .new_issue
+                .as_ref()
+                .is_some_and(|form| form.has_unsaved_text(cx))
             || !self.title_input.read(cx).value().trim().is_empty()
             || self
                 .editors
@@ -696,6 +711,7 @@ impl PrView {
     fn refresh_all(&mut self, cx: &mut Context<Self>) {
         self.force_activity = true;
         self.unknown_reads = 0;
+        self.forget_issue_choices();
         self.refresh(cx);
     }
 
@@ -1546,7 +1562,8 @@ impl Render for PrView {
             PrLayout::Page => {
                 let issue = (self.tab == list::ListTab::Issues)
                     .then(|| {
-                        self.render_tracker_issue(window, cx)
+                        self.render_new_issue(cx)
+                            .or_else(|| self.render_tracker_issue(window, cx))
                             .or_else(|| self.render_issue(window, cx))
                     })
                     .flatten();

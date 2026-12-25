@@ -74,33 +74,38 @@ fn resolve(origin: &RepoId, input: &str) -> Result<ItemRef> {
 }
 
 impl Engine {
-    /// Gives a chat on GitHub or GitLab Perihelion's own MCP server, for its pull
-    /// request and issue tools, when chat sharing has not handed it out
-    /// already. Runs `git`, so call it off the UI thread.
+    /// Gives a chat on GitHub or GitLab, or whose project reads an issue tracker,
+    /// Perihelion's own MCP server, for its pull request and issue tools, when chat
+    /// sharing has not handed it out already. Runs `git`, so call it off the UI thread.
     pub fn offer_forge_tools(&self, servers: &mut Vec<McpServerSpec>, chat: &ThreadId) {
         if let Some(own) = self.builtin_mcp()
             && !servers.iter().any(|server| same_server(server, &own))
-            && self.origin_of(chat).is_ok()
+            && (self.origin_of(chat).is_ok() || self.reads_tracker(chat))
         {
             servers.push(own);
         }
     }
 
+    fn reads_tracker(&self, chat: &ThreadId) -> bool {
+        self.thread_of(chat)
+            .and_then(|thread| self.approved_tracker(&thread.project_id))
+            .is_ok_and(|tracker| tracker.is_some())
+    }
+
     /// The repository `chat`'s forge tools act on, as "domain/owner/name"; `None` until
-    /// they were handed to it.
+    /// they were handed to it, and empty when its folder had none then.
     pub(crate) fn tool_repo(&self, chat: &ThreadId) -> Result<Option<String>> {
         Ok(self.inner.store.get_setting(&tool_repo_key(chat))?)
     }
 
-    /// Keeps `origin` as the repository of `chat`'s forge tools, unless one is kept already,
+    /// Keeps `slug` as the repository of `chat`'s forge tools, unless one is kept already,
     /// and returns the kept one: a remote changed later redirects nothing.
-    pub(crate) fn pin_tool_repo(&self, chat: &ThreadId, origin: &RepoId) -> Result<String> {
+    pub(crate) fn pin_tool_repo(&self, chat: &ThreadId, slug: &str) -> Result<String> {
         if let Some(kept) = self.tool_repo(chat)? {
             return Ok(kept);
         }
-        let slug = origin.slug();
-        self.inner.store.set_setting(&tool_repo_key(chat), &slug)?;
-        Ok(slug)
+        self.inner.store.set_setting(&tool_repo_key(chat), slug)?;
+        Ok(slug.to_owned())
     }
 
     pub(crate) fn forget_tool_repo(&self, chat: &ThreadId) -> Result<()> {
@@ -253,6 +258,9 @@ mod tests {
         let mut servers = Vec::new();
         engine.offer_forge_tools(&mut servers, &chat.id);
         assert!(servers.is_empty());
+        // A turn without them settles nothing: a remote added later is served.
+        engine.name_caller_chat(&mut servers, &chat.id);
+        assert_eq!(engine.tool_repo(&chat.id).unwrap(), None);
         for args in [
             vec!["init", "-q"],
             vec!["remote", "add", "origin", "git@github.com:o/r.git"],
@@ -280,6 +288,10 @@ mod tests {
             .find(|choice| choice.provider == "claude-code")
             .unwrap();
         assert!(engine.hands_own_server(&claude, folder.path(), &servers));
+        assert!(engine.tool_repo(&chat.id).unwrap().is_some());
+        // A chat that is moved gets its tools anew, for the folder it is in then.
+        engine.move_thread(&chat.id, None).unwrap();
+        assert_eq!(engine.tool_repo(&chat.id).unwrap(), None);
     }
 
     #[test]
