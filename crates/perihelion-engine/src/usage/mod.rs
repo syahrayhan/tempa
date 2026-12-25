@@ -413,6 +413,16 @@ impl Engine {
         })
     }
 
+    /// Whether keeping `days` days (0: everything) would delete stored history.
+    /// Blocking: call it off the UI thread.
+    pub fn usage_history_past(&self, days: u32) -> Result<bool> {
+        if days == 0 {
+            return Ok(false);
+        }
+        let cutoff = jiff::Timestamp::now().as_millisecond() - i64::from(days) * 86_400_000;
+        scan::holds_older(&self.data_dir().join(HISTORY_FILE), cutoff)
+    }
+
     /// The only way the app changes usage settings; a settings page saving its
     /// older copy keeps what is stored.
     pub fn update_usage_settings(&self, change: impl FnOnce(&mut UsageSettings)) -> Result<()> {
@@ -494,6 +504,16 @@ mod tests {
         std::fs::read_to_string(engine.data_dir().join(HISTORY_FILE))
             .unwrap()
             .contains("kept-id")
+    }
+
+    #[test]
+    fn only_a_retention_shorter_than_the_history_would_delete_it() {
+        let dir = tempfile::tempdir().unwrap();
+        // Its one request is from January 2026, long past any short retention.
+        let engine = engine_with_history(dir.path());
+        assert!(engine.usage_history_past(30).unwrap());
+        assert!(!engine.usage_history_past(36_500).unwrap());
+        assert!(!engine.usage_history_past(0).unwrap());
     }
 
     #[test]
