@@ -628,6 +628,7 @@ pub struct Workspace {
     stash: stash::StashState,
     paste: composer_paste::PasteState,
     next_prompt: next_prompt::NextPrompt,
+    rich_text: composer_rich::RichText,
     /// The sent message the up arrow brought back into the composer.
     recalled_prompt: Option<prompt_history::Recalled>,
     /// Threads waiting to continue after a usage limit.
@@ -726,6 +727,7 @@ mod compare;
 mod composer_attachments;
 mod composer_limits;
 mod composer_paste;
+mod composer_rich;
 mod conflicts;
 mod cross_review;
 mod devices;
@@ -1210,6 +1212,7 @@ impl Workspace {
             stash,
             paste: Default::default(),
             next_prompt: Default::default(),
+            rich_text: Default::default(),
             resumes: HashMap::new(),
             interrupted: HashMap::new(),
             scripts_put_off: HashSet::new(),

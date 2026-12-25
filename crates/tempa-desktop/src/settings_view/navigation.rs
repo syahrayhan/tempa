@@ -374,7 +374,12 @@ impl Group {
                 "Chat column width (px)",
             ],
             Self::Background => &["Background image"],
-            Self::Composer => &["Send shortcut", "Show / menu", "Recover unsent drafts"],
+            Self::Composer => &[
+                "Send shortcut",
+                "Show / menu",
+                "Rich text composer",
+                "Recover unsent drafts",
+            ],
             Self::FollowUps => &["Queue follow-ups"],
             Self::Diffs => &[
                 "Diff colors",
@@ -630,6 +635,7 @@ impl Group {
             Self::Composer => restore! {
                 send_shortcut => "Send shortcut",
                 show_slash_menu => "Show / menu",
+                rich_text_composer => "Rich text composer",
             },
             Self::FollowUps => restore! { queue_follow_ups => "Queue follow-ups" },
             Self::Diffs => restore! {

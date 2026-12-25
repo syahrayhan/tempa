@@ -345,6 +345,15 @@ impl SettingsView {
             ),
             self.switch_row(
                 &look,
+                "rich-text-composer",
+                "Rich text composer",
+                "Style Markdown as you type, and carry lists, quotes and code blocks over new lines.",
+                s.rich_text_composer,
+                |s, v| s.rich_text_composer = v,
+                cx,
+            ),
+            self.switch_row(
+                &look,
                 "recover-composer-drafts",
                 "Recover unsent drafts",
                 "Keep draft text and replies on this device, not attachments or queued messages. Turning this off clears saved copies.",

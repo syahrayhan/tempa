@@ -650,6 +650,8 @@ pub struct AppSettings {
     pub queue_follow_ups: bool,
     /// Ask an agent that can predict the next message to do so after a turn.
     pub suggest_next_prompt: bool,
+    /// Carry lists, quotes and code blocks over new lines, and style Markdown.
+    pub rich_text_composer: bool,
     /// Keep unsent editor text and a reply quote on this device across restarts.
     pub recover_composer_drafts: bool,
     /// Run `scripts.check` from `tempa.json` after a turn that changed files.
@@ -833,6 +835,7 @@ impl Default for AppSettings {
             show_slash_menu: true,
             queue_follow_ups: true,
             suggest_next_prompt: true,
+            rich_text_composer: true,
             recover_composer_drafts: false,
             check_after_turn: true,
             resume_after_limit: true,
@@ -1976,6 +1979,7 @@ mod tests {
             show_slash_menu: false,
             queue_follow_ups: false,
             suggest_next_prompt: false,
+            rich_text_composer: false,
             recover_composer_drafts: true,
             confirm_archive: true,
             confirm_delete: false,

@@ -63,15 +63,16 @@ impl Workspace {
         let thread_id = open.thread.id.clone();
         let text = text.trim();
         // Whether the running turn is one the goal asked for.
-        let working = open.running.is_some()
-            && self.goals.get(&thread_id).is_some_and(|goal| !goal.paused);
+        let working =
+            open.running.is_some() && self.goals.get(&thread_id).is_some_and(|goal| !goal.paused);
         match text {
             "" => {
                 self.notice = Some(match self.goals.get(&thread_id) {
                     Some(goal) if goal.paused => format!("Goal (paused): {}", goal.text).into(),
                     Some(goal) => format!("Goal: {}", goal.text).into(),
-                    None => "Type the goal after /goal, for example /goal make the tests pass."
-                        .into(),
+                    None => {
+                        "Type the goal after /goal, for example /goal make the tests pass.".into()
+                    }
                 });
                 cx.notify();
                 return;
@@ -349,15 +350,11 @@ impl Workspace {
                             .text_color(palette.text_secondary)
                             .child(format!("Goal: {}", goal.text)),
                     )
-                    .child(
-                        div()
-                            .text_color(muted)
-                            .child(if goal.paused {
-                                "paused".to_owned()
-                            } else {
-                                format!("fix round {} of {GOAL_ROUNDS}", goal.round)
-                            }),
-                    )
+                    .child(div().text_color(muted).child(if goal.paused {
+                        "paused".to_owned()
+                    } else {
+                        format!("fix round {} of {GOAL_ROUNDS}", goal.round)
+                    }))
                     .child(
                         Button::new("goal-stop")
                             .ghost()

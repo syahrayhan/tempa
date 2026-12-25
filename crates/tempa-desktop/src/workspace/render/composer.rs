@@ -155,7 +155,10 @@ impl Workspace {
         v_flex()
             .gap_1()
             .child(self.with_stash(
-                self.with_next_prompt(self.with_suggestions(input, cx), cx),
+                self.with_next_prompt(
+                    self.with_suggestions(self.with_rich_text(input, cx), cx),
+                    cx,
+                ),
                 cx,
             ))
             .children(self.render_length_error(cx))

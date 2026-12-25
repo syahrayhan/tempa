@@ -39,6 +39,7 @@ mod check;
 mod ci_fix;
 mod cleanup;
 mod compare;
+mod composer_text;
 mod conflicts;
 mod demo;
 mod devices;
@@ -148,6 +149,10 @@ pub use cleanup::{
 pub use compare::{
     CandidateStatus, CompareCandidate, Comparison, ComparisonPick, MAX_COMPARE_AGENTS,
     MIN_COMPARE_AGENTS,
+};
+pub use composer_text::{
+    ComposerEdit, Style as ComposerStyle, enter_stays_in_code, indent as indent_composer,
+    new_line as composer_new_line, styles as composer_styles,
 };
 pub use conflicts::{BaseUpdate, conflict_prompt};
 pub use devices::{
