@@ -64,7 +64,7 @@ impl RunDir {
     }
 
     /// An empty folder inside, where the program runs.
-    fn empty(&self) -> Result<PathBuf, String> {
+    pub(super) fn empty(&self) -> Result<PathBuf, String> {
         let dir = self.0.join("empty");
         std::fs::create_dir_all(&dir)
             .map_err(|e| format!("Couldn't make a folder for the request: {e}."))?;
@@ -135,7 +135,33 @@ pub(super) fn claude(
     timeout: Duration,
 ) -> Result<Value, String> {
     let dir = RunDir::new(root)?;
-    let mut command = command(cli, launch, &dir.empty()?);
+    let cwd = dir.empty()?;
+    claude_in(cli, launch, &cwd, false, model, prompt, timeout)
+}
+
+/// One run of Claude Code that can read the files of `cwd` and nothing else: no other tool, no
+/// settings file that could allow more, and `dontAsk` refuses what would have to be asked.
+pub(super) fn claude_reading(
+    cli: &Path,
+    launch: &AgentLaunch,
+    cwd: &Path,
+    model: &str,
+    prompt: &Prompt,
+    timeout: Duration,
+) -> Result<Value, String> {
+    claude_in(cli, launch, cwd, true, model, prompt, timeout)
+}
+
+fn claude_in(
+    cli: &Path,
+    launch: &AgentLaunch,
+    cwd: &Path,
+    reading: bool,
+    model: &str,
+    prompt: &Prompt,
+    timeout: Duration,
+) -> Result<Value, String> {
+    let mut command = command(cli, launch, cwd);
     command.args(["-p", "--output-format", "json", "--json-schema"]);
     command
         .arg(prompt.schema().to_string())
@@ -147,13 +173,18 @@ pub(super) fn claude(
         "--settings",
         r#"{"disableAllHooks":true}"#,
         "--tools",
-        "",
+        if reading { "Read,Grep,Glob" } else { "" },
         "--disable-slash-commands",
         "--no-session-persistence",
         "--strict-mcp-config",
         "--permission-mode",
         "dontAsk",
     ]);
+    if reading {
+        // shortcut: also drops what the user's settings set for the run itself, such as a
+        // proxy in `env`; merge all but the permissions back when someone needs that.
+        command.args(["--setting-sources", ""]);
+    }
     let out = run(
         "Claude Code",
         &mut command,

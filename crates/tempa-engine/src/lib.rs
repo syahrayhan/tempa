@@ -131,6 +131,10 @@ pub use provider_instance::{EnvMerge, literal_args, merge_env_rows};
 pub use references::{ChatExcerpt, ChatReferencePreview, REFERENCE_DIVIDER};
 pub use secrets::EnvVar;
 pub use skills::Skill;
+pub use text_generation::guide::{
+    Attention, AttentionKind, Excerpt, GUIDES_OFF, GuideFile, GuideNote, GuideRun, GuideStop,
+    GuideTarget, ReviewGuide,
+};
 
 pub use accounts::{
     MANAGED_PROVIDERS, MULTI_ACCOUNT_PROVIDERS, ProviderAccount, ProviderProfileUse,
