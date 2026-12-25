@@ -2,12 +2,14 @@
 //! kept, with a way to take each back.
 
 use super::*;
+use perihelion_engine::{ApprovedTracker, TrackerAccount};
 
 impl SettingsView {
     pub(super) fn render_tool_approvals(&self, look: &Look, cx: &mut Context<Self>) -> AnyElement {
         let muted = look.muted;
         let kept = self.engine.tool_approvals();
         let projects = self.engine.projects().unwrap_or_default();
+        let accounts = self.engine.tracker_accounts().unwrap_or_default();
         let reset = Button::new("reset-tool-approvals")
             .ghost()
             .small()
@@ -28,10 +30,12 @@ impl SettingsView {
                     .find(|p| p.id == approval.project_id)
                     .map_or("Removed project", |p| p.name.as_str());
                 let repository = approval.repository.as_deref().map(|r| format!(" · {r}"));
+                let tracked = approval.tracker.as_ref().map(|t| tracked(t, &accounts));
                 let described = format!(
-                    "{project} · {}{}",
+                    "{project} · {}{}{}",
                     approval.provider,
-                    repository.unwrap_or_default()
+                    repository.unwrap_or_default(),
+                    tracked.unwrap_or_default()
                 );
                 h_flex()
                     .px_4()
@@ -100,10 +104,31 @@ impl SettingsView {
     }
 }
 
+/// The teams or projects an approval covers, as "Linear ENG, OPS".
+fn tracked(tracker: &ApprovedTracker, accounts: &[TrackerAccount]) -> String {
+    let account = accounts.iter().find(|a| a.id == tracker.account);
+    let service = account.map_or("Removed tracker", |a| a.kind.name());
+    format!(
+        " · {service} {} ({})",
+        tracker.scopes.join(", "),
+        tracker.site
+    )
+}
+
 #[cfg(test)]
 mod ui_tests {
     use super::*;
     use gpui_kit::{base::Root, test::TestWindowExt as _};
+
+    #[test]
+    fn a_row_names_the_team_it_covers() {
+        let tracker = ApprovedTracker {
+            account: "gone".into(),
+            site: "acme".into(),
+            scopes: vec!["ENG".into(), "OPS".into()],
+        };
+        assert_eq!(tracked(&tracker, &[]), " · Removed tracker ENG, OPS (acme)");
+    }
 
     #[gpui_kit::test]
     fn kept_approvals_can_be_revoked_and_reset(cx: &mut gpui_kit::TestAppContext) {
