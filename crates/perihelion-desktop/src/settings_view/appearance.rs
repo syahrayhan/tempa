@@ -27,6 +27,7 @@ use perihelion_engine::{
 };
 
 use super::theme_search::ThemeSearch;
+use super::theme_usage;
 use super::{
     Group, Look, Sections, SettingsView, card, new_input, read_text, section_with_action,
     setting_row,
@@ -176,7 +177,7 @@ struct Draft {
 /// What the Appearance tab keeps between frames.
 pub(super) struct AppearancePanel {
     pub(super) themes: Vec<CustomTheme>,
-    editor: Option<Editor>,
+    pub(super) editor: Option<Editor>,
     /// The pasted theme; present while "Add theme" is open.
     pub(super) import: Option<Entity<TextareaState>>,
     /// The Open VSX search beside it.
@@ -288,13 +289,15 @@ impl AppearancePanel {
 }
 
 /// A theme being made or changed; nothing is saved until "Save".
-struct Editor {
+pub(super) struct Editor {
     /// `None` while the theme is new.
     saved_id: Option<String>,
-    draft: CustomTheme,
-    dark: bool,
-    advanced: bool,
-    name: Entity<InputState>,
+    pub(super) draft: CustomTheme,
+    pub(super) dark: bool,
+    pub(super) advanced: bool,
+    pub(super) name: Entity<InputState>,
+    /// The role whose use is shown, and the blinking of it.
+    pub(super) shown: Option<(&'static str, Task<()>)>,
     pickers: Vec<(&'static str, Entity<ColorPickerState>)>,
     _subscriptions: Vec<Subscription>,
 }
@@ -635,6 +638,7 @@ impl SettingsView {
             dark: draft.dark,
             advanced: draft.advanced,
             name,
+            shown: None,
             pickers: Vec::new(),
             _subscriptions: Vec::new(),
         };
@@ -1319,15 +1323,41 @@ impl SettingsView {
                     cx.notify();
                 }
             }));
-        let picker = |label: &'static str, role: &str| {
+        let shown = editor.shown.as_ref().map(|(role, _)| *role);
+        let picker = |label: &'static str, role: &'static str| {
             let state = editor.pickers.iter().find(|(r, _)| *r == role);
             state.map(|(_, state)| {
+                let on = shown == Some(role);
+                // A colour nothing is drawn with has nothing to show.
+                let drawn = editor.colors().is_some_and(|colors| {
+                    theme_usage::is_drawn(colors, editor.dark, role, editor.advanced)
+                });
+                let name = if drawn {
+                    let (does, hint) = match on {
+                        true => ("Hide", "Hide where"),
+                        false => ("Show", "Show where"),
+                    };
+                    Button::new(SharedString::from(format!("theme-usage-{role}")))
+                        .ghost()
+                        .xsmall()
+                        .label(label)
+                        .toggled(on)
+                        .when(on, |b| b.bg(look.active).text_color(look.fg))
+                        .accessibility_label(format!("{does} {label} usage"))
+                        .tooltip(format!("{hint} {label} is used"))
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.toggle_usage(role, window, cx)
+                        }))
+                        .into_any_element()
+                } else {
+                    div().px_2().text_xs().child(label).into_any_element()
+                };
                 h_flex()
                     .w(px(190.))
                     .gap_2()
                     .items_center()
                     .child(ColorPicker::new(state).accessibility_label(label).small())
-                    .child(div().text_xs().child(label))
+                    .child(name)
             })
         };
         let groups: Vec<(&str, &[(&str, &str)])> = if editor.advanced {
