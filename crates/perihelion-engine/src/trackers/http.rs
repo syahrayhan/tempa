@@ -34,7 +34,7 @@ impl Auth<'_> {
 #[cfg(test)]
 thread_local! {
     /// The local fake server a test's requests go to instead of the tracker.
-    pub(super) static FAKE: std::cell::RefCell<Option<String>> =
+    pub(crate) static FAKE: std::cell::RefCell<Option<String>> =
         const { std::cell::RefCell::new(None) };
 }
 
@@ -139,7 +139,10 @@ pub(super) fn request(
             reply.ok_or_else(|| format!("{service} returned a reply Perihelion couldn't read."))?;
         // GraphQL refuses with a 200 and a list of errors.
         return match said(&reply, secret).filter(|_| reply.get("errors").is_some()) {
-            Some(said) => Err(format!("{service}: {said}").into()),
+            Some(said) => Err(Refused {
+                status,
+                message: format!("{service}: {said}"),
+            }),
             None => Ok(reply),
         };
     }

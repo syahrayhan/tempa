@@ -37,7 +37,7 @@ impl Workspace {
             self.submit(window, cx);
             return;
         }
-        if self.holding_send() {
+        if self.holding_send() || self.dictation_takes_send(dictation::SendAs::Chord, cx) {
             return;
         }
         // Off macOS this is also Ctrl+Enter, which sends the first queued one.

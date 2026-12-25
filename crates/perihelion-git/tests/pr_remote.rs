@@ -384,12 +384,13 @@ fn drive(fake: &Path) {
     assert_eq!(branch_pr_in(&t.root, &repo).unwrap().unwrap().number, 5);
     let made = create_pr_in(&t.root, &repo, "feat/y", None, "t", "b", false).unwrap();
     assert!(made.ends_with("/8"), "{made}");
-    list_issues_in(&t.root, &repo, IssueState::Open, "", 5).unwrap();
+    let plain = perihelion_git::IssueFilter::default();
+    list_issues_in(&t.root, &repo, IssueState::Open, "", &plain, 5).unwrap();
     let log = calls(fake);
     for call in [
         "[view] [-F] [json] [feat/y] [-R] [https://gitlab.com/g/sub/r]",
         "[-R] [https://gitlab.com/g/sub/r] [--source-branch=feat/y]",
-        "[projects/g%2Fsub%2Fr/issues?per_page=5&state=opened] [--hostname] [gitlab.com]",
+        "[projects/g%2Fsub%2Fr/issues?per_page=5&state=opened&order_by=updated_at&sort=desc] [--hostname] [gitlab.com]",
     ] {
         assert!(log.contains(call), "{call}: {log}");
     }

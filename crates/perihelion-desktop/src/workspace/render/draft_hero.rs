@@ -222,6 +222,7 @@ impl Workspace {
         if from == to {
             return;
         }
+        self.move_dictation(&from, &to);
         if let Some(mut draft) = self.drafts.remove(&from) {
             // A reply quotes the chat it was made in, so it waits there.
             let left = drafts::ComposerDraft {

@@ -401,6 +401,7 @@ impl Workspace {
                             .tooltip("Copy the original reply as Markdown")
                             .value(text),
                         )
+                        .children(self.read_aloud_button(item, cx))
                         .children(self.reply_action(item, cx))
                         .child(self.fork_from_action(item, cx))
                         .child(local_clock(item.created_at)),

@@ -1,7 +1,9 @@
 //! Jira Cloud's REST API (v3) with an account email and API token. A scope is a
 //! project key, and a state change one of the transitions the workflow offers.
 
-use perihelion_git::{IssueComment, IssueState};
+use perihelion_git::{
+    Assignee, IssueChoices, IssueComment, IssueFilter, IssueState, NewIssue, Person,
+};
 use serde_json::{Value, json};
 
 use super::adf;
@@ -78,6 +80,119 @@ pub(super) fn projects(site: &Site<'_>) -> Result<Vec<TrackerScope>, String> {
     Ok(projects)
 }
 
+/// Who the project assigns issues to, at most 100 matching `query`.
+fn assignable(site: &Site<'_>, project: &str, query: &str) -> Result<Vec<Value>, String> {
+    let query = match query {
+        "" => String::new(),
+        query => format!("&query={}", encode(query)),
+    };
+    let users = site.get(&format!(
+        "/rest/api/3/user/assignable/search?project={project}&maxResults={PAGE}{query}"
+    ))?;
+    Ok(users.as_array().cloned().unwrap_or_default())
+}
+
+/// Percent-encodes `text` for a query value.
+fn encode(text: &str) -> String {
+    text.bytes()
+        .map(|byte| match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' => {
+                char::from(byte).to_string()
+            }
+            other => format!("%{other:02X}"),
+        })
+        .collect()
+}
+
+pub(super) fn choices(site: &Site<'_>, project: &str) -> Result<IssueChoices, String> {
+    let labels = site.get("/rest/api/3/label?maxResults=1000")?;
+    Ok(IssueChoices {
+        labels: items(&labels, "values")
+            .filter_map(Value::as_str)
+            .map(str::to_owned)
+            .collect(),
+        people: assignable(site, project, "")?
+            .iter()
+            .map(|who| Person {
+                id: text(who, "accountId"),
+                name: text(who, "displayName"),
+            })
+            .collect(),
+    })
+}
+
+/// The account `named` by id, email or display name among those `project` assigns.
+fn account_id(site: &Site<'_>, project: &str, named: &str) -> Result<String, String> {
+    let is = |who: &Value| {
+        who["accountId"] == named
+            || ["displayName", "emailAddress"]
+                .iter()
+                .any(|field| text(who, field).eq_ignore_ascii_case(named))
+    };
+    let mut users = assignable(site, project, "")?;
+    // Jira pages this list, so the first page never proves someone is missing.
+    if !users.iter().any(is) {
+        users = assignable(site, project, named)?;
+    }
+    users
+        .iter()
+        .find(|who| is(who))
+        .map(|who| text(who, "accountId"))
+        .ok_or_else(|| format!("\"{named}\" cannot be assigned issues in this Jira project."))
+}
+
+/// The create request's body for `issue`, or why nothing can be filed.
+pub(super) fn new_issue(site: &Site<'_>, project: &str, issue: &NewIssue) -> Result<Value, String> {
+    let labels: Vec<&str> = issue.labels.iter().map(|label| label.trim()).collect();
+    if let Some(label) = labels.iter().find(|l| l.contains(char::is_whitespace)) {
+        return Err(format!("A Jira label has no spaces: \"{label}\"."));
+    }
+    if issue.assignees.len() > 1 {
+        return Err("A Jira issue has one assignee at most.".to_owned());
+    }
+    let types = site.get(&format!(
+        "/rest/api/3/issue/createmeta/{project}/issuetypes"
+    ))?;
+    let types: Vec<&Value> = items(&types, "issueTypes").collect();
+    // Jira files nothing without a type; a Task is the one nearly every project has.
+    let kind = types
+        .iter()
+        .find(|kind| kind["name"] == "Task")
+        .or_else(|| types.iter().find(|kind| kind["subtask"] != true))
+        .ok_or_else(|| {
+            format!("Jira project {project} has no issue type this account can create.")
+        })?;
+    let mut fields = json!({
+        "project": { "key": project },
+        "issuetype": { "id": kind["id"] },
+        "summary": issue.title,
+    });
+    if !issue.body.trim().is_empty() {
+        fields["description"] = adf::from_markdown(&issue.body);
+    }
+    if !labels.is_empty() {
+        fields["labels"] = json!(labels);
+    }
+    if let Some(named) = issue.assignees.first() {
+        fields["assignee"] = json!({ "accountId": account_id(site, project, named)? });
+    }
+    Ok(json!({ "fields": fields }))
+}
+
+/// The key and address of the filed issue.
+pub(super) fn create(site: &Site<'_>, body: &Value) -> Result<(String, String), Refused> {
+    let made = site.request("POST", "/rest/api/3/issue", Some(body))?;
+    match text(&made, "key") {
+        key if !key.is_empty() => {
+            let url = format!("https://{}/browse/{key}", site.site);
+            Ok((key, url))
+        }
+        _ => Err("Jira returned a reply Perihelion couldn't read."
+            .to_owned()
+            .into()),
+    }
+}
+
 fn issue_from(site: &str, account: &str, value: &Value) -> TrackerIssue {
     let fields = &value["fields"];
     let key = text(value, "key");
@@ -103,13 +218,27 @@ fn quoted(text: &str) -> String {
 
 /// The query for `projects`; with `by_key`, a search like `ENG-12` or `12` also
 /// asks for that issue.
-fn jql(projects: &[String], state: IssueState, query: &str, by_key: bool) -> String {
+fn jql(
+    projects: &[String],
+    state: IssueState,
+    query: &str,
+    by_key: bool,
+    (assignee, more): (Option<&str>, &IssueFilter),
+) -> String {
     let names: Vec<String> = projects.iter().map(|key| quoted(key)).collect();
     let mut clauses = vec![format!("project in ({})", names.join(", "))];
     match state {
         IssueState::Open => clauses.push("statusCategory != Done".to_owned()),
         IssueState::Closed => clauses.push("statusCategory = Done".to_owned()),
         IssueState::All => {}
+    }
+    match (&more.assignee, assignee) {
+        (Some(Assignee::Me), _) => clauses.push("assignee = currentUser()".to_owned()),
+        (Some(Assignee::Named(_)), Some(id)) => clauses.push(format!("assignee = {}", quoted(id))),
+        _ => {}
+    }
+    for label in &more.labels {
+        clauses.push(format!("labels = {}", quoted(label)));
     }
     if !query.is_empty() {
         let text = format!("text ~ {}", quoted(query));
@@ -132,7 +261,8 @@ fn jql(projects: &[String], state: IssueState, query: &str, by_key: bool) -> Str
             false => format!("({text} OR {})", keys.join(" OR ")),
         });
     }
-    format!("{} ORDER BY updated DESC", clauses.join(" AND "))
+    let order = if more.newest { "created" } else { "updated" };
+    format!("{} ORDER BY {order} DESC", clauses.join(" AND "))
 }
 
 pub(super) fn list(
@@ -141,11 +271,26 @@ pub(super) fn list(
     projects: &[String],
     state: IssueState,
     query: &str,
+    more: &IssueFilter,
     limit: usize,
 ) -> Result<Vec<TrackerIssue>, String> {
+    // Jira names people by account id.
+    let assignee = match &more.assignee {
+        Some(Assignee::Named(name)) => {
+            let found = projects
+                .iter()
+                .find_map(|project| account_id(site, project, name).ok());
+            match found {
+                Some(id) => Some(id),
+                // Nobody of that name here has issues.
+                None => return Ok(Vec::new()),
+            }
+        }
+        _ => None,
+    };
     let search = |by_key: bool| {
         let body = json!({
-            "jql": jql(projects, state, query, by_key),
+            "jql": jql(projects, state, query, by_key, (assignee.as_deref(), more)),
             "maxResults": limit.min(PAGE),
             "fields": ["summary", "status", "labels"],
         });
@@ -194,6 +339,7 @@ fn detail_from(
                 author.push_str(" (internal note)");
             }
             IssueComment {
+                id: text(comment, "id"),
                 author,
                 body: adf::to_markdown(&comment["body"]),
                 at: text(comment, "created"),
@@ -227,6 +373,7 @@ fn detail_from(
         states,
         linked_prs: Vec::new(),
         internal_notes: fields["project"]["projectTypeKey"] == "service_desk",
+        reactions: None,
         info,
     })
 }
@@ -282,6 +429,7 @@ pub(super) fn change(site: &Site<'_>, key: &str, action: &TrackerAction) -> Resu
             }
             site.call("PUT", &path, Some(&json!({ "fields": fields })))
         }
+        TrackerAction::React { .. } => return Err("Jira has no reactions.".to_owned()),
         TrackerAction::SetState(transition) => {
             let body = json!({ "transition": { "id": transition } });
             site.call("POST", &format!("{path}/transitions"), Some(&body))
@@ -340,6 +488,8 @@ mod tests {
     #[test]
     fn a_search_stays_inside_its_projects() {
         let projects = vec!["OPS".to_owned(), "WEB".to_owned()];
+        let plain = IssueFilter::default();
+        let jql = |p: &[String], state, query, by_key| jql(p, state, query, by_key, (None, &plain));
         assert_eq!(
             jql(&projects, IssueState::Open, "", true),
             "project in (\"OPS\", \"WEB\") AND statusCategory != Done ORDER BY updated DESC"
@@ -352,5 +502,16 @@ mod tests {
             "{by_key}"
         );
         assert!(!jql(&projects, IssueState::All, "12", false).contains("key ="));
+        let mine = IssueFilter {
+            assignee: Some(Assignee::Me),
+            labels: vec!["x\"y".into()],
+            newest: true,
+        };
+        let asked = super::jql(&projects, IssueState::All, "", true, (None, &mine));
+        assert!(
+            asked.contains("assignee = currentUser() AND labels = \"x\\\"y\""),
+            "{asked}"
+        );
+        assert!(asked.ends_with("ORDER BY created DESC"));
     }
 }

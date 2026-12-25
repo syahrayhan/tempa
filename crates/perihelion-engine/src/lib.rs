@@ -63,6 +63,7 @@ mod import;
 mod interrupted;
 mod keep_awake;
 mod kept_files;
+pub use kept_files::remove_recording;
 mod licenses;
 mod limits;
 mod linked;
@@ -131,6 +132,7 @@ mod trackers;
 mod turn;
 mod untrusted;
 mod usage;
+mod voice;
 mod watch;
 mod workspace_choice;
 mod workspace_folder;
@@ -164,8 +166,14 @@ pub use text_generation::guide::{
     GuideTarget, ReviewGuide,
 };
 pub use trackers::{
-    TrackerAccount, TrackerAction, TrackerBinding, TrackerCredential, TrackerIssue,
+    CreatedIssue, TrackerAccount, TrackerAction, TrackerBinding, TrackerCredential, TrackerIssue,
     TrackerIssueDetail, TrackerKind, TrackerScope, TrackerState, jira_host, tracker_url_key,
+};
+pub use voice::{
+    Access, Capture, CloudKind, CustomWord, Destination, DraftAround, MAX_RECORDING_SAMPLES,
+    MAX_WORDS, Microphone, SAMPLE_RATE, ShortcutMode, SpeechService, VoiceHost, VoiceSettings,
+    apply_words, base64_encode, merge_words, pick_microphone, remove_fillers, spaced, speakable,
+    speech_only, wav,
 };
 
 pub use accounts::{
@@ -320,7 +328,7 @@ pub use theme_palettes::{
     OCEAN_LIGHT, ORCHID_DARK, ORCHID_LIGHT, STANDARD_DARK, STANDARD_LIGHT, THEME_COLOR_ROLES,
 };
 pub use threads::{Isolation, ThreadReadChunk, ThreadView};
-pub use tool_approvals::{McpRequest, ToolApproval};
+pub use tool_approvals::{ApprovedTracker, McpRequest, ToolApproval};
 pub use tool_calls::{ToolCallVisibility, hidden_items};
 pub use tour::tour_prompt;
 pub use turn::{TurnPlan, UserMessageContext};

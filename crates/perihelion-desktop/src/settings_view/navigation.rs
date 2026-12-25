@@ -8,6 +8,13 @@ pub(super) enum Group {
     Sidebar,
     Confirmations,
     Terminal,
+    Transcription,
+    SpeechServices,
+    Recognition,
+    Dictionary,
+    TranscriptCleanup,
+    Microphone,
+    ReadAloud,
     Theme,
     Motion,
     Type,
@@ -95,6 +102,41 @@ impl Group {
                 SettingsTab::General,
                 "Terminal",
                 "terminal shell zsh bash fish",
+            ),
+            Self::Transcription => (
+                SettingsTab::Voice,
+                "Transcription",
+                "voice input dictation dictate microphone speech to text transcribe audio apple shortcut hold toggle",
+            ),
+            Self::SpeechServices => (
+                SettingsTab::Voice,
+                "Cloud services",
+                "speech api key openai openrouter elevenlabs whisper scribe custom compatible dictation",
+            ),
+            Self::Recognition => (
+                SettingsTab::Voice,
+                "Recognition",
+                "spoken language translate english silence filter filler words um uh",
+            ),
+            Self::Dictionary => (
+                SettingsTab::Voice,
+                "Dictionary",
+                "custom words terms names spelling aliases project vocabulary",
+            ),
+            Self::TranscriptCleanup => (
+                SettingsTab::Voice,
+                "Transcript cleanup",
+                "punctuation correction cue instructions text generation skip",
+            ),
+            Self::Microphone => (
+                SettingsTab::Voice,
+                "Microphone",
+                "input device priority test loopback record playback",
+            ),
+            Self::ReadAloud => (
+                SettingsTab::Voice,
+                "Read aloud",
+                "text to speech tts system voice speak replies speed code",
             ),
             Self::Theme => (
                 SettingsTab::Appearance,
@@ -402,6 +444,27 @@ impl Group {
                 "Composer context",
             ],
             Self::Background => &["Background image"],
+            Self::Transcription => &["Transcribe with", "Raw audio", "Dictation shortcut"],
+            Self::SpeechServices => &[
+                "OpenAI",
+                "OpenRouter",
+                "ElevenLabs",
+                "Custom (OpenAI-compatible)",
+            ],
+            Self::Recognition => &[
+                "Language",
+                "Translate to English",
+                "Silence filtering",
+                "Remove filler words",
+            ],
+            Self::Dictionary => &["Your dictionary", "Project dictionary"],
+            Self::TranscriptCleanup => &[
+                "Clean up transcripts",
+                "Cleanup instructions",
+                "Correction cue",
+            ],
+            Self::Microphone => &["Microphone", "Test microphone"],
+            Self::ReadAloud => &["Speech provider", "Reading speed", "Read code blocks"],
             Self::Composer => &[
                 "Send shortcut",
                 "Show / menu",
@@ -572,6 +635,13 @@ impl Group {
         Self::Sidebar,
         Self::Confirmations,
         Self::Terminal,
+        Self::Transcription,
+        Self::SpeechServices,
+        Self::Recognition,
+        Self::Dictionary,
+        Self::TranscriptCleanup,
+        Self::Microphone,
+        Self::ReadAloud,
         Self::Theme,
         Self::Motion,
         Self::Type,
@@ -687,6 +757,52 @@ impl Group {
                 chat_width => "Chat width",
                 composer_context => "Composer context",
             },
+            Self::Transcription => {
+                if current.voice.shortcut != default.voice.shortcut {
+                    current.voice.shortcut = default.voice.shortcut;
+                    labels.push("Dictation shortcut");
+                }
+                if current.voice.raw_audio != default.voice.raw_audio {
+                    current.voice.raw_audio = default.voice.raw_audio;
+                    labels.push("Raw audio");
+                }
+            }
+            Self::Recognition => {
+                macro_rules! voice {
+                    ($($field:ident => $label:literal),*) => {$(
+                        if current.voice.$field != default.voice.$field {
+                            current.voice.$field.clone_from(&default.voice.$field);
+                            labels.push($label);
+                        }
+                    )*};
+                }
+                voice!(
+                    language => "Language",
+                    translate => "Translate to English",
+                    silence_filtering => "Silence filtering",
+                    remove_fillers => "Remove filler words"
+                );
+            }
+            Self::TranscriptCleanup => {
+                if current.voice.cleanup != default.voice.cleanup {
+                    current.voice.cleanup = default.voice.cleanup;
+                    labels.push("Clean up transcripts");
+                }
+            }
+            Self::ReadAloud => {
+                if current.voice.read_aloud != default.voice.read_aloud {
+                    current.voice.read_aloud = default.voice.read_aloud;
+                    labels.push("Speech provider");
+                }
+                if current.voice.read_speed != default.voice.read_speed {
+                    current.voice.read_speed = default.voice.read_speed;
+                    labels.push("Reading speed");
+                }
+                if current.voice.read_code != default.voice.read_code {
+                    current.voice.read_code = default.voice.read_code;
+                    labels.push("Read code blocks");
+                }
+            }
             Self::Composer => restore! {
                 send_shortcut => "Send shortcut",
                 show_slash_menu => "Show / menu",
