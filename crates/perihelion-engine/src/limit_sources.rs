@@ -493,8 +493,10 @@ impl Hub {
     fn read(&self) -> std::result::Result<Accounts, String> {
         let files = self.auth_files()?;
         let enabled = files.iter().filter(|a| a["disabled"] != true);
-        let (readable, other): (Vec<&Value>, Vec<&Value>) =
+        let (mut readable, other): (Vec<&Value>, Vec<&Value>) =
             enabled.partition(|a| a["provider"] == "codex" || a["provider"] == "claude");
+        // Not in the hub's order, which may change: labels can end in a number.
+        readable.sort_by_key(|a| text(&a["id"]));
         let mut unread: Vec<String> = other.iter().filter_map(|a| text(&a["provider"])).collect();
         unread.sort();
         unread.dedup();

@@ -148,7 +148,7 @@ fn a_hub_reset_spends_the_named_credit_and_clears_the_cooldown() {
             .any(|r| r.contains("/v0/management/reset-quota "))
     );
     // A disabled account, or one of another provider, is never spent from.
-    for account in ["d.json", "a.json", "none"] {
+    for account in ["d.json", "e.json", "none"] {
         assert!(matches!(
             hub_consume(&hub, account, "sooner"),
             Err(ResetFailure::Settled(_))

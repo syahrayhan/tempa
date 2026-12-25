@@ -193,9 +193,9 @@ fn a_redirect_is_not_followed_and_a_bad_or_huge_answer_is_an_error() {
 pub(crate) fn hub_answer(request: &str) -> (&'static str, String, String) {
     if request.contains("/v0/management/auth-files ") {
         return ok(json!({"files": [
+            {"id": "e.json", "auth_index": "2", "provider": "claude"},
             {"id": "c.json", "auth_index": "1", "provider": "codex", "email": "me@x.io",
              "id_token": {"chatgpt_account_id": "org"}},
-            {"id": "a.json", "auth_index": "2", "provider": "claude"},
             {"id": "d.json", "auth_index": "3", "provider": "codex", "disabled": true},
             {"id": "g.json", "auth_index": "4", "provider": "gemini"},
         ]}));
