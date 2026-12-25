@@ -74,7 +74,9 @@ impl Workspace {
                         .small()
                         .label("Queue")
                         .tooltip("Send this when the agent finishes")
-                        .on_click(cx.listener(|this, _, window, cx| this.send(window, cx))),
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.send(window, cx);
+                        })),
                 )
             })
             .child(self.render_primary_action(open, &controls, hint, cx));
@@ -82,6 +84,7 @@ impl Workspace {
         let input = v_flex()
             .id("composer")
             .test_support()
+            .key_context("TempaComposer")
             .rounded(px(16.))
             .border_1()
             .border_color(cx.theme().input)

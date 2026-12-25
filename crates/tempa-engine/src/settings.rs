@@ -655,6 +655,8 @@ pub struct AppSettings {
     /// Send "continue" by itself once a usage or rate limit that stopped a
     /// turn has reset (while Tempa is open).
     pub resume_after_limit: bool,
+    /// Snooze a chat that stopped on a limit until the limit resets.
+    pub snooze_until_limit_reset: bool,
     /// Continue, at launch, the turns that were cut off because Tempa closed
     /// mid-run. Off: the chat offers a Continue button instead.
     pub continue_interrupted_turns: bool,
@@ -829,6 +831,7 @@ impl Default for AppSettings {
             recover_composer_drafts: false,
             check_after_turn: true,
             resume_after_limit: true,
+            snooze_until_limit_reset: false,
             continue_interrupted_turns: false,
             default_provider_id: None,
             default_model_id: None,

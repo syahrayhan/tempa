@@ -234,7 +234,7 @@ impl Group {
             Self::UsageLimits => (
                 SettingsTab::Threads,
                 "Usage limits",
-                "continue resume rate limit reset",
+                "continue resume rate limit reset snooze until limits reset",
             ),
             Self::Settle => (
                 SettingsTab::Threads,
