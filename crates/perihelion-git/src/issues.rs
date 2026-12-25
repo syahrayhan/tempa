@@ -486,11 +486,21 @@ pub fn create_issue(dir: &Path, repo: &RepoId, issue: &NewIssue) -> Result<Issue
                 "assignee_ids": gitlab_ids(&dir, repo, &issue.assignees)? })
     };
     let call = CliCall::api(repo, "POST", &issue_path(repo), Some(body));
-    let out = run_call(&dir, &call)?;
+    let unsure = |error: Error| {
+        Error::Unsure(format!(
+            "{error} Perihelion couldn't tell whether the issue was filed, so check {} before \
+             filing it again.",
+            repo.path
+        ))
+    };
+    let out = run_call(&dir, &call).map_err(|error| match error.unsure() {
+        true => unsure(error),
+        false => error,
+    })?;
     // The call went out: an answer that cannot be read proves nothing.
     parse_json(&out.stdout)
         .and_then(|v| issue_from_api(repo, &v))
-        .map_err(|error| Error::Unsure(error.to_string()))
+        .map_err(unsure)
 }
 
 #[cfg(test)]

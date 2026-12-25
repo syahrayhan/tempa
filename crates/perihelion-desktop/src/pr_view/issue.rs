@@ -71,6 +71,7 @@ impl PrView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.hide_new_issue();
         self.tab = super::list::ListTab::Issues;
         self.tracked.shown = None;
         if !self.issues_loaded && !self.issues_loading {

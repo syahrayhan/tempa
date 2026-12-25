@@ -355,6 +355,19 @@ impl PrView {
             .py_2()
             .gap_1p5()
             .child(Input::new(&self.issue_search).id("issue-search"))
+            .child(
+                h_flex().child(
+                    Button::new("issue-new")
+                        .outline()
+                        .xsmall()
+                        .icon(IconName::Plus)
+                        .label("New issue")
+                        .accessibility_label("New issue")
+                        .on_click(
+                            cx.listener(|this, _, window, cx| this.open_new_issue(window, cx)),
+                        ),
+                ),
+            )
             .child(h_flex().gap_1().children(states.map(|(id, label, state)| {
                 Button::new(id)
                     .ghost()

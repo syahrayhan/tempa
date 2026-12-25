@@ -161,6 +161,7 @@ impl PrView {
         cx: &mut Context<Self>,
     ) {
         self.tab = super::list::ListTab::Issues;
+        self.hide_new_issue();
         if !self.issues_loaded && !self.issues_loading {
             self.load_issues(cx);
         }

@@ -1068,6 +1068,22 @@ esac
 
     #[cfg(unix)]
     #[test]
+    fn an_issue_of_unknown_outcome_is_said_and_sent_once() {
+        with_forge(
+            "an_issue_of_unknown_outcome_is_said_and_sent_once",
+            |forge| {
+                // The fake answers the POST with an empty object: it says nothing.
+                let failed = forge
+                    .call("create_issue", json!({"title": "x"}))
+                    .unwrap_err();
+                assert!(failed.contains("couldn't tell whether"), "{failed}");
+                assert_eq!(forge.calls().matches("-X POST repos/o/r/issues").count(), 1);
+            },
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn a_planning_chat_writes_nothing() {
         with_forge("a_planning_chat_writes_nothing", |forge| {
             let engine = &forge.engine;

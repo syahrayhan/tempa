@@ -191,16 +191,7 @@ fn create(
         ));
     }
     let (dir, repo) = repository(engine, cwd, caller)?;
-    let made = perihelion_git::create_issue(&dir, &repo, &issue).map_err(|error| {
-        match error.unsure() {
-            true => format!(
-                "{error} Perihelion couldn't tell whether the issue was filed, so check {} before \
-                 filing it again.",
-                repo.path
-            ),
-            false => shown(error),
-        }
-    })?;
+    let made = perihelion_git::create_issue(&dir, &repo, &issue).map_err(shown)?;
     if let Some(caller) = caller {
         engine.auto_link(caller, &made.url, &made.title);
     }
