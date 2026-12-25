@@ -15,6 +15,8 @@ use crate::git::{Git, TempIndex, absolute, head_sha, snapshot_tree};
 use crate::{Error, Result};
 
 const REF_PREFIX: &str = "refs/perihelion/checkpoints/";
+/// Those made when the app was called Tempa: listed, restored and pruned with the others.
+const OLD_REF_PREFIX: &str = "refs/tempa/checkpoints/";
 const IDENTITY_NAME: &str = "Perihelion";
 const IDENTITY_EMAIL: &str = "perihelion@localhost";
 const MODE_GITLINK: &str = "160000";
@@ -36,6 +38,7 @@ pub struct Checkpoint {
 }
 
 const FOLDER_TRAILER: &str = "Perihelion-Folder: ";
+const OLD_FOLDER_TRAILER: &str = "Tempa-Folder: ";
 
 fn folder_name(dir: &Path) -> String {
     let dir = dir.canonicalize().unwrap_or_else(|_| dir.to_path_buf());
@@ -119,6 +122,7 @@ pub fn list_checkpoints(worktree: &Path) -> Result<Vec<Checkpoint>> {
             "for-each-ref",
             "--format=%(objectname)%00%(refname)%00%(creatordate:unix)%00%(contents:subject)%00%(contents:body)%00",
             REF_PREFIX,
+            OLD_REF_PREFIX,
         ],
     )
     .run()?;
@@ -134,10 +138,7 @@ pub fn list_checkpoints(worktree: &Path) -> Result<Vec<Checkpoint>> {
         else {
             return Err(Error::Parse(format!("bad for-each-ref record: {id:?}")));
         };
-        let Some(n) = reference
-            .strip_prefix(REF_PREFIX)
-            .and_then(|s| s.parse::<u64>().ok())
-        else {
+        let Some(n) = number(reference) else {
             continue;
         };
         numbered.push((
@@ -149,7 +150,10 @@ pub fn list_checkpoints(worktree: &Path) -> Result<Vec<Checkpoint>> {
                 created_at_ms: date.parse::<u64>().unwrap_or(0) * 1000,
                 folder: body
                     .lines()
-                    .find_map(|line| line.strip_prefix(FOLDER_TRAILER))
+                    .find_map(|line| {
+                        line.strip_prefix(FOLDER_TRAILER)
+                            .or_else(|| line.strip_prefix(OLD_FOLDER_TRAILER))
+                    })
                     .map(str::to_owned),
             },
         ));
@@ -158,10 +162,17 @@ pub fn list_checkpoints(worktree: &Path) -> Result<Vec<Checkpoint>> {
     Ok(numbered.into_iter().map(|(_, c)| c).collect())
 }
 
+fn number(reference: &str) -> Option<u64> {
+    let number = reference
+        .strip_prefix(REF_PREFIX)
+        .or_else(|| reference.strip_prefix(OLD_REF_PREFIX))?;
+    number.parse().ok()
+}
+
 fn next_number(existing: &[Checkpoint]) -> u64 {
     existing
         .iter()
-        .filter_map(|c| c.reference.strip_prefix(REF_PREFIX)?.parse::<u64>().ok())
+        .filter_map(|c| number(&c.reference))
         .max()
         .map_or(1, |m| m + 1)
 }

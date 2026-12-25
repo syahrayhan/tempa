@@ -11,6 +11,8 @@ use std::{
 };
 
 const FORMAT: &str = "perihelion-chat-history";
+/// What a backup made when the app was called Tempa says.
+const OLD_FORMAT: &str = "tempa-chat-history";
 const VERSION: u32 = 1;
 const FILE_LIMIT: usize = 16 * 1024 * 1024;
 const MESSAGE_LIMIT: usize = 256 * 1024;
@@ -80,7 +82,7 @@ struct Message {
 
 impl History {
     fn validate(&self) -> Result<HistoryCounts> {
-        if self.format != FORMAT {
+        if ![FORMAT, OLD_FORMAT].contains(&self.format.as_str()) {
             return Err(HistoryError::Invalid);
         }
         if self.version != VERSION {

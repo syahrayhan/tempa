@@ -17,15 +17,18 @@ pub struct RuleFile {
 }
 
 /// Loads `AGENTS.md`, `CLAUDE.md` and `.perihelion/rules/*.md` from `root`, in that
-/// order (the rules directory sorted by file name). Missing or unreadable
-/// files are skipped, and each file is capped at 32 KB.
+/// order (the rules directory sorted by file name), then those of `.tempa/rules`, from when
+/// the app was called Tempa. Missing or unreadable files are skipped, and each file is capped
+/// at 32 KB.
 pub fn load_rule_files(root: &Path) -> Vec<RuleFile> {
     let mut rules = Vec::new();
     for name in ["AGENTS.md", "CLAUDE.md"] {
         push_rule(&mut rules, root, name.to_owned());
     }
-    let dir = root.join(".perihelion").join("rules");
-    if let Ok(entries) = fs::read_dir(&dir) {
+    for dir in [".perihelion/rules", ".tempa/rules"] {
+        let Ok(entries) = fs::read_dir(root.join(dir)) else {
+            continue;
+        };
         let mut names: Vec<String> = entries
             .filter_map(|entry| entry.ok())
             .filter_map(|entry| entry.file_name().into_string().ok())
@@ -37,7 +40,7 @@ pub fn load_rule_files(root: &Path) -> Vec<RuleFile> {
             .collect();
         names.sort();
         for name in names {
-            push_rule(&mut rules, root, format!(".perihelion/rules/{name}"));
+            push_rule(&mut rules, root, format!("{dir}/{name}"));
         }
     }
     rules
@@ -90,6 +93,8 @@ mod tests {
         fs::write(root.join(".perihelion/rules/a.md"), "a").unwrap();
         fs::write(root.join(".perihelion/rules/notes.txt"), "ignored").unwrap();
         fs::create_dir_all(root.join(".perihelion/rules/dir.md")).unwrap();
+        fs::create_dir_all(root.join(".tempa/rules")).unwrap();
+        fs::write(root.join(".tempa/rules/a.md"), "old").unwrap();
 
         let rules = load_rule_files(root);
         let summary: Vec<(&str, &str)> = rules
@@ -103,6 +108,7 @@ mod tests {
                 ("CLAUDE.md", "claude"),
                 (".perihelion/rules/a.md", "a"),
                 (".perihelion/rules/b.md", "b"),
+                (".tempa/rules/a.md", "old"),
             ]
         );
     }

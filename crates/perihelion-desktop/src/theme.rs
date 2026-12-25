@@ -68,7 +68,7 @@ impl ThemePreset {
     pub fn id(self) -> &'static str {
         match self {
             Self::Perihelion => "perihelion",
-            // Not "perihelion-forge": settings that still name the old default move
+            // Not "tempa-forge": settings that still name the old default move
             // to the new one (see `AppSettings::adopt_redesign`).
             Self::PerihelionForge => "forge",
             Self::PerihelionNeutral => "perihelion-neutral",

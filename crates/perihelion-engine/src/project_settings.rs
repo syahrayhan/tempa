@@ -14,13 +14,15 @@ use crate::engine::AgentChoice;
 use crate::engine::{Engine, canonical, worktree_dirs};
 use crate::error::{Error, Result};
 use crate::threads::Isolation;
-use crate::worktree_setup::{PROJECT_CONFIG_FILE, ProjectConfig};
+use crate::worktree_setup::{OLD_PROJECT_CONFIG_FILE, PROJECT_CONFIG_FILE, ProjectConfig};
 
 /// Worktrees made outside the data folder, so that a cleanup knows its own.
 const MADE_KEY: &str = "made_worktrees";
 
 /// The file in a worktree's own git folder that holds its ID.
 const ID_FILE: &str = "perihelion-worktree-id";
+/// Its name in worktrees made when the app was called Tempa.
+const OLD_ID_FILE: &str = "tempa-worktree-id";
 
 /// Where new threads start, as `perihelion.json` says it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -358,10 +360,11 @@ impl Engine {
         else {
             return false;
         };
-        perihelion_git::git_dir(dir)
-            .ok()
-            .and_then(|git| std::fs::read_to_string(git.join(ID_FILE)).ok())
-            .is_some_and(|found| found == id)
+        perihelion_git::git_dir(dir).is_ok_and(|git| {
+            [ID_FILE, OLD_ID_FILE]
+                .iter()
+                .any(|name| std::fs::read_to_string(git.join(name)).is_ok_and(|found| found == id))
+        })
     }
 
     /// Every folder on disk that is a worktree Perihelion made. A location chosen
@@ -529,12 +532,14 @@ impl Engine {
 
 /// `perihelion.json` as committed in `rev`; a broken one says nothing.
 fn committed_config(dir: &Path, rev: &str) -> Result<Option<ProjectConfig>> {
-    let Some(text) = perihelion_git::committed_file(dir, rev, PROJECT_CONFIG_FILE)? else {
-        return Ok(None);
-    };
-    Ok(serde_json::from_str(&text)
-        .inspect_err(|e| log::warn!("{PROJECT_CONFIG_FILE} is not valid: {e}"))
-        .ok())
+    for name in [PROJECT_CONFIG_FILE, OLD_PROJECT_CONFIG_FILE] {
+        if let Some(text) = perihelion_git::committed_file(dir, rev, name)? {
+            return Ok(serde_json::from_str(&text)
+                .inspect_err(|e| log::warn!("{name} is not valid: {e}"))
+                .ok());
+        }
+    }
+    Ok(None)
 }
 
 #[cfg(test)]
@@ -648,6 +653,10 @@ mod tests {
         commit(&root);
         let dir = thread_dir(&engine, &project);
         assert!(dir.join("src/a").exists() && !dir.join("docs/b").exists());
+        // Committed when the app was called Tempa.
+        git(&root, &["mv", "perihelion.json", "tempa.json"]);
+        commit(&root);
+        assert!(!thread_dir(&engine, &project).join("docs/b").exists());
 
         for path in ["missing", "../app/sparse"] {
             let config = format!(r#"{{"worktreeSparsePatternsPath":"{path}"}}"#);
@@ -715,6 +724,12 @@ mod tests {
             .collect();
         assert!(made.contains(&canonical(&new)) && made.contains(&canonical(&old)));
         assert!(!made.contains(&canonical(&chosen.join("mine/own"))));
+        // One marked when the app was called Tempa, and one with another mark.
+        let git = perihelion_git::git_dir(&new).unwrap();
+        std::fs::rename(git.join(ID_FILE), git.join(OLD_ID_FILE)).unwrap();
+        assert!(engine.is_made_worktree(&new));
+        std::fs::write(git.join(OLD_ID_FILE), "another").unwrap();
+        assert!(!engine.is_made_worktree(&new));
     }
 
     #[test]

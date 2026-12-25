@@ -13,7 +13,7 @@ use perihelion_core::{
     ItemStatus, MemoryId, Project, ProjectId, ProviderSessionId, RunStatus, Thread, ThreadStatus,
     now_ms,
 };
-use perihelion_store::{SearchHit, Store};
+use perihelion_store::{SearchHit, Store, database_path};
 
 use crate::error::{Error, Result};
 use crate::secrets::Secrets;
@@ -186,11 +186,11 @@ fn refuse_protected_branch(dir: &Path) -> Result<()> {
 
 impl Engine {
     /// Opens the engine on `data_dir`: creates the directory and opens (or
-    /// creates) the database at `data_dir/perihelion.db`.
+    /// creates) the [`database_path`] in it.
     pub fn open(data_dir: &Path) -> Result<Engine> {
         std::fs::create_dir_all(data_dir)
             .map_err(|e| Error::io(format!("creating {}", data_dir.display()), e))?;
-        let store = Store::open(data_dir.join("perihelion.db"))?;
+        let store = Store::open(database_path(data_dir))?;
         let engine = Engine::with_store(store, data_dir, Secrets::Keychain);
         engine.recover_interrupted_runs()?;
         engine.write_chat_modes()?;
@@ -306,7 +306,7 @@ impl Engine {
     /// to the app, such as the MCP server: unlike [`Engine::open`] it leaves
     /// runs the app may still be recording alone.
     pub fn open_for_helper(data_dir: &Path) -> Result<Engine> {
-        let store = Store::open(data_dir.join("perihelion.db"))?;
+        let store = Store::open(database_path(data_dir))?;
         Ok(Engine::with_store(store, data_dir, Secrets::Keychain))
     }
 
@@ -1165,9 +1165,10 @@ impl Engine {
     /// Disk use of the database and the engine-owned worktrees.
     pub fn storage_stats(&self) -> Result<StorageStats> {
         let dir = &self.inner.data_dir;
-        let db_bytes = ["perihelion.db", "perihelion.db-wal", "perihelion.db-shm"]
+        let database = database_path(dir);
+        let db_bytes = ["db", "db-wal", "db-shm"]
             .iter()
-            .filter_map(|name| std::fs::metadata(dir.join(name)).ok())
+            .filter_map(|end| std::fs::metadata(database.with_extension(end)).ok())
             .map(|m| m.len())
             .sum();
         let dirs = self.made_worktrees();

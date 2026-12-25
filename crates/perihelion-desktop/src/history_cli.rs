@@ -1,4 +1,5 @@
 //! History operations must return before startup hooks, providers or the GUI.
+use perihelion_engine::database_path;
 use perihelion_engine::history_backup::{self, HistoryCounts};
 use std::ffi::{OsStr, OsString};
 use std::io::Write as _;
@@ -97,8 +98,7 @@ fn command(
         ("history-export", [consent, destination])
             if consent == OsStr::new("--include-private-text") =>
         {
-            let counts =
-                history_backup::export(&data_dir.join("perihelion.db"), Path::new(destination))?;
+            let counts = history_backup::export(&database_path(data_dir), Path::new(destination))?;
             ("Exported plaintext history; keep it private", counts)
         }
         ("history-inspect", [archive]) if archive != OsStr::new("--help") => (

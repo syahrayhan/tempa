@@ -32,7 +32,7 @@ pub use error::{Result, StoreError};
 pub use search::SearchHit;
 
 use rusqlite::{Connection, Transaction, TransactionBehavior};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
 use std::time::Duration;
 
@@ -46,6 +46,16 @@ const CHECKPOINT_TIMEOUT: Duration = Duration::from_millis(50);
 #[derive(Debug)]
 pub struct Store {
     conn: Mutex<Connection>,
+}
+
+/// The database in the data folder `dir`. One from when the app was called Tempa keeps its name.
+pub fn database_path(dir: &Path) -> PathBuf {
+    let [now, old] = ["perihelion.db", "tempa.db"].map(|name| dir.join(name));
+    if !now.exists() && old.exists() {
+        old
+    } else {
+        now
+    }
 }
 
 impl Store {

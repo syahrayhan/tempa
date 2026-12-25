@@ -261,9 +261,11 @@ fn parse_theme_file(value: &Value) -> std::result::Result<CustomTheme, String> {
     }
     // Perihelion's own colours, ignored when they are not colours.
     for (appearance, colors) in [("light", &mut light_colors), ("dark", &mut dark_colors)] {
+        // `tempa` in files from when the app was called Tempa.
         let own = file
             .get("perihelion")
-            .and_then(|perihelion| perihelion.get(appearance));
+            .or_else(|| file.get("tempa"))
+            .and_then(|own| own.get(appearance));
         if let Some(colors) = colors {
             for role in PERIHELION_THEME_ROLES {
                 let value = own.and_then(|own| own.get(role)).and_then(Value::as_str);
@@ -580,6 +582,10 @@ mod tests {
         assert!(value["colors"].get("diffAdded").is_none());
         assert_eq!(value["perihelion"]["dark"]["diffAdded"], "#00ff00");
         assert_eq!(parse_theme_import(&json).unwrap().theme, theme);
+        // Written when the app was called Tempa.
+        let old = json.replace("\"perihelion\"", "\"tempa\"");
+        assert_ne!(old, json);
+        assert_eq!(parse_theme_import(&old).unwrap().theme, theme);
     }
 
     #[test]

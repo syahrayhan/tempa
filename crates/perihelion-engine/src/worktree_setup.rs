@@ -38,6 +38,8 @@ use crate::settings::RuntimeMode;
 
 /// Name of the per-project configuration file at the project root.
 pub const PROJECT_CONFIG_FILE: &str = "perihelion.json";
+/// Its name when the app was called Tempa, see [`ProjectConfig::file_name`].
+pub(crate) const OLD_PROJECT_CONFIG_FILE: &str = "tempa.json";
 
 const MAX_CONFIG_BYTES: u64 = 1024 * 1024;
 
@@ -122,6 +124,8 @@ pub struct WorktreeScripts {
     pub trusted: bool,
     /// What the user allows: a fingerprint of the scripts as they are now.
     pub fingerprint: String,
+    /// The name of the file they are in, or belong in.
+    pub file: &'static str,
 }
 
 impl WorktreeScripts {
@@ -160,7 +164,8 @@ impl ProjectConfig {
     /// The file comes from the repository, so only a regular file of a sane
     /// size is read: never through a link, which could name anything.
     pub fn load(root: &Path) -> Result<Self> {
-        let path = root.join(PROJECT_CONFIG_FILE);
+        let name = Self::file_name(root);
+        let path = root.join(name);
         let reading = |e| Error::io(format!("reading {}", path.display()), e);
         let meta = match std::fs::symlink_metadata(&path) {
             Ok(meta) => meta,
@@ -169,7 +174,7 @@ impl ProjectConfig {
         };
         if !meta.is_file() || meta.len() > MAX_CONFIG_BYTES {
             return Err(Error::Invalid(format!(
-                "{PROJECT_CONFIG_FILE} must be a file of at most 1 MiB, not a link."
+                "{name} must be a file of at most 1 MiB, not a link."
             )));
         }
         let mut options = std::fs::OpenOptions::new();
@@ -186,8 +191,18 @@ impl ProjectConfig {
             .open(&path)
             .and_then(|file| file.take(MAX_CONFIG_BYTES).read_to_string(&mut raw))
             .map_err(reading)?;
-        serde_json::from_str(&raw)
-            .map_err(|e| Error::Invalid(format!("{PROJECT_CONFIG_FILE} is not valid: {e}")))
+        serde_json::from_str(&raw).map_err(|e| Error::Invalid(format!("{name} is not valid: {e}")))
+    }
+
+    /// The file `root` is configured by. A `tempa.json`, from when the app was called Tempa,
+    /// counts as long as there is no new one.
+    fn file_name(root: &Path) -> &'static str {
+        let there = |name| std::fs::symlink_metadata(root.join(name)).is_ok();
+        if !there(PROJECT_CONFIG_FILE) && there(OLD_PROJECT_CONFIG_FILE) {
+            OLD_PROJECT_CONFIG_FILE
+        } else {
+            PROJECT_CONFIG_FILE
+        }
     }
 }
 
@@ -207,7 +222,9 @@ impl Engine {
     pub fn worktree_scripts(&self, thread: &Thread) -> Result<WorktreeScripts> {
         let project = self.project_of(&thread.project_id)?;
         let env = self.worktree_env(thread)?;
-        Ok(match ProjectConfig::load(Path::new(&project.root_path)) {
+        let root = Path::new(&project.root_path);
+        let file = ProjectConfig::file_name(root);
+        Ok(match ProjectConfig::load(root) {
             Ok(config) => {
                 let setup = non_blank(&config.scripts.setup);
                 let run = non_blank(&config.scripts.run);
@@ -226,10 +243,12 @@ impl Engine {
                     config_error: None,
                     trusted,
                     fingerprint,
+                    file,
                 }
             }
             Err(error) => WorktreeScripts {
                 env,
+                file,
                 config_error: Some(error.to_string()),
                 trusted: true,
                 ..WorktreeScripts::default()
@@ -261,6 +280,8 @@ impl Engine {
     /// - `PERIHELION_WORKSPACE_PATH`: the thread's working directory.
     /// - `PERIHELION_WORKSPACE_NAME`: that directory's name.
     /// - `PERIHELION_BRANCH`: the thread's branch, when it has one.
+    ///
+    /// Each also under `TEMPA_`, for scripts from when the app was called Tempa.
     pub fn worktree_env(&self, thread: &Thread) -> Result<Vec<(String, String)>> {
         let project = self.project_of(&thread.project_id)?;
         let workdir = self.workdir(thread)?;
@@ -281,6 +302,11 @@ impl Engine {
         if let Some(branch) = &thread.branch {
             env.push(("PERIHELION_BRANCH".to_owned(), branch.clone()));
         }
+        let old: Vec<_> = env
+            .iter()
+            .map(|(name, value)| (name.replacen("PERIHELION", "TEMPA", 1), value.clone()))
+            .collect();
+        env.extend(old);
         Ok(env)
     }
 
@@ -596,8 +622,19 @@ mod tests {
         assert_eq!(config.scripts.run.as_deref(), Some("npm run dev"));
         assert_eq!(config.copy_files, vec![".env".to_owned()]);
 
+        // One from when the app was called Tempa counts only alone.
+        let old = tmp.path().join(OLD_PROJECT_CONFIG_FILE);
+        std::fs::write(&old, r#"{"scripts":{"run":"old"}}"#).unwrap();
+        assert_eq!(ProjectConfig::load(tmp.path()).unwrap(), config);
+
         std::fs::write(tmp.path().join(PROJECT_CONFIG_FILE), "{ nope").unwrap();
         assert!(ProjectConfig::load(tmp.path()).is_err());
+        std::fs::remove_file(tmp.path().join(PROJECT_CONFIG_FILE)).unwrap();
+        let config = ProjectConfig::load(tmp.path()).unwrap();
+        assert_eq!(config.scripts.run.as_deref(), Some("old"));
+        std::fs::write(&old, "{ nope").unwrap();
+        let error = ProjectConfig::load(tmp.path()).unwrap_err().to_string();
+        assert!(error.contains("tempa.json"), "{error}");
     }
 
     #[cfg(unix)]
@@ -667,6 +704,11 @@ mod tests {
             a.branch.clone().unwrap()
         );
 
+        // A script from when the app was called Tempa asks by the old names.
+        assert_eq!(
+            var(&scripts.env, "TEMPA_PORT"),
+            var(&scripts.env, "PERIHELION_PORT")
+        );
         let port_a: u16 = var(&scripts.env, "PERIHELION_PORT").parse().unwrap();
         let port_b: u16 = var(&engine.worktree_env(&b).unwrap(), "PERIHELION_PORT")
             .parse()

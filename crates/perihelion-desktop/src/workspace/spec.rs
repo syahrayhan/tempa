@@ -59,7 +59,7 @@ impl Workspace {
                     .iter()
                     .find_map(|spec| spec.next.as_ref().map(|next| (spec, next)))
                 {
-                    Some((spec, next)) => spec_task_prompt(&spec.slug, next),
+                    Some((spec, next)) => spec_task_prompt(&spec.dir, next),
                     None => {
                         self.notice = Some(
                             if specs.is_empty() {
@@ -91,6 +91,7 @@ mod tests {
     #[test]
     fn status_lists_progress_and_slugs_stay_unique() {
         let spec = |slug: &str, done, total, next: Option<&str>| SpecInfo {
+            dir: String::new(),
             slug: slug.into(),
             done,
             total,

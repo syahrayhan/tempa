@@ -298,7 +298,7 @@ impl Devices {
         self.root.join("hub")
     }
 
-    /// One file per hub, so Perihelions sharing a data folder keep theirs apart.
+    /// One file per hub, so two running apps that share a data folder keep theirs apart.
     fn record_path(&self, hub: u32) -> PathBuf {
         self.state_dir()
             .join(format!("perihelion-hub-{}-{hub}.json", std::process::id()))

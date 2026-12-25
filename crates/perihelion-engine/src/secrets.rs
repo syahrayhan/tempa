@@ -7,6 +7,10 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::{Mutex, PoisonError};
 
+#[cfg(target_os = "macos")]
+use security_framework::passwords::{
+    delete_generic_password, get_generic_password, set_generic_password,
+};
 use serde::{Deserialize, Serialize};
 
 use crate::engine::Engine;
@@ -14,6 +18,9 @@ use crate::error::{Error, Result};
 
 #[cfg(target_os = "macos")]
 const SERVICE: &str = "Perihelion secrets";
+/// Where values saved when the app was called Tempa are: read and deleted, never written.
+#[cfg(target_os = "macos")]
+const OLD_SERVICE: &str = "Tempa secrets";
 /// `errSecItemNotFound`.
 #[cfg(target_os = "macos")]
 const NOT_FOUND: i32 = -25300;
@@ -101,12 +108,9 @@ impl Secrets {
     #[cfg(target_os = "macos")]
     fn set(&self, account: &str, value: &str) -> std::result::Result<(), String> {
         match self {
-            Self::Keychain => security_framework::passwords::set_generic_password(
-                SERVICE,
-                account,
-                value.as_bytes(),
-            )
-            .map_err(|e| e.to_string()),
+            Self::Keychain => {
+                set_generic_password(SERVICE, account, value.as_bytes()).map_err(|e| e.to_string())
+            }
             Self::Memory(map) => fake_set(map, account, value),
         }
     }
@@ -115,12 +119,16 @@ impl Secrets {
     fn get(&self, account: &str) -> std::result::Result<Option<String>, String> {
         match self {
             Self::Keychain => {
-                match security_framework::passwords::get_generic_password(SERVICE, account) {
+                let read = |service| match get_generic_password(service, account) {
                     Ok(bytes) => String::from_utf8(bytes)
                         .map(Some)
                         .map_err(|_| "the saved value is not text".to_owned()),
                     Err(e) if e.code() == NOT_FOUND => Ok(None),
                     Err(e) => Err(e.to_string()),
+                };
+                match read(SERVICE)? {
+                    None => read(OLD_SERVICE),
+                    found => Ok(found),
                 }
             }
             Self::Memory(map) => Ok(lock(map).get(account).cloned()),
@@ -131,10 +139,13 @@ impl Secrets {
     fn delete(&self, account: &str) -> std::result::Result<(), String> {
         match self {
             Self::Keychain => {
-                match security_framework::passwords::delete_generic_password(SERVICE, account) {
-                    Err(e) if e.code() != NOT_FOUND => Err(e.to_string()),
-                    _ => Ok(()),
+                for service in [SERVICE, OLD_SERVICE] {
+                    match delete_generic_password(service, account) {
+                        Err(e) if e.code() != NOT_FOUND => return Err(e.to_string()),
+                        _ => {}
+                    }
                 }
+                Ok(())
             }
             Self::Memory(map) => fake_delete(map, account),
         }
