@@ -287,6 +287,7 @@ use gpui_kit::{
 };
 
 use super::{Content, Palette, PreviewView, centered};
+use crate::workspace::scrolls_sideways;
 
 const NUMBER_W: f32 = 48.;
 const CELL_W: f32 = 176.;
@@ -384,6 +385,7 @@ pub(super) fn render_table(
                 .flex_1()
                 .min_h_0()
                 .overflow_x_scroll()
+                .on_scroll(scrolls_sideways)
                 .child(
                     v_flex()
                         .h_full()

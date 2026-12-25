@@ -204,6 +204,7 @@ impl SettingsView {
             cx,
         );
         let sidebar = vec![
+            self.navigation_entries_row(&look, cx),
             self.switch_row(
                 &look,
                 "project-folders",
@@ -612,6 +613,7 @@ impl SettingsView {
         vec![
             self.section(&look, Group::Threads, new_threads),
             (Group::Rules, rules),
+            self.section(&look, Group::Snooze, self.snooze_section(&look, cx)),
             self.section(&look, Group::UsageLimits, usage_limits),
             self.section(&look, Group::Settle, settle),
             self.section(&look, Group::Titles, self.text_generation_rows(&look, cx)),

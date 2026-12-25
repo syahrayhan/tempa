@@ -467,6 +467,17 @@ impl Workspace {
         }
     }
 
+    /// Whether back and forward may go to `id`. Not to a chat archived or
+    /// deleted since, nor to the one on screen: deleting a chat can open the one
+    /// visited before it.
+    pub(super) fn visitable(&self, id: &ThreadId) -> bool {
+        self.open.as_ref().map(|open| &open.thread.id) != Some(id)
+            && self
+                .projects
+                .iter()
+                .any(|entry| entry.threads.iter().any(|thread| thread.id == *id))
+    }
+
     /// Opens the chat visited before (`back`) or after the one on screen.
     pub(super) fn visit_history(
         &mut self,
@@ -483,17 +494,7 @@ impl Workspace {
         } else {
             (&mut after, &mut before)
         };
-        // Skip chats that were archived or deleted since, and the one on screen:
-        // deleting a chat can open the one visited before it.
-        let current = self.open.as_ref().map(|open| &open.thread.id);
-        let visitable = |id: &ThreadId| {
-            Some(id) != current
-                && self
-                    .projects
-                    .iter()
-                    .any(|entry| entry.threads.iter().any(|thread| thread.id == *id))
-        };
-        while from.last().is_some_and(|id| !visitable(id)) {
+        while from.last().is_some_and(|id| !self.visitable(id)) {
             from.pop();
         }
         if let Some(target) = from.pop() {
