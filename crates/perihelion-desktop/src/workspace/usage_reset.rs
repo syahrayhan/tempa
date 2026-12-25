@@ -444,7 +444,8 @@ mod tests {
         // The question opens on Cancel: Enter spends nothing.
         frame!(|w, app| w.press("enter", app));
         cx.update_window(window.into(), |_, w, app| {
-            assert!(!w.has_active_dialog(app));
+            w.render_frame(app);
+            assert!(w.try_find("ok").is_none(), "the question is gone");
         })
         .unwrap();
         assert!(spent.lock().unwrap().is_empty(), "Cancel had the focus");
