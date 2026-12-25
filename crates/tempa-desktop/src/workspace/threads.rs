@@ -467,6 +467,17 @@ impl Workspace {
         }
     }
 
+    /// Whether back and forward may go to `id`. Not to a chat archived or
+    /// deleted since, nor to the one on screen: deleting a chat can open the one
+    /// visited before it.
+    pub(super) fn visitable(&self, id: &ThreadId) -> bool {
+        self.open.as_ref().map(|open| &open.thread.id) != Some(id)
+            && self
+                .projects
+                .iter()
+                .any(|entry| entry.threads.iter().any(|thread| thread.id == *id))
+    }
+
     /// Opens the chat visited before (`back`) or after the one on screen.
     pub(super) fn visit_history(
         &mut self,
@@ -483,17 +494,7 @@ impl Workspace {
         } else {
             (&mut after, &mut before)
         };
-        // Skip chats that were archived or deleted since, and the one on screen:
-        // deleting a chat can open the one visited before it.
-        let current = self.open.as_ref().map(|open| &open.thread.id);
-        let visitable = |id: &ThreadId| {
-            Some(id) != current
-                && self
-                    .projects
-                    .iter()
-                    .any(|entry| entry.threads.iter().any(|thread| thread.id == *id))
-        };
-        while from.last().is_some_and(|id| !visitable(id)) {
+        while from.last().is_some_and(|id| !self.visitable(id)) {
             from.pop();
         }
         if let Some(target) = from.pop() {
@@ -592,6 +593,7 @@ impl Workspace {
             Ok(()) => self.reload_projects(),
             Err(error) => self.fail("Couldn't restore the thread", error),
         }
+        self.sync_archived(cx);
         cx.notify();
     }
 
@@ -693,22 +695,29 @@ impl Workspace {
             .as_ref()
             .is_some_and(|open| open.thread.id == thread_id);
         cx.spawn_in(window, async move |this, cx| {
-            let (before, result) = cx
+            let (before, note, result) = cx
                 .background_spawn(async move {
                     // What an undone archive puts back.
                     let before = engine.store().get_thread(&target).ok().flatten();
+                    let note = delete
+                        .then(|| sidebar::local_only_note(&engine, &target))
+                        .flatten();
                     let result = if delete {
                         engine.delete_thread(&target, true)
                     } else {
                         engine.archive_thread(&target, false)
                     };
-                    (before, result)
+                    (before, note, result)
                 })
                 .await;
             let _ = this.update_in(cx, |this, window, cx| {
                 match result {
                     Ok(()) => {
                         this.thread_removed(&thread_id, window, cx);
+                        // Said here too, for those who turned the question off.
+                        if let Some(note) = note {
+                            this.notice = Some(note.text.into());
+                        }
                         if delete {
                             this.drop_right_panels(|gone| *gone == thread_id);
                             this.drafts.remove(&thread_id);
@@ -732,6 +741,7 @@ impl Workspace {
                         error,
                     ),
                 }
+                this.sync_archived(cx);
                 cx.notify();
             });
         })

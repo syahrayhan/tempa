@@ -51,6 +51,7 @@ impl Engine {
         item_id: &ItemId,
         restore_files: bool,
     ) -> Result<Rewind> {
+        let _use = self.use_thread_folder(thread_id)?;
         let store = &self.inner.store;
         let thread = self.thread_of(thread_id)?;
         if matches!(

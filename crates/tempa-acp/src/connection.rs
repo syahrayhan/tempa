@@ -1110,6 +1110,11 @@ pub fn launch_output(
 }
 
 impl AgentConnection {
+    /// The agent process, to tell its children apart from other chats'.
+    pub fn pid(&self) -> u32 {
+        lock(&self.core.child).id()
+    }
+
     /// Whether it was started with [`ClientOptions::asks_first`].
     pub fn asks_first(&self) -> bool {
         self.core.options.asks_first

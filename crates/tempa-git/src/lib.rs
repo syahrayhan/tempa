@@ -33,6 +33,7 @@ mod pr_diff;
 mod pr_review;
 mod publish;
 mod repo;
+mod safety;
 mod search;
 mod spotlight;
 mod sync;
@@ -91,6 +92,10 @@ pub use pr_review::{
 };
 pub use publish::{init_repository, publish_repository, scaffold_repository};
 pub use repo::{Repo, Worktree, repair_worktrees};
+pub use safety::{
+    WorktreeSafety, branch_holding_head, holds_repository, no_local_work, unreferenced_commits,
+    worktree_safety,
+};
 pub use search::{
     ContentMatches, ContentQuery, LineMatch, MAX_FILES, MAX_MATCHES, PatternError, list_files,
     pattern_error, search_contents,

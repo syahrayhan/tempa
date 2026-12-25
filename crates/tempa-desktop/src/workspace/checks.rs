@@ -138,6 +138,10 @@ impl Workspace {
         {
             return;
         }
+        let workdir = open.workdir.clone();
+        if self.held_by_cleanup(&workdir, cx) {
+            return;
+        }
         self.checks.insert(thread_id.clone(), CheckView::Running);
         let engine = self.engine.clone();
         cx.spawn(async move |this, cx| {

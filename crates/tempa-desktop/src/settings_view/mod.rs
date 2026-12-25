@@ -1,19 +1,25 @@
 //! Settings (`Cmd+,` / `Ctrl+,`): a list of pages beside the open page, laid
 //! out like T3 Code's. The workspace draws it over whatever was open.
 
+mod accent;
 mod appearance;
+mod archive;
 mod browser;
 mod devices;
 mod diagnostics;
 mod keyboard;
+mod licenses;
+mod maintenance;
 mod mcp;
 mod navigation;
+mod navigation_entries;
 mod pages;
 mod palette;
 pub use palette::SettingKey;
 pub(crate) use palette::setting_entries;
 mod panel_animations;
 mod portable;
+mod processes;
 mod provider_instance;
 mod provider_updates;
 mod provider_usage;
@@ -22,6 +28,8 @@ pub(crate) use providers::extract_email;
 mod providers;
 mod registry;
 mod row_layout;
+mod snooze_options;
+mod storage;
 mod tabs;
 mod tool_approvals;
 mod unfinished;
@@ -101,6 +109,14 @@ pub enum SettingsEvent {
     OpenOnboarding,
     /// Start a thread for the workflow with this id.
     RunWorkflow(String),
+    /// Run the cleanup rules; the workspace knows which folders are in use.
+    CleanUpNow,
+    /// Remove the worktrees no live chat uses, keeping clear of those in use.
+    RemoveUnused,
+    /// The open process list asks for a fresh sample.
+    ReadProcesses,
+    RestoreArchived(tempa_core::ThreadId),
+    DeleteArchived(tempa_core::ThreadId),
 }
 
 const CLI_TOOLS: [&str; 3] = ["git", "gh", "glab"];
@@ -443,6 +459,8 @@ pub struct SettingsView {
     keyboard: keyboard::KeyboardEditor,
     portable: portable::PortablePanel,
     devices: devices::DevicePage,
+    snooze: snooze_options::SnoozeEditor,
+    accents: accent::AccentPickers,
     settings: AppSettings,
     /// The settings as last loaded or saved here, to tell which fields this
     /// view changed from those another part of the app saved meanwhile.
@@ -546,6 +564,13 @@ pub struct SettingsView {
     /// A new provider being saved.
     adding_provider: Option<Task<()>>,
     show_add_mcp: bool,
+    /// A cleanup is running.
+    cleaning: bool,
+    last_cleanup: Option<tempa_engine::CleanupReport>,
+    processes: processes::ProcessPanel,
+    archive: archive::ArchivePanel,
+    licenses: licenses::LicensePanel,
+    show_background_advanced: bool,
     show_add_workflow: bool,
 }
 
@@ -711,6 +736,7 @@ impl SettingsView {
             &settings.jira_site,
         );
 
+        let last_cleanup = engine.last_cleanup().unwrap_or_default();
         Self {
             engine,
             tab: SettingsTab::General,
@@ -725,6 +751,8 @@ impl SettingsView {
             keyboard: keyboard::KeyboardEditor::new(window, cx),
             portable: portable::PortablePanel::new(window, cx),
             devices: devices::DevicePage::new(window, cx),
+            snooze: Default::default(),
+            accents: Default::default(),
             saved_settings,
             settings,
             custom_providers,
@@ -795,6 +823,12 @@ impl SettingsView {
             show_quick_auth: false,
             adding_provider: None,
             show_add_mcp: false,
+            cleaning: false,
+            last_cleanup,
+            processes: Default::default(),
+            archive: archive::ArchivePanel::new(window, cx),
+            licenses: licenses::LicensePanel::new(window, cx),
+            show_background_advanced: false,
             show_add_workflow: false,
         }
     }
@@ -855,6 +889,15 @@ impl SettingsView {
         match found.group {
             Group::Rules => self.show_permission_rules = true,
             Group::Login => self.show_quick_auth = true,
+            // Rows that only show under "Advanced".
+            Group::Activity
+                if !matches!(
+                    found.title,
+                    "Background activity" | "Keep awake while agents work"
+                ) =>
+            {
+                self.show_background_advanced = true;
+            }
             _ => self.reveal_provider(found),
         }
         cx.notify();
@@ -1407,7 +1450,9 @@ impl Render for SettingsView {
         }
         if self.tab == SettingsTab::Providers {
             self.sync_provider_page(window, cx);
+            self.sync_accent_pickers(window, cx);
         }
+        self.sync_snooze_editor(window, cx);
         let look = self.look(cx);
         let body = self
             .render_page(self.tab, cx)
@@ -1607,6 +1652,8 @@ mod changed_settings_ui_tests {
         let settings = AppSettings {
             separate_fonts: true,
             browser_search_engine: tempa_engine::BrowserSearchEngine::Custom,
+            // Shows the advanced background rows.
+            auto_fetch_secs: Some(0),
             ..AppSettings::default()
         };
         let (_data, _, view, window) = open(&settings, cx);

@@ -89,6 +89,7 @@ impl Workspace {
                 })))*
             };
         }
+        let root = self.on_recent_threads(root, cx);
         jumps!(root,
             JumpThread1 => 0, JumpThread2 => 1, JumpThread3 => 2,
             JumpThread4 => 3, JumpThread5 => 4, JumpThread6 => 5,
@@ -149,7 +150,8 @@ impl Workspace {
         .capture_key_down(cx.listener(|this, _, _, _| this.undo.claims_undo = false))
         .on_modifiers_changed(cx.listener(
             |this, event: &ModifiersChangedEvent, window, cx| {
-                this.set_jump_hints(event.modifiers, window, cx)
+                this.set_jump_hints(event.modifiers, window, cx);
+                this.recent_modifiers(event.modifiers, window, cx);
             },
         ))
     }
@@ -162,7 +164,10 @@ impl Workspace {
             }),
             // A modifier released over another app never reaches this window.
             cx.observe_window_activation(window, |this, window, cx| {
-                this.set_jump_hints(Modifiers::default(), window, cx)
+                this.set_jump_hints(Modifiers::default(), window, cx);
+                if !window.is_window_active() {
+                    this.recent_event(tempa_engine::SwitcherEvent::Cancel, window, cx);
+                }
             }),
             cx.on_focus_lost(window, Self::restore_focus),
         ]);

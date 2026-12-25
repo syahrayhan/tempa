@@ -1,6 +1,6 @@
 mod common;
 
-use tempa_git::{Error, Repo, is_git_available, sanitize_branch_name};
+use tempa_git::{Error, Repo, is_git_available, sanitize_branch_name, worktree_safety};
 
 use common::run_git;
 
@@ -399,4 +399,44 @@ fn spotlight_needs_a_clean_checkout() {
     assert!(error.to_string().contains("uncommitted"), "{error}");
     assert!(t.read("README.md") != "spotlit\n");
     assert!(tempa_git::spotlight_on(&t.root, &t.root).is_err());
+}
+
+#[test]
+fn a_removal_sees_new_files_whatever_the_user_hides_from_status() {
+    let t = repo!(committed);
+    let repo = Repo::discover(&t.root).unwrap();
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("wt");
+    repo.create_worktree(&dir, "side", None).unwrap();
+    t.git(&["config", "status.showUntrackedFiles", "no"]);
+    std::fs::write(dir.join("late.txt"), "written after the last check").unwrap();
+    assert!(repo.remove_worktree(&dir, false).is_err());
+    assert!(dir.join("late.txt").exists());
+}
+
+#[test]
+fn a_folder_merely_named_like_node_modules_counts_as_ignored_files() {
+    let t = repo!(committed);
+    t.write(".gitignore", "node_modules/\nmy_node_modules/\n");
+    t.commit_all("ignore");
+    t.write("node_modules/a.js", "x\n");
+    assert!(!worktree_safety(&t.root, "main").unwrap().ignored);
+    t.write("my_node_modules/notes.txt", "x\n");
+    assert!(worktree_safety(&t.root, "main").unwrap().ignored);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_mode_change_counts_even_when_the_user_hides_it() {
+    use std::os::unix::fs::PermissionsExt;
+    let t = repo!(committed);
+    t.write("run.sh", "#!/bin/sh\n");
+    t.commit_all("script");
+    t.git(&["config", "core.fileMode", "false"]);
+    std::fs::set_permissions(
+        t.root.join("run.sh"),
+        std::fs::Permissions::from_mode(0o755),
+    )
+    .unwrap();
+    assert_eq!(worktree_safety(&t.root, "main").unwrap().uncommitted, 1);
 }

@@ -107,7 +107,6 @@ pub enum PaletteEvent {
         path: String,
         line: Option<u32>,
     },
-    OpenUsage,
     /// `true` moves to the next area.
     FocusArea(bool),
     RegenerateTitle(ThreadId),
@@ -118,6 +117,7 @@ pub enum PaletteEvent {
     ToggleSidebar,
     OpenReview,
     OpenPrs,
+    OpenUsage,
     OpenDevices,
     OpenPreview,
     DelegateSubagent,

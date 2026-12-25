@@ -34,6 +34,7 @@ pub(super) enum Group {
     Mcp,
     Threads,
     Rules,
+    Snooze,
     UsageLimits,
     Settle,
     Titles,
@@ -46,10 +47,14 @@ pub(super) enum Group {
     Trackers,
     NewWorktrees,
     Cleanup,
+    Updates,
     Activity,
     Storage,
+    Processes,
     Diagnostics,
     About,
+    Licenses,
+    Archived,
 }
 
 /// Where a search result leads.
@@ -72,7 +77,7 @@ impl Group {
             Self::Sidebar => (
                 SettingsTab::General,
                 "Sidebar",
-                "density compact thread rows layout customize branch provider title wrap height project order recent sort working section group folder",
+                "density compact thread rows layout customize branch provider title wrap height project order recent sort working section group folder navigation entries hide show links pull requests issues usage",
             ),
             Self::Confirmations => (
                 SettingsTab::General,
@@ -214,6 +219,11 @@ impl Group {
                 "Permission Rules",
                 "allow deny execute edit delete command pattern",
             ),
+            Self::Snooze => (
+                SettingsTab::Threads,
+                "Snooze",
+                "snooze options presets menu later tonight tomorrow next week",
+            ),
             Self::UsageLimits => (
                 SettingsTab::Threads,
                 "Usage limits",
@@ -274,20 +284,40 @@ impl Group {
                 "Cleanup",
                 "prune clean unused git worktrees remove",
             ),
+            Self::Updates => (
+                SettingsTab::Maintenance,
+                "Updates",
+                "provider agent CLI version releases interrupted continue restart",
+            ),
             Self::Activity => (
                 SettingsTab::Maintenance,
                 "Background activity",
-                "auto fetch interval power profile battery performance interrupted continue restart",
+                "auto fetch interval power profile battery performance locked pause advanced health",
             ),
             Self::Storage => (
                 SettingsTab::Maintenance,
                 "Storage",
                 "database data directory disk usage delete clear screenshots",
             ),
+            Self::Processes => (
+                SettingsTab::Maintenance,
+                "Processes",
+                "live processes child memory cpu usage resource history kill stop agents terminals",
+            ),
             Self::Diagnostics => (
                 SettingsTab::Maintenance,
                 "Diagnostics & Privacy",
                 "local diagnostics operations performance copy export privacy retention clear upload report clipboard",
+            ),
+            Self::Licenses => (
+                SettingsTab::About,
+                "Legal",
+                "open source licenses licences third-party notices",
+            ),
+            Self::Archived => (
+                SettingsTab::Archive,
+                "Archived threads",
+                "archive restore unarchive reopen deleted history projects chats",
             ),
             Self::About => (
                 SettingsTab::About,
@@ -309,6 +339,7 @@ impl Group {
                 "Notification sound",
             ],
             Self::Sidebar => &[
+                "Navigation entries",
                 "Group threads by project",
                 "Project order",
                 "Working section",
@@ -352,6 +383,7 @@ impl Group {
                 "Response streaming",
                 "Check after each turn",
             ],
+            Self::Snooze => &["Snooze options"],
             Self::UsageLimits => &["Resume after usage limits"],
             Self::Settle => &["Auto-settle inactive threads", "Archive merged threads"],
             Self::Browser => &[
@@ -387,13 +419,35 @@ impl Group {
                 "Follow pull request templates",
             ],
             Self::NewWorktrees => &["Start from remote", "Worktree branch naming"],
-            Self::Cleanup => &["Unused worktrees"],
-            Self::Activity => &[
-                "Continue threads after restarts",
-                "Power profile",
-                "Git fetch interval",
+            Self::Cleanup => &[
+                "Unused worktrees",
+                "Delete worktrees with deleted threads",
+                "Delete merged worktrees",
+                "Delete inactive worktrees",
+                "Delete settled worktrees",
+                "Delete unchanged worktrees",
+                "Keep worktrees with local changes",
             ],
-            Self::Storage => &["Device screenshots"],
+            Self::Updates => &["Provider update checks", "Continue threads after restarts"],
+            Self::Activity => &[
+                "Background activity",
+                "Shared policy",
+                "Git fetch interval",
+                "Provider health interval",
+                "Pause when host is locked",
+                "Pause on host low power",
+                "Pause on battery",
+                "Reset background activity",
+                "Keep awake while agents work",
+            ],
+            Self::Storage => &[
+                "Delete old browser artifacts",
+                "Delete old rotated logs",
+                "Delete now",
+                "Device screenshots",
+            ],
+            Self::Licenses => &["Open source licenses"],
+            Self::Processes => &["Running processes"],
             Self::Diagnostics => &["Collect local operation diagnostics"],
             _ => &[],
         }
@@ -418,7 +472,14 @@ impl Group {
             "Auto-settle inactive threads" => "settle quiet chats",
             "Archive merged threads" => "archive chats when a pull request merges",
             "Git fetch interval" => "auto-fetch interval",
+            "Background activity" => "power profile balanced performance battery saver advanced",
+            "Provider update checks" => "newer versions available codex claude",
+            "Keep awake while agents work" => {
+                "caffeinate sleep prevent stay awake power laptop lid inhibit"
+            }
             "Start from remote" => "start worktrees from remote",
+            "Delete now" => "storage cleanup run now results report removed kept failed",
+            "Delete inactive worktrees" => "worktree cleanup retention days disk",
             "Thread title instructions" => "rename regenerate style prompt",
             "Worktree branch naming" => {
                 "branch prefix static semantic branch naming instructions custom"
@@ -468,6 +529,7 @@ impl Group {
         Self::Mcp,
         Self::Threads,
         Self::Rules,
+        Self::Snooze,
         Self::UsageLimits,
         Self::Settle,
         Self::Titles,
@@ -480,10 +542,14 @@ impl Group {
         Self::Trackers,
         Self::NewWorktrees,
         Self::Cleanup,
+        Self::Updates,
         Self::Activity,
         Self::Storage,
+        Self::Processes,
         Self::Diagnostics,
         Self::About,
+        Self::Licenses,
+        Self::Archived,
     ];
 
     /// Puts the interface preferences of this section back to their defaults
@@ -509,6 +575,7 @@ impl Group {
                 notification_sound => "Notification sound",
             },
             Self::Sidebar => restore! {
+                hidden_navigation => "Navigation entries",
                 project_folders => "Group threads by project",
                 project_order => "Project order",
                 working_section => "Working section",
@@ -558,6 +625,7 @@ impl Group {
                 open_pr_in_browser => "Open new pull requests in the browser",
             },
             Self::Threads => restore! { streaming_mode => "Response streaming" },
+            Self::Snooze => restore! { snooze_presets => "Snooze options" },
             Self::Titles => {
                 // The user's own instructions stay, as every prompt does.
                 let own = &current.text_generation;
@@ -579,12 +647,21 @@ impl Group {
                 browser_appearance => "Default browser appearance",
                 browser_search_engine => "Search engine",
             },
-            Self::Activity => restore! { power_profile => "Power profile" },
+            Self::Activity => restore! {
+                power_profile => "Background activity",
+                auto_fetch_secs => "Git fetch interval",
+                provider_health_secs => "Provider health interval",
+                pause_when_locked => "Pause when host is locked",
+                pause_when_low_power => "Pause on host low power",
+                pause_when_on_battery => "Pause on battery",
+                keep_awake => "Keep awake while agents work",
+            },
+            Self::Cleanup => restore! { cleanup => "Cleanup rules" },
             Self::Keybindings => {
                 // Explicitly saving the default chord is not a real change.
                 labels.extend(crate::keybindings::SHORTCUTS.iter().filter_map(|shortcut| {
                     current.keybindings.get(shortcut.id).and_then(|stored| {
-                        (stored.as_deref() != Some(shortcut.default)).then_some(shortcut.label)
+                        (stored.as_deref() != shortcut.default_chord()).then_some(shortcut.label)
                     })
                 }));
                 if !labels.is_empty() {
