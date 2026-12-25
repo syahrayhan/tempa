@@ -251,7 +251,7 @@ impl Group {
             Self::Browser => (
                 SettingsTab::Browser,
                 "Browsing",
-                "browser pane viewport device phone tablet preset page zoom appearance color scheme light dark system search engine address bar open links default browser in-app external",
+                "browser pane agent floating preview viewport device phone tablet preset page zoom appearance color scheme light dark system search engine address bar open links default browser in-app external",
             ),
             Self::Devices => (
                 SettingsTab::Devices,
@@ -382,7 +382,12 @@ impl Group {
                 "Chat column width (px)",
             ],
             Self::Background => &["Background image"],
-            Self::Composer => &["Send shortcut", "Show / menu", "Recover unsent drafts"],
+            Self::Composer => &[
+                "Send shortcut",
+                "Show / menu",
+                "Rich text composer",
+                "Recover unsent drafts",
+            ],
             Self::FollowUps => &["Queue follow-ups"],
             Self::Diffs => &[
                 "Diff colors",
@@ -403,12 +408,15 @@ impl Group {
                 "Permissions",
                 "Interaction mode",
                 "Response streaming",
+                "Suggest next prompt",
                 "Check after each turn",
             ],
             Self::Snooze => &["Snooze options"],
             Self::UsageLimits => &["Resume after usage limits"],
             Self::Settle => &["Auto-settle inactive threads", "Archive merged threads"],
             Self::Browser => &[
+                "Agent browser access",
+                "Auto-show floating preview",
                 "Open links in",
                 "Default browser viewport",
                 "Default browser zoom",
@@ -653,6 +661,7 @@ impl Group {
             Self::Composer => restore! {
                 send_shortcut => "Send shortcut",
                 show_slash_menu => "Show / menu",
+                rich_text_composer => "Rich text composer",
             },
             Self::FollowUps => restore! { queue_follow_ups => "Queue follow-ups" },
             Self::Diffs => restore! {
@@ -667,7 +676,10 @@ impl Group {
             Self::PullRequests => restore! {
                 open_pr_in_browser => "Open new pull requests in the browser",
             },
-            Self::Threads => restore! { streaming_mode => "Response streaming" },
+            Self::Threads => restore! {
+                streaming_mode => "Response streaming",
+                suggest_next_prompt => "Suggest next prompt",
+            },
             Self::Writing => restore! {
                 remove_agent_credits_on_merge => "Remove agent credits when merging",
             },
@@ -687,6 +699,7 @@ impl Group {
             }
             Self::Settle => restore! { auto_settle_days => "Auto-settle inactive threads" },
             Self::Browser => restore! {
+                browser_auto_float => "Auto-show floating preview",
                 browser_link_target => "Open links in",
                 browser_viewport => "Default browser viewport",
                 browser_zoom => "Default browser zoom",

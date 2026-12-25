@@ -461,7 +461,7 @@ impl SlashCommand {
             SlashCommand::Model => "Pick a model, or switch with /model <name>",
             SlashCommand::Agent => "List agents, or switch with /agent <name>",
             SlashCommand::Goal => {
-                "Work until the project check passes: /goal <task>, or /goal to stop"
+                "Work until the project check passes: /goal <task>, then pause, resume or clear"
             }
             SlashCommand::CrossReview => {
                 "Have another agent review these changes: /crossreview [agent]"

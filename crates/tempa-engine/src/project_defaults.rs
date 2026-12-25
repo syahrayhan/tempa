@@ -22,6 +22,8 @@ pub struct ProjectDefaults {
     pub runtime_mode: Option<RuntimeMode>,
     /// Review guide instructions of this project; None uses the ones from Settings.
     pub review_guide_instructions: Option<String>,
+    /// Whether agents may use the browser here; None inherits Settings.
+    pub agent_browser_access: Option<bool>,
     /// Whether new threads get their own worktree.
     pub new_worktree: Option<bool>,
     pub submodules: Option<crate::Submodules>,

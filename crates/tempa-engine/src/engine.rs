@@ -58,6 +58,8 @@ pub(crate) struct Inner {
     pub(crate) watches: Mutex<crate::watch::Watches>,
     /// Made on first use: helper processes must not touch the device hub.
     pub(crate) devices: OnceLock<Arc<crate::Devices>>,
+    /// The app's end of the bridge to the browser tools, while the app runs.
+    pub(crate) bridge: OnceLock<crate::bridge::Bridge>,
     /// Folders a cleanup removes or a step works in right now.
     pub(crate) folders: Mutex<crate::cleanup::Folders>,
     /// Why a new worktree is not quite as asked, by folder, until it is shown.
@@ -193,6 +195,7 @@ impl Engine {
             log::warn!("couldn't move the workflow schedules to tasks: {error}");
         }
         crate::text_generation::sweep_runs(data_dir);
+        engine.sweep_kept_files();
         Ok(engine)
     }
 
@@ -363,6 +366,7 @@ impl Engine {
                 builtin_mcp: Mutex::new(None),
                 watches: Mutex::default(),
                 devices: OnceLock::new(),
+                bridge: OnceLock::new(),
                 folders: Mutex::default(),
                 worktree_warnings: Mutex::default(),
                 submodule_checkouts: Mutex::default(),
@@ -493,6 +497,7 @@ impl Engine {
     pub fn remove_project(&self, project_id: &ProjectId) -> Result<()> {
         if self.inner.store.delete_project(project_id)? {
             self.forget_project_meta(project_id)?;
+            self.sweep_kept_files();
             Ok(())
         } else {
             Err(Error::not_found("project", project_id))

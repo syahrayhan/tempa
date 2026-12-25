@@ -72,6 +72,9 @@ impl Workspace {
         if task.is_empty() {
             return;
         }
+        if self.refuses_long_text(&task, cx) {
+            return;
+        }
         let picks: Vec<AgentChoice> = self
             .compare_picks
             .iter()

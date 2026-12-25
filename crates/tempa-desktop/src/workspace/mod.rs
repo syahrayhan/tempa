@@ -253,6 +253,8 @@ const ALWAYS_ALLOW: &str = "tempa:always-allow-project";
 struct McpSeen {
     /// The session was handed Tempa's own MCP server.
     own_server: bool,
+    /// Lets that server reach this app, for as long as the session lives.
+    bridge: Option<std::sync::Arc<tempa_engine::BridgeSession>>,
     /// The agent said it runs something else under that name.
     replaced: bool,
     calls: HashMap<String, (String, String)>,
@@ -464,6 +466,8 @@ pub struct Workspace {
     /// Pull request views, kept as `reviews` are.
     pull_requests: Vec<(PathBuf, Entity<PrView>)>,
     devices: devices::DeviceTabs,
+    /// The browser tabs agents drive.
+    agent_browsers: agent_browser::AgentBrowsers,
     /// The browser pane beside the chat, created when first opened.
     browser: Option<(Entity<BrowserView>, Subscription)>,
     right: right_panel::RightPanel,
@@ -592,6 +596,9 @@ pub struct Workspace {
     creating: bool,
     notice: Option<SharedString>,
     link_menu: Option<file_links::LinkMenu>,
+    /// A popover, menu, list or dialog is open, as of the frame being drawn;
+    /// `None` before the first one. See [`Self::note_popups`].
+    popup_open: Option<bool>,
     /// Bumped when the open thread changes, so late background results are dropped.
     revision: usize,
     /// The saved preferences, kept current by the settings view and toggles.
@@ -623,6 +630,10 @@ pub struct Workspace {
     /// The checkout whose files are being listed.
     mention_loading: Option<PathBuf>,
     suggestion_menu: suggestions::SuggestionMenu,
+    stash: stash::StashState,
+    paste: composer_paste::PasteState,
+    next_prompt: next_prompt::NextPrompt,
+    rich_text: composer_rich::RichText,
     /// The sent message the up arrow brought back into the composer.
     recalled_prompt: Option<prompt_history::Recalled>,
     /// Threads waiting to continue after a usage limit.
@@ -703,6 +714,7 @@ pub struct Workspace {
 
 mod account_quota;
 mod add_project;
+mod agent_browser;
 mod agent_commands;
 mod agent_images;
 mod agent_requests;
@@ -719,6 +731,9 @@ mod close_guard;
 mod code_block;
 mod compare;
 mod composer_attachments;
+mod composer_limits;
+mod composer_paste;
+mod composer_rich;
 mod conflicts;
 mod cross_review;
 mod devices;
@@ -753,6 +768,7 @@ mod move_project;
 mod multi_model;
 mod multitask;
 mod needs_you;
+mod next_prompt;
 pub(crate) mod open_in;
 mod panels;
 mod plan;
@@ -797,6 +813,7 @@ mod snooze;
 mod spec;
 mod split;
 mod spotlight;
+mod stash;
 mod storage_cleanup;
 mod suggestions;
 mod thread_find;
@@ -851,11 +868,12 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        let stash = stash::StashState::load(&engine);
         let composer = cx.new(|cx| {
             TextareaState::new(window, cx)
                 .auto_grow(1, 8)
                 .submit_on_enter(true)
-                .placeholder("Ask anything. @ files, / commands")
+                .placeholder(next_prompt::PLACEHOLDER)
         });
         let memory_text = cx.new(|cx| {
             InputState::new(window, cx).placeholder("Add a note for all agents… (Enter to save)")
@@ -1106,6 +1124,7 @@ impl Workspace {
             pr_view: None,
             pull_requests: Vec::new(),
             devices: Default::default(),
+            agent_browsers: Default::default(),
             browser: None,
             right: right_panel::RightPanel::new(cx),
             columns: sidebar.columns(cx),
@@ -1184,6 +1203,7 @@ impl Workspace {
             creating: false,
             notice: startup_notice,
             link_menu: None,
+            popup_open: None,
             revision: 0,
             window_handle: window.window_handle(),
             attached_files: Vec::new(),
@@ -1204,6 +1224,10 @@ impl Workspace {
             mention_loading: None,
             suggestion_menu: Default::default(),
             recalled_prompt: None,
+            stash,
+            paste: Default::default(),
+            next_prompt: Default::default(),
+            rich_text: Default::default(),
             resumes: HashMap::new(),
             interrupted: HashMap::new(),
             scripts_put_off: HashSet::new(),
@@ -1263,6 +1287,7 @@ impl Workspace {
         this.start_ship_watch(window, cx);
         this.start_task_clock(window, cx);
         this.start_browser_watch(window, cx);
+        this.start_agent_browser(window, cx);
         this.start_shortcuts(window, cx);
         cx.observe_self(Self::leave_theme_editor).detach();
         this.watch_window_title(window, cx);

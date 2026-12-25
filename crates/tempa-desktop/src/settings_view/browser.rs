@@ -129,6 +129,25 @@ impl SettingsView {
             .child(viewport)
             .children(sized);
         let mut rows = vec![
+            self.switch_row(
+                &look,
+                "agent-browser-access",
+                "Agent browser access",
+                "Allow agents to use the shared browser. Projects can override it.",
+                s.agent_browser_access,
+                |s, v| s.agent_browser_access = v,
+                cx,
+            ),
+            self.switch_row(
+                &look,
+                "browser-auto-float",
+                "Auto-show floating preview",
+                "Show the floating preview when an agent opens a browser unless the agent says \
+                 otherwise, and when you close the right panel.",
+                s.browser_auto_float,
+                |s, v| s.browser_auto_float = v,
+                cx,
+            ),
             setting_row(
                 &look,
                 "Open links in",

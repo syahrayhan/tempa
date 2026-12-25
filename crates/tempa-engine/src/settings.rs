@@ -662,10 +662,18 @@ pub struct AppSettings {
     /// the query. Kept when another engine is chosen.
     pub browser_search_url: String,
     pub browser_viewport: crate::browser::BrowserViewport,
+    /// Whether agents may drive Tempa's browser; a project can override it.
+    pub agent_browser_access: bool,
+    /// Float a browser an agent opens, and the panel's browser as it closes.
+    pub browser_auto_float: bool,
     /// Desktop action ID → portable chord. A null value unassigns; absent uses the default.
     pub keybindings: BTreeMap<String, Option<String>>,
     pub show_slash_menu: bool,
     pub queue_follow_ups: bool,
+    /// Ask an agent that can predict the next message to do so after a turn.
+    pub suggest_next_prompt: bool,
+    /// Carry lists, quotes and code blocks over new lines, and style Markdown.
+    pub rich_text_composer: bool,
     /// Keep unsent editor text and a reply quote on this device across restarts.
     pub recover_composer_drafts: bool,
     /// Run `scripts.check` from `tempa.json` after a turn that changed files.
@@ -870,9 +878,13 @@ impl Default for AppSettings {
             browser_search_engine: BrowserSearchEngine::default(),
             browser_search_url: String::new(),
             browser_viewport: Default::default(),
+            agent_browser_access: true,
+            browser_auto_float: true,
             keybindings: BTreeMap::new(),
             show_slash_menu: true,
             queue_follow_ups: true,
+            suggest_next_prompt: true,
+            rich_text_composer: true,
             recover_composer_drafts: false,
             check_after_turn: true,
             resume_after_limit: true,
@@ -1080,6 +1092,7 @@ impl Engine {
             self.inner
                 .store
                 .save_settings_without_composer_drafts(&json)?;
+            self.sweep_kept_files();
         }
         Ok(())
     }
@@ -2132,6 +2145,8 @@ mod tests {
             quit_shortcut: QuitShortcut::DoublePress,
             show_slash_menu: false,
             queue_follow_ups: false,
+            suggest_next_prompt: false,
+            rich_text_composer: false,
             recover_composer_drafts: true,
             confirm_archive: true,
             confirm_delete: false,

@@ -19,6 +19,19 @@ pub(super) fn call(
     args: &[(&str, &str)],
     result: impl Fn(Option<String>) + 'static,
 ) -> bool {
+    call_in(page, false, MAX_RESULT, script, args, result)
+}
+
+/// [`call`] with a longest result, and in the page's own world when
+/// `page_world`, where its scripts' variables are.
+pub(super) fn call_in(
+    page: &wry::WebView,
+    page_world: bool,
+    max: usize,
+    script: &str,
+    args: &[(&str, &str)],
+    result: impl Fn(Option<String>) + 'static,
+) -> bool {
     let Some(mtm) = MainThreadMarker::new() else {
         return false;
     };
@@ -27,7 +40,7 @@ pub(super) fn call(
         let text = (!value.is_null() && error.is_null())
             .then(|| unsafe { &*value })
             .and_then(AnyObject::downcast_ref::<NSString>)
-            .filter(|text| text.length() <= MAX_RESULT)
+            .filter(|text| text.length() <= max)
             .map(NSString::to_string);
         result(text);
     });
@@ -52,7 +65,11 @@ pub(super) fn call(
     // The arguments are NSString values, never source text, and a nil frame
     // runs in the main document only.
     unsafe {
-        let world = WKContentWorld::defaultClientWorld(mtm);
+        let world = if page_world {
+            WKContentWorld::pageWorld(mtm)
+        } else {
+            WKContentWorld::defaultClientWorld(mtm)
+        };
         page.webview()
             .callAsyncJavaScript_arguments_inFrame_inContentWorld_completionHandler(
                 &NSString::from_str(script),

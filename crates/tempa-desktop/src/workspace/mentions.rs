@@ -174,15 +174,8 @@ impl Workspace {
             return false;
         }
         let workdir = open.workdir.clone();
-        for path in paths {
-            composer_attachments::add_attachment(
-                &mut self.attached_files,
-                &mut self.attachment_origins,
-                &path,
-                &workdir,
-                false,
-            );
-        }
+        let thread = open.thread.id.clone();
+        self.attach_to_draft(&thread, &paths, &workdir, false, cx);
         if !images.is_empty() {
             let dir = crate::attachment_preview::pasted_root();
             if let Err(error) = std::fs::create_dir_all(&dir) {
@@ -197,13 +190,7 @@ impl Workspace {
                 let result =
                     std::fs::File::create_new(&path).and_then(|mut file| file.write_all(&bytes));
                 match result {
-                    Ok(()) => composer_attachments::add_attachment(
-                        &mut self.attached_files,
-                        &mut self.attachment_origins,
-                        &path,
-                        &workdir,
-                        true,
-                    ),
+                    Ok(()) => self.attach_to_draft(&thread, &[path], &workdir, true, cx),
                     Err(error) => self.fail("Couldn't keep the pasted picture", error),
                 }
             }

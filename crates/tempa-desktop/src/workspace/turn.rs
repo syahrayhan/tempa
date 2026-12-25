@@ -131,6 +131,9 @@ impl Workspace {
             || self.preparing_open()
             || self.holding_send()
             || !self.check_reply_draft(&draft, cx)
+            || self.still_attaching(cx)
+            || self.refuses_long_message(&draft, cx)
+            || self.refuses_attachments(&draft.files, cx)
         {
             return false;
         }
@@ -258,6 +261,12 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
+        let message: TurnMessage = text.into();
+        if let TurnMessage::Typed(typed) = &message
+            && self.refuses_long_text(typed, cx)
+        {
+            return false;
+        }
         // Also covers a chat whose folder is being changed.
         if self.preparing.contains(&target.thread_id) {
             self.notice = Some("This chat is busy. Try again in a moment.".into());
@@ -301,7 +310,6 @@ impl Workspace {
             cx.notify();
             return false;
         }
-        let message: TurnMessage = text.into();
         let task = match &message {
             TurnMessage::Task(dispatch) => Some(dispatch.clone()),
             _ => None,
@@ -527,6 +535,9 @@ impl Workspace {
                             Default::default()
                         };
                     engine.offer_forge_tools(&mut mcp.servers, &planned);
+                    if needs_connection || plan.needs_new_native_session || !native_alive {
+                        engine.offer_browser_tools(&mut mcp, &planned);
+                    }
                     engine.name_caller_chat(&mut mcp.servers, &planned);
                     // Set when this turn opens or restores a session.
                     let own_server = (needs_connection
@@ -583,6 +594,7 @@ impl Workspace {
                         } else if let Some(live) = this.live.get_mut(&key) {
                             if let Some(own) = own_server {
                                 live.mcp.own_server = own;
+                                live.mcp.bridge = mcp.bridge;
                             }
                             if let Some(bound) = bound_quota
                                 && this.quota_profile_revision == quota_revision
@@ -648,6 +660,8 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> bool {
         let mut recorder = self.engine.recorder(&plan);
+        // A prediction belongs to the turn before this one.
+        self.next_prompt.forget(&plan.thread_id);
         for warning in &plan.warnings {
             log::warn!("turn planning: {warning}");
         }
@@ -918,6 +932,21 @@ impl Workspace {
             for (id, value) in live.options.iter().filter(|(id, _)| known(id)) {
                 let _ = live.connection.set_config_option(session_id, id, value);
             }
+        }
+        if let AgentEvent::PromptSuggested { session_id, text } = &event {
+            // One made for an earlier turn can still arrive while the next runs.
+            if live.recorder.is_none() && live.native.as_ref() == Some(session_id) {
+                let predicted = text.clone().map(|text| next_prompt::Predicted {
+                    text,
+                    key: key.to_owned(),
+                    generation,
+                    session: session_id.clone(),
+                });
+                let thread = live.thread_id.clone();
+                self.next_prompt.set(thread, predicted);
+                cx.notify();
+            }
+            return;
         }
         if let AgentEvent::CommandsUpdated { commands, .. } = &event {
             let thread = live.thread_id.clone();
@@ -1416,8 +1445,10 @@ impl Workspace {
             && open.running.is_some()
         {
             self.queue.pause(open.thread.id.clone());
-            // Stopping the agent also ends its goal.
-            self.goals.remove(&open.thread.id.clone());
+            // Stopping the agent also pauses its goal.
+            if let Some(goal) = self.goals.get_mut(&open.thread.id) {
+                goal.paused = true;
+            }
         }
         // Stop also ends the chat's watches.
         if let Some(open) = &self.open {
@@ -1431,6 +1462,9 @@ impl Workspace {
         let Some(key) = self.open.as_ref().and_then(|open| open.running.clone()) else {
             return;
         };
+        if let Some(open) = &self.open {
+            self.engine.stop_browser_requests(&open.thread.id);
+        }
         // Nothing was sent yet, so there is nothing to cancel.
         self.drop_held_command(&key, plan_hold::STOPPED, cx);
         self.withdraw_prompt(&key, None, cx);
@@ -2165,7 +2199,8 @@ impl Workspace {
         let origin = open.thread.id.clone();
         let paths = cx.prompt_for_paths(PathPromptOptions {
             files: true,
-            directories: false,
+            // Elsewhere a folder chooser can't also pick files.
+            directories: cfg!(target_os = "macos"),
             multiple: true,
             prompt: Some("Attach".into()),
         });
@@ -2173,29 +2208,9 @@ impl Workspace {
             let Ok(Ok(Some(paths))) = paths.await else {
                 return;
             };
+            // A picker can finish after switching chats or deleting its origin.
             let _ = this.update(cx, |this, cx| {
-                // A picker can finish after switching chats or deleting its origin.
-                let (files, origins) = if this
-                    .open
-                    .as_ref()
-                    .is_some_and(|open| open.thread.id == origin)
-                {
-                    (&mut this.attached_files, &mut this.attachment_origins)
-                } else if this
-                    .engine
-                    .store()
-                    .get_thread(&origin)
-                    .is_ok_and(|t| t.is_some())
-                {
-                    let draft = this.drafts.entry(origin).or_default();
-                    (&mut draft.files, &mut draft.attachment_origins)
-                } else {
-                    return;
-                };
-                for path in paths {
-                    composer_attachments::add_attachment(files, origins, &path, &workdir, false);
-                }
-                cx.notify();
+                this.attach_to_draft(&origin, &paths, &workdir, false, cx)
             });
         })
         .detach();

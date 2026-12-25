@@ -345,6 +345,15 @@ impl SettingsView {
             ),
             self.switch_row(
                 &look,
+                "rich-text-composer",
+                "Rich text composer",
+                "Style Markdown as you type, and carry lists, quotes and code blocks over new lines.",
+                s.rich_text_composer,
+                |s, v| s.rich_text_composer = v,
+                cx,
+            ),
+            self.switch_row(
+                &look,
                 "recover-composer-drafts",
                 "Recover unsent drafts",
                 "Keep draft text and replies on this device, not attachments or queued messages. Turning this off clears saved copies.",
@@ -573,6 +582,15 @@ impl SettingsView {
                 "Response streaming",
                 Some("Show replies as they arrive, one paragraph at a time, or only when complete.".into()),
                 streaming,
+            ),
+            self.switch_row(
+                &look,
+                "suggest-next-prompt",
+                "Suggest next prompt",
+                "Show a predicted next message in the empty composer, from agents that offer one. Each uses a request from your plan. Chats already open follow after a restart.",
+                s.suggest_next_prompt,
+                |s, v| s.suggest_next_prompt = v,
+                cx,
             ),
             self.switch_row(
                 &look,
