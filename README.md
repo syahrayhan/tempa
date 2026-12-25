@@ -86,7 +86,7 @@ This connects a ChatGPT account to the Codex agent. It doesn't import your ChatG
 - **Device Panel**: Detect iOS Simulators and Android devices/emulators, boot simulators, capture live screenshots directly inside Tempa, and attach them to chat.
 - **Shared Code-Anchored Memory** (`tempa-memory`): Store project rules and architectural notes anchored to tree-sitter AST symbols—Tempa automatically flags stale memories when the underlying code changes.
 - **Command Palette & Global Search** (`Cmd+K`): Instant FTS5 search across all threads and messages plus quick workspace commands and workflow triggers.
-- **Themes, Typography & First-Run Onboarding**: Optional two-screen setup wizard, 7 built-in themes (led by **Tempa Forge** dark OLED), custom hex color overrides, and live font/layout controls.
+- **Themes, Typography & First-Run Onboarding**: A Welcome page that installs and signs in agents and brings in projects with their conversations, 7 built-in themes (led by **Tempa Forge** dark OLED), custom hex color overrides, and live font/layout controls.
 
 ---
 
@@ -167,8 +167,13 @@ open target/release/bundle/Tempa.app
 
 ### First launch
 
-1. **Start working in Tempa** opens a project, starts the offline demo, or continues to agent setup. **Access and approvals** is optional.
-2. **Connect an agent** lets you set up a local provider CLI. Use **Skip setup** if you want to do this later in **Settings → Providers**. To revisit setup, use **Settings → About → Open setup wizard**.
+The Welcome page has everything on one screen:
+
+1. **Agents** shows which agent CLIs are ready. **Set up** installs one or signs you in; **Set up all** goes through the rest.
+2. **Projects** lists folders from the histories of Claude Code, Codex and Pi. Tick the ones to bring in, with their conversations.
+3. **Start** opens Tempa. **Skip setup**, **Open a project…** and **Try offline demo** work too, and **Access and approvals** is optional.
+
+Open the page again from the Help menu, the command palette or **Settings → About → Welcome page**.
 
 ### Run Tests & Lints
 
