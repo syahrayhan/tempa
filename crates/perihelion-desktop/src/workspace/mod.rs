@@ -1785,6 +1785,12 @@ impl Workspace {
                     open.repository = Some(repository);
                     open.linked_repositories = linked;
                 }
+                if let Some(dialog) = &this.file_dialog {
+                    dialog.view.update(cx, |view, cx| {
+                        view.set_changes(changes.clone(), cx);
+                        view.refresh(cx);
+                    });
+                }
                 if let Some((explorer, _)) = &this.file_explorer {
                     explorer.update(cx, |explorer, cx| explorer.set_changes(changes, cx));
                 }

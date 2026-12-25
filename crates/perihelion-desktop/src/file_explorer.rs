@@ -452,11 +452,38 @@ impl FileExplorerView {
         Some(editor.read(cx).input.read(cx).cursor_position().line)
     }
 
+    /// The text in the editor of `rel`.
+    #[cfg(test)]
+    pub(crate) fn editor_text(&self, rel: &str, cx: &App) -> Option<String> {
+        let (editor, _) = self.editors.get(&self.key(rel))?;
+        Some(editor.read(cx).input.read(cx).text().to_string())
+    }
+
     /// Writes what is typed and not yet on disk.
     pub(crate) fn save_edits(&mut self, cx: &mut Context<Self>) {
         for (editor, _) in self.editors.values() {
             editor.update(cx, |editor, cx| editor.save(cx));
         }
+    }
+
+    /// Whether anything typed in any of its editors is not on disk yet.
+    pub(crate) fn has_unwritten(&self, cx: &App) -> bool {
+        self.editors.values().any(|(editor, _)| {
+            let copy = editor.read(cx);
+            copy.dirty || copy.saving
+        })
+    }
+
+    /// Whether typed text cannot go into its file until the user says what to do.
+    pub(crate) fn save_blocked(&self, cx: &App) -> bool {
+        self.editors.values().any(|(editor, _)| {
+            let copy = editor.read(cx);
+            copy.dirty && !copy.saving && (copy.conflict || copy.error.is_some())
+        })
+    }
+
+    pub(crate) fn root(&self) -> &Path {
+        &self.root
     }
 
     /// Whether the text typed into `rel` is not on disk yet.
@@ -631,7 +658,10 @@ impl FileExplorerView {
                         let before = window.focused(cx);
                         let asked = std::mem::take(&mut this.chrome.want_focus)
                             && this.focus.is_focused(window)
-                            || this.text_focused(&key, window, cx);
+                            || this.text_focused(&key, window, cx)
+                            // Nothing else in a dialog wants it, also after the
+                            // file changed and its editor was read again.
+                            || this.chrome.dialog;
                         // Typed while the file was read: that text wins. An editor that
                         // has the file as it is keeps its undo history.
                         let open = this.unwritten_editor(&key, cx).or_else(|| {

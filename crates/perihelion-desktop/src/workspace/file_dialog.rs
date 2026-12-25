@@ -19,7 +19,16 @@ pub(super) struct FileDialog {
     /// What it shows, as the view takes it, and the line of the link.
     rel: PathBuf,
     place: Option<(u32, u32)>,
+    /// Where the user is going, once what was typed is on disk.
+    leaving: Option<Leave>,
     _subscription: Subscription,
+}
+
+enum Leave {
+    Close,
+    Panel,
+    /// A folder of the crumbs, from the dialog's own root.
+    Folder(String),
 }
 
 impl Workspace {
@@ -102,12 +111,12 @@ impl Workspace {
         let name = SharedString::from(name.to_string_lossy().into_owned());
         let owner = cx.weak_entity();
         let shown = view.clone();
-        let closed = view.downgrade();
         let id = window.open_dialog(cx, move |dialog, window, _| {
             let size = window.viewport_size();
             let width = (size.width - px(64.)).clamp(px(280.), px(1024.));
             let height = (size.height * 0.85 - px(120.)).clamp(px(160.), px(780.));
             let owner = owner.clone();
+            let closing = owner.clone();
             let title = h_flex()
                 .gap_3()
                 .pr_8()
@@ -119,7 +128,8 @@ impl Workspace {
                         .icon(IconName::PanelRight)
                         .label("Open in panel")
                         .on_click(move |_, window, cx| {
-                            let _ = owner.update(cx, |this, cx| this.dialog_to_panel(window, cx));
+                            let _ = owner
+                                .update(cx, |this, cx| this.leave_dialog(Leave::Panel, window, cx));
                         }),
                 );
             let body = div()
@@ -128,9 +138,11 @@ impl Workspace {
                 .w_full()
                 .child(shown.clone())
                 .test_support();
-            let closed = closed.clone();
-            (dialog.title(title).w(width).child(body)).on_close(move |_, _, cx| {
-                let _ = closed.update(cx, FileExplorerView::save_edits);
+            // Escape, the close button and a click beside it all ask first.
+            (dialog.title(title).w(width).child(body)).on_cancel(move |_, window, cx| {
+                closing
+                    .update(cx, |this, cx| this.dialog_may_close(window, cx))
+                    .unwrap_or(true)
             })
         });
 
@@ -147,27 +159,78 @@ impl Workspace {
             id,
             rel,
             place,
+            leaving: None,
             _subscription: subscription,
         });
     }
 
-    /// "Open in panel": the same file and line, in the side panel.
-    fn dialog_to_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// Saves what is typed; true when the dialog may close right away.
+    fn dialog_may_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let Some(dialog) = &self.file_dialog else {
+            return true;
+        };
+        let view = dialog.view.clone();
+        view.update(cx, FileExplorerView::save_edits);
+        if view.read(cx).has_unwritten(cx) {
+            self.leave_dialog(Leave::Close, window, cx);
+            return false;
+        }
+        true
+    }
+
+    /// Leaves the dialog once what was typed is on disk, as the panel does when an editor
+    /// closes: a save that fails or meets a change keeps it, with the bar that says so.
+    fn leave_dialog(&mut self, leave: Leave, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(dialog) = &mut self.file_dialog else {
+            return;
+        };
+        dialog.leaving = Some(leave);
+        dialog.view.clone().update(cx, FileExplorerView::save_edits);
+        self.try_leave_dialog(window, cx);
+    }
+
+    fn try_leave_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(dialog) = &mut self.file_dialog else {
+            return;
+        };
+        let view = dialog.view.read(cx);
+        if view.has_unwritten(cx) {
+            if view.save_blocked(cx) {
+                dialog.leaving = None;
+            }
+            return;
+        }
+        // The dialog's own folder, whichever chat is open by now.
+        let (root, selected) = (view.root().to_owned(), view.selected().map(PathBuf::from));
+        let Some(leave) = dialog.leaving.take() else {
             return;
         };
         let (id, rel, place) = (dialog.id, dialog.rel.clone(), dialog.place);
-        // The crumbs may have led to another file.
-        let rel = dialog.view.read(cx).selected().map_or(rel, PathBuf::from);
-        let place = place.filter(|_| rel == dialog.rel);
-        dialog.view.clone().update(cx, FileExplorerView::save_edits);
         window.close_dialog_by_id(id, cx);
-        self.open_file_tab(&rel, false, window, cx);
-        self.focus_file(window, cx);
-        if let (Some((line, column)), Some(rel), Some((panel, _))) =
-            (place, rel.to_str(), &self.file_explorer)
-        {
-            panel.update(cx, |files, cx| files.open_at(rel, line, column, window, cx));
+        match leave {
+            Leave::Close => {}
+            // Under the open chat's folder as given; else its whole path, read only.
+            Leave::Panel => {
+                // The crumbs may have led to another file.
+                let shown = selected.unwrap_or_else(|| rel.clone());
+                let place = place.filter(|_| shown == rel);
+                let path = root.join(&shown);
+                let Some(open) = &self.open else { return };
+                let rel = path.strip_prefix(&open.workdir).unwrap_or(&path).to_owned();
+                self.open_file_tab(&rel, false, window, cx);
+                self.focus_file(window, cx);
+                if let (Some((line, column)), Some(rel), Some((panel, _))) =
+                    (place, rel.to_str(), &self.file_explorer)
+                {
+                    panel.update(cx, |files, cx| files.open_at(rel, line, column, window, cx));
+                }
+            }
+            Leave::Folder(folder) => {
+                let path = root.join(folder);
+                let Some(open) = &self.open else { return };
+                let rel = path.strip_prefix(&open.workdir).unwrap_or(&path).to_owned();
+                self.show_folder_in_panel(&rel, window, cx);
+            }
         }
     }
 
@@ -181,15 +244,12 @@ impl Workspace {
         match event {
             // A folder of the crumbs: the dialog gives way to the panel.
             FileExplorerEvent::Open { rel, .. } => {
-                let dialog = self.file_dialog.as_ref().filter(|d| d.view == *view);
-                if let (Some(dialog), Some(open)) = (dialog, &self.open)
-                    && open.workdir.join(rel).is_dir()
-                {
-                    window.close_dialog_by_id(dialog.id, cx);
-                    view.update(cx, FileExplorerView::save_edits);
-                    self.show_folder_in_panel(Path::new(rel), window, cx);
+                if view.read(cx).root().join(rel).is_dir() {
+                    self.leave_dialog(Leave::Folder(rel.clone()), window, cx);
                 }
             }
+            // A save that was waited for has landed, or failed.
+            FileExplorerEvent::Edited(_) => self.try_leave_dialog(window, cx),
             FileExplorerEvent::PrefsChanged(prefs) => {
                 let prefs = *prefs;
                 self.edit_settings(
@@ -223,6 +283,142 @@ mod tests {
     use super::super::shortcuts::tests::window_with_chats;
     use super::*;
     use gpui_kit::test::TestWindowExt as _;
+
+    /// A window with one chat in each of two folders, the first one open.
+    fn two_folders(
+        cx: &mut gpui_kit::TestAppContext,
+    ) -> (
+        Entity<Workspace>,
+        gpui_kit::AnyWindowHandle,
+        Vec<ThreadId>,
+        [tempfile::TempDir; 3],
+    ) {
+        let data = tempfile::tempdir().unwrap();
+        let folders = [tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap()];
+        let engine = Engine::in_memory(data.path()).unwrap();
+        let ids: Vec<ThreadId> = folders
+            .iter()
+            .map(|folder| {
+                let project = engine.add_project(folder.path()).unwrap();
+                engine
+                    .create_thread(&project.id, "Chat", Isolation::ProjectRoot)
+                    .unwrap()
+                    .id
+            })
+            .collect();
+        cx.update(|app| {
+            gpui_kit::init(app);
+            super::super::init(app);
+        });
+        let mut owner = None;
+        let frame = cx.open_window(gpui_kit::size(px(1200.), px(780.)), |window, app| {
+            let entity = app.new(|cx| Workspace::new(engine, data.path().into(), window, cx));
+            owner = Some(entity.clone());
+            gpui_kit::base::Root::new(entity, window, app)
+        });
+        let owner = owner.unwrap();
+        cx.run_until_parked();
+        cx.update_window(frame.into(), |_, window, app| {
+            owner.update(app, |this, cx| this.open_thread(&ids[0], window, cx));
+        })
+        .unwrap();
+        cx.run_until_parked();
+        let [one, two] = folders;
+        (owner, frame.into(), ids, [data, one, two])
+    }
+
+    #[gpui_kit::test]
+    fn the_dialog_follows_the_disk_and_stays_while_typed_text_cannot_be_saved(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        let (owner, window, _ids, _dirs) = two_folders(cx);
+        let dir = cx.read(|app| owner.read(app).open.as_ref().unwrap().workdir.clone());
+        std::fs::write(dir.join("a.txt"), "one\n").unwrap();
+        cx.executor().allow_parking();
+        let mut step = |act: &mut dyn FnMut(&mut Window, &mut App)| {
+            cx.update_window(window, |_, window, app| {
+                window.render_frame(app);
+                act(window, app);
+            })
+            .unwrap();
+            cx.run_until_parked();
+        };
+        let text = |app: &App| {
+            let view = owner.read(app).file_dialog.as_ref().unwrap().view.clone();
+            view.read(app).editor_text("a.txt", app)
+        };
+        step(&mut |window, app| {
+            owner.update(app, |this, cx| {
+                assert!(this.open_chat_file("a.txt", window, cx));
+            });
+        });
+        step(&mut |_, _| {});
+        std::fs::write(dir.join("a.txt"), "two\n").unwrap();
+        step(&mut |_, app| owner.update(app, |this, cx| this.refresh_side_data(cx)));
+        step(&mut |_, _| {});
+        step(&mut |window, app| {
+            assert_eq!(text(app).unwrap(), "two\n", "the dialog follows the file");
+            window.input("!", app);
+        });
+        // The agent rewrites the file before the autosave runs.
+        std::fs::write(dir.join("a.txt"), "three\n").unwrap();
+        step(&mut |window, app| window.press("escape", app));
+        step(&mut |window, app| {
+            assert!(
+                window.has_active_dialog(app),
+                "the typed text stays in sight"
+            );
+            assert!(window.try_find("file-conflict-load").is_some());
+            assert!(text(app).unwrap().contains('!'));
+            window.click("file-dialog-panel", app);
+        });
+        step(&mut |window, app| {
+            assert!(window.has_active_dialog(app));
+            assert_eq!(owner.read(app).surface(), None);
+            window.click("file-edit-discard", app);
+        });
+        step(&mut |window, app| window.press("escape", app));
+        step(&mut |window, app| assert!(!window.has_active_dialog(app)));
+        assert_eq!(
+            std::fs::read_to_string(dir.join("a.txt")).unwrap(),
+            "three\n"
+        );
+    }
+
+    #[gpui_kit::test]
+    fn open_in_panel_keeps_to_the_folder_the_dialog_reads(cx: &mut gpui_kit::TestAppContext) {
+        let (owner, window, ids, _dirs) = two_folders(cx);
+        cx.executor().allow_parking();
+        let mut step = |act: &mut dyn FnMut(&mut Window, &mut App)| {
+            cx.update_window(window, |_, window, app| {
+                window.render_frame(app);
+                act(window, app);
+            })
+            .unwrap();
+            cx.run_until_parked();
+        };
+        let mut file = PathBuf::new();
+        step(&mut |window, app| {
+            owner.update(app, |this, cx| {
+                file = this.open.as_ref().unwrap().workdir.join("a.txt");
+                std::fs::write(&file, "one\n").unwrap();
+                assert!(this.open_chat_file("a.txt", window, cx));
+            });
+        });
+        step(&mut |window, app| {
+            owner.update(app, |this, cx| this.open_thread(&ids[1], window, cx));
+        });
+        step(&mut |window, app| window.click("file-dialog-panel", app));
+        step(&mut |_, app| {
+            let this = owner.read(app);
+            let Some(right_panel::Surface::File(id)) = this.surface() else {
+                panic!("no file tab");
+            };
+            let workdir = &this.open.as_ref().unwrap().workdir;
+            let tab = &this.shown_tabs().unwrap().files[&id];
+            assert_eq!(workdir.join(&tab.path), file);
+        });
+    }
 
     #[gpui_kit::test]
     fn a_chat_file_link_opens_a_dialog_and_leaves_the_panel(cx: &mut gpui_kit::TestAppContext) {
