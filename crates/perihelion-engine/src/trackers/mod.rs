@@ -4,20 +4,23 @@
 //! call it off the UI thread.
 
 mod adf;
-mod http;
+mod create;
+pub(crate) mod http;
 mod jira;
 mod linear;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use perihelion_core::{ProjectId, Thread, ThreadId};
-use perihelion_git::{IssueComment, IssueState};
+use perihelion_git::{IssueChoices, IssueComment, IssueState, NewIssue};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+
+pub use create::CreatedIssue;
 
 use crate::ci_fix::work_prompt;
 use crate::engine::Engine;

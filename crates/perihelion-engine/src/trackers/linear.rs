@@ -1,10 +1,10 @@
 //! Linear's GraphQL API with a personal API key. A scope is a team key (`ENG`), an
 //! issue key its identifier (`ENG-123`), and a state one of the team's workflow states.
 
-use perihelion_git::{IssueComment, IssueState, ItemRef};
+use perihelion_git::{IssueChoices, IssueComment, IssueState, ItemRef, NewIssue, Person};
 use serde_json::{Value, json};
 
-use super::http::{Auth, send};
+use super::http::{Auth, Refused, request, send};
 use super::{
     TrackerAction, TrackerIssue, TrackerIssueDetail, TrackerKind, TrackerScope, TrackerState, Who,
     text,
@@ -30,6 +30,113 @@ fn call(key: &str, query: &str, variables: Value) -> Result<Value, String> {
     match reply["data"].take() {
         Value::Null => Err("Linear returned a reply Perihelion couldn't read.".to_owned()),
         data => Ok(data),
+    }
+}
+
+/// A team's id with the labels (the workspace's too) and members it offers.
+struct Team {
+    id: String,
+    labels: Vec<(String, String)>,
+    members: Vec<Value>,
+}
+
+fn team(key: &str, team: &str) -> Result<Team, String> {
+    let data = call(
+        key,
+        "query($key: String!) { teams(first: 1, filter: { key: { eq: $key } }) { nodes { id \
+         labels(first: 250) { nodes { id name } } \
+         members(first: 250) { nodes { id displayName email } } } } \
+         issueLabels(first: 250, filter: { team: { null: true } }) { nodes { id name } } }",
+        json!({ "key": team }),
+    )?;
+    let found = nodes(&data["teams"])
+        .next()
+        .ok_or_else(|| format!("No Linear team has the key {team}."))?;
+    Ok(Team {
+        id: text(found, "id"),
+        labels: nodes(&found["labels"])
+            .chain(nodes(&data["issueLabels"]))
+            .map(|label| (text(label, "id"), text(label, "name")))
+            .collect(),
+        members: nodes(&found["members"]).cloned().collect(),
+    })
+}
+
+pub(super) fn choices(key: &str, scope: &str) -> Result<IssueChoices, String> {
+    let team = team(key, scope)?;
+    Ok(IssueChoices {
+        labels: team.labels.into_iter().map(|(_, name)| name).collect(),
+        people: team
+            .members
+            .iter()
+            .map(|who| Person {
+                id: text(who, "id"),
+                name: text(who, "displayName"),
+            })
+            .collect(),
+    })
+}
+
+/// The mutation's variables, or why nothing can be filed.
+fn new_issue(team: &Team, issue: &NewIssue) -> Result<Value, String> {
+    let labels = issue
+        .labels
+        .iter()
+        .map(|name| {
+            let name = name.trim();
+            team.labels
+                .iter()
+                .find(|(_, each)| each.eq_ignore_ascii_case(name))
+                .map(|(id, _)| id.clone())
+                .ok_or_else(|| format!("Linear has no label named \"{name}\" for this team."))
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    let mut input = json!({ "teamId": team.id, "title": issue.title,
+        "description": issue.body, "labelIds": labels });
+    match issue.assignees.as_slice() {
+        [] => {}
+        [named] => {
+            let member = team
+                .members
+                .iter()
+                .find(|who| {
+                    who["id"] == named.as_str()
+                        || ["email", "displayName"]
+                            .iter()
+                            .any(|field| text(who, field).eq_ignore_ascii_case(named))
+                })
+                .ok_or_else(|| format!("\"{named}\" is not a member of this Linear team."))?;
+            input["assigneeId"] = member["id"].clone();
+        }
+        _ => return Err("A Linear issue has one assignee at most.".to_owned()),
+    }
+    Ok(json!({ "input": input }))
+}
+
+/// The key and address of the filed issue.
+pub(super) fn create(
+    key: &str,
+    scope: &str,
+    issue: &NewIssue,
+) -> Result<(String, String), Refused> {
+    let variables = new_issue(&team(key, scope)?, issue)?;
+    let body = json!({
+        "query": "mutation($input: IssueCreateInput!) { issueCreate(input: $input) { success issue { identifier url } } }",
+        "variables": variables,
+    });
+    let reply = request("Linear", "POST", ENDPOINT, &Auth::Key(key), Some(&body))?;
+    let made = &reply["data"]["issueCreate"];
+    let issue = &made["issue"];
+    match (made["success"] == true, text(issue, "identifier")) {
+        (true, key) if !key.is_empty() => Ok((key, text(issue, "url"))),
+        // A plain "no" files nothing; an answer without the issue says nothing either way.
+        _ if made["success"] == false => Err(Refused {
+            status: 200,
+            message: "Linear did not file the issue.".to_owned(),
+        }),
+        _ => Err("Linear returned a reply Perihelion couldn't read."
+            .to_owned()
+            .into()),
     }
 }
 

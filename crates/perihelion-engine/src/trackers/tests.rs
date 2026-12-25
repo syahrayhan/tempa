@@ -15,7 +15,7 @@ const KEY: &str = "lin_api_very-secret-key";
 
 /// Answers each request with the next of `replies` as `(status line, extra header,
 /// body)`, points this thread's requests at it and keeps what it was sent.
-fn fake(replies: Vec<(&'static str, String, String)>) -> Arc<Mutex<Vec<String>>> {
+pub(crate) fn fake(replies: Vec<(&'static str, String, String)>) -> Arc<Mutex<Vec<String>>> {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
     super::http::FAKE.set(Some(url));
@@ -57,11 +57,11 @@ fn fake(replies: Vec<(&'static str, String, String)>) -> Arc<Mutex<Vec<String>>>
     seen
 }
 
-fn ok(body: serde_json::Value) -> (&'static str, String, String) {
+pub(crate) fn ok(body: serde_json::Value) -> (&'static str, String, String) {
     ("200 OK", String::new(), body.to_string())
 }
 
-fn viewer(user: &str) -> (&'static str, String, String) {
+pub(crate) fn viewer(user: &str) -> (&'static str, String, String) {
     ok(json!({"data":{
         "viewer":{"id":user,"name":"Kim Doe","displayName":"kim"},
         "organization":{"urlKey":"acme"}}}))

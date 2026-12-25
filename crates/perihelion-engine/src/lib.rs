@@ -158,7 +158,7 @@ pub use text_generation::guide::{
     GuideTarget, ReviewGuide,
 };
 pub use trackers::{
-    TrackerAccount, TrackerAction, TrackerBinding, TrackerCredential, TrackerIssue,
+    CreatedIssue, TrackerAccount, TrackerAction, TrackerBinding, TrackerCredential, TrackerIssue,
     TrackerIssueDetail, TrackerKind, TrackerScope, TrackerState, jira_host, tracker_url_key,
 };
 

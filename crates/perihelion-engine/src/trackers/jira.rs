@@ -1,7 +1,7 @@
 //! Jira Cloud's REST API (v3) with an account email and API token. A scope is a
 //! project key, and a state change one of the transitions the workflow offers.
 
-use perihelion_git::{IssueComment, IssueState};
+use perihelion_git::{IssueChoices, IssueComment, IssueState, NewIssue, Person};
 use serde_json::{Value, json};
 
 use super::adf;
@@ -76,6 +76,122 @@ pub(super) fn projects(site: &Site<'_>) -> Result<Vec<TrackerScope>, String> {
         }
     }
     Ok(projects)
+}
+
+/// Who the project assigns issues to, at most 100 matching `query`.
+fn assignable(site: &Site<'_>, project: &str, query: &str) -> Result<Vec<Value>, String> {
+    let query = match query {
+        "" => String::new(),
+        query => format!("&query={}", encode(query)),
+    };
+    let users = site.get(&format!(
+        "/rest/api/3/user/assignable/search?project={project}&maxResults={PAGE}{query}"
+    ))?;
+    Ok(users.as_array().cloned().unwrap_or_default())
+}
+
+/// Percent-encodes `text` for a query value.
+fn encode(text: &str) -> String {
+    text.bytes()
+        .map(|byte| match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' => {
+                char::from(byte).to_string()
+            }
+            other => format!("%{other:02X}"),
+        })
+        .collect()
+}
+
+pub(super) fn choices(site: &Site<'_>, project: &str) -> Result<IssueChoices, String> {
+    let labels = site.get("/rest/api/3/label?maxResults=1000")?;
+    Ok(IssueChoices {
+        labels: items(&labels, "values")
+            .filter_map(Value::as_str)
+            .map(str::to_owned)
+            .collect(),
+        people: assignable(site, project, "")?
+            .iter()
+            .map(|who| Person {
+                id: text(who, "accountId"),
+                name: text(who, "displayName"),
+            })
+            .collect(),
+    })
+}
+
+/// The account `named` by id, email or display name among those `project` assigns.
+fn account_id(site: &Site<'_>, project: &str, named: &str) -> Result<String, String> {
+    let is = |who: &Value| {
+        who["accountId"] == named
+            || ["displayName", "emailAddress"]
+                .iter()
+                .any(|field| text(who, field).eq_ignore_ascii_case(named))
+    };
+    let mut users = assignable(site, project, "")?;
+    // Jira pages this list, so the first page never proves someone is missing.
+    if !users.iter().any(is) {
+        users = assignable(site, project, named)?;
+    }
+    users
+        .iter()
+        .find(|who| is(who))
+        .map(|who| text(who, "accountId"))
+        .ok_or_else(|| format!("\"{named}\" cannot be assigned issues in this Jira project."))
+}
+
+/// The key and address of the filed issue.
+pub(super) fn create(
+    site: &Site<'_>,
+    project: &str,
+    issue: &NewIssue,
+) -> Result<(String, String), Refused> {
+    let labels: Vec<&str> = issue.labels.iter().map(|label| label.trim()).collect();
+    if let Some(label) = labels.iter().find(|l| l.contains(char::is_whitespace)) {
+        return Err(format!("A Jira label has no spaces: \"{label}\".").into());
+    }
+    if issue.assignees.len() > 1 {
+        return Err("A Jira issue has one assignee at most.".to_owned().into());
+    }
+    let types = site.get(&format!(
+        "/rest/api/3/issue/createmeta/{project}/issuetypes"
+    ))?;
+    let types: Vec<&Value> = items(&types, "issueTypes").collect();
+    // Jira files nothing without a type; a Task is the one nearly every project has.
+    let kind = types
+        .iter()
+        .find(|kind| kind["name"] == "Task")
+        .or_else(|| types.iter().find(|kind| kind["subtask"] != true))
+        .ok_or_else(|| {
+            format!("Jira project {project} has no issue type this account can create.")
+        })?;
+    let mut fields = json!({
+        "project": { "key": project },
+        "issuetype": { "id": kind["id"] },
+        "summary": issue.title,
+    });
+    if !issue.body.trim().is_empty() {
+        fields["description"] = adf::from_markdown(&issue.body);
+    }
+    if !labels.is_empty() {
+        fields["labels"] = json!(labels);
+    }
+    if let Some(named) = issue.assignees.first() {
+        fields["assignee"] = json!({ "accountId": account_id(site, project, named)? });
+    }
+    let made = site.request(
+        "POST",
+        "/rest/api/3/issue",
+        Some(&json!({ "fields": fields })),
+    )?;
+    match text(&made, "key") {
+        key if !key.is_empty() => {
+            let url = format!("https://{}/browse/{key}", site.site);
+            Ok((key, url))
+        }
+        _ => Err("Jira returned a reply Perihelion couldn't read."
+            .to_owned()
+            .into()),
+    }
 }
 
 fn issue_from(site: &str, account: &str, value: &Value) -> TrackerIssue {

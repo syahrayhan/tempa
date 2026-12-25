@@ -359,26 +359,138 @@ pub fn change_issue(dir: &Path, repo: &RepoId, number: u64, action: &IssueAction
     Ok(())
 }
 
-/// Files an issue and returns it.
-pub fn create_issue(
-    dir: &Path,
-    repo: &RepoId,
-    title: &str,
-    body: &str,
-    labels: &[String],
-) -> Result<IssueInfo> {
-    if title.trim().is_empty() {
-        return Err(Error::InvalidInput("empty title".to_string()));
+/// An issue to file.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct NewIssue {
+    pub title: String,
+    pub body: String,
+    pub labels: Vec<String>,
+    /// Who it is assigned to: an id from [`IssueChoices`], or a name the host knows.
+    pub assignees: Vec<String>,
+}
+
+impl NewIssue {
+    /// Refuses, before anything is sent, what a host's own form would not take.
+    pub fn check(&self) -> Result<()> {
+        let fail = |why: &str| Err(Error::InvalidInput(why.to_owned()));
+        if self.title.trim().is_empty() {
+            return fail("empty title");
+        }
+        if self.title.chars().count() > 1024 {
+            return fail("the title is longer than 1024 characters");
+        }
+        if self.body.chars().count() > 65_536 {
+            return fail("the text is longer than 65536 characters");
+        }
+        if self.labels.len() > 50 || self.assignees.len() > 25 {
+            return fail("too many labels or assignees");
+        }
+        Ok(())
     }
+}
+
+/// Someone an issue can be assigned to.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Person {
+    pub id: String,
+    pub name: String,
+}
+
+/// What a repository, team or project offers for an issue.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct IssueChoices {
+    pub labels: Vec<String>,
+    pub people: Vec<Person>,
+}
+
+fn list_api(dir: &Path, repo: &RepoId, path: &str) -> Result<Vec<Value>> {
+    let program = if repo.host == PrHost::GitHub {
+        "gh"
+    } else {
+        "glab"
+    };
+    let args = ["api", "--hostname", &repo.domain, path].map(str::to_string);
+    let out = run_cli(dir, program, &args)?
+        .ok_or_else(|| Error::InvalidInput(format!("`{program}` CLI not found on PATH")))?;
+    if out.code != Some(0) {
+        return Err(cli_failed(program, "api", &out));
+    }
+    json_array(&out.stdout)
+}
+
+/// The people of `repo` as the host's lists name them: a GitHub login, or a GitLab
+/// username with its numeric id.
+fn members(dir: &Path, repo: &RepoId) -> Result<Vec<Value>> {
+    let path = if repo.host == PrHost::GitHub {
+        format!("repos/{}/assignees?per_page=100", repo.path)
+    } else {
+        format!("projects/{}/members/all?per_page=100", encode(&repo.path))
+    };
+    list_api(dir, repo, &path)
+}
+
+/// The labels and people of `repo`.
+pub fn issue_choices(dir: &Path, repo: &RepoId) -> Result<IssueChoices> {
+    let dir = &absolute(dir)?;
+    let github = repo.host == PrHost::GitHub;
+    let labels = if github {
+        format!("repos/{}/labels?per_page=100", repo.path)
+    } else {
+        format!("projects/{}/labels?per_page=100", encode(&repo.path))
+    };
+    let labels = list_api(dir, repo, &labels)?;
+    let login = if github { "login" } else { "username" };
+    Ok(IssueChoices {
+        labels: labels.iter().map(|label| text(label, "name")).collect(),
+        people: members(dir, repo)?
+            .iter()
+            .map(|who| Person {
+                id: text(who, login),
+                name: text(who, login),
+            })
+            .filter(|who| !who.id.is_empty())
+            .collect(),
+    })
+}
+
+/// GitLab takes assignees by number.
+fn gitlab_ids(dir: &Path, repo: &RepoId, names: &[String]) -> Result<Vec<u64>> {
+    if names.is_empty() {
+        return Ok(Vec::new());
+    }
+    let members = members(dir, repo)?;
+    names
+        .iter()
+        .map(|name| {
+            members
+                .iter()
+                .find(|who| text(who, "username").eq_ignore_ascii_case(name))
+                .and_then(|who| who["id"].as_u64())
+                .ok_or_else(|| {
+                    Error::InvalidInput(format!("`{name}` is not a member of this project"))
+                })
+        })
+        .collect()
+}
+
+/// Files an issue and returns it. Never retried: after [`Error::unsure`] it may be filed.
+pub fn create_issue(dir: &Path, repo: &RepoId, issue: &NewIssue) -> Result<IssueInfo> {
+    issue.check()?;
     let dir = absolute(dir)?;
     let body = if repo.host == PrHost::GitHub {
-        json!({ "title": title, "body": body, "labels": labels })
+        json!({ "title": issue.title, "body": issue.body, "labels": issue.labels,
+                "assignees": issue.assignees })
     } else {
-        json!({ "title": title, "description": body, "labels": labels.join(",") })
+        json!({ "title": issue.title, "description": issue.body,
+                "labels": issue.labels.join(","),
+                "assignee_ids": gitlab_ids(&dir, repo, &issue.assignees)? })
     };
     let call = CliCall::api(repo, "POST", &issue_path(repo), Some(body));
     let out = run_call(&dir, &call)?;
-    issue_from_api(repo, &parse_json(&out.stdout)?)
+    // The call went out: an answer that cannot be read proves nothing.
+    parse_json(&out.stdout)
+        .and_then(|v| issue_from_api(repo, &v))
+        .map_err(|error| Error::Unsure(error.to_string()))
 }
 
 #[cfg(test)]

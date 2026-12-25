@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use crate::engine::{AgentChoice, Engine};
 use crate::error::{Error, Result};
 use crate::linked::same_server;
-use crate::mcp_server::{MCP_SERVER_NAME, is_forge_tool, is_tool};
+use crate::mcp_server::{MCP_SERVER_NAME, is_forge_tool, is_issue_tool, is_tool};
 
 const KEY: &str = "tool_approvals";
 
@@ -150,7 +150,13 @@ impl Engine {
             .ok_or_else(|| Error::not_found("thread", chat))?;
         let repository = if is_forge_tool(tool) {
             let kept = self.tool_repo(chat)?;
-            Some(kept.ok_or_else(|| Error::Invalid("this chat has no repository".into()))?)
+            // An issue tool also serves a chat whose project reads a tracker and nothing else.
+            let tracked =
+                is_issue_tool(tool) && self.tracker_binding(&thread.project_id)?.is_some();
+            if kept.is_none() && !tracked {
+                return Err(Error::Invalid("this chat has no repository".into()));
+            }
+            kept
         } else {
             None
         };

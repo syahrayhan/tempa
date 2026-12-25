@@ -74,9 +74,9 @@ pub use error::{Error, Result};
 pub use feedback::{FeedbackItem, FeedbackKind, parse_github_feedback, pr_feedback};
 pub use git::{cancellable, ignored_paths, is_git_available, is_ignored, run_with_input};
 pub use issues::{
-    IssueAction, IssueComment, IssueDetail, IssueInfo, IssueState, change_issue, create_issue,
-    issue_detail, list_issues, list_issues_in, list_open_issues, parse_github_issue_list,
-    parse_gitlab_issue_list,
+    IssueAction, IssueChoices, IssueComment, IssueDetail, IssueInfo, IssueState, NewIssue, Person,
+    change_issue, create_issue, issue_choices, issue_detail, list_issues, list_issues_in,
+    list_open_issues, parse_github_issue_list, parse_gitlab_issue_list,
 };
 pub use items::{
     ItemRef, alias_refusal, origin_alias_refusal, origin_repo, page_repo, parse_commit_url,

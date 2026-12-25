@@ -7,13 +7,15 @@ use std::path::{Path, PathBuf};
 
 use perihelion_core::ThreadId;
 use perihelion_git::{
-    CheckStatus, DraftComment, IssueAction, IssueState, ItemRef, MergeMethod, PrAction, PrCheck,
-    PrDetail, PrState, RepoId, ReviewSubmission, Verdict,
+    CheckStatus, DraftComment, ItemRef, MergeMethod, PrAction, PrCheck, PrDetail, PrState, RepoId,
+    ReviewSubmission, Verdict,
 };
 use serde_json::{Value, json};
 
 use crate::engine::{Engine, is_git_repo};
 use crate::text_generation::guide::{GUIDES_OFF, GuideRun};
+
+mod issues;
 
 /// Characters of one answer.
 const ANSWER_CHARS: usize = 60_000;
@@ -88,6 +90,26 @@ pub(super) fn origin(
     Ok((dir, repo))
 }
 
+/// The tools for a chat whose project reads a tracker but whose folder has no forge remote.
+pub(super) fn issue_tools() -> Vec<Value> {
+    let mut tools = tools();
+    tools.retain(|tool| {
+        tool["name"]
+            .as_str()
+            .is_some_and(|name| issues::TOOLS.contains(&name))
+    });
+    tools
+}
+
+pub(crate) fn is_issue_tool(name: &str) -> bool {
+    issues::TOOLS.contains(&name)
+}
+
+/// Whether the calling chat's project reads a Linear team or Jira project.
+pub(super) fn tracks(engine: &Engine, caller: Option<&ThreadId>) -> bool {
+    issues::tracked(engine, caller).is_some()
+}
+
 pub(super) fn tools() -> Vec<Value> {
     let text = json!({"type": "string"});
     let number = json!({"type": "integer", "minimum": 1, "description": "Default: the pull request of this chat's branch."});
@@ -114,8 +136,8 @@ pub(super) fn tools() -> Vec<Value> {
         properties
     };
     let issue = |extra: Value| {
-        let mut properties =
-            json!({"url": text, "key": {"type": "string", "description": "The issue's number."}});
+        let mut properties = json!({"url": text, "key": {"type": "string",
+            "description": "The issue's key, such as 12 or ENG-12."}});
         if let (Some(all), Some(extra)) = (properties.as_object_mut(), extra.as_object()) {
             all.extend(extra.clone());
         }
@@ -196,36 +218,48 @@ pub(super) fn tools() -> Vec<Value> {
         ),
         tool(
             "list_issues",
-            "List issues of this chat's repository, newest first.",
+            "List issues of this chat's repository and of the Linear teams or Jira projects of its \
+             project, newest first.",
             json!({
-                "state": {"type": "string", "enum": ["open", "closed", "all"]},
-                "query": text,
+                "state": {"type": "string", "enum": ["open", "closed", "all"], "description": "Defaults to open."},
+                "query": {"type": "string", "maxLength": 200, "description": "Free text the tracker matches itself."},
                 "limit": {"type": "integer", "minimum": 1, "maximum": 100},
             }),
             &[],
         ),
         tool(
             "read_issue",
-            "Read an issue with its comments. Pass its url, or its key.",
+            "Read an issue: body, state, labels and recent comments. Pass its url, or its key.",
             issue(json!({})),
             &[],
         ),
         tool(
             "create_issue",
-            "File an issue in this chat's repository.",
-            json!({"title": text, "body": text, "labels": names}),
+            "File an issue in the project's tracker.",
+            json!({
+                "scope": {"type": "string", "description": "A bound team or project, such as OPS, or the repository. Defaults to the first bound team or project, else the repository."},
+                "title": {"type": "string", "maxLength": 1024},
+                "body": {"type": "string", "maxLength": 65536},
+                "labels": {"type": "array", "items": {"type": "string"}, "maxItems": 50},
+                "assignees": {"type": "array", "items": {"type": "string"}, "maxItems": 25},
+            }),
             &["title"],
         ),
         tool(
             "comment_on_issue",
-            "Post a comment on an issue.",
-            issue(json!({"body": text})),
+            "Post a comment on an issue. On a Jira Service Management issue it is an internal note the customer never sees unless audience is public. Never resend a refused internal note as public.",
+            issue(json!({
+                "body": {"type": "string", "maxLength": 65536},
+                "audience": {"type": "string", "enum": ["internal", "public"], "description": "Defaults to internal. public replies to the customer; set it only when the user asked to reply to them."},
+            })),
             &["body"],
         ),
         tool(
             "set_issue_state",
-            "Close or reopen an issue.",
-            issue(json!({"state": {"type": "string", "enum": ["open", "closed"]}})),
+            "Move an issue to one of its states. read_issue lists them under states.",
+            issue(
+                json!({"state": {"type": "string", "description": "A state name from read_issue's states."}}),
+            ),
             &["state"],
         ),
         tool(
@@ -342,6 +376,9 @@ pub(super) fn call(
         return Err(refusal);
     }
     let args = Args(args);
+    if issues::TOOLS.contains(&name) {
+        return issues::call(engine, cwd, caller, name, &args);
+    }
     let (dir, repo) = repository(engine, cwd, caller)?;
     if let Some(named) = args.text("repository")
         && !named.eq_ignore_ascii_case(&repo.path)
@@ -349,65 +386,6 @@ pub(super) fn call(
         return Err(format!("These tools act on {} only.", repo.path));
     }
     match name {
-        "list_issues" => {
-            let state = match args.text("state").as_deref() {
-                Some("closed") => IssueState::Closed,
-                Some("all") => IssueState::All,
-                _ => IssueState::Open,
-            };
-            let query = args.text("query").unwrap_or_default();
-            let issues = perihelion_git::list_issues_in(&dir, &repo, state, &query, args.limit(30))
-                .map_err(shown)?;
-            let issues: Vec<Value> = issues
-                .iter()
-                .map(|i| json!({"number": i.number, "title": i.title, "url": i.url, "labels": i.labels}))
-                .collect();
-            Ok(answer(&json!({ "issues": issues })))
-        }
-        "read_issue" => {
-            let number = issue_number(&args, &repo)?;
-            let detail = perihelion_git::issue_detail(&dir, &repo, number).map_err(shown)?;
-            let comments: Vec<Value> = detail
-                .comments
-                .iter()
-                .map(|c| json!({"author": c.author, "body": c.body, "createdAt": c.at}))
-                .collect();
-            Ok(answer(&json!({
-                "number": number, "title": detail.info.title, "url": detail.info.url,
-                "state": if detail.closed { "closed" } else { "open" },
-                "author": detail.author, "labels": detail.info.labels,
-                "body": detail.info.body, "comments": comments,
-            })))
-        }
-        "create_issue" => {
-            let body = args.text("body").unwrap_or_default();
-            let issue = perihelion_git::create_issue(
-                &dir,
-                &repo,
-                &args.need("title")?,
-                &body,
-                &args.list("labels"),
-            )
-            .map_err(shown)?;
-            if let Some(caller) = caller {
-                engine.auto_link(caller, &issue.url, &issue.title);
-            }
-            Ok(answer(&json!({"number": issue.number, "url": issue.url})))
-        }
-        "comment_on_issue" | "set_issue_state" => {
-            let number = issue_number(&args, &repo)?;
-            let action = if name == "comment_on_issue" {
-                IssueAction::Comment(args.need("body")?)
-            } else {
-                match args.need("state")?.as_str() {
-                    "open" => IssueAction::Reopen,
-                    "closed" => IssueAction::Close,
-                    _ => return Err("state is open or closed".into()),
-                }
-            };
-            perihelion_git::change_issue(&dir, &repo, number, &action).map_err(shown)?;
-            Ok(format!("Done on issue #{number} of {}.", repo.path))
-        }
         "write_pull_request_guides" => write_guides(engine, caller, &dir, &repo, &args),
         "read_pull_request_guide" => read_guide(engine, &dir, &repo, &args),
         "pull_request_create" => create(engine, caller, &dir, &repo, &args),
