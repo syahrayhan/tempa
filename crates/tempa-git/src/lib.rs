@@ -62,7 +62,7 @@ pub use commit::{
 };
 pub use error::{Error, Result};
 pub use feedback::{FeedbackItem, FeedbackKind, parse_github_feedback, pr_feedback};
-pub use git::{cancellable, is_git_available, is_ignored, run_with_input};
+pub use git::{cancellable, ignored_paths, is_git_available, is_ignored, run_with_input};
 pub use issues::{IssueInfo, list_open_issues, parse_github_issue_list, parse_gitlab_issue_list};
 pub use log::{COMMIT_LIMIT, CommitInfo, branch_commits, commit_diff};
 pub use patch::{DiffLine, DiffLineKind, FilePatch, Hunk, parse_patch, revert_hunk};

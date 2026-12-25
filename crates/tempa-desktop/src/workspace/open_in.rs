@@ -6,7 +6,7 @@ use std::sync::OnceLock;
 
 /// An editor Tempa knows how to start on a folder.
 #[derive(Debug, PartialEq)]
-pub(super) struct Editor {
+pub(crate) struct Editor {
     pub label: &'static str,
     /// Its macOS app bundle, without `.app`.
     app: &'static str,
@@ -80,13 +80,13 @@ type Installed = Vec<(&'static Editor, PathBuf)>;
 static INSTALLED: OnceLock<Installed> = OnceLock::new();
 
 /// The editors on this computer, none until [`find_installed`] ran.
-pub(super) fn installed() -> &'static [(&'static Editor, PathBuf)] {
+pub(crate) fn installed() -> &'static [(&'static Editor, PathBuf)] {
     INSTALLED.get().map_or(&[], Vec::as_slice)
 }
 
 /// Looks the editors up once per run. Reads the disk, so call it off the UI
 /// thread.
-pub(super) fn find_installed() {
+pub(crate) fn find_installed() {
     INSTALLED.get_or_init(|| {
         let dirs = search_dirs();
         EDITORS
@@ -98,7 +98,7 @@ pub(super) fn find_installed() {
 
 /// Starts the editor at `path` on `folder` and waits for the launcher, so call
 /// it off the UI thread.
-pub(super) fn open(path: &Path, folder: &Path) -> std::io::Result<()> {
+pub(crate) fn open(path: &Path, folder: &Path) -> std::io::Result<()> {
     let status = if cfg!(target_os = "macos") {
         Command::new("open")
             .arg("-a")
