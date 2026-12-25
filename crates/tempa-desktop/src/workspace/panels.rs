@@ -210,7 +210,7 @@ impl Workspace {
             .last_quit_press
             .is_some_and(|at| at.elapsed() <= QUIT_CONFIRM);
         if self.settings.quit_shortcut == QuitShortcut::Direct || confirmed {
-            cx.quit();
+            self.quit_when_safe(cx);
             return;
         }
         self.last_quit_press = Some(std::time::Instant::now());
@@ -655,12 +655,7 @@ impl Workspace {
         if self.settings.keybindings != settings.keybindings {
             crate::keybindings::install(&settings.keybindings, cx);
         }
-        // An open chat keeps its own mode; Settings only sets new chats'.
-        self.runtime_mode = match &self.open {
-            Some(open) => self.engine.chat_runtime_mode(&open.thread.id),
-            None => settings.runtime_mode,
-        };
-        self.interaction_mode = settings.interaction_mode;
+        let plan_changed = self.settings.interaction_mode != settings.interaction_mode;
         let enter_sends = settings.send_shortcut == SendShortcut::Enter;
         self.composer
             .update(cx, |state, cx| state.set_submit_on_enter(enter_sends, cx));
@@ -678,6 +673,12 @@ impl Workspace {
             review.update(cx, |review, cx| review.set_git_actions(shown, cx));
         }
         self.provider_env_changed(cx);
+        // An open chat keeps its own permissions; Settings only sets new chats'.
+        self.show_chat_modes();
+        if plan_changed {
+            self.interaction_mode = self.settings.interaction_mode;
+            self.push_mode_to_live();
+        }
         if tempa_engine::Background::of(&self.settings).git_fetch_secs != fetched_every {
             self.start_auto_fetch(true, cx);
         }

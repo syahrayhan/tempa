@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 /// Logs every request. The word in `<log>.how` says how it treats plan mode:
 /// `confirm` or `refuse` a switch, stay `silent` about it, or offer `noplan`. A `mute`
 /// one never starts a session.
-const AGENT: &str = r#"while IFS= read -r line; do
+pub(super) const AGENT: &str = r#"while IFS= read -r line; do
 printf '%s\n' "$line" >> "$0"
 how=$(cat "$0.how")
 id=${line#*\"id\":}; id=${id%%[!0-9]*}
@@ -18,29 +18,44 @@ modes='{"currentModeId":"default","availableModes":[{"id":"default","name":"Defa
 reply() { printf '{"jsonrpc":"2.0","id":%s,%s}\n' "$id" "$1"; }
 case "$line" in
 *'"method":"initialize"'*) reply '"result":{"protocolVersion":1,"agentCapabilities":{"loadSession":true}}' ;;
-*'"method":"session/new"'*) [ "$how" = mute ] || reply "\"result\":{\"sessionId\":\"s1\",\"modes\":$modes}" ;;
-*'"method":"session/load"'*) reply "\"result\":{\"modes\":$modes}" ;;
+*'"method":"session/new"'*) case "$how" in
+    mute) ;;
+    nosession) reply '"error":{"code":-32603,"message":"no session"}' ;;
+    *) reply "\"result\":{\"sessionId\":\"s1\",\"modes\":$modes}" ;;
+  esac ;;
+*'"method":"session/load"'*) case "$how" in
+    nosession) reply '"error":{"code":-32603,"message":"no session"}' ;;
+    *) reply "\"result\":{\"modes\":$modes}" ;;
+  esac ;;
 *'"method":"session/set_mode"'*) case "$how" in
-    confirm) reply '"result":{}' ;;
+    confirm|later) reply '"result":{}' ;;
     refuse|stuck) reply '"error":{"code":-32603,"message":"not now"}' ;;
   esac ;;
-*'"method":"session/prompt"'*) [ "$how" = hang ] || reply '"result":{"stopReason":"end_turn"}' ;;
+*'"method":"session/prompt"'*) said=
+  case "$how" in
+    limit) said='Claude AI usage limit reached' ;;
+    soon) said='usage limit reached, try again in 20 seconds' ;;
+    later) said='usage limit reached, try again in 5 minutes' ;;
+    say) said='Done.' ;;
+  esac
+  [ -n "$said" ] && printf '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s1","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"%s"}}}}\n' "$said"
+  [ "$how" = hang ] || reply '"result":{"stopReason":"end_turn"}' ;;
 esac
 done"#;
 
-struct Fake {
-    _data: tempfile::TempDir,
-    folder: tempfile::TempDir,
+pub(super) struct Fake {
+    pub(super) _data: tempfile::TempDir,
+    pub(super) folder: tempfile::TempDir,
     log: PathBuf,
-    thread: ThreadId,
-    choice: AgentChoice,
-    key: String,
-    workspace: Entity<Workspace>,
-    frame: gpui_kit::AnyWindowHandle,
+    pub(super) thread: ThreadId,
+    pub(super) choice: AgentChoice,
+    pub(super) key: String,
+    pub(super) workspace: Entity<Workspace>,
+    pub(super) frame: gpui_kit::AnyWindowHandle,
 }
 
 impl Fake {
-    fn new(cx: &mut gpui_kit::TestAppContext) -> Self {
+    pub(super) fn new(cx: &mut gpui_kit::TestAppContext) -> Self {
         cx.executor().allow_parking();
         let data = tempfile::tempdir().unwrap();
         let folder = tempfile::tempdir().unwrap();
@@ -107,11 +122,11 @@ impl Fake {
         fake
     }
 
-    fn how(&self, how: &str) {
+    pub(super) fn how(&self, how: &str) {
         std::fs::write(self.log.with_extension("how"), how).unwrap();
     }
 
-    fn act(
+    pub(super) fn act(
         &self,
         cx: &mut gpui_kit::TestAppContext,
         f: impl FnOnce(&mut Workspace, &mut Window, &mut Context<Workspace>),
@@ -141,7 +156,7 @@ impl Fake {
         self.send(cx, TurnMessage::Typed("/deploy now".into()));
     }
 
-    fn requests(&self, method: &str) -> Vec<String> {
+    pub(super) fn requests(&self, method: &str) -> Vec<String> {
         let method = format!("\"method\":\"{method}\"");
         std::fs::read_to_string(&self.log)
             .unwrap_or_default()
@@ -151,11 +166,15 @@ impl Fake {
             .collect()
     }
 
-    fn prompts(&self) -> Vec<String> {
+    pub(super) fn prompts(&self) -> Vec<String> {
         self.requests("session/prompt")
     }
 
-    fn wait(&self, cx: &mut gpui_kit::TestAppContext, done: impl Fn(&Workspace) -> bool) {
+    pub(super) fn wait(
+        &self,
+        cx: &mut gpui_kit::TestAppContext,
+        done: impl Fn(&Workspace) -> bool,
+    ) {
         let started = Instant::now();
         loop {
             cx.run_until_parked();
@@ -167,7 +186,7 @@ impl Fake {
         }
     }
 
-    fn idle(&self, ws: &Workspace) -> bool {
+    pub(super) fn idle(&self, ws: &Workspace) -> bool {
         !ws.preparing.contains(&self.thread)
             && ws
                 .live
