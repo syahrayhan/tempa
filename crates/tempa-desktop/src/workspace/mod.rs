@@ -712,6 +712,7 @@ mod turn;
 mod undo;
 #[cfg(test)]
 mod unsaved_tests;
+mod update_button;
 mod usage_overview;
 mod usage_page;
 mod usage_prices;
@@ -1156,6 +1157,7 @@ impl Workspace {
         this.watch_window_title(window, cx);
         this.start_snooze_watch(window, cx);
         this.ensure_model_list(cx);
+        this.watch_updates(cx);
         cx.spawn(async move |this, cx| {
             cx.background_spawn(async {
                 read_local_offset();

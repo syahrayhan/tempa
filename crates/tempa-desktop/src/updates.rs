@@ -10,7 +10,7 @@ use std::{
 };
 use tempa_acp::{
     Cancel,
-    app_release::{AppRelease, is_nightly},
+    app_release::{AppRelease, Unreachable, is_nightly},
     provider_release::{ReleaseCheck, UpdateCommand, UpdateFailure, Vendor},
 };
 use tempa_engine::{Engine, UpdateTrack};
@@ -50,7 +50,7 @@ type Install = Arc<
 >;
 
 /// The releases of this build's own project, asked with its track.
-type AskApp = Arc<dyn Fn(bool) -> Result<Option<AppRelease>, ()> + Send + Sync>;
+type AskApp = Arc<dyn Fn(bool) -> Result<Option<AppRelease>, Unreachable> + Send + Sync>;
 
 /// The track followed when the user chose none: the running build's own.
 pub(crate) fn update_track(chosen: Option<UpdateTrack>) -> UpdateTrack {
@@ -82,7 +82,7 @@ impl Default for Tools {
         Self {
             inspect: Arc::new(|_| ReleaseCheck::default()),
             install: Arc::new(|_, _, _| panic!("a test installed without a fake")),
-            app: Arc::new(|_| Err(())),
+            app: Arc::new(|_| Err(Unreachable)),
         }
     }
 
@@ -384,30 +384,20 @@ impl Updates {
         }));
     }
 
-    /// Checks what the settings allow, then updates by itself what may be.
+    /// Updates by itself what the last look found, then looks again where the
+    /// settings allow. T3 Code paces its own sweep the same way.
     pub(crate) fn look(&mut self, cx: &mut Context<Self>) {
+        self.update_by_itself(now_ms(), cx);
         self.check_app(false, cx);
-        let Ok(settings) = self.engine.settings() else {
-            return;
-        };
-        if !settings.check_provider_releases {
-            return;
-        }
-        for vendor in VENDORS {
-            self.check(vendor, false, cx);
-        }
-        let checks: Vec<_> = self
-            .agents
-            .values_mut()
-            .filter_map(|agent| agent.checking.take())
-            .collect();
-        cx.spawn(async move |this, cx| {
-            for check in checks {
-                check.await;
+        if self
+            .engine
+            .settings()
+            .is_ok_and(|s| s.check_provider_releases)
+        {
+            for vendor in VENDORS {
+                self.check(vendor, false, cx);
             }
-            let _ = this.update(cx, |this, cx| this.update_by_itself(now_ms(), cx));
-        })
-        .detach();
+        }
     }
 
     fn may_update_by_itself(&self) -> bool {
@@ -577,7 +567,7 @@ pub(crate) mod tests {
         let done = Arc::new(AtomicBool::new(false));
         let installed = done.clone();
         Tools {
-            app: Arc::new(|_| Err(())),
+            app: Arc::new(|_| Err(Unreachable)),
             inspect: Arc::new(move |_| {
                 let now = if installed.load(Ordering::SeqCst) {
                     "2.0.0"
@@ -717,7 +707,7 @@ pub(crate) mod tests {
             move |nightly| {
                 asked.lock().expect("asked").push(nightly);
                 Ok(Some(AppRelease {
-                    version: "9.0.0".parse().map_err(|_| ())?,
+                    version: "9.0.0".parse().map_err(|_| Unreachable)?,
                     url: "https://github.com/o/r/releases/tag/v9.0.0".into(),
                 }))
             }

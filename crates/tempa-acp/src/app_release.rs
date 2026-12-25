@@ -62,15 +62,23 @@ fn newest(
     Some(found)
 }
 
+/// GitHub could not be asked, or did not answer with releases.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Unreachable;
+
 /// Asks GitHub. `Err` when it could not be asked, so that what is known stays.
 /// The request carries nothing about the user.
-pub fn check_app(repository: &str, current: &str, nightly: bool) -> Result<Option<AppRelease>, ()> {
-    let slug = slug(repository).ok_or(())?;
-    let current = Version::parse(current).map_err(|_| ())?;
+pub fn check_app(
+    repository: &str,
+    current: &str,
+    nightly: bool,
+) -> Result<Option<AppRelease>, Unreachable> {
+    let slug = slug(repository).ok_or(Unreachable)?;
+    let current = Version::parse(current).map_err(|_| Unreachable)?;
     let url = format!("https://api.github.com/repos/{slug}/releases?per_page=30");
-    let answer = fetch_https(&url, LIMIT).ok_or(())?;
+    let answer = fetch_https(&url, LIMIT).ok_or(Unreachable)?;
     let repository = format!("https://github.com/{slug}");
-    newest(&repository, &answer, &current, nightly).ok_or(())
+    newest(&repository, &answer, &current, nightly).ok_or(Unreachable)
 }
 
 #[cfg(test)]
