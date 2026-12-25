@@ -115,6 +115,12 @@ impl Workspace {
             .collect()
     }
 
+    /// The scope without the projects that don't count, which a pick leaves behind.
+    fn counted_scope(&self) -> Vec<ProjectId> {
+        let scoped = self.scoped_projects().into_iter();
+        scoped.map(|entry| entry.project.id.clone()).collect()
+    }
+
     pub(super) fn set_project_scope(&mut self, scope: Vec<ProjectId>, cx: &mut Context<Self>) {
         let saved = serde_json::to_string(&scope).expect("a list of ids");
         self.project_filter.scope = scope;
@@ -127,7 +133,7 @@ impl Workspace {
     }
 
     fn toggle_project_scope(&mut self, project: &ProjectId, cx: &mut Context<Self>) {
-        let mut scope = self.project_filter.scope.clone();
+        let mut scope = self.counted_scope();
         match scope.iter().position(|id| id == project) {
             Some(ix) => drop(scope.remove(ix)),
             None => scope.push(project.clone()),
@@ -152,7 +158,7 @@ impl Workspace {
             .iter()
             .any(|entry| entry.project.id == *id && !entry.meta.archived);
         let scope = if listed {
-            let mut scope = self.project_filter.scope.clone();
+            let mut scope = self.counted_scope();
             scope.push(id.clone());
             scope
         } else {
@@ -284,6 +290,13 @@ impl Workspace {
     }
 
     fn filter_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let search = self.project_filter.search.clone();
+        if search.read(cx).is_composing() {
+            return;
+        }
+        // Enter on a row's own button presses that button.
+        let on_button = !search.focus_handle(cx).is_focused(window)
+            && !self.project_filter.focus.is_focused(window);
         let mut rows = self.filter_rows(cx);
         let count = rows.len();
         let at = self.project_filter.highlight.min(count.saturating_sub(1));
@@ -295,7 +308,10 @@ impl Workspace {
                 self.project_filter
                     .scroll
                     .scroll_to_item(self.project_filter.highlight);
+                // The button that had the focus goes with the highlight.
+                search.update(cx, |state, cx| state.focus(window, cx));
             }
+            "enter" if on_button => return,
             "enter" if count > 0 => {
                 self.pick_filter_row(rows.swap_remove(at), shift, window, cx);
             }
@@ -695,6 +711,24 @@ mod tests {
             assert!(view.project_filter.open, "Shift keeps the menu open");
             assert!(!view.visible_threads().contains(&ids[0]));
         });
+
+        // Enter on the pin of the lit row pins its project and picks nothing.
+        let at = row_of(cx, &extra[0]);
+        let on_pin = (0..6).any(|_| {
+            press(cx, &["tab"]);
+            cx.update_window(window, |_, window, _| {
+                let pin = window.try_find(("project-filter-pin", at));
+                pin.is_some_and(|pin| pin.focused() == Some(true))
+            })
+            .unwrap()
+        });
+        assert!(on_pin, "Tab reaches the pin");
+        press(cx, &["enter"]);
+        owner.read_with(cx, |view, _| {
+            assert!(view.project_filter.open);
+            assert!(view.filter_entry(&extra[0]).unwrap().meta.pinned);
+        });
+        assert_eq!(scope(cx), sorted(&[&extra[0]]));
 
         // A pin moves nothing while the menu is open.
         let before = owner.read_with(cx, |view, cx| view.filter_rows(cx));
