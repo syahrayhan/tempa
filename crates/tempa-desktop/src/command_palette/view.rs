@@ -194,7 +194,7 @@ impl CommandPaletteView {
         let time = row.time.clone();
         let clicked = row.clone();
 
-        ListItem::new(("palette-row", index))
+        let item = ListItem::new(("palette-row", index))
             .px_2()
             .py_1p5()
             .rounded(cx.theme().radius_lg)
@@ -260,7 +260,12 @@ impl CommandPaletteView {
                     .when(submenu, |line| {
                         line.child(Icon::new(IconName::ChevronRight).size_4().text_color(muted))
                     }),
-            )
+            );
+        // Named after what it opens: a press on a row that changes before the
+        // release is not a click on the new one.
+        div()
+            .id(SharedString::from(format!("{index}-{:?}", row.run)))
+            .child(item)
             .into_any_element()
     }
 

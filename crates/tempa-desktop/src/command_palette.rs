@@ -729,8 +729,9 @@ mod tests {
     use super::*;
 
     use gpui_kit::{
-        InputEvent as _, IntoElement, KeyDownEvent, KeyUpEvent, Keystroke, Render, Role,
-        TestAppContext, base::Root, px, size, test::TestWindowExt as _,
+        InputEvent as _, IntoElement, KeyDownEvent, KeyUpEvent, Keystroke, MouseButton,
+        MouseDownEvent, MouseUpEvent, Render, Role, TestAppContext, base::Root, px, size,
+        test::TestWindowExt as _,
     };
     use std::{cell::RefCell, rc::Rc};
     use tempa_core::MemoryScope;
@@ -1432,6 +1433,60 @@ mod tests {
         enter(cx, window, false);
         parked(cx);
         assert!(events.borrow().is_empty(), "{:?}", events.borrow());
+    }
+
+    #[gpui_kit::test]
+    fn a_row_that_changes_under_a_pressed_mouse_is_not_clicked(cx: &mut TestAppContext) {
+        let (view, window, events, [_data, folder]) = opened(cx);
+        std::fs::write(folder.path().join("a.txt"), "needle\n").unwrap();
+        std::fs::write(folder.path().join("b.txt"), "needlex\n").unwrap();
+        searching(cx, &view, window, &folder, SearchMode::Contents);
+        let mouse = |cx: &mut TestAppContext, down: bool| {
+            cx.update_window(window, |_, window, app| {
+                window.render_frame(app);
+                let position = window.find(("palette-row", 0usize)).bounds().center();
+                let button = MouseButton::Left;
+                let event = if down {
+                    MouseDownEvent {
+                        button,
+                        position,
+                        modifiers: Default::default(),
+                        click_count: 1,
+                        first_mouse: false,
+                    }
+                    .to_platform_input()
+                } else {
+                    MouseUpEvent {
+                        button,
+                        position,
+                        modifiers: Default::default(),
+                        click_count: 1,
+                    }
+                    .to_platform_input()
+                };
+                window.dispatch_event(event, app);
+            })
+            .unwrap();
+        };
+        typed(cx, window, "needle");
+        cx.update_window(window, |_, window, app| {
+            window.render_frame(app);
+            window.input("x", app);
+        })
+        .unwrap();
+        mouse(cx, true);
+        parked(cx);
+        mouse(cx, false);
+        parked(cx);
+        assert!(events.borrow().is_empty(), "{:?}", events.borrow());
+        // A press and release on the same row still opens it.
+        mouse(cx, true);
+        mouse(cx, false);
+        parked(cx);
+        assert!(matches!(
+            events.borrow().as_slice(),
+            [PaletteEvent::OpenFile { path, .. }] if path == "b.txt"
+        ));
     }
 
     #[gpui_kit::test]

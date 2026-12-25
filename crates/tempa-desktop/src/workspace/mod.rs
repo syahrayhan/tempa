@@ -1484,10 +1484,11 @@ impl Workspace {
             self.visited_after.clear();
         }
         self.runtime_mode = self.engine.chat_runtime_mode(&view.thread.id);
+        // Or the same one in another folder.
         let other_chat = self
             .open
             .as_ref()
-            .is_none_or(|open| open.thread.id != view.thread.id);
+            .is_none_or(|open| open.thread.id != view.thread.id || open.workdir != workdir);
         self.open = Some(OpenThread {
             thread: view.thread,
             project: view.project,
@@ -1520,7 +1521,8 @@ impl Workspace {
         self.panel = Panel::Chat;
         self.review = None;
         self.pr_view = None;
-        // The palette lists the chat it was opened over, so it goes with that chat.
+        // The palette lists the chat and the folder it was opened over, so it
+        // goes with them.
         if other_chat && self.palette.take().is_some() {
             self.focus_content(window, cx);
         }

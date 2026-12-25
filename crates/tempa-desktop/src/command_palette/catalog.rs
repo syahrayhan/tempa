@@ -81,7 +81,7 @@ pub(super) enum Glyph {
     Status(ThreadStatus),
 }
 
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 pub(super) enum Run {
     Emit(PaletteEvent),
     Open(List),
