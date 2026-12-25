@@ -16,7 +16,9 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use perihelion_core::{ProjectId, Thread, ThreadId};
-use perihelion_git::{IssueChoices, IssueComment, IssueFilter, IssueState, NewIssue};
+use perihelion_git::{
+    IssueChoices, IssueComment, IssueFilter, IssueReactions, IssueState, NewIssue, Reaction,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -150,6 +152,8 @@ pub struct TrackerIssueDetail {
     pub linked_prs: Vec<(String, String)>,
     /// A Jira service desk issue: a comment is internal unless it replies to the customer.
     pub internal_notes: bool,
+    /// `None` on Jira, which has none.
+    pub reactions: Option<IssueReactions>,
 }
 
 /// A change to a tracker issue.
@@ -170,6 +174,12 @@ pub enum TrackerAction {
     },
     /// The id of a [`TrackerState`].
     SetState(String),
+    /// On the issue, or on its comment of this id (Linear).
+    React {
+        comment: Option<String>,
+        content: Reaction,
+        on: bool,
+    },
 }
 
 /// A string field, empty when absent.

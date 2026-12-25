@@ -2,7 +2,8 @@
 //! issue key its identifier (`ENG-123`), and a state one of the team's workflow states.
 
 use perihelion_git::{
-    Assignee, IssueChoices, IssueComment, IssueFilter, IssueState, ItemRef, NewIssue, Person,
+    Assignee, IssueChoices, IssueComment, IssueFilter, IssueReactions, IssueState, ItemRef,
+    NewIssue, Person, Reactable, Reaction, ReactionCount,
 };
 use serde_json::{Value, json};
 
@@ -24,6 +25,11 @@ const STATE_ORDER: [&str; 7] = [
     "canceled",
     "duplicate",
 ];
+/// Linear takes the emoji on a write and may answer with its short name.
+const SHORT_NAMES: [&str; 8] = [
+    "+1", "-1", "smile", "tada", "confused", "heart", "rocket", "eyes",
+];
+const REACTIONS: &str = "reactions { id emoji user { id } }";
 const ISSUE: &str = "identifier title url state { name type } labels { nodes { name } }";
 
 fn call(key: &str, query: &str, variables: Value) -> Result<Value, String> {
@@ -266,12 +272,116 @@ pub(super) fn detail(key: &str, account: &str, issue: &str) -> Result<TrackerIss
             "query($id: String!) {{ issue(id: $id) {{ {ISSUE} description \
              creator {{ displayName }} botActor {{ name }} \
              team {{ states(first: 100) {{ nodes {{ id name type position }} }} }} \
-             comments(first: 100) {{ nodes {{ body createdAt user {{ displayName }} botActor {{ name }} }} }} \
-             attachments(first: 50) {{ nodes {{ url title }} }} }} }}"
+             comments(first: 100) {{ nodes {{ id body createdAt user {{ displayName }} botActor {{ name }} {REACTIONS} }} }} \
+             attachments(first: 50) {{ nodes {{ url title }} }} {REACTIONS} }} viewer {{ id }} }}"
         ),
         json!({ "id": issue }),
     )?;
-    detail_from(account, &data["issue"])
+    let mut detail = detail_from(account, &data["issue"])?;
+    detail.reactions = Some(reactions_from(&data));
+    Ok(detail)
+}
+
+fn content_of(emoji: &str) -> Option<Reaction> {
+    Reaction::ALL
+        .into_iter()
+        .zip(SHORT_NAMES)
+        .find(|(content, short)| emoji == *short || emoji == content.emoji())
+        .map(|(content, _)| content)
+}
+
+fn counted(subject: &Value, viewer: &str) -> Reactable {
+    let mut reactions: Vec<ReactionCount> = Vec::new();
+    for each in subject["reactions"].as_array().into_iter().flatten() {
+        let Some(content) = content_of(&text(each, "emoji")) else {
+            continue;
+        };
+        let mine = !viewer.is_empty() && each["user"]["id"] == viewer;
+        match reactions.iter_mut().find(|held| held.content == content) {
+            Some(held) => {
+                held.count += 1;
+                held.mine |= mine;
+            }
+            None => reactions.push(ReactionCount {
+                content,
+                count: 1,
+                mine,
+            }),
+        }
+    }
+    Reactable {
+        id: text(subject, "id"),
+        reactions,
+    }
+}
+
+fn reactions_from(data: &Value) -> IssueReactions {
+    let viewer = text(&data["viewer"], "id");
+    let issue = &data["issue"];
+    IssueReactions {
+        issue: counted(issue, &viewer),
+        comments: nodes(&issue["comments"])
+            .map(|comment| (text(comment, "id"), counted(comment, &viewer)))
+            .collect(),
+    }
+}
+
+/// Adds or removes the key owner's reaction. The comment is looked for on the issue, so
+/// no other issue's is touched.
+fn react(
+    key: &str,
+    issue: &str,
+    comment: Option<&str>,
+    content: Reaction,
+    on: bool,
+) -> Result<(), String> {
+    let data = call(
+        key,
+        &format!(
+            "query($id: String!) {{ issue(id: $id) {{ id {REACTIONS} \
+             comments(first: 100) {{ nodes {{ id {REACTIONS} }} }} }} viewer {{ id }} }}"
+        ),
+        json!({ "id": issue }),
+    )?;
+    let (subject, field) = match comment {
+        None => (&data["issue"], "issueId"),
+        Some(wanted) => (
+            nodes(&data["issue"]["comments"])
+                .find(|each| each["id"] == wanted)
+                .ok_or("That comment is not on this issue.")?,
+            "commentId",
+        ),
+    };
+    let viewer = &data["viewer"]["id"];
+    let mine = subject["reactions"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|each| {
+            each["user"]["id"] == *viewer && content_of(&text(each, "emoji")) == Some(content)
+        });
+    match (on, mine) {
+        (true, None) => {
+            let mut input = json!({ "emoji": content.emoji() });
+            input[field] = subject["id"].clone();
+            let data = call(
+                key,
+                "mutation($input: ReactionCreateInput!) { reactionCreate(input: $input) { success } }",
+                json!({ "input": input }),
+            )?;
+            applied(&data, "reactionCreate")
+        }
+        (false, Some(mine)) => {
+            let data = call(
+                key,
+                "mutation($id: String!) { reactionDelete(id: $id) { success } }",
+                json!({ "id": mine["id"] }),
+            )?;
+            applied(&data, "reactionDelete")
+        }
+        // Already as asked.
+        _ => Ok(()),
+    }
 }
 
 fn author(value: &Value, user: &str) -> String {
@@ -288,6 +398,7 @@ fn detail_from(account: &str, value: &Value) -> Result<TrackerIssueDetail, Strin
     }
     let mut comments: Vec<IssueComment> = nodes(&value["comments"])
         .map(|comment| IssueComment {
+            id: text(comment, "id"),
             author: author(comment, "user"),
             body: text(comment, "body"),
             at: text(comment, "createdAt"),
@@ -324,6 +435,7 @@ fn detail_from(account: &str, value: &Value) -> Result<TrackerIssueDetail, Strin
             .filter(|(_, url)| ItemRef::parse(url).is_some_and(|item| !item.issue))
             .collect(),
         internal_notes: false,
+        reactions: None,
         info,
     })
 }
@@ -380,6 +492,11 @@ pub(super) fn change(key: &str, issue: &str, action: &TrackerAction) -> Result<(
             update(Value::Object(input))
         }
         TrackerAction::SetState(state) => update(json!({ "stateId": state })),
+        TrackerAction::React {
+            comment,
+            content,
+            on,
+        } => react(key, issue, comment.as_deref(), *content, *on),
     }
 }
 

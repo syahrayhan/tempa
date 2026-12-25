@@ -21,6 +21,7 @@ mod issue_filters;
 mod list;
 mod new_issue;
 mod pickers;
+mod reactions;
 mod review;
 mod stack;
 mod summary;

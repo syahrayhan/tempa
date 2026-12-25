@@ -36,6 +36,7 @@ mod pr_diff;
 mod pr_review;
 mod pr_stack;
 mod publish;
+mod reactions;
 mod repo;
 mod safety;
 mod search;
@@ -113,6 +114,7 @@ pub use pr_stack::{
     pr_stack_places, rebase_stack,
 };
 pub use publish::{init_repository, publish_repository, scaffold_repository};
+pub use reactions::{IssueReactions, Reactable, Reaction, ReactionCount, issue_reactions};
 pub use repo::{Repo, Worktree, branch_exists, repair_worktrees};
 pub use safety::{
     WorktreeSafety, branch_holding_head, git_dir, is_removable, no_local_work,

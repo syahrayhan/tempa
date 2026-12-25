@@ -1,0 +1,370 @@
+//! Emoji reactions on an issue and its comments, on GitHub and GitLab through their
+//! GraphQL APIs.
+
+use std::collections::BTreeMap;
+use std::path::Path;
+
+use serde_json::Value;
+
+use crate::git::absolute;
+use crate::pr::{PrHost, parse_json};
+use crate::pr_actions::CliCall;
+use crate::pr_detail::{RepoId, read_cli};
+use crate::{Error, Result};
+
+/// The reactions T3 Code offers, in its order.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Reaction {
+    ThumbsUp,
+    ThumbsDown,
+    Laugh,
+    Hooray,
+    Confused,
+    Heart,
+    Rocket,
+    Eyes,
+}
+
+/// Emoji, what it is called, GitHub's content and GitLab's award name.
+const NAMES: [(Reaction, &str, &str, &str, &str); 8] = [
+    (
+        Reaction::ThumbsUp,
+        "\u{1f44d}",
+        "thumbs up",
+        "THUMBS_UP",
+        "thumbsup",
+    ),
+    (
+        Reaction::ThumbsDown,
+        "\u{1f44e}",
+        "thumbs down",
+        "THUMBS_DOWN",
+        "thumbsdown",
+    ),
+    (Reaction::Laugh, "\u{1f604}", "laugh", "LAUGH", "laughing"),
+    (Reaction::Hooray, "\u{1f389}", "hooray", "HOORAY", "tada"),
+    (
+        Reaction::Confused,
+        "\u{1f615}",
+        "confused",
+        "CONFUSED",
+        "confused",
+    ),
+    (
+        Reaction::Heart,
+        "\u{2764}\u{fe0f}",
+        "heart",
+        "HEART",
+        "heart",
+    ),
+    (Reaction::Rocket, "\u{1f680}", "rocket", "ROCKET", "rocket"),
+    (Reaction::Eyes, "\u{1f440}", "eyes", "EYES", "eyes"),
+];
+
+impl Reaction {
+    pub const ALL: [Self; 8] = [
+        Self::ThumbsUp,
+        Self::ThumbsDown,
+        Self::Laugh,
+        Self::Hooray,
+        Self::Confused,
+        Self::Heart,
+        Self::Rocket,
+        Self::Eyes,
+    ];
+
+    fn row(self) -> (Self, &'static str, &'static str, &'static str, &'static str) {
+        NAMES[self as usize]
+    }
+
+    #[must_use]
+    pub fn emoji(self) -> &'static str {
+        self.row().1
+    }
+
+    #[must_use]
+    pub fn name(self) -> &'static str {
+        self.row().2
+    }
+
+    fn github(self) -> &'static str {
+        self.row().3
+    }
+
+    fn gitlab(self) -> &'static str {
+        self.row().4
+    }
+}
+
+/// How many left one reaction, and whether the reader is one of them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ReactionCount {
+    pub content: Reaction,
+    pub count: u64,
+    pub mine: bool,
+}
+
+/// What can be reacted to: the issue or one of its comments.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Reactable {
+    /// The host's id, passed back to [`set_reaction`].
+    pub id: String,
+    pub reactions: Vec<ReactionCount>,
+}
+
+/// The reactions of an issue and of its comments, those by the comment's id.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct IssueReactions {
+    pub issue: Reactable,
+    pub comments: BTreeMap<String, Reactable>,
+}
+
+const GITHUB_READ: &str = "query($owner: String!, $name: String!, $number: Int!) { \
+    repository(owner: $owner, name: $name) { issue(number: $number) { \
+    id reactionGroups { content viewerHasReacted reactors { totalCount } } \
+    comments(first: 100) { nodes { id reactionGroups { content viewerHasReacted reactors { totalCount } } } } } } }";
+
+const GITLAB_READ: &str = "query($fullPath: ID!, $iid: String!) { currentUser { username } \
+    project(fullPath: $fullPath) { issue(iid: $iid) { id \
+    awardEmoji { nodes { name user { username } } } \
+    notes(first: 100) { nodes { id awardEmoji { nodes { name user { username } } } } } } } }";
+
+fn list(value: &Value) -> impl Iterator<Item = &Value> {
+    value["nodes"].as_array().into_iter().flatten()
+}
+
+fn text(value: &Value) -> &str {
+    value.as_str().unwrap_or_default()
+}
+
+fn github_reactable(subject: &Value) -> Reactable {
+    let groups = subject["reactionGroups"].as_array().into_iter().flatten();
+    Reactable {
+        id: text(&subject["id"]).to_owned(),
+        reactions: groups
+            .filter_map(|group| {
+                let (content, ..) = NAMES.iter().find(|row| group["content"] == row.3)?;
+                let count = group["reactors"]["totalCount"].as_u64()?;
+                (count > 0).then_some(ReactionCount {
+                    content: *content,
+                    count,
+                    mine: group["viewerHasReacted"] == true,
+                })
+            })
+            .collect(),
+    }
+}
+
+fn gitlab_reactable(subject: &Value, viewer: &str) -> Reactable {
+    let mut reactions: Vec<ReactionCount> = Vec::new();
+    for award in list(&subject["awardEmoji"]) {
+        let Some((content, ..)) = NAMES.iter().find(|row| award["name"] == row.4) else {
+            continue;
+        };
+        let mine = !viewer.is_empty() && text(&award["user"]["username"]) == viewer;
+        match reactions.iter_mut().find(|each| each.content == *content) {
+            Some(held) => {
+                held.count += 1;
+                held.mine |= mine;
+            }
+            None => reactions.push(ReactionCount {
+                content: *content,
+                count: 1,
+                mine,
+            }),
+        }
+    }
+    Reactable {
+        id: text(&subject["id"]).to_owned(),
+        reactions,
+    }
+}
+
+fn parse(host: PrHost, reply: &Value) -> Result<IssueReactions> {
+    let data = &reply["data"];
+    let github = host == PrHost::GitHub;
+    let issue = if github {
+        &data["repository"]["issue"]
+    } else {
+        &data["project"]["issue"]
+    };
+    if text(&issue["id"]).is_empty() {
+        return Err(Error::Parse("the host gave no reactions".to_owned()));
+    }
+    let viewer = text(&data["currentUser"]["username"]);
+    let reactable = |subject: &Value| match github {
+        true => github_reactable(subject),
+        false => gitlab_reactable(subject, viewer),
+    };
+    let comments = if github { "comments" } else { "notes" };
+    Ok(IssueReactions {
+        issue: reactable(issue),
+        comments: list(&issue[comments])
+            .map(|comment| {
+                let id = text(&comment["id"]);
+                // GitLab's REST notes carry the number at the end of this id.
+                let key = match github {
+                    true => id,
+                    false => id.rsplit('/').next().unwrap_or(id),
+                };
+                (key.to_owned(), reactable(comment))
+            })
+            .collect(),
+    })
+}
+
+/// The reactions of issue `number` of `repo` and of its first 100 comments.
+pub fn issue_reactions(dir: &Path, repo: &RepoId, number: u64) -> Result<IssueReactions> {
+    let dir = &absolute(dir)?;
+    let hostname = ["api", "--hostname", &repo.domain, "graphql"];
+    let (program, variables) = match repo.host {
+        PrHost::GitHub => {
+            let (owner, name) = repo.path.split_once('/').unwrap_or_default();
+            let variables = vec![
+                "-f".to_owned(),
+                format!("query={GITHUB_READ}"),
+                "-f".to_owned(),
+                format!("owner={owner}"),
+                "-f".to_owned(),
+                format!("name={name}"),
+                "-F".to_owned(),
+                format!("number={number}"),
+            ];
+            ("gh", variables)
+        }
+        PrHost::GitLab => {
+            let variables = vec![
+                "-f".to_owned(),
+                format!("query={GITLAB_READ}"),
+                "-f".to_owned(),
+                format!("fullPath={}", repo.path),
+                "-f".to_owned(),
+                format!("iid={number}"),
+            ];
+            ("glab", variables)
+        }
+        _ => return Ok(IssueReactions::default()),
+    };
+    let args: Vec<&str> = hostname
+        .into_iter()
+        .chain(variables.iter().map(String::as_str))
+        .collect();
+    let reply = parse_json(&read_cli(dir, program, &args, number)?)?;
+    parse(repo.host, &reply)
+}
+
+/// The call that adds or removes the reader's reaction on the issue or comment `id` names.
+pub(crate) fn reaction_call(
+    repo: &RepoId,
+    id: &str,
+    content: Reaction,
+    on: bool,
+) -> Result<CliCall> {
+    if id.is_empty()
+        || !id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || "_-=:/".contains(c))
+    {
+        return Err(Error::InvalidInput(
+            "unsupported reaction subject".to_owned(),
+        ));
+    }
+    let (program, query, name) = match repo.host {
+        PrHost::GitHub => {
+            let kind = if on { "addReaction" } else { "removeReaction" };
+            let query = format!(
+                "mutation($id: ID!, $content: ReactionContent!) {{ {kind}(input: {{subjectId: $id, content: $content}}) {{ reaction {{ content }} }} }}"
+            );
+            ("gh", query, format!("content={}", content.github()))
+        }
+        PrHost::GitLab => {
+            let kind = if on {
+                "awardEmojiAdd"
+            } else {
+                "awardEmojiRemove"
+            };
+            let query = format!(
+                "mutation($id: AwardableID!, $name: String!) {{ {kind}(input: {{awardableId: $id, name: $name}}) {{ errors }} }}"
+            );
+            ("glab", query, format!("name={}", content.gitlab()))
+        }
+        _ => return Err(Error::InvalidInput("this host has no reactions".to_owned())),
+    };
+    Ok(CliCall::new(
+        program,
+        &[
+            "api",
+            "--hostname",
+            &repo.domain,
+            "graphql",
+            "-f",
+            &format!("query={query}"),
+            "-f",
+            &format!("id={id}"),
+            "-f",
+            &name,
+        ],
+    ))
+}
+
+/// Why the host did not take a reaction, when it says so with a 200, as GitLab does.
+pub(crate) fn refusal(reply: &str) -> Option<String> {
+    let reply = parse_json(reply).ok()?;
+    reply["data"]
+        .as_object()
+        .and_then(|data| data.values().find_map(|v| v["errors"][0].as_str()))
+        .or_else(|| reply["errors"][0]["message"].as_str())
+        .map(str::to_owned)
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    #[test]
+    fn reactions_of_both_hosts_read_by_comment_id() {
+        let group = |content: &str, total: u64, mine: bool| json!({"content": content, "viewerHasReacted": mine, "reactors": {"totalCount": total}});
+        let github = json!({"data": {"repository": {"issue": {
+            "id": "I_1",
+            "reactionGroups": [group("HEART", 2, true), group("EYES", 0, false)],
+            "comments": {"nodes": [{"id": "IC_2", "reactionGroups": [group("ROCKET", 1, false)]}]}
+        }}}});
+        let read = parse(PrHost::GitHub, &github).unwrap();
+        let heart = ReactionCount {
+            content: Reaction::Heart,
+            count: 2,
+            mine: true,
+        };
+        assert_eq!(read.issue.reactions, [heart]);
+        assert_eq!(read.comments["IC_2"].reactions[0].content, Reaction::Rocket);
+
+        let award = |name: &str, user: &str| json!({"name": name, "user": {"username": user}});
+        let gitlab = json!({"data": {"currentUser": {"username": "me"}, "project": {"issue": {
+            "id": "gid://gitlab/Issue/1",
+            "awardEmoji": {"nodes": [award("tada", "me"), award("tada", "you"), award("moon", "me")]},
+            "notes": {"nodes": [{"id": "gid://gitlab/Note/77", "awardEmoji": {"nodes": []}}]}
+        }}}});
+        let read = parse(PrHost::GitLab, &gitlab).unwrap();
+        assert_eq!(read.issue.reactions.len(), 1);
+        assert!(read.issue.reactions[0].mine && read.issue.reactions[0].count == 2);
+        assert_eq!(read.comments["77"].id, "gid://gitlab/Note/77");
+        assert!(parse(PrHost::GitHub, &json!({})).is_err());
+        for content in Reaction::ALL {
+            assert_eq!(content.row().0, content);
+        }
+    }
+
+    #[test]
+    fn a_reaction_goes_as_its_hosts_name() {
+        let repo = crate::items::repo_of_remote("git@gitlab.com:g/p.git").unwrap();
+        let call = reaction_call(&repo, "gid://gitlab/Note/7", Reaction::Hooray, false).unwrap();
+        let (line, _) = call.parts();
+        assert!(
+            line.contains("awardEmojiRemove") && line.ends_with("-f name=tada"),
+            "{line}"
+        );
+        assert!(reaction_call(&repo, "a b", Reaction::Eyes, true).is_err());
+    }
+}

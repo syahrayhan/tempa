@@ -19,7 +19,9 @@ use gpui_kit::{
 };
 use perihelion_core::ProjectId;
 use perihelion_engine::{TrackerAction, TrackerIssue, TrackerIssueDetail};
+use perihelion_git::Reaction;
 
+use super::reactions::reaction_bar;
 use super::{PrView, PrViewEvent};
 use crate::motion::Button;
 
@@ -273,6 +275,7 @@ impl PrView {
             // What was typed stays in its box.
             pane.error = Some(error.into());
         }
+        let reacted = matches!(action, Some(TrackerAction::React { .. }));
         if done {
             match action {
                 Some(TrackerAction::Edit { title, body, .. }) => pane.saved(title, body, cx),
@@ -284,7 +287,9 @@ impl PrView {
                 _ => {}
             }
             // The list may show the old title or state.
-            self.load_issues(cx);
+            if !reacted {
+                self.load_issues(cx);
+            }
         }
         cx.notify();
     }
@@ -480,7 +485,33 @@ impl PrView {
         } else if !detail.body.trim().is_empty() {
             column = column.child(self.markdown(format!("tracker:{key}"), &detail.body, cx));
         }
+        let react = |comment: Option<String>, cx: &mut Context<Self>| {
+            let view = cx.weak_entity();
+            move |content: Reaction, on: bool, cx: &mut App| {
+                let action = TrackerAction::React {
+                    comment: comment.clone(),
+                    content,
+                    on,
+                };
+                let _ = view.update(cx, |this, cx| this.change_tracker_issue(Some(action), cx));
+            }
+        };
+        if let Some(reactions) = &detail.reactions {
+            let on_react = react(None, cx);
+            column = column.child(reaction_bar(
+                "tracker".into(),
+                &reactions.issue.reactions,
+                busy,
+                on_react,
+            ));
+        }
         for (ix, each) in detail.comments.iter().enumerate() {
+            let held = detail.reactions.as_ref();
+            let bar = held.and_then(|all| all.comments.get(&each.id)).map(|held| {
+                let on_react = react(Some(each.id.clone()), cx);
+                let id = format!("tracker-comment-{ix}").into();
+                reaction_bar(id, &held.reactions, busy, on_react)
+            });
             column = column.child(
                 v_flex()
                     .gap_1()
@@ -493,7 +524,8 @@ impl PrView {
                             .text_color(muted)
                             .child(format!("{} \u{b7} {}", each.author, each.at)),
                     )
-                    .child(self.markdown(format!("tracker:{key}:{ix}"), &each.body, cx)),
+                    .child(self.markdown(format!("tracker:{key}:{ix}"), &each.body, cx))
+                    .children(bar),
             );
         }
         let send = match (detail.internal_notes, reply_to_customer) {
@@ -735,6 +767,17 @@ mod tests {
                     }],
                     linked_prs: Vec::new(),
                     internal_notes: true,
+                    reactions: Some(perihelion_git::IssueReactions {
+                        issue: perihelion_git::Reactable {
+                            id: "i".into(),
+                            reactions: vec![perihelion_git::ReactionCount {
+                                content: perihelion_git::Reaction::Heart,
+                                count: 2,
+                                mine: true,
+                            }],
+                        },
+                        comments: Default::default(),
+                    }),
                 });
             });
             window.render_frame(app);
@@ -743,6 +786,8 @@ mod tests {
                 "tracker-audience",
                 "tracker-state",
                 "tracker-edit",
+                "react-tracker",
+                "react-tracker-heart",
             ] {
                 assert!(window.try_find(id).is_some(), "{id}");
             }
@@ -770,6 +815,7 @@ mod tests {
             states: Vec::new(),
             linked_prs: Vec::new(),
             internal_notes: false,
+            reactions: None,
         }
     }
 

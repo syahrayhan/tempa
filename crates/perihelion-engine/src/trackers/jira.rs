@@ -342,6 +342,7 @@ fn detail_from(
                 author.push_str(" (internal note)");
             }
             IssueComment {
+                id: text(comment, "id"),
                 author,
                 body: adf::to_markdown(&comment["body"]),
                 at: text(comment, "created"),
@@ -375,6 +376,7 @@ fn detail_from(
         states,
         linked_prs: Vec::new(),
         internal_notes: fields["project"]["projectTypeKey"] == "service_desk",
+        reactions: None,
         info,
     })
 }
@@ -430,6 +432,7 @@ pub(super) fn change(site: &Site<'_>, key: &str, action: &TrackerAction) -> Resu
             }
             site.call("PUT", &path, Some(&json!({ "fields": fields })))
         }
+        TrackerAction::React { .. } => return Err("Jira has no reactions.".to_owned()),
         TrackerAction::SetState(transition) => {
             let body = json!({ "transition": { "id": transition } });
             site.call("POST", &format!("{path}/transitions"), Some(&body))

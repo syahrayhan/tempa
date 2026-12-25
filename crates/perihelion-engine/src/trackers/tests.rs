@@ -534,3 +534,51 @@ fn an_edit_the_tracker_already_holds_counts_as_saved() {
     // The two reads and the account; nothing was written.
     assert_eq!(requests.lock().unwrap().len(), 3);
 }
+
+#[test]
+fn a_reaction_is_added_or_taken_back_on_this_issue_only() {
+    let f = fixture();
+    let read = ok(
+        json!({"data":{"viewer":{"id":"u1"},"issue":{"id":"i1","reactions":[],
+        "comments":{"nodes":[{"id":"c1","reactions":[
+            {"id":"r1","emoji":"heart","user":{"id":"u1"}}]}]}}}}),
+    );
+    let done = |name: &str| ok(json!({"data":{name:{"success":true}}}));
+    let requests = fake(vec![
+        viewer("u1"),
+        read.clone(),
+        done("reactionCreate"),
+        read.clone(),
+        done("reactionDelete"),
+        read,
+    ]);
+    let account = f
+        .engine
+        .connect_tracker(TrackerKind::Linear, &key_only(KEY), None)
+        .unwrap();
+    let react = |comment: Option<&str>, content, on| {
+        let action = TrackerAction::React {
+            comment: comment.map(str::to_owned),
+            content,
+            on,
+        };
+        f.engine.change_tracker_issue(&account.id, "ENG-7", &action)
+    };
+    react(None, perihelion_git::Reaction::Rocket, true).unwrap();
+    react(Some("c1"), perihelion_git::Reaction::Heart, false).unwrap();
+    let elsewhere = react(Some("other"), perihelion_git::Reaction::Heart, true);
+    assert!(
+        elsewhere
+            .unwrap_err()
+            .to_string()
+            .contains("not on this issue")
+    );
+    let requests = requests.lock().unwrap();
+    assert!(
+        requests[2].contains("\"issueId\":\"i1\""),
+        "{}",
+        requests[2]
+    );
+    assert!(requests[4].contains("\"id\":\"r1\""), "{}", requests[4]);
+    assert_eq!(requests.len(), 6);
+}

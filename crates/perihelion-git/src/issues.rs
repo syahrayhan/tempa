@@ -10,6 +10,7 @@ use crate::git::absolute;
 use crate::pr::{PrHost, cli_failed, json_array, num_field, parse_json, run_cli, str_field};
 use crate::pr_actions::{CliCall, encode, run_call};
 use crate::pr_detail::{RepoId, read_cli};
+use crate::reactions::{Reaction, reaction_call, refusal};
 use crate::{Error, Result};
 
 /// Who a listed issue is assigned to.
@@ -269,6 +270,8 @@ impl IssueState {
 /// One comment on an issue.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct IssueComment {
+    /// What [`crate::IssueReactions`] knows it by.
+    pub id: String,
     pub author: String,
     pub body: String,
     /// RFC 3339 time.
@@ -289,9 +292,18 @@ pub struct IssueDetail {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum IssueAction {
     Comment(String),
-    Edit { title: String, body: String },
+    Edit {
+        title: String,
+        body: String,
+    },
     Close,
     Reopen,
+    /// `subject` is a [`crate::Reactable`] id of this issue.
+    React {
+        subject: String,
+        content: Reaction,
+        on: bool,
+    },
 }
 
 fn issue_path(repo: &RepoId) -> String {
@@ -362,6 +374,9 @@ pub fn issue_detail(dir: &Path, repo: &RepoId, number: u64) -> Result<IssueDetai
         // GitLab lists its own "changed the title" lines as notes.
         .filter(|note| note.get("system").and_then(Value::as_bool) != Some(true))
         .map(|note| IssueComment {
+            id: note["node_id"]
+                .as_str()
+                .map_or_else(|| note["id"].to_string(), str::to_owned),
             author: name(note),
             body: text(note, "body"),
             at: text(note, "created_at"),
@@ -406,6 +421,11 @@ fn issue_call(repo: &RepoId, number: u64, action: &IssueAction) -> Result<CliCal
         IssueAction::Close => update(json!({ "state_event": "close" })),
         IssueAction::Reopen if github => update(json!({ "state": "open" })),
         IssueAction::Reopen => update(json!({ "state_event": "reopen" })),
+        IssueAction::React {
+            subject,
+            content,
+            on,
+        } => reaction_call(repo, subject, *content, *on)?,
     })
 }
 
@@ -415,8 +435,13 @@ pub fn change_issue(dir: &Path, repo: &RepoId, number: u64, action: &IssueAction
     let call = issue_call(repo, number, action)?;
     // Refuses a pull request number before anything is changed.
     issue_value(&dir, repo, number)?;
-    run_call(&dir, &call)?;
-    Ok(())
+    let out = run_call(&dir, &call)?;
+    match action {
+        IssueAction::React { .. } => {
+            refusal(&out.stdout).map_or(Ok(()), |why| Err(Error::InvalidInput(why)))
+        }
+        _ => Ok(()),
+    }
 }
 
 /// An issue to file.
