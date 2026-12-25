@@ -159,7 +159,7 @@ pub struct TerminalView {
     /// Inherited variables removed from the child's environment.
     env_remove: Vec<String>,
     terminal: Option<Terminal>,
-    /// Whether the user typed or pasted into the running child.
+    /// Whether anything was typed or pasted into the running child.
     typed: bool,
     status: Status,
     screen: Screen,
@@ -430,10 +430,16 @@ impl TerminalView {
         self.is_alive() && (script || self.terminal.as_ref().is_some_and(Terminal::runs_program))
     }
 
-    /// Whether the user typed or pasted into the running shell. Then its prompt
-    /// may hold the start of a command.
-    pub fn is_typed_in(&self) -> bool {
-        self.typed
+    /// Whether the shell still waits for its very first command. Later nobody
+    /// can tell an empty prompt from a half-typed line, an open quote or a
+    /// program that is about to start.
+    pub fn is_fresh(&self) -> bool {
+        self.is_alive() && !self.typed && !self.is_busy()
+    }
+
+    /// Types `command` and Enter.
+    pub fn run_line(&mut self, command: &str) {
+        self.write_bytes(format!("{command}\n").as_bytes());
     }
 
     /// Why the child process could not be started; no exit event follows.

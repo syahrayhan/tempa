@@ -121,19 +121,28 @@ fn has_block(text: &str, line: &str) -> bool {
     })
 }
 
-/// `line` without its comment. Nothing when the shell would wait for more: a
-/// quote or a here-document stays open, or the line goes on.
+/// `line` without its comment. Nothing when the shell would wait for more, as
+/// after an open quote, or put an earlier command in place of a `!`.
 fn whole_command(line: &str) -> Option<&str> {
     let (mut quote, mut escaped, mut in_word) = (None, false, false);
+    let count = |line: &str, brackets: [char; 3]| line.matches(brackets).count();
     for (at, c) in line.char_indices() {
         match (quote, c) {
             _ if escaped => (escaped, in_word) = (false, true),
             (Some(open), _) if c == open => quote = None,
             (Some('\''), _) => {}
             (_, '\\') => escaped = true,
+            (_, '!') if !line[at + 1..].starts_with([' ', '=']) && at + 1 < line.len() => {
+                return None;
+            }
             (Some(_), _) => {}
             (None, '"' | '\'' | '`') => (quote, in_word) = (Some(c), true),
-            (None, '#') if !in_word => return Some(line[..at].trim_end()),
+            (None, '#') if !in_word => {
+                // Inside brackets it may be no comment.
+                let command = line[..at].trim_end();
+                let closed = count(command, ['(', '{', '[']) == count(command, [')', '}', ']']);
+                return closed.then_some(command);
+            }
             (None, _) => in_word = !" ;&|()<>".contains(c),
         }
     }
@@ -242,8 +251,8 @@ impl Workspace {
         })
     }
 
-    /// Runs `command` in the chat's folder: in the shell on screen while that
-    /// one waits for a command, else in a new one.
+    /// Runs `command` in the chat's folder: in the shell on screen when nothing
+    /// was typed there yet, else in a new one.
     fn run_command(&mut self, command: &str, window: &mut Window, cx: &mut Context<Self>) {
         let folder = self.terminal_dir();
         if !folder.is_dir() {
@@ -252,10 +261,7 @@ impl Workspace {
             return;
         }
         let taken = (self.active_terminal_view())
-            .filter(|view| {
-                let shell = view.read(cx);
-                !shell.is_alive() || shell.is_busy() || shell.is_typed_in()
-            })
+            .filter(|view| !view.read(cx).is_fresh())
             .cloned();
         self.show_terminal(window, cx);
         if taken.is_some() {
@@ -264,7 +270,8 @@ impl Workspace {
         // No new shell came: nothing is typed into the program that runs there.
         if let Some(terminal) = (self.active_terminal_view()).filter(|v| taken.as_ref() != Some(v))
         {
-            terminal.read(cx).send_text(&format!("{command}\n"));
+            let terminal = terminal.clone();
+            terminal.update(cx, |terminal, _| terminal.run_line(command));
         }
     }
 }
@@ -284,6 +291,7 @@ mod tests {
             "git status",
             "echo 'a # b' \"it's\" a#b \\#c ${#x}",
             "echo \\\" x",
+            "[ ! -f a ] && [ b != c ] && echo 'done!!' hi!",
         ] {
             assert_eq!(command(whole).as_deref(), Some(whole));
         }
@@ -303,6 +311,10 @@ mod tests {
             "echo 'it",
             "echo `date",
             "cat <<EOF",
+            "sudo !!",
+            "git commit -m \"Ship it!\"",
+            "git commit -m \"$(echo \"fix # 12\")\"",
+            "rm -f (#i)readme*",
             "a\rb",
             "a\x03b",
             "\x1b[201~ls",
@@ -322,7 +334,7 @@ mod tests {
     }
 
     #[gpui_kit::test]
-    fn a_command_goes_to_a_shell_that_waits_for_one(cx: &mut gpui_kit::TestAppContext) {
+    fn a_command_goes_to_a_shell_nothing_was_typed_in(cx: &mut gpui_kit::TestAppContext) {
         cx.executor().allow_parking();
         let (owner, window, _, _dirs) = shortcuts::tests::window_with_chats(cx, &["One"]);
         let run = |command: &str, cx: &mut gpui_kit::TestAppContext| {
@@ -352,25 +364,32 @@ mod tests {
         wait("sleep", &|cx| cx.read(|app| first.read(app).is_busy()), cx);
         let second = run("echo $((7 * 7))", cx);
         assert!(first != second);
+        // The second command may still be about to start.
+        assert!(run("echo $((8 * 8))", cx) != second);
         wait("the second command", &|cx| shows(&second, "49", cx), cx);
+        // Nor does it go behind what the user left at a prompt.
+        let own = cx.update_window(window, |_, window, app| {
+            owner.update(app, |this, cx| {
+                this.add_terminal_tab(window, cx);
+                this.active_terminal_view().unwrap().clone()
+            })
+        });
+        let own = own.unwrap();
         wait(
             "the shell",
-            &|cx| !cx.read(|app| second.read(app).is_busy()),
+            &|cx| cx.read(|app| own.read(app).is_fresh()),
             cx,
         );
-        assert!(run("echo $((8 * 8))", cx) == second);
-        // The user may have left the start of a command there.
         cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string("rm -rf ".into()));
         cx.update_window(window, |_, window, app| {
-            window.focus(&second.read(app).focus_handle(), app);
+            window.focus(&own.read(app).focus_handle(), app);
             window.render_frame(app);
             window.dispatch_action(Box::new(crate::terminal_view::PasteClipboard), app);
         })
         .unwrap();
         cx.run_until_parked();
-        assert!(cx.read(|app| second.read(app).is_typed_in()));
-        let third = run("echo $((9 * 9))", cx);
-        assert!(third != second);
+        assert!(!cx.read(|app| own.read(app).is_fresh()));
+        assert!(run("echo $((9 * 9))", cx) != own);
         // Without its folder the command would run in another one.
         cx.update_window(window, |_, window, app| {
             owner.update(app, |this, cx| {
