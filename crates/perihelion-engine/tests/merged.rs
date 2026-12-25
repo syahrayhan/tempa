@@ -19,6 +19,7 @@ fn pr(state: &str) -> PullRequestInfo {
         head_branch: "fix-login".into(),
         base_branch: "main".into(),
         head_sha: String::new(),
+        ended_at: String::new(),
     }
 }
 

@@ -92,17 +92,22 @@ pub(super) fn with_plan_prefix(text: &str, mode: InteractionMode) -> String {
 /// `text` nobody typed never starts like a command: agents read a leading `/`
 /// or `$` as one.
 pub(super) fn as_plain_message(typed: bool, text: String) -> String {
+    if !typed && starts_like_command(&text) {
+        format!("Message from another agent:\n{text}")
+    } else {
+        text
+    }
+}
+
+/// Whether an agent would read `text` as a command or a skill.
+pub(super) fn starts_like_command(text: &str) -> bool {
     // Blank and invisible characters in front don't hide a command. Hangul
     // fillers count as letters but show nothing.
     let seen = text.trim_start_matches(|c: char| {
         !(c.is_ascii_graphic() || c.is_alphanumeric())
             || matches!(c, '\u{115f}' | '\u{1160}' | '\u{3164}' | '\u{ffa0}')
     });
-    if !typed && seen.starts_with(['/', '$']) {
-        format!("Message from another agent:\n{text}")
-    } else {
-        text
-    }
+    seen.starts_with(['/', '$'])
 }
 
 fn is_plan_mode(mode: &perihelion_acp::ModeOption) -> bool {

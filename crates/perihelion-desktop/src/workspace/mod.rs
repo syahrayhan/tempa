@@ -44,8 +44,8 @@ use perihelion_core::{
 };
 use perihelion_engine::{
     AgentChoice, AppSettings, DiffLayout, Engine, InteractionMode, Isolation, McpRequest,
-    ProjectOrder, QuitShortcut, RuleAction, RuntimeMode, SendShortcut, StreamingMode, TurnPlan,
-    TurnRecorder, WorkspaceChoice, acp_mode_for, decide_permission, mode_permission,
+    ProjectOrder, PullNow, QuitShortcut, RuleAction, RuntimeMode, SendShortcut, StreamingMode,
+    TurnPlan, TurnRecorder, WorkspaceChoice, acp_mode_for, decide_permission, mode_permission,
     parse_permission_rules,
 };
 use perihelion_git::{BranchInfo, FileChange, PullRequestInfo};
@@ -71,8 +71,8 @@ pub(crate) use shortcuts::{
     ChangeTheme, ComposerMode, CopyPullRequest, CopyPullRequestNumber, CycleAppearance,
     FocusNextArea, FocusPreviousArea, JumpThread1, JumpThread2, JumpThread3, JumpThread4,
     JumpThread5, JumpThread6, JumpThread7, JumpThread8, JumpThread9, NavigateBack, NavigateForward,
-    NextThread, OpenBranchMenu, OpenUsage, OpenWorkspaceMenu, PreviousThread, ReopenClosedPanel,
-    StopTurn, UndoThreadAction,
+    NextThread, OpenBranchMenu, OpenUsage, OpenWorkspaceMenu, PopOutThread, PreviousThread,
+    PreviousWorktree, ReopenClosedPanel, StopTurn, UndoThreadAction,
 };
 pub(crate) use turn::kept_models;
 pub(crate) use util::{age, favorite_key, local_clock, short_path};
@@ -220,6 +220,8 @@ struct Live {
     tool_changes: HashMap<String, perihelion_engine::ToolChange>,
     /// What each tool call this turn is about, for permission rules.
     tool_subjects: HashMap<String, perihelion_engine::RequestSubject>,
+    /// The request a hook was found for, and the card's lines naming it.
+    push_hook: Option<(String, Vec<SharedString>)>,
     /// The directory the agent works in.
     workdir: PathBuf,
     /// What the adapter stated about MCP calls and approvals this turn, keyed
@@ -258,6 +260,12 @@ impl Live {
             options.push((ALWAYS_ALLOW.into(), "Always allow in this project".into()));
         }
         Some(Permission {
+            hook: self
+                .push_hook
+                .as_ref()
+                .filter(|(request, _)| *request == pending.request_id)
+                .map(|(_, rows)| rows.clone())
+                .unwrap_or_default(),
             request_id: pending.request_id.clone(),
             title: pending.title.clone().into(),
             options,
@@ -289,6 +297,8 @@ struct Permission {
     request_id: String,
     title: SharedString,
     options: Vec<(String, SharedString)>,
+    /// What a push would run, see [`push_hooks`].
+    hook: Vec<SharedString>,
 }
 
 /// The thread shown in the main area.
@@ -757,7 +767,12 @@ pub struct Workspace {
     side_chat_input: Entity<InputState>,
     /// A second chat shown beside the open one.
     split: Option<split::SplitPane>,
+    popouts: HashMap<ThreadId, popout::Popout>,
     _subscriptions: Vec<Subscription>,
+    /// The call a dialog asks the user about, for an outside MCP client. It goes with the dialog.
+    asking_for_client: std::rc::Weak<std::cell::RefCell<Option<perihelion_engine::AppCall>>>,
+    /// Goes with the dialog that asks to add the folder of a link.
+    asking_to_add: std::rc::Weak<()>,
 }
 
 mod account_quota;
@@ -769,6 +784,7 @@ mod agent_requests;
 mod announcer;
 mod archive;
 mod at_mentions;
+mod auto_pull;
 mod background;
 mod background_activity;
 pub(crate) use background_activity::background_work;
@@ -805,6 +821,10 @@ pub(crate) use history_swipe::scrolls_sideways;
 mod identity;
 pub(crate) use identity::{account_accent, provider_mark};
 mod import;
+mod incoming;
+mod outside_calls;
+mod popout;
+pub use incoming::{Incoming, opening_failed, opening_window, receive, take_incoming};
 mod inline_media;
 pub(crate) use identity::project_tile;
 pub(crate) use inline_media::assistant_markdown;
@@ -832,21 +852,21 @@ mod proactive;
 pub(crate) use app_menu::{
     About, BringAllToFront, CheckForUpdates, Hide, HideOthers, ShowAll, ToggleFullScreen,
 };
-pub use opened_pages::{
-    opened_page, opening_failed, opening_window, show_opened_page, take_opened_pages,
-};
+pub use opened_pages::opened_page;
 mod processes;
 mod project_actions;
 mod project_defaults;
 mod project_filter;
 mod project_icon;
-mod project_overrides;
+pub(crate) mod project_overrides;
 mod prompt_history;
 mod publish_repository;
 mod pull_mentions;
+mod push_hooks;
 mod queue;
 mod read_aloud;
 mod recent_threads;
+mod restart_session;
 pub(crate) use recent_threads::{RecentThreadNext, RecentThreadPrevious};
 mod cleanup_preview;
 mod key_actions;
@@ -1371,7 +1391,10 @@ impl Workspace {
             side_quotes: HashMap::new(),
             side_chat_input,
             split: None,
+            popouts: HashMap::new(),
             settings,
+            asking_for_client: Default::default(),
+            asking_to_add: Default::default(),
             keys: Default::default(),
             undo: Default::default(),
             _subscriptions: subscriptions,
@@ -1399,6 +1422,7 @@ impl Workspace {
         this.start_snooze_watch(window, cx);
         this.start_keep_awake(cx);
         this.start_provider_health(cx);
+        this.start_auto_pull(cx);
         this.start_cleanup(cx);
         this.ensure_model_list(cx);
         this.watch_updates(cx);
@@ -1720,6 +1744,8 @@ impl Workspace {
             self.widen_project_scope(cx);
         }
         self.reload_thread_repos();
+        // A followed chat left mid-turn keeps what was sent to it.
+        self.reload_popouts();
         self.show_chat_modes();
         self.restore_view_position(other_chat);
         if !skip_project_model_probe {
@@ -1840,8 +1866,8 @@ impl Workspace {
                     return;
                 }
                 if let (Some(open), Some(pr)) = (&this.open, &pr) {
-                    let (id, number, state) = (open.thread.id.clone(), pr.number, pr.state.clone());
-                    this.settle_for_pr(&id, number, &state);
+                    let id = open.thread.id.clone();
+                    this.settle_for_pr(&id, &PullNow::from(pr));
                 }
                 let mut archive = None;
                 if let Some(open) = &mut this.open {

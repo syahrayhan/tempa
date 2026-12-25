@@ -1062,6 +1062,7 @@ impl Workspace {
             }),
             unread: thread.and_then(|thread| self.unread(&thread.id)),
             browser: self.browser.is_some(),
+            popout: self.settings.thread_popout_windows,
             settings: self.panel == Panel::Settings,
             folder: self
                 .open
@@ -1157,6 +1158,7 @@ impl Workspace {
             PaletteEvent::CopyChatLink => {
                 self.copy_reference(false, cx);
             }
+            PaletteEvent::PopOut => self.pop_out_open(cx),
             PaletteEvent::ShowSubagents => self.open_surface(Surface::Subagents, window, cx),
             PaletteEvent::OpenFile { thread, .. } if *thread != open => {}
             PaletteEvent::OpenFile { path, line, .. } => {
@@ -1180,6 +1182,7 @@ impl Workspace {
             PaletteEvent::OpenDevices => self.open_surface(Surface::Device(0), window, cx),
             PaletteEvent::OpenPreview => self.open_preview(None, window, cx),
             PaletteEvent::DelegateSubagent => self.toggle_delegate_bar(window, cx),
+            PaletteEvent::RestartAgentSession => self.restart_agent_session(cx),
             PaletteEvent::OpenMemory => {
                 self.panel = Panel::Memory;
                 self.refresh_side_data(cx);

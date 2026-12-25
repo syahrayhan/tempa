@@ -36,6 +36,7 @@ mod pr_diff;
 mod pr_review;
 mod pr_stack;
 mod publish;
+mod push_hooks;
 mod reactions;
 mod repo;
 mod safety;
@@ -64,15 +65,16 @@ pub use ci::{
     failed_check_logs, parse_github_pr_with_head, parse_merge_facts, tail_log,
 };
 pub use clone::{
-    CloneProgress, CloneStage, clone_folder_name, clone_repository, parse_clone_url,
-    without_credentials,
+    CloneProgress, CloneStage, clone_folder_name, clone_repository, clone_repository_path,
+    parse_clone_url, without_credentials,
 };
 pub use commit::{
-    commit_all, commit_staged, commit_subjects_since, commits_ahead_of_upstream, discard_file,
-    fetch_origin, push_branch, stage_file, unstage_file,
+    auto_pull, commit_all, commit_staged, commit_subjects_since, commits_ahead_of_upstream,
+    discard_file, fetch_origin, push_branch, stage_file, unstage_file,
 };
 pub use error::{Error, Result};
 pub use feedback::{FeedbackItem, FeedbackKind, parse_github_feedback, pr_feedback};
+pub use git::head_branch;
 pub use git::{
     cancellable, cancelled, ignored_paths, is_git_available, is_ignored, run_with_input,
 };
@@ -117,6 +119,7 @@ pub use pr_stack::{
     pr_stack_places, rebase_stack,
 };
 pub use publish::{init_repository, publish_repository, scaffold_repository};
+pub use push_hooks::{asks_to_push, pre_push_hook};
 pub use reactions::{IssueReactions, Reactable, Reaction, ReactionCount, issue_reactions};
 pub use repo::{
     Repo, Worktree, branch_exists, only_on_branch, remote_branch_exists, repair_worktrees,

@@ -6,6 +6,7 @@ mod app_updates;
 mod appearance;
 mod archive;
 mod browser;
+mod command_line;
 mod devices;
 mod diagnostics;
 mod keyboard;
@@ -14,6 +15,8 @@ mod maintenance;
 mod mcp;
 mod navigation;
 mod navigation_entries;
+mod new_projects;
+mod outside_agents;
 mod pages;
 mod palette;
 pub use palette::SettingKey;
@@ -31,6 +34,7 @@ mod providers;
 mod registry;
 mod row_layout;
 mod scheduled_tasks;
+mod settle_days;
 mod snooze_options;
 mod storage;
 mod tabs;
@@ -551,6 +555,8 @@ pub struct SettingsView {
     // Threads
     /// "Terminal shell", saved as it is typed.
     terminal_shell: Entity<InputState>,
+    settle_days: settle_days::SettleDays,
+    new_projects: new_projects::NewProjects,
     _terminal_shell_changed: Subscription,
     /// "Custom search URL", saved as it is typed.
     browser_search_url: Entity<InputState>,
@@ -577,6 +583,8 @@ pub struct SettingsView {
     pruning: bool,
     _stats_task: Task<()>,
     _prune_task: Task<()>,
+    command_line: command_line::CommandLine,
+    outside: outside_agents::OutsideAgents,
     diagnostics: diagnostics::DiagnosticsPanel,
     /// Sign-out or account removal in flight per auth key.
     signout_tasks: HashMap<String, Task<()>>,
@@ -622,6 +630,7 @@ impl SettingsView {
         view.refresh_agents();
         view.probe_all_auth(cx);
         view.open_registry(cx);
+        command_line::look(window, cx);
         view
     }
 
@@ -704,6 +713,8 @@ impl SettingsView {
                 }
             },
         );
+        let settle_days = settle_days::SettleDays::new(window, cx, settings.auto_settle_days);
+        let new_projects = new_projects::NewProjects::new(window, cx, &settings.add_project_base);
         let terminal_shell = new_input(window, cx, "Login shell", &settings.terminal_shell);
         let terminal_shell_changed = cx.subscribe_in(
             &terminal_shell,
@@ -842,6 +853,8 @@ impl SettingsView {
             writing,
             voice: voice_panel,
             panel_animations,
+            settle_days,
+            new_projects,
             terminal_shell,
             _terminal_shell_changed: terminal_shell_changed,
             browser_search_url,
@@ -868,6 +881,8 @@ impl SettingsView {
             pruning: false,
             _stats_task: Task::ready(()),
             _prune_task: Task::ready(()),
+            command_line: Default::default(),
+            outside: outside_agents::OutsideAgents::new(window, cx),
             diagnostics: diagnostics::DiagnosticsPanel::default(),
             signout_tasks: HashMap::new(),
             signing_out: HashSet::new(),
@@ -1060,6 +1075,10 @@ impl SettingsView {
             return;
         }
         clear_input(&self.terminal_shell.clone(), window, cx);
+        self.settle_days
+            .show(self.settings.auto_settle_days, window, cx);
+        self.new_projects
+            .show(&self.settings.add_project_base, window, cx);
         self.appearance.show_fonts(&self.settings, window, cx);
         self.writing.show(&self.settings, window, cx);
         self.panel_animations

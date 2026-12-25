@@ -36,6 +36,9 @@ mod agent_browser;
 mod agent_requests;
 mod announce;
 mod antigravity_sign_in;
+mod app_commands;
+mod app_socket;
+mod auto_pull;
 mod background;
 mod bridge;
 mod browser;
@@ -47,6 +50,7 @@ mod code_workspace;
 mod compare;
 mod composer_text;
 mod conflicts;
+mod deep_link;
 mod demo;
 mod devices;
 pub mod diagnostics;
@@ -81,6 +85,7 @@ mod mentionable;
 mod merged;
 mod multitask;
 mod opencode_rules;
+mod outside_agents;
 pub mod palette_search;
 mod permission_modes;
 mod permission_rules;
@@ -114,6 +119,7 @@ mod scheduled_tasks;
 mod scratch;
 mod secrets;
 mod settings;
+mod settle;
 mod sha256;
 mod ship;
 mod side_chat;
@@ -149,9 +155,19 @@ pub use agent_browser::{
     BrowserCommand, BrowserRequest, EVALUATE_BYTES, HIDDEN, MAX_AGENT_TABS, Mask, SCREENSHOT_WIDTH,
     SNAPSHOT_TEXT, agent_url, cut, page_block, page_json, page_url_allowed, parse_browser_request,
 };
+pub use app_socket::{
+    AppAnswer, AppCall, AppCallError, AppClaim, AppCommand, AppInstance, ClientToken, call_app,
+    claim_app,
+};
 pub use bridge::{Bridge, BridgeCall, BridgeCalls, BridgeReply, BridgeSession};
+pub use deep_link::{
+    DeepLink, LINK_PROMPT_MAX, LINK_SCHEME, LinkedPrompt, parse_deep_link, reads_as_it_is,
+};
 pub use mcp_config::{McpLaunch, replaced_by};
 pub use mcp_import::FoundMcpServer;
+pub use outside_agents::{
+    AGENT_MCP_ENV, ClientTier, OUTSIDE_TOKEN_ENV, OutsideClient, OutsideStep, serve_outside_mcp,
+};
 pub use pr_drafts::PrDrafts;
 pub use pr_prefs::choose_merge_method;
 pub use pr_prompts::{
@@ -167,6 +183,7 @@ pub use provider_instance::{
 };
 pub use references::{ChatExcerpt, ChatReferencePreview, REFERENCE_DIVIDER};
 pub use secrets::EnvVar;
+pub use settle::PullNow;
 pub use skills::{Skill, skill_instructions};
 pub use text_generation::guide::{
     Attention, AttentionKind, Excerpt, GUIDES_OFF, GuideFile, GuideNote, GuideRun, GuideStop,
@@ -189,6 +206,7 @@ pub use accounts::{
 };
 pub use agent_requests::{AgentRequest, ChatProgress};
 pub use announce::{Activity, Announcer, Heard, ScreenReaderAnnouncements, TurnStatus};
+pub use auto_pull::Checkout;
 pub use background::{Background, HostPower, host_power};
 pub use browser::{
     BROWSER_ZOOM_LEVELS, BrowserViewport, RESPONSIVE_VIEWPORT, VIEWPORT_MIN_SIDE, VIEWPORT_PRESETS,
@@ -201,7 +219,7 @@ pub use cleanup::{
     CleanupCandidate, CleanupEntry, CleanupOutcome, CleanupPlan, CleanupReport, CleanupRules,
     CleanupScope, FolderUse, KeepWhen, LocalCommits, PrOf, ProjectCleanup, RemovalClaim,
 };
-pub use cli_path::CliPath;
+pub use cli_path::{CliCommand, CliPath};
 pub use code_workspace::{WorkspaceFolder, WorkspaceImport};
 pub use compare::{
     CandidateStatus, CompareCandidate, Comparison, ComparisonPick, MAX_COMPARE_AGENTS,

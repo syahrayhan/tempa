@@ -756,6 +756,7 @@ impl Workspace {
                         mcp: Default::default(),
                         tool_changes: HashMap::new(),
                         tool_subjects: HashMap::new(),
+                        push_hook: None,
                         workdir: workdir.clone(),
                         session_config: None,
                         mode: ModeState::default(),
@@ -1128,6 +1129,7 @@ impl Workspace {
             AgentEvent::PermissionRequest {
                 request_id,
                 tool_call_id,
+                title,
                 options,
                 ..
             } => {
@@ -1150,6 +1152,8 @@ impl Workspace {
                     })
                     .and(allow_once)
                     .map(|option| PermissionDecision::Selected(option.id.clone()));
+                let opens_pr = own_tool.as_deref() == Some("pull_request_create")
+                    || title.contains("pull_request_create");
                 live.mcp.offer = own_tool
                     .filter(|_| allow_once.is_some())
                     .map(|tool| (request_id.clone(), tool));
@@ -1187,6 +1191,19 @@ impl Workspace {
                         .map(PermissionDecision::Selected)
                     }),
                 };
+                if decision.is_none()
+                    && self.engine.chat_runtime_mode(&live.thread_id) != RuntimeMode::FullAccess
+                {
+                    push_hooks::name_push_hook(
+                        live,
+                        key,
+                        request_id,
+                        tool_call_id,
+                        title,
+                        opens_pr,
+                        cx,
+                    );
+                }
                 if let Some(decision) = decision
                     && (live
                         .connection
@@ -1373,9 +1390,7 @@ impl Workspace {
         }
 
         let mut approval_changed = false;
-        if let Some(split) = &mut self.split
-            && split.thread.id == thread_id
-        {
+        for split in self.panes_of(&thread_id) {
             for change in &changes {
                 upsert(&mut split.items, change.item.clone());
             }
@@ -1416,6 +1431,7 @@ impl Workspace {
             {
                 self.reload_split();
             }
+            self.reload_popouts();
             self.reload_projects();
             self.refresh_side_data(cx);
             if let Some((review, _)) = &self.review {

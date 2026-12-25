@@ -6,6 +6,7 @@ use super::{
 };
 use crate::motion::Button;
 use crate::theme;
+use crate::workspace::project_overrides::{MERGE_METHOD_NOTE, MERGE_METHODS};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
     ActiveTheme as _, Sizable as _,
@@ -40,6 +41,7 @@ pub(super) enum SettingsTab {
     SourceControl,
     Worktrees,
     Maintenance,
+    Labs,
     About,
     Archive,
 }
@@ -70,7 +72,10 @@ impl SettingsTab {
             ],
         ),
         (Some("Code"), &[Self::SourceControl, Self::Worktrees]),
-        (None, &[Self::Maintenance, Self::About, Self::Archive]),
+        (
+            None,
+            &[Self::Maintenance, Self::Labs, Self::About, Self::Archive],
+        ),
     ];
 
     pub(super) fn label(self) -> &'static str {
@@ -90,6 +95,7 @@ impl SettingsTab {
             Self::SourceControl => "Source control & issues",
             Self::Worktrees => "Worktrees",
             Self::Maintenance => "Maintenance",
+            Self::Labs => "Labs",
             Self::About => "About",
             Self::Archive => "Archive",
         }
@@ -112,6 +118,7 @@ impl SettingsTab {
             Self::SourceControl => IconName::GitBranch,
             Self::Worktrees => IconName::FolderTree,
             Self::Maintenance => IconName::Wrench,
+            Self::Labs => IconName::Sparkles,
             Self::About => IconName::Info,
             Self::Archive => IconName::Archive,
         }
@@ -136,6 +143,7 @@ impl SettingsView {
             SettingsTab::SourceControl => self.source_control_page(cx),
             SettingsTab::Worktrees => self.worktrees_page(cx),
             SettingsTab::Maintenance => self.maintenance_page(cx),
+            SettingsTab::Labs => self.labs_page(cx),
             SettingsTab::About => self.about_page(cx),
             SettingsTab::Archive => self.archive_page(cx),
         }
@@ -543,6 +551,21 @@ impl SettingsView {
         ]
     }
 
+    /// Features still being tried out, each off until switched on.
+    fn labs_page(&self, cx: &mut Context<Self>) -> Sections {
+        let look = self.look(cx);
+        let rows = vec![self.switch_row(
+            &look,
+            "thread-popout-windows",
+            "Thread pop-out windows",
+            "Follow a chat in a window of its own. You keep typing in the main window.",
+            self.settings.thread_popout_windows,
+            |s, v| s.thread_popout_windows = v,
+            cx,
+        )];
+        vec![self.section(&look, Group::Labs, rows)]
+    }
+
     fn tools_page(&self, cx: &mut Context<Self>) -> Sections {
         let look = self.look(cx);
         let s = &self.settings;
@@ -560,7 +583,8 @@ impl SettingsView {
                 &look,
                 "agents-manage-chats",
                 "Let agents start and message chats",
-                "Agents can open chats in their project, hand them work and wait for the reply.",
+                "Agents can open chats in their project, hand them work and wait for the reply. \
+                 The perihelion command counts as you, also when an agent runs it in a shell.",
                 s.agents_manage_chats,
                 |s, v| s.agents_manage_chats = v,
                 cx,
@@ -570,6 +594,7 @@ impl SettingsView {
             self.section(&look, Group::OwnTools, own),
             (Group::ToolApprovals, self.render_tool_approvals(&look, cx)),
             (Group::Mcp, self.render_mcp_section(&look, cx)),
+            self.section(&look, Group::OutsideAgents, self.outside_rows(&look, cx)),
         ]
     }
 
@@ -681,32 +706,6 @@ impl SettingsView {
                 cx,
             ),
         ];
-        let settle_days = self.segmented(
-            "auto-settle",
-            "Auto-settle inactive threads",
-            &[("Off", 0u32), ("3 days", 3), ("7 days", 7), ("14 days", 14)],
-            s.auto_settle_days,
-            |this, v, _, cx| this.set(cx, |s| s.auto_settle_days = v),
-            cx,
-        );
-        let settle = vec![
-            setting_row(
-                &look,
-                "Auto-settle inactive threads",
-                Some("Sidebar threads with no activity for this long settle automatically. Any new activity un-settles a thread.".into()),
-                settle_days,
-            ),
-            self.switch_row(
-                &look,
-                "archive-merged",
-                "Archive merged threads",
-                "Archive a thread when its pull request merges, and remove its clean worktree. The branch stays.",
-                s.archive_merged_chats,
-                |s, v| s.archive_merged_chats = v,
-                cx,
-            ),
-        ];
-
         let (parsed_rules, _) = parse_permission_rules(&s.permission_rules);
         let rules_badge = (!parsed_rules.is_empty())
             .then(|| SharedString::from(format!("{} rule(s)", parsed_rules.len())));
@@ -721,11 +720,12 @@ impl SettingsView {
             cx,
         );
         vec![
+            self.section(&look, Group::NewProjects, self.new_project_rows(&look, cx)),
             self.section(&look, Group::Threads, new_threads),
             (Group::Rules, rules),
             self.section(&look, Group::Snooze, self.snooze_section(&look, cx)),
             self.section(&look, Group::UsageLimits, usage_limits),
-            self.section(&look, Group::Settle, settle),
+            self.section(&look, Group::Settle, self.settle_rows(&look, cx)),
             self.section(&look, Group::Titles, self.text_generation_rows(&look, cx)),
         ]
     }
@@ -808,8 +808,39 @@ impl SettingsView {
             |s, v| s.remove_agent_credits_on_merge = v,
             cx,
         ));
+        let method = self.pick(
+            "merge-method",
+            "Default merge method",
+            MERGE_METHODS
+                .iter()
+                .map(|&(label, name)| (label.into(), name))
+                .collect(),
+            MERGE_METHODS
+                .iter()
+                .map(|&(_, name)| name)
+                .find(|name| *name == self.settings.merge_method)
+                .unwrap_or_default(),
+            |this, v, _, cx| this.set(cx, |s| s.merge_method = v.into()),
+            cx,
+        );
+        let mut repositories = vec![self.switch_row(
+            &look,
+            "auto-pull",
+            "Automatically pull",
+            "Keeps the default branch current when the checkout has no local changes or commits. Projects can override it.",
+            self.settings.auto_pull,
+            |s, v| s.auto_pull = v,
+            cx,
+        )];
+        repositories.push(setting_row(
+            &look,
+            "Default merge method",
+            Some(MERGE_METHOD_NOTE.into()),
+            method,
+        ));
         vec![
             self.section(&look, Group::Git, tools),
+            self.section(&look, Group::Repositories, repositories),
             self.section(&look, Group::Writing, writing),
             (Group::Trackers, self.trackers_section(&look, cx)),
         ]

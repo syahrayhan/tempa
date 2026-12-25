@@ -446,6 +446,11 @@ impl Engine {
         })
     }
 
+    /// The folders something works in now.
+    pub(crate) fn used_dirs(&self) -> Vec<PathBuf> {
+        self.folders().used.keys().cloned().collect()
+    }
+
     /// [`Self::use_folder`] for the folder `thread_id` works in.
     pub(crate) fn use_thread_folder(&self, thread_id: &ThreadId) -> Result<FolderUse> {
         self.use_folder(&self.workdir_of(thread_id)?)
@@ -804,7 +809,7 @@ impl Engine {
         }
         if let Some(days) = rules.worktree_settled_after_days
             && using.iter().all(|thread| {
-                settled_at(settings, thread, now)
+                settled_at(self, settings, thread, now)
                     .is_some_and(|at| now - at >= TimestampMs::from(days) * DAY_MS)
             })
         {
@@ -815,7 +820,7 @@ impl Engine {
         if rules.worktree_unchanged
             && using
                 .iter()
-                .all(|thread| settled_at(settings, thread, now).is_some())
+                .all(|thread| settled_at(self, settings, thread, now).is_some())
             && safety(&group.dirs[0], &facts.owners).is_ok_and(|safety| safety.in_default)
         {
             return wanted("It adds no commit to the default branch.");
@@ -1141,13 +1146,18 @@ fn safety(
 }
 
 /// When `thread` settled; `None` while it is active. Archived chats count.
-fn settled_at(settings: &AppSettings, thread: &Thread, now: TimestampMs) -> Option<TimestampMs> {
+fn settled_at(
+    engine: &Engine,
+    settings: &AppSettings,
+    thread: &Thread,
+    now: TimestampMs,
+) -> Option<TimestampMs> {
     if thread.status == ThreadStatus::Archived {
         return Some(thread.updated_at);
     }
     let id = thread.id.as_str();
     let mark = settings.settle_marks.get(id).copied();
-    let days = settings.auto_settle_days;
+    let days = engine.quiet_days(settings, &thread.id);
     if settings.keep_active.iter().any(|kept| kept == id) || !is_settled(thread, mark, days, now) {
         return None;
     }

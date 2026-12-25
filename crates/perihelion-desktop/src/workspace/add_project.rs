@@ -100,10 +100,16 @@ impl AddProjectView {
                     match event {
                         InputEvent::Change if !this.folder_typed => {
                             let url = url.read(cx).value().trim().to_string();
-                            let to = if url.is_empty() {
-                                String::new()
-                            } else {
-                                default_clone_destination(&url)
+                            let to = match this.owner.upgrade() {
+                                Some(owner) if !url.is_empty() => {
+                                    let settings = &owner.read(cx).settings;
+                                    default_clone_destination(
+                                        &url,
+                                        &settings.add_project_base,
+                                        settings.clone_into_host_folders,
+                                    )
+                                }
+                                _ => String::new(),
                             };
                             this.folder
                                 .update(cx, |folder, cx| folder.set_value(to, window, cx));
@@ -172,9 +178,8 @@ impl AddProjectView {
                 return;
             };
             let _ = this.update_in(cx, |this, window, cx| {
-                // The repository gets its own folder inside the one picked.
-                let name = perihelion_git::clone_folder_name(&this.url.read(cx).value());
-                let to = path.join(name).to_string_lossy().into_owned();
+                let to = picked_destination(path, &this.url.read(cx).value());
+                let to = to.to_string_lossy().into_owned();
                 this.folder_typed = true;
                 this.folder
                     .update(cx, |folder, cx| folder.set_value(to, window, cx));
@@ -486,6 +491,17 @@ impl Workspace {
     }
 }
 
+/// Where `url` is cloned when `picked` was chosen: its own folder inside it,
+/// unless `picked` already has the repository's name, as T3 Code.
+fn picked_destination(picked: PathBuf, url: &str) -> PathBuf {
+    let name = perihelion_git::clone_folder_name(url);
+    if picked.file_name().is_some_and(|own| own == name.as_str()) {
+        picked
+    } else {
+        picked.join(name)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::super::shortcuts::tests::window_with_chats;
@@ -540,5 +556,14 @@ mod tests {
         .unwrap();
         cx.run_until_parked();
         assert!(cx.did_prompt_for_paths());
+    }
+
+    #[test]
+    fn a_picked_folder_named_like_the_repository_is_the_destination() {
+        let url = "https://github.com/o/site.git";
+        let to = |picked: &str| super::picked_destination(picked.into(), url);
+        assert_eq!(to("/code"), std::path::Path::new("/code/site"));
+        assert_eq!(to("/code/site"), std::path::Path::new("/code/site"));
+        assert_eq!(to("/code/Site"), std::path::Path::new("/code/Site/site"));
     }
 }

@@ -235,6 +235,13 @@ pub(crate) const SHORTCUTS: &[Shortcut] = &[
         &PasteInline,
     ),
     on(
+        Place::OutsideTerminal,
+        "composer.previousWorktree",
+        "Composer: Previous Worktree",
+        "mod-shift-l",
+        &PreviousWorktree,
+    ),
+    on(
         Place::Composer,
         "composer.stash",
         "Composer: Stash Prompt",
@@ -606,6 +613,13 @@ pub(crate) const SHORTCUTS: &[Shortcut] = &[
         "Thread: Pin",
         "mod-shift-p",
         &PinThread,
+    ),
+    on(
+        Place::OutsideTerminal,
+        "thread.popout",
+        "Thread: Pop Out Into Window",
+        "",
+        &PopOutThread,
     ),
     on(
         Place::Anywhere,
