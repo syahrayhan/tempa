@@ -4,6 +4,8 @@
 
 use std::collections::BTreeMap;
 use std::path::{Component, Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, MutexGuard};
 
 use serde::{Deserialize, Serialize};
 use tempa_core::{ProjectId, ThreadId};
@@ -456,7 +458,15 @@ impl Engine {
             .and_then(|config| config.worktree_submodules);
         let made = self.submodules_for(id, file).and_then(|mode| {
             if mode.value != Submodules::None {
-                tempa_git::init_submodules(dir, mode.value == Submodules::Recursive)?;
+                // A server that never answers would hold the chat for minutes.
+                let stop = Arc::new(AtomicBool::new(false));
+                self.submodule_checkouts().push(stop.clone());
+                let done = tempa_git::cancellable(stop.clone(), || {
+                    tempa_git::init_submodules(dir, mode.value == Submodules::Recursive)
+                });
+                self.submodule_checkouts()
+                    .retain(|running| !Arc::ptr_eq(running, &stop));
+                done?;
             }
             Ok(())
         });
@@ -470,6 +480,26 @@ impl Engine {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .insert(canonical(dir), warning);
+        }
+    }
+
+    fn submodule_checkouts(&self) -> MutexGuard<'_, Vec<Arc<AtomicBool>>> {
+        self.inner
+            .submodule_checkouts
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Whether git is checking out the submodules of a new worktree.
+    pub fn submodules_running(&self) -> bool {
+        !self.submodule_checkouts().is_empty()
+    }
+
+    /// Stops every submodule checkout that runs. The worktrees stay, each with
+    /// its warning.
+    pub fn stop_submodule_checkouts(&self) {
+        for stop in self.submodule_checkouts().iter() {
+            stop.store(true, Ordering::Relaxed);
         }
     }
 
@@ -667,5 +697,45 @@ mod tests {
             .collect();
         assert!(made.contains(&canonical(&new)) && made.contains(&canonical(&old)));
         assert!(!made.contains(&canonical(&chosen.join("mine/own"))));
+    }
+
+    #[test]
+    fn a_submodule_server_that_never_answers_can_be_stopped() {
+        let (tmp, engine, project) = project();
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("git://{}/x", server.local_addr().unwrap());
+        let root = tmp.path().join("app");
+        write(
+            &root,
+            ".gitmodules",
+            &format!("[submodule \"sub\"]\n\tpath = sub\n\turl = {url}\n"),
+        );
+        let git = |args: &[&str]| {
+            let ok = std::process::Command::new("git")
+                .arg("-C")
+                .arg(&root)
+                .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
+                .args(args)
+                .status()
+                .unwrap();
+            assert!(ok.success(), "{args:?}");
+        };
+        let link = format!("160000,{},sub", "1".repeat(40));
+        git(&["update-index", "--add", "--cacheinfo", &link]);
+        git(&["add", ".gitmodules"]);
+        git(&["commit", "-q", "-m", "submodule"]);
+
+        let worker = engine.clone();
+        let id = project.id.clone();
+        let making =
+            std::thread::spawn(move || worker.create_thread(&id, "t", Isolation::Worktree));
+        // Git has reached the server, which says nothing.
+        let _held = server.accept().unwrap();
+        assert!(engine.submodules_running());
+        engine.stop_submodule_checkouts();
+        let thread = making.join().unwrap().unwrap();
+        assert!(!engine.submodules_running());
+        let dir = PathBuf::from(thread.worktree_path.unwrap());
+        assert!(engine.take_worktree_warning(&dir).is_some());
     }
 }

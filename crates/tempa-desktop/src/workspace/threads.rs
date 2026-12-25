@@ -43,6 +43,7 @@ impl Workspace {
             return;
         }
         self.creating = true;
+        self.watch_submodules(cx);
         cx.notify();
         let shown_pick = self.composer_pick();
         let shown_chat = self

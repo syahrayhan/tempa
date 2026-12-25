@@ -390,6 +390,9 @@ impl Workspace {
         // The agent must work in this thread's checkout whatever is on screen
         // by the time it starts, so the folder travels with the request.
         self.preparing.insert(thread_id.clone());
+        if restore {
+            self.watch_submodules(cx);
+        }
         // Follow the send now, not when async planning finishes: a later
         // marker click or wheel gesture must win, even as streaming starts.
         if follow_on_send && self.open.as_ref().is_some_and(|o| o.thread.id == thread_id) {

@@ -54,6 +54,8 @@ pub(crate) struct Inner {
     /// Folders a cleanup removes or a step works in right now.
     pub(crate) folders: Mutex<crate::cleanup::Folders>,
     /// Why a new worktree is not quite as asked, by folder, until it is shown.
+    /// One flag per submodule checkout that runs; setting it stops it.
+    pub(crate) submodule_checkouts: Mutex<Vec<Arc<AtomicBool>>>,
     pub(crate) worktree_warnings: Mutex<HashMap<std::path::PathBuf, String>>,
     /// Throwaway homes `agy` reads its limits in.
     pub(crate) agy: crate::provider_usage::AgyHomes,
@@ -322,6 +324,7 @@ impl Engine {
                 devices: OnceLock::new(),
                 folders: Mutex::default(),
                 worktree_warnings: Mutex::default(),
+                submodule_checkouts: Mutex::default(),
                 agy: crate::provider_usage::AgyHomes::new(data_dir.join("agy-temp")),
             }),
         }

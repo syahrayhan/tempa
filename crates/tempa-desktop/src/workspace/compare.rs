@@ -105,6 +105,7 @@ impl Workspace {
         let engine = self.engine.clone();
         let prompt = task.clone();
         let agents = picks.clone();
+        self.watch_submodules(cx);
         // Every compared chat runs in the composer's mode.
         let mode = self.runtime_mode;
         let from = (self.open.as_ref())

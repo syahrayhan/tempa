@@ -1005,6 +1005,7 @@ impl Workspace {
             )
             .child(div().flex_1().min_w_0().child(notice.clone()))
             .children(crate::working_copy::notice_button(&notice, cx))
+            .children(self.stop_submodules_button(&notice, cx))
             .child(
                 Button::new("dismiss-notice")
                     .ghost()

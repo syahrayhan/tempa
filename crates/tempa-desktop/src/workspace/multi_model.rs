@@ -170,6 +170,7 @@ impl Workspace {
         self.sending_draft.insert(source.clone());
         // Holds the composer: nothing sends twice while the worktrees are made.
         self.preparing.insert(source.clone());
+        self.watch_submodules(cx);
         self.clear_composer(window, cx);
         let engine = self.engine.clone();
         cx.spawn_in(window, async move |this, cx| {

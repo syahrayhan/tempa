@@ -7,6 +7,8 @@ use tempa_engine::LinkedRepo;
 
 use super::*;
 
+const SUBMODULES_NOTICE: &str = "Checking out submodules…";
+
 /// The project's linked repositories and the ones the chat leaves out, kept
 /// with the open chat so that drawing it asks the store nothing.
 #[derive(Default)]
@@ -16,6 +18,56 @@ pub(super) struct Linked {
 }
 
 impl Workspace {
+    /// Call when a step that may check out submodules starts: while git is at
+    /// it, a notice offers to stop, as a server can leave it waiting.
+    pub(super) fn watch_submodules(&mut self, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(std::time::Duration::from_secs(1))
+                    .await;
+                let pending = this.update(cx, |this, cx| {
+                    let running = this.engine.submodules_running();
+                    if running && this.notice.is_none() {
+                        this.notice = Some(SUBMODULES_NOTICE.into());
+                        cx.notify();
+                    } else if !running && this.notice.as_deref() == Some(SUBMODULES_NOTICE) {
+                        this.notice = None;
+                        cx.notify();
+                    }
+                    running
+                        || this.creating
+                        || !this.preparing.is_empty()
+                        || !this.git_busy.read(cx).is_empty()
+                });
+                if !matches!(pending, Ok(true)) {
+                    break;
+                }
+            }
+        })
+        .detach();
+    }
+
+    pub(super) fn stop_submodules_button(
+        &self,
+        notice: &str,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        (notice == SUBMODULES_NOTICE).then(|| {
+            Button::new("stop-submodules")
+                .ghost()
+                .xsmall()
+                .label("Stop")
+                .accessibility_label("Stop checking out submodules")
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.engine.stop_submodule_checkouts();
+                    this.notice = None;
+                    cx.notify();
+                }))
+                .into_any_element()
+        })
+    }
+
     /// Reads the open chat's repositories again: it was opened, or they changed.
     pub(super) fn reload_thread_repos(&mut self) {
         let Some(open) = &mut self.open else { return };
@@ -104,6 +156,7 @@ impl Workspace {
             cx.notify();
             return;
         }
+        self.watch_submodules(cx);
         let engine = self.engine.clone();
         let in_use = self.folders_in_use(cx);
         let (id, root) = (id.clone(), root.to_owned());
