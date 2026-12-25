@@ -8,6 +8,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- Link several pull requests and issues to a chat, by hand or by branch. Watch a linked pull request to wake the agent on failed checks, comments, reviews, conflicts and the merge.
+- Agents can list, read, open, update, comment on, review and merge pull requests, read CI logs, and manage issues, only in the chat's own repository and under the chat's permissions.
+- Search, filter, comment on, edit, close and reopen issues of GitHub and GitLab.
+- Links to pull requests, issues and commits open inside Tempa; `Cmd`-click opens the browser.
+- Filter and sort the pull request list, save such views, and close several pull requests at once.
+- Settings → Source control → "Remove agent credits when merging".
+- Recent-thread switcher: tap for the previous chat, or hold `Ctrl` to pick from the list. It has no shortcut by default; record `Ctrl+Tab` for it under Settings → Keybindings.
+- Settings → Threads → Snooze options: change what every snooze menu offers.
+- Settings → General → Navigation entries hides sidebar links. "Open Usage" is in the command palette.
+- Swipe two fingers sideways to go back and forward (macOS).
+- Each provider account can have an accent color, shown as a dot on its icon.
 - Settings → Maintenance: keep the computer awake while agents work, and background activity profiles that pause Tempa's own checks when the screen is locked, in low power mode or on battery.
 - Storage cleanup removes worktrees by your rules (with deleted chats, merged, inactive, settled or unchanged) and old browser files and logs, or at once with "Delete now", and reports what it removed, kept and why. It keeps anything git would lose: uncommitted or hidden edits, unfinished git steps, commits on no branch, nested repositories, submodules and locked worktrees, and never touches a folder in use.
 - The next message in a chat whose worktree was cleaned up makes the worktree again.
@@ -96,6 +107,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Release workflow that builds the DMG on version tags and publishes it to GitHub Releases.
 
 ### Changed
+- The Git actions in the thread details are hidden until you turn them on in Settings or in the row's menu.
 - Deleting a chat keeps a worktree that holds another repository, and asks first when commits on no branch would be lost, also with "Delete confirmation" off.
 - New installs fetch from git every 30 seconds in the background; saved settings stay as they are.
 - Tempa stops continuing a chat by itself after three restarts in a row.
