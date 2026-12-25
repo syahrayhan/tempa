@@ -255,6 +255,40 @@ fn stopping_while_the_worktree_is_made_keeps_the_message(cx: &mut TestAppContext
     send_without_a_base(true, cx);
 }
 
+#[gpui_kit::test]
+fn a_send_refused_over_unallowed_commands_brings_the_card_back(cx: &mut TestAppContext) {
+    let (view, frame, id, dirs) = waiting_chat(cx);
+    // Written while the chat is open: what was read at opening names none.
+    std::fs::write(
+        dirs[1].path().join("perihelion.json"),
+        r#"{"worktreeLayout":{"create":"true"}}"#,
+    )
+    .unwrap();
+    cx.update_window(frame, |_, window, app| {
+        view.update(app, |ws, cx| {
+            // "Not now" was chosen before.
+            ws.scripts_put_off.insert(ws.projects[0].project.id.clone());
+            let target = TurnTarget {
+                thread_id: id.clone(),
+                workdir: ws.open.as_ref().unwrap().workdir.clone(),
+                model: None,
+                options: Vec::new(),
+            };
+            let choice = ws.agents[0].clone();
+            ws.make_then_launch(target, choice, misquoted(), Vec::new(), window, cx);
+        });
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(frame, |_, window, app| {
+        let notice = view.read(app).notice.as_ref().unwrap().to_string();
+        assert!(notice.contains("nobody has allowed"), "{notice}");
+        window.render_frame(app);
+        assert!(window.try_find("scripts-allow").is_some());
+    })
+    .unwrap();
+}
+
 fn saved_text(ws: &Workspace, id: &ThreadId) -> String {
     ws.engine
         .store()

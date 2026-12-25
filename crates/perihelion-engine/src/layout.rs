@@ -185,12 +185,7 @@ impl Engine {
             return Ok(None);
         };
         if !self.scripts_allowed(&project.id, &config.fingerprint())? {
-            return Err(Error::Invalid(
-                "This project makes its worktrees with its own command (worktreeLayout in \
-                 perihelion.json), which nobody has allowed as it is written now. Allow it in \
-                 the card above the composer, then send again."
-                    .into(),
-            ));
+            return Err(Error::LayoutNotAllowed);
         }
         Ok(Some(layout))
     }

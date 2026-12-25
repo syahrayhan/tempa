@@ -168,6 +168,26 @@ impl Workspace {
         cx.notify();
     }
 
+    /// A send refused over commands nobody allowed brings the card back, put
+    /// off or not, with what the file holds now.
+    pub(super) fn ask_about_scripts_again(
+        &mut self,
+        thread_id: &ThreadId,
+        error: &perihelion_engine::Error,
+        cx: &mut Context<Self>,
+    ) {
+        if !matches!(error, perihelion_engine::Error::LayoutNotAllowed) {
+            return;
+        }
+        let project = (self.projects.iter().flat_map(|entry| &entry.threads))
+            .find(|thread| thread.id == *thread_id)
+            .map(|thread| thread.project_id.clone());
+        if let Some(project) = project {
+            self.scripts_put_off.remove(&project);
+        }
+        self.load_scripts(cx);
+    }
+
     /// The card above the composer when the open project's `perihelion.json` has
     /// a setup or check script the user has not allowed yet.
     pub(super) fn render_script_trust(

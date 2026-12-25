@@ -32,6 +32,13 @@ pub enum Error {
         /// The id that was looked up.
         id: String,
     },
+    /// The project's `worktreeLayout` commands are not allowed as written.
+    #[error(
+        "This project makes its worktrees with its own command (worktreeLayout in \
+         perihelion.json), which nobody has allowed as it is written now. Allow it in the card \
+         above the composer, then send again."
+    )]
+    LayoutNotAllowed,
     /// The request cannot be served in the current state.
     #[error("{0}")]
     Invalid(String),
