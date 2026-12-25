@@ -14,6 +14,7 @@ mod composer;
 mod confirm;
 mod create;
 mod drafts;
+mod guide;
 mod header;
 mod issue;
 mod list;
@@ -130,12 +131,15 @@ struct Loaded {
     pick: Option<MergeMethod>,
     /// Where a new pull request of the branch would open.
     form_repo: Option<RepoId>,
+    /// Whether review guides are on.
+    guides: bool,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 enum DetailTab {
     #[default]
     Summary,
+    Guide,
     Timeline,
     Code,
 }
@@ -225,6 +229,8 @@ pub struct PrView {
     /// Drafts and sends of the pull requests shown here, shared with other views of them.
     shared: HashMap<u64, (Entity<drafts::Shared>, [Subscription; 2])>,
     code: code::Code,
+    guide: guide::Guide,
+    guides_on: bool,
     /// The boxes open on diff lines.
     line_boxes: HashMap<u64, code::LineBox>,
     picker: Option<pickers::Picker>,
@@ -392,6 +398,9 @@ fn read(engine: &Engine, dir: &std::path::Path, target: PrTarget, known: Option<
         detail,
         pick,
         form_repo,
+        guides: engine
+            .settings()
+            .is_ok_and(|settings| settings.review_guides),
     }
 }
 
@@ -456,6 +465,8 @@ impl PrView {
             composers: HashMap::new(),
             shared: HashMap::new(),
             code: code::Code::new(cx),
+            guide: guide::Guide::new(cx),
+            guides_on: false,
             line_boxes: HashMap::new(),
             picker: None,
             editors: HashMap::new(),
@@ -756,6 +767,7 @@ impl PrView {
         self.scroll = ScrollHandle::new();
         self.markdown.clear();
         self.code.reset();
+        self.guide.reset();
         self.picker = None;
         self.activity = Load::Loading;
         self.activity_at = None;
@@ -797,6 +809,10 @@ impl PrView {
             return;
         }
         let before = self.main_action();
+        self.guides_on = loaded.guides;
+        if !self.guides_on && self.reading.tab == DetailTab::Guide {
+            self.reading.tab = DetailTab::Summary;
+        }
         self.host = Some(loaded.host);
         self.branch = loaded.branch;
         if loaded.form_repo.is_some() {
@@ -871,6 +887,8 @@ impl PrView {
         self.detail = Load::Ready(detail);
         self.refresh_error = None;
         self.check_drafts(cx);
+        // An agent may have written one since.
+        self.load_guide(cx);
         if !same || changed || old || std::mem::take(&mut self.force_activity) {
             self.load_activity(cx);
         }
@@ -1455,6 +1473,8 @@ impl PrView {
             let body = if self.reading.tab == DetailTab::Code {
                 // The diff scrolls itself.
                 self.render_code(&detail, cx)
+            } else if self.reading.tab == DetailTab::Guide {
+                self.render_guide(window, cx)
             } else {
                 self.fold();
                 let body = if self.reading.tab == DetailTab::Timeline {

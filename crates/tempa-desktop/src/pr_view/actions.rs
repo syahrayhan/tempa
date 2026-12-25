@@ -25,11 +25,11 @@ use tempa_git::{
 };
 
 use super::header::state_look;
-use super::{Load, PrLayout, PrView, PrViewEvent};
+use super::{DetailTab, Load, PrLayout, PrView, PrViewEvent};
 use crate::motion::Button;
 use crate::theme;
 use crate::workspace::{CopyPullRequest, CopyPullRequestNumber};
-use tempa_engine::ReviewComments;
+use tempa_engine::{GuideRun, ReviewComments};
 
 fn method_label(method: MergeMethod) -> &'static str {
     match method {
@@ -638,6 +638,28 @@ impl PrView {
                 this.add_to_chat(explain.clone(), cx);
             }),
         );
+        if self.guides_on {
+            let running = self.guide.run == Some(GuideRun::Running);
+            let label = if running {
+                "Writing guide..."
+            } else if self.guide.guide.is_some() {
+                "Rewrite guide"
+            } else {
+                "Write guide"
+            };
+            rows.push(
+                Row::new("pr-menu-guide", label, IconName::ScrollText)
+                    .disabled(running)
+                    .render(cx, |this, window, cx| {
+                        this.close_menu(cx);
+                        if this.guide.guide.is_none() {
+                            this.reading.tab = DetailTab::Guide;
+                            this.guide.focus.focus(window, cx);
+                        }
+                        this.write_guide(cx);
+                    }),
+            );
+        }
         let fix = fix_findings_prompt(
             &Self::pr_ref(&detail),
             &threads,

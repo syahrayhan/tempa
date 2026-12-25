@@ -284,7 +284,13 @@ impl Engine {
         }
         // The guide can do without the conversation.
         let activity = tempa_git::pr_activity(dir, repo, *number).ok();
-        let project = match &target.project {
+        // The tab knows the folder, not the project it belongs to.
+        let own = match &target.project {
+            Some(id) => Some(id.clone()),
+            None => crate::mcp_server::project_for(self, &self.projects()?, &target.dir)
+                .map(|project| project.id),
+        };
+        let project = match &own {
             Some(id) => self.project_defaults(id)?.review_guide_instructions,
             None => None,
         };

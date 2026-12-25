@@ -52,9 +52,9 @@ const TREE_ROWS: usize = 7;
 #[derive(Default)]
 pub(super) struct Prepared {
     /// Every file, with its true counts.
-    files: Vec<FileChange>,
+    pub(super) files: Vec<FileChange>,
     /// The patch of each file by path, as the host sent it.
-    sections: HashMap<String, String>,
+    pub(super) sections: HashMap<String, String>,
     /// What a viewed mark of a file is checked against.
     marks: HashMap<String, u64>,
     /// What the diff draws: no hunks for a held file, none of a hidden test file.
@@ -133,7 +133,7 @@ fn too_large(error: &str) -> bool {
 pub(super) struct Wanted {
     number: u64,
     /// The head the reader has seen, or the picked commit.
-    sha: String,
+    pub(super) sha: String,
     commit: bool,
 }
 
@@ -161,7 +161,7 @@ pub(super) struct Code {
     off_diff_open: bool,
     loaded: HashSet<String>,
     open: Option<String>,
-    revision: u64,
+    pub(super) revision: u64,
     tree_scroll: UniformListScrollHandle,
     task: Task<()>,
 }
@@ -212,7 +212,7 @@ pub(super) struct LineBox {
     /// They were read on the diff of that one commit, not of the whole change.
     on_commit: bool,
     /// Where it goes, without its text.
-    draft: DraftComment,
+    pub(super) draft: DraftComment,
     /// The same lines quoted for the agent.
     quote: ReviewComment,
     pub(super) input: Entity<TextareaState>,
@@ -245,10 +245,14 @@ impl PrView {
         let Load::Ready(detail) = &self.detail else {
             return;
         };
-        if self.reading.tab != DetailTab::Code {
+        let tab = self.reading.tab;
+        if !matches!(tab, DetailTab::Code | DetailTab::Guide) {
             return;
         }
-        let commit = self.code.commit.clone();
+        // A guide is a tour of the whole change, whatever commit the Code tab shows.
+        let commit = (tab == DetailTab::Code)
+            .then(|| self.code.commit.clone())
+            .flatten();
         let wanted = Wanted {
             number: detail.info.number,
             commit: commit.is_some(),
@@ -367,6 +371,15 @@ impl PrView {
         self.reading.tab = DetailTab::Code;
         self.code.commit = commit;
         cx.notify();
+    }
+
+    /// Opens `path` and closes the others, now or when the diff lands.
+    pub(super) fn reveal_file(&mut self, path: &str, cx: &mut Context<Self>) {
+        self.code.open = Some(path.to_string());
+        self.code.diff.update(cx, |state, cx| {
+            state.set_all_files_collapsed(true, cx);
+            state.set_file_collapsed(path, false, cx);
+        });
     }
 
     /// Opens `path` and closes the other files, or closes it when it is open.
@@ -571,7 +584,12 @@ impl PrView {
         self.add_to_chat(prompt, cx);
     }
 
-    fn line_box_card(&mut self, number: u64, detached: bool, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn line_box_card(
+        &mut self,
+        number: u64,
+        detached: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let Some(open) = self.line_boxes.get(&number) else {
             return div().into_any_element();
         };
@@ -640,7 +658,12 @@ impl PrView {
     }
 
     /// A line comment that waits to be sent with the review.
-    fn draft_card(&self, number: u64, draft: &DraftComment, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn draft_card(
+        &self,
+        number: u64,
+        draft: &DraftComment,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let id = draft.id;
         let muted = cx.theme().muted_foreground;
         let stale = matches!(&self.detail, Load::Ready(d) if self.head(d) != draft.head);

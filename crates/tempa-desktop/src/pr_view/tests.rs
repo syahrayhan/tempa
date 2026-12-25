@@ -77,6 +77,7 @@ fn loaded(detail: Load<PrDetail>, branch: Option<PullRequestInfo>) -> Loaded {
         detail,
         pick: None,
         form_repo: None,
+        guides: false,
     }
 }
 
@@ -1707,5 +1708,116 @@ fn the_branchs_pull_request_replaces_another_repositorys_of_its_number(cx: &mut 
             view.show(PrTarget::Branch, cx);
             assert!(matches!(view.detail, Load::Loading));
         });
+    });
+}
+
+fn guide_of(head: &str) -> tempa_engine::ReviewGuide {
+    let stop = |title: &str, excerpts, files| tempa_engine::GuideStop {
+        title: title.into(),
+        summary: "Read `a` first.".into(),
+        attention: None,
+        excerpts,
+        files,
+        notes: vec![tempa_engine::GuideNote {
+            path: "src/a.rs".into(),
+            line: 1,
+            title: "Name".into(),
+            body: "It changed.".into(),
+        }],
+        questions: vec!["Why b?".into()],
+    };
+    tempa_engine::ReviewGuide {
+        head: head.into(),
+        written_at: 1,
+        writer: "Claude".into(),
+        stops: vec![
+            stop(
+                "The change",
+                vec![tempa_engine::Excerpt {
+                    path: "src/a.rs".into(),
+                    old_side: false,
+                    start: 1,
+                    end: 1,
+                    caption: String::new(),
+                }],
+                Vec::new(),
+            ),
+            stop(
+                "Other files",
+                Vec::new(),
+                vec![tempa_engine::GuideFile {
+                    path: "src/a.rs".into(),
+                    note: String::new(),
+                }],
+            ),
+        ],
+    }
+}
+
+#[gpui_kit::test]
+fn the_guide_tab_walks_the_stops_and_keeps_line_comments(cx: &mut TestAppContext) {
+    let (view, window, _data) = open(cx);
+    let on = |head: &str| {
+        let mut on = loaded(Load::Ready(detail(NUMBER, head)), None);
+        on.guides = true;
+        on
+    };
+    update(window, cx, |_, app| deliver(&view, on("a"), app));
+    cx.run_until_parked();
+    update(window, cx, |window, app| {
+        view.update(app, |view, cx| {
+            show_diff(view, false, cx);
+            view.reading.tab = DetailTab::Guide;
+            view.guide.focus.focus(window, cx);
+        });
+        window.render_frame(app);
+        // None is saved yet.
+        assert!(window.try_find("pr-guide-write").is_some());
+        view.update(app, |view, cx| {
+            view.guide.take(Some(guide_of("a")), None);
+            cx.notify();
+        });
+        window.render_frame(app);
+    });
+    // The lines of the first stop are cut out of the diff.
+    cx.run_until_parked();
+    update(window, cx, |window, app| {
+        window.render_frame(app);
+        let rows = view.read(app).guide.excerpts[0].as_ref().map(|cut| cut.1);
+        assert_eq!(rows, Some(3));
+        assert!(window.try_find("pr-guide-rewrite").is_none());
+        view.update(app, |view, cx| {
+            let range = DiffLineRange::new("src/a.rs", DiffSide::Modified, 1, 1);
+            view.open_line_box(range, window, cx);
+            let input = view.line_boxes[&NUMBER].input.clone();
+            input.update(cx, |state, cx| state.set_value("Why?", window, cx));
+            view.guide.focus.focus(window, cx);
+        });
+        window.render_frame(app);
+        window.click("pr-line-review", app);
+        window.render_frame(app);
+        assert_eq!(shared_of(&view, app).read(app).drafts.comments.len(), 1);
+        view.update(app, |view, cx| view.guide.focus.focus(window, cx));
+        window.render_frame(app);
+        window.press("j", app);
+        assert_eq!(view.read(app).guide.stop, 1);
+        assert!(view.read(app).guide.seen.contains(&0));
+        window.render_frame(app);
+        window.press("k", app);
+        assert_eq!(view.read(app).guide.stop, 0);
+        // A push since it was written.
+        deliver(&view, on("b"), app);
+    });
+    cx.run_until_parked();
+    update(window, cx, |window, app| {
+        view.update(app, |view, cx| {
+            view.guide.take(Some(guide_of("a")), None);
+            cx.notify();
+        });
+        window.render_frame(app);
+        assert!(window.try_find("pr-guide-rewrite").is_some());
+        // Turned off in Settings, the tab goes.
+        deliver(&view, loaded(Load::Ready(detail(NUMBER, "b")), None), app);
+        assert_eq!(view.read(app).reading.tab, DetailTab::Summary);
     });
 }

@@ -74,11 +74,25 @@ fn fact(icon: IconName, label: &'static str, cx: &App) -> gpui_kit::Div {
 
 impl PrView {
     pub(super) fn render_tab_bar(&self, detail: &PrDetail, cx: &mut Context<Self>) -> AnyElement {
+        // The guide is a tab only while review guides are on.
+        let tabs: Vec<(DetailTab, &str)> = [
+            Some((DetailTab::Summary, "Summary")),
+            self.guides_on.then_some((DetailTab::Guide, "Guide")),
+            Some((DetailTab::Timeline, "Timeline")),
+            Some((DetailTab::Code, "Code")),
+        ]
+        .into_iter()
+        .flatten()
+        .collect();
+        let selected = tabs
+            .iter()
+            .position(|(tab, _)| *tab == self.reading.tab)
+            .unwrap_or_default();
         let status = match self.reading.tab {
             DetailTab::Summary => Some(self.render_checks_button(detail, cx)),
             DetailTab::Timeline => Some(self.render_timeline_status(detail, cx)),
-            // The diff has a toolbar of its own.
-            DetailTab::Code => None,
+            // The diff has a toolbar of its own, and the guide its own rail.
+            DetailTab::Guide | DetailTab::Code => None,
         };
         h_flex()
             .flex_none()
@@ -93,16 +107,17 @@ impl PrView {
                     TabBar::new("pr-tabs")
                         .segmented()
                         .xsmall()
-                        .selected_index(self.reading.tab as usize)
-                        .child("Summary")
-                        .child("Timeline")
-                        .child("Code")
-                        .on_click(cx.listener(|this, ix: &usize, _, cx| {
-                            this.reading.tab = match ix {
-                                1 => DetailTab::Timeline,
-                                2 => DetailTab::Code,
-                                _ => DetailTab::Summary,
+                        .selected_index(selected)
+                        .children(tabs.iter().map(|(_, label)| *label))
+                        .on_click(cx.listener(move |this, ix: &usize, window, cx| {
+                            let Some((tab, _)) = tabs.get(*ix) else {
+                                return;
                             };
+                            this.reading.tab = *tab;
+                            // J and K work as soon as the guide is up.
+                            if *tab == DetailTab::Guide {
+                                this.guide.focus.focus(window, cx);
+                            }
                             // Each tab is read from its top.
                             this.scroll = ScrollHandle::new();
                             this.confirm.disarm();
