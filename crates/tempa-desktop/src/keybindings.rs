@@ -213,13 +213,6 @@ pub(crate) const SHORTCUTS: &[Shortcut] = &[
         &ComposerMode,
     ),
     on(
-        Place::Composer,
-        "composer.sendAlternate",
-        "Composer: Opposite Queue or Steer Action",
-        "mod-enter",
-        &SendAlternate,
-    ),
-    on(
         Place::OutsideTerminal,
         "diff.toggle",
         "Diff: Toggle",

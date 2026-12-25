@@ -165,7 +165,7 @@ pub use import::{ImportableSession, LIST_TIMEOUT};
 pub use interrupted::{InterruptedTurn, continue_prompt};
 pub use keep_awake::KeepAwake;
 pub use licenses::{Notice, Notices, open_source_notices};
-pub use limits::{LimitHit, limit_hit};
+pub use limits::{LimitHit, limit_hit, resume_at};
 pub use mcp_server::{MCP_SERVER_ARG, MCP_SERVER_NAME, serve_mcp, serve_mcp_as};
 pub use memory::{ContextPreamble, UsedMemory};
 pub use merged::MergedCleanup;

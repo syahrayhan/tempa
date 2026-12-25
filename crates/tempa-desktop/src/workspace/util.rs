@@ -509,6 +509,10 @@ impl SlashCommand {
 /// The command `text` spells out in full.
 pub(super) fn slash_exact(text: &str) -> Option<SlashCommand> {
     let typed = text.trim().to_lowercase();
+    // T3's other name for the side chat.
+    if typed == "/side" {
+        return Some(SlashCommand::Btw);
+    }
     SlashCommand::ALL
         .into_iter()
         .find(|command| command.name() == typed)
@@ -1445,6 +1449,10 @@ mod tests {
         assert_eq!(
             slash_parse("/btw"),
             Some((SlashCommand::Btw, String::new()))
+        );
+        assert_eq!(
+            slash_parse("/side why"),
+            Some((SlashCommand::Btw, "why".to_string()))
         );
         assert_eq!(
             slash_parse("/plan  fix the login bug "),

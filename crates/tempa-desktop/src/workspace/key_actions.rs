@@ -31,7 +31,6 @@ gpui_kit::actions!(
         RegenerateTitle,
         SendFirstQueued,
         EditLastQueued,
-        SendAlternate,
         PreviousTurn,
         NextTurn
     ]
@@ -96,12 +95,11 @@ impl Workspace {
                 }
             },
             SendFirstQueued => |this, window, cx| {
-                if !this.send_first_queued(window, cx) {
+                if this.steers_with_this_key(window, cx) || !this.send_first_queued(window, cx) {
                     cx.propagate()
                 }
             },
             EditLastQueued => |this, window, cx| this.edit_last_queued(window, cx),
-            SendAlternate => |this, window, cx| this.send_alternate(window, cx),
             PreviousTurn => |this, window, cx| this.step_prompt(-1, window, cx),
             NextTurn => |this, window, cx| this.step_prompt(1, window, cx),
         )
@@ -138,8 +136,22 @@ impl Workspace {
         }
     }
 
+    /// Whether the key is the composer's: where Mod+Enter sends, the default
+    /// Mod+Shift+Enter steers with what is typed, as in T3.
+    fn steers_with_this_key(&self, window: &Window, cx: &App) -> bool {
+        self.settings.send_shortcut == SendShortcut::CmdEnter
+            && !(self.settings.keybindings).contains_key("thread.steerQueuedMessage")
+            && self.turn_running()
+            && self.composer.focus_handle(cx).is_focused(window)
+            && !self.current_draft(cx).is_empty()
+    }
+
     /// Whether there was a follow-up waiting to send.
-    fn send_first_queued(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+    pub(super) fn send_first_queued(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
         let first = self
             .open_thread_id()
             .and_then(|id| self.queue.for_thread(&id).next().map(|item| item.id));
@@ -159,23 +171,6 @@ impl Workspace {
             Some(last) => self.edit_queued(last, window, cx),
             // The composer's own Alt+Up then has it.
             None => cx.propagate(),
-        }
-    }
-
-    /// The other follow-up: while the agent works, Enter queues and this steers.
-    fn send_alternate(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.current_draft(cx).is_empty() {
-            // Off macOS this is also Ctrl+Enter, which sends the first queued one.
-            if cfg!(target_os = "macos") || !self.send_first_queued(window, cx) {
-                cx.propagate();
-            }
-        } else if self.turn_running()
-            && self.settings.queue_follow_ups
-            && self.settings.send_shortcut == SendShortcut::Enter
-        {
-            self.steer(window, cx);
-        } else {
-            cx.propagate();
         }
     }
 }

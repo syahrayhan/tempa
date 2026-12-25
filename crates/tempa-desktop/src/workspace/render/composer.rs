@@ -74,7 +74,9 @@ impl Workspace {
                         .small()
                         .label("Queue")
                         .tooltip("Send this when the agent finishes")
-                        .on_click(cx.listener(|this, _, window, cx| this.send(window, cx))),
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.send(window, cx);
+                        })),
                 )
             })
             .child(self.render_primary_action(open, &controls, hint, cx));
