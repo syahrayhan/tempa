@@ -27,17 +27,18 @@ pub(in crate::workspace) fn is_mode_failure(message: &str) -> bool {
     message.starts_with("session/set_mode failed")
 }
 
-/// Whether a held command may go after `event`: `None` keeps waiting, an error
-/// says why it must not be sent.
+/// Whether a held command may go: `None` keeps waiting, an error says why it
+/// must not be sent. `refused` is whether the agent turned the switch down,
+/// whenever that was.
 pub(super) fn plan_gate(
     planning: bool,
     config: Option<&SessionConfig>,
-    event: &AgentEvent,
+    refused: bool,
 ) -> Option<Result<(), &'static str>> {
     if !planning {
         return Some(Err(TURNED_OFF));
     }
-    if matches!(event, AgentEvent::Error { message } if is_mode_failure(message)) {
+    if refused {
         return Some(Err(NOT_SWITCHED));
     }
     match config {
@@ -64,7 +65,7 @@ pub(in crate::workspace) struct ModeState {
     /// The mode asked for, and the one before it when that was known.
     switching: Option<(String, Option<String>)>,
     /// The agent turned down the latest switch.
-    refused: bool,
+    pub(super) refused: bool,
     /// The user was told that this agent's own mode decides.
     told: bool,
     /// Whether the chat of this session builds or plans.

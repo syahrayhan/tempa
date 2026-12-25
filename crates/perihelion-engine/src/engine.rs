@@ -151,7 +151,7 @@ impl AgentChoice {
 }
 
 /// Puts the user's binary path and arguments into what `preset` starts.
-fn apply_override(
+pub(crate) fn apply_override(
     preset: &mut perihelion_acp::AgentPreset,
     over: Option<&crate::ProviderOverride>,
 ) {

@@ -86,7 +86,28 @@ impl SettingsView {
         };
         let saved_key = self.engine.antigravity_saved_key(&account).ok().flatten();
         let owner = cx.entity().downgrade();
+        let google_only = self
+            .engine
+            .provider_account_dir(&account)
+            .is_ok_and(|dir| perihelion_acp::antigravity_enterprise_through_google(&dir));
+        let (engine, asked) = (self.engine.clone(), account.clone());
         let form = cx.new(|cx| AntigravityForm::new(owner, account, saved, saved_key, window, cx));
+        // Whether this `agy` has an Enterprise sign-in of its own.
+        form.update(cx, |form, cx| {
+            form.google_only = google_only;
+            cx.spawn(async move |this, cx| {
+                let google_only = cx
+                    .background_spawn(
+                        async move { engine.antigravity_enterprise_is_google(&asked) },
+                    )
+                    .await;
+                let _ = this.update(cx, |this, cx| {
+                    this.google_only |= google_only;
+                    cx.notify();
+                });
+            })
+            .detach();
+        });
         window.open_dialog(cx, move |dialog, _, _| {
             dialog
                 .title("Connect Antigravity")
@@ -155,6 +176,8 @@ struct AntigravityForm {
     key: Entity<InputState>,
     /// The variable a key is saved in.
     saved_key: Option<String>,
+    /// Gemini Enterprise is a Google sign-in here.
+    google_only: bool,
     /// The saved key goes with the next save.
     remove_key: bool,
     /// What stopped the last save.
@@ -189,6 +212,7 @@ impl AntigravityForm {
             location,
             key,
             saved_key,
+            google_only: false,
             remove_key: false,
             problem: None,
         }
@@ -280,6 +304,22 @@ impl Render for AntigravityForm {
                 "Google account and Gemini Enterprise use your existing plan. Gemini API key \
                  and Agent Platform charge per use to your key or Google Cloud project.",
             ))
+            .when(
+                self.google_only && self.method == "oauth-business",
+                |form| {
+                    form.child(
+                        div()
+                            .id("antigravity-enterprise-note")
+                            .test_support()
+                            .text_sm()
+                            .child(
+                                "This agy has no Gemini Enterprise sign-in of its own. You sign \
+                                 in with a Google account, and the account keeps this project \
+                                 and location.",
+                            ),
+                    )
+                },
+            )
             .when(cloud, |form| {
                 form.child(
                     h_flex()
@@ -401,6 +441,58 @@ mod tests {
             engine.antigravity_sign_in(&agy).unwrap().method,
             "oauth-personal"
         );
+    }
+
+    #[cfg(unix)]
+    #[gpui_kit::test]
+    fn enterprise_that_is_only_a_google_sign_in_says_so(cx: &mut gpui_kit::TestAppContext) {
+        use std::os::unix::fs::PermissionsExt as _;
+        cx.executor().allow_parking();
+        let data = tempfile::tempdir().unwrap();
+        let engine = Engine::in_memory(data.path()).unwrap();
+        let agy = engine.add_provider_account("antigravity", "Work").unwrap();
+        // An `agy` that offers no `oauth-business`.
+        let cli = data.path().join("agy");
+        let script = r#"#!/bin/sh
+while IFS= read -r line; do
+  id=${line#*\"id\":}; id=${id%%[!0-9]*}
+  printf '{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":1,"authMethods":[{"id":"oauth-personal","name":"Google"}]}}\n' "$id"
+done
+"#;
+        std::fs::write(&cli, script).unwrap();
+        std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755)).unwrap();
+        engine
+            .update_settings(|settings| {
+                settings.provider_overrides.push(ProviderOverride {
+                    provider_id: perihelion_core::provider_scope("antigravity", Some(&agy.id)),
+                    binary_path: Some(cli.display().to_string()),
+                    extra_args: Vec::new(),
+                });
+            })
+            .unwrap();
+        cx.update(gpui_kit::init);
+        let mut view = None;
+        let handle = cx.open_window(size(px(1180.), px(840.)), |window, app| {
+            let entity = app.new(|cx| SettingsView::new_unprobed(engine.clone(), None, window, cx));
+            view = Some(entity.clone());
+            Root::new(entity, window, app)
+        });
+        let view = view.unwrap();
+        cx.update_window(handle.into(), |_, window, app| {
+            view.update(app, |this, cx| {
+                this.choose_antigravity_method(agy.clone(), window, cx)
+            });
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(handle.into(), |_, window, app| {
+            window.render_frame(app);
+            assert!(window.try_find("antigravity-enterprise-note").is_none());
+            window.click("antigravity-method-oauth-business", app);
+            window.render_frame(app);
+            assert!(window.find("antigravity-enterprise-note").visible());
+        })
+        .unwrap();
     }
 
     #[gpui_kit::test]

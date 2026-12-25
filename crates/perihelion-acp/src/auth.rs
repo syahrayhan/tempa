@@ -347,12 +347,30 @@ impl AntigravitySignIn {
     }
 }
 
-/// What the account in `dir` is set to; a Google account when nothing is.
-pub fn antigravity_sign_in(dir: &Path) -> AntigravitySignIn {
-    let json: Value = std::fs::read(dir.join(AGY_APP_DATA).join("settings.json"))
+/// The settings file of the Antigravity account in `dir`.
+pub fn antigravity_settings_file(dir: &Path) -> PathBuf {
+    dir.join(AGY_APP_DATA).join("settings.json")
+}
+
+fn antigravity_settings(dir: &Path) -> Value {
+    std::fs::read(antigravity_settings_file(dir))
         .ok()
         .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-        .unwrap_or_default();
+        .unwrap_or_default()
+}
+
+/// Whether Gemini Enterprise is set up as a Google sign-in, for an `agy` that
+/// has none of its own.
+pub fn antigravity_enterprise_through_google(dir: &Path) -> bool {
+    let json = antigravity_settings(dir);
+    let text = |pointer: &str| json.pointer(pointer).and_then(Value::as_str);
+    text("/auth/type") == Some(ANTIGRAVITY_METHODS[0].0)
+        && text("/gcp/project").is_some_and(|project| !project.is_empty())
+}
+
+/// What the account in `dir` is set to; a Google account when nothing is.
+pub fn antigravity_sign_in(dir: &Path) -> AntigravitySignIn {
+    let json = antigravity_settings(dir);
     let text = |pointer: &str| {
         json.pointer(pointer)
             .and_then(Value::as_str)
@@ -361,9 +379,8 @@ pub fn antigravity_sign_in(dir: &Path) -> AntigravitySignIn {
     };
     let project = text("/gcp/project");
     let method = match text("/auth/type").as_str() {
+        _ if antigravity_enterprise_through_google(dir) => "oauth-business".to_owned(),
         "" => ANTIGRAVITY_METHODS[0].0.to_owned(),
-        // Only Gemini Enterprise keeps a project beside the Google sign-in.
-        "oauth-personal" if !project.is_empty() => "oauth-business".to_owned(),
         method => method.to_owned(),
     };
     AntigravitySignIn {
@@ -373,44 +390,69 @@ pub fn antigravity_sign_in(dir: &Path) -> AntigravitySignIn {
     }
 }
 
-/// Writes the method into the account's own settings, keeping what else is there.
+/// Writes the method into the account's own settings, keeping what else is
+/// there. A file that can't be read as settings is left as it is.
 pub fn set_antigravity_sign_in(dir: &Path, sign_in: &AntigravitySignIn) -> io::Result<()> {
-    let folder = dir.join(AGY_APP_DATA);
-    create_private_dir(&folder)?;
-    let path = folder.join("settings.json");
-    let mut json: Value = match std::fs::read(&path) {
-        Ok(bytes) => serde_json::from_slice(&bytes).unwrap_or_default(),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => Value::Null,
+    create_private_dir(&dir.join(AGY_APP_DATA))?;
+    let path = antigravity_settings_file(dir);
+    // A linked file stays a link: what it points at is written.
+    let target = std::fs::canonicalize(&path).unwrap_or_else(|_| match std::fs::read_link(&path) {
+        Ok(to) => dir.join(AGY_APP_DATA).join(to),
+        Err(_) => path.clone(),
+    });
+    let mut json: Value = match std::fs::read(&target) {
+        Ok(bytes) => serde_json::from_slice(&bytes)
+            .ok()
+            .filter(Value::is_object)
+            .ok_or_else(|| {
+                io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    format!(
+                        "{} is not a JSON object, so it was not changed",
+                        path.display()
+                    ),
+                )
+            })?,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Value::Object(Default::default()),
         Err(e) => return Err(e),
     };
-    if !json.is_object() {
-        json = Value::Object(Default::default());
+    for key in ["auth", "gcp"] {
+        if !json[key].is_object() {
+            json[key] = Value::Object(Default::default());
+        }
     }
-    // As T3 Code: agy 1.5.29 dropped `oauth-business`, and its Google sign-in
-    // offers Gemini Enterprise itself.
-    let method = match sign_in.method.as_str() {
-        "oauth-business" => "oauth-personal",
-        method => method,
-    };
-    json["auth"] = serde_json::json!({"type": method});
-    let mut gcp = serde_json::Map::new();
+    json["auth"]["type"] = sign_in.method.clone().into();
     for (name, value) in [
         ("project", &sign_in.project),
         ("location", &sign_in.location),
     ] {
-        if !value.is_empty() {
-            gcp.insert(name.to_owned(), value.clone().into());
+        match json["gcp"].as_object_mut() {
+            Some(gcp) if value.is_empty() => {
+                gcp.remove(name);
+            }
+            _ => json["gcp"][name] = value.clone().into(),
         }
     }
-    match json.as_object_mut() {
-        Some(object) if gcp.is_empty() => {
-            object.remove("gcp");
-        }
-        _ => json["gcp"] = gcp.into(),
+    if let Some(object) = json.as_object_mut()
+        && object["gcp"].as_object().is_some_and(|gcp| gcp.is_empty())
+    {
+        object.remove("gcp");
     }
-    let temporary = folder.join("settings.json.new");
+    let mut temporary = target.clone().into_os_string();
+    temporary.push(".new");
     std::fs::write(&temporary, format!("{json}\n"))?;
-    std::fs::rename(&temporary, &path)
+    if let Ok(known) = std::fs::metadata(&target) {
+        std::fs::set_permissions(&temporary, known.permissions())?;
+    }
+    std::fs::rename(&temporary, &target)
+}
+
+/// Drops the Google sign-in the account in `dir` holds.
+pub fn forget_antigravity_token(dir: &Path) -> io::Result<()> {
+    match std::fs::remove_file(dir.join(AGY_APP_DATA).join(AGY_TOKEN_FILE)) {
+        Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
+        _ => Ok(()),
+    }
 }
 
 /// Create the profile directory and the config files the provider needs for a
@@ -686,9 +728,10 @@ pub fn status(
                 signed_in("Application Default Credentials, not checked")
             }
             "gemini-api-key" | "agent-platform" => AuthStatus::SignedOut,
-            _ if has_token(&dir.join(AGY_APP_DATA).join(AGY_TOKEN_FILE)) => {
-                AuthStatus::SignedIn { detail: None }
-            }
+            _ if has_token(&dir.join(AGY_APP_DATA).join(AGY_TOKEN_FILE)) => AuthStatus::SignedIn {
+                detail: antigravity_enterprise_through_google(dir)
+                    .then(|| "Google sign-in, not Gemini Enterprise".to_owned()),
+            },
             _ => AuthStatus::SignedOut,
         };
     }
@@ -745,10 +788,7 @@ pub fn logout(
     vars: &[(String, String)],
 ) -> io::Result<()> {
     if let ("antigravity", Some(dir)) = (provider, profile.dir) {
-        return match std::fs::remove_file(dir.join(AGY_APP_DATA).join(AGY_TOKEN_FILE)) {
-            Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
-            _ => Ok(()),
-        };
+        return forget_antigravity_token(dir);
     }
     if provider == "opencode" {
         return Err(io::Error::new(
@@ -1485,8 +1525,59 @@ fi"#,
         assert!(matches!(check(&[]), AuthStatus::SignedIn { .. }));
         set("oauth-business", "proj", "global");
         assert_eq!(check(&key), AuthStatus::SignedOut);
-        let file = dir.path().join(AGY_APP_DATA).join("settings.json");
-        let written = std::fs::read_to_string(file).unwrap();
-        assert!(written.contains(r#""type":"oauth-personal""#), "{written}");
+        // An `agy` without its own Enterprise sign-in gets a Google one, and
+        // the status does not call that Gemini Enterprise.
+        let google = AntigravitySignIn {
+            method: "oauth-personal".into(),
+            project: "proj".into(),
+            location: "global".into(),
+        };
+        set_antigravity_sign_in(dir.path(), &google).unwrap();
+        assert!(antigravity_enterprise_through_google(dir.path()));
+        assert_eq!(antigravity_sign_in(dir.path()).method, "oauth-business");
+        let token = dir.path().join(AGY_APP_DATA).join(AGY_TOKEN_FILE);
+        std::fs::write(&token, r#"{"token":"x"}"#).unwrap();
+        let detail = Some("Google sign-in, not Gemini Enterprise".to_owned());
+        assert_eq!(check(&[]), AuthStatus::SignedIn { detail });
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_settings_file_keeps_its_link_and_what_else_it_holds() {
+        let dir = tempfile::tempdir().unwrap();
+        prepare_profile("antigravity", dir.path(), AuthMode::OfficialCli).unwrap();
+        let file = antigravity_settings_file(dir.path());
+        let real = dir.path().join("mine.json");
+        std::fs::remove_file(&file).unwrap();
+        std::fs::write(
+            &real,
+            r#"{"auth":{"other":1},"gcp":{"quota":2,"project":"old"},"theme":"dark"}"#,
+        )
+        .unwrap();
+        std::os::unix::fs::symlink(&real, &file).unwrap();
+        let mut sign_in = AntigravitySignIn {
+            method: "agent-platform".into(),
+            project: "proj".into(),
+            location: "us".into(),
+        };
+        let read = || serde_json::from_slice::<Value>(&std::fs::read(&real).unwrap()).unwrap();
+        set_antigravity_sign_in(dir.path(), &sign_in).unwrap();
+        assert!(file.symlink_metadata().unwrap().file_type().is_symlink());
+        let json = read();
+        assert_eq!(json["auth"]["other"], 1);
+        assert_eq!(json["auth"]["type"], "agent-platform");
+        assert_eq!(json["gcp"]["quota"], 2);
+        assert_eq!(json["gcp"]["project"], "proj");
+        assert_eq!(json["theme"], "dark");
+        sign_in.project.clear();
+        sign_in.location.clear();
+        set_antigravity_sign_in(dir.path(), &sign_in).unwrap();
+        assert_eq!(read()["gcp"], serde_json::json!({"quota": 2}));
+
+        let comments = "{\n  // mine\n  \"auth\": {}\n}\n";
+        std::fs::write(&real, comments).unwrap();
+        let error = set_antigravity_sign_in(dir.path(), &sign_in).unwrap_err();
+        assert!(error.to_string().contains("settings.json"), "{error}");
+        assert_eq!(std::fs::read_to_string(&real).unwrap(), comments);
     }
 }

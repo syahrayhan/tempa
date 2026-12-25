@@ -2,7 +2,7 @@
 //! Google Cloud project go into the account's own settings; an API key is a
 //! sensitive variable of that account, so it is kept in the Keychain.
 
-use perihelion_acp::AntigravitySignIn;
+use perihelion_acp::{AntigravitySignIn, AuthMethod};
 
 use crate::accounts::ProviderAccount;
 use crate::{Engine, EnvVar, Error, Result};
@@ -96,6 +96,39 @@ impl Engine {
         Err(Error::Invalid(missing.into()))
     }
 
+    /// Whether the account's `agy` has no Gemini Enterprise sign-in of its own,
+    /// so that a Google one stands in: T3 Code's `antigravityAuthMethodId`, for
+    /// agy 1.5.29 on. Starts `agy` to ask it: call it off the UI thread.
+    pub fn antigravity_enterprise_is_google(&self, account: &ProviderAccount) -> bool {
+        let methods = self.antigravity_methods(account).unwrap_or_default();
+        !methods.is_empty() && !methods.iter().any(|m| m.id == "oauth-business")
+    }
+
+    /// Not through [`Engine::connect`]: an account that is still being signed
+    /// in to is not ready for it.
+    fn antigravity_methods(&self, account: &ProviderAccount) -> Result<Vec<AuthMethod>> {
+        let Some(mut preset) = perihelion_acp::presets()
+            .into_iter()
+            .find(|preset| preset.id == account.provider_id)
+        else {
+            return Ok(Vec::new());
+        };
+        let settings = self.settings()?;
+        crate::engine::apply_override(&mut preset, settings.override_of(&scope_of(account)));
+        let dir = self.provider_account_dir(account)?;
+        let profile = perihelion_acp::Profile {
+            dir: Some(&dir),
+            mode: perihelion_acp::AuthMode::OfficialCli,
+        };
+        perihelion_acp::isolate(&preset.id, &mut preset.launch, &profile);
+        let (connection, _events) = perihelion_acp::AgentConnection::spawn(
+            preset.launch,
+            self.sign_in_dir()?,
+            Default::default(),
+        )?;
+        Ok(connection.auth_methods())
+    }
+
     /// Saves how `account` signs in. An empty `key` keeps the one saved for the
     /// method and `None` removes it. Blocks: the Keychain may ask first.
     pub fn set_antigravity_sign_in(
@@ -119,10 +152,20 @@ impl Engine {
         let kept = key.is_some()
             && var.is_some()
             && self.antigravity_saved_key(account)?.as_deref() == var;
+        let dir = self.provider_account_dir(account)?;
+        let before = perihelion_acp::antigravity_sign_in(&dir);
+        let file = perihelion_acp::antigravity_settings_file(&dir);
+        let old = std::fs::read(&file).ok();
+        let mut written = sign_in.clone();
+        if written.method == "oauth-business" && self.antigravity_enterprise_is_google(account) {
+            written.method = perihelion_acp::ANTIGRAVITY_METHODS[0].0.to_owned();
+        }
+        // The file goes first: when it can't be written, the old key stays.
+        let failed = |e| Error::io("saving the sign-in method", e);
+        perihelion_acp::set_antigravity_sign_in(&dir, &written).map_err(failed)?;
         // Project and location alone mean Application Default Credentials.
-        match var.filter(|_| !typed.is_empty() || kept) {
-            Some(var) => {
-                let settings = self.settings()?;
+        let keys = match var.filter(|_| !typed.is_empty() || kept) {
+            Some(var) => self.settings().and_then(|settings| {
                 let shown = settings.env_of(&scope).1;
                 let mut rows = without_keys(shown);
                 rows.push(EnvVar {
@@ -132,19 +175,23 @@ impl Engine {
                     keep_saved: typed.is_empty(),
                     ..EnvVar::default()
                 });
-                self.merge_provider_env(&scope, shown, rows)?;
+                self.merge_provider_env(&scope, shown, rows).map(|_| ())
+            }),
+            None => self.drop_antigravity_keys(&scope),
+        };
+        if keys.is_err() {
+            // A method without its key would not sign in.
+            match old {
+                Some(old) => std::fs::write(&file, old).map_err(failed)?,
+                None => std::fs::remove_file(&file).map_err(failed)?,
             }
-            None => self.drop_antigravity_keys(&scope)?,
+            return keys;
         }
-        let written = self.provider_account_dir(account).and_then(|dir| {
-            perihelion_acp::set_antigravity_sign_in(&dir, &sign_in)
-                .map_err(|e| Error::io("saving the sign-in method", e))
-        });
-        if written.is_err() {
-            // A key without its method would be kept out of sight.
-            self.drop_antigravity_keys(&scope)?;
+        // Another Google sign-in: the token of the old one is not its token.
+        if sign_in.uses_browser() && sign_in != before {
+            perihelion_acp::forget_antigravity_token(&dir).map_err(failed)?;
         }
-        written
+        Ok(())
     }
 
     /// Drops the key rows of the account at `scope`. One left with only what
@@ -324,5 +371,95 @@ mod tests {
             .unwrap();
         engine.forget_antigravity_key(&work).unwrap();
         assert_eq!(engine.antigravity_saved_key(&work).unwrap(), None);
+    }
+
+    /// Points `account` at a fake `agy` that offers `methods`.
+    #[cfg(unix)]
+    fn fake_agy(
+        engine: &Engine,
+        dir: &std::path::Path,
+        account: &ProviderAccount,
+        methods: &[&str],
+    ) {
+        use std::os::unix::fs::PermissionsExt as _;
+        let methods: Vec<String> = methods
+            .iter()
+            .map(|id| format!(r#"{{"id":"{id}","name":"{id}"}}"#))
+            .collect();
+        let program = dir.join(format!("agy-{}", account.id));
+        let script = format!(
+            "#!/bin/sh\nwhile IFS= read -r line; do\n  id=${{line#*\\\"id\\\":}}; id=${{id%%[!0-9]*}}\n  \
+             printf '{{\"jsonrpc\":\"2.0\",\"id\":%s,\"result\":{{\"protocolVersion\":1,\"authMethods\":[{}]}}}}\\n' \"$id\"\ndone\n",
+            methods.join(",")
+        );
+        std::fs::write(&program, script).unwrap();
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let scope = scope_of(account);
+        engine
+            .update_settings(|settings| {
+                settings.provider_overrides.push(crate::ProviderOverride {
+                    provider_id: scope.clone(),
+                    binary_path: Some(program.display().to_string()),
+                    extra_args: Vec::new(),
+                });
+            })
+            .unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn enterprise_is_a_google_sign_in_only_where_agy_has_none_of_its_own() {
+        let dir = tempfile::tempdir().unwrap();
+        let engine = Engine::in_memory(dir.path()).unwrap();
+        for (name, methods, mapped) in [
+            ("Old", &["oauth-personal", "oauth-business"][..], false),
+            ("New", &["oauth-personal"][..], true),
+        ] {
+            let account = engine.add_provider_account("antigravity", name).unwrap();
+            fake_agy(&engine, dir.path(), &account, methods);
+            let folder = engine.provider_account_dir(&account).unwrap();
+            let token = folder.join("antigravity-acp/acp_token.json");
+            let google = sign_in("oauth-personal", "", "");
+            engine
+                .set_antigravity_sign_in(&account, google.clone(), Some(""))
+                .unwrap();
+            std::fs::write(&token, r#"{"token":"x"}"#).unwrap();
+            // Saved as it was, the account stays signed in.
+            engine
+                .set_antigravity_sign_in(&account, google, Some(""))
+                .unwrap();
+            assert!(token.exists());
+
+            let business = sign_in("oauth-business", "proj", "us");
+            engine
+                .set_antigravity_sign_in(&account, business.clone(), Some(""))
+                .unwrap();
+            assert!(!token.exists(), "the personal token is not Enterprise's");
+            assert_eq!(engine.antigravity_sign_in(&account).unwrap(), business);
+            assert_eq!(
+                perihelion_acp::antigravity_enterprise_through_google(&folder),
+                mapped,
+                "{name}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_failed_save_keeps_the_key_that_works() {
+        let dir = tempfile::tempdir().unwrap();
+        let engine = Engine::in_memory(dir.path()).unwrap();
+        let work = engine.add_provider_account("antigravity", "Work").unwrap();
+        let api = sign_in("gemini-api-key", "", "");
+        engine
+            .set_antigravity_sign_in(&work, api.clone(), Some("old-key"))
+            .unwrap();
+        // A folder where the new file is first written stops the write.
+        let folder = engine.provider_account_dir(&work).unwrap();
+        std::fs::create_dir(folder.join("antigravity-acp/settings.json.new")).unwrap();
+        let saved = engine.set_antigravity_sign_in(&work, api, Some("new-key"));
+        assert!(saved.is_err());
+        let env = engine.instance_env(&scope_of(&work)).unwrap();
+        let old = ("GEMINI_API_KEY".to_owned(), "old-key".to_owned());
+        assert!(env.contains(&old), "{env:?}");
     }
 }

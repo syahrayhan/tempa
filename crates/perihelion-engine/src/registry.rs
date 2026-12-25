@@ -821,7 +821,7 @@ impl Engine {
     }
 
     /// The working directory an agent starts in for a sign-in: no project.
-    fn sign_in_dir(&self) -> Result<PathBuf> {
+    pub(crate) fn sign_in_dir(&self) -> Result<PathBuf> {
         let dir = self.inner.data_dir.join("registry");
         std::fs::create_dir_all(&dir)
             .map_err(|e| Error::io(format!("creating {}", dir.display()), e))?;

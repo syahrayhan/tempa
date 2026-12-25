@@ -25,6 +25,7 @@ fn listed_models(config: Option<SessionConfig>) -> Vec<(String, String)> {
 }
 
 mod picks;
+pub(super) use picks::Picking;
 mod plan_hold;
 pub(super) use plan_hold::{ModeState, PromptGate, is_mode_failure};
 use plan_hold::{mode_switch, request_mode};
@@ -836,6 +837,7 @@ impl Workspace {
             }
             _ => {
                 live.native = None;
+                live.picking = None;
                 live.pending_prompt = Some(plan.prompt_text.clone());
                 live.pending_images = images;
                 live.connection.new_session_with_mcp(workdir, &mcp)
@@ -871,6 +873,14 @@ impl Workspace {
                 self.withdraw_prompt(&key, Some(reason), cx);
             }
             _ => {}
+        }
+        // A restored session's picks are refused before its prompt waits.
+        if started
+            && let Some(Picking::Refused(why)) =
+                self.live.get(&key).and_then(|l| l.picking.as_ref())
+        {
+            let why = why.clone();
+            self.abandon_unpicked(&key, Some(why), cx);
         }
         started
     }
@@ -911,11 +921,11 @@ impl Workspace {
             if let Some(mode) = switch {
                 let _ = request_mode(live, session_id, mode);
             }
-            picks::start(live);
         }
-        if let AgentEvent::ConfigOptionAnswered { config_id, .. } = &event {
-            picks::answered(live, config_id);
-        }
+        self.step_picks(key, &event, cx);
+        let Some(live) = self.live.get_mut(key) else {
+            return;
+        };
         if let AgentEvent::PromptSuggested { session_id, text } = &event {
             // One made for an earlier turn can still arrive while the next runs.
             if live.recorder.is_none() && live.native.as_ref() == Some(session_id) {
@@ -1178,8 +1188,14 @@ impl Workspace {
         // The prompt goes once the session exists. A command sent in plan mode
         // also waits until the session says it is planning.
         let mut refused = None;
+        let mut unpicked = None;
         let mut send = None;
-        if let Some(session_id) = live.native.clone()
+        if let Some(Picking::Refused(why)) = &live.picking
+            && live.native.is_some()
+            && live.pending_prompt.is_some()
+        {
+            unpicked = Some(why.clone());
+        } else if let Some(session_id) = live.native.clone()
             && live.pending_prompt.is_some()
             && live.picking.is_none()
         {
@@ -1187,7 +1203,7 @@ impl Workspace {
                 plan_hold::plan_gate(
                     live.mode.interaction == InteractionMode::Plan,
                     live.session_config.as_ref(),
-                    &event,
+                    live.mode.refused,
                 )
             } else {
                 Some(Ok(()))
@@ -1377,6 +1393,9 @@ impl Workspace {
         if let Some(reason) = refused {
             self.drop_held_command(key, reason, cx);
         }
+        if let Some(why) = unpicked {
+            self.abandon_unpicked(key, Some(why), cx);
+        }
     }
 
     /// Posts an automatic system notification without changing in-app state.
@@ -1443,8 +1462,13 @@ impl Workspace {
             self.engine.stop_browser_requests(&open.thread.id);
         }
         // Nothing was sent yet, so there is nothing to cancel.
+        let unpicked = self.live.get(&key).is_some_and(|l| l.picking.is_some());
         self.drop_held_command(&key, plan_hold::STOPPED, cx);
-        self.withdraw_prompt(&key, None, cx);
+        if unpicked {
+            self.abandon_unpicked(&key, None, cx);
+        } else {
+            self.withdraw_prompt(&key, None, cx);
+        }
         let running = self.open.as_ref().is_some_and(|o| o.running.is_some());
         if running && let Some(live) = self.live.get_mut(&key) {
             match &live.native {
@@ -1831,6 +1855,10 @@ impl Workspace {
             return;
         }
         self.save_chat_pick();
+        if self.record_pick(|live| live.model = Some(id.clone())) {
+            cx.notify();
+            return;
+        }
         let result = self.active_live().and_then(|live| {
             let native = live.native.as_ref()?;
             let option = live
@@ -1853,6 +1881,15 @@ impl Workspace {
     pub(super) fn select_option(&mut self, id: String, value: String, cx: &mut Context<Self>) {
         self.selected_options.insert(id.clone(), value.clone());
         if self.carry_pick() {
+            cx.notify();
+            return;
+        }
+        let recorded = self.record_pick(|live| {
+            live.options.retain(|(known, _)| *known != id);
+            live.options.push((id.clone(), value.clone()));
+        });
+        if recorded {
+            self.save_chat_pick();
             cx.notify();
             return;
         }

@@ -230,8 +230,8 @@ struct Live {
     model: Option<String>,
     /// Option values to apply as soon as the session starts.
     options: Vec<(String, String)>,
-    /// The option whose answer the other picks wait for, see `turn/picks.rs`.
-    picking: Option<String>,
+    /// What the prompt waits for before the picks are in, see `turn/picks.rs`.
+    picking: Option<turn::Picking>,
 }
 
 impl Live {

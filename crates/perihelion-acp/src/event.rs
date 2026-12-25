@@ -337,13 +337,15 @@ pub enum AgentEvent {
         /// The full list of options.
         config_options: Vec<ConfigOption>,
     },
-    /// The agent answered a `session/set_config_option`, with success or an
-    /// error; what that changed was reported before this.
+    /// The agent answered a `session/set_config_option` or
+    /// `session/set_model`; what that changed was reported before this.
     ConfigOptionAnswered {
         /// Session the option belongs to.
         session_id: String,
-        /// The option that was set.
+        /// The option that was set; `model` for a `session/set_model`.
         config_id: String,
+        /// Whether the agent took it.
+        ok: bool,
     },
     /// The session mode changed: a `current_mode_update` notification or a
     /// successful `session/set_mode`.

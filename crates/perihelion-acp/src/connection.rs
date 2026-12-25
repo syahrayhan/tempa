@@ -812,12 +812,22 @@ impl Core {
             Pending::SetModel {
                 session_id,
                 model_id,
-            } => match result.get("configOptions") {
-                Some(options) => {
-                    self.emit_config_options(session_id, wire::parse_config_options(options));
+            } => {
+                match result.get("configOptions") {
+                    Some(options) => {
+                        let options = wire::parse_config_options(options);
+                        self.emit_config_options(session_id.clone(), options);
+                    }
+                    None => {
+                        log::debug!("model of {session_id} set to {model_id}; no configOptions")
+                    }
                 }
-                None => log::debug!("model of {session_id} set to {model_id}; no configOptions"),
-            },
+                self.emit(AgentEvent::ConfigOptionAnswered {
+                    session_id,
+                    config_id: "model".to_owned(),
+                    ok: true,
+                });
+            }
             // Not every agent sends `current_mode_update`, so the response
             // itself confirms the switch.
             Pending::SetMode {
@@ -865,6 +875,7 @@ impl Core {
                 self.emit(AgentEvent::ConfigOptionAnswered {
                     session_id,
                     config_id,
+                    ok: true,
                 });
             }
             Pending::Authenticate { method_id } => {
@@ -932,6 +943,15 @@ impl Core {
                 self.emit(AgentEvent::ConfigOptionAnswered {
                     session_id,
                     config_id,
+                    ok: false,
+                });
+            }
+            Pending::SetModel { session_id, .. } => {
+                self.emit(AgentEvent::Error { message });
+                self.emit(AgentEvent::ConfigOptionAnswered {
+                    session_id,
+                    config_id: "model".to_owned(),
+                    ok: false,
                 });
             }
             Pending::Initialize(done) => {

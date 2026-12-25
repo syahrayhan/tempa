@@ -143,6 +143,13 @@ impl Fake {
         cx.run_until_parked();
     }
 
+    /// Holds the agent's answer to a pick until the file is removed.
+    pub(super) fn hold(&self) -> PathBuf {
+        let path = self.log.with_extension("hold");
+        std::fs::write(&path, "").unwrap();
+        path
+    }
+
     fn send(&self, cx: &mut gpui_kit::TestAppContext, message: TurnMessage) {
         let target = TurnTarget {
             thread_id: self.thread.clone(),
