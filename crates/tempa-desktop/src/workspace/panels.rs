@@ -955,6 +955,22 @@ impl Workspace {
         PaletteContext {
             project: self.open.as_ref().map(|open| open.project.id.clone()),
             thread: thread.map(|thread| thread.id.clone()),
+            // As the chat menu disables a move: what is running or waits for an answer.
+            busy: thread.is_some_and(|thread| {
+                self.thread_busy(&thread.id)
+                    || self
+                        .projects
+                        .iter()
+                        .flat_map(|entry| &entry.threads)
+                        .any(|other| {
+                            other.id == thread.id
+                                && matches!(
+                                    other.status,
+                                    tempa_core::ThreadStatus::Running
+                                        | tempa_core::ThreadStatus::NeedsApproval
+                                )
+                        })
+            }),
             subagents: thread.is_some_and(|thread| {
                 thread.parent_thread_id.is_some()
                     || self.projects.iter().any(|entry| {
@@ -1004,6 +1020,8 @@ impl Workspace {
             self.panel = Panel::Chat;
             self.focus_content(window, cx);
         }
+        // What acts on the open chat names it, so it never lands on another one.
+        let open = self.open.as_ref().map(|open| open.thread.id.clone());
         match event {
             PaletteEvent::Close | PaletteEvent::PinProject(..) => {}
             PaletteEvent::OpenThread(id) => self.open_thread(id, window, cx),
@@ -1024,14 +1042,14 @@ impl Workspace {
             PaletteEvent::MoveTo(thread, target) => {
                 self.open_move_thread(thread, Some(target.clone()), window, cx)
             }
-            PaletteEvent::RegenerateTitle => {
-                if let Some(id) = self.open.as_ref().map(|open| open.thread.id.clone()) {
-                    self.regenerate_title(id, cx);
+            PaletteEvent::RegenerateTitle(id) => {
+                if open.as_ref() == Some(id) {
+                    self.regenerate_title(id.clone(), cx);
                 }
             }
-            PaletteEvent::InitializeGit => {
-                if let Some(id) = self.open.as_ref().map(|open| open.thread.id.clone()) {
-                    self.initialize_git(&id, window, cx);
+            PaletteEvent::InitializeGit(id) => {
+                if open.as_ref() == Some(id) {
+                    self.initialize_git(id, window, cx);
                 }
             }
             PaletteEvent::AddProjectFrom(source) => self.add_project_from(*source, window, cx),
@@ -1057,7 +1075,8 @@ impl Workspace {
                 self.copy_reference(false, cx);
             }
             PaletteEvent::ShowSubagents => self.open_surface(Surface::Subagents, window, cx),
-            PaletteEvent::OpenFile { path, line } => {
+            PaletteEvent::OpenFile { thread, .. } if *thread != open => {}
+            PaletteEvent::OpenFile { path, line, .. } => {
                 self.open_file_tab(std::path::Path::new(path), false, window, cx);
                 self.focus_file(window, cx);
                 if let (Some(line), Some((explorer, _))) = (line, &self.file_explorer) {

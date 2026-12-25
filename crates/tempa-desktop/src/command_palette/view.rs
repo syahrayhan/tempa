@@ -312,7 +312,11 @@ impl CommandPaletteView {
                 // Activate on key-up so holding Enter can't repeat the
                 // command or send the draft in the newly focused composer.
                 if !event.is_held {
-                    self.enter_armed = self.row(self.selected).map(|_| self.selected);
+                    // Rows that wait to be replaced can't be what Enter is for.
+                    self.enter_armed = self
+                        .row(self.selected)
+                        .filter(|_| !self.stale())
+                        .map(|_| self.selected);
                 }
             }
             // Out of a file search, Escape goes back to the first page.

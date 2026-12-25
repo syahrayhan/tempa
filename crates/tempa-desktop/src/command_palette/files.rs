@@ -11,6 +11,7 @@ use std::time::Duration;
 
 use gpui_kit::assets::IconName;
 use gpui_kit::{AppContext as _, Context, SharedString, Task, Window};
+use tempa_core::ThreadId;
 use tempa_git::{ContentMatches, ContentQuery, PatternError};
 
 use super::catalog::{Row, Run};
@@ -91,8 +92,9 @@ fn split_path(path: &str) -> (&str, &str) {
         .map_or((path, ""), |(folder, name)| (name, folder))
 }
 
-fn open_file(path: &str, line: Option<u32>) -> Run {
+fn open_file(thread: Option<&ThreadId>, path: &str, line: Option<u32>) -> Run {
     Run::Emit(PaletteEvent::OpenFile {
+        thread: thread.cloned(),
         path: path.to_string(),
         line,
     })
@@ -141,13 +143,14 @@ fn within(marks: &[Range<usize>], part: Range<usize>) -> Vec<Range<usize>> {
         .collect()
 }
 
-fn file_rows(paths: &[String], typed: &str) -> Vec<Row> {
+fn file_rows(thread: Option<&ThreadId>, paths: &[String], typed: &str) -> Vec<Row> {
     paths
         .iter()
         .map(|path| {
             let (name, folder) = split_path(path);
             let marks = word_marks(path, typed);
-            let mut row = Row::new(name.to_string(), IconName::File, open_file(path, None));
+            let run = open_file(thread, path, None);
+            let mut row = Row::new(name.to_string(), IconName::File, run);
             row.title_marks = within(&marks, path.len() - name.len()..path.len());
             row.marks = within(&marks, 0..folder.len());
             if folder.is_empty() {
@@ -166,7 +169,7 @@ fn count(n: usize, more: bool, one: &str) -> String {
 }
 
 /// Matches grouped by file, and the line that counts them.
-fn match_groups(found: ContentMatches) -> (Vec<Group>, String) {
+fn match_groups(thread: Option<&ThreadId>, found: ContentMatches) -> (Vec<Group>, String) {
     let total = found.matches.len();
     let mut groups = Vec::new();
     for file in found.matches.chunk_by(|a, b| a.path == b.path) {
@@ -180,7 +183,7 @@ fn match_groups(found: ContentMatches) -> (Vec<Group>, String) {
             let mut row = Row::new(
                 hit.text.clone(),
                 IconName::File,
-                open_file(&hit.path, Some(hit.line)),
+                open_file(thread, &hit.path, Some(hit.line)),
             );
             row.title_marks = hit.marks.clone();
             row.line = Some(hit.line);
@@ -285,59 +288,86 @@ impl CommandPaletteView {
         })
     }
 
-    /// The files that answer what is typed, from the listing held in memory.
-    pub(super) fn rebuild_search(&mut self, typed: &str) {
-        let heading = self.project_name();
+    /// The files that answer what is typed, from the listing held in memory. Ranking
+    /// a large listing is slow, so it runs off the UI thread.
+    pub(super) fn rebuild_search(&mut self, typed: &str, cx: &mut Context<Self>) {
         let has_folder = self.context.folder.is_some();
         let Some(search) = &mut self.search else {
             return;
         };
-        // A content search keeps its matches until the next ones arrive.
-        search.stale = search.mode == SearchMode::Contents && !typed.trim().is_empty();
+        let typed = typed.trim().to_string();
+        let files = search.files.clone();
+        // The rows of a former query stay until the next ones arrive.
+        search.stale = has_folder
+            && !typed.is_empty()
+            && (search.mode == SearchMode::Contents || files.is_some());
         if !search.stale {
             self.groups.clear();
         }
         if !has_folder {
             search.status = NO_FOLDER.into();
-            search.stale = false;
             return;
         }
         if search.mode != SearchMode::Files {
             return;
         }
-        let Some(files) = &search.files else {
+        let Some(files) = files else {
             search.status = "Searching workspace files…".into();
             return;
         };
-        let typed = typed.trim();
-        let paths = if typed.is_empty() {
-            files.iter().take(FILE_ROWS).cloned().collect()
-        } else {
-            rank_paths_by_words(files, typed, FILE_ROWS)
+        if typed.is_empty() {
+            self._search_task = Task::ready(());
+            let paths: Vec<_> = files.iter().take(FILE_ROWS).cloned().collect();
+            return self.show_files(&paths, &typed);
+        }
+        let revision = self.search_revision;
+        self._search_task = cx.spawn(async move |this, cx| {
+            let (paths, typed) = cx
+                .background_spawn(
+                    async move { (rank_paths_by_words(&files, &typed, FILE_ROWS), typed) },
+                )
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                if this.search_revision != revision {
+                    return;
+                }
+                this.show_files(&paths, &typed);
+                cx.notify();
+            });
+        });
+    }
+
+    /// Puts the files found on screen, with what there is to say about them.
+    fn show_files(&mut self, paths: &[String], typed: &str) {
+        let heading = self.project_name();
+        let rows = file_rows(self.context.thread.as_ref(), paths, typed);
+        let Some(search) = &mut self.search else {
+            return;
         };
+        search.stale = false;
         let left_out = if search.left_out {
             let listed = tempa_git::MAX_FILES / 1000;
             format!("Only {listed},000 files are listed; the rest are left out.")
         } else {
             String::new()
         };
-        let none = match (paths.is_empty(), files.is_empty()) {
+        let listed_none = search.files.as_ref().is_none_or(|files| files.is_empty());
+        let none = match (paths.is_empty(), listed_none) {
             (false, _) => "",
             (true, false) => "No matching files.",
             (true, true) => "No files found.",
         };
         search.status = format!("{none} {left_out}").trim().to_string().into();
-        if !paths.is_empty() {
-            self.groups.push(Group {
-                heading,
-                rows: file_rows(&paths, typed),
-            });
+        // Enter pressed over the rows that are replaced is not for these.
+        self.enter_armed = None;
+        self.groups.clear();
+        if !rows.is_empty() {
+            self.groups.push(Group { heading, rows });
         }
     }
 
     /// Asks git for the lines that match, stopping the search before this one.
     pub(super) fn search_contents(&mut self, cx: &mut Context<Self>) {
-        self._search_task = Task::ready(());
         let folder = self.folder();
         // Spaces are part of what is searched; a blank query is none.
         let text = self.query.read(cx).value().to_string();
@@ -346,8 +376,10 @@ impl CommandPaletteView {
             return;
         };
         if search.mode != SearchMode::Contents {
+            // The file ranking owns the task.
             return;
         }
+        self._search_task = Task::ready(());
         search.cancel.store(true, Ordering::Relaxed);
         search.cancel = Arc::new(AtomicBool::new(false));
         if text.trim().is_empty() {
@@ -378,9 +410,11 @@ impl CommandPaletteView {
                     return;
                 };
                 search.stale = false;
+                this.enter_armed = None;
                 match found {
                     Ok(found) => {
-                        let (groups, status) = match_groups(found);
+                        let thread = this.context.thread.as_ref();
+                        let (groups, status) = match_groups(thread, found);
                         search.status = status.into();
                         this.groups = groups;
                     }

@@ -6,7 +6,7 @@
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::path::Path;
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 use crate::error::{Error, Result};
 use crate::git::{Git, Output, cancelled};
@@ -63,10 +63,21 @@ pub struct ContentMatches {
     pub truncated: bool,
 }
 
-fn in_work_tree(dir: &Path) -> bool {
-    Git::new(dir, ["rev-parse", "--is-inside-work-tree"])
-        .run()
-        .is_ok_and(|out| out.text() == "true")
+/// What is left before `deadline`.
+fn left(deadline: Instant) -> Duration {
+    deadline.saturating_duration_since(Instant::now())
+}
+
+fn past(deadline: Option<Instant>) -> bool {
+    deadline.is_some_and(|deadline| left(deadline).is_zero())
+}
+
+fn in_work_tree(dir: &Path, deadline: Option<Instant>) -> bool {
+    let mut git = Git::new(dir, ["rev-parse", "--is-inside-work-tree"]);
+    if let Some(deadline) = deadline {
+        git = git.timeout(left(deadline));
+    }
+    git.run().is_ok_and(|out| out.text() == "true")
 }
 
 /// Whether the folders above `file` stay in `root`, which is canonical: git
@@ -80,14 +91,15 @@ fn inside(root: &Path, file: &str, seen: &mut HashMap<String, bool>) -> bool {
     })
 }
 
-/// The names under `dir`, and whether some are missing from them.
-fn names(dir: &Path, tracked: bool) -> Result<(Vec<String>, bool)> {
+/// The names under `dir`, and whether some are missing from them. What was read by
+/// `deadline` is answered with.
+fn names(dir: &Path, tracked: bool, deadline: Option<Instant>) -> Result<(Vec<String>, bool)> {
     if !tracked {
-        let files = walk(dir);
+        let files = walk(dir, deadline);
         let more = files.len() > MAX_FILES;
         return Ok((files, more));
     }
-    let out = Git::new(
+    let mut git = Git::new(
         dir,
         [
             "ls-files",
@@ -98,20 +110,23 @@ fn names(dir: &Path, tracked: bool) -> Result<(Vec<String>, bool)> {
         ],
     )
     .config("core.fsmonitor=false")
-    .limit(MAX_OUTPUT)
-    .run()?;
+    .limit(MAX_OUTPUT);
+    if let Some(deadline) = deadline {
+        git = git.timeout(left(deadline)).partial(|_| false);
+    }
+    let out = git.run()?;
     let files = out
         .stdout
         .split(|byte| *byte == 0)
         .filter(|part| !part.is_empty())
         .map(|part| String::from_utf8_lossy(part).into_owned())
         .collect();
-    Ok((files, out.stdout.len() as u64 > MAX_OUTPUT))
+    Ok((files, out.cut || out.stdout.len() as u64 > MAX_OUTPUT))
 }
 
 /// Files under `dir`, the ones changed last first, and whether some were left out.
 pub fn list_files(dir: &Path) -> Result<(Vec<String>, bool)> {
-    let (mut files, mut more) = names(dir, in_work_tree(dir))?;
+    let (mut files, mut more) = names(dir, in_work_tree(dir, None), None)?;
     files.sort();
     files.dedup();
     more |= files.len() > MAX_FILES;
@@ -135,10 +150,13 @@ pub fn list_files(dir: &Path) -> Result<(Vec<String>, bool)> {
 }
 
 /// Pathspecs that keep git away from the files over the size limit.
-fn oversized(dir: &Path, tracked: bool) -> Result<Vec<String>> {
+fn oversized(dir: &Path, tracked: bool, deadline: Instant) -> Result<Vec<String>> {
     let mut specs = Vec::new();
     let mut length = 0;
-    for file in names(dir, tracked)?.0 {
+    for file in names(dir, tracked, Some(deadline))?.0 {
+        if past(Some(deadline)) {
+            break;
+        }
         let large = dir
             .join(&file)
             .symlink_metadata()
@@ -157,7 +175,7 @@ fn oversized(dir: &Path, tracked: bool) -> Result<Vec<String>> {
 }
 
 /// The files of a folder without Git.
-fn walk(root: &Path) -> Vec<String> {
+fn walk(root: &Path, deadline: Option<Instant>) -> Vec<String> {
     let mut files = Vec::new();
     let mut folders = vec![root.to_path_buf()];
     while let Some(folder) = folders.pop() {
@@ -165,7 +183,7 @@ fn walk(root: &Path) -> Vec<String> {
             continue;
         };
         for entry in entries.flatten() {
-            if files.len() > MAX_FILES || cancelled() {
+            if files.len() > MAX_FILES || cancelled() || past(deadline) {
                 return files;
             }
             // The entry's own type: a link to a folder is not walked.
@@ -195,7 +213,7 @@ fn enough_matches(whole_word: bool) -> impl FnMut(&[u8]) -> bool {
             }
             let mut parts = line.splitn(3, |byte| *byte == 0);
             if let (Some(path), Some(_), Some(text)) = (parts.next(), parts.next(), parts.next())
-                && unmark(text, whole_word).is_some()
+                && unmark(text, whole_word, false).is_some()
             {
                 if file != path {
                     (file, in_file) = (path.to_vec(), 0);
@@ -215,22 +233,25 @@ pub fn search_contents(dir: &Path, query: ContentQuery) -> Result<ContentMatches
 }
 
 fn search_within(dir: &Path, query: ContentQuery, timeout: Duration) -> Result<ContentMatches> {
-    let tracked = in_work_tree(dir);
-    let excluded = oversized(dir, tracked)?;
-    let out = grep(dir, query, tracked, &excluded, timeout, true)?;
-    let mut found = parse(&out.stdout, query.whole_word, true);
+    // One limit for all of it; the last fifth is kept for a second run.
+    let deadline = Instant::now() + timeout;
+    let tracked = in_work_tree(dir, Some(deadline));
+    let excluded = oversized(dir, tracked, deadline)?;
+    let first = left(deadline).saturating_sub(timeout / 5);
+    let out = grep(dir, query, tracked, &excluded, first, true)?;
+    let mut found = parse(&out.stdout, query, true);
     let full = out.stdout.len() as u64 > MAX_OUTPUT;
     found.truncated |= out.cut || full;
     if out.cut && !full && found.matches.len() < MAX_MATCHES {
         // Time ran out. Colouring a very long line that ignores case takes git quadratic time,
         // and holds back every file after it; without colour the lines come at once.
-        let plain = grep(dir, query, tracked, &excluded, timeout / 5, false)?;
+        let plain = grep(dir, query, tracked, &excluded, left(deadline), false)?;
         let known: HashSet<(String, u32)> = found
             .matches
             .iter()
             .map(|hit| (hit.path.clone(), hit.line))
             .collect();
-        for hit in parse(&plain.stdout, false, false).matches {
+        for hit in parse(&plain.stdout, query, false).matches {
             if found.matches.len() < MAX_MATCHES && !known.contains(&(hit.path.clone(), hit.line)) {
                 found.matches.push(hit);
             }
@@ -338,7 +359,7 @@ fn find(bytes: &[u8], mark: &[u8]) -> Option<usize> {
 }
 
 /// `path NUL line NUL text LF`, matches between colour codes.
-fn parse(output: &[u8], whole_word: bool, colour: bool) -> ContentMatches {
+fn parse(output: &[u8], query: ContentQuery, colour: bool) -> ContentMatches {
     let mut found = ContentMatches::default();
     let mut records = output;
     let (mut file, mut in_file) = (String::new(), 0);
@@ -364,8 +385,19 @@ fn parse(output: &[u8], whole_word: bool, colour: bool) -> ContentMatches {
         let Some(line) = std::str::from_utf8(line).ok().and_then(|n| n.parse().ok()) else {
             continue;
         };
-        let Some((text, marks)) = unmark(text.strip_suffix(b"\r").unwrap_or(text), whole_word)
-        else {
+        let mut text = text.strip_suffix(b"\r").unwrap_or(text);
+        let cut = end.is_none();
+        // Git marks what it matched; without colour, whole words are looked for here.
+        let checked = colour && query.whole_word;
+        if !colour && query.whole_word {
+            if cut {
+                text = whole_chars(text);
+            }
+            if !holds_word(text, query, cut) {
+                continue;
+            }
+        }
+        let Some((text, marks)) = unmark(text, checked, cut) else {
             continue;
         };
         let path = String::from_utf8_lossy(path).into_owned();
@@ -395,9 +427,39 @@ fn is_whole_word(text: &str, mark: &Range<usize>) -> bool {
     !mark.is_empty() && !goes_on(mark.start) && !goes_on(mark.end)
 }
 
+/// `bytes` without the start of a character that git was stopped inside.
+fn whole_chars(bytes: &[u8]) -> &[u8] {
+    let broken = bytes
+        .utf8_chunks()
+        .last()
+        .map_or(0, |chunk| chunk.invalid().len());
+    &bytes[..bytes.len() - broken]
+}
+
+/// Whether a line git did not mark holds the text as a whole word.
+fn holds_word(line: &[u8], query: ContentQuery, cut: bool) -> bool {
+    let fold = |text: &str| {
+        if query.case_sensitive {
+            text.to_string()
+        } else {
+            text.to_lowercase()
+        }
+    };
+    let text = fold(&String::from_utf8_lossy(line));
+    let needle = fold(query.text);
+    // shortcut: a regular expression is not found again here, so such a line is left out.
+    !query.regex
+        && text.match_indices(&needle).any(|(at, _)| {
+            let mark = at..at + needle.len();
+            is_whole_word(&text, &mark) && !(cut && mark.end == text.len())
+        })
+}
+
 /// The line without its colour codes, cut to [`MAX_LINE`] around the first match. `None` when
 /// whole words were asked for and no match is one: git only knows the ASCII letters of a word.
-fn unmark(line: &[u8], whole_word: bool) -> Option<(String, Vec<Range<usize>>)> {
+/// A line git was stopped in (`cut`) ends on a whole character, and what ends it is not
+/// known to be a whole word.
+fn unmark(line: &[u8], whole_word: bool, cut: bool) -> Option<(String, Vec<Range<usize>>)> {
     let mut bytes = Vec::new();
     let mut raw = Vec::new();
     let mut rest = line;
@@ -412,6 +474,14 @@ fn unmark(line: &[u8], whole_word: bool) -> Option<(String, Vec<Range<usize>>)> 
         rest = &after[off + MARK_OFF.len()..];
     }
     bytes.extend_from_slice(rest);
+    if cut {
+        let kept = whole_chars(&bytes).len();
+        bytes.truncate(kept);
+        for mark in &mut raw {
+            *mark = mark.start.min(kept)..mark.end.min(kept);
+        }
+        raw.retain(|mark| !mark.is_empty());
+    }
     // Without a UTF-8 locale git matches bytes: a mark is widened to whole characters.
     let inside_char = |at: usize| bytes.get(at).is_some_and(|byte| byte & 0xC0 == 0x80);
     let mut wide: Vec<Range<usize>> = Vec::new();
@@ -439,7 +509,7 @@ fn unmark(line: &[u8], whole_word: bool) -> Option<(String, Vec<Range<usize>>)> 
     }
     text.push_str(&String::from_utf8_lossy(&bytes[done..]));
     if whole_word {
-        marks.retain(|mark| is_whole_word(&text, mark));
+        marks.retain(|mark| is_whole_word(&text, mark) && !(cut && mark.end == text.len()));
         if marks.is_empty() {
             return None;
         }
@@ -680,7 +750,7 @@ mod tests {
     fn a_match_cut_inside_a_character_is_widened_to_it() {
         // What a git without a UTF-8 locale marks for `t.` on "été".
         let line = b"a\x001\x00\xc3\xa9\x1b[31mt\xc3\x1b[m\xa9\n";
-        let found = parse(line, false, true);
+        let found = parse(line, text("x"), true);
         let hit = &found.matches[0];
         assert_eq!(hit.text, "été");
         assert_eq!(&hit.text[hit.marks[0].clone()], "té");
@@ -691,5 +761,53 @@ mod tests {
         let dir = folder(&[("a.txt", "needle\n")]);
         let found = search_within(dir.path(), text("needle"), Duration::ZERO).unwrap();
         assert!(found.truncated);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_time_limit_covers_the_whole_search() {
+        let dir = folder(&[("a.txt", "needle\n")]);
+        Git::new(dir.path(), ["init", "-q"]).run().unwrap();
+        // Git reads the excludes file to list untracked files; reading this never ends.
+        let fifo = dir.path().join(".git/never");
+        let made = std::process::Command::new("mkfifo").arg(&fifo).status();
+        assert!(made.unwrap().success());
+        Git::new(
+            dir.path(),
+            ["config", "core.excludesFile", fifo.to_str().unwrap()],
+        )
+        .run()
+        .unwrap();
+        let started = std::time::Instant::now();
+        let found = search_within(dir.path(), text("needle"), Duration::from_millis(500)).unwrap();
+        assert!(found.truncated);
+        assert!(started.elapsed() < Duration::from_secs(5));
+    }
+
+    #[test]
+    fn whole_words_stay_whole_when_time_runs_out() {
+        let dense = "caf;".repeat(1_750_000);
+        let dir = folder(&[("dense.js", &dense), ("z.txt", "café\ncaf\n")]);
+        let query = ContentQuery {
+            whole_word: true,
+            ..text("caf")
+        };
+        let lines: Vec<_> = search_contents(dir.path(), query)
+            .unwrap()
+            .matches
+            .into_iter()
+            .filter(|hit| hit.path == "z.txt")
+            .map(|hit| hit.line)
+            .collect();
+        assert_eq!(lines, [2]);
+    }
+
+    #[test]
+    fn a_line_git_was_stopped_in_ends_on_a_whole_character() {
+        // Git cut a coloured line inside a match of bytes, and a plain one inside a letter.
+        let coloured = parse(b"a\x001\x00x\x1b[31mt\xc3\x1b[m", text("t"), true);
+        assert_eq!(coloured.matches[0].text, "xt");
+        let plain = parse(b"a\x001\x00x\xc3", text("x"), false);
+        assert_eq!(plain.matches[0].text, "x");
     }
 }

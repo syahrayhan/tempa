@@ -303,4 +303,90 @@ mod tests {
         let copied = cx.read_from_clipboard().and_then(|item| item.text());
         assert_eq!(copied.as_deref(), Some(chats[0].as_str()));
     }
+
+    #[gpui_kit::test]
+    fn a_chat_opened_under_the_palette_closes_it(cx: &mut TestAppContext) {
+        let (owner, window, chats, _dirs) = window_with_chats(cx, &["One", "Two"]);
+        cx.update_window(window, |_, window, app| {
+            owner.update(app, |owner, cx| {
+                owner.open_thread(&chats[0], window, cx);
+                owner.open_command_palette(window, cx);
+                // Reading the chat again is no change.
+                owner.open_thread(&chats[0], window, cx);
+                assert!(owner.palette.is_some());
+                owner.open_thread(&chats[1], window, cx);
+                assert!(owner.palette.is_none());
+            });
+        })
+        .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn an_event_that_names_another_chat_is_refused(cx: &mut TestAppContext) {
+        let (owner, window, chats, _dirs) = window_with_chats(cx, &["One", "Two"]);
+        let folder = cx.update(|app| {
+            let owner = owner.read(app);
+            let thread = owner.engine.store().get_thread(&chats[0]).unwrap().unwrap();
+            owner.engine.workdir(&thread).unwrap()
+        });
+        std::fs::write(folder.join("a.txt"), "a\n").unwrap();
+        let file = |thread: &tempa_core::ThreadId| PaletteEvent::OpenFile {
+            thread: Some(thread.clone()),
+            path: "a.txt".into(),
+            line: None,
+        };
+        let send = |cx: &mut TestAppContext, event: PaletteEvent| {
+            cx.update_window(window, |_, window, app| {
+                owner.update(app, |owner, cx| {
+                    owner.open_thread(&chats[0], window, cx);
+                    owner.open_command_palette(window, cx);
+                    let view = owner.palette.as_ref().unwrap().0.clone();
+                    view.update(cx, |_, cx| cx.emit(event));
+                });
+            })
+            .unwrap();
+        };
+        send(cx, PaletteEvent::RegenerateTitle(chats[1].clone()));
+        owner.read_with(cx, |owner, _| assert!(owner.regenerating_titles.is_empty()));
+        send(cx, PaletteEvent::InitializeGit(chats[1].clone()));
+        send(cx, file(&chats[1]));
+        cx.run_until_parked();
+        assert!(!folder.join(".git").exists());
+        owner.read_with(cx, |owner, _| assert!(owner.file_explorer.is_none()));
+        // The same event for the open chat goes through.
+        send(cx, file(&chats[0]));
+        cx.run_until_parked();
+        owner.read_with(cx, |owner, _| assert!(owner.file_explorer.is_some()));
+    }
+
+    #[gpui_kit::test]
+    fn a_working_chat_is_not_offered_a_move(cx: &mut TestAppContext) {
+        let (owner, window, chats, _dirs) = window_with_chats(cx, &["One"]);
+        let folder = tempfile::tempdir().unwrap();
+        owner.update(cx, |owner, _| {
+            owner.engine.add_project(folder.path()).unwrap();
+            owner.reload_projects();
+        });
+        cx.update_window(window, |_, window, app| {
+            owner.update(app, |owner, cx| {
+                owner.open_thread(&chats[0], window, cx);
+                owner.preparing.insert(chats[0].clone());
+                owner.open_command_palette(window, cx);
+            });
+            window.render_frame(app);
+            window.input("move to project", app);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, window, app| {
+            window.render_frame(app);
+            let offered: Vec<_> = (0..5usize)
+                .filter_map(|row| window.try_find(("palette-row", row)))
+                .filter_map(|row| row.label().map(str::to_string))
+                .filter(|label| label.starts_with("Move to project"))
+                .collect();
+            assert!(offered.is_empty(), "{offered:?}");
+        })
+        .unwrap();
+    }
 }

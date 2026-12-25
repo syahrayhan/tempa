@@ -1452,6 +1452,10 @@ impl Workspace {
             self.visited_after.clear();
         }
         self.runtime_mode = self.engine.chat_runtime_mode(&view.thread.id);
+        let other_chat = self
+            .open
+            .as_ref()
+            .is_none_or(|open| open.thread.id != view.thread.id);
         self.open = Some(OpenThread {
             thread: view.thread,
             project: view.project,
@@ -1484,6 +1488,10 @@ impl Workspace {
         self.panel = Panel::Chat;
         self.review = None;
         self.pr_view = None;
+        // The palette lists the chat it was opened over, so it goes with that chat.
+        if other_chat && self.palette.take().is_some() {
+            self.focus_content(window, cx);
+        }
         self.memories.clear();
         self.editing_memory = None;
         self.renaming_thread = None;

@@ -296,27 +296,31 @@ fn actions(engine: &Engine, context: &PaletteContext, current: Option<&Project>)
             None,
             &["subagent", "delegate"],
         );
-        add(
-            "Move to project…",
-            IconName::Folder,
-            Run::Open(List::MoveTo),
-            None,
-            &["move", "thread", "project"],
-        );
-        add(
-            "Regenerate title",
-            IconName::Redo,
-            emit(PaletteEvent::RegenerateTitle),
-            None,
-            &["rename", "title", "thread"],
-        );
-        add(
-            "Initialize Git",
-            IconName::GitBranch,
-            emit(PaletteEvent::InitializeGit),
-            None,
-            &["git init", "repository"],
-        );
+        if !context.busy {
+            add(
+                "Move to project…",
+                IconName::Folder,
+                Run::Open(List::MoveTo),
+                None,
+                &["move", "thread", "project"],
+            );
+        }
+        if let Some(thread) = &context.thread {
+            add(
+                "Regenerate title",
+                IconName::Redo,
+                emit(PaletteEvent::RegenerateTitle(thread.clone())),
+                None,
+                &["rename", "title", "thread"],
+            );
+            add(
+                "Initialize Git",
+                IconName::GitBranch,
+                emit(PaletteEvent::InitializeGit(thread.clone())),
+                None,
+                &["git init", "repository"],
+            );
+        }
     }
     add(
         "Go to file",
@@ -767,7 +771,7 @@ impl Catalog {
             .collect();
 
         let mut move_to = Vec::new();
-        if let Some(thread) = &context.thread {
+        if let Some(thread) = context.thread.as_ref().filter(|_| !context.busy) {
             for (project, meta) in open.iter().filter(|(p, _)| current != Some(&p.id)) {
                 let run = Run::Emit(PaletteEvent::MoveTo(
                     thread.clone(),
@@ -809,7 +813,9 @@ impl Catalog {
             .iter()
             .zip(&lists)
             // Moving a chat is offered only where the chat can be moved.
-            .filter(|(list, _)| **list != List::MoveTo || context.thread.is_some())
+            .filter(|(list, _)| {
+                **list != List::MoveTo || (context.thread.is_some() && !context.busy)
+            })
             .flat_map(|(list, items)| {
                 items.iter().map(move |item| {
                     let mut row = item.row.clone();

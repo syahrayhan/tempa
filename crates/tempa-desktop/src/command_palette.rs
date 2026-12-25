@@ -61,6 +61,8 @@ pub enum AddSource {
 pub struct PaletteContext {
     pub project: Option<ProjectId>,
     pub thread: Option<ThreadId>,
+    /// The open chat is working, so it can't move to another project.
+    pub busy: bool,
     /// Settings lies over the chat.
     pub settings: bool,
     /// The open chat has subagents, or is one.
@@ -89,7 +91,7 @@ pub enum PaletteEvent {
     AddProjectFrom(AddSource),
     PublishRepository,
     NewScratchChat,
-    InitializeGit,
+    InitializeGit(ThreadId),
     /// `None` moves the chat out of every project.
     MoveTo(ThreadId, Option<ProjectId>),
     /// The palette stays open.
@@ -101,13 +103,14 @@ pub enum PaletteEvent {
     ShowSubagents,
     /// A file of the open chat's folder, on a line when the contents matched.
     OpenFile {
+        thread: Option<ThreadId>,
         path: String,
         line: Option<u32>,
     },
     OpenUsage,
     /// `true` moves to the next area.
     FocusArea(bool),
-    RegenerateTitle,
+    RegenerateTitle(ThreadId),
     ToggleTerminal,
     ToggleFileExplorer,
     ToggleBrowser,
@@ -208,6 +211,8 @@ pub struct CommandPaletteView {
     enter_armed: Option<usize>,
     activated: bool,
     memory_count: usize,
+    /// Message matches in chats that are not in the list yet.
+    unplaced: Vec<tempa_engine::SearchHit>,
     /// Bumped by every search; older answers are dropped.
     search_revision: u64,
     _search_task: Task<()>,
@@ -267,6 +272,7 @@ impl CommandPaletteView {
             enter_armed: None,
             activated: false,
             memory_count: 0,
+            unplaced: Vec::new(),
             search_revision: 0,
             _search_task: Task::ready(()),
             _chats_task: Task::ready(()),
@@ -291,6 +297,7 @@ impl CommandPaletteView {
                 this.catalog.chats = chats;
                 if this.search.is_none() {
                     this.refresh(true, cx);
+                    this.place_unplaced();
                 }
             });
         });
@@ -390,7 +397,7 @@ impl CommandPaletteView {
     fn rebuild(&mut self, cx: &mut Context<Self>) {
         let typed = self.query.read(cx).value().to_string();
         if self.search.is_some() {
-            return self.rebuild_search(&typed);
+            return self.rebuild_search(&typed, cx);
         }
         let actions_only = self.actions_only(cx);
         let typed = if actions_only {
@@ -530,6 +537,7 @@ impl CommandPaletteView {
         self.scroll.set_offset(Default::default());
         self.enter_armed = None;
         self.memory_count = 0;
+        self.unplaced.clear();
         // Rebuilding drops the older message matches, which must be neither
         // visible nor actionable while newer ones load.
         self.rebuild(cx);
@@ -575,32 +583,57 @@ impl CommandPaletteView {
         cx.notify();
     }
 
+    /// The row of a message match, when its chat is known.
+    fn message_row(&self, hit: &tempa_engine::SearchHit) -> Option<Row> {
+        let chat = self
+            .catalog
+            .chats
+            .iter()
+            .find(|chat| chat.id == hit.item.thread_id)?;
+        let (snippet, marks) = marked(&hit.snippet);
+        let term = marks
+            .first()
+            .map(|mark| snippet[mark.clone()].to_string())
+            .unwrap_or_default();
+        let mut row = chat.row.clone();
+        row.detail = Some(snippet.into());
+        row.marks = marks;
+        row.run = Run::Emit(PaletteEvent::OpenThreadAt {
+            thread: hit.item.thread_id.clone(),
+            item: hit.item.id.clone(),
+            term,
+        });
+        Some(row)
+    }
+
+    /// Shows the matches that waited for the chat list, at the end, so no row moves.
+    fn place_unplaced(&mut self) {
+        let mut rows = Vec::new();
+        for hit in std::mem::take(&mut self.unplaced) {
+            match self.message_row(&hit) {
+                Some(row) => rows.push(row),
+                None => self.unplaced.push(hit),
+            }
+        }
+        match self.groups.last_mut() {
+            _ if rows.is_empty() => {}
+            Some(last) if last.heading == IN_MESSAGES => last.rows.extend(rows),
+            _ => self.groups.push(Group {
+                heading: IN_MESSAGES.into(),
+                rows,
+            }),
+        }
+    }
+
     /// Adds late matches below everything, so no row moves.
     fn append(&mut self, hits: Vec<tempa_engine::SearchHit>, memories: Vec<Memory>) {
-        let messages: Vec<Row> = hits
-            .into_iter()
-            .filter_map(|hit| {
-                let chat = self
-                    .catalog
-                    .chats
-                    .iter()
-                    .find(|chat| chat.id == hit.item.thread_id)?;
-                let (snippet, marks) = marked(&hit.snippet);
-                let term = marks
-                    .first()
-                    .map(|mark| snippet[mark.clone()].to_string())
-                    .unwrap_or_default();
-                let mut row = chat.row.clone();
-                row.detail = Some(snippet.into());
-                row.marks = marks;
-                row.run = Run::Emit(PaletteEvent::OpenThreadAt {
-                    thread: hit.item.thread_id,
-                    item: hit.item.id,
-                    term,
-                });
-                Some(row)
-            })
-            .collect();
+        let mut messages = Vec::new();
+        for hit in hits {
+            match self.message_row(&hit) {
+                Some(row) => messages.push(row),
+                None => self.unplaced.push(hit),
+            }
+        }
         self.memory_count = memories.len();
         let memories: Vec<Row> = memories
             .into_iter()
@@ -663,6 +696,8 @@ impl CommandPaletteView {
             return;
         }
         let event = match row.run {
+            // The palette stays open, and keeps working.
+            Run::Emit(event @ PaletteEvent::PinProject(..)) => return cx.emit(event),
             Run::Open(list) => return self.open_list(list, window, cx),
             Run::Search(mode) => return self.show_search(mode, window, cx),
             Run::Emit(event) => event,
@@ -1066,7 +1101,7 @@ mod tests {
         cx.run_until_parked();
         assert!(matches!(
             events.borrow().as_slice(),
-            [PaletteEvent::OpenFile { path, line: Some(2) }] if path == "src/main.rs"
+            [PaletteEvent::OpenFile { path, line: Some(2), .. }] if path == "src/main.rs"
         ));
     }
 
@@ -1359,6 +1394,122 @@ mod tests {
             .map(|mark| &"src/command_palette/view.rs"[mark.clone()])
             .collect();
         assert_eq!(marked, ["palette", "v", "w"]);
+    }
+
+    fn enter(cx: &mut TestAppContext, window: gpui_kit::AnyWindowHandle, down: bool) {
+        cx.update_window(window, |_, window, app| {
+            window.render_frame(app);
+            let keystroke = Keystroke::parse_with_os("enter", app.platform_info().os).unwrap();
+            let event = if down {
+                KeyDownEvent {
+                    keystroke,
+                    is_held: false,
+                    prefer_character_input: false,
+                }
+                .to_platform_input()
+            } else {
+                KeyUpEvent { keystroke }.to_platform_input()
+            };
+            window.dispatch_event(event, app);
+        })
+        .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn enter_held_while_results_arrive_opens_nothing(cx: &mut TestAppContext) {
+        let (view, window, events, [_data, folder]) = opened(cx);
+        std::fs::write(folder.path().join("a.txt"), "needle\n").unwrap();
+        std::fs::write(folder.path().join("b.txt"), "needlex\n").unwrap();
+        searching(cx, &view, window, &folder, SearchMode::Contents);
+        typed(cx, window, "needle");
+        cx.update_window(window, |_, window, app| {
+            window.render_frame(app);
+            window.input("x", app);
+        })
+        .unwrap();
+        enter(cx, window, true);
+        parked(cx);
+        enter(cx, window, false);
+        parked(cx);
+        assert!(events.borrow().is_empty(), "{:?}", events.borrow());
+    }
+
+    #[gpui_kit::test]
+    fn pinning_from_an_action_leaves_the_palette_working(cx: &mut TestAppContext) {
+        let (_, window, events, _dirs) = opened(cx);
+        typed(cx, window, ">pin project");
+        pressed(cx, window, "enter");
+        pressed(cx, window, "escape");
+        assert!(matches!(
+            events.borrow().as_slice(),
+            [PaletteEvent::PinProject(..), PaletteEvent::Close]
+        ));
+    }
+
+    #[gpui_kit::test]
+    fn file_names_are_ranked_off_the_ui_thread(cx: &mut TestAppContext) {
+        let (view, window, _, [_data, folder]) = opened(cx);
+        std::fs::write(folder.path().join("main.rs"), "").unwrap();
+        std::fs::write(folder.path().join("notes.md"), "").unwrap();
+        searching(cx, &view, window, &folder, SearchMode::Files);
+        cx.update_window(window, |_, window, app| {
+            window.render_frame(app);
+            window.input("main", app);
+        })
+        .unwrap();
+        // Until the answer is back the old rows stay, and can't be opened.
+        cx.update(|app| {
+            assert!(view.read(app).stale());
+            assert_eq!(view.read(app).row_count(), 2);
+        });
+        parked(cx);
+        cx.update(|app| {
+            assert!(!view.read(app).stale());
+            assert_eq!(labels(view.read(app)), ["main.rs"]);
+        });
+    }
+
+    #[gpui_kit::test]
+    fn a_message_match_shows_once_its_chat_is_known(cx: &mut TestAppContext) {
+        let (view, _, _, _dirs) = opened(cx);
+        cx.update(|app| {
+            view.update(app, |palette, cx| {
+                let project = palette.context.project.clone().unwrap();
+                // Made after the chats were read.
+                let chat = palette
+                    .engine
+                    .create_thread(&project, "Newer", tempa_engine::Isolation::ProjectRoot)
+                    .unwrap();
+                palette
+                    .engine
+                    .store()
+                    .insert_item(&tempa_core::Item {
+                        id: ItemId::generate(),
+                        thread_id: chat.id,
+                        run_id: None,
+                        run_ordinal: 0,
+                        session_id: None,
+                        kind: tempa_core::ItemKind::UserMessage,
+                        text: "stargazer".into(),
+                        detail: None,
+                        status: tempa_core::ItemStatus::Completed,
+                        run_status: None,
+                        created_at: 0,
+                    })
+                    .unwrap();
+                let hits = palette.engine.search("stargazer", 12).unwrap();
+                assert_eq!(hits.len(), 1);
+                palette.append(hits, Vec::new());
+                palette.load_chats(cx);
+            });
+        });
+        parked(cx);
+        cx.update(|app| {
+            let view = view.read(app);
+            let last = view.groups.last().unwrap();
+            assert_eq!(last.heading, IN_MESSAGES);
+            assert_eq!(last.rows[0].title, "Newer");
+        });
     }
 
     #[test]
