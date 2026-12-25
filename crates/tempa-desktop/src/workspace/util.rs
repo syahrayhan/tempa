@@ -598,7 +598,7 @@ pub(super) fn reveal_in_file_manager(path: &str) {
 }
 
 /// How long ago `then` was, as the sidebar shows it.
-pub(super) fn age(now: i64, then: i64) -> String {
+pub(crate) fn age(now: i64, then: i64) -> String {
     let minutes = (now - then).max(0) / 60_000;
     match minutes {
         0 => "now".to_string(),

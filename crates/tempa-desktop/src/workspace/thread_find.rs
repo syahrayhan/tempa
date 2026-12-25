@@ -128,6 +128,37 @@ impl Workspace {
         cx.notify();
     }
 
+    /// Finds `term` in the open chat with `item` as the match in view.
+    pub(super) fn find_in_thread(
+        &mut self,
+        item: &ItemId,
+        term: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_thread_find(window, cx);
+        if self.thread_find.is_none() || term.is_empty() {
+            return;
+        }
+        self.find_input.update(cx, |input, cx| {
+            input.set_value(term.to_string(), window, cx)
+        });
+        let Some((find, open)) = self.thread_find.as_mut().zip(self.open.as_ref()) else {
+            return;
+        };
+        find.set_query(term);
+        let source = open
+            .items
+            .iter()
+            .find(|other| other.id == *item)
+            .and_then(ReplyContext::from_source);
+        if let Some(source) = source {
+            find.selected = Some(source.source_id.clone());
+            let thread = open.thread.id.clone();
+            self.smooth_scroll_to(scroll::Destination::Message { thread, source }, window, cx);
+        }
+    }
+
     fn close_thread_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.thread_find = None;
         self.find_input

@@ -30,6 +30,7 @@
 //! tests and as a demo agent; see [`mock_launch`].
 
 mod account_quota;
+pub mod app_release;
 pub use account_quota::{
     AccountQuotaError, AccountQuotaMeter, AccountQuotaPool, AccountQuotaSnapshot,
 };
@@ -39,6 +40,7 @@ mod error;
 mod event;
 mod fsops;
 mod launch;
+pub mod processes;
 pub mod provider_release;
 mod shell_env;
 mod wire;
@@ -62,4 +64,4 @@ pub use launch::{
     AgentLaunch, AgentPreset, PresetModel, PresetOption, is_available, is_preset_available,
     mock_launch, presets,
 };
-pub use shell_env::{login_path, login_vars, resolve_program, resolve_program_nowait};
+pub use shell_env::{Cancel, login_path, login_vars, resolve_program, resolve_program_nowait};

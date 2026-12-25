@@ -1110,6 +1110,11 @@ impl SettingsView {
                 Group::Providers,
                 section_with_action(&look, Group::Providers.title(), Some(actions), body),
             ),
+            self.section(
+                &look,
+                Group::AgentUpdates,
+                self.agent_update_rows(&look, cx),
+            ),
             (Group::UsageAccess, self.render_usage_access(cx)),
             self.section(
                 &look,

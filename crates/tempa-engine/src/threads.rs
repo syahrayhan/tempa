@@ -144,7 +144,7 @@ impl Engine {
         };
         if let Err(error) = self.inner.store.insert_thread(&thread) {
             if let Some(path) = &worktree_path {
-                self.remove_linked_worktrees(&project.id, path, true);
+                self.remove_linked_worktrees(&project.id, path);
                 remove_worktree_quietly(&project, path);
             }
             return Err(error.into());
@@ -258,28 +258,22 @@ impl Engine {
     /// its history). With `remove_worktree` the thread's worktree directory
     /// is removed too, unless another live thread (a fork) still uses it; the
     /// branch is kept.
+    ///
+    /// # Errors
+    /// With `remove_worktree`, when the worktree could not be removed or holds
+    /// something that exists only there. The thread is not archived then.
     pub fn archive_thread(&self, thread_id: &ThreadId, remove_worktree: bool) -> Result<()> {
         let thread = self.thread_of(thread_id)?;
         self.end_spotlight_of(&thread)?;
-        self.unwatch_all(thread_id);
-        if remove_worktree && let Some(path) = thread.worktree_path.clone() {
-            let shared = self
-                .inner
-                .store
-                .list_threads(&thread.project_id)?
-                .iter()
-                .any(|other| {
-                    other.id != thread.id
-                        && other.status != ThreadStatus::Archived
-                        && other.worktree_path.as_deref() == Some(path.as_str())
-                });
-            if !shared && Path::new(&path).exists() {
-                let project = self.project_of(&thread.project_id)?;
-                self.remove_linked_worktrees(&project.id, Path::new(&path), true);
-                let repo = tempa_git::Repo::discover(&project.root_path)?;
-                repo.remove_worktree(Path::new(&path), true)?;
-            }
+        if remove_worktree
+            && let Some(main) = &thread.worktree_path
+            && !self.shares_worktree(&thread)?
+        {
+            let main = Path::new(main);
+            self.remove_main_worktree(&thread, main)?;
+            self.remove_linked_worktrees(&thread.project_id, main);
         }
+        self.unwatch_all(thread_id);
         // Removing the worktree takes a while; the row may have changed.
         self.inner.store.modify_thread(thread_id, |thread| {
             thread.status = ThreadStatus::Archived;
@@ -325,9 +319,14 @@ impl Engine {
 
     /// Permanently deletes a thread and all its runs, items, sessions and
     /// handoffs. With `remove_worktree`, also removes its git worktree if no
-    /// other live thread shares it. A worktree with uncommitted changes is
-    /// left on disk untouched, and deleting the thread still succeeds.
-    pub fn delete_thread(&self, thread_id: &ThreadId, remove_worktree: bool) -> Result<()> {
+    /// other live thread shares it. A worktree that holds something that
+    /// exists only there is left on disk untouched, and deleting the thread
+    /// still succeeds. Returns the worktrees that stay for that reason.
+    pub fn delete_thread(
+        &self,
+        thread_id: &ThreadId,
+        remove_worktree: bool,
+    ) -> Result<Vec<PathBuf>> {
         let thread = self.thread_of(thread_id)?;
         self.end_spotlight_of(&thread)?;
         self.unwatch_all(thread_id);
@@ -343,33 +342,63 @@ impl Engine {
                 crate::rewind::is_thread_checkpoint(&c.label, thread_id)
             });
         }
-        if remove_worktree && let Some(path) = thread.worktree_path.clone() {
-            let shared = self
-                .inner
-                .store
-                .list_threads(&thread.project_id)?
-                .iter()
-                .any(|other| {
-                    other.id != thread.id
-                        && other.status != ThreadStatus::Archived
-                        && other.worktree_path.as_deref() == Some(path.as_str())
-                });
-            let wt = Path::new(&path);
-            if !shared && wt.exists() {
-                // Unknown status counts as dirty: never delete what we cannot inspect.
-                let clean = tempa_git::no_local_work(wt).is_ok_and(|clean| clean);
-                let project = self.project_of(&thread.project_id)?;
-                self.remove_linked_worktrees(&project.id, wt, false);
-                if clean && let Ok(repo) = tempa_git::Repo::discover(&project.root_path) {
-                    if let Err(error) = repo.remove_worktree(wt, false) {
-                        log::warn!("kept worktree {}: {error}", wt.display());
-                    }
-                } else {
-                    log::info!("kept worktree {} (uncommitted changes)", wt.display());
+        let mut kept = Vec::new();
+        if remove_worktree
+            && let Some(main) = &thread.worktree_path
+            && !self.shares_worktree(&thread)?
+        {
+            let main = Path::new(main);
+            if let Err(error) = self.remove_main_worktree(&thread, main) {
+                log::warn!("kept worktree {}: {error}", main.display());
+            }
+            self.remove_linked_worktrees(&thread.project_id, main);
+            kept = self.thread_worktrees(&thread)?;
+        }
+        self.inner.store.delete_thread(thread_id)?;
+        Ok(kept)
+    }
+
+    /// Whether another live thread works in one of `thread`'s worktrees: a
+    /// fork, or a chat of any project that was given that folder.
+    pub fn shares_worktree(&self, thread: &Thread) -> Result<bool> {
+        // A chosen folder is stored without links in its path.
+        let real = |dir: PathBuf| dir.canonicalize().unwrap_or(dir);
+        let dirs: Vec<PathBuf> = self
+            .thread_worktrees(thread)?
+            .into_iter()
+            .map(real)
+            .collect();
+        if dirs.is_empty() {
+            return Ok(false);
+        }
+        for project in self.inner.store.list_projects()? {
+            for other in self.inner.store.list_threads(&project.id)? {
+                if other.id == thread.id || other.status == ThreadStatus::Archived {
+                    continue;
+                }
+                let folder = real(self.workdir(&other)?);
+                if dirs.iter().any(|dir| folder.starts_with(dir)) {
+                    return Ok(true);
                 }
             }
         }
-        self.inner.store.delete_thread(thread_id)?;
+        Ok(false)
+    }
+
+    /// Removes `thread`'s worktree `main`, or fails when it holds something
+    /// that exists only there.
+    fn remove_main_worktree(&self, thread: &Thread, main: &Path) -> Result<()> {
+        if !main.exists() {
+            return Ok(());
+        }
+        // Unknown counts as work: never remove what cannot be looked at.
+        if !tempa_git::is_removable(main).is_ok_and(|yes| yes) {
+            return Err(Error::Invalid(
+                "The worktree is locked or holds work that exists only there.".into(),
+            ));
+        }
+        let project = self.project_of(&thread.project_id)?;
+        tempa_git::Repo::discover(&project.root_path)?.remove_worktree(main, false)?;
         Ok(())
     }
 
