@@ -24,12 +24,17 @@ fn listed_models(config: Option<SessionConfig>) -> Vec<(String, String)> {
     models
 }
 
+mod picks;
+pub(super) use picks::{LatePicks, Picking};
 mod plan_hold;
+use picks::Pick;
 pub(super) use plan_hold::{ModeState, PromptGate, is_mode_failure};
 use plan_hold::{mode_switch, request_mode};
 
 #[cfg(test)]
 mod account_tests;
+#[cfg(test)]
+mod option_tests;
 #[cfg(test)]
 mod prompt_tests;
 #[cfg(test)]
@@ -47,6 +52,8 @@ type TurnInput = (
     InteractionMode,
     // The agent's provider.
     String,
+    // What goes back to the composer if the message is withheld.
+    Option<ComposerDraft>,
 );
 
 impl Workspace {
@@ -442,6 +449,7 @@ impl Workspace {
         // The agent must work in this thread's checkout whatever is on screen
         // by the time it starts, so the folder travels with the request.
         self.preparing.insert(thread_id.clone());
+        self.late_picks.remove(&key);
         // Sending in the open chat reads it, as in T3 Code.
         if self.open.as_ref().is_some_and(|o| o.thread.id == thread_id) {
             self.unseen.remove(&thread_id);
@@ -585,6 +593,13 @@ impl Workspace {
                     Ok((plan, connection, blocks, bound_quota, (mcp, own_server), held)) => {
                         // The engine forgot any cut-off turn when this one began.
                         this.interrupted.remove(&thread_id);
+                        // A held command must be able to come back.
+                        let draft = editable.clone().or_else(|| {
+                            (held && own).then(|| ComposerDraft {
+                                text,
+                                ..ComposerDraft::default()
+                            })
+                        });
                         let started = this.turn_started(
                             key.clone(),
                             plan,
@@ -598,6 +613,7 @@ impl Workspace {
                                 held,
                                 interaction_mode,
                                 provider,
+                                draft,
                             ),
                             cx,
                         );
@@ -624,13 +640,6 @@ impl Workspace {
                             {
                                 live.quota = Some(bound);
                             }
-                            // A held command must be able to come back.
-                            live.submitted_draft = editable.or_else(|| {
-                                (held && own).then(|| ComposerDraft {
-                                    text,
-                                    ..ComposerDraft::default()
-                                })
-                            });
                             this.ask_for_plan(&key, cx);
                         }
                     }
@@ -680,7 +689,7 @@ impl Workspace {
             perihelion_engine::Result<(AgentConnection, async_channel::Receiver<AgentEvent>)>,
         >,
         workdir: PathBuf,
-        (model, options, images, mcp, held, interaction, provider): TurnInput,
+        (mut model, mut options, images, mcp, held, interaction, provider, draft): TurnInput,
         cx: &mut Context<Self>,
     ) -> bool {
         let mut recorder = self.engine.recorder(&plan);
@@ -716,6 +725,8 @@ impl Workspace {
             }
         }
 
+        let late = self.late_picks.remove(&key);
+        let reconnected = connection.is_some();
         // Events a restored session already queued (its config and start).
         let mut queued = None;
         match connection {
@@ -737,6 +748,7 @@ impl Workspace {
                         recorder: None,
                         stop_requested: false,
                         pending_prompt: None,
+                        picking: None,
                         held_for_plan: false,
                         submitted_draft: None,
                         pending_images: Vec::new(),
@@ -745,6 +757,7 @@ impl Workspace {
                         mcp: Default::default(),
                         tool_changes: HashMap::new(),
                         tool_subjects: HashMap::new(),
+                        push_hook: None,
                         workdir: workdir.clone(),
                         session_config: None,
                         mode: ModeState::default(),
@@ -803,10 +816,27 @@ impl Workspace {
         live.recorder = Some(recorder);
         live.stop_requested = false;
         live.answered.clear();
+        // What the composer shows by now.
+        if let Some(late) = late {
+            late.apply(&mut model, &mut options);
+        }
         live.model = model;
         live.options = options;
         live.mode.interaction = interaction;
         if let Some((generation, events)) = queued {
+            // A session brought back may not list its options again: these
+            // stand in, without a claim on which model it runs now.
+            if let Some(mut config_options) = self.kept_options(&key)
+                && let Some(live) = self.live.get_mut(&key)
+            {
+                for option in config_options.iter_mut().filter(|o| is_model_option(o)) {
+                    option.current_value.clear();
+                }
+                live.session_config = Some(SessionConfig {
+                    config_options,
+                    ..SessionConfig::default()
+                });
+            }
             // Apply the restored session's mode, model and options now, before
             // the prompt goes out, as for a new session.
             while let Ok(event) = events.try_recv() {
@@ -824,6 +854,15 @@ impl Workspace {
             return false;
         };
         live.held_for_plan = held;
+        // A session that was running takes no new picks unless they are asked.
+        if !reconnected && !plan.needs_new_native_session && live.native.is_some() {
+            self.confirm_picks(&key, cx);
+        }
+        let Some(live) = self.live.get_mut(&key) else {
+            return false;
+        };
+        // Set before anything can refuse the message and put it back.
+        live.submitted_draft = draft;
         let planning = live.session_config.as_ref().is_some_and(in_plan_mode);
         // A running session must be in a mode no looser than the chat's.
         let gate = match (&live.native, plan.needs_new_native_session) {
@@ -835,7 +874,7 @@ impl Workspace {
         };
         let must_wait = matches!(gate, PromptGate::Wait | PromptGate::Refuse(_));
         let sent = match (&live.native, plan.needs_new_native_session) {
-            (Some(_), false) if (held && !planning) || must_wait => {
+            (Some(_), false) if (held && !planning) || must_wait || live.picking.is_some() => {
                 live.pending_prompt = Some(plan.prompt_text.clone());
                 live.pending_images = images;
                 Ok(())
@@ -852,6 +891,10 @@ impl Workspace {
             }
             _ => {
                 live.native = None;
+                live.picking = None;
+                if let Some(config) = &mut live.session_config {
+                    config.config_options.clear();
+                }
                 live.pending_prompt = Some(plan.prompt_text.clone());
                 live.pending_images = images;
                 live.connection.new_session_with_mcp(workdir, &mcp)
@@ -880,6 +923,7 @@ impl Workspace {
             open.thread.status = ThreadStatus::Running;
             open.keep_reader_in_turn(&self.transcript_scroll);
         }
+        self.right.note(&plan.thread_id);
         self.reload_projects();
         match gate {
             PromptGate::Tell(said) if started => self.notice = Some(said.into()),
@@ -887,6 +931,14 @@ impl Workspace {
                 self.withdraw_prompt(&key, Some(reason), cx);
             }
             _ => {}
+        }
+        // A restored session's picks are refused before its prompt waits.
+        if started
+            && let Some(Picking::Refused(why)) =
+                self.live.get(&key).and_then(|l| l.picking.as_ref())
+        {
+            let why = why.clone();
+            self.abandon_unpicked(&key, Some(why), cx);
         }
         started
     }
@@ -915,26 +967,7 @@ impl Workspace {
         if let AgentEvent::SessionStarted { session_id } = &event {
             live.native = Some(session_id.clone());
             // The session's config arrives before this event, so the mode and
-            // model are applied now, ahead of the first prompt.
-            let wanted_model = live.model.as_deref().filter(|model| *model != "default");
-            let model_option = live
-                .session_config
-                .as_ref()
-                .and_then(|config| config.config_options.iter().find(|o| is_model_option(o)));
-            // Best effort: an agent that can't switch model or option just says so.
-            match (wanted_model, model_option) {
-                (Some(model), Some(option)) => {
-                    if option.current_value != model {
-                        let _ = live
-                            .connection
-                            .set_config_option(session_id, &option.id, model);
-                    }
-                }
-                (Some(model), None) => {
-                    let _ = live.connection.set_model(session_id, model);
-                }
-                _ => {}
-            }
+            // the picks are applied now, ahead of the first prompt.
             let switch = live.session_config.as_ref().and_then(|c| {
                 mode_switch(
                     &live.provider,
@@ -946,17 +979,11 @@ impl Workspace {
             if let Some(mode) = switch {
                 let _ = request_mode(live, session_id, mode);
             }
-            // Only options this agent reported: a preset id it doesn't know
-            // (OpenCode has no `agent` or `variant`) is refused with an error.
-            let known = |id: &str| {
-                live.session_config
-                    .as_ref()
-                    .is_some_and(|config| config.config_options.iter().any(|o| o.id == id))
-            };
-            for (id, value) in live.options.iter().filter(|(id, _)| known(id)) {
-                let _ = live.connection.set_config_option(session_id, id, value);
-            }
         }
+        self.step_picks(key, &event, cx);
+        let Some(live) = self.live.get_mut(key) else {
+            return;
+        };
         if let AgentEvent::PromptSuggested { session_id, text } = &event {
             // One made for an earlier turn can still arrive while the next runs.
             if live.recorder.is_none() && live.native.as_ref() == Some(session_id) {
@@ -1011,24 +1038,23 @@ impl Workspace {
                 }
             }
             AgentEvent::SessionConfig { session_id, config } => {
-                if let Some(model) = live.model.as_deref().filter(|model| *model != "default")
-                    && let Some(opt) = config.config_options.iter().find(|o| o.id == "model")
-                    && opt.current_value != model
+                let mut config = config.clone();
+                if config.config_options.is_empty()
+                    && live.native.is_none()
+                    && let Some(kept) = live.session_config.take()
                 {
-                    let _ = live
-                        .connection
-                        .set_config_option(session_id, "model", model);
+                    config.config_options = kept.config_options;
                 }
                 live.session_config = Some(config.clone());
                 if let Some(mode) = mode_switch(
                     &live.provider,
                     self.engine.chat_runtime_mode(&live.thread_id),
                     live.mode.interaction,
-                    config,
+                    &config,
                 ) {
                     let _ = request_mode(live, session_id, mode);
                 }
-                remembered = Some(config.clone());
+                remembered = Some(config);
             }
             AgentEvent::ConfigOptionsUpdated {
                 session_id,
@@ -1104,6 +1130,7 @@ impl Workspace {
             AgentEvent::PermissionRequest {
                 request_id,
                 tool_call_id,
+                title,
                 options,
                 ..
             } => {
@@ -1126,6 +1153,8 @@ impl Workspace {
                     })
                     .and(allow_once)
                     .map(|option| PermissionDecision::Selected(option.id.clone()));
+                let opens_pr = own_tool.as_deref() == Some("pull_request_create")
+                    || title.contains("pull_request_create");
                 live.mcp.offer = own_tool
                     .filter(|_| allow_once.is_some())
                     .map(|tool| (request_id.clone(), tool));
@@ -1163,6 +1192,19 @@ impl Workspace {
                         .map(PermissionDecision::Selected)
                     }),
                 };
+                if decision.is_none()
+                    && self.engine.chat_runtime_mode(&live.thread_id) != RuntimeMode::FullAccess
+                {
+                    push_hooks::name_push_hook(
+                        live,
+                        key,
+                        request_id,
+                        tool_call_id,
+                        title,
+                        opens_pr,
+                        cx,
+                    );
+                }
                 if let Some(decision) = decision
                     && (live
                         .connection
@@ -1227,15 +1269,22 @@ impl Workspace {
         // The prompt goes once the session exists. A command sent in plan mode
         // also waits until the session says it is planning.
         let mut refused = None;
+        let mut unpicked = None;
         let mut send = None;
-        if let Some(session_id) = live.native.clone()
+        if let Some(Picking::Refused(why)) = &live.picking
+            && live.native.is_some()
             && live.pending_prompt.is_some()
+        {
+            unpicked = Some(why.clone());
+        } else if let Some(session_id) = live.native.clone()
+            && live.pending_prompt.is_some()
+            && live.picking.is_none()
         {
             let gate = if live.held_for_plan {
                 plan_hold::plan_gate(
                     live.mode.interaction == InteractionMode::Plan,
                     live.session_config.as_ref(),
-                    &event,
+                    live.mode.refused,
                 )
             } else {
                 Some(Ok(()))
@@ -1342,9 +1391,7 @@ impl Workspace {
         }
 
         let mut approval_changed = false;
-        if let Some(split) = &mut self.split
-            && split.thread.id == thread_id
-        {
+        for split in self.panes_of(&thread_id) {
             for change in &changes {
                 upsert(&mut split.items, change.item.clone());
             }
@@ -1385,6 +1432,7 @@ impl Workspace {
             {
                 self.reload_split();
             }
+            self.reload_popouts();
             self.reload_projects();
             self.refresh_side_data(cx);
             if let Some((review, _)) = &self.review {
@@ -1425,6 +1473,9 @@ impl Workspace {
         if let Some(reason) = refused {
             self.drop_held_command(key, reason, cx);
         }
+        if let Some(why) = unpicked {
+            self.abandon_unpicked(key, Some(why), cx);
+        }
     }
 
     /// Posts an automatic system notification without changing in-app state.
@@ -1446,6 +1497,8 @@ impl Workspace {
             .map(|thread| thread.title.as_str())
             .unwrap_or(UNTITLED);
         let body = format!("{title} {what}");
+        let foreground = crate::notifications::app_in_foreground(cx);
+        crate::dock_badge::add(thread_id, foreground, cx);
         crate::notifications::post(cx, &self.engine, &self.settings, &body);
     }
 
@@ -1494,8 +1547,13 @@ impl Workspace {
             self.engine.stop_browser_requests(&open.thread.id);
         }
         // Nothing was sent yet, so there is nothing to cancel.
+        let unpicked = self.live.get(&key).is_some_and(|l| l.picking.is_some());
         self.drop_held_command(&key, plan_hold::STOPPED, cx);
-        self.withdraw_prompt(&key, None, cx);
+        if unpicked {
+            self.abandon_unpicked(&key, None, cx);
+        } else {
+            self.withdraw_prompt(&key, None, cx);
+        }
         let running = self.open.as_ref().is_some_and(|o| o.running.is_some());
         if running && let Some(live) = self.live.get_mut(&key) {
             match &live.native {
@@ -1630,6 +1688,15 @@ impl Workspace {
         self.load_models(self.agent_ix, cx);
     }
 
+    /// The options the session under `key` last listed.
+    fn kept_options(&self, key: &str) -> Option<Vec<perihelion_acp::ConfigOption>> {
+        let known = self.known_configs.get(key).cloned().or_else(|| {
+            let raw = self.engine.store().get_setting(&model_cache_key(key));
+            serde_json::from_str(&raw.ok().flatten()?).ok()
+        })?;
+        Some(known.config_options).filter(|options| !options.is_empty())
+    }
+
     /// Reads the model lists kept from earlier sessions of this agent.
     pub(super) fn load_kept_models(&mut self, agent: usize) {
         let Some(choice) = self.agents.get(agent) else {
@@ -1752,20 +1819,22 @@ impl Workspace {
             .flat_map(|config| config.config_options.iter())
             .filter(|option| is_tuning_option(&option.id, option.category.as_deref()))
         {
-            out.push(OptionSpec {
+            out.push(in_t3_words(OptionSpec {
                 id: option.id.clone(),
                 label: option.name.clone(),
+                // A pick the agent doesn't offer now was not applied.
                 current: self
                     .selected_options
                     .get(&option.id)
-                    .cloned()
-                    .unwrap_or_else(|| option.current_value.clone()),
+                    .filter(|value| offers(option, value))
+                    .unwrap_or(&option.current_value)
+                    .clone(),
                 values: option
                     .options
                     .iter()
                     .map(|choice| (choice.value.clone(), choice.name.clone()))
                     .collect(),
-            });
+            }));
         }
         // The preset's options only stand in until the agent reports its own:
         // their ids differ from the agent's (OpenCode: `variant` vs its
@@ -1777,7 +1846,7 @@ impl Workspace {
                 {
                     continue;
                 }
-                out.push(OptionSpec {
+                out.push(in_t3_words(OptionSpec {
                     id: option.id.clone(),
                     label: option.label.clone(),
                     current: self
@@ -1790,7 +1859,7 @@ impl Workspace {
                         .iter()
                         .map(|v| (v.clone(), v.clone()))
                         .collect(),
-                });
+                }));
             }
         }
         out
@@ -1880,6 +1949,10 @@ impl Workspace {
             return;
         }
         self.save_chat_pick();
+        if self.record_pick(Pick::Model(id.clone())) {
+            cx.notify();
+            return;
+        }
         let result = self.active_live().and_then(|live| {
             let native = live.native.as_ref()?;
             let option = live
@@ -1902,6 +1975,11 @@ impl Workspace {
     pub(super) fn select_option(&mut self, id: String, value: String, cx: &mut Context<Self>) {
         self.selected_options.insert(id.clone(), value.clone());
         if self.carry_pick() {
+            cx.notify();
+            return;
+        }
+        if self.record_pick(Pick::Option(id.clone(), value.clone())) {
+            self.save_chat_pick();
             cx.notify();
             return;
         }

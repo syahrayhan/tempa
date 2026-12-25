@@ -32,6 +32,7 @@ pub(super) fn info(number: u64, head: &str) -> PullRequestInfo {
         head_branch: "feat/offline-sync".into(),
         base_branch: "main".into(),
         head_sha: head.into(),
+        ended_at: String::new(),
     }
 }
 

@@ -741,6 +741,22 @@ impl Workspace {
         .on_action(cx.listener(|this, _: &OpenBranchMenu, window, cx| {
             this.toggle_strip_menu(StripMenu::Branch, window, cx)
         }))
+        .on_action(cx.listener(|this, _: &PreviousWorktree, window, cx| {
+            this.use_previous_worktree(window, cx)
+        }))
+    }
+
+    /// The menu's "Previous worktree" without opening it, for a chat not started.
+    fn use_previous_worktree(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(open) = &self.open else { return };
+        if !self.workspace_open_to_change(open) || !self.offers_worktrees(open) {
+            return;
+        }
+        let current = open.thread.worktree_path.as_deref();
+        if let Ok(Some((path, branch))) = self.engine.previous_worktree(&open.project.id, current) {
+            self.close_strip_menu(window, cx);
+            self.choose_workspace(WorkspaceChoice::Existing { path, branch }, window, cx);
+        }
     }
 }
 

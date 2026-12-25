@@ -8,6 +8,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- Open chats, projects and prompts from `perihelion://` links.
+- One running app, and a `perihelion` command line.
+- Outside agents over MCP, with access tiers and Revoke.
+- Perihelion can be chosen as the default browser.
+- Beta: follow a chat in its own window.
+- Auto-settle for merged, closed and inactive threads, with "Keep threads with a PR".
+- Choose where clones go, optionally in host folders.
+- Automatically pull a project's clean default branch.
+- Default merge method, for all projects or per project.
+- "Restart agent session" in the command palette, and `mod+shift+l` uses the previous worktree.
+- Usage: count only, or leave out, chosen models.
+- Settings: add an HTTP usage source or a CLIProxyAPI hub.
+- Usage limits: see banked Codex and Claude reset credits and use one.
+- Speed, Ultracode, backend and Kiro reasoning options show in the model picker.
+- Antigravity accounts can sign in with Google, Gemini Enterprise, a Gemini API key or Agent Platform.
+- Claude Code asks for a subscription or Console sign-in.
+- Settings shows the installer for a missing agent.
+- Zoom the whole window with ⌘+, ⌘−, ⌘0 or Ctrl+scroll (macOS).
+- The menu bar has About, Check for Updates, Services, Hide, Paste as Text, zoom, full screen and Bring All to Front.
+- The Dock icon counts chats that notified you while you were away.
+- Web pages opened with Perihelion show in the in-app browser.
+- A newly linked pull request can open its panel on its own.
 - A project lists every repository in its folder, up to 128.
 - Add the folders of a `.code-workspace` file, after seeing each path.
 - `worktreeLayout` in `perihelion.json` makes and removes worktrees with your own commands, after you allow them. `remove` also takes what `create` left beside the checkouts, and names anything else that keeps the folder.
@@ -175,6 +197,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `/side`, "Ask in side chat" for text selected in a reply, "Add to chat" on a side chat answer, and "Fork from this response".
 
 ### Changed
+- Approvals for a push name the repository's `pre-push` hook.
+- Usage: shortening history retention asks before deleting.
+- "Auto-compact window" is now "Auto-compact after".
+- A message waits or comes back, with the reason, when the chosen backend is gone, plan mode is refused, or the agent refuses or does not answer a model or option change.
+- A backend, model or option you pick while a chat is starting or its worktree is made applies to that message.
+- The sidebar, the chat header and icon buttons have T3 Code's sizes, spacing and colours.
+- The window reopens where you left it.
 - Project scripts you allowed before are asked about once more: an approval now holds their whole text.
 - Git results and dialogs name the repository in a multi-repo project.
 - Putting the files back runs in the background, covers every repository this chat has its own worktree of, and names the others.
@@ -230,6 +259,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - CI runs `cargo clippy` and `cargo test` with `--locked`.
 
 ### Fixed
+- A page dropped on the app or opened with it shows also when no chat is open.
+- Antigravity: Gemini Enterprise keeps working after `agy` updates, and a sign-in you edit by hand is left as it is.
+- A failed save of a provider's environment no longer loses the key or overwrites an unreadable `settings.json`.
+- A double click on the chat title renames it.
+- Enter in a dialog presses the button that has the focus: on Cancel it no longer deletes, sends or quits.
 - An edit of a Linear or Jira issue whose answer was lost counts as saved when it was.
 - Cancelling a new connection to Linear or Jira keeps the key that was there before.
 - Label filters on GitHub handle quotes and commas.
@@ -273,6 +307,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A message going to several models can no longer be sent a second time, and closing or quitting asks first while it is on its way.
 - A resume that cannot start after a usage limit is offered again, and its queued follow-ups keep waiting.
 - Undoing an archive brings back the chat's queued follow-ups.
+- A reply, issue, pull request or file with Markdown nested some hundred levels deep no longer closes Perihelion; it shows as one code block.
 
 ## [0.1.0]
 

@@ -1,18 +1,8 @@
 //! "Edit from here": one dialog, with or without putting the files back.
 
 use super::*;
-use gpui_kit::NoAction;
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::dialog::DialogFooter;
-
-/// Around the dialog's buttons.
-const BUTTONS: &str = "PerihelionEditFromHere";
-
-/// Enter presses the button that has the focus: the dialog's own binding would
-/// close it and leave the button unpressed.
-pub(super) fn init(cx: &mut App) {
-    cx.bind_keys([KeyBinding::new("enter", NoAction, Some(BUTTONS))]);
-}
 
 impl Workspace {
     /// Checks whether the files can go back too, then asks.
@@ -76,26 +66,24 @@ impl Workspace {
                 .title("Edit from here?")
                 .description(note.clone())
                 .footer(
-                    div().w_full().key_context(BUTTONS).child(
-                        DialogFooter::new()
-                            .child(
-                                Button::new("rewind-cancel")
-                                    .outline()
-                                    .label("Cancel")
-                                    .track_focus(&focus)
-                                    .on_click(|_, window, cx| window.close_dialog(cx)),
-                            )
-                            .child(
-                                rewind("rewind-revert-files", "Revert files too", true)
-                                    .outline()
-                                    .danger()
-                                    .disabled(blocker.is_some()),
-                            )
-                            .child(
-                                rewind("rewind-keep-changes", "Revert and keep changes", false)
-                                    .primary(),
-                            ),
-                    ),
+                    DialogFooter::new()
+                        .child(
+                            Button::new("rewind-cancel")
+                                .outline()
+                                .label("Cancel")
+                                .track_focus(&focus)
+                                .on_click(|_, window, cx| window.close_dialog(cx)),
+                        )
+                        .child(
+                            rewind("rewind-revert-files", "Revert files too", true)
+                                .outline()
+                                .danger()
+                                .disabled(blocker.is_some()),
+                        )
+                        .child(
+                            rewind("rewind-keep-changes", "Revert and keep changes", false)
+                                .primary(),
+                        ),
                 )
         });
         // The dialog takes the focus as it opens.

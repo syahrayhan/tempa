@@ -162,6 +162,7 @@ fn a_squash_merged_pull_request_counts_when_it_ends_at_the_worktrees_commit() {
                 head_branch: "work".into(),
                 base_branch: "main".into(),
                 head_sha: head_sha.into(),
+                ended_at: String::new(),
             }))
         };
         fx.engine

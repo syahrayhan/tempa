@@ -56,6 +56,11 @@ pub(super) struct Fake {
 
 impl Fake {
     pub(super) fn new(cx: &mut gpui_kit::TestAppContext) -> Self {
+        Self::with_agent(cx, AGENT)
+    }
+
+    /// The same with another shell script as the agent.
+    pub(super) fn with_agent(cx: &mut gpui_kit::TestAppContext, script: &str) -> Self {
         cx.executor().allow_parking();
         let data = tempfile::tempdir().unwrap();
         let folder = tempfile::tempdir().unwrap();
@@ -71,7 +76,7 @@ impl Fake {
                 id: String::new(),
                 label: "Fake".into(),
                 program: "/bin/sh".into(),
-                args: vec!["-c".into(), AGENT.into(), log.display().to_string()],
+                args: vec!["-c".into(), script.into(), log.display().to_string()],
                 env: Vec::new(),
                 default_model: "default".into(),
                 enabled: true,
@@ -136,6 +141,18 @@ impl Fake {
         })
         .unwrap();
         cx.run_until_parked();
+    }
+
+    /// Holds the agent's answer to a pick until the file is removed.
+    pub(super) fn hold(&self) -> PathBuf {
+        self.file("hold")
+    }
+
+    /// An empty file beside the request log, which the agent looks for.
+    pub(super) fn file(&self, extension: &str) -> PathBuf {
+        let path = self.log.with_extension(extension);
+        std::fs::write(&path, "").unwrap();
+        path
     }
 
     fn send(&self, cx: &mut gpui_kit::TestAppContext, message: TurnMessage) {
@@ -726,4 +743,29 @@ fn a_run_waits_for_what_was_sent_while_its_chat_was_made_ready(cx: &mut gpui_kit
     fake.wait(cx, |ws| fake.prompts().len() == 2 && fake.idle(ws));
     let sent = fake.prompts().remove(1);
     assert!(!sent.contains("hello"), "{sent}");
+}
+
+#[gpui_kit::test]
+fn a_restarted_session_starts_the_agent_again_and_keeps_the_conversation(
+    cx: &mut gpui_kit::TestAppContext,
+) {
+    let fake = Fake::new(cx);
+    fake.send(cx, TurnMessage::Typed("hello".into()));
+    fake.wait(cx, |ws| fake.prompts().len() == 1 && fake.idle(ws));
+
+    fake.act(cx, |ws, _, cx| ws.restart_agent_session(cx));
+    fake.workspace
+        .read_with(cx, |ws, _| assert!(!ws.live.contains_key(&fake.key)));
+    fake.how("hang");
+    fake.send(cx, TurnMessage::Typed("again".into()));
+    fake.wait(cx, |ws| {
+        fake.prompts().len() == 2 && ws.live.contains_key(&fake.key)
+    });
+    assert_eq!(fake.requests("initialize").len(), 2);
+    assert_eq!(fake.requests("session/load").len(), 1);
+
+    // Not while a turn runs.
+    fake.act(cx, |ws, _, cx| ws.restart_agent_session(cx));
+    fake.workspace
+        .read_with(cx, |ws, _| assert!(ws.live.contains_key(&fake.key)));
 }

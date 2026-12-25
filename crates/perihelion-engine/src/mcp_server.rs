@@ -476,7 +476,7 @@ fn call_tool(
     }
 }
 
-fn search_chats(engine: &Engine, query: &str, limit: usize) -> Result<String, String> {
+pub(crate) fn search_chats(engine: &Engine, query: &str, limit: usize) -> Result<String, String> {
     let hits = engine.search(query, limit).map_err(|e| e.to_string())?;
     if hits.is_empty() {
         return Ok(format!("No Perihelion chat mentions \"{query}\"."));
@@ -501,7 +501,7 @@ fn search_chats(engine: &Engine, query: &str, limit: usize) -> Result<String, St
     Ok(out)
 }
 
-fn list_chats(
+pub(crate) fn list_chats(
     engine: &Engine,
     cwd: &Path,
     limit: usize,
@@ -563,7 +563,7 @@ fn canonical(path: &Path) -> PathBuf {
     path.canonicalize().unwrap_or_else(|_| path.to_path_buf())
 }
 
-fn read_chat(engine: &Engine, id: &ThreadId, offset: usize) -> Result<String, String> {
+pub(crate) fn read_chat(engine: &Engine, id: &ThreadId, offset: usize) -> Result<String, String> {
     let view = engine
         .thread_view(id)
         .map_err(|_| format!("No Perihelion chat has the id {id}."))?;
@@ -620,7 +620,7 @@ fn own_chat(engine: &Engine, cwd: &Path, id: &str) -> Result<ThreadId, String> {
     }
 }
 
-fn check_queue(engine: &Engine) -> Result<(), String> {
+pub(crate) fn check_queue(engine: &Engine) -> Result<(), String> {
     let queued = engine
         .pending_agent_requests()
         .map_err(|e| e.to_string())?
