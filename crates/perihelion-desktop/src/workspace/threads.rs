@@ -40,6 +40,11 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         if self.creating {
+            if self.stand_in.is_some() {
+                self.asked = Some(Box::new(move |this, window, cx| {
+                    this.create_chat_inner(context, prepare, isolation, carry, window, cx)
+                }));
+            }
             return;
         }
         self.creating = true;
@@ -76,18 +81,23 @@ impl Workspace {
             let _ = this.update_in(cx, |this, window, cx| {
                 this.creating = false;
                 this.reload_projects();
+                let stand_in = this.stand_in.take();
+                if let Ok((thread, Some(_))) = &result {
+                    this.thread_models.insert(
+                        thread.id.clone(),
+                        ChatModelChoice {
+                            agent_id: "codex@unresolved-project-default".into(),
+                            model: None,
+                            options: Default::default(),
+                        },
+                    );
+                }
+                if let Some(ask) = this.asked.take() {
+                    // The chat nobody asked for waits as the next new one there.
+                    return ask(this, window, cx);
+                }
                 match result {
                     Ok((thread, defaults_error)) => {
-                        if defaults_error.is_some() {
-                            this.thread_models.insert(
-                                thread.id.clone(),
-                                ChatModelChoice {
-                                    agent_id: "codex@unresolved-project-default".into(),
-                                    model: None,
-                                    options: Default::default(),
-                                },
-                            );
-                        }
                         if let Some(pick) = this.carried_pick.take() {
                             this.thread_models.insert(thread.id.clone(), pick);
                         }
@@ -96,22 +106,42 @@ impl Workspace {
                         {
                             this.fail("Couldn't save the chat's permissions", error);
                         }
-                        this.open_thread(&thread.id, window, cx);
-                        this.land_moving_draft(window, cx);
+                        if let Some(stand_in) = stand_in {
+                            this.show_stand_in(&thread, stand_in, window, cx);
+                        } else {
+                            this.open_thread(&thread.id, window, cx);
+                            this.fall_back(window, cx);
+                            let there =
+                                |entry: &ProjectEntry| entry.project.id == thread.project_id;
+                            if this.open.is_none() && !this.projects.iter().any(there) {
+                                // Its project was removed meanwhile.
+                                this.go_home(window, cx);
+                            }
+                            if !this.creating {
+                                this.land_moving_draft(window, cx);
+                            }
+                        }
+                        if this.open.as_ref().is_none_or(|o| o.thread.id != thread.id) {
+                            return cx.notify();
+                        }
                         if let Some(error) = defaults_error {
                             this.fail("Couldn't apply chat defaults", error);
                         }
                         if carry {
                             this.notice = Some(carry_note(&this.engine, &thread.id).into());
                         }
-                        this.composer
-                            .update(cx, |state, cx| state.focus(window, cx));
+                        if this.panel == Panel::Chat {
+                            this.composer
+                                .update(cx, |state, cx| state.focus(window, cx));
+                        }
                     }
                     Err(error) => {
                         // The composer is this chat's again.
-                        let stays = this.moving_draft.take().is_some_and(|id| {
-                            this.open.as_ref().is_some_and(|open| open.thread.id == id)
-                        });
+                        let moving = this.moving_draft.take();
+                        let stays = this
+                            .open
+                            .as_ref()
+                            .is_some_and(|open| moving.as_ref() == Some(&open.thread.id));
                         let own_agent = (this.agents.iter())
                             .position(|agent| agent.provider_scope() == shown_pick.agent_id);
                         if this.carried_pick.take().is_some()
@@ -124,12 +154,10 @@ impl Workspace {
                         }
                         this.carried_mode = None;
                         this.show_chat_modes();
-                        // The chat still on screen may be an archived one.
-                        if let Some(open) = &this.open
-                            && this.listed(&open.thread.id).is_none()
-                        {
-                            this.close_last_chat(window, cx);
-                        }
+                        this.fall_back(window, cx);
+                        // Words in a chat that is gone would be out of sight.
+                        this.moving_draft = moving.filter(|id| this.listed(id).is_none());
+                        this.land_moving_draft(window, cx);
                         this.fail(context, error)
                     }
                 }
@@ -251,10 +279,12 @@ impl Workspace {
                 return;
             };
             let _ = this.update_in(cx, |this, window, cx| {
-                if this.creating {
+                if this.creating && this.stand_in.is_none() {
                     return;
                 }
-                this.moving_draft = draft;
+                if draft.is_some() {
+                    this.moving_draft = draft;
+                }
                 this.create_chat(
                     "Couldn't open the folder",
                     move |engine| Ok(engine.add_project(&path)?.id),
@@ -689,12 +719,11 @@ impl Workspace {
             .as_ref()
             .is_some_and(|open| open.project.id == project_id)
         {
-            let (page, pulls) = (self.panel, self.pr_view.take());
-            self.close_last_chat(window, cx);
-            if page == Panel::Chat {
+            if self.panel == Panel::Chat {
+                self.close_last_chat(window, cx);
                 self.go_home(window, cx);
             } else {
-                (self.panel, self.pr_view) = (page, pulls);
+                self.open_behind_page(window, cx);
             }
         }
         self.drafts.retain(|id, _| !doomed.contains(id));

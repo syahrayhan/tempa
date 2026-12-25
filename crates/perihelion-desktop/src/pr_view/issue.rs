@@ -13,8 +13,9 @@ use gpui_kit::{
     IntoElement, ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _,
     Task, Window, div, prelude::FluentBuilder as _,
 };
-use perihelion_git::{IssueAction, IssueDetail, RepoId};
+use perihelion_git::{IssueAction, IssueDetail, IssueReactions, Reaction, RepoId};
 
+use super::reactions::reaction_bar;
 use super::{PrView, PrViewEvent, error_text};
 use crate::motion::Button;
 
@@ -25,6 +26,8 @@ pub(super) struct Pane {
     repository: Option<RepoId>,
     /// `None` while it is read.
     pub(super) detail: Option<IssueDetail>,
+    /// Empty until read, and when the host gave none.
+    reactions: IssueReactions,
     error: Option<SharedString>,
     pub(super) comment: Entity<TextareaState>,
     /// The title and body boxes while the issue is edited.
@@ -71,6 +74,7 @@ impl PrView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.hide_new_issue();
         self.tab = super::list::ListTab::Issues;
         self.tracked.shown = None;
         if !self.issues_loaded && !self.issues_loading {
@@ -104,6 +108,7 @@ impl PrView {
             number,
             repository,
             detail: None,
+            reactions: IssueReactions::default(),
             error: None,
             comment,
             editing: None,
@@ -160,7 +165,7 @@ impl PrView {
         let known = pane.repository.clone();
         let sent = action.clone();
         pane._task = cx.spawn(async move |this, cx| {
-            let (repository, changed, detail) = cx
+            let (repository, changed, detail, reactions) = cx
                 .background_spawn(async move {
                     // Only the first read of a pane opened without a repository resolves one.
                     let repository = match known {
@@ -173,7 +178,7 @@ impl PrView {
                     };
                     let repo = match repository {
                         Ok(repo) => repo,
-                        Err(error) => return (None, Err(error.clone()), Err(error)),
+                        Err(error) => return (None, Err(error.clone()), Err(error), None),
                     };
                     let changed = sent.map_or(Ok(()), |action| {
                         perihelion_git::change_issue(&dir, &repo, number, &action)
@@ -181,10 +186,20 @@ impl PrView {
                     });
                     let detail =
                         perihelion_git::issue_detail(&dir, &repo, number).map_err(error_text);
-                    (Some(repo), changed, detail)
+                    // The issue reads without them.
+                    let reactions = perihelion_git::issue_reactions(&dir, &repo, number)
+                        .inspect_err(|error| log::warn!("couldn't read reactions: {error}"))
+                        .ok();
+                    (Some(repo), changed, detail, reactions)
                 })
                 .await;
             let _ = this.update(cx, move |this, cx| {
+                if let Some(reactions) = reactions {
+                    let mut panes = this.issue.iter_mut().chain(&mut this.parked_issues);
+                    if let Some(pane) = panes.find(|pane| pane.comment.entity_id() == of) {
+                        pane.reactions = reactions;
+                    }
+                }
                 this.issue_answered(of, action, repository, changed, detail, cx);
             });
         });
@@ -218,6 +233,7 @@ impl PrView {
             // What was typed stays in its box.
             pane.error = Some(error.into());
         }
+        let action_kind = action.clone();
         if done {
             match action {
                 // Boxes typed into since the save stay open.
@@ -233,7 +249,9 @@ impl PrView {
                 _ => {}
             }
             // The list may show the old title or state.
-            self.load_issues(cx);
+            if !matches!(action_kind, Some(IssueAction::React { .. })) {
+                self.load_issues(cx);
+            }
         }
         cx.notify();
     }
@@ -261,6 +279,7 @@ impl PrView {
         let comment = pane.comment.clone();
         let editing = pane.editing.clone();
         let detail = pane.detail.clone();
+        let reactions = pane.reactions.clone();
         let mut column = v_flex()
             .id("issue-detail")
             .size_full()
@@ -402,7 +421,32 @@ impl PrView {
         } else if !detail.info.body.trim().is_empty() {
             column = column.child(self.markdown(format!("issue:{number}"), &detail.info.body, cx));
         }
+        let react = |subject: &str, cx: &mut Context<Self>| {
+            let (view, subject) = (cx.weak_entity(), subject.to_owned());
+            move |content: Reaction, on: bool, cx: &mut App| {
+                let action = IssueAction::React {
+                    subject: subject.clone(),
+                    content,
+                    on,
+                };
+                let _ = view.update(cx, |this, cx| this.change_issue(Some(action), cx));
+            }
+        };
+        if !reactions.issue.id.is_empty() {
+            let on_react = react(&reactions.issue.id, cx);
+            column = column.child(reaction_bar(
+                "issue".into(),
+                &reactions.issue.reactions,
+                busy,
+                on_react,
+            ));
+        }
         for (ix, each) in detail.comments.iter().enumerate() {
+            let bar = reactions.comments.get(&each.id).map(|held| {
+                let on_react = react(&held.id, cx);
+                let id = format!("issue-comment-{ix}").into();
+                reaction_bar(id, &held.reactions, busy, on_react)
+            });
             column = column.child(
                 v_flex()
                     .gap_1()
@@ -415,7 +459,8 @@ impl PrView {
                             .text_color(muted)
                             .child(format!("{} \u{b7} {}", each.author, each.at)),
                     )
-                    .child(self.markdown(format!("issue:{number}:{ix}"), &each.body, cx)),
+                    .child(self.markdown(format!("issue:{number}:{ix}"), &each.body, cx))
+                    .children(bar),
             );
         }
         let value = comment.clone();
