@@ -104,7 +104,7 @@ impl Workspace {
         match area {
             Area::Sidebar => self.sidebar_open,
             Area::Dock => self.right_panel_shown(),
-            Area::Toasts => self.toasts.any(self.open_id().as_ref()),
+            Area::Toasts => self.toasts.any(&self.chats_on_screen()),
             _ if self.chat_covered(window) => false,
             Area::Conversation => true,
             Area::Composer => self.panel == Panel::Chat && self.open.is_some(),
@@ -200,7 +200,7 @@ impl Workspace {
             return;
         }
         if area == Area::Toasts
-            && let Some(toast) = self.toasts.front_focus(self.open_id().as_ref())
+            && let Some(toast) = self.toasts.front_focus(&self.chats_on_screen())
         {
             toast.focus(window, cx);
             return;

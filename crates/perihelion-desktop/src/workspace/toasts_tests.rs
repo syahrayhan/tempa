@@ -86,7 +86,7 @@ impl Fixture {
         cx.update(|app| {
             let view = self.owner.read(app);
             view.toasts
-                .shown(view.open_id().as_ref())
+                .shown(&view.chats_on_screen())
                 .into_iter()
                 .rev()
                 .filter(|(_, _, status)| *status != ToastTransitionStatus::Ending)
@@ -157,7 +157,7 @@ fn an_error_goes_after_five_seconds_unless_it_is_to_stay(cx: &mut TestAppContext
     });
     let (kind, title, description) = t.draw(cx, |_, app| {
         let view = t.owner.read(app);
-        let (_, toast) = view.toasts.front(view.open_id().as_ref()).unwrap();
+        let (_, toast) = view.toasts.front(&view.chats_on_screen()).unwrap();
         (toast.kind, toast.title.clone(), toast.description.clone())
     });
     assert_eq!(kind, Kind::Error);
@@ -299,7 +299,7 @@ fn what_settings_says_is_a_toast(cx: &mut TestAppContext) {
         cx.update(|app| {
             let view = t.owner.read(app);
             view.toasts
-                .front(view.open_id().as_ref())
+                .front(&view.chats_on_screen())
                 .map(|(_, toast)| (toast.kind, toast.said.to_string()))
         })
     };
@@ -365,4 +365,44 @@ fn the_app_waits_for_the_next_end_only_while_time_runs(cx: &mut TestAppContext) 
         window.hover(SharedString::from(format!("toast-{id}")), app)
     });
     assert!(!waits(cx), "the time stands still under the pointer");
+}
+
+#[gpui_kit::test]
+fn a_toast_that_is_not_shown_keeps_its_time(cx: &mut TestAppContext) {
+    let t = Fixture::new(cx);
+    let [first, second] = [t.chats[0].clone(), t.chats[1].clone()];
+    t.with(cx, |view, _, _| view.notice_about(&second, "Two stopped"));
+    t.pass(cx, SECOND * 30);
+    t.with(cx, |view, window, cx| view.open_thread(&second, window, cx));
+    assert_eq!(t.toasts(cx), ["Two stopped"]);
+
+    // Behind Settings it is not shown either.
+    t.with(cx, |view, window, cx| view.open_settings(window, cx));
+    t.pass(cx, SECOND * 30);
+    t.with(cx, |view, window, cx| view.open_thread(&second, window, cx));
+    assert_eq!(t.toasts(cx), ["Two stopped"]);
+
+    // Beside the chat in the split view it is.
+    t.with(cx, |view, window, cx| {
+        view.open_thread(&first, window, cx);
+        view.open_split(&second, cx);
+    });
+    assert_eq!(t.toasts(cx), ["Two stopped"]);
+    t.pass(cx, SECOND * 7);
+    assert_eq!(t.mounted(cx), 0);
+
+    // A hidden one goes with its chat.
+    let second = t.chats[1].clone();
+    t.with(cx, |view, _, cx| {
+        view.split = None;
+        view.notice_about(&second, "Two stopped again");
+        cx.notify();
+    });
+    t.draw(cx, |_, _| ());
+    t.with(cx, |view, _, _| {
+        view.engine.archive_thread(&second, false).unwrap();
+        view.reload_projects();
+    });
+    t.pass(cx, SECOND);
+    assert_eq!(t.mounted(cx), 0);
 }

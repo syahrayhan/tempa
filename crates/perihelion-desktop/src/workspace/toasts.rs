@@ -88,7 +88,7 @@ struct Toast {
     description: Option<SharedString>,
     said: SharedString,
     source: Source,
-    /// Shown only while this chat is open.
+    /// Shown only while this chat is on screen.
     thread: Option<ThreadId>,
     focus: FocusHandle,
     expanded: Cell<bool>,
@@ -111,8 +111,8 @@ impl Toast {
         self.kind == Kind::Error && self.body().chars().count() >= LONG_ERROR
     }
 
-    fn shown_in(&self, open: Option<&ThreadId>) -> bool {
-        self.thread.as_ref().is_none_or(|own| Some(own) == open)
+    fn shown_in(&self, open: &[ThreadId]) -> bool {
+        self.thread.as_ref().is_none_or(|own| open.contains(own))
     }
 }
 
@@ -167,7 +167,7 @@ impl Toasts {
     }
 
     /// The toasts on screen beside `open`, oldest first.
-    fn shown(&self, open: Option<&ThreadId>) -> Vec<(u64, &Toast, ToastTransitionStatus)> {
+    fn shown(&self, open: &[ThreadId]) -> Vec<(u64, &Toast, ToastTransitionStatus)> {
         let mut newer = 0;
         let mut shown: Vec<_> = self
             .manager
@@ -188,7 +188,7 @@ impl Toasts {
     }
 
     /// The newest toast still up beside `open`.
-    fn front(&self, open: Option<&ThreadId>) -> Option<(u64, &Toast)> {
+    fn front(&self, open: &[ThreadId]) -> Option<(u64, &Toast)> {
         self.shown(open)
             .into_iter()
             .rev()
@@ -196,12 +196,12 @@ impl Toasts {
             .map(|(id, toast, _)| (id, toast))
     }
 
-    pub(super) fn any(&self, open: Option<&ThreadId>) -> bool {
+    pub(super) fn any(&self, open: &[ThreadId]) -> bool {
         self.front(open).is_some()
     }
 
     /// Where F6 puts the keyboard: the newest toast.
-    pub(super) fn front_focus(&self, open: Option<&ThreadId>) -> Option<FocusHandle> {
+    pub(super) fn front_focus(&self, open: &[ThreadId]) -> Option<FocusHandle> {
         self.front(open).map(|(_, toast)| toast.focus.clone())
     }
 
@@ -379,7 +379,7 @@ impl Workspace {
         self.notice = Some(said);
     }
 
-    /// A line about one chat, shown only while that chat is open.
+    /// A line about one chat, shown only while that chat is on screen.
     pub(super) fn notice_about(&mut self, thread: &ThreadId, said: impl Into<SharedString>) {
         self.say_about(thread, said.into(), None);
     }
@@ -400,12 +400,16 @@ impl Workspace {
         self.notice = Some(said);
     }
 
-    pub(super) fn open_id(&self) -> Option<ThreadId> {
-        // Away from the chat no chat is open, as on T3's other pages.
-        self.open
-            .as_ref()
-            .filter(|_| self.panel == Panel::Chat)
-            .map(|open| open.thread.id.clone())
+    /// The open chat and the one in the split view. The side chat is its
+    /// chat's own. Away from the chat none is, as on T3's other pages.
+    pub(super) fn chats_on_screen(&self) -> Vec<ThreadId> {
+        let Some(open) = self.open.as_ref().filter(|_| self.panel == Panel::Chat) else {
+            return Vec::new();
+        };
+        std::iter::once(&open.thread)
+            .chain(self.split.as_ref().map(|split| &split.thread))
+            .map(|thread| thread.id.clone())
+            .collect()
     }
 
     /// Before each frame: hears every line, and keeps count of the time.
@@ -429,7 +433,7 @@ impl Workspace {
         self.count_toasts(window, cx);
         let native = matches!(self.surface(), Some(Surface::Browser | Surface::Device(_)));
         self.toasts.over_page =
-            native && self.chat_covered(window) && self.toasts.any(self.open_id().as_ref());
+            native && self.chat_covered(window) && self.toasts.any(&self.chats_on_screen());
     }
 
     /// Settings and the sign-in panel of the Welcome screen.
@@ -460,6 +464,12 @@ impl Workspace {
             .map_or_else(Default::default, |counted| {
                 now.saturating_duration_since(counted)
             });
+        let on_screen = self.chats_on_screen();
+        let listed = |chat: &ThreadId| {
+            let mut threads = self.projects.iter().flat_map(|entry| &entry.threads);
+            on_screen.contains(chat) || threads.any(|thread| thread.id == *chat)
+        };
+        // Out of time, or about a chat that was deleted or archived.
         let mut over = Vec::new();
         for (id, toast, status) in self.toasts.manager.iter() {
             if toast.running.get() {
@@ -467,7 +477,9 @@ impl Workspace {
                     .left
                     .set(toast.left.get().map(|l| l.saturating_sub(ran)));
             }
-            if toast.left.get() == Some(Duration::ZERO) && status != ToastTransitionStatus::Ending {
+            let gone = toast.left.get() == Some(Duration::ZERO)
+                || toast.thread.as_ref().is_some_and(|chat| !listed(chat));
+            if gone && status != ToastTransitionStatus::Ending {
                 over.push(*id);
             }
         }
@@ -483,10 +495,16 @@ impl Workspace {
             || self.toasts.drag.is_some()
             || !window.is_window_active()
             || window.has_active_dialog(cx);
+        let shown: Vec<u64> = self
+            .toasts
+            .shown(&on_screen)
+            .iter()
+            .map(|(id, ..)| *id)
+            .collect();
         let mut next: Option<Instant> = None;
         let mut due = |at: Instant| next = Some(next.map_or(at, |next| next.min(at)));
-        for (_, toast, status) in self.toasts.manager.iter() {
-            let running = !paused && status == ToastTransitionStatus::Present;
+        for (id, toast, status) in self.toasts.manager.iter() {
+            let running = !paused && status == ToastTransitionStatus::Present && shown.contains(id);
             let left = toast.left.get().filter(|_| running);
             toast.running.set(left.is_some());
             if let Some(left) = left {
@@ -610,8 +628,8 @@ impl Workspace {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        let open = self.open_id();
-        let shown = self.toasts.shown(open.as_ref());
+        let open = self.chats_on_screen();
+        let shown = self.toasts.shown(&open);
         if shown.is_empty() {
             return None;
         }
@@ -623,7 +641,7 @@ impl Workspace {
         };
         let width = WIDTH.min(viewport - inset * 2.);
         let expanded = self.toasts.stack.is_expanded();
-        let front = self.toasts.front(open.as_ref()).map(|(id, _)| id);
+        let front = self.toasts.front(&open).map(|(id, _)| id);
         let mut stack = ToastStack::new("toasts", self.toasts.stack.clone())
             .motion(motion())
             .focus_handle(self.toasts.focus.clone())
