@@ -30,6 +30,7 @@ impl QueuedPrompt {
                 let first = self.draft.comments.first()?;
                 Some(first.text.as_str())
             })
+            .or_else(|| self.draft.references.first().map(|r| r.title()))
             .unwrap_or("")
     }
 }
@@ -211,7 +212,7 @@ impl Workspace {
             return;
         }
         let Some(open) = &self.open else { return };
-        if !draft.has_message() || open.running.is_none() {
+        if !draft.says_something() || open.running.is_none() {
             return;
         }
         if self.still_attaching(cx)

@@ -206,6 +206,65 @@ impl Repo {
         git.arg("--").arg(dir).run()?;
         Ok(())
     }
+
+    /// Takes away a worktree made just now that nothing has worked in, also a
+    /// half made or locked one, and `branch` when one was made for it. Runs
+    /// even when the thread's work was cancelled.
+    ///
+    /// # Errors
+    /// When the folder or the branch cannot be removed.
+    pub fn discard_worktree(&self, dir: &Path, branch: Option<&str>) -> Result<()> {
+        crate::git::uncancellable(|| {
+            // Forced twice: `worktree add` holds its own lock while it works.
+            let remove = || {
+                Git::new(
+                    &self.root,
+                    ["worktree", "remove", "--force", "--force", "--"],
+                )
+                .arg(dir)
+                .run()
+            };
+            if remove().is_err() {
+                if dir.exists() {
+                    std::fs::remove_dir_all(dir)?;
+                }
+                // Forgets the entry of a folder that is gone; fails when there
+                // never was one.
+                let _ = remove();
+            }
+            if let Some(branch) = branch
+                && branch_exists(&self.root, branch)?
+            {
+                Git::new(&self.root, ["branch", "-D", "--"])
+                    .arg(branch)
+                    .run()?;
+            }
+            Ok(())
+        })
+    }
+}
+
+/// The commits of local branch `name` that no other branch, tag or
+/// remote-tracking branch holds.
+pub fn only_on_branch(dir: &Path, name: &str) -> Result<usize> {
+    let full = format!("refs/heads/{name}");
+    let count = Git::new(dir, ["rev-list", "--count", &full, "--not"])
+        .arg(format!("--exclude={name}"))
+        .args(&["--branches", "--tags", "--remotes"])
+        .run()?
+        .text();
+    count
+        .parse()
+        .map_err(|_| Error::Parse(format!("not a commit count: {count:?}")))
+}
+
+/// Whether the remote-tracking branch `name` (`origin/x`) is there.
+pub fn remote_branch_exists(dir: &Path, name: &str) -> Result<bool> {
+    let full = format!("refs/remotes/{name}");
+    let out = Git::new(dir, ["rev-parse", "--verify", "--quiet", &full])
+        .allow_exit(1)
+        .run()?;
+    Ok(out.code == 0)
 }
 
 /// Whether the local branch `name` is there. One git call, however many

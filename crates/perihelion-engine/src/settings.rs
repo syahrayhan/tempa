@@ -632,6 +632,8 @@ pub struct AppSettings {
     /// How long panels take to open and close, in milliseconds. 0: at once.
     pub panel_animation_ms: u16,
     pub chat_width: u16,
+    /// Keep the workspace and branch line under the composer of a started thread.
+    pub composer_context: bool,
     pub default_diff_layout: DiffLayout,
     pub diff_view: DiffView,
     pub file_view: FileViewSettings,
@@ -866,6 +868,7 @@ impl Default for AppSettings {
             always_reduce_motion: false,
             panel_animation_ms: 0,
             chat_width: 736,
+            composer_context: false,
             default_diff_layout: DiffLayout::default(),
             diff_view: DiffView::default(),
             file_view: FileViewSettings::default(),

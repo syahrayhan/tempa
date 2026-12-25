@@ -28,6 +28,8 @@ gpui_kit::actions!(
         ChangeTheme,
         CycleAppearance,
         ComposerMode,
+        OpenWorkspaceMenu,
+        OpenBranchMenu,
         ReopenClosedPanel,
         UndoThreadAction,
         FocusNextArea,

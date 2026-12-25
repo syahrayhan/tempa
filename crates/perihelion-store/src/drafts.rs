@@ -33,6 +33,10 @@ pub struct SavedComposerDraft {
     pub comment_boxes: Vec<serde_json::Value>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub files: Vec<SavedFile>,
+    /// Attached chats and pull requests that hold no quoted text, as the desktop app
+    /// serializes them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub references: Vec<serde_json::Value>,
 }
 
 impl Store {
@@ -46,6 +50,20 @@ impl Store {
                 .optional()?)
         })?;
         Ok(raw.as_deref().map(serde_json::from_str).transpose()?)
+    }
+
+    /// The chats that have a saved draft, or only one kept beside it.
+    pub fn threads_with_drafts(&self) -> Result<Vec<ThreadId>> {
+        self.with_conn(|conn| {
+            let mut stmt = conn.prepare(
+                "SELECT DISTINCT threads.id FROM threads \
+                 JOIN kv ON kv.key IN (?1 || threads.id, ?2 || threads.id)",
+            )?;
+            let ids = stmt.query_map([DRAFT_PREFIX, SPARES_PREFIX], |row| {
+                Ok(row.get::<_, String>(0)?.into())
+            })?;
+            Ok(ids.collect::<rusqlite::Result<_>>()?)
+        })
     }
 
     pub fn save_composer_draft(&self, thread: &ThreadId, draft: &SavedComposerDraft) -> Result<()> {

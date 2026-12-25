@@ -182,7 +182,11 @@ impl Engine {
         Ok(latest
             .iter()
             .rev()
-            .find(|item| item.kind == ItemKind::AssistantMessage)
+            // A published page about limits is not the agent reporting one.
+            .find(|item| {
+                item.kind == ItemKind::AssistantMessage
+                    && crate::html_render::html_render_of(item).is_none()
+            })
             .and_then(|item| limit_hit(&item.text, false, now)))
     }
 }

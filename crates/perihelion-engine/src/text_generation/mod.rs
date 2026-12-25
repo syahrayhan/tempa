@@ -29,7 +29,6 @@ use crate::engine::{AgentChoice, Engine};
 use crate::error::{Error, Result};
 use crate::secrets::VarKind;
 use crate::settings::AppSettings;
-use crate::threads::BRANCH_ID_CHARS;
 
 use prompts::Prompt;
 
@@ -512,9 +511,11 @@ impl Engine {
         let (Some(branch), Some(worktree)) = (&thread.branch, &thread.worktree_path) else {
             return Ok(None);
         };
-        let compact = thread_id.as_str().replace('-', "");
-        let suffix = &compact[compact.len().saturating_sub(BRANCH_ID_CHARS)..];
-        if *branch != format!("perihelion/new-chat-{suffix}") {
+        // Also the `-2` of a second worktree. Never in the user's own.
+        if !branch.starts_with("perihelion/new-chat-")
+            || !crate::workspace_choice::ends_like(branch, thread_id)
+            || !self.is_made_worktree(Path::new(worktree))
+        {
             return Ok(None);
         }
         let shared = self

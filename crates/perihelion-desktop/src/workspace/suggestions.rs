@@ -4,6 +4,8 @@
 
 use std::ops::Range;
 
+use super::drag::DraggedThread;
+use super::pull_mentions;
 use super::*;
 use gpui_kit::{
     Bounds, MouseMoveEvent, Role,
@@ -27,7 +29,11 @@ const PATH_ROWS: usize = 40;
 pub(super) enum TriggerKind {
     Slash,
     Skill,
+    /// `:`, a skill's instructions written into the message.
+    SkillText,
     Path,
+    /// `#`, the repository's pull requests.
+    Pull,
 }
 
 /// The word at the caret that asks for suggestions.
@@ -64,6 +70,29 @@ pub(super) fn trigger_at(text: &str, caret: usize) -> Option<Trigger> {
             query: query.to_owned(),
             range: start..caret,
         });
+    }
+    if let Some(query) = before[start..].strip_prefix(':') {
+        // `:)` is a face, not a skill.
+        let named = query.starts_with(|c: char| c.is_alphanumeric() || c == '_' || c == '-')
+            || query.is_empty();
+        return named.then(|| Trigger {
+            kind: TriggerKind::SkillText,
+            query: query.to_owned(),
+            range: start..caret,
+        });
+    }
+    if let Some(hash) = before[start..].rfind('#').map(|at| start + at) {
+        let query = &before[hash + 1..];
+        // As T3 Code has it: `#`, `(#12`, never a Markdown heading's second `#`.
+        let opens = before[start..hash].chars().all(|c| c == '(');
+        let word = |c: char| c.is_alphanumeric() || c == '_' || c == '-';
+        if opens && query.chars().all(word) && !query.starts_with(['_', '-']) {
+            return Some(Trigger {
+                kind: TriggerKind::Pull,
+                query: query.to_owned(),
+                range: hash..caret,
+            });
+        }
     }
     let (at, query) = mentions::mention_query(before)?;
     Some(Trigger {
@@ -125,7 +154,7 @@ fn ranked(
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-enum Pick {
+pub(super) enum Pick {
     Command(SlashCommand),
     /// A saved workflow's slash name and its prompt.
     Workflow(String, String),
@@ -133,13 +162,19 @@ enum Pick {
     Agent(String),
     Skill(agent_commands::OfferedSkill),
     Path(String),
+    Chat(ThreadId),
+    /// The words that name a model.
+    Model(String),
+    /// A project's folder.
+    Project(String),
+    Pull(pull_mentions::PullPick),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-struct Suggestion {
-    label: String,
-    description: String,
-    pick: Pick,
+pub(super) struct Suggestion {
+    pub(super) label: String,
+    pub(super) description: String,
+    pub(super) pick: Pick,
 }
 
 impl Suggestion {
@@ -165,6 +200,10 @@ impl Suggestion {
             Pick::Agent(slash) => format!("agent-command-{slash}"),
             Pick::Skill(skill) => format!("skill-{}", skill.name),
             Pick::Path(path) => format!("mention-{path}"),
+            Pick::Chat(id) => format!("chat-{id}"),
+            Pick::Model(written) => written.clone(),
+            Pick::Project(path) => format!("project-{path}"),
+            Pick::Pull(pull) => format!("pull-{}", pull.number),
         }
         .into()
     }
@@ -210,24 +249,28 @@ impl Workspace {
         let query = trigger.query.to_lowercase();
         let at_start = self.starts_message(trigger, cx);
         if trigger.kind == TriggerKind::Path {
-            return self
-                .path_matches(&query)
-                .into_iter()
-                .map(|path| {
-                    let (parent, name) = path
-                        .trim_end_matches('/')
-                        .rsplit_once('/')
-                        .unwrap_or(("", path.trim_end_matches('/')));
-                    Suggestion {
-                        label: name.to_owned(),
-                        description: parent.to_owned(),
-                        pick: Pick::Path(path.clone()),
-                    }
-                })
-                .collect();
+            let files = self.path_matches(&query).into_iter().map(|path| {
+                let (parent, name) = path
+                    .trim_end_matches('/')
+                    .rsplit_once('/')
+                    .unwrap_or(("", path.trim_end_matches('/')));
+                Suggestion {
+                    label: name.to_owned(),
+                    description: parent.to_owned(),
+                    pick: Pick::Path(path.clone()),
+                }
+            });
+            return self.named_rows(&query).into_iter().chain(files).collect();
+        }
+        if trigger.kind == TriggerKind::Pull {
+            return self.pull_rows(&trigger.query);
         }
         let (agent, mut skills) = self.offered_by_agent();
-        if !at_start && !self.takes_skills_anywhere() {
+        // Writing out a skill's text works for any agent, anywhere in the message,
+        // and only for a skill that is a file here.
+        if trigger.kind == TriggerKind::SkillText {
+            skills.retain(|skill| skill.file.is_some());
+        } else if !at_start && !self.takes_skills_anywhere() {
             skills.clear();
         }
         let skills = skills.into_iter().map(|skill| Suggestion {
@@ -235,7 +278,7 @@ impl Workspace {
             description: skill.description.clone(),
             pick: Pick::Skill(skill),
         });
-        if trigger.kind == TriggerKind::Skill {
+        if matches!(trigger.kind, TriggerKind::Skill | TriggerKind::SkillText) {
             return ranked(skills, &query, |row| {
                 score(&row.label, &row.description, &query)
             });
@@ -343,6 +386,7 @@ impl Workspace {
                         .as_ref()
                         .is_none_or(|(dir, _)| *dir != open.workdir)
             }
+            (Some(_), TriggerKind::Pull) => !self.pulls_are_for_open(),
             (Some(_), _) => !self.skills_are_current(),
         };
         if !missing {
@@ -352,6 +396,7 @@ impl Workspace {
         cx.defer(move |cx| {
             let _ = view.update(cx, |this, cx| match trigger.kind {
                 TriggerKind::Path => this.load_mention_files(false, cx),
+                TriggerKind::Pull => this.load_pulls(cx),
                 _ => this.load_skills(cx),
             });
         });
@@ -368,6 +413,10 @@ impl Workspace {
         match trigger {
             Some(trigger) if trigger.kind == TriggerKind::Path => {
                 self.load_mention_files(trigger.query.is_empty(), cx);
+            }
+            Some(trigger) if trigger.kind == TriggerKind::Pull => {
+                self.load_pulls(cx);
+                self.look_up_pulls(cx);
             }
             Some(_) => self.load_skills(cx),
             None => self.forget_skills(),
@@ -440,10 +489,67 @@ impl Workspace {
             }
             Pick::Command(command) => command.name().to_owned(),
             Pick::Workflow(slash, _) | Pick::Agent(slash) => slash,
+            Pick::Skill(skill) if trigger.kind == TriggerKind::SkillText => {
+                return self.write_skill(skill, trigger.range, window, cx);
+            }
             Pick::Skill(skill) => format!("${}", skill.name),
-            Pick::Path(path) => mention_ref(&path),
+            Pick::Path(path) | Pick::Project(path) => mention_ref(&path),
+            Pick::Model(written) => written,
+            Pick::Pull(pull) => {
+                if self.reference_pull(pull, cx) {
+                    self.replace_composer_word(trigger.range, "", window, cx);
+                }
+                return;
+            }
+            Pick::Chat(id) => {
+                if self.reference_chat(&id, cx) {
+                    self.replace_composer_word(trigger.range, "", window, cx);
+                }
+                return;
+            }
         };
         self.replace_composer_word(trigger.range, &format!("{written} "), window, cx);
+    }
+
+    /// Writes the instructions of `skill` over the word at `range`, unless the message
+    /// changed or the file could not be read meanwhile.
+    fn write_skill(
+        &mut self,
+        skill: agent_commands::OfferedSkill,
+        range: Range<usize>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let (Some(open), Some(file)) = (&self.open, skill.file) else {
+            return;
+        };
+        let thread = open.thread.id.clone();
+        let message = self.composer.read(cx).value();
+        cx.spawn_in(window, async move |this, cx| {
+            let instructions = cx
+                .background_spawn(async move { perihelion_engine::skill_instructions(&file) })
+                .await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                let unchanged = this
+                    .open
+                    .as_ref()
+                    .is_some_and(|open| open.thread.id == thread)
+                    && this.composer.read(cx).value() == message;
+                let Some(instructions) = instructions else {
+                    this.notice = Some(format!("Couldn't read the skill {}.", skill.name).into());
+                    return cx.notify();
+                };
+                let whole = format!(
+                    "{}{instructions}{}",
+                    &message[..range.start],
+                    &message[range.end..]
+                );
+                if unchanged && !this.refuses_long_text(&whole, cx) {
+                    this.replace_composer_word(range, &instructions, window, cx);
+                }
+            });
+        })
+        .detach();
     }
 
     /// Replaces `range` of the message and leaves the caret behind it.
@@ -498,6 +604,9 @@ impl Workspace {
             .relative()
             .w_full()
             .on_prepaint(move |bounds, _, _| place.set(bounds))
+            .on_drop(cx.listener(|this, dragged: &DraggedThread, _, cx| {
+                this.reference_chat(&dragged.id, cx);
+            }))
             .capture_action(cx.listener(move |this, _: &MoveUp, window, cx| {
                 if typing(this, window, cx)
                     && (this.move_suggestion(true, cx) || this.recall_prompt(true, window, cx))
@@ -539,19 +648,20 @@ impl Workspace {
         let trigger = self.suggestion_trigger(cx)?;
         let rows = self.suggestions(&trigger, cx);
         let muted = cx.theme().muted_foreground;
-        let (label, empty) = match trigger.kind {
-            TriggerKind::Slash => ("Commands", "No matching command."),
-            TriggerKind::Skill if self.skills_loading() => {
-                ("Skills", "Searching workspace skills...")
+        let (label, empty): (_, SharedString) = match trigger.kind {
+            TriggerKind::Slash => ("Commands", "No matching command.".into()),
+            TriggerKind::Skill | TriggerKind::SkillText if self.skills_loading() => {
+                ("Skills", "Searching workspace skills...".into())
             }
-            TriggerKind::Skill => (
+            TriggerKind::Skill | TriggerKind::SkillText => (
                 "Skills",
-                "No skills found. Try / to browse provider commands.",
+                "No skills found. Try / to browse provider commands.".into(),
             ),
             TriggerKind::Path if self.mention_loading.is_some() => {
-                ("Files and folders", "Searching workspace files...")
+                ("Files and folders", "Searching workspace files...".into())
             }
-            TriggerKind::Path => ("Files and folders", "No matching files or folders."),
+            TriggerKind::Path => ("Files and folders", "No matching files or folders.".into()),
+            TriggerKind::Pull => ("Pull requests", self.no_pulls(&trigger.query)),
         };
         let active = self.active_suggestion(&trigger, &rows, cx);
         let body = if rows.is_empty() {
@@ -630,6 +740,10 @@ impl Workspace {
         let icon = match &row.pick {
             Pick::Path(path) if path.ends_with('/') => Some(IconName::Folder),
             Pick::Path(_) => Some(IconName::File),
+            Pick::Chat(_) => Some(IconName::MessagesSquare),
+            Pick::Pull(pull) => Some(pull.icon()),
+            Pick::Model(_) => Some(IconName::Bot),
+            Pick::Project(_) => Some(IconName::Folder),
             _ => None,
         };
         let pick = row.pick.clone();
@@ -691,7 +805,7 @@ impl Workspace {
                 };
                 let name = skill.name;
                 element
-                    .when(active && kind == TriggerKind::Skill, |element| {
+                    .when(active && kind != TriggerKind::Slash, |element| {
                         element.child(
                             Button::new(SharedString::from(format!("skill-hide-{name}")))
                                 .ghost()
@@ -715,8 +829,8 @@ impl Workspace {
                             .text_color(cx.theme().secondary_foreground)
                             .child(Icon::new(icon).size(px(12.)))
                             .child(match kind {
-                                TriggerKind::Skill => format!("{} Skill", skill.source),
-                                _ => skill.source.to_owned(),
+                                TriggerKind::Slash => skill.source.to_owned(),
+                                _ => format!("{} Skill", skill.source),
                             }),
                     )
             })
@@ -752,6 +866,19 @@ mod tests {
         assert_eq!(at_end("(@src"), trigger(TriggerKind::Path, "src", 1..5));
         // A path, a finished word, an address and a line that is already named.
         for text in ["/usr/bin", "/plan ", "a@b", "@main.rs:12", "plain", ""] {
+            assert_eq!(at_end(text), None, "{text}");
+        }
+        assert_eq!(
+            at_end("use :de"),
+            trigger(TriggerKind::SkillText, "de", 4..7)
+        );
+        assert_eq!(at_end(":"), trigger(TriggerKind::SkillText, "", 0..1));
+        for text in [":)", "10:30", "note:", "::"] {
+            assert_eq!(at_end(text), None, "{text}");
+        }
+        assert_eq!(at_end("see #12"), trigger(TriggerKind::Pull, "12", 4..7));
+        assert_eq!(at_end("(#"), trigger(TriggerKind::Pull, "", 1..2));
+        for text in ["a#1", "##", "# ", "#-"] {
             assert_eq!(at_end(text), None, "{text}");
         }
         assert_eq!(at_end("run $de"), trigger(TriggerKind::Skill, "de", 4..7));
@@ -794,6 +921,53 @@ mod tests {
         cx.update_window(window, |_, w, app| w.render_frame(app))
             .unwrap();
         (view, window, dirs)
+    }
+
+    #[gpui_kit::test]
+    fn a_colon_writes_a_skill_s_instructions_into_the_message(cx: &mut TestAppContext) {
+        let (view, window, ids, _dirs) = window_with_chats(cx, &["One"]);
+        let mut file = PathBuf::new();
+        cx.update_window(window, |_, w, app| {
+            view.update(app, |view, cx| {
+                view.open_thread(&ids[0], w, cx);
+                let ix = view.agents.iter().position(|a| a.provider == "claude-code");
+                view.agent_ix = ix.unwrap();
+                let workdir = &view.open.as_ref().unwrap().workdir;
+                let folder = workdir.join(".claude/skills/perihelion-test-ship");
+                std::fs::create_dir_all(&folder).unwrap();
+                file = folder.join("SKILL.md");
+                std::fs::write(&file, "---\nname: perihelion-test-ship\n---\nShip it.").unwrap();
+                view.composer.update(cx, |state, cx| state.focus(w, cx))
+            });
+            w.render_frame(app);
+            w.input("now :perihelion-test-sh", app);
+        })
+        .unwrap();
+        let settle = |cx: &mut TestAppContext| {
+            cx.run_until_parked();
+            cx.update_window(window, |_, w, app| w.render_frame(app))
+                .unwrap();
+            cx.run_until_parked();
+        };
+        let enter = |cx: &mut TestAppContext| {
+            cx.update_window(window, |_, w, app| w.press("enter", app))
+                .unwrap();
+        };
+        let text = |cx: &mut TestAppContext| {
+            cx.update(|app| view.read(app).composer.read(app).value().to_string())
+        };
+        settle(cx);
+        enter(cx);
+        settle(cx);
+        assert_eq!(text(cx), "now Ship it.");
+        // A file that cannot be read leaves the draft as it was.
+        cx.update_window(window, |_, w, app| w.input(" :perihelion-test-sh", app))
+            .unwrap();
+        settle(cx);
+        std::fs::remove_file(&file).unwrap();
+        enter(cx);
+        settle(cx);
+        assert_eq!(text(cx), "now Ship it. :perihelion-test-sh");
     }
 
     #[gpui_kit::test]

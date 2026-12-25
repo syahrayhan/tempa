@@ -11,6 +11,7 @@ pub(crate) const MIGRATIONS: &[&str] = &[
     MIGRATION_4,
     MIGRATION_5,
     MIGRATION_6,
+    MIGRATION_7,
 ];
 
 const MIGRATION_1: &str = r#"
@@ -208,5 +209,14 @@ CREATE TABLE scheduled_tasks (
     id       TEXT PRIMARY KEY,
     revision INTEGER NOT NULL,
     data     TEXT NOT NULL
+);
+"#;
+
+/// Pages agents published into a chat. Beside `items`, so reading a chat's
+/// history never loads them.
+const MIGRATION_7: &str = r#"
+CREATE TABLE html_pages (
+    item_id TEXT NOT NULL PRIMARY KEY REFERENCES items(id) ON DELETE CASCADE,
+    html    TEXT NOT NULL
 );
 "#;

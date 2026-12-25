@@ -91,7 +91,8 @@ pub use pr::{
     PrCheck, PrHost, PullRequestInfo, branch_pr_in, checkout_pr, create_pr, create_pr_from,
     create_pr_in, create_pr_into, current_pr, default_branch_of, detect_pr_host, list_open_prs,
     parse_github_pr, parse_github_pr_checks, parse_github_pr_list, parse_gitlab_mr, pr_checks,
-    pr_comment, pr_host_from_url, pr_number_from_url, push_for_pull_request, search_prs,
+    pr_comment, pr_host_from_url, pr_number_from_url, pr_of_number, push_for_pull_request,
+    search_prs,
 };
 pub use pr_actions::{PrAction, run_pr_change, run_pr_change_with};
 pub use pr_activity::{PrActivity, PrNote, PrReview, PrThread, pr_activity};
@@ -112,10 +113,12 @@ pub use pr_stack::{
     pr_stack_places, rebase_stack,
 };
 pub use publish::{init_repository, publish_repository, scaffold_repository};
-pub use repo::{Repo, Worktree, branch_exists, repair_worktrees};
+pub use repo::{
+    Repo, Worktree, branch_exists, only_on_branch, remote_branch_exists, repair_worktrees,
+};
 pub use safety::{
-    WorktreeSafety, branch_holding_head, git_dir, is_removable, no_local_work,
-    unreferenced_commits, worktree_safety,
+    WorktreeSafety, branch_holding_head, git_dir, holds_only_checkout, is_removable, no_local_work,
+    unlock_initializing, unreferenced_commits, worktree_safety,
 };
 pub use search::{
     ContentMatches, ContentQuery, LineMatch, MAX_FILES, MAX_MATCHES, PatternError, list_files,

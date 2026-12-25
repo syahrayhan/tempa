@@ -1458,9 +1458,22 @@ mod tests {
         }
     }
 
+    /// How long this thread has worked. A busy machine stretches the time on
+    /// the wall far more than this.
+    #[cfg(unix)]
+    fn worked() -> std::time::Duration {
+        let now = rustix::time::clock_gettime(rustix::time::ClockId::ThreadCPUTime);
+        std::time::Duration::new(now.tv_sec as u64, now.tv_nsec as u32)
+    }
+
+    #[cfg(not(unix))]
+    fn worked() -> std::time::Duration {
+        std::time::SystemTime::UNIX_EPOCH.elapsed().unwrap()
+    }
+
     #[test]
     fn hostile_text_ends_soon_and_stays_whole() {
-        let started = std::time::Instant::now();
+        let started = worked();
         for piece in [
             "$",
             "$$",
@@ -1508,21 +1521,21 @@ mod tests {
             let hidden = hide(&text);
             assert!(hidden.len() <= 8 * text.len(), "{text:.40}");
         }
-        assert!(started.elapsed() < std::time::Duration::from_secs(20));
+        assert!(worked() - started < std::time::Duration::from_secs(20));
         // Ten times over one long line of formulas: each formula used to search
         // back and ahead for the ends of its line, which took 12 s here.
         let line = "$x$ ".repeat(size / 4);
-        let started = std::time::Instant::now();
+        let started = worked();
         for _ in 0..10 {
             hide(&line);
         }
-        assert!(started.elapsed() < std::time::Duration::from_secs(8));
+        assert!(worked() - started < std::time::Duration::from_secs(8));
         // Far past what `hide` takes, so that looking ahead for a `;` from each
         // `&#` would not end.
         let entities = "&#".repeat(2_000_000);
-        let started = std::time::Instant::now();
+        let started = worked();
         assert_eq!(unescaped(&entities).len(), entities.len());
-        assert!(started.elapsed() < std::time::Duration::from_secs(8));
+        assert!(worked() - started < std::time::Duration::from_secs(8));
         let long = format!("${}$", "x".repeat(MAX_FORMULA));
         is(&long, &[]);
         assert!(matches!(hide(&"$x$ ".repeat(MAX_SOURCE)), Cow::Borrowed(_)));

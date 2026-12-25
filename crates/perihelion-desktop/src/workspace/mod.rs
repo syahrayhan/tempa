@@ -46,7 +46,8 @@ use perihelion_core::{
 use perihelion_engine::{
     AgentChoice, AppSettings, DiffLayout, Engine, InteractionMode, Isolation, McpRequest,
     ProjectOrder, QuitShortcut, RuleAction, RuntimeMode, SendShortcut, StreamingMode, TurnPlan,
-    TurnRecorder, acp_mode_for, decide_permission, mode_permission, parse_permission_rules,
+    TurnRecorder, WorkspaceChoice, acp_mode_for, decide_permission, mode_permission,
+    parse_permission_rules,
 };
 use perihelion_git::{BranchInfo, FileChange, PullRequestInfo};
 
@@ -71,7 +72,8 @@ pub(crate) use shortcuts::{
     ChangeTheme, ComposerMode, CopyPullRequest, CopyPullRequestNumber, CycleAppearance,
     FocusNextArea, FocusPreviousArea, JumpThread1, JumpThread2, JumpThread3, JumpThread4,
     JumpThread5, JumpThread6, JumpThread7, JumpThread8, JumpThread9, NavigateBack, NavigateForward,
-    NextThread, OpenUsage, PreviousThread, ReopenClosedPanel, StopTurn, UndoThreadAction,
+    NextThread, OpenBranchMenu, OpenUsage, OpenWorkspaceMenu, PreviousThread, ReopenClosedPanel,
+    StopTurn, UndoThreadAction,
 };
 pub(crate) use turn::kept_models;
 pub(crate) use util::{age, favorite_key, local_clock, short_path};
@@ -109,7 +111,7 @@ gpui_kit::actions!(
 );
 
 pub(crate) const KEY_CONTEXT: &str = "Perihelion";
-const UNTITLED: &str = "New chat";
+pub(crate) const UNTITLED: &str = "New chat";
 /// Narrowest chat column the width setting can ask for.
 const MIN_CHAT_WIDTH: u16 = 520;
 /// Element-id section of pinned thread rows.
@@ -309,6 +311,10 @@ struct OpenThread {
     /// Setup and run scripts from `perihelion.json` with their environment;
     /// `None` until loaded.
     scripts: Option<perihelion_engine::WorktreeScripts>,
+    /// Where the chat works, or will from its first message on.
+    workspace: WorkspaceChoice,
+    /// Whether the chat can no longer move to another folder.
+    workspace_locked: bool,
     /// Whether `workdir` is inside a Git repository, once looked up.
     repository: Option<bool>,
     /// Whether the project has other repositories linked, which Changes can show.
@@ -469,6 +475,7 @@ pub struct Workspace {
     devices: devices::DeviceTabs,
     /// The browser tabs agents drive.
     agent_browsers: agent_browser::AgentBrowsers,
+    visuals: visuals::Visuals,
     /// The browser pane beside the chat, created when first opened.
     browser: Option<(Entity<BrowserView>, Subscription)>,
     right: right_panel::RightPanel,
@@ -486,6 +493,10 @@ pub struct Workspace {
     browser_open_on_url: HashSet<PathBuf>,
     /// The text and files of off-screen chats. The visible draft lives in the editor.
     drafts: HashMap<ThreadId, ComposerDraft>,
+    /// The chats nothing was sent in, as they were last read.
+    unsent: HashSet<ThreadId>,
+    /// What the open chat's draft was called when the chat was opened.
+    opened_draft: Option<SharedString>,
     _persist_draft: gpui_kit::Task<()>,
     /// Additional unsent drafts. Never dispatch these automatically.
     spare_drafts: HashMap<ThreadId, std::collections::VecDeque<ComposerDraft>>,
@@ -579,6 +590,8 @@ pub struct Workspace {
     generation: u64,
     quota_profile_revision: u64,
     usage_overview: usage_overview::UsageOverview,
+    /// The line under the composer.
+    strip: render::context_strip::Strip,
     /// Threads whose turn is being planned or whose agent is starting.
     preparing: HashSet<ThreadId>,
     awake: perihelion_engine::KeepAwake,
@@ -626,6 +639,8 @@ pub struct Workspace {
     find_input: Entity<InputState>,
     thread_find: Option<thread_find::Finder>,
     reference_picker: Option<references::ReferencePicker>,
+    /// The pull requests `#` in the composer offers.
+    pulls: pull_mentions::PullMentions,
     /// The checkout's files for `@` suggestions, and the checkout they list.
     mention_files: Option<(PathBuf, Rc<Vec<String>>)>,
     /// The checkout whose files are being listed.
@@ -722,6 +737,7 @@ mod agent_commands;
 mod agent_images;
 mod agent_requests;
 mod archive;
+mod at_mentions;
 mod background;
 mod background_activity;
 pub(crate) use background_activity::background_work;
@@ -784,6 +800,7 @@ mod project_icon;
 mod project_overrides;
 mod prompt_history;
 mod publish_repository;
+mod pull_mentions;
 mod queue;
 mod read_aloud;
 mod recent_threads;
@@ -840,8 +857,11 @@ pub(crate) use usage_page::{
 mod usage_prices;
 mod util;
 mod view_position;
+mod visuals;
+pub use visuals::remove_visual_copies;
 #[cfg(test)]
 mod welcome_tests;
+mod workspace_choice;
 mod written_text;
 
 use drafts::{ComposerDraft, TurnMessage};
@@ -1135,6 +1155,7 @@ impl Workspace {
             pull_requests: Vec::new(),
             devices: Default::default(),
             agent_browsers: Default::default(),
+            visuals: Default::default(),
             browser: None,
             right: right_panel::RightPanel::new(cx),
             columns: sidebar.columns(cx),
@@ -1143,6 +1164,8 @@ impl Workspace {
             browser_run_urls: HashMap::new(),
             browser_open_on_url: HashSet::new(),
             drafts: HashMap::new(),
+            unsent: HashSet::new(),
+            opened_draft: None,
             _persist_draft: gpui_kit::Task::ready(()),
             spare_drafts: HashMap::new(),
             file_explorer: None,
@@ -1202,6 +1225,7 @@ impl Workspace {
             generation: 0,
             quota_profile_revision: 0,
             usage_overview: usage_overview::UsageOverview::new(&settings),
+            strip: render::context_strip::Strip::new(window, cx),
             preparing: HashSet::new(),
             awake: Default::default(),
             ship_waiting: HashSet::new(),
@@ -1230,6 +1254,7 @@ impl Workspace {
             find_input,
             thread_find: None,
             reference_picker: None,
+            pulls: Default::default(),
             mention_files: None,
             mention_loading: None,
             suggestion_menu: Default::default(),
@@ -1287,6 +1312,7 @@ impl Workspace {
             _subscriptions: subscriptions,
         };
         this.reload_projects();
+        this.load_saved_drafts();
         if let Some(thread_id) = this.latest_thread_id() {
             this.open_thread(&thread_id, window, cx);
         }
@@ -1394,6 +1420,11 @@ impl Workspace {
             {
                 working.insert(thread.id.clone(), run.started_at);
             }
+        }
+        self.unsent = store.unsent_threads(UNTITLED).unwrap_or_default();
+        // One an agent wrote to is not blank, though the message still waits.
+        for request in self.engine.pending_agent_requests().unwrap_or_default() {
+            self.unsent.remove(&request.thread_id);
         }
         self.thread_providers = providers;
         self.working_since = working;
@@ -1569,7 +1600,11 @@ impl Workspace {
             .unwrap_or_else(|| self.restore_composer_draft(&view.thread.id, &view.items));
         self.load_spare_drafts(&view.thread.id, &view.items);
         self.revision += 1;
-        if let Some(previous) = self.open.as_ref().map(|open| &open.thread.id)
+        let previous = self.open.as_ref().map(|open| &open.thread.id);
+        if previous != Some(thread_id) {
+            self.opened_draft = draft.label().or_else(|| self.draft_beside(&view.thread.id));
+        }
+        if let Some(previous) = previous
             && previous != thread_id
         {
             self.visited_before.push(previous.clone());
@@ -1604,6 +1639,11 @@ impl Workspace {
             permission,
             running,
             scripts: None,
+            workspace: self
+                .engine
+                .workspace_choice(thread_id)
+                .unwrap_or(WorkspaceChoice::Current),
+            workspace_locked: self.engine.workspace_locked(thread_id).unwrap_or(true),
             repository: None,
             linked_repositories: false,
         });

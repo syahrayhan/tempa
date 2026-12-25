@@ -18,7 +18,8 @@ fn step(
     for item in items.iter().filter(|i| i.kind == ItemKind::UserMessage) {
         let text = item.text.strip_prefix(PLAN_PREFIX).unwrap_or(&item.text);
         // Comments quote lines that may have changed; they do not come back.
-        let text = crate::review_comment::split_comments(text).0.trim();
+        let text = crate::review_comment::split_comments(text).0;
+        let text = super::references::split_references(text).0.trim();
         if text.is_empty() {
             continue;
         }
