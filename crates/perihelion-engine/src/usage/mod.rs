@@ -256,6 +256,8 @@ pub struct UsageSettings {
     /// "Map to": model → the model its usage counts as.
     pub aliases: BTreeMap<String, String>,
     pub model_filter: ModelFilter,
+    /// Usage providers the user added.
+    pub limit_sources: Vec<crate::LimitSource>,
 }
 
 // Prices come from JSON or a validated form, neither of which holds a NaN.
@@ -269,6 +271,7 @@ impl Default for UsageSettings {
             prices: BTreeMap::new(),
             aliases: BTreeMap::new(),
             model_filter: ModelFilter::default(),
+            limit_sources: Vec::new(),
         }
     }
 }

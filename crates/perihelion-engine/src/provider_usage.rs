@@ -5,7 +5,7 @@
 
 mod limits;
 
-pub(crate) use limits::AgyHomes;
+pub(crate) use limits::{AgyHomes, parse_claude};
 
 use std::io::{BufRead, BufReader, Read as _, Write};
 use std::path::{Path, PathBuf};

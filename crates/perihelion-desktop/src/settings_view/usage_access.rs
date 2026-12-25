@@ -37,7 +37,7 @@ impl SettingsView {
 
     /// Takes what a change stored. `instances` says that which instances are
     /// read may have changed too.
-    fn adopt_usage(
+    pub(super) fn adopt_usage(
         &mut self,
         saved: perihelion_engine::Result<perihelion_engine::AppSettings>,
         instances: bool,

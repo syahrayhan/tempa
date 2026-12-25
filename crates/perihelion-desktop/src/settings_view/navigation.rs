@@ -22,6 +22,7 @@ pub(super) enum Group {
     AgentUpdates,
     Accounts,
     UsageAccess,
+    UsageProviders,
     Generators,
     Custom,
     Registry,
@@ -162,6 +163,11 @@ impl Group {
                 SettingsTab::Providers,
                 "Usage access",
                 "usage page cost tokens history read allow refuse retention keep days",
+            ),
+            Self::UsageProviders => (
+                SettingsTab::Providers,
+                "Usage providers",
+                "add hub cliproxyapi http source bearer token management key",
             ),
             Self::Generators => (
                 SettingsTab::Providers,
@@ -571,6 +577,7 @@ impl Group {
         Self::Custom,
         Self::Registry,
         Self::UsageAccess,
+        Self::UsageProviders,
         Self::Generators,
         Self::Login,
         Self::OwnTools,

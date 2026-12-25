@@ -38,6 +38,7 @@ mod tool_approvals;
 mod trackers;
 mod unfinished;
 mod usage_access;
+mod usage_sources;
 mod worktrees;
 mod writing;
 

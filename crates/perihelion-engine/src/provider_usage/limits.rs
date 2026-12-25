@@ -51,7 +51,7 @@ fn reported(source: &'static str, windows: Vec<UsageWindow>) -> ProviderUsage {
 }
 
 /// The answer to Claude Code's `get_usage` control request.
-pub(super) fn parse_claude(response: &Value) -> ProviderUsage {
+pub(crate) fn parse_claude(response: &Value) -> ProviderUsage {
     if response["rate_limits_available"] == false {
         return ProviderUsage::Unsupported;
     }

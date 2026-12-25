@@ -1289,6 +1289,7 @@ impl SettingsView {
                 self.agent_update_rows(&look, cx),
             ),
             (Group::UsageAccess, self.render_usage_access(cx)),
+            (Group::UsageProviders, self.render_usage_providers(cx)),
             self.section(
                 &look,
                 Group::Generators,

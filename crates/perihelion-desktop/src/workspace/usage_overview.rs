@@ -12,6 +12,9 @@ const STALE_AFTER: i64 = 300;
 const MAX_METERS: usize = 16;
 const WORKERS: usize = 3;
 
+#[path = "usage_sources.rs"]
+mod sources;
+
 #[derive(Default)]
 pub(super) struct UsageOverview {
     pub(super) page: super::usage_page::Page,
@@ -29,6 +32,9 @@ pub(super) struct UsageOverview {
     sign_ins: HashMap<String, AuthStatus>,
     /// The agents' variables that what is shown was read with.
     env: std::collections::BTreeMap<String, Vec<EnvVar>>,
+    /// What the usage providers last answered, and when.
+    sources: Option<(OffsetDateTime, Vec<perihelion_engine::SourceReading>)>,
+    sources_reading: bool,
     #[cfg(test)]
     reads: usize,
 }
@@ -432,6 +438,7 @@ impl Workspace {
         for key in self.limits_keys() {
             self.read_limits(key, cx);
         }
+        self.read_limit_sources(cx);
         self.refresh_codex(self.verified_codex(cx), cx);
     }
 
@@ -735,6 +742,7 @@ impl Workspace {
             .iter()
             .any(|source| self.quota_allowed(&codex_scope(&source.account_id)))
             || !self.limits_keys().is_empty()
+            || !self.settings.usage.limit_sources.is_empty()
             || self.agents.iter().any(|choice| {
                 self.quota_allowed(&choice.provider_scope())
                     && self
@@ -746,6 +754,7 @@ impl Workspace {
     fn limits_busy(&self) -> bool {
         !self.usage_overview.checking.is_empty()
             || !self.usage_overview.reading.is_empty()
+            || self.usage_overview.sources_reading
             || self
                 .live
                 .values()
@@ -753,8 +762,11 @@ impl Workspace {
     }
 
     pub(super) fn render_usage_limits(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        self.read_stale_limit_sources(cx);
         let verified = self.verified_codex(cx);
-        let rows = self.usage_rows(&verified, OffsetDateTime::now_utc());
+        let now = OffsetDateTime::now_utc();
+        let mut rows = self.usage_rows(&verified, now);
+        rows.extend(self.source_rows(None, now));
         let busy = self.limits_busy();
         let can_refresh = self.limits_can_refresh(&verified);
         let denied = UsageProvider::ALL
@@ -821,6 +833,7 @@ impl Workspace {
             let key = key.to_owned();
             self.refresh_bound_quota(key, false, cx);
         }
+        self.read_limit_sources(cx);
         // Asking for one login's limits by name is enough to read them.
         if choice.provider == "codex" {
             let mut verified = self.verified_codex(cx);
@@ -837,27 +850,39 @@ impl Workspace {
         }
         let owner = cx.entity().downgrade();
         let title = format!("Usage limits · {}", choice.label);
+        let agent = (choice.provider.clone(), scope.clone());
         window.open_dialog(cx, move |dialog, window, cx| {
             let Some(workspace) = owner.upgrade() else {
                 return dialog.title(title.clone());
             };
             let workspace = workspace.read(cx);
             let verified = workspace.verified_codex(cx);
+            let now = OffsetDateTime::now_utc();
             let row = workspace
-                .usage_rows(&verified, OffsetDateTime::now_utc())
+                .usage_rows(&verified, now)
                 .into_iter()
                 .find(|row| row.scope == scope);
+            let pooled = workspace.source_rows(Some((&agent.0, &agent.1)), now);
             let max = window.viewport_size();
             dialog
                 .title(title.clone())
                 .w((max.width - px(40.)).clamp(px(260.), px(520.)))
-                .child(match row {
-                    Some(row) => limits_row(0, row, cx).into_any_element(),
-                    None => div()
-                        .text_sm()
-                        .child("This agent reports no usage limits.")
-                        .into_any_element(),
-                })
+                .child(
+                    v_flex()
+                        .id("usage-limits-body")
+                        .max_h((max.height - px(160.)).max(px(120.)))
+                        .overflow_y_scroll()
+                        .gap_2()
+                        .when(row.is_none() && pooled.is_empty(), |body| {
+                            body.text_sm().child("This agent reports no usage limits.")
+                        })
+                        .children(
+                            row.into_iter()
+                                .chain(pooled)
+                                .enumerate()
+                                .map(|(index, row)| limits_row(index, row, cx)),
+                        ),
+                )
         });
     }
 }
