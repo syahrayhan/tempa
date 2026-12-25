@@ -438,6 +438,20 @@ impl Workspace {
                     .zip(said),
             );
         }
+        // What a closed Settings or Welcome screen said goes with it.
+        let there = |source: &Source| lines.iter().any(|(there, _)| there == source);
+        let now = cx.background_executor().now();
+        let gone: Vec<u64> = self
+            .toasts
+            .manager
+            .iter()
+            .filter(|(_, toast, _)| !there(&toast.source))
+            .map(|(id, ..)| *id)
+            .collect();
+        for id in gone {
+            self.toasts.dismiss(id, now);
+        }
+        self.toasts.heard.retain(|source, _| there(source));
         for (source, line) in lines {
             self.toasts.hear(source, line.as_ref(), cx);
         }

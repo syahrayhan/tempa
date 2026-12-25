@@ -432,3 +432,39 @@ fn an_action_takes_back_only_its_own_progress(cx: &mut TestAppContext) {
     t.say(cx, None);
     assert_eq!(t.toasts(cx), ["Couldn't push: rejected"]);
 }
+
+#[gpui_kit::test]
+fn a_toast_goes_with_the_screen_that_said_it(cx: &mut TestAppContext) {
+    let t = Fixture::new(cx);
+    t.with(cx, |view, window, cx| {
+        view.open_onboarding(window, cx);
+        let (welcome, _) = view.onboarding.as_ref().unwrap();
+        welcome.update(cx, |welcome, cx| {
+            *welcome.toast_lines()[1] = Some("Checking the agents…".into());
+            cx.notify();
+        });
+    });
+    assert_eq!(t.toasts(cx), ["Checking the agents…"]);
+    t.with(cx, |view, _, _| {
+        view.panel = Panel::Chat;
+        view.onboarding = None;
+    });
+    t.pass(cx, SECOND);
+    assert_eq!(t.mounted(cx), 0);
+
+    t.with(cx, |view, window, cx| {
+        view.open_settings(window, cx);
+        let (settings, _) = view.settings_view.as_ref().unwrap();
+        settings.update(cx, |settings, cx| {
+            *settings.toast_lines()[1] = Some("Looking…".into());
+            cx.notify();
+        });
+    });
+    assert_eq!(t.toasts(cx), ["Looking…"]);
+    t.with(cx, |view, _, _| {
+        view.panel = Panel::Chat;
+        view.settings_view = None;
+    });
+    t.pass(cx, SECOND);
+    assert_eq!(t.mounted(cx), 0);
+}
