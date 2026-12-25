@@ -134,6 +134,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `/side`, "Ask in side chat" for text selected in a reply, "Add to chat" on a side chat answer, and "Fork from this response".
 
 ### Changed
+- "Recover unsent drafts" brings the attachments of a draft back too.
 - Stopping a turn pauses its goal instead of removing it.
 - The Git actions in the thread details are hidden until you turn them on in Settings or in the row's menu.
 - In a clone of a fork, the pull request page, its issues and checkouts all use the repository `gh` or `glab` treats as the base.
