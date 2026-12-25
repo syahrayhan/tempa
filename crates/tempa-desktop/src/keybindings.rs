@@ -12,10 +12,10 @@ use crate::workspace::{
     FocusNextArea, FocusPreviousArea, JumpThread1, JumpThread2, JumpThread3, JumpThread4,
     JumpThread5, JumpThread6, JumpThread7, JumpThread8, JumpThread9, KEY_CONTEXT, MinimizeWindow,
     NavigateBack, NavigateForward, NewChat, NewLocalChat, NewPanelTab, NewScratchChat, NextThread,
-    OpenCommandPalette, OpenSettings, OpenUsage, PreviousThread, QuitApp, ReopenClosedPanel,
-    StopTurn, ToggleAppearance, ToggleBrowser, ToggleDetails, ToggleDiff, ToggleFileExplorer,
-    TogglePanelSize, ToggleRightPanel, ToggleSideChat, ToggleSidebar, ToggleTerminal,
-    UndoThreadAction, ZoomWindow,
+    OpenCommandPalette, OpenFilePicker, OpenProjectSearch, OpenSettings, OpenUsage, PreviousThread,
+    QuitApp, ReopenClosedPanel, StopTurn, ToggleAppearance, ToggleBrowser, ToggleDetails,
+    ToggleDiff, ToggleFileExplorer, TogglePanelSize, ToggleRightPanel, ToggleSideChat,
+    ToggleSidebar, ToggleTerminal, UndoThreadAction, ZoomWindow,
 };
 
 pub(crate) type Overrides = BTreeMap<String, Option<String>>;
@@ -52,6 +52,18 @@ pub(crate) const SHORTCUTS: &[Shortcut] = &[
         label: "Command Palette",
         default: "mod-k",
         action: &OpenCommandPalette,
+    },
+    Shortcut {
+        id: "filePicker.toggle",
+        label: "Go to File",
+        default: "mod-p",
+        action: &OpenFilePicker,
+    },
+    Shortcut {
+        id: "projectSearch.toggle",
+        label: "Search Project Contents",
+        default: "mod-shift-f",
+        action: &OpenProjectSearch,
     },
     Shortcut {
         id: "usage.open",

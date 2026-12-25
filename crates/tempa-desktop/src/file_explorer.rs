@@ -352,6 +352,18 @@ impl FileExplorerView {
         cx.notify();
     }
 
+    /// Opens `rel` in the editor with the cursor on `line`, through the working
+    /// copy's guarded read.
+    pub(crate) fn open_line(
+        &mut self,
+        rel: &str,
+        line: u32,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_working_copy(self.key(rel), Some((line, 1)), window, cx);
+    }
+
     fn select_file(&mut self, rel: &str, window: &mut Window, cx: &mut Context<Self>) {
         if self.selected.as_deref() == Some(rel) {
             return;

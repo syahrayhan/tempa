@@ -953,6 +953,26 @@ impl Workspace {
         cx.notify();
     }
 
+    /// "Go to file" and the content search; their shortcut closes them again.
+    pub(super) fn open_palette_search(
+        &mut self,
+        mode: SearchMode,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match &self.palette {
+            Some((view, ..)) if view.read(cx).search_mode() == Some(mode) => {
+                return self.close_palette(window, cx);
+            }
+            Some(_) => {}
+            None => self.open_command_palette(window, cx),
+        }
+        if let Some((view, ..)) = &self.palette {
+            view.clone()
+                .update(cx, |view, cx| view.show_search(mode, window, cx));
+        }
+    }
+
     fn palette_context(&self) -> PaletteContext {
         let thread = self.open.as_ref().map(|open| &open.thread);
         PaletteContext {
@@ -968,6 +988,10 @@ impl Workspace {
                     })
             }),
             browser: self.browser.is_some(),
+            folder: self
+                .open
+                .as_ref()
+                .map(|open| (open.workdir.clone(), open.project.name.clone().into())),
         }
     }
 
@@ -1048,7 +1072,15 @@ impl Workspace {
             }
             PaletteEvent::CopyChatLink => self.copy_pull_request(false, window, cx),
             PaletteEvent::ShowSubagents => self.open_surface(Surface::Subagents, window, cx),
-            PaletteEvent::GoToFile | PaletteEvent::SearchContents => {}
+            PaletteEvent::OpenFile { path, line } => {
+                self.open_surface(Surface::Files, window, cx);
+                if let Some((explorer, _)) = &self.file_explorer {
+                    explorer.update(cx, |files, cx| match line {
+                        Some(line) => files.open_line(path, *line, window, cx),
+                        None => files.show(path, window, cx),
+                    });
+                }
+            }
             PaletteEvent::OpenUsage => self.open_usage(window, cx),
             PaletteEvent::FocusArea(forward) => {
                 self.cycle_area(*forward, window, cx);

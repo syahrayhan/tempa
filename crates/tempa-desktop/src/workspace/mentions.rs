@@ -27,7 +27,7 @@ pub(super) fn mention_query(text: &str) -> Option<(usize, &str)> {
 /// The files that best match `query`, best first: a match in the file name
 /// beats one elsewhere in the path, which beats the letters in order, and a
 /// shorter path wins a tie. An empty query lists the shortest paths.
-pub(super) fn rank_paths(paths: &[String], query: &str, limit: usize) -> Vec<String> {
+pub(crate) fn rank_paths(paths: &[String], query: &str, limit: usize) -> Vec<String> {
     let needle = query.to_lowercase();
     let mut scored: Vec<(u8, usize, &String)> = paths
         .iter()

@@ -3,7 +3,7 @@
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
-    ActiveTheme as _, Icon, Sizable as _,
+    ActiveTheme as _, Icon, Selectable as _, Sizable as _,
     button::{Button, ButtonVariants as _},
     h_flex,
     input::{Backspace, Input},
@@ -21,7 +21,8 @@ use gpui_kit::{
 use tempa_core::ThreadStatus;
 
 use super::catalog::{Glyph, Row, Run};
-use super::{CommandPaletteView, PALETTE_CONTEXT, PaletteEvent};
+use super::files::Toggle;
+use super::{CommandPaletteView, PALETTE_CONTEXT, PaletteEvent, SearchMode};
 use crate::theme;
 use crate::workspace::{KEY_CONTEXT, project_tile};
 
@@ -82,12 +83,13 @@ fn hint(keys: &[&str], label: &'static str, cx: &App) -> AnyElement {
 /// The footer's word for what Enter does to a row.
 fn action_word(run: &Run) -> &'static str {
     match run {
-        Run::Open(_) | Run::Link(_) => "Open",
+        Run::Open(_) | Run::Search(_) | Run::Link(_) => "Open",
         Run::Emit(event) => match event {
             PaletteEvent::OpenThread(_)
             | PaletteEvent::OpenThreadAt { .. }
             | PaletteEvent::OpenProject(_)
             | PaletteEvent::OpenSetting(_) => "Open",
+            PaletteEvent::OpenFile { .. } => "Open file",
             PaletteEvent::SetTheme(_)
             | PaletteEvent::SetAppearance(_)
             | PaletteEvent::NewChatIn(_)
@@ -129,17 +131,22 @@ impl CommandPaletteView {
         let selected = index == self.selected;
         let revision = self.search_revision;
         let muted = cx.theme().muted_foreground;
+        let mark = HighlightStyle {
+            color: Some(theme::palette(cx).accent),
+            font_weight: Some(FontWeight::SEMIBOLD),
+            ..Default::default()
+        };
+        let marks: Vec<_> = row
+            .marks
+            .iter()
+            .map(|range| (range.clone(), mark))
+            .collect();
+        // A line of a file carries its own matches; other rows mark the second line.
+        let (title_marks, marks) = match row.line {
+            Some(_) => (marks, Vec::new()),
+            None => (Vec::new(), marks),
+        };
         let detail = row.detail.clone().map(|detail| {
-            let mark = HighlightStyle {
-                color: Some(theme::palette(cx).accent),
-                font_weight: Some(FontWeight::SEMIBOLD),
-                ..Default::default()
-            };
-            let marks: Vec<_> = row
-                .marks
-                .iter()
-                .map(|range| (range.clone(), mark))
-                .collect();
             div()
                 .truncate()
                 .text_xs()
@@ -181,8 +188,9 @@ impl CommandPaletteView {
         });
         let submenu = matches!(row.run, Run::Open(_));
         let label = row.label();
-        let title = row.title.clone();
-        let glyph = glyph(&row.glyph, selected, cx);
+        let title = StyledText::new(row.title.clone()).with_highlights(title_marks);
+        let number = row.line;
+        let glyph = number.is_none().then(|| glyph(&row.glyph, selected, cx));
         let time = row.time.clone();
         let clicked = row.clone();
 
@@ -210,12 +218,31 @@ impl CommandPaletteView {
                     .w_full()
                     .min_h_5()
                     .gap_2()
-                    .child(glyph)
+                    .children(glyph)
+                    .when_some(number, |line, number| {
+                        line.child(
+                            h_flex()
+                                .flex_none()
+                                .w_10()
+                                .justify_end()
+                                .text_xs()
+                                .text_color(muted)
+                                .child(number.to_string()),
+                        )
+                    })
                     .child(
                         v_flex()
                             .flex_1()
                             .min_w_0()
-                            .child(div().truncate().text_sm().child(title))
+                            .child(
+                                div()
+                                    .truncate()
+                                    .text_sm()
+                                    .when(number.is_some(), |title| {
+                                        title.font_family(cx.theme().mono_font_family.clone())
+                                    })
+                                    .child(title),
+                            )
                             .children(detail),
                     )
                     .children(pin)
@@ -260,6 +287,20 @@ impl CommandPaletteView {
             cx.stop_propagation();
             return;
         }
+        if self.search_mode() == Some(SearchMode::Contents)
+            && modifiers.alt
+            && !modifiers.control
+            && !modifiers.platform
+            && let Some(toggle) = Toggle::ALL
+                .into_iter()
+                .find(|toggle| toggle.key() == event.keystroke.key)
+        {
+            if !event.is_held {
+                self.toggle(toggle, window, cx);
+            }
+            cx.stop_propagation();
+            return;
+        }
         if modifiers.modified() {
             return;
         }
@@ -273,10 +314,15 @@ impl CommandPaletteView {
                     self.enter_armed = self.row(self.selected).map(|_| self.selected);
                 }
             }
+            // Out of a file search, Escape goes back to the first page.
+            "escape" if self.search.is_some() => {
+                if !event.is_held {
+                    self.back(window, cx);
+                }
+            }
             "escape" => self.finish(PaletteEvent::Close, cx),
             _ => return,
         }
-        let _ = window;
         cx.stop_propagation();
     }
 
@@ -298,7 +344,30 @@ impl CommandPaletteView {
 impl Render for CommandPaletteView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let count = self.row_count();
-        let status = self.search_state.message(count > 0, self.actions_only(cx));
+        let searching = self.search.is_some();
+        let status = match &self.search {
+            Some(search) => search.status.clone(),
+            None => self
+                .search_state
+                .message(count > 0, self.actions_only(cx))
+                .into(),
+        };
+        let toggles = (self.search_mode() == Some(SearchMode::Contents)).then(|| {
+            let search = self.search.as_ref();
+            h_flex().gap_1().children(Toggle::ALL.map(|toggle| {
+                let name = toggle.name();
+                Button::new(name)
+                    .ghost()
+                    .xsmall()
+                    .label(toggle.label())
+                    .selected(search.is_some_and(|search| search.is_on(toggle)))
+                    .accessibility_label(name)
+                    .tooltip(format!("{name} (Alt+{})", toggle.key().to_uppercase()))
+                    .on_click(
+                        cx.listener(move |this, _, window, cx| this.toggle(toggle, window, cx)),
+                    )
+            }))
+        });
         let muted = cx.theme().muted_foreground;
         let mut announcement = String::new();
         let mut children: Vec<AnyElement> = Vec::new();
@@ -313,7 +382,8 @@ impl Render for CommandPaletteView {
                     .text_xs()
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(muted)
-                    .child(group.heading)
+                    .truncate()
+                    .child(group.heading.clone())
                     .into_any_element(),
             );
             for row in &group.rows {
@@ -330,7 +400,7 @@ impl Render for CommandPaletteView {
             }
         }
         let footer_word = self.row(self.selected).map(|row| action_word(&row.run));
-        let prefix = if self.list.is_some() {
+        let prefix = if self.list.is_some() || searching {
             Button::new("palette-back")
                 .ghost()
                 .xsmall()
@@ -343,6 +413,29 @@ impl Render for CommandPaletteView {
                 .size_4()
                 .text_color(muted)
                 .into_any_element()
+        };
+
+        // A file search counts its results above them, as T3 Code does.
+        let counting = searching && count > 0;
+        let status_line = LiveRegion::new("palette-status", status.clone()).map(|region| {
+            if status.is_empty() {
+                region.absolute().size_0().overflow_hidden()
+            } else if counting {
+                region.flex_none().px_4().pb_1().text_xs().text_color(muted)
+            } else {
+                region
+                    .flex_none()
+                    .px_4()
+                    .py_4()
+                    .text_center()
+                    .text_sm()
+                    .text_color(muted)
+            }
+        });
+        let (status_above, status_below) = if counting {
+            (Some(status_line), None)
+        } else {
+            (None, Some(status_line))
         };
 
         v_flex()
@@ -359,7 +452,9 @@ impl Render for CommandPaletteView {
             .key_context(PALETTE_CONTEXT)
             // Backspace in an empty field goes back from a list.
             .capture_action(cx.listener(|this, _: &Backspace, window, cx| {
-                if this.list.is_some() && this.query.read(cx).value().is_empty() {
+                if (this.list.is_some() || this.search.is_some())
+                    && this.query.read(cx).value().is_empty()
+                {
                     cx.stop_propagation();
                     this.back(window, cx);
                 }
@@ -371,11 +466,17 @@ impl Render for CommandPaletteView {
                     Input::new(&self.query)
                         .id("palette-search")
                         .accessibility_id("palette-search")
-                        .aria_label("Search commands, projects, chats, and messages")
+                        .aria_label(match self.search_mode() {
+                            Some(SearchMode::Files) => "Search files",
+                            Some(SearchMode::Contents) => "Search project contents",
+                            None => "Search commands, projects, chats, and messages",
+                        })
                         .appearance(false)
-                        .prefix(prefix),
+                        .prefix(prefix)
+                        .when_some(toggles, |input, toggles| input.suffix(toggles)),
                 ),
             )
+            .children(status_above)
             .child(
                 v_flex()
                     .id("palette-results")
@@ -397,19 +498,7 @@ impl Render for CommandPaletteView {
                     .size_0()
                     .overflow_hidden(),
             )
-            .child(LiveRegion::new("palette-status", status).map(|region| {
-                if status.is_empty() {
-                    region.absolute().size_0().overflow_hidden()
-                } else {
-                    region
-                        .flex_none()
-                        .px_4()
-                        .py_4()
-                        .text_center()
-                        .text_sm()
-                        .text_color(muted)
-                }
-            }))
+            .children(status_below)
             .child(
                 h_flex()
                     .flex_none()
@@ -429,7 +518,7 @@ impl Render for CommandPaletteView {
                     .when(self.list.is_some(), |footer| {
                         footer.child(hint(&["Backspace"], "Back", cx))
                     })
-                    .child(hint(&["Esc"], "Close", cx)),
+                    .child(hint(&["Esc"], if searching { "Back" } else { "Close" }, cx)),
             )
     }
 }

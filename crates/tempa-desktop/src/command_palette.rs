@@ -5,18 +5,23 @@
 //! chats and memories via [`Engine::search`].
 
 mod catalog;
+mod files;
 mod view;
+
+use std::path::PathBuf;
 
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::{
     App, AppContext as _, Context, Entity, EventEmitter, Focusable as _, KeyBinding, NoAction,
-    ScrollHandle, Subscription, Task, Window,
+    ScrollHandle, SharedString, Subscription, Task, Window,
 };
 use tempa_core::{ItemId, Memory, ProjectId, ThreadId, now_ms};
 use tempa_engine::Engine;
 use tempa_engine::palette_search::{Query, SearchMatch, rank_groups, score_terms, score_thread};
 
 use catalog::{Catalog, Item, List, Row, Run};
+use files::FileSearch;
+pub use files::SearchMode;
 
 use crate::settings_view::SettingKey;
 
@@ -57,6 +62,8 @@ pub struct PaletteContext {
     /// The open chat has subagents, or is one.
     pub subagents: bool,
     pub browser: bool,
+    /// The open chat's folder, and its project's name.
+    pub folder: Option<(PathBuf, SharedString)>,
 }
 
 /// Actions emitted when the user picks an entry in [`CommandPaletteView`].
@@ -88,8 +95,11 @@ pub enum PaletteEvent {
     FindOnPage,
     CopyChatLink,
     ShowSubagents,
-    GoToFile,
-    SearchContents,
+    /// A file of the open chat's folder, on a line when the contents matched.
+    OpenFile {
+        path: String,
+        line: Option<u32>,
+    },
     OpenUsage,
     /// `true` moves to the next area.
     FocusArea(bool),
@@ -134,7 +144,7 @@ impl SearchState {
 }
 
 struct Group {
-    heading: &'static str,
+    heading: SharedString,
     rows: Vec<Row>,
 }
 
@@ -172,6 +182,8 @@ pub struct CommandPaletteView {
     /// The list open inside, and what was typed before it.
     list: Option<List>,
     former: String,
+    /// "Go to file" or the content search, when one of them is open.
+    search: Option<FileSearch>,
     /// What is on screen; Enter acts on exactly these.
     groups: Vec<Group>,
     search_state: SearchState,
@@ -228,6 +240,7 @@ impl CommandPaletteView {
             catalog,
             list: None,
             former: String::new(),
+            search: None,
             groups: Vec::new(),
             search_state: SearchState::default(),
             selected: 0,
@@ -261,7 +274,8 @@ impl CommandPaletteView {
 
     /// Back to the first page, with what was typed there.
     fn back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.list.take().is_none() {
+        let searching = self.search.take().is_some();
+        if self.list.take().is_none() && !searching {
             return;
         }
         let former = std::mem::take(&mut self.former);
@@ -271,11 +285,12 @@ impl CommandPaletteView {
     fn set_query(
         &mut self,
         text: &str,
-        placeholder: &'static str,
+        placeholder: impl Into<SharedString>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let text = text.to_string();
+        let placeholder = placeholder.into();
         self.query.update(cx, |query, cx| {
             query.set_value(text, window, cx);
             query.set_placeholder(placeholder, window, cx);
@@ -303,12 +318,17 @@ impl CommandPaletteView {
     }
 
     fn actions_only(&self, cx: &App) -> bool {
-        self.list.is_none() && self.query.read(cx).value().trim_start().starts_with('>')
+        self.list.is_none()
+            && self.search.is_none()
+            && self.query.read(cx).value().trim_start().starts_with('>')
     }
 
     /// Ranks what is known against what is typed. Message matches come later.
     fn rebuild(&mut self, cx: &mut Context<Self>) {
         let typed = self.query.read(cx).value().to_string();
+        if self.search.is_some() {
+            return self.rebuild_search(&typed);
+        }
         let actions_only = self.actions_only(cx);
         let typed = if actions_only {
             &typed.trim_start()[1..]
@@ -325,7 +345,7 @@ impl CommandPaletteView {
         let mut groups = Vec::new();
         match (self.list, &query) {
             (Some(list), None) => groups.push(Group {
-                heading: list.heading(),
+                heading: list.heading().into(),
                 rows: rows(self.items(list)),
             }),
             (Some(list), Some(query)) => {
@@ -334,7 +354,7 @@ impl CommandPaletteView {
                     score_terms(query, &items[row].terms, typos)
                 }) {
                     groups.push(Group {
-                        heading: list.heading(),
+                        heading: list.heading().into(),
                         rows: ranked
                             .iter()
                             .map(|(at, _)| items[*at].row.clone())
@@ -344,12 +364,12 @@ impl CommandPaletteView {
             }
             (None, None) => {
                 groups.push(Group {
-                    heading: "Actions",
+                    heading: "Actions".into(),
                     rows: rows(&self.catalog.actions),
                 });
                 if !actions_only {
                     groups.push(Group {
-                        heading: "Recent Threads",
+                        heading: "Recent Threads".into(),
                         rows: self
                             .catalog
                             .chats
@@ -426,7 +446,8 @@ impl CommandPaletteView {
                         CHATS => "Threads",
                         0 | 1 => searched[group].0,
                         _ => searched[group - 1].0,
-                    },
+                    }
+                    .into(),
                     rows: rows.collect(),
                 }
             })
@@ -444,6 +465,12 @@ impl CommandPaletteView {
         // Rebuilding drops the older message matches, which must be neither
         // visible nor actionable while newer ones load.
         self.rebuild(cx);
+        if self.search.is_some() {
+            self.search_state = SearchState::Ready;
+            self.search_contents(cx);
+            cx.notify();
+            return;
+        }
         let revision = self.search_revision;
         let text = self.query.read(cx).value().trim().to_string();
         if self.list.is_some() || text.starts_with('>') || text.chars().take(2).count() < 2 {
@@ -519,7 +546,10 @@ impl CommandPaletteView {
             .collect();
         for (heading, rows) in [("In messages", messages), ("Memory", memories)] {
             if !rows.is_empty() {
-                self.groups.push(Group { heading, rows });
+                self.groups.push(Group {
+                    heading: heading.into(),
+                    rows,
+                });
             }
         }
     }
@@ -563,6 +593,7 @@ impl CommandPaletteView {
         }
         let event = match row.run {
             Run::Open(list) => return self.open_list(list, window, cx),
+            Run::Search(mode) => return self.show_search(mode, window, cx),
             Run::Emit(event) => event,
             Run::Link(url) => {
                 cx.open_url(&url);
@@ -885,9 +916,85 @@ mod tests {
         cx.run_until_parked();
         cx.update(|app| {
             let view = view.read(app);
-            let headings: Vec<_> = view.groups.iter().map(|group| group.heading).collect();
+            let headings: Vec<_> = view
+                .groups
+                .iter()
+                .map(|group| group.heading.clone())
+                .collect();
             assert_eq!(headings, ["Actions"]);
         });
+    }
+
+    #[gpui_kit::test]
+    fn files_and_contents_of_the_folder_open_what_is_highlighted(cx: &mut TestAppContext) {
+        let (view, window, events, [_data, folder]) = opened(cx);
+        std::fs::create_dir(folder.path().join("src")).unwrap();
+        std::fs::write(
+            folder.path().join("src/main.rs"),
+            "fn main() {\n    needle();\n}\n",
+        )
+        .unwrap();
+        std::fs::write(folder.path().join("notes.md"), "Needle notes\n").unwrap();
+        cx.update_window(window, |_, window, app| {
+            view.update(app, |view, cx| {
+                view.context.folder = Some((folder.path().to_path_buf(), "demo".into()));
+                view.show_search(SearchMode::Files, window, cx);
+            });
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, window, app| {
+            window.render_frame(app);
+            let mut listed = labels(view.read(app));
+            listed.sort();
+            assert_eq!(listed, ["main.rs, src", "notes.md"]);
+            window.input("main", app);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, window, app| {
+            window.render_frame(app);
+            assert_eq!(labels(view.read(app)), ["main.rs, src"]);
+            // Escape leaves the file search, not the palette.
+            window.press("escape", app);
+            assert_eq!(view.read(app).search_mode(), None);
+            view.update(app, |view, cx| {
+                view.show_search(SearchMode::Contents, window, cx);
+            });
+            window.input("needle", app);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.executor().advance_clock(files::DEBOUNCE);
+        cx.run_until_parked();
+        cx.update_window(window, |_, window, app| {
+            window.render_frame(app);
+            assert_eq!(labels(view.read(app)).len(), 2);
+            window.press("alt-c", app);
+            // What was found for the former options can't be opened.
+            assert_eq!(view.read(app).row_count(), 0);
+            window.press("enter", app);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.executor().advance_clock(files::DEBOUNCE);
+        cx.run_until_parked();
+        assert!(events.borrow().is_empty());
+        cx.update_window(window, |_, window, app| {
+            window.render_frame(app);
+            let palette = view.read(app);
+            assert_eq!(palette.query.read(app).value(), "needle");
+            assert_eq!(labels(palette), ["Line 2, needle();"]);
+            let search = palette.search.as_ref().unwrap();
+            assert_eq!(search.status, "1 result in 1 file");
+            window.press("enter", app);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        assert!(matches!(
+            events.borrow().as_slice(),
+            [PaletteEvent::OpenFile { path, line: Some(2) }] if path == "src/main.rs"
+        ));
     }
 
     #[test]

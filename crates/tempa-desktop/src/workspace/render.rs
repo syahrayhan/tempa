@@ -1660,6 +1660,12 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &OpenCommandPalette, window, cx| {
                 this.open_command_palette(window, cx)
             }))
+            .on_action(cx.listener(|this, _: &OpenFilePicker, window, cx| {
+                this.open_palette_search(SearchMode::Files, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &OpenProjectSearch, window, cx| {
+                this.open_palette_search(SearchMode::Contents, window, cx)
+            }))
             .on_action(
                 cx.listener(|this, _: &OpenSettings, window, cx| this.open_settings(window, cx)),
             )

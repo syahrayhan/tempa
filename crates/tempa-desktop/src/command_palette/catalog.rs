@@ -12,13 +12,14 @@ use tempa_engine::Engine;
 use tempa_engine::ProjectIcon;
 use tempa_engine::palette_search::{SearchText, ThreadSubject};
 
-use super::{AddSource, PaletteContext, PaletteEvent};
+use super::{AddSource, PaletteContext, PaletteEvent, SearchMode};
 use crate::settings_view::setting_entries;
 use crate::theme;
 use crate::workspace::{
     ChangeTheme, CycleAppearance, FocusNextArea, FocusPreviousArea, NewChat, NewLocalChat,
-    NewScratchChat, OpenSettings, OpenThreadFind, OpenUsage, ToggleAppearance, ToggleBrowser,
-    ToggleFileExplorer, ToggleSideChat, ToggleSidebar, ToggleTerminal, age, short_path,
+    NewScratchChat, OpenFilePicker, OpenProjectSearch, OpenSettings, OpenThreadFind, OpenUsage,
+    ToggleAppearance, ToggleBrowser, ToggleFileExplorer, ToggleSideChat, ToggleSidebar,
+    ToggleTerminal, age, short_path,
 };
 
 /// A list that opens inside the palette.
@@ -83,6 +84,7 @@ pub(super) enum Glyph {
 pub(super) enum Run {
     Emit(PaletteEvent),
     Open(List),
+    Search(SearchMode),
     Link(String),
 }
 
@@ -100,6 +102,8 @@ pub(super) struct Row {
     pub pin: Option<(ProjectId, bool)>,
     /// Its shortcut is shown at the right.
     pub action: Option<&'static dyn Action>,
+    /// A line of a file: the title is the line, shown after its number.
+    pub line: Option<u32>,
 }
 
 impl Row {
@@ -113,16 +117,20 @@ impl Row {
             time: None,
             pin: None,
             action: None,
+            line: None,
         }
     }
 
-    fn detail(mut self, detail: impl Into<SharedString>) -> Self {
+    pub(super) fn detail(mut self, detail: impl Into<SharedString>) -> Self {
         self.detail = Some(detail.into());
         self
     }
 
     /// What a screen reader says for the row.
     pub(super) fn label(&self) -> String {
+        if let Some(line) = self.line {
+            return format!("Line {line}, {}", self.title);
+        }
         match &self.detail {
             Some(detail) => format!("{}, {detail}", self.title),
             None => self.title.to_string(),
@@ -302,15 +310,15 @@ fn actions(engine: &Engine, context: &PaletteContext, current: Option<&Project>)
     add(
         "Go to file",
         IconName::File,
-        emit(PaletteEvent::GoToFile),
-        None,
+        Run::Search(SearchMode::Files),
+        Some(&OpenFilePicker),
         &["open file", "file picker", "find file", "quick open"],
     );
     add(
         "Search project contents",
         IconName::Search,
-        emit(PaletteEvent::SearchContents),
-        None,
+        Run::Search(SearchMode::Contents),
+        Some(&OpenProjectSearch),
         &[
             "search project",
             "find in files",

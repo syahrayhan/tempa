@@ -52,7 +52,7 @@ use tempa_engine::{
 use tempa_git::{BranchInfo, FileChange, PullRequestInfo};
 
 use crate::browser_view::BrowserView;
-use crate::command_palette::{CommandPaletteView, PaletteContext, PaletteEvent};
+use crate::command_palette::{CommandPaletteView, PaletteContext, PaletteEvent, SearchMode};
 use crate::device_view::{DeviceEvent, DeviceView};
 use crate::file_explorer::{FileExplorerEvent, FileExplorerView};
 use crate::notifications::NoticeKind;
@@ -87,6 +87,8 @@ gpui_kit::actions!(
         ToggleAppearance,
         ToggleFileExplorer,
         OpenCommandPalette,
+        OpenFilePicker,
+        OpenProjectSearch,
         OpenThreadFind,
         OpenRootThreadFind,
         OpenSettings,
@@ -662,6 +664,7 @@ pub(crate) use inline_media::assistant_markdown;
 mod interrupted;
 mod markers;
 mod mentions;
+pub(crate) use mentions::rank_paths;
 mod merged;
 mod missing_folder;
 mod move_project;

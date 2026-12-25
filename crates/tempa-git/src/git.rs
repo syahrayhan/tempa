@@ -59,7 +59,7 @@ pub(crate) fn uncancellable<T>(run: impl FnOnce() -> T) -> T {
     out
 }
 
-fn cancelled() -> bool {
+pub(crate) fn cancelled() -> bool {
     CANCEL.with_borrow(|flag| {
         flag.as_ref()
             .is_some_and(|flag| flag.load(Ordering::Relaxed))
@@ -75,6 +75,7 @@ pub(crate) struct Git<'a> {
     stdin: Option<Vec<u8>>,
     ok_codes: Vec<i32>,
     timeout: Duration,
+    keep: u64,
 }
 
 impl<'a> Git<'a> {
@@ -94,12 +95,19 @@ impl<'a> Git<'a> {
             stdin: None,
             ok_codes: vec![0],
             timeout: DEFAULT_TIMEOUT,
+            keep: u64::MAX,
         }
     }
 
     /// Overrides the default 60 s time limit.
     pub fn timeout(mut self, timeout: Duration) -> Self {
         self.timeout = timeout;
+        self
+    }
+
+    /// Keeps at most `bytes` + 1 of each output, so a longer one can be told.
+    pub fn keep(mut self, bytes: u64) -> Self {
+        self.keep = bytes;
         self
     }
 
@@ -163,7 +171,7 @@ impl<'a> Git<'a> {
 
         log::trace!("git {described}");
         let out =
-            run_with_input(&mut cmd, self.stdin, self.timeout, u64::MAX).map_err(|e| {
+            run_with_input(&mut cmd, self.stdin, self.timeout, self.keep).map_err(|e| {
                 match e.kind() {
                     io::ErrorKind::NotFound => Error::GitNotFound,
                     io::ErrorKind::TimedOut => Error::Io(io::Error::new(
