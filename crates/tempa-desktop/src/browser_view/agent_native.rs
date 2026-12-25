@@ -42,7 +42,8 @@ const WATCH: &str = r#"(() => {
   Object.defineProperty(globalThis, "tempaValues", { value: values, configurable: true });
   const note = (event) => {
     const field = event.composedPath()[0];
-    if (!(field instanceof HTMLInputElement && field.type === "password")) return;
+    // Once a password field, always one: "Show password" turns it into text.
+    if (!(field instanceof HTMLInputElement) || (field.type !== "password" && !known.has(field))) return;
     known.add(field);
     const { value } = field;
     if (value.length >= 20 || (value.length >= 8 && /\d/.test(value))) values.set(field, value);
