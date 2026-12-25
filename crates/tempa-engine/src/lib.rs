@@ -88,6 +88,7 @@ mod review_feedback;
 mod rewind;
 mod row_layout;
 mod schedule;
+mod scheduled_tasks;
 mod scratch;
 mod secrets;
 mod settings;
@@ -205,7 +206,10 @@ pub use rewind::Rewind;
 pub use row_layout::{
     RowForm, RowItem, RowLayout, RowLine, RowPlace, RowToken, ShownLines, StoredRowLayout,
 };
-pub use schedule::{WorkflowSchedule, WorkflowScheduler};
+pub use schedule::{Schedule, WorkflowSchedule, WorkflowScheduler};
+pub use scheduled_tasks::{
+    RunState, ScheduledTask, TaskAgent, TaskDelivery, TaskDestination, TaskRun, TaskWorkspace,
+};
 pub use scratch::SCRATCH_PROJECT_NAME;
 pub use settings::{
     AppSettings, BrowserAppearance, BrowserLinkTarget, BrowserSearchEngine, CustomProviderConfig,
