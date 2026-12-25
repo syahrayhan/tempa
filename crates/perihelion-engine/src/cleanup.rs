@@ -446,6 +446,11 @@ impl Engine {
         })
     }
 
+    /// The folders something works in now.
+    pub(crate) fn used_dirs(&self) -> Vec<PathBuf> {
+        self.folders().used.keys().cloned().collect()
+    }
+
     /// [`Self::use_folder`] for the folder `thread_id` works in.
     pub(crate) fn use_thread_folder(&self, thread_id: &ThreadId) -> Result<FolderUse> {
         self.use_folder(&self.workdir_of(thread_id)?)

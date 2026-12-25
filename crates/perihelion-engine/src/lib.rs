@@ -186,6 +186,7 @@ pub use accounts::{
 };
 pub use agent_requests::{AgentRequest, ChatProgress};
 pub use announce::{Activity, Announcer, Heard, ScreenReaderAnnouncements, TurnStatus};
+pub use auto_pull::Checkout;
 pub use background::{Background, HostPower, host_power};
 pub use browser::{
     BROWSER_ZOOM_LEVELS, BrowserViewport, RESPONSIVE_VIEWPORT, VIEWPORT_MIN_SIDE, VIEWPORT_PRESETS,

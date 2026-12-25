@@ -56,29 +56,46 @@ impl Workspace {
         .detach();
     }
 
-    /// Fast-forwards `root` unless a git step or a turn is at work there.
+    /// Fast-forwards `root` unless a git step, a turn, a script or a terminal
+    /// is at work in its checkout.
+    // shortcut: a turn that starts while the merge runs is not held back; a
+    // claim that a starting turn waits for, when the app has one.
     pub(super) async fn pull_root(
         this: &WeakEntity<Self>,
         engine: &Engine,
         root: PathBuf,
         cx: &mut gpui_kit::AsyncApp,
     ) -> gpui_kit::Result<()> {
-        let claimed = this.update(cx, |this, cx| {
-            let at_work = this
-                .projects
+        let terminals: Vec<PathBuf> = this.update(cx, |this, cx| {
+            this.terminals
                 .iter()
-                .flat_map(|entry| &entry.threads)
-                .filter(|thread| this.thread_busy(&thread.id))
-                .any(|thread| {
-                    let dir = this.engine.workdir(thread);
-                    dir.is_ok_and(|dir| Path::new(&dir) == root)
-                });
-            (!at_work
+                .filter(|(_, tabs)| tabs.iter().any(|tab| tab.read(cx).is_busy()))
+                .map(|(folder, _)| folder.clone())
+                .collect()
+        })?;
+        let (looking, dir) = (engine.clone(), root.clone());
+        let checkout = cx
+            .background_spawn(async move { looking.quiet_checkout(&dir, &terminals) })
+            .await;
+        let checkout = match checkout {
+            Ok(Some(checkout)) => checkout,
+            Ok(None) => return Ok(()),
+            Err(error) => {
+                log::debug!("automatic pull of {}: {error}", root.display());
+                return Ok(());
+            }
+        };
+        let claimed = this.update(cx, |this, cx| {
+            let free = !checkout.chats.iter().any(|id| this.thread_busy(id))
                 && this.git_busy.update(cx, |busy, cx| {
+                    if checkout.folders.iter().any(|dir| busy.contains(dir)) {
+                        return false;
+                    }
+                    busy.extend(checkout.folders.iter().cloned());
                     cx.notify();
-                    busy.insert(root.clone())
-                }))
-            .then(|| this.git_busy.clone())
+                    true
+                });
+            free.then(|| this.git_busy.clone())
         })?;
         let Some(busy) = claimed else {
             return Ok(());
@@ -87,10 +104,13 @@ impl Workspace {
         let pulled = cx
             .background_spawn(async move { engine.auto_pull(&dir) })
             .await;
-        release_git(&busy, &root, cx);
+        for folder in &checkout.folders {
+            release_git(&busy, folder, cx);
+        }
         match pulled {
             Ok(true) => this.update(cx, |this, cx| {
-                if this.open.as_ref().is_some_and(|open| open.workdir == root) {
+                let open = this.open.as_ref();
+                if open.is_some_and(|open| checkout.folders.contains(&open.workdir)) {
                     this.refresh_side_data(cx);
                 }
             })?,
@@ -154,5 +174,72 @@ mod tests {
             git(&clone, &["rev-parse", "HEAD"]),
             git(&origin, &["rev-parse", "HEAD"])
         );
+    }
+
+    #[gpui_kit::test]
+    fn a_pull_waits_for_the_whole_checkout(cx: &mut TestAppContext) {
+        cx.executor().allow_parking();
+        let dir = tempfile::tempdir().unwrap();
+        let (origin, clone) = (dir.path().join("origin"), dir.path().join("clone"));
+        std::fs::create_dir_all(origin.join("web")).unwrap();
+        git(&origin, &["init", "-q", "-b", "main"]);
+        std::fs::write(origin.join("web/a"), "a").unwrap();
+        git(&origin, &["add", "."]);
+        git(&origin, &["commit", "-qm", "one"]);
+        git(dir.path(), &["clone", "-q", "origin", "clone"]);
+        git(&origin, &["commit", "-qm", "two", "--allow-empty"]);
+        let engine = Engine::in_memory(&dir.path().join("data")).unwrap();
+        let root = engine.add_project(&clone).unwrap().root_path;
+        let web = engine.add_project(&clone.join("web")).unwrap();
+        let chat = engine
+            .create_thread(&web.id, "Busy", perihelion_engine::Isolation::ProjectRoot)
+            .unwrap();
+        cx.update(|app| {
+            gpui_kit::init(app);
+            super::super::init(app);
+        });
+        let data = dir.path().to_path_buf();
+        let (mut view, held) = (None, engine.clone());
+        cx.open_window(gpui_kit::size(px(1200.), px(780.)), |window, app| {
+            let entity = app.new(|cx| Workspace::new(held, data, window, cx));
+            view = Some(entity.clone());
+            gpui_kit::component::Root::new(entity, window, app)
+        });
+        let view = view.unwrap();
+        cx.run_until_parked();
+        let root = PathBuf::from(root);
+        engine.fetch_root(&root).unwrap();
+        let pull = |cx: &mut TestAppContext| {
+            let (this, engine, root) = (view.downgrade(), engine.clone(), root.clone());
+            cx.spawn(move |mut cx| async move {
+                Workspace::pull_root(&this, &engine, root, &mut cx)
+                    .await
+                    .unwrap();
+            })
+            .detach();
+            cx.run_until_parked();
+        };
+        let head = || git(&clone, &["rev-parse", "HEAD"]);
+        let before = head();
+
+        // A turn of the folder below is being prepared.
+        view.update(cx, |view, _| view.preparing.insert(chat.id.clone()));
+        pull(cx);
+        assert_eq!(head(), before);
+        view.update(cx, |view, _| view.preparing.remove(&chat.id));
+        // A git step holds the folder below.
+        let web = PathBuf::from(&web.root_path);
+        view.update(cx, |view, cx| {
+            view.git_busy.update(cx, |busy, _| busy.insert(web.clone()))
+        });
+        pull(cx);
+        assert_eq!(head(), before);
+        view.update(cx, |view, cx| {
+            view.git_busy.update(cx, |busy, _| busy.remove(&web))
+        });
+
+        pull(cx);
+        assert_eq!(head(), git(&origin, &["rev-parse", "HEAD"]));
+        assert!(view.read_with(cx, |view, cx| view.git_busy.read(cx).is_empty()));
     }
 }

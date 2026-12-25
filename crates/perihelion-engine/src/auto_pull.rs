@@ -1,12 +1,30 @@
 //! "Automatically pull": a project's clean default branch is fast-forwarded
 //! after a fetch, unless an agent works there.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
-use perihelion_core::ThreadStatus;
+use perihelion_core::{ThreadId, ThreadStatus};
 
-use crate::engine::Engine;
+use crate::engine::{Engine, canonical};
 use crate::error::Result;
+
+/// The checkout a pull rewrites: all of the repository a project is in.
+#[derive(Debug)]
+pub struct Checkout {
+    /// The chats that work in it, in the folder or in a linked repository.
+    pub chats: Vec<ThreadId>,
+    /// The folders of it that a git step may claim.
+    pub folders: Vec<PathBuf>,
+}
+
+/// The canonical top level of the repository `dir` is in.
+fn top_level(dir: &Path) -> PathBuf {
+    canonical(
+        &perihelion_git::Repo::discover(dir)
+            .map_or_else(|_| dir.to_path_buf(), |repo| repo.root().to_path_buf()),
+    )
+}
 
 impl Engine {
     /// The folders of the projects that are pulled by themselves.
@@ -23,21 +41,51 @@ impl Engine {
         Ok(roots)
     }
 
-    fn agent_works_in(&self, root: &Path) -> Result<bool> {
+    /// The checkout `root` is in, or `None` while a turn, a script or a
+    /// terminal works in it. `terminals` are the folders with a busy one.
+    /// Blocking: it runs git.
+    pub fn quiet_checkout(&self, root: &Path, terminals: &[PathBuf]) -> Result<Option<Checkout>> {
+        let top = top_level(root);
+        let mut tops: HashMap<PathBuf, bool> = HashMap::new();
+        let mut inside = |dir: &Path| {
+            *tops.entry(dir.to_path_buf()).or_insert_with(|| {
+                // A repository inside this one is another checkout.
+                canonical(dir).starts_with(&top) && top_level(dir) == top
+            })
+        };
+        let held = self.used_dirs();
+        if terminals.iter().chain(&held).any(|dir| inside(dir)) {
+            return Ok(None);
+        }
+        let mut checkout = Checkout {
+            chats: Vec::new(),
+            folders: vec![root.to_path_buf()],
+        };
         for project in self.projects()? {
+            let own = PathBuf::from(&project.root_path);
+            if inside(&own) {
+                checkout.folders.push(own);
+            }
             for thread in self.threads(&project.id)? {
+                let mut dirs: Vec<PathBuf> = self.workdir(&thread).into_iter().collect();
+                dirs.extend(self.thread_repos(&thread)?.into_iter().map(|r| r.path));
+                dirs.retain(|dir| inside(dir));
+                if dirs.is_empty() {
+                    continue;
+                }
                 if matches!(
                     thread.status,
                     ThreadStatus::Running | ThreadStatus::NeedsApproval
-                ) && self
-                    .workdir(&thread)
-                    .is_ok_and(|dir| Path::new(&dir) == root)
-                {
-                    return Ok(true);
+                ) {
+                    return Ok(None);
                 }
+                checkout.chats.push(thread.id);
+                checkout.folders.append(&mut dirs);
             }
         }
-        Ok(false)
+        checkout.folders.sort();
+        checkout.folders.dedup();
+        Ok(Some(checkout))
     }
 
     /// Fetches `root`'s origin and prunes; blocking.
@@ -49,7 +97,7 @@ impl Engine {
 
     /// Fast-forwards `root`; `false` when it is left as it is. Blocking.
     pub fn auto_pull(&self, root: &Path) -> Result<bool> {
-        if self.agent_works_in(root)? {
+        if self.quiet_checkout(root, &[])?.is_none() {
             return Ok(false);
         }
         let _use = self.use_folder(root)?;
@@ -143,5 +191,67 @@ mod tests {
         let before = head();
         assert!(!engine.auto_pull(&root).unwrap());
         assert_eq!(head(), before);
+    }
+
+    #[test]
+    fn a_pull_waits_for_everything_that_works_in_the_checkout() {
+        let dir = tempfile::tempdir().unwrap();
+        let (origin, clone) = (dir.path().join("origin"), dir.path().join("clone"));
+        std::fs::create_dir_all(origin.join("web")).unwrap();
+        git(&origin, &["init", "-q", "-b", "main"]);
+        commit(&origin, "web/a");
+        git(dir.path(), &["clone", "-q", "origin", "clone"]);
+        let other = dir.path().join("other");
+        std::fs::create_dir(&other).unwrap();
+        git(&other, &["init", "-q", "-b", "main"]);
+        commit(&other, "o");
+        let engine = Engine::in_memory(&dir.path().join("data")).unwrap();
+        let root = engine.add_project(&clone).unwrap();
+        let web = engine.add_project(&clone.join("web")).unwrap();
+        let elsewhere = engine.add_project(&other).unwrap();
+        engine.link_repo(&elsewhere.id, &clone).unwrap();
+        commit(&origin, "two");
+        let (top, sub) = (
+            PathBuf::from(&root.root_path),
+            PathBuf::from(&web.root_path),
+        );
+        engine.fetch_root(&top).unwrap();
+        let head = || git(&clone, &["rev-parse", "HEAD"]);
+        let before = head();
+
+        // A chat of the folder below, of the whole, and one with the linked
+        // repository.
+        for (project, pulled) in [(&web, &top), (&root, &sub), (&elsewhere, &top)] {
+            let mut thread = engine
+                .create_thread(&project.id, "Busy", Isolation::ProjectRoot)
+                .unwrap();
+            thread.status = ThreadStatus::NeedsApproval;
+            engine.store().update_thread(&thread).unwrap();
+            assert!(!engine.auto_pull(pulled).unwrap(), "{}", project.root_path);
+            thread.status = ThreadStatus::Idle;
+            engine.store().update_thread(&thread).unwrap();
+            let checkout = engine.quiet_checkout(pulled, &[]).unwrap().unwrap();
+            assert!(checkout.chats.contains(&thread.id));
+        }
+        // A script or a terminal anywhere in it.
+        let held = engine.use_folder(&sub).unwrap();
+        assert!(!engine.auto_pull(&top).unwrap());
+        drop(held);
+        assert!(
+            engine
+                .quiet_checkout(&top, std::slice::from_ref(&sub))
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            engine
+                .quiet_checkout(&top, std::slice::from_ref(&other))
+                .unwrap()
+                .is_some()
+        );
+        assert_eq!(head(), before);
+
+        assert!(engine.auto_pull(&sub).unwrap());
+        assert_eq!(head(), git(&origin, &["rev-parse", "HEAD"]));
     }
 }
