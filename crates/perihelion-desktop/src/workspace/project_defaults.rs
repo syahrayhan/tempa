@@ -192,6 +192,7 @@ impl Workspace {
         });
         crate::dialogs::form(window, cx, move |form, _, cx| {
             form.title("Project defaults")
+                .description("Account, model and permissions apply only to newly created chats. Shell applies only to new terminal tabs. Worktree choices apply to new threads.")
                 .child(editor.clone())
                 .footer(editor.update(cx, |editor, cx| editor.buttons(cx)))
         });
@@ -312,8 +313,6 @@ impl Render for Editor {
         let muted = cx.theme().muted_foreground;
         let options = v_flex()
             .gap_3()
-            .child(div().text_xs().text_color(muted)
-                .child("Account, model and permissions apply only to newly created chats. Shell applies only to new terminal tabs. Worktree choices apply to new threads."))
             .child(div().text_sm().truncate().child(self.project.name.clone()))
             .child(v_flex().gap_1()
                 .child(div().text_sm().font_medium().child("Account"))

@@ -74,10 +74,6 @@ impl Render for MoveForm {
             .collect::<Vec<_>>();
         v_flex()
             .gap_3()
-            .child(text(
-                "The conversation stays with the thread. Files stay in their current folder."
-                    .into(),
-            ))
             .when(self.worktree, |form| {
                 form.child(text("Its worktree and branch stay on disk.".into()))
             })
@@ -164,6 +160,9 @@ impl Workspace {
         let view = cx.new(|_| form);
         crate::dialogs::form(window, cx, move |form, _, cx| {
             form.title("Move thread to project")
+                .description(
+                    "The conversation stays with the thread. Files stay in their current folder.",
+                )
                 .width(px(448.))
                 .child(view.clone())
                 .footer(view.update(cx, |view, cx| view.buttons(cx)))
