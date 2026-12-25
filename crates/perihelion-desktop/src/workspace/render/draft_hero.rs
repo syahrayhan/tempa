@@ -34,6 +34,8 @@ struct Pick {
     project: Choice,
     name: SharedString,
     icon: Option<perihelion_engine::ProjectIcon>,
+    pinned: bool,
+    owner: WeakEntity<Workspace>,
 }
 
 impl SearchableListItem for Pick {
@@ -48,7 +50,29 @@ impl SearchableListItem for Pick {
     }
 
     fn render(&self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+        let pin = match &self.project {
+            Choice::Project(id) => {
+                let (id, pinned, owner) = (id.clone(), self.pinned, self.owner.clone());
+                Some(
+                    project_filter::pin_button(
+                        SharedString::from(format!("draft-pin-{id}")),
+                        &self.name,
+                        pinned,
+                        pinned,
+                    )
+                    .group_hover("draft-pick", |pin| pin.visible())
+                    .on_click(move |_, _, cx| {
+                        cx.stop_propagation();
+                        let _ =
+                            owner.update(cx, |this, cx| this.set_project_pinned(&id, !pinned, cx));
+                    }),
+                )
+            }
+            Choice::Add => None,
+        };
         h_flex()
+            .group("draft-pick")
+            .w_full()
             .min_w_0()
             .gap_2()
             .child(match self.project {
@@ -58,7 +82,8 @@ impl SearchableListItem for Pick {
                 }
                 Choice::Add => Icon::new(IconName::FolderPlus).small().into_any_element(),
             })
-            .child(div().min_w_0().truncate().child(self.name.clone()))
+            .child(div().flex_1().min_w_0().truncate().child(self.name.clone()))
+            .children(pin)
     }
 
     fn matches(&self, query: &str) -> bool {
@@ -133,6 +158,8 @@ impl Workspace {
                 project: Choice::Project(entry.project.id.clone()),
                 name: entry.project.name.clone().into(),
                 icon: entry.meta.icon.clone(),
+                pinned: entry.meta.pinned,
+                owner: cx.weak_entity(),
             })
             .collect();
         let current = Choice::Project(open.project.id.clone());
@@ -141,6 +168,8 @@ impl Workspace {
             project: Choice::Add,
             name: "Add project".into(),
             icon: None,
+            pinned: false,
+            owner: cx.weak_entity(),
         });
         self.project_picker.one_line = one_line;
         if self.project_picker.listed == picks {
@@ -222,30 +251,46 @@ impl Workspace {
         if from == to {
             return;
         }
-        if let Some(mut draft) = self.drafts.remove(&from) {
-            // A reply quotes the chat it was made in, so it waits there.
-            let left = drafts::ComposerDraft {
-                reply: draft.reply.take_if(|reply| reply.thread == from),
-                ..Default::default()
-            };
-            if !left.is_empty() {
-                self.drafts.insert(from.clone(), left.clone());
-            }
-            let from_dir = self.engine.store().get_thread(&from).ok().flatten();
-            if let Some(from_dir) = from_dir.and_then(|thread| self.engine.workdir(&thread).ok())
-                && let Some(open) = &self.open
-            {
-                multi_model::rebase_attachments(&mut draft, &from_dir, &open.workdir);
-            }
-            if !draft.is_empty() {
-                self.recover_draft(&to, draft, window, cx);
-            }
-            // Written last: the old row lets go of the files once the new one
-            // holds them.
-            self.persist_composer_draft(&from, &left);
+        self.hand_draft_on(&from, &to, window, cx);
+        if self.panel == Panel::Chat {
+            self.composer
+                .update(cx, |state, cx| state.focus(window, cx));
         }
-        self.composer
-            .update(cx, |state, cx| state.focus(window, cx));
+    }
+
+    /// Gives the draft of the chat `from`, which is not on screen, to `to`.
+    pub(in crate::workspace) fn hand_draft_on(
+        &mut self,
+        from: &ThreadId,
+        to: &ThreadId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.move_dictation(from, to);
+        let Some(mut draft) = self.drafts.remove(from) else {
+            return;
+        };
+        // A reply quotes the chat it was made in, so it waits there.
+        let left = drafts::ComposerDraft {
+            reply: draft.reply.take_if(|reply| reply.thread == *from),
+            ..Default::default()
+        };
+        if !left.is_empty() {
+            self.drafts.insert(from.clone(), left.clone());
+        }
+        let folder = |id| {
+            let thread = self.engine.store().get_thread(id).ok().flatten()?;
+            self.engine.workdir(&thread).ok()
+        };
+        if let (Some(from_dir), Some(to_dir)) = (folder(from), folder(to)) {
+            multi_model::rebase_attachments(&mut draft, &from_dir, &to_dir);
+        }
+        if !draft.is_empty() {
+            self.recover_draft(to, draft, window, cx);
+        }
+        // Written last: the old row lets go of the files once the new one
+        // holds them.
+        self.persist_composer_draft(from, &left);
     }
 
     /// The question over the composer of a blank chat. It fills the space

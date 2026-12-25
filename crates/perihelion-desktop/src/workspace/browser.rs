@@ -211,10 +211,9 @@ impl Workspace {
         };
         self.panel = Panel::Chat;
         self.uncover_chat(window, cx);
-        self.composer.update(cx, |state, cx| {
-            state.set_value(joined, window, cx);
-            state.focus(window, cx);
-        });
+        self.write_draft_text(joined, window, cx);
+        self.composer
+            .update(cx, |state, cx| state.focus(window, cx));
         self.schedule_composer_draft_save(cx);
     }
 

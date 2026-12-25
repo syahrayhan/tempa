@@ -51,6 +51,7 @@ impl SettingsView {
             || changed
             || self.mcp.typed(cx)
             || self.writing.unfinished(cx)
+            || self.voice.unfinished(cx)
             || self.portable.typed(cx)
             || self.appearance.importing(cx)
     }

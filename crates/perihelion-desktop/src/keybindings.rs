@@ -199,6 +199,13 @@ pub(crate) const SHORTCUTS: &[Shortcut] = &[
     .also(&["ctrl-<"]),
     on(
         Place::OutsideTerminal,
+        "composer.dictation",
+        "Composer: Dictate",
+        "mod-shift-d",
+        &Dictate,
+    ),
+    on(
+        Place::OutsideTerminal,
         "composer.effort",
         "Composer: Effort",
         "mod-shift-e",

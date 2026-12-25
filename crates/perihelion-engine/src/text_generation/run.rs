@@ -40,10 +40,10 @@ pub(super) fn sweep(root: &Path) {
 }
 
 /// A folder of one run, readable by the user only, removed on drop.
-pub(super) struct RunDir(PathBuf, #[allow(dead_code)] File);
+pub(crate) struct RunDir(PathBuf, #[allow(dead_code)] File);
 
 impl RunDir {
-    pub(super) fn new(root: &Path) -> Result<Self, String> {
+    pub(crate) fn new(root: &Path) -> Result<Self, String> {
         let dir = root.join(uuid::Uuid::now_v7().simple().to_string());
         let mut builder = std::fs::DirBuilder::new();
         builder.recursive(true);
@@ -71,14 +71,14 @@ impl RunDir {
         Ok(dir)
     }
 
-    fn write(&self, name: &str, text: &str) -> Result<PathBuf, String> {
+    pub(crate) fn write(&self, name: &str, bytes: &[u8]) -> Result<PathBuf, String> {
         let path = self.0.join(name);
         let mut file = std::fs::OpenOptions::new();
         file.write(true).create_new(true);
         #[cfg(unix)]
         std::os::unix::fs::OpenOptionsExt::mode(&mut file, 0o600);
         file.open(&path)
-            .and_then(|mut file| file.write_all(text.as_bytes()))
+            .and_then(|mut file| file.write_all(bytes))
             .map_err(|e| format!("Couldn't write the request: {e}."))?;
         Ok(path)
     }
@@ -173,7 +173,7 @@ pub(super) fn claude_reading(
     timeout: Duration,
 ) -> Result<Value, String> {
     let settings = reading_settings(launch)?;
-    let file = dir.write("settings.json", &settings.to_string())?;
+    let file = dir.write("settings.json", settings.to_string().as_bytes())?;
     let reading = Some((file.as_path(), &settings));
     claude_in(cli, launch, cwd, reading, model, prompt, timeout)
 }
@@ -469,11 +469,13 @@ pub(super) fn codex(
 ) -> Result<Value, String> {
     let dir = RunDir::new(root)?;
     let cwd = dir.empty()?;
-    let schema = dir.write("schema.json", &prompt.schema().to_string())?;
+    let schema = dir.write("schema.json", prompt.schema().to_string().as_bytes())?;
     let output = dir.0.join("answer.json");
     let models = dir.write(
         "models.json",
-        &codex_models(cli, launch, &cwd, model)?.to_string(),
+        codex_models(cli, launch, &cwd, model)?
+            .to_string()
+            .as_bytes(),
     )?;
     let servers = codex_mcp_servers(cli, launch, &cwd)?;
 
@@ -555,7 +557,7 @@ pub(super) fn is_loopback(host: &str) -> bool {
 
 /// The base URL without a trailing slash. Only `https`, or `http` to this
 /// computer; no sign-in, query or fragment in the address.
-pub(super) fn base_url(url: &str) -> Result<String, String> {
+pub(crate) fn base_url(url: &str) -> Result<String, String> {
     let url = url.trim().trim_end_matches('/');
     let refused = || {
         Err("Enter a base URL that starts with https://, or http:// for this computer.".to_owned())
@@ -616,7 +618,7 @@ impl Api<'_> {
         }
         if let Some(body) = body {
             header("content-type: application/json".to_owned());
-            let file = dir.write("body.json", &body.to_string())?;
+            let file = dir.write("body.json", body.to_string().as_bytes())?;
             config.push_str(&format!(
                 "data-binary = {}\n",
                 quoted(&format!("@{}", file.display()))
