@@ -2,7 +2,7 @@
 //! account and adapter discovery.
 use super::{Look, SettingsTab, SettingsView, setting_row};
 use crate::motion::Button;
-use crate::updates::{Run, VENDORS, provider_id};
+use crate::updates::{Run, VENDORS, provider_id, unused};
 use gpui_kit::component::{
     Disableable as _, Sizable as _, button::ButtonVariants as _, h_flex, v_flex,
 };
@@ -19,6 +19,7 @@ impl SettingsView {
         !self.sign_in_only
             && self.binary_override(id).is_none()
             && !self.custom_providers.iter().any(|p| p.id == id)
+            && !Vendor::from_id(id).is_some_and(|v| unused(&self.engine, &self.settings, v))
             && self.auth.get(id).is_some_and(|probe| probe.cli.is_some())
     }
     /// What the last release check found for the CLI in use now.

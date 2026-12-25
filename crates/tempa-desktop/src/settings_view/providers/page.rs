@@ -790,6 +790,10 @@ impl SettingsView {
                                     .items_center()
                                     // Behind the switch too.
                                     .when(picked, |line| line.bg(look.active))
+                                    .when(ix == 0, |line| {
+                                        line.rounded_tl(corner)
+                                            .when(narrow, |line| line.rounded_tr(corner))
+                                    })
                                     .child(div().flex_1().min_w_0().child(row))
                                     .when_some(switch, |line, switch| {
                                         line.child(div().flex_none().pr_3().child(switch))

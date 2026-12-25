@@ -206,6 +206,18 @@ fn overridden(settings: &AppSettings, vendor: Vendor) -> bool {
     })
 }
 
+/// Whether nothing uses this CLI: the provider and every account of it are off.
+pub(crate) fn unused(engine: &Engine, settings: &AppSettings, vendor: Vendor) -> bool {
+    let id = provider_id(vendor);
+    settings.is_off(id)
+        && engine.provider_accounts(id).is_ok_and(|accounts| {
+            let mut scopes = accounts
+                .iter()
+                .map(|account| tempa_core::provider_scope(id, Some(&account.id)));
+            scopes.all(|scope| settings.is_off(&scope))
+        })
+}
+
 /// Whether one window runs an agent right now.
 type AtWork = Box<dyn Fn(&App) -> bool>;
 
@@ -277,9 +289,9 @@ pub fn watch(engine: &Engine, cx: &mut App) {
 
 impl Updates {
     fn eligible(&self, vendor: Vendor) -> bool {
-        self.engine
-            .settings()
-            .is_ok_and(|settings| !overridden(&settings, vendor))
+        self.engine.settings().is_ok_and(|settings| {
+            !overridden(&settings, vendor) && !unused(&self.engine, &settings, vendor)
+        })
     }
 
     /// Asked before an update starts by itself; a window adds what it runs.
@@ -305,6 +317,7 @@ impl Updates {
             .into_iter()
             .filter_map(|v| Some((v, self.agents.get(&v)?)))
             .filter(|(v, a)| (a.behind() || a.busy()) && !overridden(settings, *v))
+            .filter(|(v, a)| a.busy() || !unused(&self.engine, settings, *v))
             .collect()
     }
 
@@ -829,6 +842,22 @@ pub(crate) mod tests {
         });
         cx.run_until_parked();
         assert!(ran.lock().expect("ran").is_empty());
+        // Nor one whose provider is off, until an account of it is in use.
+        settings.provider_overrides.clear();
+        engine.save_settings(&settings).expect("save");
+        let pending = |cx: &mut TestAppContext| {
+            updates.read_with(cx, |this, _| {
+                let settings = this.engine.settings().expect("settings");
+                this.pending(&settings).len()
+            })
+        };
+        assert_eq!(pending(cx), 1);
+        engine.set_instance_enabled("codex", false).expect("off");
+        assert_eq!(pending(cx), 0);
+        engine
+            .add_provider_account("codex", "Work")
+            .expect("account");
+        assert_eq!(pending(cx), 1);
     }
 
     #[gpui_kit::test]
