@@ -336,7 +336,8 @@ fn plan(
             .flatten()
             .find(|brew| {
                 probe(Some(brew), "--prefix").is_some_and(|out| {
-                    Path::new(String::from_utf8_lossy(&out).trim()) == prefix.as_path()
+                    // The keg's path had its links resolved.
+                    same_folder(Path::new(String::from_utf8_lossy(&out).trim()), prefix)
                 })
             }),
         _ => resolve_program(name),
@@ -351,6 +352,25 @@ fn plan(
     };
     let update = program.map(|program| UpdateCommand { program, args, env });
     (Some(command), update)
+}
+
+fn same_folder(a: &Path, b: &Path) -> bool {
+    let real = |path: &Path| path.canonicalize().unwrap_or_else(|_| path.to_owned());
+    real(a) == real(b)
+}
+
+/// The `HOME` a CLI is asked its version with: none of the user's, unless it is
+/// a mise or volta shim, which finds the version it stands for there.
+fn version_home(cli: &Path, home: Option<&Path>) -> PathBuf {
+    let cli_text = text(cli);
+    let shim = cli_text.contains("/mise/shims/") || cli_text.contains("/.volta/");
+    home.filter(|_| shim).map_or_else(
+        || {
+            let temp = std::env::temp_dir();
+            temp.ancestors().last().unwrap_or(Path::new("/")).to_owned()
+        },
+        Path::to_owned,
+    )
 }
 
 /// The output of a harmless question to an installer.
@@ -612,18 +632,13 @@ pub fn check(vendor: Vendor, cli: &Path) -> ReleaseCheck {
     else {
         return ReleaseCheck::default();
     };
+    let home = std::env::var_os("HOME").map(PathBuf::from);
     let mut cmd = Command::new(&trusted);
     cmd.env_clear()
         .arg("--version")
         .current_dir(std::env::temp_dir())
         .env("PATH", login_path())
-        .env(
-            "HOME",
-            std::env::temp_dir()
-                .ancestors()
-                .last()
-                .unwrap_or(Path::new("/")),
-        )
+        .env("HOME", version_home(&trusted, home.as_deref()))
         .env("DISABLE_AUTOUPDATER", "1")
         .env("DISABLE_TELEMETRY", "1")
         .env("AGY_CLI_DISABLE_AUTO_UPDATE", "true")
@@ -636,7 +651,6 @@ pub fn check(vendor: Vendor, cli: &Path) -> ReleaseCheck {
         .ok()
         .filter(|o| o.status.success())
         .and_then(|o| installed_version(&o.stdout));
-    let home = std::env::var_os("HOME").map(PathBuf::from);
     let found = trusted
         .canonicalize()
         .map(|real| source(vendor, &trusted, &real, home.as_deref()))
@@ -956,5 +970,20 @@ mod tests {
         });
         assert!(marker.exists());
         let _ = std::fs::remove_file(lock_path(&program));
+    }
+
+    #[test]
+    fn only_a_shim_is_asked_with_the_users_home() {
+        let home = Path::new("/Users/example");
+        for shim in [
+            "/Users/example/.volta/bin/claude",
+            "/Users/example/.local/share/mise/shims/codex",
+        ] {
+            assert_eq!(version_home(Path::new(shim), Some(home)), home);
+        }
+        assert_ne!(
+            version_home(Path::new("/opt/homebrew/bin/codex"), Some(home)),
+            home
+        );
     }
 }

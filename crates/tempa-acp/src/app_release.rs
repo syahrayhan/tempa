@@ -16,7 +16,17 @@ pub struct AppRelease {
     pub url: String,
 }
 
-const LIMIT: usize = 1024 * 1024;
+/// Room for a hundred releases with their files.
+const LIMIT: usize = 4 * 1024 * 1024;
+
+/// What the file a user of this system installs from ends with.
+const INSTALLER: &str = if cfg!(target_os = "macos") {
+    ".dmg"
+} else if cfg!(windows) {
+    ".msi"
+} else {
+    ".AppImage"
+};
 
 /// `owner/name` of a `https://github.com/owner/name` address.
 fn slug(repository: &str) -> Option<&str> {
@@ -38,6 +48,7 @@ fn newest(
     answer: &[u8],
     current: &Version,
     nightly: bool,
+    installer: &str,
 ) -> Option<Option<AppRelease>> {
     let releases = serde_json::from_slice::<serde_json::Value>(answer).ok()?;
     let found = releases
@@ -52,11 +63,24 @@ fn newest(
             } else {
                 flag("prerelease") != Some(true) && version.pre.is_empty()
             };
-            (flag("draft") != Some(true) && on_track && version.cmp_precedence(current).is_gt())
-                .then(|| AppRelease {
-                    url: format!("{repository}/releases/tag/{tag}"),
-                    version,
+            let has_file = release.get("assets").is_some_and(|assets| {
+                assets.as_array().is_some_and(|assets| {
+                    assets.iter().any(|asset| {
+                        asset
+                            .get("name")
+                            .and_then(serde_json::Value::as_str)
+                            .is_some_and(|name| name.ends_with(installer))
+                    })
                 })
+            });
+            (flag("draft") != Some(true)
+                && has_file
+                && on_track
+                && version.cmp_precedence(current).is_gt())
+            .then(|| AppRelease {
+                url: format!("{repository}/releases/tag/{tag}"),
+                version,
+            })
         })
         .max_by(|a, b| a.version.cmp_precedence(&b.version));
     Some(found)
@@ -75,10 +99,10 @@ pub fn check_app(
 ) -> Result<Option<AppRelease>, Unreachable> {
     let slug = slug(repository).ok_or(Unreachable)?;
     let current = Version::parse(current).map_err(|_| Unreachable)?;
-    let url = format!("https://api.github.com/repos/{slug}/releases?per_page=30");
+    let url = format!("https://api.github.com/repos/{slug}/releases?per_page=100");
     let answer = fetch_https(&url, LIMIT).ok_or(Unreachable)?;
     let repository = format!("https://github.com/{slug}");
-    newest(&repository, &answer, &current, nightly).ok_or(Unreachable)
+    newest(&repository, &answer, &current, nightly, INSTALLER).ok_or(Unreachable)
 }
 
 #[cfg(test)]
@@ -88,17 +112,20 @@ mod tests {
     #[test]
     fn versions_are_compared_by_semver_within_a_track() {
         let answer = br#"[
-            {"tag_name":"v0.9.0"},
-            {"tag_name":"v0.10.0","html_url":"https://elsewhere.example"},
-            {"tag_name":"v0.11.0","draft":true},
-            {"tag_name":"v0.12.0","prerelease":true},
-            {"tag_name":"v0.13.0-nightly.20260102.1","prerelease":true},
-            {"tag_name":"v0.13.0-nightly.20260102.10","prerelease":true},
-            {"tag_name":"nonsense"}
+            {"assets":[{"name":"Tempa.dmg"}],"tag_name":"v0.9.0"},
+            {"assets":[{"name":"Tempa.dmg"}],"tag_name":"v0.10.0","html_url":"https://elsewhere.example"},
+            {"assets":[{"name":"Tempa.dmg"}],"tag_name":"v0.11.0","draft":true},
+            {"assets":[{"name":"Tempa.dmg"}],"tag_name":"v0.12.0","prerelease":true},
+            {"assets":[{"name":"Tempa.dmg"}],"tag_name":"v0.13.0-nightly.20260102.1","prerelease":true},
+            {"assets":[{"name":"Tempa.dmg"}],"tag_name":"v0.13.0-nightly.20260102.10","prerelease":true},
+            {"assets":[{"name":"Tempa.dmg"}],"tag_name":"nonsense"},
+            {"assets":[{"name":"Tempa.dmg.sha256"}],"tag_name":"v0.14.0"},
+            {"tag_name":"v0.15.0"}
         ]"#;
         let repo = "https://github.com/o/r";
         let at = |current: &str, nightly| {
-            newest(repo, answer, &current.parse().expect("version"), nightly).expect("parsed")
+            let current = current.parse().expect("version");
+            newest(repo, answer, &current, nightly, ".dmg").expect("parsed")
         };
         let stable = at("0.1.0", false).expect("newer");
         assert_eq!(stable.version.to_string(), "0.10.0");
@@ -113,7 +140,8 @@ mod tests {
                 repo,
                 b"{\"message\":\"rate limit\"}",
                 &"1.0.0".parse().expect("v"),
-                false
+                false,
+                ".dmg"
             )
             .is_none()
         );

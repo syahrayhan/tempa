@@ -945,14 +945,10 @@ pub(crate) mod tests {
     const DAY: i64 = 86_400_000;
 
     /// Automatic updates on, Codex known to be behind and its day started.
-    fn waiting_a_day(
-        cx: &mut TestAppContext,
-    ) -> (
-        tempfile::TempDir,
-        Engine,
-        Entity<Updates>,
-        Arc<Mutex<Vec<Vec<String>>>>,
-    ) {
+    /// The arguments of every command a fake installer got.
+    type Ran = Arc<Mutex<Vec<Vec<String>>>>;
+
+    fn waiting_a_day(cx: &mut TestAppContext) -> (tempfile::TempDir, Engine, Entity<Updates>, Ran) {
         let data = tempfile::tempdir().expect("tempdir");
         let engine = Engine::open(data.path()).expect("engine");
         engine

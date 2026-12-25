@@ -184,6 +184,19 @@ mod tests {
         updates.read_with(cx, |this, _| {
             assert!(pill(this, &AppSettings::default()).is_none())
         });
+        // No agent line once the provider checks are off.
+        works.store(false, std::sync::atomic::Ordering::SeqCst);
+        updates.update(cx, |this, cx| {
+            this.tools = fake(works.clone(), Arc::new(Mutex::new(Vec::new())));
+            this.check(Vendor::Codex, true, cx);
+        });
+        cx.run_until_parked();
+        updates.read_with(cx, |this, _| {
+            let mut settings = AppSettings::default();
+            assert!(pill(this, &settings).is_some());
+            settings.check_provider_releases = false;
+            assert!(pill(this, &settings).is_none());
+        });
     }
 
     #[gpui_kit::test]
