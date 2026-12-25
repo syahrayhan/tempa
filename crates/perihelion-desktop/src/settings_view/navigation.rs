@@ -22,6 +22,7 @@ pub(super) enum Group {
     Portable,
     Composer,
     FollowUps,
+    FileLinks,
     OpeningThreads,
     ChatActivity,
     ScreenReader,
@@ -172,6 +173,11 @@ impl Group {
                 SettingsTab::Chat,
                 "Follow-ups",
                 "queue follow-ups steer busy running",
+            ),
+            Self::FileLinks => (
+                SettingsTab::Chat,
+                "File links",
+                "open file link dialog side panel preview",
             ),
             Self::OpeningThreads => (
                 SettingsTab::Chat,
@@ -474,6 +480,7 @@ impl Group {
                 "Show skills in slash menu",
             ],
             Self::FollowUps => &["Follow-up behavior"],
+            Self::FileLinks => &["Open file links in"],
             Self::OpeningThreads => &["Open threads at your last message"],
             Self::ChatActivity => &["Tool calls in chat"],
             Self::ScreenReader => &["Screen reader announcements", "Screen reader window title"],
@@ -651,6 +658,7 @@ impl Group {
         Self::Portable,
         Self::Composer,
         Self::FollowUps,
+        Self::FileLinks,
         Self::OpeningThreads,
         Self::ChatActivity,
         Self::ScreenReader,
@@ -813,6 +821,7 @@ impl Group {
                 show_skills_in_slash_menu => "Show skills in slash menu",
             },
             Self::FollowUps => restore! { queue_follow_ups => "Follow-up behavior" },
+            Self::FileLinks => restore! { open_file_links_in_panel => "Open file links in" },
             Self::OpeningThreads => restore! {
                 open_threads_at_last_message => "Open threads at your last message",
             },

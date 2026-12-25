@@ -613,6 +613,7 @@ pub struct Workspace {
     creating: bool,
     notice: Option<SharedString>,
     link_menu: Option<file_links::LinkMenu>,
+    file_dialog: Option<file_dialog::FileDialog>,
     /// A popover, menu, list or dialog is open, as of the frame being drawn;
     /// `None` before the first one. See [`Self::note_popups`].
     popup_open: Option<bool>,
@@ -769,6 +770,7 @@ mod discover;
 mod drafts;
 mod drag;
 mod edit_from_here;
+mod file_dialog;
 mod file_links;
 mod file_tabs;
 mod focus;
@@ -1263,6 +1265,7 @@ impl Workspace {
             creating: false,
             notice: startup_notice,
             link_menu: None,
+            file_dialog: None,
             popup_open: None,
             revision: 0,
             window_handle: window.window_handle(),

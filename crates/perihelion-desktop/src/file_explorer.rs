@@ -452,6 +452,13 @@ impl FileExplorerView {
         Some(editor.read(cx).input.read(cx).cursor_position().line)
     }
 
+    /// Writes what is typed and not yet on disk.
+    pub(crate) fn save_edits(&mut self, cx: &mut Context<Self>) {
+        for (editor, _) in self.editors.values() {
+            editor.update(cx, |editor, cx| editor.save(cx));
+        }
+    }
+
     /// Whether the text typed into `rel` is not on disk yet.
     pub(crate) fn is_unsaved(&self, rel: &str, cx: &App) -> bool {
         self.unwritten_editor(&self.key(rel), cx).is_some()

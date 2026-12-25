@@ -688,6 +688,8 @@ pub struct AppSettings {
     /// Desktop action ID → portable chord. A null value unassigns; absent uses the default.
     pub keybindings: BTreeMap<String, Option<String>>,
     pub show_slash_menu: bool,
+    /// "Open file links in": the side panel, else a dialog over the chat.
+    pub open_file_links_in_panel: bool,
     /// Offer skills in the `/` menu too; `$` always does.
     pub show_skills_in_slash_menu: bool,
     /// Scale attached pictures to at most 2000px on the longest edge.
@@ -914,6 +916,7 @@ impl Default for AppSettings {
             browser_auto_float: true,
             keybindings: BTreeMap::new(),
             show_slash_menu: true,
+            open_file_links_in_panel: false,
             show_skills_in_slash_menu: true,
             resize_image_attachments: true,
             queue_follow_ups: false,
@@ -2221,6 +2224,7 @@ mod tests {
             streaming_mode: StreamingMode::OnFinish,
             quit_shortcut: QuitShortcut::DoublePress,
             show_slash_menu: false,
+            open_file_links_in_panel: true,
             show_skills_in_slash_menu: false,
             resize_image_attachments: false,
             queue_follow_ups: true,

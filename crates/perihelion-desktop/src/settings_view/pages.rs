@@ -435,6 +435,20 @@ impl SettingsView {
             Some(format!("Queue follow-ups while the agent runs or steer the current run. Press {other} to do the opposite for one message.").into()),
             behavior,
         )];
+        let target = self.segmented(
+            "file-links",
+            "Open file links in",
+            &[("Dialog", false), ("Side panel", true)],
+            s.open_file_links_in_panel,
+            |this, v, _, cx| this.set(cx, |s| s.open_file_links_in_panel = v),
+            cx,
+        );
+        let file_links = vec![setting_row(
+            &look,
+            "Open file links in",
+            Some("Where a click on a file in the chat opens it. The dialog leaves the side panel as it is.".into()),
+            target,
+        )];
         let calls = ToolCallVisibility::ALL.map(|mode| (mode.label(), mode));
         let calls = self.segmented(
             "tool-calls",
@@ -488,6 +502,7 @@ impl SettingsView {
         vec![
             self.section(&look, Group::Composer, composer),
             self.section(&look, Group::FollowUps, follow_ups),
+            self.section(&look, Group::FileLinks, file_links),
             self.section(&look, Group::OpeningThreads, opening),
             self.section(&look, Group::ChatActivity, activity),
             self.section(&look, Group::ScreenReader, screen_reader),
