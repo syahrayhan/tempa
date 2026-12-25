@@ -35,6 +35,7 @@ mod tabs;
 mod tool_approvals;
 mod unfinished;
 mod usage_access;
+mod worktrees;
 mod writing;
 
 use crate::motion::Button;

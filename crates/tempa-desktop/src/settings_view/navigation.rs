@@ -431,7 +431,13 @@ impl Group {
                 "Commit and pull request writing",
                 "Follow pull request templates",
             ],
-            Self::NewWorktrees => &["Start from remote", "Worktree branch naming"],
+            Self::NewWorktrees => &[
+                "Start from remote",
+                "Submodules",
+                "Worktree location",
+                "Fast worktree checkout",
+                "Worktree branch naming",
+            ],
             Self::Cleanup => &[
                 "Unused worktrees",
                 "Delete worktrees with deleted threads",
@@ -492,6 +498,9 @@ impl Group {
                 "caffeinate sleep prevent stay awake power laptop lid inhibit"
             }
             "Start from remote" => "start worktrees from remote",
+            "Submodules" => "git submodule recursive top level skip",
+            "Worktree location" => "worktrees folder directory disk",
+            "Fast worktree checkout" => "apfs clone copy on write speed",
             "Delete now" => "storage cleanup run now results report removed kept failed",
             "Delete inactive worktrees" => "worktree cleanup retention days disk",
             "Thread title instructions" => "rename regenerate style prompt",

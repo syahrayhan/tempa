@@ -713,6 +713,7 @@ impl SettingsView {
             |s, v| s.start_worktree_from_remote = v,
             cx,
         )];
+        branches.extend(self.new_worktree_rows(&look, cx));
         branches.extend(self.branch_naming_rows(&look, cx));
         let mut clean = vec![setting_row(
             &look,
