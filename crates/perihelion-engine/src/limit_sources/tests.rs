@@ -269,6 +269,10 @@ fn accounts_that_mask_alike_are_told_apart() {
         ("codex", "zed@x.io"),
         ("codex", "zed@x.io"),
         ("claude", "mary@x.io"),
+        ("claude", "team1@x.io"),
+        ("claude", "team2@x.io"),
+        ("claude", "team12@x.io"),
+        ("claude", "o@x.io"),
     ]
     .map(|(provider, email)| json!({"provider": provider, "email": email}));
     assert_eq!(
@@ -277,10 +281,14 @@ fn accounts_that_mask_alike_are_told_apart() {
             "Codex · ma…@x.io",
             "Codex · mi…@x.io",
             "Codex · a…@x.io",
-            "Codex · a…@x.io (2)",
+            "Codex · a…i@x.io",
             "Codex · z…@x.io",
             "Codex · z…@x.io (2)",
             "Claude Code · m…@x.io",
+            "Claude Code · t…1@x.io",
+            "Claude Code · t…m2@x.io",
+            "Claude Code · t…12@x.io",
+            "Claude Code · …@x.io",
         ]
     );
 }

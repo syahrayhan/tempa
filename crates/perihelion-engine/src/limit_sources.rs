@@ -521,8 +521,9 @@ impl Hub {
 
 /// What each pooled account is called: its agent and its address with only the
 /// host and the first letter left. Two that would look alike show as much more
-/// of the name as tells them apart, never all of it, and then a number: a reset
-/// credit is spent by what the row says.
+/// of the name's start as tells them apart, or else of its end (`codex1` and
+/// `codex2`), never all of a name, and then a number: a reset credit is spent by
+/// what the row says.
 fn labels(accounts: &[&Value]) -> Vec<String> {
     let parts: Vec<(&str, Option<String>)> = accounts
         .iter()
@@ -543,18 +544,29 @@ fn labels(accounts: &[&Value]) -> Vec<String> {
         .map(|(agent, email)| {
             let label = match (split(email), email) {
                 (Some((name, host)), _) => {
-                    let start = |name: &str, n| name.chars().take(n).collect::<String>();
-                    let alike = |n| {
-                        parts.iter().any(|(other, email)| {
+                    let shown = |name: &str, (head, tail): (usize, usize)| {
+                        let start: String = name.chars().take(head).collect();
+                        let end = name.chars().count().saturating_sub(tail);
+                        format!("{start}…{}", name.chars().skip(end).collect::<String>())
+                    };
+                    let alone = |cut: &(usize, usize)| {
+                        !parts.iter().any(|(other, email)| {
                             other == agent
                                 && split(email).is_some_and(|(n2, h2)| {
-                                    h2 == host && n2 != name && start(&n2, n) == start(&name, n)
+                                    h2 == host
+                                        && n2 != name
+                                        && shown(&n2, *cut) == shown(&name, *cut)
                                 })
                         })
                     };
                     let most = name.chars().count().min(24);
-                    let shown = (1..most).find(|n| !alike(*n)).unwrap_or(1);
-                    format!("{agent} · {}…@{host}", start(&name, shown))
+                    let first = most.saturating_sub(1).min(1);
+                    let cut = (first..most)
+                        .map(|n| (n, 0))
+                        .chain((2..most).map(|n| (1, n - 1)))
+                        .find(alone)
+                        .unwrap_or((first, 0));
+                    format!("{agent} · {}@{host}", shown(&name, cut))
                 }
                 (None, Some(_)) => format!("{agent} · account"),
                 (None, None) => (*agent).to_owned(),
