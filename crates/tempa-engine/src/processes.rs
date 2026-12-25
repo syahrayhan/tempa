@@ -201,7 +201,10 @@ const FREEZE_ROUNDS: u32 = 20;
 /// Blocking.
 pub fn stop_process(pid: u32, started: &str) -> Result<(), String> {
     let all = child_processes()?;
-    let Some(target) = all.into_iter().find(|p| p.pid == pid && p.started == started) else {
+    let Some(target) = all
+        .into_iter()
+        .find(|p| p.pid == pid && p.started == started)
+    else {
         return Err("That process has already ended.".into());
     };
     let mut tree = vec![target];
@@ -440,12 +443,20 @@ mod tests {
         // A number no other test run uses names this loop's sleeps.
         let secs = (400_000 + std::process::id()).to_string();
         let script = format!("while true; do sleep {secs}; done");
-        let mut child = Command::new("sh").args(["-c", &script]).spawn().expect("sh");
+        let mut child = Command::new("sh")
+            .args(["-c", &script])
+            .spawn()
+            .expect("sh");
         let sleeps = || -> Vec<String> {
             let (_, all) = ps("pid=,stat=,command=").expect("list");
             all.lines()
                 .filter(|line| line.ends_with(&format!("sleep {secs}")))
-                .filter(|line| !line.split_whitespace().nth(1).is_some_and(|s| s.starts_with('Z')))
+                .filter(|line| {
+                    !line
+                        .split_whitespace()
+                        .nth(1)
+                        .is_some_and(|s| s.starts_with('Z'))
+                })
                 .filter_map(|line| line.split_whitespace().next().map(str::to_owned))
                 .collect()
         };

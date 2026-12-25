@@ -433,7 +433,10 @@ fn a_mode_change_counts_even_when_the_user_hides_it() {
     t.write("run.sh", "#!/bin/sh\n");
     t.commit_all("script");
     t.git(&["config", "core.fileMode", "false"]);
-    std::fs::set_permissions(t.root.join("run.sh"), std::fs::Permissions::from_mode(0o755))
-        .unwrap();
+    std::fs::set_permissions(
+        t.root.join("run.sh"),
+        std::fs::Permissions::from_mode(0o755),
+    )
+    .unwrap();
     assert_eq!(worktree_safety(&t.root, "main").unwrap().uncommitted, 1);
 }

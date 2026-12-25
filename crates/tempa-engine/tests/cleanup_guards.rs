@@ -69,7 +69,10 @@ fn a_locked_worktree_keeps_its_linked_ones_too() {
     git(&api, &["commit", "-qm", "init", "--allow-empty"]);
     fx.engine.link_repo(&fx.project.id, &api).unwrap();
     let (_, dir) = worktree(&fx, "Locked");
-    let linked = dir.with_file_name(format!("{}+api", dir.file_name().unwrap().to_str().unwrap()));
+    let linked = dir.with_file_name(format!(
+        "{}+api",
+        dir.file_name().unwrap().to_str().unwrap()
+    ));
     assert!(linked.is_dir());
     git(
         &fx.project_dir,
@@ -112,19 +115,24 @@ fn a_running_check_keeps_its_folder() {
 
     let report = sweep(&fx);
     assert!(dir.is_dir(), "{report:?}");
-    assert!(fx.engine.claim_removal(std::slice::from_ref(&dir)).is_none());
+    assert!(
+        fx.engine
+            .claim_removal(std::slice::from_ref(&dir))
+            .is_none()
+    );
     check.join().unwrap();
-    assert!(fx.engine.claim_removal(std::slice::from_ref(&dir)).is_some());
+    assert!(
+        fx.engine
+            .claim_removal(std::slice::from_ref(&dir))
+            .is_some()
+    );
 }
 
 #[test]
 fn no_git_step_starts_in_a_folder_being_removed() {
     let fx = Fixture::new();
     let (thread, dir) = worktree(&fx, "Held");
-    let claim = fx
-        .engine
-        .claim_removal(std::slice::from_ref(&dir))
-        .unwrap();
+    let claim = fx.engine.claim_removal(std::slice::from_ref(&dir)).unwrap();
     for refused in [
         fx.engine.create_branch(&thread.id, "other", None).err(),
         fx.engine.commit_all(&thread.id, "message").err(),

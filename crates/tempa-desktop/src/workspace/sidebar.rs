@@ -1,8 +1,8 @@
 //! The sidebar: every chat as a card, newest first, with quiet sections for
 //! chats that are working, snoozed, settled or archived.
 
-use tempa_engine::LocalCommits;
 use std::cmp::Reverse;
+use tempa_engine::LocalCommits;
 
 use gpui_kit::KeyDownEvent;
 

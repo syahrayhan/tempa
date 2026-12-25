@@ -149,7 +149,15 @@ pub fn no_local_work(dir: &Path) -> Result<bool> {
 pub fn unreferenced_commits(dir: &Path) -> Result<usize> {
     let count = Git::new(
         dir,
-        ["rev-list", "--count", "HEAD", "--not", "--branches", "--tags", "--remotes"],
+        [
+            "rev-list",
+            "--count",
+            "HEAD",
+            "--not",
+            "--branches",
+            "--tags",
+            "--remotes",
+        ],
     )
     .run()?
     .text();
@@ -160,7 +168,12 @@ pub fn unreferenced_commits(dir: &Path) -> Result<usize> {
 
 /// A local branch that holds `HEAD`.
 pub fn branch_holding_head(dir: &Path) -> Result<Option<String>> {
-    let args = ["for-each-ref", "--contains=HEAD", "--format=%(refname:lstrip=2)", "refs/heads"];
+    let args = [
+        "for-each-ref",
+        "--contains=HEAD",
+        "--format=%(refname:lstrip=2)",
+        "refs/heads",
+    ];
     let out = Git::new(dir, args).run()?.text();
     Ok(out.lines().next().map(str::to_owned))
 }
