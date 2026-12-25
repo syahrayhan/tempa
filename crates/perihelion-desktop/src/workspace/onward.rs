@@ -64,6 +64,7 @@ impl Workspace {
     pub(super) fn open_is_new(&self, open: &OpenThread) -> bool {
         open.items.is_empty()
             && open.running.is_none()
+            && self.draft_beside(&open.thread.id).is_none()
             && self
                 .listed(&open.thread.id)
                 .is_some_and(|thread| self.is_unsent(thread) || !self.is_put_away(thread))
