@@ -104,6 +104,8 @@ pub enum BrowserEvent {
     Navigated(String),
     /// Put this text in the composer, such as the page's errors.
     SendToChat(String),
+    /// Why the page on show was not handed to the system, for the window to say.
+    Refused(String),
     /// Something the pane could not do, for the window to say.
     #[cfg(target_os = "macos")]
     Failed(&'static str),
@@ -731,12 +733,26 @@ impl BrowserView {
                     .accessibility_label("Open in your browser")
                     .disabled(self.url.is_none())
                     .on_click(cx.listener(|this, _, _, cx| {
-                        if let Some(url) = &this.url {
-                            cx.open_url(url);
-                        }
+                        this.open_outside(cx);
                     })),
             )
             .into_any_element()
+    }
+
+    /// Hands the page on show to the default browser.
+    fn open_outside(&mut self, cx: &mut Context<Self>) {
+        let Some(url) = &self.url else { return };
+        // A page file, as "Open in the preview browser" loads it, opens in a browser too.
+        // A page may have led elsewhere, so no other kind of file does.
+        let page = url::Url::parse(url).is_ok_and(|url| {
+            let path = url.path().to_ascii_lowercase();
+            url.scheme() == "file" && (path.ends_with(".html") || path.ends_with(".htm"))
+        });
+        if page {
+            cx.open_url(url);
+        } else if let Err(reason) = crate::links::open_url(url, cx) {
+            cx.emit(BrowserEvent::Refused(reason));
+        }
     }
 
     fn history(&mut self, forward: bool, cx: &mut Context<Self>) {
@@ -883,9 +899,7 @@ impl BrowserView {
                         .icon(IconName::ExternalLink)
                         .label("Open in browser")
                         .on_click(cx.listener(|this, _, _, cx| {
-                            if let Some(url) = &this.url {
-                                cx.open_url(url);
-                            }
+                            this.open_outside(cx);
                         })),
                 )
             })

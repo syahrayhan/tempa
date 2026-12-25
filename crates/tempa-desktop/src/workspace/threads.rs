@@ -179,6 +179,24 @@ impl Workspace {
             .map(|thread| thread.id.clone())
     }
 
+    /// "New chat": in the project the sidebar is filtered to, else in the only
+    /// one, else in the one the user picks.
+    pub(super) fn start_chat(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(project) = self.project_scope.clone() {
+            return self.new_thread(&project, window, cx);
+        }
+        let open = self
+            .projects
+            .iter()
+            .filter(|entry| !entry.scratch && !entry.meta.archived);
+        if open.count() > 1 {
+            self.open_project_picker(window, cx);
+        } else {
+            self.new_chat(window, cx);
+        }
+    }
+
+    /// A chat in the project of the open one.
     pub(super) fn new_chat(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let project_id = self
             .open
@@ -543,22 +561,6 @@ impl Workspace {
                 }
                 Err(error) => self.fail("Couldn't rename the thread", error),
             }
-        }
-        cx.notify();
-    }
-
-    pub(super) fn toggle_sidebar(&mut self, cx: &mut Context<Self>) {
-        self.sidebar_open = !self.sidebar_open;
-        cx.notify();
-    }
-
-    pub(super) fn toggle_project_collapsed(
-        &mut self,
-        project_id: &ProjectId,
-        cx: &mut Context<Self>,
-    ) {
-        if !self.collapsed_projects.remove(project_id) {
-            self.collapsed_projects.insert(project_id.clone());
         }
         cx.notify();
     }

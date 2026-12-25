@@ -165,9 +165,10 @@ impl Workspace {
         let current = self.current_draft(cx);
         if !current.is_empty() {
             self.spare_drafts
-                .entry(item.thread_id)
+                .entry(item.thread_id.clone())
                 .or_default()
                 .push_back(current);
+            self.persist_spare_drafts(&item.thread_id);
         }
         self.apply_composer_draft(item.draft, true, window, cx);
         cx.notify();

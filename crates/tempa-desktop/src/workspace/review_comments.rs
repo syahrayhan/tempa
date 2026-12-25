@@ -142,6 +142,67 @@ fn sent_comment_card(id: &SharedString, comment: &ReviewComment, cx: &App) -> An
         .into_any_element()
 }
 
+impl Workspace {
+    /// A rename takes the unsent comments on the files of `chats` along: the composer's,
+    /// the open box's and the parked drafts'.
+    pub(super) fn rename_comments(
+        &mut self,
+        chats: &HashSet<ThreadId>,
+        root: &std::path::Path,
+        from: &str,
+        to: &str,
+        cx: &mut Context<Self>,
+    ) {
+        if self
+            .open
+            .as_ref()
+            .is_some_and(|open| chats.contains(&open.thread.id))
+        {
+            self.review_comments.update(cx, |list, cx| {
+                for comment in list {
+                    follow_rename(comment, root, from, to);
+                }
+                cx.notify();
+            });
+            self.file_box.update(cx, |comment_box, cx| {
+                if let Some(anchor) = &mut comment_box.anchor {
+                    follow_rename(anchor, root, from, to);
+                    cx.notify();
+                }
+            });
+            self.schedule_composer_draft_save(cx);
+        }
+        let parked = self.drafts.iter_mut().chain(
+            self.spare_drafts
+                .iter_mut()
+                .flat_map(|(id, drafts)| drafts.iter_mut().map(move |draft| (id, draft))),
+        );
+        for (_, draft) in parked.filter(|(id, _)| chats.contains(*id)) {
+            for comment in draft.comments.iter_mut().chain(&mut draft.boxes) {
+                follow_rename(comment, root, from, to);
+            }
+        }
+        for (id, draft) in &self.drafts {
+            if chats.contains(id) {
+                self.persist_composer_draft(id, draft);
+            }
+        }
+    }
+}
+
+/// A comment on a file follows it to the new name; one on a diff keeps the path it read.
+fn follow_rename(comment: &mut ReviewComment, root: &std::path::Path, from: &str, to: &str) {
+    if comment.side.is_some() {
+        return;
+    }
+    let mut path = std::path::PathBuf::from(&comment.path);
+    file_tabs::moved(&mut path, root, from, to);
+    comment.path = path
+        .to_string_lossy()
+        .replace(std::path::MAIN_SEPARATOR, "/");
+    comment.section_id = format!("file:{}", comment.path);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

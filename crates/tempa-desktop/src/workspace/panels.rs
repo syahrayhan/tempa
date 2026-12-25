@@ -1,6 +1,7 @@
 //! Side panels: review, PRs, devices, preview, terminal, explorer, settings, memory.
 
 use super::*;
+use crate::writer::Writer;
 
 impl Workspace {
     pub(super) fn open_review(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -45,6 +46,7 @@ impl Workspace {
             review.set_repositories(repositories, cx);
             review.set_pending_comments(self.review_comments.clone(), self.diff_box.clone(), cx);
             review.set_git_actions(self.settings.show_git_actions, cx);
+            review.set_writer(Writer::new(&self.engine, &open.thread.id), window, cx);
         });
         let subscription = cx.subscribe_in(
             &review,
@@ -158,6 +160,7 @@ impl Workspace {
             view.set_auto_fix(auto_fix, cx);
             view.set_auto_send(auto_send, cx);
             view.set_ship(ship, cx);
+            view.set_writer(Writer::new(&self.engine, &open.thread.id), cx);
         });
         let subscription =
             cx.subscribe_in(&view, window, |this, _, event: &PrViewEvent, window, cx| {
@@ -195,62 +198,6 @@ impl Workspace {
 
     /// Opens the rich file preview, on `file` when given. Without a file to
     /// show, opens the files to pick one from.
-    pub(super) fn open_preview(
-        &mut self,
-        file: Option<PathBuf>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if self.open.is_none() {
-            return;
-        }
-        let Some(tabs) = self.tabs_mut() else { return };
-        if file.is_some() {
-            tabs.file = file;
-            self.preview_view = None;
-        } else if tabs.file.is_none() {
-            return self.open_surface(Surface::Files, window, cx);
-        }
-        self.open_surface(Surface::Preview, window, cx);
-    }
-
-    pub(super) fn ensure_preview(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some((view, _)) = &self.preview_view {
-            view.update(cx, |view, cx| view.reload_if_changed(cx));
-        } else {
-            let file = self.tabs_mut().and_then(|tabs| tabs.file.clone());
-            self.show_file(file, window, cx);
-        }
-    }
-
-    fn show_file(&mut self, file: Option<PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(open) = &self.open else { return };
-        let root = open.workdir.clone();
-        let view = cx.new(|cx| PreviewView::new(root, file, window, cx));
-        let subscription = cx.subscribe_in(
-            &view,
-            window,
-            |this, _, event: &PreviewEvent, window, cx| {
-                match event {
-                    PreviewEvent::Close => this.close_surface(Surface::Preview, window, cx),
-                    PreviewEvent::Picked(path) => {
-                        if let Some(tabs) = this.tabs_mut() {
-                            tabs.file = Some(path.clone());
-                        }
-                    }
-                    PreviewEvent::MentionFile(rel) => {
-                        this.mention_file(rel, window, cx);
-                        this.uncover_chat(window, cx);
-                        this.composer
-                            .update(cx, |state, cx| state.focus(window, cx));
-                    }
-                }
-                cx.notify();
-            },
-        );
-        self.preview_view = Some((view, subscription));
-    }
-
     /// Quits at once, or on a second press within [`QUIT_CONFIRM`] when the
     /// preference asks for a double press.
     pub(super) fn quit_pressed(&mut self, cx: &mut Context<Self>) {
@@ -495,16 +442,45 @@ impl Workspace {
         let (root, changes) = (open.workdir.clone(), open.changes.clone());
         let view = cx.new(|cx| FileExplorerView::new(root, changes, window, cx));
         view.update(cx, |view, cx| {
-            view.set_pending_comments(self.review_comments.clone(), self.file_box.clone(), cx)
+            view.set_pending_comments(self.review_comments.clone(), self.file_box.clone(), cx);
+            view.set_prefs(self.settings.file_view, cx);
         });
         let subscription = cx.subscribe_in(
             &view,
             window,
             |this, _, event: &FileExplorerEvent, window, cx| {
                 match event {
-                    FileExplorerEvent::MentionFile(path) => this.mention_file(path, window, cx),
-                    FileExplorerEvent::OpenPreview(path) => {
-                        this.open_preview(Some(path.clone()), window, cx)
+                    FileExplorerEvent::Open { rel, kept } => {
+                        this.open_file_tab(std::path::Path::new(rel), *kept, window, cx)
+                    }
+                    FileExplorerEvent::Arrived(rel) => {
+                        // A file tab has it on show already; the list gives way to it.
+                        if this.surface() == Some(Surface::Files) {
+                            this.open_file_tab(std::path::Path::new(rel), false, window, cx)
+                        }
+                    }
+                    FileExplorerEvent::Edited(rel) => this.keep_edited_tab(rel),
+                    FileExplorerEvent::Renamed { root, from, to } => {
+                        this.rename_file_tabs(root, from, to, window, cx)
+                    }
+                    FileExplorerEvent::MentionFile(path) => {
+                        this.mention_file(path, window, cx);
+                        this.uncover_chat(window, cx);
+                        this.composer
+                            .update(cx, |state, cx| state.focus(window, cx));
+                    }
+                    FileExplorerEvent::CopyMention(path) => cx
+                        .write_to_clipboard(gpui_kit::ClipboardItem::new_string(mention_ref(path))),
+                    FileExplorerEvent::OpenInBrowser(path) => {
+                        if let Ok(url) = url::Url::from_file_path(path) {
+                            this.browser_urls
+                                .insert(this.terminal_dir(), url.to_string());
+                            this.show_browser(window, cx);
+                            this.sync_browser(cx);
+                        }
+                    }
+                    FileExplorerEvent::PrefsChanged(prefs) => {
+                        this.edit_settings(|settings| settings.file_view = *prefs, cx)
                     }
                     FileExplorerEvent::FileSaved(root) => {
                         if this.open.as_ref().is_some_and(|open| &open.workdir == root) {
@@ -522,21 +498,10 @@ impl Workspace {
         self.file_explorer = Some((view, subscription));
     }
 
-    /// Shows the file in the Files tab, or its preview when it is outside the chat's folder.
+    /// Shows the file in the panel's preview tab.
     fn open_file(&mut self, path: &std::path::Path, window: &mut Window, cx: &mut Context<Self>) {
-        let inside = self
-            .open
-            .as_ref()
-            .and_then(|open| path.strip_prefix(&open.workdir).ok())
-            .and_then(|rel| rel.to_str())
-            .map(str::to_string);
-        let Some(rel) = inside else {
-            return self.open_preview(Some(path.to_path_buf()), window, cx);
-        };
-        self.open_surface(Surface::Files, window, cx);
-        if let Some((explorer, _)) = &self.file_explorer {
-            explorer.update(cx, |view, cx| view.show(&rel, window, cx));
-        }
+        self.open_file_tab(path, false, window, cx);
+        self.focus_file(window, cx);
     }
 
     pub(super) fn toggle_file_explorer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -582,7 +547,12 @@ impl Workspace {
     }
 
     pub(super) fn open_provider_setup(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // A blocked chat lands on its own provider.
+        let blocked = self.blocked_named_scope.clone();
         self.show_settings(true, window, cx);
+        if let (Some(scope), Some((view, _))) = (blocked, &self.settings_view) {
+            view.update(cx, |view, cx| view.show_provider(&scope, cx));
+        }
     }
 
     fn show_settings(&mut self, providers: bool, window: &mut Window, cx: &mut Context<Self>) {
@@ -664,8 +634,7 @@ impl Workspace {
         if self.settings.keybindings != settings.keybindings {
             crate::keybindings::install(&settings.keybindings, cx);
         }
-        let modes_changed = (self.settings.runtime_mode, self.settings.interaction_mode)
-            != (settings.runtime_mode, settings.interaction_mode);
+        let plan_changed = self.settings.interaction_mode != settings.interaction_mode;
         let enter_sends = settings.send_shortcut == SendShortcut::Enter;
         self.composer
             .update(cx, |state, cx| state.set_submit_on_enter(enter_sends, cx));
@@ -678,12 +647,11 @@ impl Workspace {
         self.settings = settings;
         self.settings.usage = usage;
         self.provider_env_changed(cx);
-        if modes_changed {
-            (self.runtime_mode, self.interaction_mode) =
-                (self.settings.runtime_mode, self.settings.interaction_mode);
+        // An open chat keeps its own permissions; Settings only sets new chats'.
+        self.show_chat_modes();
+        if plan_changed {
+            self.interaction_mode = self.settings.interaction_mode;
             self.push_mode_to_live();
-        } else {
-            self.show_chat_modes();
         }
         if recover_changed {
             self.flush_composer_draft(cx);
@@ -691,6 +659,9 @@ impl Workspace {
             if self.settings.recover_composer_drafts {
                 for (id, draft) in &self.drafts {
                     self.persist_composer_draft(id, draft);
+                }
+                for id in self.spare_drafts.keys() {
+                    self.persist_spare_drafts(id);
                 }
             }
         }
@@ -981,10 +952,17 @@ impl Workspace {
                     PaletteEvent::Close => {}
                     PaletteEvent::OpenThread(id) => this.open_thread(id, window, cx),
                     PaletteEvent::NewChat => this.new_chat(window, cx),
+                    PaletteEvent::ChooseProject => this.open_project_picker(window, cx),
+                    PaletteEvent::NewChatIn(project) => this.new_thread(project, window, cx),
                     PaletteEvent::NewScratchChat => this.new_scratch_chat(window, cx),
                     PaletteEvent::MoveThread => {
                         if let Some(id) = this.open.as_ref().map(|open| open.thread.id.clone()) {
                             this.open_move_thread(&id, window, cx);
+                        }
+                    }
+                    PaletteEvent::RegenerateTitle => {
+                        if let Some(id) = this.open.as_ref().map(|open| open.thread.id.clone()) {
+                            this.regenerate_title(id, cx);
                         }
                     }
                     PaletteEvent::InitializeGit => {
@@ -999,7 +977,7 @@ impl Workspace {
                     PaletteEvent::ToggleFileExplorer => this.toggle_file_explorer(window, cx),
                     PaletteEvent::ToggleBrowser => this.toggle_browser(window, cx),
                     PaletteEvent::ToggleSideChat => this.toggle_side_chat(window, cx),
-                    PaletteEvent::ToggleSidebar => this.toggle_sidebar(cx),
+                    PaletteEvent::ToggleSidebar => this.toggle_sidebar(window, cx),
                     PaletteEvent::OpenReview => this.open_review(window, cx),
                     PaletteEvent::OpenPrs => this.open_prs(window, cx),
                     PaletteEvent::OpenDevices => this.open_surface(Surface::Device(0), window, cx),

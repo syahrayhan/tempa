@@ -153,7 +153,7 @@ impl Workspace {
             }
         }
         // The modes of the press, whatever is picked while the worktrees are made.
-        let modes = (self.runtime_mode, self.interaction_mode);
+        let (mode, interaction) = (self.runtime_mode, self.interaction_mode);
         // The saved draft stays until the chats start, so quitting keeps the
         // message. A restart only puts it in the composer; nothing sends it.
         self.flush_composer_draft(cx);
@@ -173,6 +173,9 @@ impl Workspace {
                                 engine
                                     .create_worktree_thread(&project, &name)
                                     .and_then(|thread| {
+                                        // Before the setup scripts are read:
+                                        // the mode decides whether they ask.
+                                        engine.set_chat_runtime_mode(&thread.id, mode)?;
                                         let workdir = engine.workdir(&thread)?;
                                         let scripts = engine.worktree_scripts(&thread).ok();
                                         Ok((thread, workdir, scripts))
@@ -217,7 +220,7 @@ impl Workspace {
                             scope: pick.scope.clone(),
                             model: model.clone(),
                             options: Vec::new(),
-                            modes,
+                            interaction,
                         },
                     );
                     let mut message = draft.clone();

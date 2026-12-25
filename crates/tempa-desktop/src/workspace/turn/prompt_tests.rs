@@ -12,6 +12,8 @@ printf '%s\n' "$line" >> "$0"
 how=$(cat "$0.how")
 id=${line#*\"id\":}; id=${id%%[!0-9]*}
 modes='{"currentModeId":"default","availableModes":[{"id":"default","name":"Default"},{"id":"plan","name":"Plan"}]}'
+[ "$how" = loose ] && modes='{"currentModeId":"yolo","availableModes":[{"id":"yolo","name":"YOLO"}]}'
+[ "$how" = stuck ] && modes='{"currentModeId":"yolo","availableModes":[{"id":"yolo","name":"YOLO"},{"id":"ask","name":"Ask"}]}'
 [ "$how" = noplan ] && modes='{"currentModeId":"default","availableModes":[{"id":"default","name":"Default"}]}'
 reply() { printf '{"jsonrpc":"2.0","id":%s,%s}\n' "$id" "$1"; }
 case "$line" in
@@ -20,7 +22,7 @@ case "$line" in
 *'"method":"session/load"'*) reply "\"result\":{\"modes\":$modes}" ;;
 *'"method":"session/set_mode"'*) case "$how" in
     confirm) reply '"result":{}' ;;
-    refuse) reply '"error":{"code":-32603,"message":"not now"}' ;;
+    refuse|stuck) reply '"error":{"code":-32603,"message":"not now"}' ;;
   esac ;;
 *'"method":"session/prompt"'*) said=
   case "$how" in
@@ -356,5 +358,89 @@ fn a_steered_message_goes_whatever_the_stopped_agent_still_says(cx: &mut gpui_ki
         fake.wait(cx, |ws| fake.prompts().len() == 1 && fake.idle(ws));
         assert!(fake.prompts()[0].contains("do this instead"));
         fake.act(cx, |ws, _, _| assert!(!ws.queue.has(&fake.thread)));
+    }
+}
+
+#[gpui_kit::test]
+fn nothing_is_sent_to_an_agent_left_looser_than_the_chat(cx: &mut gpui_kit::TestAppContext) {
+    // No mode that fits, and a switch the agent refuses.
+    for how in ["loose", "stuck"] {
+        let fake = Fake::new(cx);
+        fake.how(how);
+        let target = TurnTarget {
+            thread_id: fake.thread.clone(),
+            workdir: fake.folder.path().into(),
+            model: None,
+            options: Vec::new(),
+        };
+        let choice = fake.choice.clone();
+        fake.act(cx, |ws, w, cx| {
+            let text = TurnMessage::Typed("do it".into());
+            assert!(ws.launch_turn(target, choice, text, Vec::new(), w, cx));
+        });
+        fake.wait(cx, |ws| {
+            fake.idle(ws)
+                && ws
+                    .notice
+                    .as_ref()
+                    .is_some_and(|notice| notice.starts_with("Not sent:"))
+        });
+        assert!(fake.prompts().is_empty(), "{how}");
+    }
+}
+
+/// A request already on its way when Stop was pressed gets no card, and the
+/// next message is sent as usual.
+#[gpui_kit::test]
+fn a_request_that_arrives_after_stop_waits_for_nobody(cx: &mut gpui_kit::TestAppContext) {
+    let fake = Fake::new(cx);
+    fake.how("hang");
+    fake.send(cx, TurnMessage::Typed("go".into()));
+    fake.wait(cx, |_| fake.prompts().len() == 1);
+    fake.act(cx, |ws, _, cx| {
+        ws.stop(cx);
+        let live = &ws.live[&fake.key];
+        assert!(live.stop_requested);
+        let generation = live.generation;
+        let late = AgentEvent::PermissionRequest {
+            request_id: "late".into(),
+            session_id: "s1".into(),
+            tool_call_id: "t".into(),
+            title: "bash".into(),
+            options: Vec::new(),
+        };
+        ws.on_agent_event(&fake.key, generation, late, cx);
+        assert!(ws.live[&fake.key].permission().is_none());
+        assert!(ws.open.as_ref().unwrap().permission.is_none());
+    });
+    fake.how("confirm");
+    fake.act(cx, |ws, _, cx| {
+        let generation = ws.live[&fake.key].generation;
+        let ended = AgentEvent::PromptFinished {
+            session_id: "s1".into(),
+            stop_reason: "cancelled".into(),
+        };
+        ws.on_agent_event(&fake.key, generation, ended, cx);
+    });
+    fake.send(cx, TurnMessage::Typed("again".into()));
+    fake.wait(cx, |ws| fake.prompts().len() == 2 && fake.idle(ws));
+    assert!(!fake.workspace.read_with(cx, |ws, _| {
+        ws.live
+            .get(&fake.key)
+            .is_some_and(|live| live.stop_requested)
+    }));
+    fake.end_session(cx);
+}
+
+#[test]
+fn the_subagent_notice_says_what_else_does_not_run_and_how_to_end_a_wait() {
+    let notice = plan_hold::SUBAGENTS_REFUSED;
+    for part in [
+        "mode `all`",
+        "started as subagents",
+        "/review",
+        "press Stop",
+    ] {
+        assert!(notice.contains(part), "{part}: {notice}");
     }
 }

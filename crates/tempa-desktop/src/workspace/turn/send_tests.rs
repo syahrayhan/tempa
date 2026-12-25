@@ -454,7 +454,10 @@ fn a_chat_off_screen_keeps_the_modes_it_was_launched_with(cx: &mut TestAppContex
         };
         ws.on_agent_event(&fake.key, generation, ask, cx);
         let live = &ws.live[&fake.key];
-        assert_eq!(live.modes.0, RuntimeMode::ApprovalRequired);
+        assert_eq!(
+            ws.engine.chat_runtime_mode(&fake.thread),
+            RuntimeMode::ApprovalRequired
+        );
         assert!(live.answered.is_empty(), "answered without the user");
 
         // Back in that chat the composer shows what it runs with.

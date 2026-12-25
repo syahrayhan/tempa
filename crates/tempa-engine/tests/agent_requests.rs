@@ -9,7 +9,7 @@ use std::path::Path;
 use common::Fixture;
 use serde_json::{Value, json};
 use tempa_core::ThreadId;
-use tempa_engine::{ChatProgress, Engine, serve_mcp};
+use tempa_engine::{ChatProgress, Engine, Isolation, RuntimeMode, serve_mcp, serve_mcp_as};
 
 fn call(engine: &Engine, cwd: &Path, name: &str, arguments: Value) -> (bool, String) {
     let request = json!({"jsonrpc":"2.0","id":1,"method":"tools/call",
@@ -214,4 +214,208 @@ fn agents_stay_in_their_own_project_and_the_queue_has_a_limit() {
         .collect();
     assert_eq!(texts.first().map(String::as_str), Some("m"));
     assert_eq!(texts.last().map(String::as_str), Some("message 19"));
+}
+
+/// `name` called by the agent of the chat `caller`.
+fn call_as(
+    engine: &Engine,
+    cwd: &Path,
+    caller: Option<&ThreadId>,
+    name: &str,
+    arguments: Value,
+) -> (bool, String) {
+    let request = json!({"jsonrpc":"2.0","id":1,"method":"tools/call",
+                         "params":{"name": name, "arguments": arguments}});
+    let mut output = Vec::new();
+    let input = format!("{request}\n");
+    serve_mcp_as(engine, cwd, caller, input.as_bytes(), &mut output).unwrap();
+    let reply: Value = serde_json::from_slice(&output).unwrap();
+    let result = &reply["result"];
+    (
+        result["isError"].as_bool().unwrap_or(false),
+        result["content"][0]["text"].as_str().unwrap().to_owned(),
+    )
+}
+
+#[test]
+fn an_agent_cannot_have_a_looser_chat_do_its_work() {
+    let fx = Fixture::new();
+    allow_managing(&fx.engine);
+    let cwd = fx.project_dir.clone();
+    let chat = |mode| {
+        let chat = fx
+            .engine
+            .create_thread(&fx.project.id, "c", Isolation::ProjectRoot)
+            .unwrap()
+            .id;
+        fx.engine.set_chat_runtime_mode(&chat, mode).unwrap();
+        chat
+    };
+    let supervised = chat(RuntimeMode::ApprovalRequired);
+    let full = chat(RuntimeMode::FullAccess);
+    let gone = ThreadId::from("no-such-chat".to_owned());
+    let to_full = json!({"chat_id": full.as_str(), "message": "rm it"});
+    // A caller that does not exist asks for nothing, whatever the target.
+    let quiet = chat(RuntimeMode::ApprovalRequired);
+    for (name, args) in [
+        (
+            "send_message",
+            json!({"chat_id": quiet.as_str(), "message": "m"}),
+        ),
+        (
+            "create_chat",
+            json!({"title": "t", "message": "m", "worktree": false}),
+        ),
+    ] {
+        let (error, text) = call_as(&fx.engine, &cwd, Some(&gone), name, args);
+        assert!(error && text.contains("no longer exists"), "{text}");
+    }
+    for caller in [Some(&supervised), None] {
+        let (error, text) = call_as(&fx.engine, &cwd, caller, "send_message", to_full.clone());
+        assert!(
+            error && text.contains("above the Supervised limit"),
+            "{text}"
+        );
+        // A new chat is no looser than its caller, whatever the default is.
+        fx.engine
+            .update_settings(|s| s.runtime_mode = RuntimeMode::FullAccess)
+            .unwrap();
+        let (error, text) = call_as(
+            &fx.engine,
+            &cwd,
+            caller,
+            "create_chat",
+            json!({"title": "t", "message": "m", "worktree": false}),
+        );
+        assert!(!error, "{text}");
+        assert_eq!(
+            fx.engine.chat_runtime_mode(&chat_id(&text)),
+            RuntimeMode::ApprovalRequired
+        );
+    }
+    let before = fx.engine.pending_agent_requests().unwrap().len();
+
+    // Allowed when queued, but the target loosened while it waited.
+    let target = chat(RuntimeMode::ApprovalRequired);
+    let (error, text) = call_as(
+        &fx.engine,
+        &cwd,
+        Some(&supervised),
+        "send_message",
+        json!({"chat_id": target.as_str(), "message": "later"}),
+    );
+    assert!(!error, "{text}");
+    let request = fx.engine.pending_agent_requests().unwrap().pop().unwrap();
+    assert_eq!(request.caller.as_ref(), Some(&supervised));
+    assert_eq!(fx.engine.agent_request_refusal(&request), None);
+    fx.engine
+        .set_chat_runtime_mode(&target, RuntimeMode::Auto)
+        .unwrap();
+    let reason = fx.engine.agent_request_refusal(&request).unwrap();
+    assert!(fx.engine.refuse_agent_request(&request, &reason).unwrap());
+    assert_eq!(fx.engine.pending_agent_requests().unwrap().len(), before);
+    let items = fx.engine.thread_view(&target).unwrap().items;
+    assert!(items.iter().any(|item| item.text == reason));
+    assert_eq!(
+        fx.engine.chat_progress(&target).unwrap(),
+        ChatProgress::Refused(reason)
+    );
+}
+
+#[test]
+fn a_queued_message_of_a_deleted_chat_does_not_run() {
+    let fx = Fixture::new();
+    allow_managing(&fx.engine);
+    let cwd = fx.project_dir.clone();
+    let chat = || {
+        let chat = fx
+            .engine
+            .create_thread(&fx.project.id, "c", Isolation::ProjectRoot)
+            .unwrap()
+            .id;
+        fx.engine
+            .set_chat_runtime_mode(&chat, RuntimeMode::FullAccess)
+            .unwrap();
+        chat
+    };
+    let (caller, target) = (chat(), chat());
+    let (error, text) = call_as(
+        &fx.engine,
+        &cwd,
+        Some(&caller),
+        "send_message",
+        json!({"chat_id": target.as_str(), "message": "later"}),
+    );
+    assert!(!error, "{text}");
+    let request = fx.engine.pending_agent_requests().unwrap().pop().unwrap();
+    fx.engine.delete_thread(&caller, false).unwrap();
+    let reason = fx.engine.agent_request_refusal(&request).unwrap();
+    assert!(reason.contains("no longer exists"), "{reason}");
+    // Its mode went with it.
+    assert_eq!(
+        fx.engine.chat_runtime_mode(&caller),
+        RuntimeMode::ApprovalRequired
+    );
+}
+
+#[test]
+fn a_planning_chat_does_not_have_another_work_outside_plan_mode() {
+    use tempa_engine::InteractionMode::{Default, Plan};
+    let fx = Fixture::new();
+    allow_managing(&fx.engine);
+    let cwd = fx.project_dir.clone();
+    let chat = || {
+        fx.engine
+            .create_thread(&fx.project.id, "c", Isolation::ProjectRoot)
+            .unwrap()
+            .id
+    };
+    let (planner, users, agents, new) = (chat(), chat(), chat(), chat());
+    let ran = |chat: &ThreadId, mode, by_user| {
+        fx.engine
+            .record_chat_interaction(chat, mode, by_user)
+            .unwrap();
+    };
+    ran(&planner, Plan, true);
+    ran(&users, Default, true);
+    // An agent's turn later does not take the user's choice back.
+    ran(&users, Default, false);
+    ran(&agents, Default, false);
+    let send = |target: &ThreadId| {
+        call_as(
+            &fx.engine,
+            &cwd,
+            Some(&planner),
+            "send_message",
+            json!({"chat_id": target.as_str(), "message": "go"}),
+        )
+    };
+    for target in [&agents, &new] {
+        let (error, text) = send(target);
+        assert!(error && text.contains("is planning"), "{text}");
+    }
+    let (error, text) = call_as(
+        &fx.engine,
+        &cwd,
+        Some(&planner),
+        "create_chat",
+        json!({"title": "t", "message": "m", "worktree": false}),
+    );
+    assert!(error && text.contains("is planning"), "{text}");
+    let (error, text) = send(&users);
+    assert!(!error, "{text}");
+
+    // With plan mode on the other chat plans too, until the user turns it off.
+    fx.engine
+        .update_settings(|s| s.interaction_mode = Plan)
+        .unwrap();
+    let (error, text) = send(&new);
+    assert!(!error, "{text}");
+    let request = fx.engine.pending_agent_requests().unwrap().pop().unwrap();
+    assert_eq!(fx.engine.agent_request_refusal(&request), None);
+    fx.engine
+        .update_settings(|s| s.interaction_mode = Default)
+        .unwrap();
+    let reason = fx.engine.agent_request_refusal(&request).unwrap();
+    assert!(reason.contains("is planning"), "{reason}");
 }

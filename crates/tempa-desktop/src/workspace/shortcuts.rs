@@ -27,6 +27,7 @@ gpui_kit::actions!(
         NavigateForward,
         ChangeTheme,
         CycleAppearance,
+        ComposerMode,
         ReopenClosedPanel,
         UndoThreadAction,
         FocusNextArea,
@@ -122,6 +123,8 @@ impl Workspace {
         .on_action(
             cx.listener(|this, _: &CycleAppearance, window, cx| this.cycle_appearance(window, cx)),
         )
+        // Permissions sit along the model menu's bottom edge.
+        .on_action(cx.listener(|this, _: &ComposerMode, _, cx| this.open_model_menu(cx)))
         .on_action(cx.listener(|this, _: &OpenUsage, window, cx| this.toggle_usage(window, cx)))
         .on_action(cx.listener(|this, _: &ReopenClosedPanel, window, cx| {
             this.reopen_closed_panel(window, cx)
@@ -316,6 +319,16 @@ impl Workspace {
         }
     }
 
+    /// The command palette, listing the projects a new chat can start in.
+    pub(super) fn open_project_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.palette.is_none() {
+            self.open_command_palette(window, cx);
+        }
+        if let Some((palette, _, _)) = &self.palette {
+            palette.update(cx, |palette, cx| palette.show_projects(window, cx));
+        }
+    }
+
     /// The command palette, listing System, Light and Dark.
     pub(super) fn open_appearance_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.palette.is_none() {
@@ -419,8 +432,8 @@ impl Workspace {
             if self.surface() == Some(tab) {
                 continue;
             }
-            if tab == Surface::Preview {
-                self.open_preview(file, window, cx);
+            if let Some(file) = file {
+                self.open_file_tab(&file, true, window, cx);
             } else if self.offer_surface(tab, cx) {
                 self.open_surface(tab, window, cx);
             }
@@ -623,5 +636,58 @@ pub(super) mod tests {
             assert!(view.palette.is_some());
             assert_eq!(view.open.as_ref().unwrap().thread.id, ids[1]);
         });
+    }
+
+    #[gpui_kit::test]
+    fn new_chat_asks_for_the_project_when_there_are_several(cx: &mut TestAppContext) {
+        let (owner, window, ids, _folders) = window_with_chats(cx, &["One"]);
+        let project = |cx: &mut TestAppContext| {
+            cx.run_until_parked();
+            cx.update(|app| {
+                let this = owner.read(app);
+                let open = this.open.as_ref().unwrap();
+                (open.project.id.clone(), this.palette.is_some())
+            })
+        };
+        let first = project(cx).0;
+        cx.update_window(window, |_, window, app| {
+            window.render_frame(app);
+            window.click("new-chat", app);
+        })
+        .unwrap();
+        assert_eq!(project(cx), (first.clone(), false), "one project: no list");
+
+        let folder = tempfile::tempdir().unwrap();
+        let second = cx.update(|app| {
+            owner.update(app, |this, cx| {
+                let project = this.engine.add_project(folder.path()).unwrap();
+                this.reload_projects();
+                cx.notify();
+                project.id
+            })
+        });
+        cx.update_window(window, |_, window, app| {
+            owner.update(app, |this, cx| this.open_thread(&ids[0], window, cx));
+            window.render_frame(app);
+            window.click("new-chat", app);
+        })
+        .unwrap();
+        assert_eq!(project(cx), (first.clone(), true), "it asks");
+        cx.update_window(window, |_, window, app| {
+            window.render_frame(app);
+            // The current project is the first row.
+            window.press("down", app);
+            window.press("enter", app);
+        })
+        .unwrap();
+        assert_eq!(project(cx), (second.clone(), false));
+
+        let local = if cfg!(target_os = "macos") {
+            "cmd-shift-n"
+        } else {
+            "ctrl-shift-n"
+        };
+        press(cx, (&owner, window), local);
+        assert_eq!(project(cx), (second, false), "it stays where it is");
     }
 }

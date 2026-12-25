@@ -399,7 +399,6 @@ while IFS= read -r more; do exit 1; done"#;
                 w.live.insert(
                     key,
                     Live {
-                        modes: Default::default(),
                         quota: Some(binding),
                         connection: conn.clone(),
                         generation: 1,
@@ -412,10 +411,13 @@ while IFS= read -r more; do exit 1; done"#;
                         submitted_draft: None,
                         pending_images: vec![],
                         answered: Default::default(),
-                        tool_kinds: Default::default(),
+                        provider: choice.provider.clone(),
+                        mcp: Default::default(),
+                        tool_changes: Default::default(),
                         tool_subjects: Default::default(),
                         workdir: project_dir.path().into(),
                         session_config: None,
+                        mode: Default::default(),
                         model: None,
                         options: vec![],
                     },

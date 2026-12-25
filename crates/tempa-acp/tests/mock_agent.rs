@@ -335,10 +335,9 @@ fn permission_allowed_writes_the_file_inside_the_workspace() {
     let after = h.collect_until(|e| matches!(e, AgentEvent::PromptFinished { .. }));
 
     let expected = h.cwd.canonicalize().unwrap().join("TEMPA_MOCK.md");
+    // The client did not write it: the agent did, after it was allowed.
     assert!(
-        after
-            .iter()
-            .any(|e| matches!(e, AgentEvent::FileWritten { path } if path == &expected)),
+        message_text(&after).contains("wrote the file myself"),
         "{after:#?}"
     );
     assert!(
@@ -384,11 +383,6 @@ fn permission_cancelled_writes_nothing() {
     let after = h.collect_until(|e| matches!(e, AgentEvent::PromptFinished { .. }));
 
     assert_eq!(stop_reason(&after), "cancelled");
-    assert!(
-        !after
-            .iter()
-            .any(|e| matches!(e, AgentEvent::FileWritten { .. }))
-    );
     assert!(!h.cwd.join("TEMPA_MOCK.md").exists());
 }
 
@@ -411,53 +405,180 @@ fn permission_rejected_writes_nothing_and_ends_the_turn_normally() {
     assert!(!h.cwd.join("TEMPA_MOCK.md").exists());
 }
 
+/// An agent may offer its permission modes only as a config option.
+#[cfg(unix)]
 #[test]
-fn write_outside_the_workspace_is_rejected() {
+fn modes_offered_as_a_config_option_are_read_and_switched_there() {
+    let option = |current: &str| {
+        serde_json::json!([{"id": "approval", "category": "mode", "type": "select",
+            "name": "Mode", "currentValue": current,
+            "options": [{"value": "yolo", "name": "YOLO"}, {"value": "ask", "name": "Ask"}]}])
+    };
+    let answer = |id: u32, result: serde_json::Value| serde_json::json!({"jsonrpc": "2.0", "id": id, "result": result});
+    let script = format!(
+        "read -r a; echo '{}'; read -r a; echo '{}'; read -r a; \
+         case $a in *set_config_option*'\"approval\"'*) echo '{}';; esac; cat >/dev/null",
+        answer(1, serde_json::json!({"protocolVersion": 1})),
+        answer(
+            2,
+            serde_json::json!({"sessionId": "s", "configOptions": option("yolo")})
+        ),
+        answer(3, serde_json::json!({"configOptions": option("ask")})),
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let (conn, events) = AgentConnection::spawn(
+        tempa_acp::AgentLaunch {
+            program: "/bin/sh".into(),
+            args: vec!["-c".into(), script],
+            ..Default::default()
+        },
+        dir.path().into(),
+        ClientOptions::default(),
+    )
+    .unwrap();
+    let next = |wanted: fn(&AgentEvent) -> bool| loop {
+        let event = events.recv_blocking().unwrap();
+        if wanted(&event) {
+            break event;
+        }
+    };
+    conn.new_session(dir.path().into()).unwrap();
+    let AgentEvent::SessionConfig { config, .. } =
+        next(|e| matches!(e, AgentEvent::SessionConfig { .. }))
+    else {
+        unreachable!()
+    };
+    assert_eq!(config.current_mode_id.as_deref(), Some("yolo"));
+    assert_eq!(config.available_modes.len(), 2);
+    conn.set_mode("s", "ask").unwrap();
+    let AgentEvent::ModeUpdated { mode_id, .. } =
+        next(|e| matches!(e, AgentEvent::ModeUpdated { .. }))
+    else {
+        unreachable!()
+    };
+    assert_eq!(mode_id, "ask");
+    conn.shutdown();
+}
+
+#[cfg(unix)]
+#[test]
+fn modes_first_offered_after_the_session_started_are_switched_there() {
+    let option = |current: &str| {
+        serde_json::json!([{"id": "approval", "category": "mode", "type": "select",
+            "name": "Mode", "currentValue": current,
+            "options": [{"value": "yolo", "name": "YOLO"}, {"value": "ask", "name": "Ask"}]}])
+    };
+    let answer = |id: u32, result: serde_json::Value| serde_json::json!({"jsonrpc": "2.0", "id": id, "result": result});
+    let update = serde_json::json!({"jsonrpc": "2.0", "method": "session/update", "params": {
+        "sessionId": "s",
+        "update": {"sessionUpdate": "config_option_update", "configOptions": option("yolo")}}});
+    let script = format!(
+        "read -r a; echo '{}'; read -r a; echo '{}'; echo '{update}'; read -r a; \
+         case $a in *set_config_option*'\"approval\"'*) echo '{}';; esac; cat >/dev/null",
+        answer(1, serde_json::json!({"protocolVersion": 1})),
+        answer(2, serde_json::json!({"sessionId": "s"})),
+        answer(3, serde_json::json!({"configOptions": option("ask")})),
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let (conn, events) = AgentConnection::spawn(
+        tempa_acp::AgentLaunch {
+            program: "/bin/sh".into(),
+            args: vec!["-c".into(), script],
+            ..Default::default()
+        },
+        dir.path().into(),
+        ClientOptions::default(),
+    )
+    .unwrap();
+    let mode = || loop {
+        if let AgentEvent::ModeUpdated { mode_id, .. } = events.recv_blocking().unwrap() {
+            break mode_id;
+        }
+    };
+    conn.new_session(dir.path().into()).unwrap();
+    assert_eq!(mode(), "yolo");
+    conn.set_mode("s", "ask").unwrap();
+    assert_eq!(mode(), "ask");
+    conn.shutdown();
+}
+
+/// An agent that answers success and stays where it was has not switched.
+#[cfg(unix)]
+#[test]
+fn a_mode_option_the_answer_does_not_show_is_not_confirmed() {
+    let option = |current: &str| {
+        serde_json::json!([{"id": "approval", "category": "mode", "type": "select",
+            "name": "Mode", "currentValue": current,
+            "options": [{"value": "yolo", "name": "YOLO"}, {"value": "ask", "name": "Ask"}]}])
+    };
+    let answer = |id: u32, result: serde_json::Value| serde_json::json!({"jsonrpc": "2.0", "id": id, "result": result});
+    // It says it is still in `yolo`, and then says nothing about the mode.
+    let script = format!(
+        "read -r a; echo '{}'; read -r a; echo '{}'; read -r a; echo '{}'; read -r a; echo '{}'; \
+         cat >/dev/null",
+        answer(1, serde_json::json!({"protocolVersion": 1})),
+        answer(
+            2,
+            serde_json::json!({"sessionId": "s", "configOptions": option("yolo")})
+        ),
+        answer(3, serde_json::json!({"configOptions": option("yolo")})),
+        answer(4, serde_json::json!({})),
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let (conn, events) = AgentConnection::spawn(
+        tempa_acp::AgentLaunch {
+            program: "/bin/sh".into(),
+            args: vec!["-c".into(), script],
+            ..Default::default()
+        },
+        dir.path().into(),
+        ClientOptions::default(),
+    )
+    .unwrap();
+    conn.new_session(dir.path().into()).unwrap();
+    let next = || {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        loop {
+            match events.try_recv() {
+                Ok(event) => break event,
+                Err(_) => assert!(std::time::Instant::now() < deadline, "nothing more came"),
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+    };
+    // The modes said until the switch is reported failed.
+    let until_error = || {
+        let mut modes = Vec::new();
+        loop {
+            match next() {
+                AgentEvent::ModeUpdated { mode_id, .. } => modes.push(mode_id),
+                AgentEvent::Error { message } => {
+                    assert!(message.starts_with("session/set_mode failed"), "{message}");
+                    break modes;
+                }
+                _ => {}
+            }
+        }
+    };
+    while !matches!(next(), AgentEvent::SessionStarted { .. }) {}
+    conn.set_mode("s", "ask").unwrap();
+    assert_eq!(until_error(), ["yolo"]);
+    conn.set_mode("s", "ask").unwrap();
+    assert_eq!(until_error(), Vec::<String>::new());
+    conn.shutdown();
+}
+
+#[test]
+fn a_client_file_write_is_never_done() {
     let mut h = Harness::start();
     let session = h.new_session_after_init();
     let events = h.run_prompt(&session, "try to write outside");
 
     let escaped = h.cwd.parent().unwrap().join("TEMPA_ESCAPE.md");
     assert!(!escaped.exists(), "file escaped the workspace");
-    assert!(
-        !events
-            .iter()
-            .any(|e| matches!(e, AgentEvent::FileWritten { .. }))
-    );
-    assert!(
-        events.iter().any(|e| matches!(e, AgentEvent::Error { message } if message.contains("outside the workspace"))),
-        "{events:#?}"
-    );
     // The agent saw the JSON-RPC error and reported it in its reply.
     assert!(message_text(&events).contains("refused my write outside the workspace"));
     assert_eq!(stop_reason(&events), "end_turn");
-}
-
-#[test]
-fn file_write_is_refused_when_the_client_does_not_allow_it() {
-    let options = ClientOptions {
-        allow_fs_write: false,
-        ..ClientOptions::default()
-    };
-    let mut h = Harness::start_with(&[], options);
-    let session = h.new_session_after_init();
-    h.conn.prompt(&session, "edit it").unwrap();
-    let before = h.collect_until(is_permission_request);
-    h.conn
-        .respond_permission(
-            &permission_id(before.last().unwrap()),
-            PermissionDecision::Selected("allow".into()),
-        )
-        .unwrap();
-    let after = h.collect_until(|e| matches!(e, AgentEvent::PromptFinished { .. }));
-
-    assert!(message_text(&after).contains("cannot write files"));
-    assert!(
-        !after
-            .iter()
-            .any(|e| matches!(e, AgentEvent::FileWritten { .. }))
-    );
-    assert!(!h.cwd.join("TEMPA_MOCK.md").exists());
 }
 
 #[test]
@@ -473,6 +594,108 @@ fn cancel_mid_prompt_finishes_with_cancelled() {
     assert!(
         !rest.iter().any(|e| matches!(e, AgentEvent::Usage { .. })),
         "the script must stop before its last step: {rest:#?}"
+    );
+}
+
+/// An agent may go on after Stop: what it asks then is cancelled unseen, and
+/// the next prompt is asked about as before.
+#[test]
+fn a_request_that_arrives_after_cancel_is_cancelled() {
+    let mut h = Harness::start_with(
+        &[],
+        ClientOptions {
+            allow_fs_read: true,
+            ..ClientOptions::default()
+        },
+    );
+    std::fs::write(h.cwd.join("kept.txt"), "secret").unwrap();
+    let session = h.new_session_after_init();
+    h.conn.prompt(&session, "stubborn").unwrap();
+    h.collect_until(|e| matches!(e, AgentEvent::MessageChunk { text, .. } if text == "waiting. "));
+    h.conn.cancel(&session).unwrap();
+    // An answer the test never gives would end this in a time-out.
+    let rest = h.collect_until(|e| matches!(e, AgentEvent::PromptFinished { .. }));
+    assert!(!rest.iter().any(is_permission_request), "{rest:#?}");
+    assert_eq!(
+        message_text(&rest),
+        r#"asked: "cancelled"; read: "the user stopped this turn""#
+    );
+
+    h.conn.prompt(&session, "edit it").unwrap();
+    h.collect_until(is_permission_request);
+}
+
+/// The modes may come before the answer that starts the session: they are kept
+/// with it, and switched the way they were offered.
+#[test]
+fn modes_announced_before_the_session_answer_are_kept() {
+    for (kind, load) in [
+        ("models", false),
+        ("bare", false),
+        ("models", true),
+        ("bare", true),
+    ] {
+        let mut h = Harness::start_with(
+            &[
+                ("TEMPA_MOCK_EARLY_MODE", kind),
+                ("TEMPA_MOCK_RESTORE", "load"),
+            ],
+            ClientOptions::default(),
+        );
+        assert!(matches!(h.next_event(), AgentEvent::Initialized { .. }));
+        let session = if load {
+            h.conn
+                .load_session("mock-session-past-1", h.cwd.clone())
+                .unwrap();
+            "mock-session-past-1".to_owned()
+        } else {
+            h.conn.new_session(h.cwd.clone()).unwrap();
+            "mock-session-1".to_owned()
+        };
+        let mut events = h.collect_until(|e| matches!(e, AgentEvent::SessionStarted { .. }));
+        // `session/load` replays a mode of its own first.
+        events.retain(|e| !matches!(e, AgentEvent::ModeUpdated { .. }));
+        let [AgentEvent::SessionConfig { config, .. }, _] = events.as_slice() else {
+            panic!("{kind} {load}: {events:#?}");
+        };
+        assert_eq!(config.current_mode_id.as_deref(), Some("yolo"), "{kind}");
+        assert_eq!(config.available_modes.len(), 2, "{kind}");
+
+        h.conn.set_mode(&session, "default").unwrap();
+        let answer = h.collect_until(|e| {
+            matches!(e, AgentEvent::ModeUpdated { .. } | AgentEvent::Error { .. })
+        });
+        assert!(
+            matches!(answer.last(), Some(AgentEvent::ModeUpdated { mode_id, .. }) if mode_id == "default"),
+            "{kind} {load}: {answer:#?}"
+        );
+    }
+}
+
+/// What came before a refused restore says nothing about the next one.
+#[test]
+fn modes_of_a_refused_restore_are_forgotten() {
+    let mut h = Harness::start_with(
+        &[
+            ("TEMPA_MOCK_EARLY_MODE", "refused"),
+            ("TEMPA_MOCK_RESTORE", "both"),
+        ],
+        ClientOptions::default(),
+    );
+    assert!(matches!(h.next_event(), AgentEvent::Initialized { .. }));
+    let how = h
+        .conn
+        .restore_session("mock-session-noresume", h.cwd.clone(), &[], RESTORE_TIMEOUT)
+        .unwrap();
+    assert_eq!(how, SessionRestore::Loaded);
+    let events = h.collect_until(|e| matches!(e, AgentEvent::SessionStarted { .. }));
+    let config = events.iter().find_map(|e| match e {
+        AgentEvent::SessionConfig { config, .. } => Some(config),
+        _ => None,
+    });
+    assert!(
+        config.is_some_and(|c| c.available_modes.is_empty()),
+        "{events:#?}"
     );
 }
 

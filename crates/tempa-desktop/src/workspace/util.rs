@@ -102,32 +102,6 @@ pub(super) fn in_plan_mode(config: &SessionConfig) -> bool {
     })
 }
 
-/// The option id to pick for a permission request the runtime mode answers on
-/// its own, or `None` when the user must decide.
-///
-/// Only selects `AllowOnce` so a temporary runtime mode never grants a lasting
-/// `AllowAlways` inside the agent, and never falls back to an unknown option.
-/// `AutoAcceptEdits` only approves verified `ToolKind::Edit` calls, never by
-/// substring-matching untrusted title text.
-pub(super) fn auto_permission(
-    mode: RuntimeMode,
-    tool_kind: Option<ToolKind>,
-    options: &[PermissionOption],
-) -> Option<String> {
-    let approve = match mode {
-        RuntimeMode::ApprovalRequired => false,
-        RuntimeMode::Auto | RuntimeMode::FullAccess => true,
-        RuntimeMode::AutoAcceptEdits => tool_kind == Some(ToolKind::Edit),
-    };
-    if !approve {
-        return None;
-    }
-    options
-        .iter()
-        .find(|option| option.kind == PermissionKind::AllowOnce)
-        .map(|option| option.id.clone())
-}
-
 /// The answer a permission rule gives: its `AllowOnce` or `RejectOnce` option,
 /// so a rule never grants or refuses for good inside the agent. A deny rule
 /// with no reject option cancels the request instead; an allow rule with no
@@ -144,39 +118,6 @@ pub(super) fn rule_decision(
         Some(option) => Some(PermissionDecision::Selected(option.id.clone())),
         None if action == RuleAction::Deny => Some(PermissionDecision::Cancelled),
         None => None,
-    }
-}
-
-/// The agent's session mode that best matches the two selectors, if it has one.
-/// shortcut: matches mode ids and names by keyword, since ACP defines no standard ids.
-pub(super) fn acp_mode_for(
-    runtime: RuntimeMode,
-    interaction: InteractionMode,
-    config: &SessionConfig,
-) -> Option<String> {
-    let find = |words: &[&str]| {
-        config
-            .available_modes
-            .iter()
-            .find(|mode| {
-                let id = mode.id.to_lowercase();
-                let name = mode.name.to_lowercase();
-                words
-                    .iter()
-                    .any(|word| id.contains(word) || name.contains(word))
-            })
-            .map(|mode| mode.id.clone())
-    };
-    if interaction == InteractionMode::Plan
-        && let Some(mode) = find(&["plan"])
-    {
-        return Some(mode);
-    }
-    match runtime {
-        RuntimeMode::FullAccess => find(&["bypass", "full", "yolo"]),
-        RuntimeMode::AutoAcceptEdits => find(&["accept", "edit"]),
-        RuntimeMode::Auto => find(&["auto"]),
-        RuntimeMode::ApprovalRequired => find(&["default", "ask", "approval"]),
     }
 }
 
@@ -672,7 +613,7 @@ pub(super) fn age(now: i64, then: i64) -> String {
 }
 
 /// The last two components of `path`, enough to tell worktrees apart.
-pub(super) fn short_path(path: &std::path::Path) -> String {
+pub(crate) fn short_path(path: &std::path::Path) -> String {
     let parts: Vec<_> = path
         .components()
         .rev()
@@ -1202,53 +1143,6 @@ mod tests {
     }
 
     #[test]
-    fn runtime_mode_decides_which_permissions_answer_themselves() {
-        let options = permission_options();
-        assert_eq!(
-            auto_permission(
-                RuntimeMode::ApprovalRequired,
-                Some(ToolKind::Edit),
-                &options
-            ),
-            None
-        );
-        assert_eq!(
-            auto_permission(RuntimeMode::FullAccess, Some(ToolKind::Execute), &options).as_deref(),
-            Some("yes")
-        );
-        assert_eq!(
-            auto_permission(RuntimeMode::Auto, Some(ToolKind::Execute), &options).as_deref(),
-            Some("yes")
-        );
-        assert_eq!(
-            auto_permission(RuntimeMode::AutoAcceptEdits, Some(ToolKind::Edit), &options)
-                .as_deref(),
-            Some("yes")
-        );
-        assert_eq!(
-            auto_permission(
-                RuntimeMode::AutoAcceptEdits,
-                Some(ToolKind::Execute),
-                &options
-            ),
-            None
-        );
-        assert_eq!(
-            auto_permission(RuntimeMode::AutoAcceptEdits, None, &options),
-            None
-        );
-        // Never auto-selects reject or AllowAlways when AllowOnce is absent.
-        assert_eq!(
-            auto_permission(RuntimeMode::FullAccess, Some(ToolKind::Edit), &options[..1]),
-            None
-        );
-        assert_eq!(
-            auto_permission(RuntimeMode::FullAccess, Some(ToolKind::Edit), &[]),
-            None
-        );
-    }
-
-    #[test]
     fn plan_prefix_is_added_once() {
         let once = with_plan_prefix("fix it", InteractionMode::Plan);
         assert!(once.starts_with(PLAN_PREFIX));
@@ -1280,43 +1174,6 @@ mod tests {
         for text in ["run /deploy", "\u{200b}hello"] {
             assert_eq!(as_plain_message(false, text.into()), text);
         }
-    }
-
-    #[test]
-    fn modes_map_to_agent_modes_by_keyword() {
-        use tempa_acp::ModeOption;
-        let mode = |id: &str| ModeOption {
-            id: id.into(),
-            name: id.into(),
-            description: None,
-        };
-        let config = SessionConfig {
-            available_modes: vec![
-                mode("default"),
-                mode("acceptEdits"),
-                mode("plan"),
-                mode("bypassPermissions"),
-            ],
-            ..SessionConfig::default()
-        };
-        let pick = |runtime, interaction| acp_mode_for(runtime, interaction, &config);
-        assert_eq!(
-            pick(RuntimeMode::FullAccess, InteractionMode::Default).as_deref(),
-            Some("bypassPermissions")
-        );
-        assert_eq!(
-            pick(RuntimeMode::AutoAcceptEdits, InteractionMode::Default).as_deref(),
-            Some("acceptEdits")
-        );
-        assert_eq!(
-            pick(RuntimeMode::FullAccess, InteractionMode::Plan).as_deref(),
-            Some("plan")
-        );
-        assert_eq!(
-            pick(RuntimeMode::ApprovalRequired, InteractionMode::Default).as_deref(),
-            Some("default")
-        );
-        assert_eq!(pick(RuntimeMode::Auto, InteractionMode::Default), None);
     }
 
     #[test]

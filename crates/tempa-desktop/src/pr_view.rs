@@ -8,20 +8,28 @@
 
 mod actions;
 mod checks;
+mod code;
 mod comments;
 mod composer;
 mod confirm;
 mod create;
+mod drafts;
 mod header;
 mod list;
+mod pickers;
+mod review;
 mod summary;
 #[cfg(test)]
 mod tests;
+mod timeline;
+mod writing;
 
 use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::rc::Rc;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use gpui_kit::component::{
@@ -37,7 +45,7 @@ use gpui_kit::{
     SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window, canvas,
     div, point, prelude::FluentBuilder as _, px,
 };
-use tempa_engine::{Engine, PrRef};
+use tempa_engine::{Engine, PrDrafts, PrRef};
 use tempa_git::{
     IssueInfo, MergeMethod, Mergeability, PrAction, PrActivity, PrDetail, PrHost, PrState,
     PrimaryControl, PullRequestInfo, RepoId, primary_control,
@@ -46,6 +54,7 @@ use time::OffsetDateTime;
 
 use crate::review_view::{ANOTHER_GIT_STEP, git_busy, release_git};
 use crate::theme;
+use crate::writer::{Writer, confirm_replace};
 use confirm::{ARMED_FOR, Confirm, ConfirmKey};
 
 /// How long after an unknown merge state the pull request is read again, and how often at most.
@@ -117,11 +126,25 @@ struct Loaded {
     pick: Option<MergeMethod>,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum DetailTab {
+    #[default]
+    Summary,
+    Timeline,
+    Code,
+}
+
 /// What the reader did to the pull request on screen; another one starts afresh.
 #[derive(Default)]
 struct Reading {
     menu_open: bool,
     composer_open: bool,
+    /// The comment box shows the review form.
+    review_mode: bool,
+    tab: DetailTab,
+    timeline_oldest: bool,
+    /// Timeline events asked for beyond the first ones.
+    timeline_more: usize,
     description_closed: bool,
     checks_open: bool,
     comments_closed: bool,
@@ -181,6 +204,12 @@ pub struct PrView {
     /// What the reader picked here; a load that read the preference earlier must not undo it.
     picked: Option<(RepoId, MergeMethod)>,
     composers: HashMap<u64, Entity<TextareaState>>,
+    /// Drafts and sends of the pull requests shown here, shared with other views of them.
+    shared: HashMap<u64, (Entity<drafts::Shared>, [Subscription; 2])>,
+    code: code::Code,
+    /// The boxes open on diff lines.
+    line_boxes: HashMap<u64, code::LineBox>,
+    picker: Option<pickers::Picker>,
     /// Open editors by pull request and field: `true` is the title.
     editors: HashMap<(u64, bool), Editor>,
     /// Parsed Markdown by what it belongs to.
@@ -208,6 +237,10 @@ pub struct PrView {
     form_open: bool,
     title_input: Entity<InputState>,
     body_input: Entity<TextareaState>,
+    /// Writes the form's text; `None` while that is off.
+    writer: Option<Writer>,
+    /// Stops the text "Generate" is writing.
+    generating: Option<Arc<AtomicBool>>,
     draft: bool,
     creating: bool,
     /// Outcome of the last action: `(about which PR, is_error, text)`.
@@ -247,11 +280,6 @@ fn error_text(error: tempa_git::Error) -> String {
     }
 }
 
-/// Whether the host was given no time to answer, so it may have done what was asked.
-fn timed_out(error: &tempa_git::Error) -> bool {
-    matches!(error, tempa_git::Error::Io(io) if io.kind() == std::io::ErrorKind::TimedOut)
-}
-
 /// `5m ago` for an RFC 3339 time, or nothing when it cannot be read.
 fn age(at: &str) -> String {
     let format = &time::format_description::well_known::Rfc3339;
@@ -267,15 +295,9 @@ fn age(at: &str) -> String {
     }
 }
 
-/// Opens a link from pull request text. Only web and mail addresses leave the app.
+/// Opens an address the forge gave. Only web and mail addresses leave the app.
 fn open_link(url: &str, cx: &mut App) {
-    let lower = url.to_ascii_lowercase();
-    if ["https://", "http://", "mailto:"]
-        .iter()
-        .any(|scheme| lower.starts_with(scheme))
-    {
-        cx.open_url(url);
-    }
+    let _ = crate::links::open_url(url, cx);
 }
 
 /// Only GitHub and GitLab have CLI support in `tempa-git`.
@@ -375,6 +397,10 @@ impl PrView {
             merge_pick: None,
             picked: None,
             composers: HashMap::new(),
+            shared: HashMap::new(),
+            code: code::Code::new(cx),
+            line_boxes: HashMap::new(),
+            picker: None,
             editors: HashMap::new(),
             markdown: HashMap::new(),
             scroll: ScrollHandle::new(),
@@ -393,6 +419,8 @@ impl PrView {
             form_open: false,
             title_input,
             body_input,
+            writer: None,
+            generating: None,
             draft: false,
             creating: false,
             status: None,
@@ -458,9 +486,15 @@ impl PrView {
     /// Whether dropping this view would lose something the user typed or a step it runs.
     pub(crate) fn holds_state(&self, cx: &App) -> bool {
         self.creating
+            || self.generating.is_some()
             || self.pending.is_some()
             || self.checking_out.is_some()
             || !self.editors.is_empty()
+            || !self.line_boxes.is_empty()
+            || self
+                .shared
+                .values()
+                .any(|(shared, _)| shared.read(cx).sending.is_some())
             // An error nobody has seen yet.
             || matches!(self.status, Some((_, true, _)))
             || self
@@ -471,10 +505,18 @@ impl PrView {
             || !self.body_input.read(cx).value().is_empty()
     }
 
-    /// Whether something the user typed has not reached the host.
-    pub(crate) fn has_typed_text(&self, cx: &App) -> bool {
+    /// Whether something the user typed would be lost with the window. Saved drafts stay.
+    pub(crate) fn has_unsaved_text(&self, cx: &App) -> bool {
         let typed = |input: &Entity<TextareaState>| !input.read(cx).value().trim().is_empty();
-        self.composers.values().any(typed)
+        // A comment box of a pull request that was read is one of its saved drafts.
+        self.composers
+            .iter()
+            .any(|(number, input)| !self.shared.contains_key(number) && typed(input))
+            || self.line_boxes.values().any(|open| typed(&open.input))
+            || self
+                .shared
+                .values()
+                .any(|(shared, _)| shared.read(cx).has_unsaved_text())
             || typed(&self.body_input)
             || !self.title_input.read(cx).value().trim().is_empty()
             || self
@@ -598,6 +640,8 @@ impl PrView {
         self.reading = Reading::default();
         self.scroll = ScrollHandle::new();
         self.markdown.clear();
+        self.code.reset();
+        self.picker = None;
         self.activity = Load::Loading;
         self.activity_at = None;
         self.activity_revision += 1;
@@ -696,8 +740,10 @@ impl PrView {
         if matches!(&self.detail, Load::Ready(old) if *old != detail) {
             self.settle(cx);
         }
+        self.ensure_shared(&detail.repository, number, cx);
         self.detail = Load::Ready(detail);
         self.refresh_error = None;
+        self.check_drafts(cx);
         if !same || changed || old || std::mem::take(&mut self.force_activity) {
             self.load_activity(cx);
         }
@@ -708,6 +754,27 @@ impl PrView {
                 let _ = this.update(cx, |this, cx| this.load(cx));
             });
         }
+    }
+
+    /// Takes the drafts of pull request `number` and listens to them.
+    fn ensure_shared(&mut self, repository: &RepoId, number: u64, cx: &mut Context<Self>) {
+        if self.shared.contains_key(&number) {
+            return;
+        }
+        let key = PrDrafts::key(repository, number);
+        let shared = drafts::shared(&key, &self.engine, cx);
+        let changed = cx.observe(&shared, |_, _, cx| cx.notify());
+        let submit = cx.subscribe(&shared, move |this, shared, event: &drafts::Submit, cx| {
+            if drafts::key_held(cx) || shared.read(cx).owner != Some(cx.entity_id()) {
+                return;
+            }
+            match &event.0 {
+                drafts::Field::Comment => this.post(number, None, cx),
+                drafts::Field::Summary => this.press_submit(number, cx),
+                drafts::Field::Reply(thread) => this.submit_reply(number, thread.clone(), cx),
+            }
+        });
+        self.shared.insert(number, (shared, [changed, submit]));
     }
 
     /// Reads the conversation after the detail, so that the header never waits for it.
@@ -751,8 +818,13 @@ impl PrView {
         cx.notify();
     }
 
-    fn busy(&self) -> bool {
-        self.pending.is_some() || self.checking_out.is_some() || self.creating
+    fn busy(&self, cx: &App) -> bool {
+        self.pending.is_some()
+            || self.checking_out.is_some()
+            || self.creating
+            || self
+                .shown_number()
+                .is_some_and(|number| self.sending(number, cx).is_some())
     }
 
     fn run(&mut self, action: PrAction, cx: &mut Context<Self>) {
@@ -765,15 +837,26 @@ impl PrView {
         let (Load::Ready(detail), Some(first)) = (&self.detail, actions.first()) else {
             return;
         };
-        if self.busy() {
+        if self.busy(cx) {
             return;
         }
         let (repository, number) = (detail.repository.clone(), detail.info.number);
         self.pending = Some((number, first.clone()));
         self.status = None;
         self.confirm.disarm();
+        // What is typed is shared by every view of the pull request.
+        let typed = matches!(first, PrAction::Comment(_))
+            .then(|| self.shared.get(&number).map(|(shared, _)| shared.clone()))
+            .flatten();
+        if let Some(shared) = &typed {
+            shared.update(cx, |shared, cx| {
+                shared.sending = Some(drafts::Sending::Comment);
+                cx.notify();
+            });
+        }
+        let comment = typed.is_some();
         let dir = self.worktree.clone();
-        self._action_task = cx.spawn(async move |this, cx| {
+        let task = cx.spawn(async move |this, cx| {
             let (done, failed) = cx
                 .background_spawn(async move {
                     let mut done = Vec::new();
@@ -786,8 +869,25 @@ impl PrView {
                     (done, None)
                 })
                 .await;
+            if let Some(shared) = &typed {
+                shared.update(cx, |shared, cx| {
+                    shared.sending = None;
+                    for action in &done {
+                        if let PrAction::Comment(sent) = action {
+                            shared.clear_sent(drafts::Field::Comment, sent, cx);
+                        }
+                    }
+                    cx.notify();
+                });
+            }
             let _ = this.update(cx, |this, cx| this.finish(number, done, failed, cx));
         });
+        // A comment is cleared even when this view is gone.
+        if comment {
+            task.detach();
+        } else {
+            self._action_task = task;
+        }
         cx.notify();
     }
 
@@ -804,11 +904,16 @@ impl PrView {
             match action {
                 // Only what was sent is cleared.
                 PrAction::Comment(sent) => {
+                    // The shared box may already be empty, and then this one says nothing new.
                     if self
                         .composers
                         .get(&number)
                         .is_some_and(|input| input.read(cx).value().trim() == sent)
                     {
+                        if let Some((shared, _)) = self.shared.get(&number) {
+                            shared
+                                .update(cx, |shared, cx| shared.forget(drafts::Field::Comment, cx));
+                        }
                         // A new, empty box is made on the next frame.
                         self.composers.remove(&number);
                         if self.shown_number() == Some(number) {
@@ -829,20 +934,20 @@ impl PrView {
             }
         }
         if let Some((action, error)) = failed {
-            // The host may have taken it before the time ran out. It is never sent again here.
-            let unsure = timed_out(&error);
+            // The host may have taken it all the same. It is never sent again here.
+            let unsure = error.unsure();
             let error = error_text(error);
             let text = match action {
-                PrAction::Comment(_) if unsure => "The request timed out, so the comment may \
-                     have been posted. Check the conversation before you post it again."
+                PrAction::Comment(_) if unsure => "The host gave no clear answer, so the comment \
+                     may have been posted. Check the conversation before you post it again."
                     .to_string(),
-                PrAction::Approve { .. } if unsure => "The request timed out, so the review may \
-                     have been submitted. Check it before you approve again."
+                PrAction::Approve { .. } if unsure => "The host gave no clear answer, so the \
+                     review may have been submitted. Check it before you approve again."
                     .to_string(),
-                PrAction::Merge { .. } if unsure => "The request timed out, so the pull request \
-                     may have been merged. Check its state before you merge again."
+                PrAction::Merge { .. } if unsure => "The host gave no clear answer, so the pull \
+                     request may have been merged. Check its state before you merge again."
                     .to_string(),
-                PrAction::EnableAutoMerge { .. } if unsure => "The request timed out, so \
+                PrAction::EnableAutoMerge { .. } if unsure => "The host gave no clear answer, so \
                      auto-merge may be on. Check it before you turn it on again."
                     .to_string(),
                 PrAction::Merge { .. } | PrAction::EnableAutoMerge { .. } => format!(
@@ -852,6 +957,10 @@ impl PrView {
                 ),
                 PrAction::Comment(_) => format!("Could not post the comment. {error}"),
                 PrAction::Approve { .. } => format!("The review could not be submitted. {error}"),
+                _ if unsure => format!(
+                    "The host gave no clear answer, so this may have been done. Check before you \
+                     try again. {error}"
+                ),
                 _ => error,
             };
             note = Some((true, text));
@@ -952,7 +1061,7 @@ impl PrView {
     }
 
     fn checkout(&mut self, number: u64, cx: &mut Context<Self>) {
-        if self.busy() {
+        if self.busy(cx) {
             return;
         }
         let busy = git_busy(cx);
@@ -1006,13 +1115,24 @@ impl PrView {
             .or_insert_with(|| cx.new(|cx| TextViewState::markdown(text, cx)))
             .clone();
         state.update(cx, |state, cx| state.set_text(text, cx));
+        let this = cx.weak_entity();
         crate::workspace::assistant_markdown(&state, cx)
-            .on_link_click(|url, _, _, cx| open_link(url, cx))
+            .on_link_click(move |url, _, _, cx| {
+                if let Err(reason) = crate::links::open_url(url, cx) {
+                    let _ = this.update(cx, |this, cx| {
+                        this.status = Some((None, true, reason.into()));
+                        cx.notify();
+                    });
+                }
+            })
             .into_any_element()
     }
 
     /// The line under the header: the last action's outcome, a failed refresh and shipping.
     fn render_notes(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let ask = self
+            .shown_number()
+            .and_then(|number| self.interrupted_note(number, "pr-sent", cx));
         let palette = theme::palette(cx);
         let line = || {
             div()
@@ -1071,12 +1191,16 @@ impl PrView {
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     this.seen_head = Some((number, head.clone()));
                                     this.confirm.disarm();
+                                    this.check_drafts(cx);
                                     cx.notify();
                                 })),
                         ),
                     )
                     .into_any_element(),
             );
+        }
+        if let Some(ask) = ask {
+            notes.push(line().child(ask).into_any_element());
         }
         if let Some((about, is_error, text)) = self.status.clone()
             && about.is_none_or(|number| self.shown_number().is_none_or(|shown| shown == number))
@@ -1163,21 +1287,30 @@ impl PrView {
             .child(measure);
         if let Load::Ready(detail) = &self.detail {
             let detail = detail.clone();
-            self.fold();
-            let body = self.render_summary(&detail, cx);
+            let body = if self.reading.tab == DetailTab::Code {
+                // The diff scrolls itself.
+                self.render_code(&detail, cx)
+            } else {
+                self.fold();
+                let body = if self.reading.tab == DetailTab::Timeline {
+                    self.render_timeline(&detail, cx)
+                } else {
+                    self.render_summary(&detail, cx)
+                };
+                div()
+                    .id("pr-body")
+                    .flex_1()
+                    .min_h_0()
+                    .track_scroll(&self.scroll)
+                    .overflow_y_scroll()
+                    .child(body)
+                    .into_any_element()
+            };
             return column
                 .child(self.render_header(&detail, window, cx))
                 .children(self.render_notes(cx))
                 .child(self.render_tab_bar(&detail, cx))
-                .child(
-                    div()
-                        .id("pr-body")
-                        .flex_1()
-                        .min_h_0()
-                        .track_scroll(&self.scroll)
-                        .overflow_y_scroll()
-                        .child(body),
-                )
+                .child(body)
                 .child(self.render_composer(&detail, window, cx))
                 .into_any_element();
         }
@@ -1198,6 +1331,7 @@ impl Render for PrView {
         };
         v_flex()
             .id("pr-view")
+            .capture_key_down(|event, _, cx| drafts::set_key_held(event.is_held, cx))
             .size_full()
             .min_w_0()
             .min_h_0()
