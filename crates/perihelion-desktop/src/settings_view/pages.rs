@@ -25,6 +25,7 @@ use perihelion_engine::{
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum SettingsTab {
     General,
+    Voice,
     Appearance,
     Chat,
     Diffs,
@@ -49,6 +50,7 @@ impl SettingsTab {
             None,
             &[
                 Self::General,
+                Self::Voice,
                 Self::Appearance,
                 Self::Chat,
                 Self::Diffs,
@@ -73,6 +75,7 @@ impl SettingsTab {
     pub(super) fn label(self) -> &'static str {
         match self {
             Self::General => "General",
+            Self::Voice => "Voice",
             Self::Appearance => "Appearance",
             Self::Chat => "Chat",
             Self::Diffs => "Diffs & pull requests",
@@ -94,6 +97,7 @@ impl SettingsTab {
     pub(super) fn icon(self) -> IconName {
         match self {
             Self::General => IconName::Settings2,
+            Self::Voice => IconName::Mic,
             Self::Appearance => IconName::Palette,
             Self::Chat => IconName::MessageSquareText,
             Self::Diffs => IconName::FileDiff,
@@ -117,6 +121,7 @@ impl SettingsView {
     pub(super) fn render_page(&self, tab: SettingsTab, cx: &mut Context<Self>) -> Sections {
         match tab {
             SettingsTab::General => self.general_page(cx),
+            SettingsTab::Voice => self.voice_page(cx),
             SettingsTab::Appearance => self.render_appearance_tab(cx),
             SettingsTab::Chat => self.chat_page(cx),
             SettingsTab::Diffs => self.diffs_page(cx),

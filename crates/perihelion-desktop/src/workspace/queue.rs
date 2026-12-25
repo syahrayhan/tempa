@@ -80,6 +80,10 @@ impl FollowUpQueue {
         self.items.iter()
     }
 
+    pub fn drafts(&self) -> impl Iterator<Item = (&ThreadId, &ComposerDraft)> {
+        self.iter().map(|item| (&item.thread_id, &item.draft))
+    }
+
     pub fn has(&self, thread_id: &ThreadId) -> bool {
         self.for_thread(thread_id).next().is_some()
     }
@@ -199,6 +203,9 @@ impl Workspace {
     /// The composer's Steer: stops the running turn and sends the composer's
     /// words as soon as it ends, ahead of anything already queued.
     pub(super) fn steer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.dictation_takes_send(dictation::SendAs::Steer, cx) {
+            return;
+        }
         let mut draft = self.current_draft(cx);
         draft.boxes.clear();
         if self.holding_send() || !self.check_reply_draft(&draft, cx) {

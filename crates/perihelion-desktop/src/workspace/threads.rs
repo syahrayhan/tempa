@@ -111,10 +111,7 @@ impl Workspace {
                         } else {
                             this.open_thread(&thread.id, window, cx);
                             this.fall_back(window, cx);
-                            let there =
-                                |entry: &ProjectEntry| entry.project.id == thread.project_id;
-                            if this.open.is_none() && !this.projects.iter().any(there) {
-                                // Its project was removed meanwhile.
+                            if this.open.is_none() {
                                 this.go_home(window, cx);
                             }
                             if !this.creating {
@@ -157,7 +154,13 @@ impl Workspace {
                         this.fall_back(window, cx);
                         // Words in a chat that is gone would be out of sight.
                         this.moving_draft = moving.filter(|id| this.listed(id).is_none());
-                        this.land_moving_draft(window, cx);
+                        // One try, so that it ends when none can be made.
+                        if this.open.is_none() && stand_in.is_none() {
+                            this.go_home(window, cx);
+                        }
+                        if !this.creating {
+                            this.land_moving_draft(window, cx);
+                        }
                         this.fail(context, error)
                     }
                 }
@@ -214,6 +217,7 @@ impl Workspace {
                 self.is_unsent(thread)
                     && Some(&thread.id) != open
                     && self.waiting_draft(&thread.id).is_none()
+                    && !self.dictates_in(&thread.id)
             })
             .max_by_key(|thread| thread.updated_at)
             .map(|thread| thread.id.clone())
