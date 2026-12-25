@@ -7,7 +7,6 @@ use gpui_kit::component::{
     ActiveTheme as _, Selectable as _, Sizable as _, StyledExt as _,
     button::ButtonVariants as _,
     h_flex,
-    input::Input,
     list::ListItem,
     resizable::{h_resizable, resizable_panel},
     spinner::Spinner,
@@ -19,7 +18,7 @@ use gpui_kit::{
     div, prelude::FluentBuilder as _, px,
 };
 use perihelion_engine::{PrListFilter, PrListState};
-use perihelion_git::{IssueState, ItemRef, PrHost, PullRequestInfo, RepoId, StackPlace};
+use perihelion_git::{ItemRef, PrHost, PullRequestInfo, RepoId, StackPlace};
 
 use super::{PrTarget, PrView, PrViewEvent, error_text, host_supported};
 use crate::motion::Button;
@@ -119,19 +118,10 @@ impl PrView {
         if tab == ListTab::Issues && !self.issues_loaded && !self.issues_loading {
             self.load_issues(cx);
         }
-        cx.notify();
-    }
-
-    fn show_issue_state(&mut self, state: IssueState, cx: &mut Context<Self>) {
-        if self.issue_state != state {
-            // Rows of the other state would stay under a failed read.
-            self.issues.clear();
-            self.tracked.issues.clear();
-            self.issues_error = None;
-            self.tracked.error = None;
+        if tab == ListTab::Issues {
+            self.load_issue_choices(cx);
         }
-        self.issue_state = state;
-        self.load_issues(cx);
+        cx.notify();
     }
 
     pub(super) fn load_issues(&mut self, cx: &mut Context<Self>) {
@@ -140,11 +130,12 @@ impl PrView {
         self.issues_loading = true;
         let dir = self.worktree.clone();
         let state = self.issue_state;
+        let filter = self.issue_filter.of.clone();
         let query = self.issue_search.read(cx).value().to_string();
         // Read apart, so a tracker that hangs holds back none of the repository's issues.
         if let Some(project) = self.tracked.project.clone() {
             self.tracked.loading = true;
-            let (engine, query) = (self.engine.clone(), query.clone());
+            let (engine, query, filter) = (self.engine.clone(), query.clone(), filter.clone());
             #[cfg(test)]
             let hold = self.tracked.hold;
             cx.spawn(async move |this, cx| {
@@ -154,7 +145,7 @@ impl PrView {
                         if hold {
                             std::future::pending::<()>().await;
                         }
-                        engine.tracker_issues(&project, state, &query, ISSUE_LIMIT)
+                        engine.tracker_issues(&project, state, &query, &filter, ISSUE_LIMIT)
                     })
                     .await;
                 let _ = this.update(cx, |this, cx| {
@@ -177,7 +168,7 @@ impl PrView {
         self._issues_task = cx.spawn(async move |this, cx| {
             let result = cx
                 .background_spawn(async move {
-                    perihelion_git::list_issues(&dir, state, &query, ISSUE_LIMIT)
+                    perihelion_git::list_issues(&dir, state, &query, &filter, ISSUE_LIMIT)
                         .map_err(error_text)
                 })
                 .await;
@@ -340,43 +331,6 @@ impl PrView {
                 ListTab::Issues => self.issue_filters(cx),
             })
             .child(div().flex_1().min_h_0().child(body))
-            .into_any_element()
-    }
-
-    fn issue_filters(&self, cx: &mut Context<Self>) -> AnyElement {
-        let states = [
-            ("issue-state-open", "Open", IssueState::Open),
-            ("issue-state-closed", "Closed", IssueState::Closed),
-            ("issue-state-all", "All", IssueState::All),
-        ];
-        v_flex()
-            .flex_none()
-            .px_3()
-            .py_2()
-            .gap_1p5()
-            .child(Input::new(&self.issue_search).id("issue-search"))
-            .child(
-                h_flex().child(
-                    Button::new("issue-new")
-                        .outline()
-                        .xsmall()
-                        .icon(IconName::Plus)
-                        .label("New issue")
-                        .accessibility_label("New issue")
-                        .on_click(
-                            cx.listener(|this, _, window, cx| this.open_new_issue(window, cx)),
-                        ),
-                ),
-            )
-            .child(h_flex().gap_1().children(states.map(|(id, label, state)| {
-                Button::new(id)
-                    .ghost()
-                    .xsmall()
-                    .label(label)
-                    .accessibility_label(format!("{label} issues"))
-                    .selected(self.issue_state == state)
-                    .on_click(cx.listener(move |this, _, _, cx| this.show_issue_state(state, cx)))
-            })))
             .into_any_element()
     }
 
@@ -705,6 +659,7 @@ mod tests {
     use super::*;
     use gpui_kit::TestAppContext;
     use perihelion_core::ProjectId;
+    use perihelion_git::IssueState;
 
     #[gpui_kit::test]
     fn the_repositorys_issues_do_not_wait_for_a_tracker(cx: &mut TestAppContext) {
@@ -733,7 +688,7 @@ mod tests {
                 labels: Vec::new(),
                 body: String::new(),
             }];
-            view.show_issue_state(IssueState::Closed, cx);
+            view.narrow_issues(cx, |view| view.issue_state = IssueState::Closed);
             assert!(view.issues.is_empty());
         });
     }

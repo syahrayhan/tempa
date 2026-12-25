@@ -219,7 +219,7 @@ pub(super) fn tools() -> Vec<Value> {
         tool(
             "list_issues",
             "List issues of this chat's repository and of the Linear teams or Jira projects of its \
-             project, newest first.",
+             project, most recently updated first.",
             json!({
                 "state": {"type": "string", "enum": ["open", "closed", "all"], "description": "Defaults to open."},
                 "query": {"type": "string", "maxLength": 200, "description": "Free text the tracker matches itself."},

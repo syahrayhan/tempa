@@ -1,7 +1,9 @@
 //! Linear's GraphQL API with a personal API key. A scope is a team key (`ENG`), an
 //! issue key its identifier (`ENG-123`), and a state one of the team's workflow states.
 
-use perihelion_git::{IssueChoices, IssueComment, IssueState, ItemRef, NewIssue, Person};
+use perihelion_git::{
+    Assignee, IssueChoices, IssueComment, IssueFilter, IssueState, ItemRef, NewIssue, Person,
+};
 use serde_json::{Value, json};
 
 use super::http::{Auth, Refused, request, send};
@@ -193,8 +195,23 @@ fn issue_from(account: &str, value: &Value) -> TrackerIssue {
     }
 }
 
-fn filter(teams: &[String], state: IssueState, query: &str) -> Value {
+fn filter(teams: &[String], state: IssueState, query: &str, more: &IssueFilter) -> Value {
     let mut filter = json!({ "team": { "key": { "in": teams } } });
+    match &more.assignee {
+        Some(Assignee::Me) => filter["assignee"] = json!({ "isMe": { "eq": true } }),
+        Some(Assignee::Named(name)) => {
+            filter["assignee"] = json!({ "displayName": { "eqIgnoreCase": name } });
+        }
+        None => {}
+    }
+    if !more.labels.is_empty() {
+        let all: Vec<Value> = more
+            .labels
+            .iter()
+            .map(|name| json!({ "labels": { "some": { "name": { "eqIgnoreCase": name } } } }))
+            .collect();
+        filter["and"] = json!(all);
+    }
     match state {
         IssueState::Open => filter["state"] = json!({ "type": { "nin": CLOSED } }),
         IssueState::Closed => filter["state"] = json!({ "type": { "in": CLOSED } }),
@@ -221,15 +238,21 @@ pub(super) fn list(
     teams: &[String],
     state: IssueState,
     query: &str,
+    more: &IssueFilter,
     limit: usize,
 ) -> Result<Vec<TrackerIssue>, String> {
+    let order = if more.newest {
+        "createdAt"
+    } else {
+        "updatedAt"
+    };
     let data = call(
         key,
         &format!(
             "query($first: Int!, $filter: IssueFilter!) {{ \
-             issues(first: $first, filter: $filter, orderBy: updatedAt) {{ nodes {{ {ISSUE} }} }} }}"
+             issues(first: $first, filter: $filter, orderBy: {order}) {{ nodes {{ {ISSUE} }} }} }}"
         ),
-        json!({ "first": limit.min(100), "filter": filter(teams, state, query) }),
+        json!({ "first": limit.min(100), "filter": filter(teams, state, query, more) }),
     )?;
     Ok(nodes(&data["issues"])
         .map(|value| issue_from(account, value))
@@ -397,11 +420,23 @@ mod tests {
 
     #[test]
     fn the_filter_names_the_teams_the_state_and_the_search() {
-        let open = filter(&["ENG".into()], IssueState::Open, "ENG-12");
+        let plain = IssueFilter::default();
+        let open = filter(&["ENG".into()], IssueState::Open, "ENG-12", &plain);
         assert_eq!(open["team"]["key"]["in"], json!(["ENG"]));
         assert_eq!(open["state"]["type"]["nin"], json!(CLOSED));
         assert_eq!(open["or"][2]["number"]["eq"], 12);
-        let all = filter(&["ENG".into()], IssueState::All, "");
+        let all = filter(&["ENG".into()], IssueState::All, "", &plain);
         assert!(all.get("state").is_none() && all.get("or").is_none());
+        let mine = IssueFilter {
+            assignee: Some(Assignee::Me),
+            labels: vec!["bug".into()],
+            newest: false,
+        };
+        let mine = filter(&["ENG".into()], IssueState::Open, "", &mine);
+        assert_eq!(mine["assignee"]["isMe"]["eq"], true);
+        assert_eq!(
+            mine["and"][0]["labels"]["some"]["name"]["eqIgnoreCase"],
+            "bug"
+        );
     }
 }

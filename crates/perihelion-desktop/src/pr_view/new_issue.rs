@@ -71,7 +71,7 @@ impl Form {
 }
 
 /// The repository of the page and the teams and projects its project reads.
-fn targets(
+pub(super) fn targets(
     engine: &perihelion_engine::Engine,
     dir: &std::path::Path,
     project: Option<&perihelion_core::ProjectId>,

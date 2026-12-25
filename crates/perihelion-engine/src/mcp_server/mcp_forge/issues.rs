@@ -5,7 +5,7 @@
 use std::path::Path;
 
 use perihelion_core::{ProjectId, ThreadId};
-use perihelion_git::{IssueAction, IssueState, NewIssue, RepoId};
+use perihelion_git::{IssueAction, IssueFilter, IssueState, NewIssue, RepoId};
 use serde_json::{Value, json};
 
 use super::{Args, answer, issue_number, origin, repository, shown};
@@ -108,10 +108,11 @@ fn list(
     };
     let query = args.text("query").unwrap_or_default();
     let limit = args.limit(30);
+    let filter = IssueFilter::default();
     let mut issues = Vec::new();
     let mut errors = Vec::new();
     if let Some((project, _)) = &tracked {
-        match engine.tracker_issues(project, state, &query, limit) {
+        match engine.tracker_issues(project, state, &query, &filter, limit) {
             Ok(found) => issues.extend(found.iter().map(|i| {
                 json!({"tracker": i.kind.name(), "key": i.key, "title": i.title, "url": i.url,
                        "state": i.state, "labels": i.labels})
@@ -122,7 +123,8 @@ fn list(
     // A chat without a forge remote has only the tracker; one without either says why.
     if tracked.is_none() || origin(engine, cwd, caller).is_ok() {
         let of_repository = repository(engine, cwd, caller).and_then(|(dir, repo)| {
-            perihelion_git::list_issues_in(&dir, &repo, state, &query, limit).map_err(shown)
+            perihelion_git::list_issues_in(&dir, &repo, state, &query, &filter, limit)
+                .map_err(shown)
         });
         match of_repository {
             Ok(found) => issues.extend(found.iter().map(|i| {

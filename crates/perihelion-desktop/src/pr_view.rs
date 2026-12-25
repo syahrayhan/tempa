@@ -17,6 +17,7 @@ mod drafts;
 mod guide;
 mod header;
 mod issue;
+mod issue_filters;
 mod list;
 mod new_issue;
 mod pickers;
@@ -276,6 +277,7 @@ pub struct PrView {
     /// The project's Linear and Jira issues.
     tracked: tracker::Tracked,
     new_issue: Option<new_issue::Form>,
+    issue_filter: issue_filters::Filters,
     _issue_search: Subscription,
 
     /// The list's filter, saved views and closing several.
@@ -511,6 +513,7 @@ impl PrView {
             parked_issues: Vec::new(),
             tracked: tracker::Tracked::default(),
             new_issue: None,
+            issue_filter: Default::default(),
             _issue_search,
             views: views::Views::new(window, cx),
             checking_out: None,

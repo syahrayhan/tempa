@@ -12,6 +12,24 @@ use crate::pr_actions::{CliCall, encode, run_call};
 use crate::pr_detail::{RepoId, read_cli};
 use crate::{Error, Result};
 
+/// Who a listed issue is assigned to.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Assignee {
+    Me,
+    /// A GitHub login, GitLab username, or Linear or Jira display name.
+    Named(String),
+}
+
+/// What else narrows and orders a list of issues.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct IssueFilter {
+    pub assignee: Option<Assignee>,
+    /// An issue has all of them.
+    pub labels: Vec<String>,
+    /// Newest first instead of the most recently updated first.
+    pub newest: bool,
+}
+
 /// An open issue on GitHub or GitLab.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct IssueInfo {
@@ -92,7 +110,7 @@ pub fn parse_gitlab_issue_list(json: &str) -> Result<Vec<IssueInfo>> {
 /// Empty when the host is unsupported or the matching CLI is not installed. Other CLI
 /// failures (not logged in, no network, issues turned off) are errors.
 pub fn list_open_issues(dir: &Path, limit: usize) -> Result<Vec<IssueInfo>> {
-    list_issues(dir, IssueState::Open, "", limit)
+    list_issues(dir, IssueState::Open, "", &IssueFilter::default(), limit)
 }
 
 /// [`list_open_issues`] of `state`, narrowed to what the host matches for `query`.
@@ -100,11 +118,12 @@ pub fn list_issues(
     dir: &Path,
     state: IssueState,
     query: &str,
+    filter: &IssueFilter,
     limit: usize,
 ) -> Result<Vec<IssueInfo>> {
     let dir = absolute(dir)?;
     match crate::items::page_repo(&dir)? {
-        Some(repo) => list_issues_in(&dir, &repo, state, query, limit),
+        Some(repo) => list_issues_in(&dir, &repo, state, query, filter, limit),
         None => Ok(Vec::new()),
     }
 }
@@ -115,34 +134,19 @@ pub fn list_issues_in(
     repo: &RepoId,
     state: IssueState,
     query: &str,
+    filter: &IssueFilter,
     limit: usize,
 ) -> Result<Vec<IssueInfo>> {
     let dir = &absolute(dir)?;
     let host = repo.host;
     let query = query.trim();
     if host == PrHost::GitLab {
-        return gitlab_issues(dir, repo, state, query, limit);
+        return gitlab_issues(dir, repo, state, query, filter, limit);
     }
     if host != PrHost::GitHub {
         return Ok(Vec::new());
     }
-    let limit_arg = limit.to_string();
-    let mut args: Vec<String> = [
-        "issue",
-        "list",
-        "--state",
-        state.github(),
-        "--limit",
-        &limit_arg,
-        "--json",
-        "number,title,url,body,labels",
-    ]
-    .map(String::from)
-    .into();
-    if !query.is_empty() {
-        args.push(format!("--search={query}"));
-    }
-    args.extend(["-R".to_string(), repo.slug()]);
+    let args = github_list_args(repo, state, query, filter, limit);
     let Some(out) = run_cli(dir, "gh", &args)? else {
         return Ok(Vec::new());
     };
@@ -157,11 +161,50 @@ pub fn list_issues_in(
     Ok(issues)
 }
 
+/// The arguments of `gh issue list`.
+fn github_list_args(
+    repo: &RepoId,
+    state: IssueState,
+    query: &str,
+    filter: &IssueFilter,
+    limit: usize,
+) -> Vec<String> {
+    let limit_arg = limit.to_string();
+    let mut args: Vec<String> = [
+        "issue",
+        "list",
+        "--state",
+        state.github(),
+        "--limit",
+        &limit_arg,
+        "--json",
+        "number,title,url,body,labels",
+    ]
+    .map(String::from)
+    .into();
+    // `gh` takes the order as part of the search.
+    let order = if filter.newest { "created" } else { "updated" };
+    args.push(format!(
+        "--search={}",
+        format!("{query} sort:{order}-desc").trim_start()
+    ));
+    // One argument each, so a name never reads as an option.
+    match &filter.assignee {
+        Some(Assignee::Me) => args.push("--assignee=@me".to_owned()),
+        Some(Assignee::Named(name)) => args.push(format!("--assignee={name}")),
+        None => {}
+    }
+    args.extend(filter.labels.iter().map(|label| format!("--label={label}")));
+    args.extend(["-R".to_string(), repo.slug()]);
+    args
+}
+
 fn gitlab_issues(
     dir: &Path,
     repo: &RepoId,
     state: IssueState,
     query: &str,
+    filter: &IssueFilter,
     limit: usize,
 ) -> Result<Vec<IssueInfo>> {
     let id = encode(&repo.path);
@@ -174,6 +217,23 @@ fn gitlab_issues(
     if !query.is_empty() {
         path.push_str(&format!("&search={}", encode(query)));
     }
+    match &filter.assignee {
+        Some(Assignee::Me) => path.push_str("&scope=assigned_to_me"),
+        Some(Assignee::Named(name)) => {
+            path.push_str(&format!("&assignee_username={}", encode(name)));
+        }
+        None => {}
+    }
+    if !filter.labels.is_empty() {
+        let labels: Vec<String> = filter.labels.iter().map(|label| encode(label)).collect();
+        path.push_str(&format!("&labels={}", labels.join(",")));
+    }
+    let order = if filter.newest {
+        "created_at"
+    } else {
+        "updated_at"
+    };
+    path.push_str(&format!("&order_by={order}&sort=desc"));
     let args = ["api", &path, "--hostname", &repo.domain].map(str::to_string);
     let Some(out) = run_cli(dir, "glab", &args)? else {
         return Ok(Vec::new());
@@ -523,6 +583,26 @@ mod tests {
         assert!(line.starts_with("glab api --hostname gitlab.com -X PUT projects/g%2Fp/issues/4"));
         assert_eq!(stdin, Some(r#"{"state_event":"close"}"#));
         assert!(issue_call(&repo, 4, &IssueAction::Comment(" ".into())).is_err());
+    }
+
+    #[test]
+    fn a_github_list_is_narrowed_and_ordered_without_loose_arguments() {
+        let repo = crate::items::repo_of_remote("git@github.com:o/r.git").unwrap();
+        let filter = IssueFilter {
+            assignee: Some(Assignee::Named("--web".into())),
+            labels: vec!["good first".into()],
+            newest: true,
+        };
+        let args = github_list_args(&repo, IssueState::Open, "crash", &filter, 5);
+        for wanted in [
+            "--search=crash sort:created-desc",
+            "--assignee=--web",
+            "--label=good first",
+        ] {
+            assert!(args.iter().any(|arg| arg == wanted), "{args:?}");
+        }
+        let plain = github_list_args(&repo, IssueState::All, "", &IssueFilter::default(), 5);
+        assert!(plain.iter().any(|arg| arg == "--search=sort:updated-desc"));
     }
 
     #[test]

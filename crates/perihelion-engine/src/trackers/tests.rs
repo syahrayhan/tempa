@@ -254,7 +254,7 @@ fn a_jira_account_lists_reads_and_changes_its_bound_project() {
     // Unbound, nothing is asked.
     let none = f
         .engine
-        .tracker_issues(&f.project, IssueState::Open, "", 10)
+        .tracker_issues(&f.project, IssueState::Open, "", &Default::default(), 10)
         .unwrap();
     assert!(none.is_empty());
     assert!(
@@ -267,7 +267,7 @@ fn a_jira_account_lists_reads_and_changes_its_bound_project() {
         .unwrap();
     let issues = f
         .engine
-        .tracker_issues(&f.project, IssueState::Open, "", 10)
+        .tracker_issues(&f.project, IssueState::Open, "", &Default::default(), 10)
         .unwrap();
     assert_eq!(issues[0].url, "https://acme.atlassian.net/browse/OPS-3");
     let comment = TrackerAction::Comment {
@@ -438,7 +438,7 @@ fn jira_is_asked_again_only_after_a_400_and_never_guesses_who_reads_a_comment() 
         .unwrap();
     let search = || {
         f.engine
-            .tracker_issues(&f.project, IssueState::Open, "7", 10)
+            .tracker_issues(&f.project, IssueState::Open, "7", &Default::default(), 10)
     };
     let error = search().unwrap_err().to_string();
     assert!(error.contains("rate-limiting"), "{error}");

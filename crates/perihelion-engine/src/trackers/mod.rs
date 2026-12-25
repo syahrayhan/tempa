@@ -16,7 +16,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use perihelion_core::{ProjectId, Thread, ThreadId};
-use perihelion_git::{IssueChoices, IssueComment, IssueState, NewIssue};
+use perihelion_git::{IssueChoices, IssueComment, IssueFilter, IssueState, NewIssue};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -490,6 +490,7 @@ impl Engine {
         project: &ProjectId,
         state: IssueState,
         query: &str,
+        filter: &IssueFilter,
         limit: usize,
     ) -> Result<Vec<TrackerIssue>> {
         let Some(binding) = self.tracker_binding(project)? else {
@@ -498,13 +499,16 @@ impl Engine {
         let query = query.trim();
         let scopes = &binding.scopes;
         self.with_tracker(&binding.account, |account, key| match account.kind {
-            TrackerKind::Linear => linear::list(key, &account.id, scopes, state, query, limit),
+            TrackerKind::Linear => {
+                linear::list(key, &account.id, scopes, state, query, filter, limit)
+            }
             TrackerKind::Jira => jira::list(
                 &site_of(account, key),
                 &account.id,
                 scopes,
                 state,
                 query,
+                filter,
                 limit,
             ),
         })

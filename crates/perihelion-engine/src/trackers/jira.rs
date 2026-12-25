@@ -1,7 +1,9 @@
 //! Jira Cloud's REST API (v3) with an account email and API token. A scope is a
 //! project key, and a state change one of the transitions the workflow offers.
 
-use perihelion_git::{IssueChoices, IssueComment, IssueState, NewIssue, Person};
+use perihelion_git::{
+    Assignee, IssueChoices, IssueComment, IssueFilter, IssueState, NewIssue, Person,
+};
 use serde_json::{Value, json};
 
 use super::adf;
@@ -219,13 +221,27 @@ fn quoted(text: &str) -> String {
 
 /// The query for `projects`; with `by_key`, a search like `ENG-12` or `12` also
 /// asks for that issue.
-fn jql(projects: &[String], state: IssueState, query: &str, by_key: bool) -> String {
+fn jql(
+    projects: &[String],
+    state: IssueState,
+    query: &str,
+    by_key: bool,
+    (assignee, more): (Option<&str>, &IssueFilter),
+) -> String {
     let names: Vec<String> = projects.iter().map(|key| quoted(key)).collect();
     let mut clauses = vec![format!("project in ({})", names.join(", "))];
     match state {
         IssueState::Open => clauses.push("statusCategory != Done".to_owned()),
         IssueState::Closed => clauses.push("statusCategory = Done".to_owned()),
         IssueState::All => {}
+    }
+    match (&more.assignee, assignee) {
+        (Some(Assignee::Me), _) => clauses.push("assignee = currentUser()".to_owned()),
+        (Some(Assignee::Named(_)), Some(id)) => clauses.push(format!("assignee = {}", quoted(id))),
+        _ => {}
+    }
+    for label in &more.labels {
+        clauses.push(format!("labels = {}", quoted(label)));
     }
     if !query.is_empty() {
         let text = format!("text ~ {}", quoted(query));
@@ -248,7 +264,8 @@ fn jql(projects: &[String], state: IssueState, query: &str, by_key: bool) -> Str
             false => format!("({text} OR {})", keys.join(" OR ")),
         });
     }
-    format!("{} ORDER BY updated DESC", clauses.join(" AND "))
+    let order = if more.newest { "created" } else { "updated" };
+    format!("{} ORDER BY {order} DESC", clauses.join(" AND "))
 }
 
 pub(super) fn list(
@@ -257,11 +274,26 @@ pub(super) fn list(
     projects: &[String],
     state: IssueState,
     query: &str,
+    more: &IssueFilter,
     limit: usize,
 ) -> Result<Vec<TrackerIssue>, String> {
+    // Jira names people by account id.
+    let assignee = match &more.assignee {
+        Some(Assignee::Named(name)) => {
+            let found = projects
+                .iter()
+                .find_map(|project| account_id(site, project, name).ok());
+            match found {
+                Some(id) => Some(id),
+                // Nobody of that name here has issues.
+                None => return Ok(Vec::new()),
+            }
+        }
+        _ => None,
+    };
     let search = |by_key: bool| {
         let body = json!({
-            "jql": jql(projects, state, query, by_key),
+            "jql": jql(projects, state, query, by_key, (assignee.as_deref(), more)),
             "maxResults": limit.min(PAGE),
             "fields": ["summary", "status", "labels"],
         });
@@ -456,6 +488,8 @@ mod tests {
     #[test]
     fn a_search_stays_inside_its_projects() {
         let projects = vec!["OPS".to_owned(), "WEB".to_owned()];
+        let plain = IssueFilter::default();
+        let jql = |p: &[String], state, query, by_key| jql(p, state, query, by_key, (None, &plain));
         assert_eq!(
             jql(&projects, IssueState::Open, "", true),
             "project in (\"OPS\", \"WEB\") AND statusCategory != Done ORDER BY updated DESC"
@@ -468,5 +502,16 @@ mod tests {
             "{by_key}"
         );
         assert!(!jql(&projects, IssueState::All, "12", false).contains("key ="));
+        let mine = IssueFilter {
+            assignee: Some(Assignee::Me),
+            labels: vec!["x\"y".into()],
+            newest: true,
+        };
+        let asked = super::jql(&projects, IssueState::All, "", true, (None, &mine));
+        assert!(
+            asked.contains("assignee = currentUser() AND labels = \"x\\\"y\""),
+            "{asked}"
+        );
+        assert!(asked.ends_with("ORDER BY created DESC"));
     }
 }
