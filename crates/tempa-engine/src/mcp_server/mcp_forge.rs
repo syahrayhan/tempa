@@ -504,7 +504,8 @@ fn read_guide(
     let detail = tempa_git::pr_detail_in(dir, Some(repo), number).map_err(shown)?;
     let guide = engine.review_guide(repo, number).map_err(shown)?;
     let run = match engine.kept_guide_run(repo, number).map_err(shown)? {
-        Some(GuideRun::Running) => json!({"state": "running"}),
+        // Waiting for its turn is under way too, as far as an agent is concerned.
+        Some(GuideRun::Waiting | GuideRun::Running) => json!({"state": "running"}),
         Some(GuideRun::Failed(why)) => json!({"state": "failed", "detail": why}),
         None => Value::Null,
     };

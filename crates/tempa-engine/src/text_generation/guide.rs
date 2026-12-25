@@ -5,9 +5,9 @@
 //! What the pull request says and what the agent answers are data: every excerpt is cut to the
 //! lines of the diff, every path must be a changed file, and every text is cleaned.
 
-use std::collections::{BTreeMap, HashSet};
-use std::sync::Arc;
+use std::collections::{BTreeMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
@@ -21,6 +21,10 @@ use super::{RUNS, TextModel, small_model};
 use crate::engine::{AgentChoice, Engine};
 use crate::error::{Error, Result};
 
+/// How many guides are written at once; more wait for their turn.
+const AT_ONCE: usize = 3;
+/// How long quitting waits for the runs it cancelled to remove their checkouts.
+const QUIT_WAIT: Duration = Duration::from_secs(3);
 /// How long writing one guide may take.
 const TIMEOUT: Duration = Duration::from_secs(15 * 60);
 /// Bytes of the diff given in the prompt.
@@ -115,6 +119,8 @@ pub struct ReviewGuide {
 /// Where writing a guide stands.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum GuideRun {
+    /// In line behind the guides being written.
+    Waiting,
     Running,
     Failed(String),
 }
@@ -123,6 +129,45 @@ pub enum GuideRun {
 pub(crate) struct Job {
     cancel: Arc<AtomicBool>,
     failed: Option<String>,
+    waiting: bool,
+}
+
+/// Who writes a guide now and who is next.
+#[derive(Default)]
+pub(crate) struct Turns {
+    line: Mutex<Line>,
+    moved: Condvar,
+}
+
+#[derive(Default)]
+struct Line {
+    /// The cancel flags of the runs waiting, first come first.
+    waiting: VecDeque<Arc<AtomicBool>>,
+    writing: usize,
+}
+
+impl Turns {
+    fn line(&self) -> MutexGuard<'_, Line> {
+        self.line.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Wakes the runs waiting, to look again at their turn and their cancel flag.
+    fn wake(&self) {
+        // Taken, so a run that is about to sleep is not missed.
+        drop(self.line());
+        self.moved.notify_all();
+    }
+}
+
+/// One of the [`AT_ONCE`] places, given back on drop.
+struct Turn(Engine);
+
+impl Drop for Turn {
+    fn drop(&mut self) {
+        let turns = &self.0.inner.guide_turns;
+        turns.line().writing -= 1;
+        turns.moved.notify_all();
+    }
 }
 
 /// The pull request a guide is for, in the folder of a checkout of its repository.
@@ -177,6 +222,7 @@ impl Engine {
             .get(&key(repo, number))
             .map(|job| match &job.failed {
                 Some(why) => GuideRun::Failed(why.clone()),
+                None if job.waiting => GuideRun::Waiting,
                 None => GuideRun::Running,
             })
     }
@@ -186,7 +232,84 @@ impl Engine {
         if let Some(job) = self.jobs().remove(&key(repo, number)) {
             job.cancel.store(true, Ordering::Relaxed);
             self.keep_run(&key(repo, number), None);
+            self.inner.guide_turns.wake();
         }
+    }
+
+    /// Cancels every guide and waits a little for the runs to remove their checkouts. Only for
+    /// the app's quit, which would otherwise end them in the middle.
+    pub fn stop_review_guides(&self) {
+        let jobs: Vec<(String, Job)> = self.jobs().drain().collect();
+        for (key, job) in jobs {
+            job.cancel.store(true, Ordering::Relaxed);
+            // A failed one keeps saying why.
+            if job.failed.is_none() {
+                self.keep_run(&key, None);
+            }
+        }
+        let turns = &self.inner.guide_turns;
+        turns.wake();
+        let _ = turns
+            .moved
+            .wait_timeout_while(turns.line(), QUIT_WAIT, |line| line.writing > 0);
+    }
+
+    /// Puts a run of `key` in line; `None` when one is there already.
+    fn line_up(&self, key: &str) -> Option<Arc<AtomicBool>> {
+        let mut jobs = self.jobs();
+        if jobs.get(key).is_some_and(|job| job.failed.is_none()) {
+            return None;
+        }
+        let cancel = Arc::new(AtomicBool::new(false));
+        let waiting = {
+            let mut line = self.inner.guide_turns.line();
+            let waiting = line.writing + line.waiting.len() >= AT_ONCE;
+            line.waiting.push_back(cancel.clone());
+            waiting
+        };
+        let job = Job {
+            cancel: cancel.clone(),
+            failed: None,
+            waiting,
+        };
+        jobs.insert(key.to_owned(), job);
+        self.keep_run(key, Some(None));
+        Some(cancel)
+    }
+
+    /// Blocks until the run with `cancel` may write; `None` when it was cancelled first.
+    fn guide_turn(&self, cancel: &Arc<AtomicBool>) -> Option<Turn> {
+        let turns = &self.inner.guide_turns;
+        let mut line = turns.line();
+        loop {
+            if cancel.load(Ordering::Relaxed) {
+                line.waiting.retain(|other| !Arc::ptr_eq(other, cancel));
+                drop(line);
+                turns.moved.notify_all();
+                return None;
+            }
+            let first = line.waiting.front();
+            if line.writing < AT_ONCE && first.is_some_and(|first| Arc::ptr_eq(first, cancel)) {
+                break;
+            }
+            line = turns
+                .moved
+                .wait(line)
+                .unwrap_or_else(PoisonError::into_inner);
+        }
+        line.waiting.pop_front();
+        line.writing += 1;
+        drop(line);
+        // The one behind may have a place too.
+        turns.moved.notify_all();
+        if let Some(job) = self
+            .jobs()
+            .values_mut()
+            .find(|job| Arc::ptr_eq(&job.cancel, cancel))
+        {
+            job.waiting = false;
+        }
+        Some(Turn(self.clone()))
     }
 
     /// Notes where a run stands, for the agents' processes; `None` when there is none.
@@ -249,8 +372,13 @@ impl Engine {
         let value = serde_json::to_string(&request)
             .map_err(|_| Error::Invalid("Couldn't ask for the review guide.".into()))?;
         let row = format!("{REQUEST_PREFIX}{:016}:{}", now_ms(), ItemId::generate());
-        self.inner.store.set_setting(&row, &value)?;
-        self.keep_run(&key(&repo, number), Some(None));
+        // Noted before the app can see the request: it may refuse it at once, and that stays.
+        let run = key(&repo, number);
+        self.keep_run(&run, Some(None));
+        if let Err(error) = self.inner.store.set_setting(&row, &value) {
+            self.keep_run(&run, None);
+            return Err(error.into());
+        }
         Ok(true)
     }
 
@@ -312,21 +440,14 @@ impl Engine {
         // Said now rather than after a minute of reading.
         self.guide_writer()?;
         let key = key(&target.repo, target.number);
-        let cancel = Arc::new(AtomicBool::new(false));
-        {
-            let mut jobs = self.jobs();
-            if jobs.get(&key).is_some_and(|job| job.failed.is_none()) {
-                return Ok(false);
-            }
-            let job = Job {
-                cancel: cancel.clone(),
-                failed: None,
-            };
-            jobs.insert(key.clone(), job);
-            self.keep_run(&key, Some(None));
-        }
+        let Some(cancel) = self.line_up(&key) else {
+            return Ok(false);
+        };
         let engine = self.clone();
         std::thread::spawn(move || {
+            let Some(_turn) = engine.guide_turn(&cancel) else {
+                return;
+            };
             let result = tempa_git::cancellable(cancel.clone(), || engine.write_guide(&target));
             engine.finish_guide(&target, &cancel, result);
         });
@@ -718,6 +839,7 @@ fn clamp(excerpt: &Value, files: &BTreeMap<&str, &FilePatch>) -> Vec<Excerpt> {
     let caption = clean(&excerpt["caption"], 200);
     ranges(file, old_side)
         .filter(|&(start, end)| start <= to && from <= end)
+        .take(PER_STOP)
         .enumerate()
         .map(|(ix, (start, end))| Excerpt {
             path: path.to_owned(),
@@ -780,8 +902,10 @@ fn normalize(answer: &Value, patch: &[FilePatch]) -> Vec<GuideStop> {
             if title.is_empty() {
                 return None;
             }
+            // Cut before they are expanded to hunks and folded, which is quadratic.
             let mut excerpts = merge(
                 items(stop, "excerpts")
+                    .take(PER_STOP)
                     .flat_map(|excerpt| clamp(excerpt, &files))
                     .collect(),
             );
@@ -817,6 +941,7 @@ fn normalize(answer: &Value, patch: &[FilePatch]) -> Vec<GuideStop> {
                             note: clean(&file["note"], 300),
                         })
                     })
+                    .take(files.len())
                     .collect(),
                 excerpts,
                 notes,

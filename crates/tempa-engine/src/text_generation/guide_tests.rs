@@ -61,6 +61,15 @@ fn an_answer_is_cut_to_the_diff_and_covers_every_file() {
 }
 
 #[test]
+fn excerpts_past_the_limit_are_dropped_before_they_are_folded() {
+    let mut excerpts = vec![excerpt("a.rs", "new", 2, 2); PER_STOP];
+    excerpts.push(excerpt("a.rs", "new", 21, 21));
+    let answer = json!({"stops": [stop("Many", excerpts)]});
+    let stops = normalize(&answer, &parse_patch(PATCH));
+    assert_eq!(stops[0].excerpts.len(), 1);
+}
+
+#[test]
 fn excerpts_that_touch_are_one_and_no_longer_than_a_screen() {
     let one = |start, end| Excerpt {
         path: "a".into(),
@@ -295,6 +304,7 @@ fn claude_reads_a_throwaway_copy_of_the_head_with_its_read_tools_only() {
     let job = |cancel: &Arc<AtomicBool>| Job {
         cancel: cancel.clone(),
         failed: None,
+        waiting: false,
     };
     let cancel = Arc::new(AtomicBool::new(false));
     engine.jobs().insert(key.clone(), job(&cancel));
@@ -319,4 +329,103 @@ fn claude_reads_a_throwaway_copy_of_the_head_with_its_read_tools_only() {
     engine.finish_guide(&target, &cancel, Ok(guide.clone()));
     assert_eq!(engine.review_guide_run(&target.repo, 3), None);
     assert_eq!(engine.review_guide(&target.repo, 3).unwrap(), Some(guide));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_fourth_guide_waits_its_turn_and_quitting_ends_every_run() {
+    use std::sync::mpsc;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let engine = Engine::in_memory(&tmp.path().join("data")).unwrap();
+    engine
+        .inner
+        .writer_clis
+        .lock()
+        .unwrap()
+        .insert("claude-code", tmp.path().join("claude"));
+    engine
+        .add_provider_account("claude-code", "Fixture")
+        .unwrap();
+    engine.update_settings(|s| s.review_guides = true).unwrap();
+    let repo = detail("").repository;
+    let root = tmp.path().join("runs");
+    let (started, turns) = mpsc::channel();
+    // Stands in for a run: it holds a folder until it is cancelled.
+    let run = |number: u64| {
+        let cancel = engine.line_up(&key(&repo, number)).unwrap();
+        let (engine, root, started) = (engine.clone(), root.clone(), started.clone());
+        std::thread::spawn(move || {
+            let Some(_turn) = engine.guide_turn(&cancel) else {
+                return;
+            };
+            let _dir = run::RunDir::new(&root).unwrap();
+            started.send(number).unwrap();
+            while !cancel.load(Ordering::Relaxed) {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            // Removing a checkout takes a moment; quitting waits for it.
+            std::thread::sleep(Duration::from_millis(100));
+        });
+    };
+    let next = || turns.recv_timeout(Duration::from_secs(10)).unwrap();
+    (1..=3).for_each(run);
+    let mut first = [next(), next(), next()];
+    first.sort_unstable();
+    assert_eq!(first, [1, 2, 3]);
+    run(4);
+    assert_eq!(engine.review_guide_run(&repo, 4), Some(GuideRun::Waiting));
+    assert!(turns.recv_timeout(Duration::from_millis(100)).is_err());
+    engine.cancel_review_guide(&repo, 1);
+    assert_eq!(next(), 4);
+    assert_eq!(engine.review_guide_run(&repo, 4), Some(GuideRun::Running));
+
+    // A real one in line says so here, and reads as running to an agent.
+    let target = GuideTarget {
+        dir: tmp.path().to_path_buf(),
+        repo: repo.clone(),
+        number: 5,
+        project: None,
+    };
+    assert!(engine.start_review_guide(target).unwrap());
+    assert_eq!(engine.review_guide_run(&repo, 5), Some(GuideRun::Waiting));
+    assert_eq!(
+        engine.kept_guide_run(&repo, 5).unwrap(),
+        Some(GuideRun::Running)
+    );
+
+    engine.stop_review_guides();
+    assert_eq!(std::fs::read_dir(&root).unwrap().count(), 0);
+    for number in 2..=5 {
+        assert_eq!(engine.review_guide_run(&repo, number), None);
+        assert_eq!(engine.kept_guide_run(&repo, number).unwrap(), None);
+    }
+}
+
+#[test]
+fn a_refusal_between_the_two_rows_of_a_request_is_kept() {
+    let tmp = tempfile::tempdir().unwrap();
+    let db = tmp.path().join("tempa.db");
+    let engine = Engine::on_file(tmp.path(), &db).unwrap();
+    // The app, taking the request and refusing it as soon as it is there.
+    rusqlite::Connection::open(&db)
+        .unwrap()
+        .execute_batch(
+            "CREATE TRIGGER app_refuses AFTER INSERT ON kv
+             WHEN NEW.key LIKE 'pr.guide-request.%' BEGIN
+               INSERT INTO kv (key, value) VALUES ('pr.guide-run.github.com/o/r#3', 'refused')
+               ON CONFLICT(key) DO UPDATE SET value = excluded.value;
+             END;",
+        )
+        .unwrap();
+    let url = "https://github.com/o/r/pull/3";
+    assert!(
+        engine
+            .request_review_guide(tmp.path(), url, 3, None)
+            .unwrap()
+    );
+    assert_eq!(
+        engine.kept_guide_run(&detail("").repository, 3).unwrap(),
+        Some(GuideRun::Failed("refused".into()))
+    );
 }

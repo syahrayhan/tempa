@@ -45,6 +45,7 @@ pub(crate) struct Inner {
     pub(crate) writer_clis: Mutex<HashMap<&'static str, PathBuf>>,
     /// Review guides being written or that failed.
     pub(crate) guides: Mutex<HashMap<String, crate::text_generation::guide::Job>>,
+    pub(crate) guide_turns: crate::text_generation::guide::Turns,
     /// The name this process claims scheduled runs under, locked while it lives.
     pub(crate) task_owner: OnceLock<Option<(String, std::fs::File)>>,
     /// Titles, branch names and commit texts being written now.
@@ -332,6 +333,13 @@ impl Engine {
         ))
     }
 
+    /// [`Engine::in_memory`] with its database in the file `db`, for a test that watches it.
+    #[cfg(test)]
+    pub(crate) fn on_file(data_dir: &Path, db: &Path) -> Result<Engine> {
+        let secrets = Secrets::Memory(Mutex::default());
+        Ok(Engine::with_store(Store::open(db)?, data_dir, secrets))
+    }
+
     fn with_store(store: Store, data_dir: &Path, secrets: Secrets) -> Engine {
         Engine {
             inner: Arc::new(Inner {
@@ -350,6 +358,7 @@ impl Engine {
                 task_owner: OnceLock::new(),
                 writing: Default::default(),
                 guides: Mutex::default(),
+                guide_turns: Default::default(),
                 agent_writers: AtomicBool::new(false),
                 builtin_mcp: Mutex::new(None),
                 watches: Mutex::default(),

@@ -121,8 +121,13 @@ impl Guide {
     }
 
     fn running(&self) -> bool {
-        self.run == Some(GuideRun::Running)
+        under_way(self.run.as_ref())
     }
+}
+
+/// Being written, or in line for it.
+fn under_way(run: Option<&GuideRun>) -> bool {
+    matches!(run, Some(GuideRun::Waiting | GuideRun::Running))
 }
 
 /// "3 files", or what a stop with none is.
@@ -188,7 +193,7 @@ impl PrView {
                         (engine.review_guide(&repo, number).ok().flatten(), run)
                     })
                     .await;
-                let running = run == Some(GuideRun::Running);
+                let running = under_way(run.as_ref());
                 let landed = this.update(cx, |this, cx| {
                     this.guide.take(guide, run);
                     cx.notify();
@@ -251,24 +256,30 @@ impl PrView {
             });
             let done = loop {
                 cx.background_executor().timer(POLL).await;
-                match engine.review_guide_run(&repo, number) {
-                    Some(GuideRun::Running) => {}
-                    Some(GuideRun::Failed(_)) => {
-                        break Some(format!("Could not write the review guide for #{number}."));
-                    }
-                    // Saved, or cancelled.
-                    None => {
-                        let saved = engine.review_guide(&repo, number).ok().flatten();
-                        break saved
-                            .filter(|guide| Some(guide.written_at) != before)
-                            .map(|_| format!("The review guide for #{number} is ready."));
-                    }
+                let (engine, repo) = (engine.clone(), repo.clone());
+                let ended = cx
+                    .background_spawn(async move {
+                        let body = match engine.review_guide_run(&repo, number) {
+                            Some(GuideRun::Waiting | GuideRun::Running) => return None,
+                            Some(GuideRun::Failed(_)) => {
+                                Some(format!("Could not write the review guide for #{number}."))
+                            }
+                            // Saved, or cancelled.
+                            None => engine
+                                .review_guide(&repo, number)
+                                .ok()
+                                .flatten()
+                                .filter(|guide| Some(guide.written_at) != before)
+                                .map(|_| format!("The review guide for #{number} is ready.")),
+                        };
+                        Some(body.and_then(|body| Some((body, engine.settings().ok()?))))
+                    })
+                    .await;
+                if let Some(done) = ended {
+                    break done;
                 }
             };
-            let Some(body) = done else {
-                return;
-            };
-            let Ok(settings) = engine.settings() else {
+            let Some((body, settings)) = done else {
                 return;
             };
             cx.update(|cx| {
@@ -283,10 +294,17 @@ impl PrView {
     }
 
     fn cancel_guide(&mut self, cx: &mut Context<Self>) {
-        if let Some((repo, number)) = &self.guide.of {
-            self.engine.cancel_review_guide(repo, *number);
+        if let Some((repo, number)) = self.guide.of.clone() {
+            let engine = self.engine.clone();
+            // Read again once the run is gone.
+            self.guide.task = Task::ready(());
+            cx.spawn(async move |this, cx| {
+                cx.background_spawn(async move { engine.cancel_review_guide(&repo, number) })
+                    .await;
+                let _ = this.update(cx, |this, cx| this.load_guide(cx));
+            })
+            .detach();
         }
-        self.load_guide(cx);
         self.guide.run = None;
         cx.notify();
     }
@@ -463,7 +481,14 @@ impl PrView {
             Some(GuideRun::Failed(why)) => Some(why.clone().into()),
             _ => self.guide.error.clone(),
         };
-        let (title, text) = if running {
+        let waiting = self.guide.run == Some(GuideRun::Waiting);
+        let (title, text) = if waiting {
+            (
+                "Waiting to write a review guide",
+                "Three guides are being written. This one starts when one of them is done. You \
+                 can leave; you will be told when it is ready.",
+            )
+        } else if running {
             (
                 "Writing a review guide",
                 "An agent is reading the change. A large one takes a few minutes. You can leave; \
@@ -485,12 +510,11 @@ impl PrView {
             h_flex()
                 .gap_2()
                 .child(Spinner::new().small())
-                .child(
-                    div()
-                        .text_xs()
-                        .text_color(muted)
-                        .child("Reading the change..."),
-                )
+                .child(div().text_xs().text_color(muted).child(if waiting {
+                    "Waiting..."
+                } else {
+                    "Reading the change..."
+                }))
                 .child(
                     Button::new("pr-guide-cancel")
                         .outline()
@@ -562,6 +586,11 @@ impl PrView {
             return None;
         };
         let (text, color, rewrite) = match (&self.guide.run, &self.guide.error) {
+            (Some(GuideRun::Waiting), _) => (
+                "Waiting for another guide to finish before rewriting this one.".to_string(),
+                cx.theme().muted_foreground,
+                false,
+            ),
             (Some(GuideRun::Running), _) => (
                 "Rewriting this guide. You will be told when the new one is ready.".to_string(),
                 cx.theme().muted_foreground,
