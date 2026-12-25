@@ -160,7 +160,7 @@ mod tests {
                 });
                 w.render_frame(app);
             };
-            let mut press = |key: &str, w: &mut Window, app: &mut App| {
+            let press = |key: &str, w: &mut Window, app: &mut App| {
                 w.press(key, app);
                 w.render_frame(app);
                 owner.read(app).composer.read(app).value().to_string()

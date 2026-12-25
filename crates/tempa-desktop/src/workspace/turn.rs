@@ -599,6 +599,8 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> bool {
         let mut recorder = self.engine.recorder(&plan);
+        // A prediction belongs to the turn before this one.
+        self.next_prompt.forget(&plan.thread_id);
         for warning in &plan.warnings {
             log::warn!("turn planning: {warning}");
         }

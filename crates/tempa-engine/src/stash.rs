@@ -175,7 +175,10 @@ mod tests {
         drop(engine);
 
         let engine = Engine::open(data.path()).unwrap();
-        assert_eq!(engine.stashed_prompts().unwrap(), [stashed.clone()]);
+        assert_eq!(
+            engine.stashed_prompts().unwrap(),
+            std::slice::from_ref(&stashed)
+        );
         engine.restore_stash_files(&stashed).unwrap();
         assert_eq!(std::fs::read_to_string(&file).unwrap(), "kept");
         engine.remove_stashed_prompt(&stashed).unwrap();
