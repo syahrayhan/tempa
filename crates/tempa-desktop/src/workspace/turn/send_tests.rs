@@ -112,6 +112,64 @@ fn the_other_chord_starts_in_the_background_then_goes_to_the_next_chat(cx: &mut 
     assert_eq!(fake.prompts().len(), 2);
 }
 
+/// The key otherwise sends the first queued follow-up.
+#[gpui_kit::test]
+fn where_mod_enter_sends_shift_steers_with_what_is_typed(cx: &mut TestAppContext) {
+    let fake = working_where_mod_enter_sends(cx);
+    fake.type_message(cx, "now this");
+    fake.press(cx, &primary("shift-enter"));
+    fake.workspace.read_with(cx, |ws, _| {
+        let waiting = ws.queue.for_thread(&fake.thread);
+        let texts: Vec<_> = waiting.map(|item| item.draft.text.as_str()).collect();
+        assert_eq!(texts, ["now this", "queued"]);
+        assert!(ws.live[&fake.key].stop_requested);
+    });
+    assert_eq!(fake.typed(cx), "");
+}
+
+/// The extra key of macOS sends the first queued one, whatever is typed.
+#[cfg(target_os = "macos")]
+#[gpui_kit::test]
+fn where_mod_enter_sends_control_enter_sends_the_queued_one(cx: &mut TestAppContext) {
+    let fake = working_where_mod_enter_sends(cx);
+    fake.type_message(cx, "later");
+    cx.update_window(fake.frame, |_, window, app| {
+        let held = gpui_kit::ModifiersChangedEvent {
+            modifiers: gpui_kit::Modifiers::control(),
+            capslock: gpui_kit::Capslock::default(),
+        };
+        window.dispatch_event(gpui_kit::PlatformInput::ModifiersChanged(held), app);
+    })
+    .unwrap();
+    fake.press(cx, "ctrl-enter");
+    fake.workspace.read_with(cx, |ws, _| {
+        assert!(ws.live[&fake.key].stop_requested);
+    });
+    assert_eq!(fake.typed(cx), "later");
+}
+
+/// A chat with a turn that does not end and one queued message.
+fn working_where_mod_enter_sends(cx: &mut TestAppContext) -> Fake {
+    let fake = Fake::new(cx);
+    cx.update(crate::workspace::init);
+    use_fake(&fake, cx);
+    fake.how("hang");
+    fake.act(cx, |ws, _, cx| {
+        ws.settings.send_shortcut = SendShortcut::CmdEnter;
+        ws.composer
+            .update(cx, |state, cx| state.set_submit_on_enter(false, cx));
+    });
+    fake.type_message(cx, "work");
+    fake.press(cx, &primary("enter"));
+    fake.wait(cx, |ws| {
+        fake.prompts().len() == 1 && ws.open.as_ref().unwrap().running.is_some()
+    });
+    fake.act(cx, |ws, _, _| {
+        ws.queue.push(fake.thread.clone(), "queued".into());
+    });
+    fake
+}
+
 /// Makes the fake project a Git repository with a commit.
 fn commit(folder: &std::path::Path) {
     let git = |args: &[&str]| {

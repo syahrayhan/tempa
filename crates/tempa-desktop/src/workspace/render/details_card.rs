@@ -408,6 +408,19 @@ impl Workspace {
         )
     }
 
+    /// The editor picked last, or the first one installed.
+    pub(in crate::workspace) fn open_favorite_editor(&mut self, cx: &mut Context<Self>) {
+        let preferred = self.settings.preferred_editor.as_deref();
+        let editors = open_in::installed();
+        if let Some((editor, _)) = editors
+            .iter()
+            .find(|(editor, _)| Some(editor.label) == preferred)
+            .or(editors.first())
+        {
+            self.open_in_editor(editor.label, cx);
+        }
+    }
+
     /// Opens the chat's folder in an editor and keeps that editor as the pick.
     fn open_in_editor(&mut self, label: &'static str, cx: &mut Context<Self>) {
         let Some(folder) = self.open.as_ref().map(|open| open.workdir.clone()) else {

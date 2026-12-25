@@ -675,6 +675,8 @@ pub struct AppSettings {
     pub default_worktree: bool,
     pub confirm_archive: bool,
     pub confirm_delete: bool,
+    /// Ask before a terminal tab closes and ends what runs in it.
+    pub confirm_terminal_close: bool,
     pub custom_title_instructions: String,
     /// The accent colour of each account, `#rrggbb` by `provider@account`.
     #[serde(deserialize_with = "text_entries")]
@@ -848,6 +850,7 @@ impl Default for AppSettings {
             default_worktree: true,
             confirm_archive: false,
             confirm_delete: true,
+            confirm_terminal_close: true,
             custom_title_instructions: String::new(),
             account_colors: BTreeMap::new(),
             hidden_navigation: Vec::new(),
@@ -1765,7 +1768,7 @@ mod tests {
         assert_eq!((s.theme_light, s.theme_dark), (None, None));
         assert_eq!(s.chat_width, 736);
         assert!(s.default_worktree && s.show_slash_menu && s.queue_follow_ups);
-        assert!(s.confirm_delete && !s.confirm_archive);
+        assert!(s.confirm_delete && s.confirm_terminal_close && !s.confirm_archive);
         assert!(s.desktop_notifications && s.notification_sound && s.open_pr_in_browser);
         assert_eq!(s.auto_fetch_secs, None);
         let empty: AppSettings = serde_json::from_str("{}").unwrap();
@@ -1981,6 +1984,7 @@ mod tests {
             recover_composer_drafts: true,
             confirm_archive: true,
             confirm_delete: false,
+            confirm_terminal_close: false,
             custom_title_instructions: "short titles".into(),
             sidebar_row_layout: [("top".to_owned(), vec!["title".to_owned()])].into(),
             project_order: ProjectOrder::Recent,
