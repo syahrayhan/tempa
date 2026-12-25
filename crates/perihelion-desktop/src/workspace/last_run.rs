@@ -56,14 +56,15 @@ impl Workspace {
         };
     }
 
-    /// Whether the open chat's message was sent and the next draft is still
-    /// being made: what is typed now belongs to that draft.
+    /// Whether the open chat's message was sent, or the chat was archived, and
+    /// the next draft is still being made: what is typed now belongs to that
+    /// draft.
     pub(super) fn holding_send(&self) -> bool {
         self.creating
-            && self
-                .open
-                .as_ref()
-                .is_some_and(|open| self.moving_draft.as_ref() == Some(&open.thread.id))
+            && self.open.as_ref().is_some_and(|open| {
+                self.moving_draft.as_ref() == Some(&open.thread.id)
+                    || self.listed(&open.thread.id).is_none()
+            })
     }
 
     /// The agent, model and options the composer shows.

@@ -470,7 +470,9 @@ impl Workspace {
                     Ok(created) => {
                         this.notice = None;
                         this.reload_projects();
-                        this.moving_draft = draft;
+                        if draft.is_some() {
+                            this.moving_draft = draft;
+                        }
                         this.new_thread(&created.project.id, window, cx);
                         if !created.warnings.is_empty() {
                             this.notice = Some(created.warnings.join(" ").into());
