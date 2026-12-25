@@ -2,6 +2,7 @@
 
 use super::*;
 use gpui_kit::component::WindowExt as _;
+use gpui_kit::component::input::{InputEvent, Textarea, TextareaState};
 use tempa_engine::{ProjectChatDefault, ProjectDefaults, ProjectShell};
 
 struct Editor {
@@ -10,6 +11,8 @@ struct Editor {
     saved: ProjectDefaults,
     draft: ProjectDefaults,
     error: Option<String>,
+    guide: Entity<TextareaState>,
+    _guide: Subscription,
 }
 
 impl Editor {
@@ -119,12 +122,32 @@ impl Workspace {
         };
         let project = project.clone();
         let owner = cx.entity().downgrade();
-        let editor = cx.new(|_| Editor {
-            owner,
-            project,
-            draft: saved.clone(),
-            saved,
-            error: None,
+        let editor = cx.new(|cx| {
+            let guide = cx.new(|cx| {
+                TextareaState::new(window, cx)
+                    .auto_grow(2, 5)
+                    .placeholder("Use Settings")
+            });
+            if let Some(text) = &saved.review_guide_instructions {
+                guide.update(cx, |state, cx| state.set_value(text.clone(), window, cx));
+            }
+            let typed = cx.subscribe(&guide, |this: &mut Editor, input, event, cx| {
+                if matches!(event, InputEvent::Change) {
+                    let text = input.read(cx).value().to_string();
+                    this.draft.review_guide_instructions =
+                        (!text.trim().is_empty()).then_some(text);
+                    cx.notify();
+                }
+            });
+            Editor {
+                owner,
+                project,
+                draft: saved.clone(),
+                saved,
+                error: None,
+                guide,
+                _guide: typed,
+            }
         });
         window.open_dialog(cx, move |dialog, window, _| {
             dialog
@@ -322,6 +345,13 @@ impl Render for Editor {
                                     }))
                             })
                     })))
+            .when(ws.settings.review_guides, |el| {
+                el.child(v_flex().gap_1()
+                    .child(div().text_sm().font_medium().child("Review guide instructions"))
+                    .child(div().text_xs().text_color(muted)
+                        .child("Used for this project's guides instead of the ones in Settings."))
+                    .child(Textarea::new(&self.guide)))
+            })
             .when_some(self.error.clone(), |el, error| el.child(div().text_xs().text_color(muted).child(error)));
 
         v_flex()

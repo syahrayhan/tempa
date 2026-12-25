@@ -20,6 +20,8 @@ pub struct ProjectDefaults {
     pub shell: Option<ProjectShell>,
     /// Permission mode of new chats; None inherits the one from Settings.
     pub runtime_mode: Option<RuntimeMode>,
+    /// Review guide instructions of this project; None uses the ones from Settings.
+    pub review_guide_instructions: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -214,6 +216,7 @@ mod tests {
                 model: Some(model.into()),
             }),
             shell: ProjectShell::Sh.available().then_some(ProjectShell::Sh),
+            review_guide_instructions: Some(model.into()),
         };
         let first_default = choose(&account_a, "model-a");
         let second_default = choose(&account_b, "model-b");
@@ -278,6 +281,7 @@ mod tests {
         let engine = Engine::open(&dir.path().join("data")).unwrap();
         let project = engine.add_project(dir.path()).unwrap();
         let defaults = ProjectDefaults {
+            review_guide_instructions: None,
             runtime_mode: None,
             chat: Some(ProjectChatDefault {
                 provider: "codex".into(),
@@ -298,6 +302,7 @@ mod tests {
             .record_supported_account_status("antigravity", &agy.id, true)
             .unwrap();
         let unsupported = ProjectDefaults {
+            review_guide_instructions: None,
             runtime_mode: None,
             chat: Some(ProjectChatDefault {
                 provider: "antigravity".into(),

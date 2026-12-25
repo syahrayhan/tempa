@@ -433,6 +433,9 @@ impl Group {
                 "Commit and pull request writing",
                 "Follow pull request templates",
                 "Remove agent credits when merging",
+                "Review guides",
+                "Review guide model",
+                "Review guide instructions",
             ],
             Self::NewWorktrees => &["Start from remote", "Worktree branch naming"],
             Self::Cleanup => &[

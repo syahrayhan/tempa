@@ -717,6 +717,7 @@ impl SettingsView {
             })
             .collect();
         let mut writing = self.source_control_writing_rows(&look, cx);
+        writing.extend(self.review_guide_rows(&look, cx));
         writing.push(self.switch_row(
             &look,
             "remove-agent-credits",
