@@ -416,6 +416,8 @@ pub fn workflows_matching<'a>(
 pub struct InstanceSettings {
     /// Switched off: not offered, probed or updated. What it has stays.
     pub off: bool,
+    /// The user's name for it; `None` is the default one.
+    pub name: Option<String>,
 }
 
 /// Overrides the launch of a built-in provider.
@@ -1120,6 +1122,12 @@ impl Engine {
                 s.instances.insert(scope.to_owned(), instance);
             }
         })
+    }
+
+    /// Names the instance `scope`; a blank name brings back the default one.
+    pub fn set_instance_name(&self, scope: &str, name: &str) -> Result<AppSettings> {
+        let name = Some(name.trim()).filter(|n| !n.is_empty());
+        self.set_instance(scope, |instance| instance.name = name.map(str::to_owned))
     }
 
     /// Switches the instance `scope` on or off.

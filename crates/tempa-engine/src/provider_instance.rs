@@ -31,6 +31,11 @@ pub fn scope_provider(scope: &str) -> &str {
 /// An instance (a provider's scope, see [`tempa_core::provider_scope`]) uses
 /// its own value where it has one, and its provider's otherwise.
 impl AppSettings {
+    /// The user's name for the instance `scope`.
+    pub fn name_of(&self, scope: &str) -> Option<&str> {
+        self.instances.get(scope)?.name.as_deref()
+    }
+
     /// Whether the instance `scope` is switched off.
     pub fn is_off(&self, scope: &str) -> bool {
         self.instances.get(scope).is_some_and(|i| i.off)

@@ -196,7 +196,7 @@ impl SettingsView {
     }
 
     /// Whether the row `id` is only kept for what was typed there.
-    pub(super) fn form_is_removed(&self, id: &str) -> bool {
+    pub(in crate::settings_view) fn form_is_removed(&self, id: &str) -> bool {
         self.page.removed.contains(id)
     }
 
@@ -378,6 +378,7 @@ impl SettingsView {
             self.page.picked = Some(shown.clone());
         }
         if self.page.loaded.as_ref() == agent {
+            self.show_default_name(&shown, window, cx);
             return;
         }
         // Leaving an agent: what is unsaved on its page waits for the return.
@@ -404,7 +405,22 @@ impl SettingsView {
             }
             self.select_instance(&shown, window, cx);
         }
+        self.show_default_name(&shown, window, cx);
         self.page.loaded = Some(shown);
+    }
+
+    /// The empty Display name field shows the name the row has without one,
+    /// which changes when a sign-in tells the account's email.
+    fn show_default_name(&mut self, shown: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(default) = self.instance_of(shown).map(|row| self.default_name(&row)) else {
+            return;
+        };
+        if self.instance.loaded.default_name != default {
+            self.instance.loaded.default_name.clone_from(&default);
+            self.instance
+                .name
+                .update(cx, |state, cx| state.set_placeholder(default, window, cx));
+        }
     }
 
     #[cfg(test)]
@@ -421,9 +437,17 @@ impl SettingsView {
                 .any(|c| c.id == row.agent.id && !c.enabled)
     }
 
+    /// The user's name for the instance, else [`Self::default_name`].
+    fn instance_name(&self, row: &Instance<'_>) -> String {
+        match self.settings.name_of(&row.id()) {
+            Some(name) => name.to_owned(),
+            None => self.default_name(row),
+        }
+    }
+
     /// The agent's name, with the account's when the row is one. An account
     /// that has only a placeholder name goes by its email.
-    fn instance_name(&self, row: &Instance<'_>) -> String {
+    fn default_name(&self, row: &Instance<'_>) -> String {
         let Some(account) = row.account else {
             return display_name(row.agent);
         };
@@ -836,6 +860,19 @@ impl SettingsView {
                         .child(version),
                 )
             });
+        let name_row = (!agent.offline && !self.page.removed.contains(&row.id())).then(|| {
+            setting_row(
+                look,
+                "Display name",
+                None,
+                div().w(px(240.)).child(
+                    Input::new(&self.instance.name)
+                        .aria_label("Display name")
+                        .px_3()
+                        .h(theme::layout::input_h()),
+                ),
+            )
+        });
         let extras = [
             self.antigravity_notice(agent, facts, look),
             self.codex_help(agent, facts, look),
@@ -868,6 +905,7 @@ impl SettingsView {
                     .border_t_1()
                     .border_color(look.border)
                     .child(setting_row(look, "Status", Some(status.into()), check))
+                    .children(name_row)
                     .children(self.release_controls(&agent.id, look, cx))
                     .children(
                         extras

@@ -304,66 +304,6 @@ impl SettingsView {
         cx.notify();
     }
 
-    fn rename_supported_account(
-        &self,
-        account: &ProviderAccount,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let input = super::super::new_input(window, cx, "Display name", &account.label);
-        let owner = cx.entity().downgrade();
-        let account = account.clone();
-        window.open_dialog(cx, move |dialog, _, _| {
-            let draft = input.clone();
-            let selected = owner.clone();
-            let account = account.clone();
-            dialog
-                .title("Rename account")
-                .child(Input::new(&input).aria_label("Account display name"))
-                .footer(
-                    h_flex()
-                        .gap_2()
-                        .child(
-                            Button::new("cancel-supported-account-name")
-                                .ghost()
-                                .label("Cancel")
-                                .on_click(|_, window, app| window.close_dialog(app)),
-                        )
-                        .child(
-                            Button::new("save-supported-account-name")
-                                .primary()
-                                .label("Save")
-                                .on_click(move |_, window, app| {
-                                    let name = read_text(&draft, app);
-                                    let _ = selected.update(app, |this, cx| {
-                                        if name.trim().is_empty() {
-                                            return;
-                                        }
-                                        match this.engine.rename_provider_account(
-                                            &account.provider_id,
-                                            &account.id,
-                                            &name,
-                                        ) {
-                                            Ok(()) => {
-                                                this.refresh_agents();
-                                                cx.emit(SettingsEvent::ProvidersChanged);
-                                                window.close_dialog(cx);
-                                            }
-                                            Err(err) => {
-                                                this.notice = Some(
-                                                    format!("Couldn't rename account: {err}")
-                                                        .into(),
-                                                )
-                                            }
-                                        }
-                                        cx.notify();
-                                    });
-                                }),
-                        ),
-                )
-        });
-    }
-
     fn disconnect_supported_account(
         &mut self,
         account: ProviderAccount,
@@ -491,12 +431,15 @@ impl SettingsView {
             .items_center()
             .child(Icon::new(IconName::User).xsmall().text_color(look.muted))
             .child(
-                div()
-                    .min_w(px(100.))
-                    .flex_1()
-                    .text_sm()
-                    .truncate()
-                    .child(account.label.clone()),
+                div().min_w(px(100.)).flex_1().text_sm().truncate().child(
+                    self.settings
+                        .name_of(&tempa_core::provider_scope(
+                            &account.provider_id,
+                            Some(&account.id),
+                        ))
+                        .unwrap_or(&account.label)
+                        .to_owned(),
+                ),
             );
         if confirming {
             let account = account.clone();
@@ -533,19 +476,7 @@ impl SettingsView {
                 .into_any_element();
         }
         row = row.child(div().text_xs().text_color(look.muted).child(badge));
-        if signed_in {
-            let rename = account.clone();
-            row = row.child(
-                Button::new(SharedString::from(format!("supported-rename-{key}")))
-                    .ghost()
-                    .small()
-                    .label("Rename")
-                    .disabled(signing_out)
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.rename_supported_account(&rename, window, cx)
-                    })),
-            );
-        } else if cli.is_some() && !probing && !signing_out {
+        if !signed_in && cli.is_some() && !probing && !signing_out {
             let do_sign_in = account.clone();
             row = row.child(
                 Button::new(SharedString::from(format!("supported-finish-{key}")))

@@ -7,11 +7,11 @@ use crate::motion::Button;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
     Disableable as _, Sizable as _, button::ButtonVariants as _, h_flex, input::Input,
-    input::InputState, switch::Switch, v_flex,
+    input::InputEvent, input::InputState, switch::Switch, v_flex,
 };
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, Entity, IntoElement as _, ParentElement as _,
-    SharedString, Styled as _, Window, div, prelude::FluentBuilder as _, px,
+    SharedString, Styled as _, Subscription, Window, div, prelude::FluentBuilder as _, px,
 };
 use tempa_engine::{AppSettings, EnvMerge, EnvVar, merge_env_rows};
 
@@ -117,7 +117,9 @@ pub(super) struct ProviderInstancePanel {
     pub(super) env: VarRows,
     pub(super) model: Entity<InputState>,
     compact: Entity<InputState>,
+    pub(super) name: Entity<InputState>,
     pub(super) loaded: Loaded,
+    _saves: Subscription,
 }
 
 /// The saved values the forms were loaded with: "edited" is measured against
@@ -128,6 +130,9 @@ pub(super) struct Loaded {
     pub(super) args: String,
     env: Vec<EnvVar>,
     compact: String,
+    pub(super) name: String,
+    /// What the empty name field shows.
+    pub(super) default_name: String,
 }
 
 /// Moves an input the user left alone to what is saved now.
@@ -149,7 +154,16 @@ fn follow(
 
 impl ProviderInstancePanel {
     pub(super) fn new(window: &mut Window, cx: &mut Context<SettingsView>) -> Self {
+        let name = cx.new(|cx| InputState::new(window, cx));
+        // Saved when the field is left, as in T3 Code.
+        let saves = cx.subscribe_in(&name, window, |this, input, event, _, cx| {
+            if matches!(event, InputEvent::Blur | InputEvent::PressEnter { .. }) {
+                this.save_name(input, cx);
+            }
+        });
         Self {
+            name,
+            _saves: saves,
             provider: None,
             override_provider: None,
             override_path: cx
@@ -182,6 +196,7 @@ impl ProviderInstancePanel {
                 .collect()
         };
         self.override_typed(cx)
+            || self.provider.is_some() && read_text(&self.name, cx) != self.loaded.name
             || self.provider.is_some()
                 && (!read_text(&self.model, cx).is_empty()
                     || parts(&self.env.read(cx)) != parts(&self.loaded.env)
@@ -350,6 +365,46 @@ impl SettingsView {
         window.map(|w| w.to_string()).unwrap_or_default()
     }
 
+    fn saved_name(&self, scope: &str) -> String {
+        self.settings.name_of(scope).unwrap_or_default().to_owned()
+    }
+
+    /// Saves the display name typed in `input`, whose row may no longer be the
+    /// one shown.
+    fn save_name(&mut self, input: &Entity<InputState>, cx: &mut Context<Self>) {
+        let mut forms = std::iter::once(&self.instance).chain(self.page.drafts.values());
+        let Some((scope, saved)) = forms
+            .find(|f| f.name == *input)
+            .and_then(|f| Some((f.provider.clone()?, f.loaded.name.clone())))
+        else {
+            return;
+        };
+        let typed = read_text(input, cx);
+        if typed == saved || self.form_is_removed(&scope) {
+            return;
+        }
+        match self.engine.set_instance_name(&scope, &typed) {
+            Ok(_) => {
+                self.notice = None;
+                let forms =
+                    std::iter::once(&mut self.instance).chain(self.page.drafts.values_mut());
+                if let Some(forms) = forms.into_iter().find(|f| f.name == *input) {
+                    forms.loaded.name = typed;
+                }
+                self.adopt_instances(cx);
+                if self.page.drafts.get(&scope).is_some_and(|d| !d.typed(cx)) {
+                    self.page.drafts.remove(&scope);
+                }
+                self.refresh_agents();
+                cx.emit(SettingsEvent::ProvidersChanged);
+            }
+            Err(error) => {
+                self.notice = Some(format!("Couldn't save the name: {error}").into());
+            }
+        }
+        cx.notify();
+    }
+
     /// Loads the saved values of `provider` into the form.
     pub(super) fn select_instance(
         &mut self,
@@ -361,6 +416,11 @@ impl SettingsView {
         self.instance.env = VarRows::new(&vars, true, window, cx);
         self.instance.loaded.env = vars;
         self.instance.provider = Some(provider.to_owned());
+        let name = self.saved_name(provider);
+        self.instance.loaded.name.clone_from(&name);
+        self.instance
+            .name
+            .update(cx, |s, cx| s.set_value(name, window, cx));
         let compact = self.saved_compact();
         self.instance.loaded.compact.clone_from(&compact);
         self.instance
@@ -427,6 +487,9 @@ impl SettingsView {
             );
         }
         if let Some(id) = self.instance.provider.clone() {
+            let name = self.saved_name(&id);
+            let forms = &mut self.instance;
+            follow(&forms.name, &mut forms.loaded.name, name, window, cx);
             let saved = self.saved_env(&id);
             let compact = self.saved_compact();
             let forms = &mut self.instance;
@@ -988,6 +1051,65 @@ mod tests {
             });
         })
         .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn the_display_name_is_saved_when_the_field_is_left_and_empty_is_the_default(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        use gpui_kit::test::TestWindowExt as _;
+        let (_data, engine, view, window) = on_page("codex", cx);
+        let label = || {
+            let agents = engine.workspace_agents();
+            agents.into_iter().find(|a| a.id == "codex").unwrap().label
+        };
+        cx.update(|app| {
+            view.update(app, |this, cx| {
+                this.tab = crate::settings_view::SettingsTab::Providers;
+                cx.notify();
+            })
+        });
+        let default = label();
+        // Focus changes are only told to a window in front.
+        cx.update_window(window, |_, window, _| window.activate_window())
+            .unwrap();
+        cx.run_until_parked();
+        for (typed, shown) in [("  Work  ", "Work"), ("", default.as_str())] {
+            cx.update_window(window, |_, window, app| {
+                window.render_frame(app);
+                let input = view.read(app).instance.name.clone();
+                input.update(app, |state, cx| {
+                    state.focus(window, cx);
+                    state.set_value(typed, window, cx);
+                });
+                window.render_frame(app);
+                assert_eq!(label(), if typed.is_empty() { "Work" } else { &default });
+                window.blur(app);
+                window.render_frame(app);
+            })
+            .unwrap();
+            cx.run_until_parked();
+            assert_eq!(label(), shown);
+        }
+        assert!(engine.settings().unwrap().instances.is_empty());
+
+        // Picking another row leaves the field too.
+        cx.update_window(window, |_, window, app| {
+            window.render_frame(app);
+            let input = view.read(app).instance.name.clone();
+            input.update(app, |state, cx| {
+                state.focus(window, cx);
+                state.set_value("Kept", window, cx);
+            });
+            window.render_frame(app);
+            window.click("provider-row-claude-code", app);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, window, app| window.render_frame(app))
+            .unwrap();
+        cx.run_until_parked();
+        assert_eq!(label(), "Kept");
     }
 
     #[gpui_kit::test]

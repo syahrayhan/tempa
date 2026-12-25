@@ -685,6 +685,7 @@ impl Engine {
                     ),
                     _ => (preset.id.clone(), preset.label.clone()),
                 };
+                let label = settings.name_of(&instance).map_or(label, str::to_owned);
                 AgentChoice {
                     needs_account: managed && account_dir.is_none(),
                     account,
@@ -735,7 +736,7 @@ impl Engine {
                     enabled,
                     available: enabled && tempa_acp::is_available(&launch),
                     id: cfg.id.clone(),
-                    label: cfg.label,
+                    label: settings.name_of(&cfg.id).map_or(cfg.label, str::to_owned),
                     provider: cfg.id,
                     model: default_model.clone(),
                     launch,

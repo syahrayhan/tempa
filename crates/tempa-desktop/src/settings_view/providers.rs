@@ -1002,6 +1002,9 @@ impl SettingsView {
             .find(|a| a.id == target.provider)
             .map(|a| a.label.as_str())
             .unwrap_or(target.provider.as_str());
+        if let Some(name) = self.settings.name_of(&target.scope()) {
+            return name.to_owned().into();
+        }
         match &target.account {
             Some(account) => format!("{provider_name} · {}", account.label).into(),
             None => provider_name.to_owned().into(),
@@ -1540,7 +1543,12 @@ impl SettingsView {
                             .gap_2()
                             .flex_wrap()
                             .items_center()
-                            .child(div().text_sm().font_medium().child(display_name(agent)))
+                            .child(div().text_sm().font_medium().child(
+                                match self.settings.name_of(&agent.provider_scope()) {
+                                    Some(name) => name.to_owned(),
+                                    None => display_name(agent),
+                                },
+                            ))
                             .child(
                                 div()
                                     .px_1p5()
@@ -1606,7 +1614,10 @@ impl SettingsView {
         let is_probing = self.probing.contains(&key);
         let is_signing_out = self.signing_out.contains(&key);
         let connected_email = status.and_then(extract_email);
-        let display_name = if is_default_account_label(&account.label) {
+        let named = self.settings.name_of(&target.scope()).map(str::to_owned);
+        let display_name = if let Some(name) = named {
+            name
+        } else if is_default_account_label(&account.label) {
             connected_email
                 .clone()
                 .unwrap_or_else(|| account.label.clone())
