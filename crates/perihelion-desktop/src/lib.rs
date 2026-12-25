@@ -26,6 +26,7 @@ pub mod settings_view;
 pub mod terminal_view;
 pub mod theme;
 pub mod updates;
+pub mod window_place;
 mod working_copy;
 pub mod workspace;
 mod writer;
