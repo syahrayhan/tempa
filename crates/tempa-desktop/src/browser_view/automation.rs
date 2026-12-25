@@ -332,7 +332,11 @@ impl BrowserView {
 }
 
 #[cfg(target_os = "macos")]
-fn picture(page: &wry::WebView, width: f64, reply: async_channel::Sender<Option<Picture>>) {
+pub(super) fn picture(
+    page: &wry::WebView,
+    width: f64,
+    reply: async_channel::Sender<Option<Picture>>,
+) {
     use block2::RcBlock;
     use objc2::MainThreadMarker;
     use objc2_app_kit::NSImage;

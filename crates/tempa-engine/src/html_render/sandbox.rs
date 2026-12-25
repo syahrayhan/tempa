@@ -34,7 +34,8 @@ const BOOTSTRAP: &str = r#"(() => {
     if (document.fonts) document.fonts.ready.then(ready, ready); else ready();
   });
   window.addEventListener("click", (event) => {
-    if (!event.isTrusted) return;
+    // Without the app, as in the browser copy, links are the browser's.
+    if (!event.isTrusted || !window.ipc) return;
     const link = event.composedPath().find((node) => node.matches?.("a[href]"));
     if (!link) return;
     let url;
