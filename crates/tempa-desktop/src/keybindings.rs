@@ -599,10 +599,13 @@ pub(crate) fn install(overrides: &Overrides, cx: &mut App) {
         // On Ctrl platforms a remap could consume readline, shell or editor keys
         // that a terminal handles as raw input. Only mask our changed action there,
         // and the defaults a shell can't do without.
-        // Usage never opens from a terminal, as in T3: Ctrl+U clears its line.
-        if item.id == "usage.open"
-            || (cfg!(not(target_os = "macos"))
-                && (chord != item.default || SHELL_KEYS.contains(&chord)))
+        // Usage and the two searches never open from a terminal, as in T3: Ctrl+U clears
+        // its line, Ctrl+P is the previous command.
+        if matches!(
+            item.id,
+            "usage.open" | "filePicker.toggle" | "projectSearch.toggle"
+        ) || (cfg!(not(target_os = "macos"))
+            && (chord != item.default || SHELL_KEYS.contains(&chord)))
         {
             bindings.extend(terminal_guard(*item, &chord_string, cx));
         }
@@ -713,6 +716,37 @@ mod tests {
             assert_eq!(terminal_bindings.len(), 1);
             assert!(terminal_bindings[0].action().partial_eq(&edit::Paste));
             assert_eq!(keymap.bindings_for_action(&NewChat).count(), 1);
+        });
+    }
+
+    #[gpui_kit::test]
+    fn a_focused_terminal_keeps_the_keys_of_both_searches(cx: &mut TestAppContext) {
+        cx.update(|app| {
+            gpui_kit::init(app);
+            install(&Overrides::default(), app);
+            let workspace = KeyContext::parse(KEY_CONTEXT).unwrap();
+            let terminal = KeyContext::parse(TERMINAL_CONTEXT).unwrap();
+            for item in SHORTCUTS {
+                if !matches!(item.id, "filePicker.toggle" | "projectSearch.toggle") {
+                    continue;
+                }
+                let key = keystroke(item.default, app).unwrap();
+                let keymap = app.key_bindings();
+                let keymap = keymap.borrow();
+                let opens = |contexts: &[KeyContext]| {
+                    keymap
+                        .bindings_for_input(std::slice::from_ref(&key), contexts)
+                        .0
+                        .first()
+                        .is_some_and(|binding| binding.action().partial_eq(item.action))
+                };
+                assert!(opens(std::slice::from_ref(&workspace)), "{}", item.id);
+                assert!(
+                    !opens(&[workspace.clone(), terminal.clone()]),
+                    "{}",
+                    item.id
+                );
+            }
         });
     }
 }
