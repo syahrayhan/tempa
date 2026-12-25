@@ -50,10 +50,23 @@ impl Workspace {
 
     /// Whether the chat is listed and neither settled, snoozed nor unsent.
     fn is_active(&self, id: &ThreadId) -> bool {
-        self.listed(id).is_some_and(|thread| {
-            let flags = self.thread_flags(thread);
-            !flags.settled && !flags.snoozed && !self.is_unsent(thread)
-        })
+        self.listed(id)
+            .is_some_and(|thread| !self.is_put_away(thread) && !self.is_unsent(thread))
+    }
+
+    fn is_put_away(&self, thread: &Thread) -> bool {
+        let flags = self.thread_flags(thread);
+        flags.settled || flags.snoozed
+    }
+
+    /// Whether the chat on screen can serve as a new one: nothing was sent in
+    /// it, and it was not put away.
+    pub(super) fn open_is_new(&self, open: &OpenThread) -> bool {
+        open.items.is_empty()
+            && open.running.is_none()
+            && self
+                .listed(&open.thread.id)
+                .is_some_and(|thread| self.is_unsent(thread) || !self.is_put_away(thread))
     }
 
     /// The chat as the sidebar knows it; `None` once archived or deleted.
