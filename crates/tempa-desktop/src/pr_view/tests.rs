@@ -1464,3 +1464,108 @@ fn a_comment_typed_on_an_issue_counts_as_unsaved_text(cx: &mut TestAppContext) {
     })
     .unwrap();
 }
+
+/// A fork clone (`origin` o/r, `upstream` up/r) with a fake `gh` that resolves the parent, as
+/// `gh` does. `PATH` is the whole process's, so the test `name` starts itself again with the
+/// fake first on it, and only that run gets the folder: the clone is `repo`, the log `calls`.
+#[cfg(unix)]
+pub(crate) fn fork_clone(name: &str) -> Option<std::path::PathBuf> {
+    use std::os::unix::fs::PermissionsExt;
+    const DIR: &str = "TEMPA_FAKE_FORK";
+    if let Some(dir) = std::env::var_os(DIR) {
+        let dir = std::path::PathBuf::from(dir);
+        std::fs::write(dir.join("ran"), "").unwrap();
+        return Some(dir);
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let gh = tmp.path().join("gh");
+    std::fs::write(
+        &gh,
+        r#"#!/bin/sh
+echo "$*" >> "$TEMPA_FAKE_FORK/calls"
+case "$*" in
+  "repo view"*) echo '{"url":"https://github.com/up/r"}' ;;
+  "pr view"*) echo 'no pull requests found' >&2; exit 1 ;;
+  "api"*PATCH*) echo '{}' ;;
+  "api"*comments*) echo '[]' ;;
+  "api"*) echo '{"number":5,"title":"Slow","state":"open","html_url":"https://github.com/up/r/issues/5","user":{"login":"bob"}}' ;;
+  *) echo '[]' ;;
+esac
+"#,
+    )
+    .unwrap();
+    std::fs::set_permissions(&gh, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let repo = tmp.path().join("repo");
+    std::fs::create_dir(&repo).unwrap();
+    for args in [
+        &["init", "-q"][..],
+        &["remote", "add", "origin", "https://github.com/o/r.git"],
+        &["remote", "add", "upstream", "https://github.com/up/r.git"],
+    ] {
+        let done = std::process::Command::new("git")
+            .args(args)
+            .current_dir(&repo)
+            .status()
+            .unwrap();
+        assert!(done.success());
+    }
+    let path = std::env::var("PATH").unwrap();
+    let status = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", name])
+        .env("PATH", format!("{}:{path}", tmp.path().display()))
+        .env(DIR, tmp.path())
+        .status()
+        .unwrap();
+    assert!(status.success() && tmp.path().join("ran").exists());
+    None
+}
+
+#[cfg(unix)]
+#[gpui_kit::test]
+fn every_call_of_a_fork_clones_page_names_one_repository(cx: &mut TestAppContext) {
+    let name = "pr_view::tests::every_call_of_a_fork_clones_page_names_one_repository";
+    let Some(fake) = fork_clone(name) else { return };
+    let data = tempfile::tempdir().unwrap();
+    let engine = Engine::open(data.path()).unwrap();
+    cx.update(|app| {
+        gpui_kit::init(app);
+        crate::workspace::init(app);
+    });
+    let repo = fake.join("repo");
+    let mut view = None;
+    let window = cx.open_window(size(px(540.), px(800.)), |window, app| {
+        let worktree = repo.clone();
+        let entity = app.new(|cx| PrView::new(engine, worktree, PrLayout::Panel, window, cx));
+        view = Some(entity.clone());
+        Root::new(entity, window, app)
+    });
+    let view = view.unwrap();
+    update(window, cx, |window, app| {
+        view.update(app, |view, cx| view.show_issue(5, window, cx));
+    });
+    cx.run_until_parked();
+    update(window, cx, |_, app| {
+        view.update(app, |view, cx| {
+            view.change_issue(Some(tempa_git::IssueAction::Close), cx);
+            view.show(PrTarget::Number(3), cx);
+            view.checkout(3, cx);
+        });
+    });
+    cx.run_until_parked();
+    let mut filtered = tempa_engine::PrListFilter::default();
+    views::read_list(&repo, &filtered, 5).unwrap();
+    filtered.query = "slow".into();
+    views::read_list(&repo, &filtered, 5).unwrap();
+
+    let calls = std::fs::read_to_string(fake.join("calls")).unwrap();
+    assert!(!calls.contains("o/r/"), "{calls}");
+    assert!(calls.contains("PATCH repos/up/r/issues/5"), "{calls}");
+    for start in ["issue list", "pr view 3", "pr checkout 3", "pr list"] {
+        let named: Vec<&str> = calls.lines().filter(|c| c.starts_with(start)).collect();
+        assert!(!named.is_empty(), "no `{start}`: {calls}");
+        assert!(
+            named.iter().all(|c| c.contains("-R github.com/up/r")),
+            "{calls}"
+        );
+    }
+}

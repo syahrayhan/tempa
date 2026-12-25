@@ -823,7 +823,7 @@ fn gitlab_detail(raw: &GitLabAnswers<'_>) -> Result<PrDetail> {
 /// [`Error::PrNotFound`] when the host has no such number; [`Error::InvalidInput`] when the
 /// host is unsupported, the CLI is missing, or it fails.
 pub fn pr_detail(dir: &Path, number: u64) -> Result<PrDetail> {
-    pr_detail_in(dir, None, number)
+    pr_detail_in(dir, crate::items::page_repo(dir)?.as_ref(), number)
 }
 
 /// [`pr_detail`] of a pull request of `other`, or of the checkout's own repository.

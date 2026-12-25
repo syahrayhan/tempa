@@ -93,8 +93,34 @@ impl PrView {
         self.change_issue(None, cx);
     }
 
+    /// Asks before the shown issue is closed, as closing a pull request does.
+    fn ask_to_close_issue(&mut self, number: u64, window: &mut Window, cx: &mut Context<Self>) {
+        let owner = cx.entity().downgrade();
+        crate::motion::alert(window, cx, move |alert, _, _| {
+            let owner = owner.clone();
+            alert
+                .title("Close this issue?")
+                .description(format!("#{number} will be closed."))
+                .confirm()
+                .ok_text("Close")
+                .on_ok(move |_, _, cx| {
+                    let _ = owner.update(cx, |this, cx| {
+                        // Another issue may be shown by now.
+                        if this
+                            .issue
+                            .as_ref()
+                            .is_some_and(|pane| pane.number == number)
+                        {
+                            this.change_issue(Some(IssueAction::Close), cx);
+                        }
+                    });
+                    true
+                })
+        });
+    }
+
     /// Applies `action`, if any, to the shown issue and reads it again.
-    fn change_issue(&mut self, action: Option<IssueAction>, cx: &mut Context<Self>) {
+    pub(super) fn change_issue(&mut self, action: Option<IssueAction>, cx: &mut Context<Self>) {
         let dir = self.worktree.clone();
         let Some(pane) = &mut self.issue else { return };
         if pane.busy {
@@ -107,9 +133,14 @@ impl PrView {
         pane._task = cx.spawn(async move |this, cx| {
             let (changed, detail) = cx
                 .background_spawn(async move {
-                    let Some(repo) = tempa_git::origin_repo(&dir) else {
-                        let missing = "This folder has no GitHub or GitLab remote.";
-                        return (Err(missing.to_string()), Err(missing.to_string()));
+                    let repo = tempa_git::page_repo(&dir)
+                        .map_err(error_text)
+                        .and_then(|repo| {
+                            repo.ok_or("This folder has no GitHub or GitLab remote.".into())
+                        });
+                    let repo = match repo {
+                        Ok(repo) => repo,
+                        Err(error) => return (Err(error.clone()), Err(error)),
                     };
                     let changed = sent.map_or(Ok(()), |action| {
                         tempa_git::change_issue(&dir, &repo, number, &action).map_err(error_text)
@@ -248,8 +279,12 @@ impl PrView {
                     .label(label)
                     .accessibility_label(label)
                     .disabled(busy)
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.change_issue(Some(action.clone()), cx)
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        if action == IssueAction::Close {
+                            this.ask_to_close_issue(number, window, cx)
+                        } else {
+                            this.change_issue(Some(action.clone()), cx)
+                        }
                     }))
             })
             .child({
@@ -355,6 +390,7 @@ impl PrView {
 #[cfg(test)]
 mod tests {
     use super::super::tests::open;
+    use gpui_kit::component::WindowExt as _;
     use gpui_kit::{AppContext as _, TestAppContext};
 
     #[gpui_kit::test]
@@ -371,6 +407,21 @@ mod tests {
                 let comment = &view.issue.as_ref().unwrap().comment;
                 assert_eq!(*comment.read(cx).value(), *"half");
             });
+        })
+        .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn closing_an_issue_asks_first(cx: &mut TestAppContext) {
+        let (view, window, _data) = open(cx);
+        cx.update_window(window.into(), |_, window, app| {
+            view.update(app, |view, cx| {
+                view.show_issue(3, window, cx);
+                view.issue.as_mut().unwrap().busy = false;
+                view.ask_to_close_issue(3, window, cx);
+                assert!(!view.issue.as_ref().unwrap().busy, "nothing is sent yet");
+            });
+            assert!(window.has_active_dialog(app));
         })
         .unwrap();
     }

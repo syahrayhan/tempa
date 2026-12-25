@@ -2,10 +2,15 @@
 //! `origin` names. Everything read here may come from a chat, so a part that could be read
 //! as a flag is refused.
 
-use std::path::Path;
+use std::collections::BTreeMap;
+use std::net::IpAddr;
+use std::path::{Path, PathBuf};
+use std::sync::{Mutex, PoisonError};
 
 use crate::git::{Git, absolute};
-use crate::pr::{PrHost, pr_host_from_url};
+use crate::pr::{
+    PrHost, cli_failed, detect_pr_host, opt_str, parse_json, pr_host_from_url, run_cli,
+};
 use crate::pr_detail::RepoId;
 
 /// A pull request or an issue named by its web address.
@@ -62,6 +67,78 @@ pub fn parse_commit_url(url: &str) -> Option<(RepoId, String)> {
     Some((RepoId::from_pr_url(&as_pull)?, sha.to_string()))
 }
 
+/// The host and path of a remote address, and whether `ssh` is what reaches it.
+fn remote_parts(remote: &str) -> Option<(&str, &str, bool)> {
+    match remote.split_once("://") {
+        Some((scheme, rest)) => {
+            let (authority, path) = rest.split_once('/')?;
+            let domain = authority.rsplit_once('@').map_or(authority, |(_, d)| d);
+            // An ssh port is not the web port.
+            let ssh = scheme == "ssh";
+            let domain = if ssh {
+                domain.split(':').next()?
+            } else {
+                domain
+            };
+            Some((domain, path, ssh))
+        }
+        None => {
+            let (authority, path) = remote.split_once(':')?;
+            let domain = authority.rsplit_once('@').map_or(authority, |(_, d)| d);
+            Some((domain, path, true))
+        }
+    }
+}
+
+/// The web host an ssh remote's `host` reaches. `ssh -G` follows the user's aliases without
+/// connecting. `None` for a name that is neither a host of its own nor one ssh maps.
+fn web_host(host: &str) -> Option<String> {
+    let plain = !host.starts_with('-')
+        && host
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c));
+    if !plain {
+        return None;
+    }
+    // The forges' own names need no asking.
+    if matches!(host, "github.com" | "gitlab.com") {
+        return Some(host.to_string());
+    }
+    let args = ["-G", host].map(str::to_owned);
+    let told = run_cli(&std::env::temp_dir(), "ssh", &args)
+        .ok()
+        .flatten()
+        .filter(|out| out.code == Some(0))
+        .and_then(|out| {
+            let line = out
+                .stdout
+                .lines()
+                .find_map(|line| line.strip_prefix("hostname "));
+            line.map(str::to_owned)
+        });
+    match told.as_deref() {
+        // The forges' documented names for ssh over port 443.
+        Some("ssh.github.com") => Some("github.com".to_string()),
+        Some("altssh.gitlab.com") => Some("gitlab.com".to_string()),
+        Some(name) if !name.eq_ignore_ascii_case(host) && name.parse::<IpAddr>().is_err() => {
+            Some(name.to_string())
+        }
+        _ => host.contains('.').then(|| host.to_string()),
+    }
+}
+
+/// Why `remote` names no repository when the reason is its SSH alias, as a sentence.
+pub fn alias_refusal(remote: &str) -> Option<String> {
+    let (host, _, ssh) = remote_parts(remote.trim())?;
+    (ssh && web_host(host).is_none()).then(|| {
+        format!(
+            "The remote uses the SSH alias `{host}`, and ssh does not say which host it is. \
+             Write the real host in the remote URL, or give the alias a HostName in your SSH \
+             config."
+        )
+    })
+}
+
 /// The repository a remote address (`https://`, `ssh://` or `git@host:path`) names.
 pub fn repo_of_remote(remote: &str) -> Option<RepoId> {
     let remote = remote.trim();
@@ -69,25 +146,11 @@ pub fn repo_of_remote(remote: &str) -> Option<RepoId> {
     if !matches!(host, PrHost::GitHub | PrHost::GitLab) {
         return None;
     }
-    let (domain, path) = match remote.split_once("://") {
-        Some((scheme, rest)) => {
-            let (authority, path) = rest.split_once('/')?;
-            let domain = authority.rsplit_once('@').map_or(authority, |(_, d)| d);
-            // An ssh port is not the web port.
-            let domain = if scheme == "ssh" {
-                domain.split(':').next()?
-            } else {
-                domain
-            };
-            (domain, path)
-        }
-        None => {
-            let (authority, path) = remote.split_once(':')?;
-            (
-                authority.rsplit_once('@').map_or(authority, |(_, d)| d),
-                path,
-            )
-        }
+    let (domain, path, ssh) = remote_parts(remote)?;
+    let domain = if ssh {
+        web_host(domain)?
+    } else {
+        domain.to_string()
     };
     let path = path.trim_matches('/');
     let path = path.strip_suffix(".git").unwrap_or(path);
@@ -106,6 +169,59 @@ pub fn origin_repo(dir: &Path) -> Option<RepoId> {
     let dir = absolute(dir).ok()?;
     let out = Git::new(&dir, ["remote", "get-url", "origin"]).run().ok()?;
     repo_of_remote(&out.text())
+}
+
+/// [`alias_refusal`] of `origin`: why [`origin_repo`] gave nothing, if that is why.
+pub fn origin_alias_refusal(dir: &Path) -> Option<String> {
+    let dir = absolute(dir).ok()?;
+    let out = Git::new(&dir, ["remote", "get-url", "origin"]).run().ok()?;
+    alias_refusal(&out.text())
+}
+
+/// The repository a page about `dir` shows: the one `gh` and `glab` pick when none is named,
+/// which is the parent of a fork clone. Every call of the page names it. `None` without a
+/// GitHub or GitLab `origin`, or without that host's CLI.
+///
+/// Asked once, until the remotes change.
+///
+/// # Errors
+/// [`crate::Error::InvalidInput`] when the CLI cannot tell (not signed in, no network).
+pub fn page_repo(dir: &Path) -> crate::Result<Option<RepoId>> {
+    static KNOWN: Mutex<BTreeMap<PathBuf, (String, RepoId)>> = Mutex::new(BTreeMap::new());
+    let dir = absolute(dir)?;
+    let host = detect_pr_host(&dir);
+    let (program, args, key) = match host {
+        PrHost::GitHub => ("gh", ["repo", "view", "--json", "url"], "url"),
+        PrHost::GitLab => ("glab", ["repo", "view", "-F", "json"], "web_url"),
+        _ => return Ok(None),
+    };
+    // Also holds the base repository `gh repo set-default` writes.
+    let remotes = Git::new(&dir, ["config", "--get-regexp", "^remote\\."])
+        .allow_exit(1)
+        .run()?
+        .text();
+    let known = || KNOWN.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some((_, repo)) = known().get(&dir).filter(|(of, _)| *of == remotes) {
+        return Ok(Some(repo.clone()));
+    }
+    let Some(out) = run_cli(&dir, program, &args.map(str::to_owned))? else {
+        return Ok(None);
+    };
+    if out.code != Some(0) {
+        return Err(cli_failed(program, "repo view", &out));
+    }
+    let url = opt_str(&parse_json(&out.stdout)?, key);
+    // A web address, so the pull request shape reads it whatever its domain is called.
+    let kind = if host == PrHost::GitLab {
+        "-/merge_requests"
+    } else {
+        "pull"
+    };
+    let mut repo = RepoId::from_pr_url(&format!("{}/{kind}/1", url.trim_end_matches('/')))
+        .ok_or_else(|| crate::Error::Parse(format!("unexpected repository url: {url}")))?;
+    repo.host = host;
+    known().insert(dir, (remotes, repo.clone()));
+    Ok(Some(repo))
 }
 
 #[cfg(test)]
@@ -143,5 +259,57 @@ mod tests {
             );
         }
         assert_eq!(repo_of_remote("git@example.com:o/r.git"), None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_ssh_alias_is_followed_to_its_host_or_named() {
+        use std::os::unix::fs::PermissionsExt as _;
+        // `ssh` is found on `PATH`, which is the whole process's, so the test starts itself
+        // again with a fake first on it.
+        const CHILD: &str = "TEMPA_FAKE_SSH";
+        if std::env::var_os(CHILD).is_some() {
+            for (remote, host) in [
+                ("git@github-work:o/r.git", "github.com"),
+                ("ssh://git@github.com-work/o/r.git", "github.com"),
+                ("git@github.example.com:o/r.git", "github.example.com"),
+                // A HostName that is only an address does not rename the host.
+                ("git@github.pinned.test:o/r.git", "github.pinned.test"),
+                ("git@github-443:o/r.git", "github.com"),
+            ] {
+                assert_eq!(repo_of_remote(remote).unwrap().domain, host, "{remote}");
+                assert_eq!(alias_refusal(remote), None);
+            }
+            let lost = "git@github-lost:o/r.git";
+            assert_eq!(repo_of_remote(lost), None);
+            assert!(alias_refusal(lost).unwrap().contains("`github-lost`"));
+            return;
+        }
+        let tmp = tempfile::tempdir().unwrap();
+        let ssh = tmp.path().join("ssh");
+        std::fs::write(
+            &ssh,
+            r#"#!/bin/sh
+case "$2" in
+  github-work|github.com-work) echo 'hostname github.com' ;;
+  github-443) echo 'hostname ssh.github.com' ;;
+  github.pinned.test) echo 'hostname 10.0.0.5' ;;
+  *) echo "hostname $2" ;;
+esac
+"#,
+        )
+        .unwrap();
+        std::fs::set_permissions(&ssh, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let path = std::env::var("PATH").unwrap();
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "items::tests::an_ssh_alias_is_followed_to_its_host_or_named",
+            ])
+            .env(CHILD, "1")
+            .env("PATH", format!("{}:{path}", tmp.path().display()))
+            .status()
+            .unwrap();
+        assert!(status.success());
     }
 }

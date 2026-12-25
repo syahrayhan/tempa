@@ -89,7 +89,7 @@ impl Workspace {
     }
 
     /// Takes a link to a pull request, issue or commit, when such links open in Tempa.
-    /// One of the chat's repository opens beside the chat; any other goes on to the browser.
+    /// One of the repository its page shows opens beside the chat; any other goes on to the browser.
     pub(super) fn open_forge_link(
         &mut self,
         url: &str,
@@ -108,16 +108,17 @@ impl Workspace {
         let workdir = open.workdir.clone();
         let url = url.to_owned();
         cx.spawn_in(window, async move |this, cx| {
-            let (origin, commit) = cx
+            let named = item.is_some();
+            let (page, commit) = cx
                 .background_spawn(async move {
-                    let origin = tempa_git::origin_repo(&workdir);
+                    let page = named.then(|| tempa_git::page_repo(&workdir).ok().flatten());
                     let commit = commit.and_then(|sha| tempa_git::find_commit(&workdir, &sha));
-                    (origin, commit)
+                    (page.flatten(), commit)
                 })
                 .await;
             let _ = this.update_in(cx, |this, window, cx| {
                 match (
-                    item.filter(|item| origin.as_ref() == Some(&item.repo)),
+                    item.filter(|item| page.as_ref().is_some_and(|page| page.same(&item.repo))),
                     commit,
                 ) {
                     (Some(item), _) if item.issue => this.show_issue(item.number, window, cx),
@@ -317,6 +318,7 @@ impl Workspace {
     ) {
         // Turned off, stopped, archived or deleted while the pull request was read.
         if !self.engine.wake_wanted(&wake) {
+            self.engine.release_wake(&wake);
             return;
         }
         if let Some(prompt) = wake.prompt.clone() {
@@ -346,6 +348,9 @@ impl Workspace {
             if !sent {
                 self.engine.release_wake(&wake);
                 return;
+            }
+            if let Err(error) = self.engine.wake_delivered(&wake) {
+                log::warn!("could not save what a watch sent: {error}");
             }
             self.notify_thread(
                 &wake.thread,
@@ -405,6 +410,41 @@ mod tests {
             assert!(view.details_item("git"));
             assert!(view.engine.settings().unwrap().show_git_actions);
         });
+    }
+
+    #[cfg(unix)]
+    #[gpui_kit::test]
+    fn a_fork_clones_link_outside_its_page_goes_to_the_browser(cx: &mut TestAppContext) {
+        let name =
+            "workspace::linked::tests::a_fork_clones_link_outside_its_page_goes_to_the_browser";
+        if crate::pr_view::tests::fork_clone(name).is_none() {
+            return;
+        }
+        let (owner, window, ids, dirs) = window_with_chats(cx, &["One"]);
+        for args in [
+            &["init", "-q"][..],
+            &["remote", "add", "origin", "https://github.com/o/r.git"],
+        ] {
+            let done = std::process::Command::new("git")
+                .args(args)
+                .current_dir(dirs[1].path())
+                .status()
+                .unwrap();
+            assert!(done.success());
+        }
+        cx.update_window(window, |_, window, app| {
+            owner.update(app, |view, cx| {
+                view.open_thread(&ids[0], window, cx);
+                view.settings.pull_request_links_open_in_app = true;
+                assert!(view.open_forge_link("https://github.com/o/r/pull/3", window, cx));
+            });
+        })
+        .unwrap();
+        cx.run_until_parked();
+        assert_eq!(
+            cx.opened_url().as_deref(),
+            Some("https://github.com/o/r/pull/3")
+        );
     }
 
     #[gpui_kit::test]

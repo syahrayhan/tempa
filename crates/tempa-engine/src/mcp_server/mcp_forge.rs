@@ -76,7 +76,10 @@ pub(super) fn origin(
     let repo = is_git_repo(&dir)
         .then(|| tempa_git::origin_repo(&dir))
         .flatten()
-        .ok_or("This chat's folder has no GitHub or GitLab remote.")?;
+        .ok_or_else(|| {
+            tempa_git::origin_alias_refusal(&dir)
+                .unwrap_or_else(|| "This chat's folder has no GitHub or GitLab remote.".to_owned())
+        })?;
     Ok((dir, repo))
 }
 

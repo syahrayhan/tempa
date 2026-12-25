@@ -8,7 +8,8 @@ use std::path::Path;
 
 use tempa_core::{ThreadId, ThreadStatus, TimestampMs, now_ms};
 use tempa_git::{
-    CheckStatus, ItemRef, Mergeability, PrActivity, PrDetail, PrState, pr_activity, pr_detail_in,
+    CheckStatus, DetailCheck, ItemRef, Mergeability, PrActivity, PrDetail, PrState, pr_activity,
+    pr_detail_in,
 };
 
 use crate::engine::Engine;
@@ -71,7 +72,10 @@ struct Remark {
 struct Snapshot {
     state: PrState,
     head: String,
+    /// Every check that did not succeed; news to the chat.
     failed: Vec<String>,
+    /// Those among them CI auto-fix counts as failed: not the cancelled ones.
+    broke: Vec<String>,
     checks: usize,
     pending: bool,
     /// `None` while the host is still working it out.
@@ -247,13 +251,12 @@ fn snapshot(detail: &PrDetail, activity: &PrActivity) -> Snapshot {
             .map(|check| check.name.clone())
             .collect::<Vec<_>>()
     };
-    let mut failed = has(CheckStatus::Failure);
-    failed.extend(has(CheckStatus::Cancelled));
-    failed.extend(has(CheckStatus::ActionRequired));
+    let (failed, broke) = failed_checks(&detail.checks);
     Snapshot {
         state: detail.state,
         head: detail.info.head_sha.clone(),
         failed,
+        broke,
         checks: detail.checks.len(),
         pending: !has(CheckStatus::Pending).is_empty(),
         conflicting: match detail.mergeable {
@@ -272,6 +275,20 @@ fn snapshot(detail: &PrDetail, activity: &PrActivity) -> Snapshot {
             })
             .collect(),
     }
+}
+
+/// The names of the checks that did not succeed, and of those auto-fix counts as failed.
+fn failed_checks(checks: &[DetailCheck]) -> (Vec<String>, Vec<String>) {
+    let named = |wanted: &[CheckStatus]| {
+        checks
+            .iter()
+            .filter(|check| wanted.contains(&check.status))
+            .map(|check| check.name.clone())
+            .collect::<Vec<_>>()
+    };
+    let broke = [CheckStatus::Failure, CheckStatus::ActionRequired];
+    let all = [broke[0], CheckStatus::Cancelled, broke[1]];
+    (named(&all), named(&broke))
 }
 
 fn rate_limited(error: &str) -> bool {
@@ -424,14 +441,25 @@ impl Engine {
             new
         };
         changes.retain_mut(|change| match change {
-            Change::Failed(_) => !shipping && claim(failed_key(&now.head, &now.failed)),
+            // The key auto-fix looks for; a run that was only cancelled has none of its own.
+            Change::Failed(_) => {
+                let broke = if now.broke.is_empty() {
+                    &now.failed
+                } else {
+                    &now.broke
+                };
+                !shipping && claim(failed_key(&now.head, broke))
+            }
             Change::Passed(_) => claim(format!("{url}|passed:{}", now.head)),
             Change::Conflict => !shipping && claim(format!("{url}|conflict:{}", now.head)),
             Change::Merged => claim(format!("{url}|merged")),
             Change::Closed => claim(format!("{url}|closed")),
+            // Shipping collects what is unclaimed, so none is claimed here meanwhile.
             Change::Remarks(remarks) => {
-                remarks.retain(|r| claim(format!("remark:{}", r.id)));
-                !shipping && !remarks.is_empty()
+                !shipping && {
+                    remarks.retain(|r| claim(format!("remark:{}", r.id)));
+                    !remarks.is_empty()
+                }
             }
         });
         let ended = if matches!(now.state, PrState::Merged | PrState::Closed) {
@@ -501,16 +529,62 @@ impl Engine {
         self.watches().list.iter().any(|w| w.id == wake.watch)
     }
 
-    /// Takes a wake back that no agent could be given, so a later round tells it again. A
-    /// watch removed meanwhile stays removed.
+    /// Saves what a delivered wake told the chat where auto-fix and the review comments keep
+    /// what they sent, so neither sends it again after a restart.
+    pub fn wake_delivered(&self, wake: &WatchWake) -> Result<()> {
+        let remarks: Vec<String> = wake
+            .claimed
+            .iter()
+            .filter_map(|key| key.strip_prefix("remark:"))
+            .map(str::to_owned)
+            .collect();
+        if !remarks.is_empty() {
+            self.record_feedback_sent(&wake.thread, &remarks)?;
+        }
+        match wake
+            .claimed
+            .iter()
+            .find_map(|key| key.strip_prefix("checks:"))
+        {
+            Some(signature) => self.record_ci_fix_sent(&wake.thread, signature),
+            None => Ok(()),
+        }
+    }
+
+    /// Takes a wake back that no agent was given, so a later round tells it again. A watch
+    /// removed meanwhile stays removed, and another of the same pull request can tell it.
     pub fn release_wake(&self, wake: &WatchWake) {
         let mut watches = self.watches();
         for key in &wake.claimed {
             watches.claimed.remove(key);
         }
-        if let Some(watch) = watches.list.iter_mut().find(|w| w.id == wake.watch) {
-            watch.ended = false;
-            watch.state = wake.before.clone();
+        for watch in &mut watches.list {
+            if watch.id == wake.watch {
+                watch.ended = false;
+                watch.state = wake.before.clone();
+            } else if watch.url == wake.url {
+                // It may have read the same events, found them claimed and kept them as told.
+                for key in &wake.claimed {
+                    watch.forget(key);
+                }
+            }
+        }
+    }
+}
+
+impl Watch {
+    /// Makes the event of the claim `key` news again.
+    fn forget(&mut self, key: &str) {
+        if let Some(id) = key.strip_prefix("remark:") {
+            self.state.seen.remove(id);
+        } else if key.starts_with("checks:") {
+            self.state.failed.clear();
+        } else if key.ends_with("|merged") || key.ends_with("|closed") {
+            self.ended = false;
+        } else if key.contains("|conflict:") {
+            self.state.conflicting = false;
+        } else if key.contains("|passed:") {
+            self.state.passed = false;
         }
     }
 }
@@ -524,6 +598,7 @@ mod tests {
             state: PrState::Open,
             head: "a1".into(),
             failed: Vec::new(),
+            broke: Vec::new(),
             checks: 2,
             pending: true,
             conflicting: Some(false),
@@ -686,5 +761,87 @@ mod tests {
         };
         assert_eq!(closing(&prompt), 1, "{prompt}");
         assert!(prompt.contains("from=\"a' url='x\""), "{prompt}");
+    }
+
+    #[test]
+    fn a_delivered_wake_is_not_sent_again_by_auto_fix_or_after_a_restart() {
+        let dir = tempfile::tempdir().unwrap();
+        let engine = Engine::open(dir.path()).unwrap();
+        let url = "https://github.com/o/r/pull/1";
+        let id = ThreadId::from("one".to_owned());
+        engine.auto_link(&id, url, "");
+        engine.watch_item(&id, url).unwrap();
+        assert!(engine.apply_read(&id, url, open()).is_none());
+        let check = |name: &str, status| DetailCheck {
+            name: name.into(),
+            status,
+            link: String::new(),
+        };
+        let mut now = open();
+        now.remarks.push(remark("new", "bo"));
+        (now.failed, now.broke) = failed_checks(&[
+            check("a", CheckStatus::Failure),
+            check("b", CheckStatus::Cancelled),
+        ]);
+        let wake = engine.apply_read(&id, url, now).unwrap();
+        // Auto-fix leaves the cancelled check out of its signature.
+        assert!(engine.event_claimed("checks:a1:a"));
+        engine.wake_delivered(&wake).unwrap();
+        drop(engine);
+        let engine = Engine::open(dir.path()).unwrap();
+        let record = engine.autofix_record(&id).unwrap();
+        assert_eq!(record.last_sent.as_deref(), Some("a1:a"));
+        assert!(engine.feedback_sent(&id, "new").unwrap());
+    }
+
+    #[test]
+    fn a_dropped_wake_is_told_by_the_other_watch_of_the_pull_request() {
+        let dir = tempfile::tempdir().unwrap();
+        let engine = Engine::in_memory(dir.path()).unwrap();
+        let url = "https://github.com/o/r/pull/1";
+        let (one, two) = (
+            ThreadId::from("one".to_owned()),
+            ThreadId::from("two".to_owned()),
+        );
+        let mut now = open();
+        now.failed = vec!["test".into()];
+        now.remarks.push(remark("new", "bo"));
+        now.conflicting = Some(true);
+        now.state = PrState::Merged;
+        for id in [&one, &two] {
+            engine.auto_link(id, url, "");
+            engine.watch_item(id, url).unwrap();
+            assert!(engine.apply_read(id, url, open()).is_none());
+        }
+        let wake = engine.apply_read(&one, url, now.clone()).unwrap();
+        // The second reads the same before the first is turned off.
+        let empty = engine.apply_read(&two, url, now.clone()).unwrap();
+        assert_eq!(empty.prompt, None);
+        engine.unwatch(&one, url);
+        engine.release_wake(&wake);
+        let told = engine.apply_read(&two, url, now).unwrap().prompt.unwrap();
+        for news in ["Checks failed: test.", "from=\"bo\"", "conflicts", "merged"] {
+            assert!(told.contains(news), "{news}: {told}");
+        }
+    }
+
+    #[test]
+    fn comments_stay_unclaimed_while_the_chat_ships() {
+        let dir = tempfile::tempdir().unwrap();
+        let engine = Engine::in_memory(dir.path()).unwrap();
+        let url = "https://github.com/o/r/pull/1";
+        let id = ThreadId::from("one".to_owned());
+        engine.auto_link(&id, url, "");
+        engine.watch_item(&id, url).unwrap();
+        assert!(engine.apply_read(&id, url, open()).is_none());
+        engine
+            .inner
+            .store
+            .set_setting("ship:one", r#"{"active":true}"#)
+            .unwrap();
+        let mut now = open();
+        now.remarks.push(remark("new", "bo"));
+        assert!(engine.apply_read(&id, url, now).is_none());
+        assert!(!engine.event_claimed("remark:new"));
     }
 }

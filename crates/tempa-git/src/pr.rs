@@ -289,6 +289,21 @@ pub(crate) fn run_cli_tail(
     cli_output(run_keeping_tail(&mut cmd, timeout, CLI_OUTPUT_LIMIT), true)
 }
 
+/// [`run_cli_with_timeout`] for a call that names no repository because none exists yet:
+/// the user's `GH_HOST` is what says which server that is.
+pub(crate) fn run_cli_on_chosen_host(
+    dir: &Path,
+    program: &str,
+    args: &[String],
+    timeout: Duration,
+) -> Result<Option<CliOutput>> {
+    let mut cmd = cli_command(dir, program, args);
+    if let Some(host) = std::env::var_os("GH_HOST") {
+        cmd.env("GH_HOST", host);
+    }
+    cli_output(run_keeping_tail(&mut cmd, timeout, CLI_OUTPUT_LIMIT), true)
+}
+
 /// Variables that would send `gh` or `glab` to another repository or host than the one asked.
 const REDIRECTS: [&str; 10] = [
     "GH_REPO",
@@ -448,13 +463,7 @@ pub fn branch_pr_in(dir: &Path, repo: &RepoId) -> Result<Option<PullRequestInfo>
 }
 
 fn checked_out(dir: &Path) -> Result<String> {
-    let head = Git::new(dir, ["symbolic-ref", "--quiet", "--short", "HEAD"])
-        .allow_exit(1)
-        .run()?;
-    if head.code != 0 {
-        return Err(Error::InvalidInput("HEAD is detached".to_string()));
-    }
-    Ok(head.text())
+    crate::git::head_branch(dir)?.ok_or_else(|| Error::InvalidInput("HEAD is detached".to_string()))
 }
 
 /// Pushes the branch checked out in `dir` to the branch of the same name on `origin`, for a
@@ -479,10 +488,10 @@ pub fn push_for_pull_request(dir: &Path, repo: &RepoId, refused: &[&str]) -> Res
             .lines()
             .all(|url| crate::repo_of_remote(url).is_some_and(|to| to.same(repo)))
     {
-        return Err(Error::InvalidInput(format!(
-            "`origin` pushes elsewhere than {}",
-            repo.path
-        )));
+        let alias = pushes.lines().find_map(crate::alias_refusal);
+        return Err(Error::InvalidInput(alias.unwrap_or_else(|| {
+            format!("`origin` pushes elsewhere than {}", repo.path)
+        })));
     }
     let upstream = Git::new(&dir, ["config", "--get"])
         .arg(format!("branch.{branch}.merge"))
@@ -598,44 +607,10 @@ pub fn pr_checks(dir: &Path) -> Result<Vec<PrCheck>> {
 /// Empty when the host is unsupported or the matching CLI is not installed. Other CLI
 /// failures (not logged in, no network) are errors.
 pub fn list_open_prs(dir: &Path, limit: usize) -> Result<Vec<PullRequestInfo>> {
-    let dir = absolute(dir)?;
-    let limit_arg = limit.to_string();
-    let (program, args): (&str, Vec<&str>) = match detect_pr_host(&dir) {
-        PrHost::GitHub => (
-            "gh",
-            vec![
-                "pr",
-                "list",
-                "--limit",
-                &limit_arg,
-                "--json",
-                "number,title,url,state,isDraft,headRefName,baseRefName,headRefOid",
-            ],
-        ),
-        PrHost::GitLab => (
-            "glab",
-            vec!["mr", "list", "-F", "json", "--per-page", &limit_arg],
-        ),
-        _ => return Ok(Vec::new()),
-    };
-    let args: Vec<String> = args.iter().map(|a| a.to_string()).collect();
-    let Some(out) = run_cli(&dir, program, &args)? else {
-        return Ok(Vec::new());
-    };
-    if out.code != Some(0) {
-        return Err(cli_failed(program, &args[..2].join(" "), &out));
+    match crate::items::page_repo(dir)? {
+        Some(repo) => search_prs(dir, &repo, "open", "", limit, false),
+        None => Ok(Vec::new()),
     }
-    // `glab` prints nothing instead of `[]` when there are no merge requests.
-    if out.stdout.is_empty() {
-        return Ok(Vec::new());
-    }
-    let mut prs = if program == "gh" {
-        parse_github_pr_list(&out.stdout)?
-    } else {
-        parse_gitlab_mr_list(&out.stdout)?
-    };
-    prs.truncate(limit);
-    Ok(prs)
 }
 
 /// Pull requests of `repo` in `state` (`open`, `closed`, `merged` or `all`), narrowed to
@@ -845,10 +820,13 @@ fn create_with(
 /// (for example with a dirty working tree).
 pub fn checkout_pr(dir: &Path, number: u64) -> Result<String> {
     let n = number.to_string();
+    // The number is the page's repository's, so the checkout names it.
+    let repo = crate::items::page_repo(dir)?.map(|repo| repo.slug());
+    let slug = repo.unwrap_or_default();
     run_pr_action(
         dir,
-        ["pr", "checkout", &n].map(String::from),
-        ["mr", "checkout", &n].map(String::from),
+        ["pr", "checkout", &n, "-R", &slug].map(String::from),
+        ["mr", "checkout", &n, "-R", &format!("https://{slug}")].map(String::from),
     )
 }
 

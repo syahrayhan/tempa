@@ -532,6 +532,21 @@ pub(crate) fn head_sha(dir: &Path) -> Result<Option<String>> {
     Ok((out.code == 0).then(|| out.text()))
 }
 
+/// The branch checked out in `dir`; `None` on a detached `HEAD`.
+///
+/// Read as the full ref: a tag of the branch's name makes git's short form `heads/name`.
+pub(crate) fn head_branch(dir: &Path) -> Result<Option<String>> {
+    let out = Git::new(dir, ["symbolic-ref", "--quiet", "HEAD"])
+        .allow_exit(1)
+        .run()?;
+    let head = out.text();
+    Ok((out.code == 0).then(|| {
+        head.strip_prefix("refs/heads/")
+            .unwrap_or(&head)
+            .to_string()
+    }))
+}
+
 /// The tree `HEAD` points at, or `None` for a repository without commits.
 pub(crate) fn head_tree(dir: &Path) -> Result<Option<String>> {
     let out = Git::new(dir, ["rev-parse", "--verify", "--quiet", "HEAD^{tree}"])

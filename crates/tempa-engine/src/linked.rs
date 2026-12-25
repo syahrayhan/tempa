@@ -135,7 +135,12 @@ impl Engine {
         is_git_repo(&dir)
             .then(|| origin_repo(Path::new(&dir)))
             .flatten()
-            .ok_or_else(|| Error::Invalid("this chat has no GitHub or GitLab remote".into()))
+            .ok_or_else(|| {
+                let why = tempa_git::origin_alias_refusal(Path::new(&dir));
+                Error::Invalid(
+                    why.unwrap_or_else(|| "this chat has no GitHub or GitLab remote".into()),
+                )
+            })
     }
 
     /// Links what `input` names to `thread_id`, because someone asked. Blocking (runs `git`).

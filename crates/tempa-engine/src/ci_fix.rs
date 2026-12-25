@@ -29,11 +29,11 @@ const ISSUE_BODY_BUDGET: usize = 8_000;
 
 /// What is stored per thread under [`autofix_key`].
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-struct AutoFixRecord {
+pub(crate) struct AutoFixRecord {
     enabled: bool,
     /// Signature of the last CI round a fix was sent for.
     #[serde(default)]
-    last_sent: Option<String>,
+    pub(crate) last_sent: Option<String>,
     /// Fixes sent since the last green run.
     #[serde(default)]
     attempts: u32,
@@ -174,7 +174,7 @@ pub fn issue_prompt(issue: &IssueInfo) -> String {
 }
 
 impl Engine {
-    fn autofix_record(&self, thread_id: &ThreadId) -> Result<AutoFixRecord> {
+    pub(crate) fn autofix_record(&self, thread_id: &ThreadId) -> Result<AutoFixRecord> {
         Ok(self
             .inner
             .store

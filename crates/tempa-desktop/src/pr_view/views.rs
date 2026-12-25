@@ -122,7 +122,8 @@ pub(super) fn read_list(
     let mut prs = if plain {
         tempa_git::list_open_prs(dir, limit).map_err(error_text)?
     } else {
-        let repo = tempa_git::origin_repo(dir)
+        let repo = tempa_git::page_repo(dir)
+            .map_err(error_text)?
             .ok_or("Filters need an `origin` remote on GitHub or GitLab.")?;
         let state = filter.state.as_str();
         tempa_git::search_prs(dir, &repo, state, &filter.query, limit, updated)

@@ -7,9 +7,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::git::absolute;
-use crate::pr::{
-    PrHost, cli_failed, detect_pr_host, json_array, num_field, parse_json, run_cli, str_field,
-};
+use crate::pr::{PrHost, cli_failed, json_array, num_field, parse_json, run_cli, str_field};
 use crate::pr_actions::{CliCall, encode, run_call};
 use crate::pr_detail::{RepoId, read_cli};
 use crate::{Error, Result};
@@ -105,7 +103,10 @@ pub fn list_issues(
     limit: usize,
 ) -> Result<Vec<IssueInfo>> {
     let dir = absolute(dir)?;
-    issues_of(&dir, detect_pr_host(&dir), None, state, query, limit)
+    match crate::items::page_repo(&dir)? {
+        Some(repo) => list_issues_in(&dir, &repo, state, query, limit),
+        None => Ok(Vec::new()),
+    }
 }
 
 /// [`list_issues`] of `repo` and no other: without a name, a fork's `gh` lists the parent's.
@@ -116,18 +117,8 @@ pub fn list_issues_in(
     query: &str,
     limit: usize,
 ) -> Result<Vec<IssueInfo>> {
-    let dir = absolute(dir)?;
-    issues_of(&dir, repo.host, Some(repo), state, query, limit)
-}
-
-fn issues_of(
-    dir: &Path,
-    host: PrHost,
-    repo: Option<&RepoId>,
-    state: IssueState,
-    query: &str,
-    limit: usize,
-) -> Result<Vec<IssueInfo>> {
+    let dir = &absolute(dir)?;
+    let host = repo.host;
     let query = query.trim();
     if host == PrHost::GitLab {
         return gitlab_issues(dir, repo, state, query, limit);
@@ -151,9 +142,7 @@ fn issues_of(
     if !query.is_empty() {
         args.push(format!("--search={query}"));
     }
-    if let Some(repo) = repo {
-        args.extend(["-R".to_string(), repo.slug()]);
-    }
+    args.extend(["-R".to_string(), repo.slug()]);
     let Some(out) = run_cli(dir, "gh", &args)? else {
         return Ok(Vec::new());
     };
@@ -170,12 +159,12 @@ fn issues_of(
 
 fn gitlab_issues(
     dir: &Path,
-    repo: Option<&RepoId>,
+    repo: &RepoId,
     state: IssueState,
     query: &str,
     limit: usize,
 ) -> Result<Vec<IssueInfo>> {
-    let id = repo.map_or_else(|| ":id".to_string(), |repo| encode(&repo.path));
+    let id = encode(&repo.path);
     let mut path = format!("projects/{id}/issues?per_page={}", limit.min(100));
     match state {
         IssueState::Open => path.push_str("&state=opened"),
@@ -185,10 +174,7 @@ fn gitlab_issues(
     if !query.is_empty() {
         path.push_str(&format!("&search={}", encode(query)));
     }
-    let mut args = vec!["api".to_string(), path];
-    if let Some(repo) = repo {
-        args.extend(["--hostname".to_string(), repo.domain.clone()]);
-    }
+    let args = ["api", &path, "--hostname", &repo.domain].map(str::to_string);
     let Some(out) = run_cli(dir, "glab", &args)? else {
         return Ok(Vec::new());
     };

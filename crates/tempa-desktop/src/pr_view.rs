@@ -21,7 +21,7 @@ mod pickers;
 mod review;
 mod summary;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 mod timeline;
 mod views;
 mod writing;

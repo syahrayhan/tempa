@@ -24,6 +24,8 @@ dir="$TEMPA_FAKE_CLI"
 { printf '%s' "$(basename "$0")"; printf ' [%s]' "$@"; printf ' <%s>\n' "$(cat)"; } >> "$dir/calls"
 [ -z "$GH_REPO$GH_HOST$GITLAB_HOST$GL_HOST$GITLAB_REPO" ] || touch "$dir/redirected"
 case "$*" in
+  "repo view --json url") echo '{"url":"https://github.com/o/r"}' ;;
+  "repo view -F json") echo '{"web_url":"https://gitlab.com/g/sub/r"}' ;;
   "mr view"*) cat "$dir/gl_mr.json" ;;
   "mr create"*) echo 'https://gitlab.com/g/sub/r/-/merge_requests/8' ;;
   "pr view 404 "*) echo "GraphQL: Could not resolve to a PullRequest with the number of 404." >&2; exit 1 ;;
@@ -47,7 +49,7 @@ case "$*" in
   *"/approvals") cat "$dir/gl_approvals.json" ;;
   *"/jobs?"*) cat "$dir/gl_jobs.json" ;;
   "api"*"merge_requests/5") cat "$dir/gl_mr.json" ;;
-  "api projects/:id/merge_requests/5?"*) cat "$dir/gl_mr.json" ;;
+  "api projects/g%2Fsub%2Fr/merge_requests/5?"*) cat "$dir/gl_mr.json" ;;
   "api"*" user") echo '{"username":"me"}' ;;
   "api"*" projects/g%2Fsub%2Fr") cat "$dir/gl_project.json" ;;
 esac
@@ -151,7 +153,10 @@ fn drive(fake: &Path) {
     assert_eq!((detail.info.number, detail.viewer.as_str()), (5, "me"));
     let head = detail.info.head_sha.clone();
     let log = calls(fake);
-    assert!(log.starts_with("gh [pr] [view] [5] [--json]"), "{log}");
+    // The page's repository is asked for, then named.
+    assert!(log.starts_with("gh [repo] [view]"), "{log}");
+    assert!(log.contains("gh [pr] [view] [5] [--json]"), "{log}");
+    assert!(log.contains("[-R] [github.com/o/r]"), "{log}");
     assert!(log.contains("[-f] [owner=o] [-f] [repo=r]"), "{log}");
     assert!(matches!(
         pr_detail(&t.root, 404),
