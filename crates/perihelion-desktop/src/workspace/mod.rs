@@ -1437,6 +1437,10 @@ impl Workspace {
             }
         }
         self.unsent = store.unsent_threads(UNTITLED).unwrap_or_default();
+        // One an agent wrote to is not blank, though the message still waits.
+        for request in self.engine.pending_agent_requests().unwrap_or_default() {
+            self.unsent.remove(&request.thread_id);
+        }
         self.thread_providers = providers;
         self.working_since = working;
         self.drop_working_order();
@@ -1613,7 +1617,7 @@ impl Workspace {
         self.revision += 1;
         let previous = self.open.as_ref().map(|open| &open.thread.id);
         if previous != Some(thread_id) {
-            self.opened_draft = draft.label();
+            self.opened_draft = draft.label().or_else(|| self.draft_beside(&view.thread.id));
         }
         if let Some(previous) = previous
             && previous != thread_id

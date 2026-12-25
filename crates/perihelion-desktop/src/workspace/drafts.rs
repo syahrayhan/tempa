@@ -307,14 +307,20 @@ impl Workspace {
         }
         let store = self.engine.store().clone();
         for id in store.threads_with_drafts().unwrap_or_default() {
-            let Ok(Some(saved)) = store.saved_composer_draft(&id) else {
-                continue;
-            };
+            let saved = store.saved_composer_draft(&id).unwrap_or_default();
+            let spares = store.spare_composer_drafts(&id).unwrap_or_default();
             // Only a quote is checked against the chat it is from.
-            let items = match &saved.reply {
-                Some(_) => store.list_items(&id).unwrap_or_default(),
-                None => Vec::new(),
+            let quotes = saved
+                .iter()
+                .chain(&spares)
+                .any(|saved| saved.reply.is_some());
+            let items = if quotes {
+                store.list_items(&id).unwrap_or_default()
+            } else {
+                Vec::new()
             };
+            self.load_spare_drafts(&id, &items);
+            let Some(saved) = saved else { continue };
             let draft = self.revive_with_files(&id, saved, &items);
             if !draft.is_empty() {
                 self.drafts.insert(id, draft);
@@ -502,15 +508,29 @@ impl Workspace {
             self.opened_draft = None;
             draft
         } else {
-            let draft = self.drafts.remove(id).unwrap_or_default();
+            let draft = self.drafts.remove(id);
+            let draft = draft.filter(|draft| draft.label().is_some());
             self.persist_composer_draft(id, &ComposerDraft::default());
+            // Without one the row shows the first of those kept beside it.
             draft
+                .or_else(|| self.take_spare_draft(id))
+                .unwrap_or_default()
         };
         if draft.is_empty() {
             return;
         }
         let revert = undo::Revert::Draft(id.clone(), Box::new(draft));
         self.offer_undo("Discarded", revert, cx);
+    }
+
+    fn take_spare_draft(&mut self, id: &ThreadId) -> Option<ComposerDraft> {
+        let drafts = self.spare_drafts.get_mut(id)?;
+        let draft = drafts.pop_front();
+        if drafts.is_empty() {
+            self.spare_drafts.remove(id);
+        }
+        self.persist_spare_drafts(id);
+        draft
     }
 
     /// An explicit swap keeps both the unsent message and any newer editor
@@ -532,13 +552,7 @@ impl Workspace {
         // A row names a draft's files before the other one lets go of them.
         self.persist_spare_drafts(id);
         self.apply_composer_draft(next, true, window, cx);
-        if let Some(drafts) = self.spare_drafts.get_mut(id) {
-            drafts.pop_front();
-            if drafts.is_empty() {
-                self.spare_drafts.remove(id);
-            }
-        }
-        self.persist_spare_drafts(id);
+        self.take_spare_draft(id);
         cx.notify();
     }
 
