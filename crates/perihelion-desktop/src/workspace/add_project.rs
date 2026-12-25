@@ -100,10 +100,16 @@ impl AddProjectView {
                     match event {
                         InputEvent::Change if !this.folder_typed => {
                             let url = url.read(cx).value().trim().to_string();
-                            let to = if url.is_empty() {
-                                String::new()
-                            } else {
-                                default_clone_destination(&url)
+                            let to = match this.owner.upgrade() {
+                                Some(owner) if !url.is_empty() => {
+                                    let settings = &owner.read(cx).settings;
+                                    default_clone_destination(
+                                        &url,
+                                        &settings.add_project_base,
+                                        settings.clone_into_host_folders,
+                                    )
+                                }
+                                _ => String::new(),
                             };
                             this.folder
                                 .update(cx, |folder, cx| folder.set_value(to, window, cx));

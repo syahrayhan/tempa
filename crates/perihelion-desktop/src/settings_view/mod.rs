@@ -14,6 +14,7 @@ mod maintenance;
 mod mcp;
 mod navigation;
 mod navigation_entries;
+mod new_projects;
 mod pages;
 mod palette;
 pub use palette::SettingKey;
@@ -548,6 +549,7 @@ pub struct SettingsView {
     /// "Terminal shell", saved as it is typed.
     terminal_shell: Entity<InputState>,
     settle_days: settle_days::SettleDays,
+    new_projects: new_projects::NewProjects,
     _terminal_shell_changed: Subscription,
     /// "Custom search URL", saved as it is typed.
     browser_search_url: Entity<InputState>,
@@ -702,6 +704,7 @@ impl SettingsView {
             },
         );
         let settle_days = settle_days::SettleDays::new(window, cx, settings.auto_settle_days);
+        let new_projects = new_projects::NewProjects::new(window, cx, &settings.add_project_base);
         let terminal_shell = new_input(window, cx, "Login shell", &settings.terminal_shell);
         let terminal_shell_changed = cx.subscribe_in(
             &terminal_shell,
@@ -840,6 +843,7 @@ impl SettingsView {
             voice: voice_panel,
             panel_animations,
             settle_days,
+            new_projects,
             terminal_shell,
             _terminal_shell_changed: terminal_shell_changed,
             browser_search_url,
@@ -1063,6 +1067,8 @@ impl SettingsView {
         clear_input(&self.terminal_shell.clone(), window, cx);
         self.settle_days
             .show(self.settings.auto_settle_days, window, cx);
+        self.new_projects
+            .show(&self.settings.add_project_base, window, cx);
         self.appearance.show_fonts(&self.settings, window, cx);
         self.writing.show(&self.settings, window, cx);
         self.panel_animations

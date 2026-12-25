@@ -64,8 +64,8 @@ pub use ci::{
     failed_check_logs, parse_github_pr_with_head, parse_merge_facts, tail_log,
 };
 pub use clone::{
-    CloneProgress, CloneStage, clone_folder_name, clone_repository, parse_clone_url,
-    without_credentials,
+    CloneProgress, CloneStage, clone_folder_name, clone_repository, clone_repository_path,
+    parse_clone_url, without_credentials,
 };
 pub use commit::{
     commit_all, commit_staged, commit_subjects_since, commits_ahead_of_upstream, discard_file,

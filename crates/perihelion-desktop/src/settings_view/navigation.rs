@@ -40,6 +40,7 @@ pub(super) enum Group {
     OwnTools,
     ToolApprovals,
     Mcp,
+    NewProjects,
     Threads,
     Rules,
     Snooze,
@@ -260,6 +261,11 @@ impl Group {
                 "MCP Servers",
                 "model context protocol tools command arguments env environment variables",
             ),
+            Self::NewProjects => (
+                SettingsTab::Threads,
+                "New projects",
+                "add project base directory folder clone destination ghq host owner repository root layout",
+            ),
             Self::Threads => (
                 SettingsTab::Threads,
                 "New threads",
@@ -468,6 +474,7 @@ impl Group {
                 "Share chat history with agents",
                 "Let agents start and message chats",
             ],
+            Self::NewProjects => &["Add project starts in", "Clone into host folders"],
             Self::Threads => &[
                 "New threads",
                 "Permissions",
@@ -653,6 +660,7 @@ impl Group {
         Self::OwnTools,
         Self::ToolApprovals,
         Self::Mcp,
+        Self::NewProjects,
         Self::Threads,
         Self::Rules,
         Self::Snooze,
@@ -803,6 +811,10 @@ impl Group {
             },
             Self::PullRequests => restore! {
                 open_pr_in_browser => "Open new pull requests in the browser",
+            },
+            Self::NewProjects => restore! {
+                add_project_base => "Add project starts in",
+                clone_into_host_folders => "Clone into host folders",
             },
             Self::Threads => restore! {
                 streaming_mode => "Response streaming",

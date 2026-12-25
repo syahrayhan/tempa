@@ -771,6 +771,10 @@ pub struct AppSettings {
     pub auto_settle_merged: bool,
     /// Quiet days do not settle a chat with a pull request.
     pub settle_keep_pr: bool,
+    /// Where "Add project" clones to; empty means the home folder.
+    pub add_project_base: String,
+    /// Clones go to `<host>/<owner>/<repo>` under it, like ghq.
+    pub clone_into_host_folders: bool,
     /// Collect running chats in a "Working" section of the sidebar.
     pub working_section: bool,
     /// List chats under collapsible project folders instead of one flat list.
@@ -943,6 +947,8 @@ impl Default for AppSettings {
             auto_settle_days: 7,
             auto_settle_merged: true,
             settle_keep_pr: false,
+            add_project_base: String::new(),
+            clone_into_host_folders: false,
             working_section: true,
             project_folders: false,
             start_worktree_from_remote: false,
