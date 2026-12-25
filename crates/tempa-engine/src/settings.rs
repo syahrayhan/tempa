@@ -624,6 +624,9 @@ pub struct AppSettings {
     pub confirm_archive: bool,
     pub confirm_delete: bool,
     pub custom_title_instructions: String,
+    /// Optional sidebar links the user turned off: `pullRequests`, `usage`.
+    #[serde(deserialize_with = "or_default")]
+    pub hidden_navigation: Vec<String>,
     /// What the sidebar's rows show; read it with [`crate::RowLayout::resolve`].
     #[serde(deserialize_with = "or_default")]
     pub sidebar_row_layout: crate::StoredRowLayout,
@@ -762,6 +765,7 @@ impl Default for AppSettings {
             confirm_archive: false,
             confirm_delete: true,
             custom_title_instructions: String::new(),
+            hidden_navigation: Vec::new(),
             sidebar_row_layout: Default::default(),
             project_order: ProjectOrder::default(),
             pinned_threads: Vec::new(),

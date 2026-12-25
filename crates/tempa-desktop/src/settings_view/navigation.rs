@@ -70,7 +70,7 @@ impl Group {
             Self::Sidebar => (
                 SettingsTab::General,
                 "Sidebar",
-                "density compact thread rows layout customize branch provider title wrap height project order recent sort working section group folder",
+                "density compact thread rows layout customize branch provider title wrap height project order recent sort working section group folder navigation entries hide show links pull requests issues usage",
             ),
             Self::Confirmations => (
                 SettingsTab::General,
@@ -297,6 +297,7 @@ impl Group {
                 "Notification sound",
             ],
             Self::Sidebar => &[
+                "Navigation entries",
                 "Group threads by project",
                 "Project order",
                 "Working section",
@@ -483,6 +484,7 @@ impl Group {
                 notification_sound => "Notification sound",
             },
             Self::Sidebar => restore! {
+                hidden_navigation => "Navigation entries",
                 project_folders => "Group threads by project",
                 project_order => "Project order",
                 working_section => "Working section",

@@ -728,6 +728,7 @@ impl Workspace {
         let has_open = self.open.is_some();
         let memories = self.memories.len();
         let tools_active = matches!(self.page(), Panel::Board | Panel::Memory);
+        let linked = |key: &str| !self.settings.hidden_navigation.iter().any(|h| h == key);
         h_flex()
             .flex_none()
             .p_2()
@@ -741,23 +742,23 @@ impl Workspace {
                     .tooltip_with_action("Settings", &OpenSettings, Some(KEY_CONTEXT))
                     .on_click(cx.listener(|this, _, window, cx| this.open_settings(window, cx))),
             )
-            .child(
+            .children(linked("pullRequests").then(|| {
                 icon_button("open-pull-requests", IconName::GitPullRequest)
                     .toggled(self.page() == Panel::Prs)
                     .selected(self.page() == Panel::Prs)
                     .disabled(!has_open)
                     .accessibility_label("Pull requests")
                     .tooltip("Pull requests")
-                    .on_click(cx.listener(|this, _, window, cx| this.open_prs(window, cx))),
-            )
-            .child(
+                    .on_click(cx.listener(|this, _, window, cx| this.open_prs(window, cx)))
+            }))
+            .children(linked("usage").then(|| {
                 icon_button("open-usage-overview", IconName::ChartNoAxesColumn)
                     .toggled(self.panel == Panel::Usage)
                     .selected(self.panel == Panel::Usage)
                     .accessibility_label("Usage")
                     .tooltip_with_action("Usage", &OpenUsage, Some(KEY_CONTEXT))
-                    .on_click(cx.listener(|this, _, window, cx| this.open_usage(window, cx))),
-            )
+                    .on_click(cx.listener(|this, _, window, cx| this.open_usage(window, cx)))
+            }))
             .child(
                 icon_button("sidebar-tools", IconName::Ellipsis)
                     .toggled(tools_active)

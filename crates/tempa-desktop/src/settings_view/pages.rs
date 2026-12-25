@@ -201,6 +201,7 @@ impl SettingsView {
             cx,
         );
         let sidebar = vec![
+            self.navigation_entries_row(&look, cx),
             self.switch_row(
                 &look,
                 "project-folders",

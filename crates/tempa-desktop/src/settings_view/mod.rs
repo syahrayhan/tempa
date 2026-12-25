@@ -8,6 +8,7 @@ mod diagnostics;
 mod keyboard;
 mod mcp;
 mod navigation;
+mod navigation_entries;
 mod pages;
 mod panel_animations;
 mod portable;

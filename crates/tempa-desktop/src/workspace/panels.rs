@@ -1002,6 +1002,7 @@ impl Workspace {
                     PaletteEvent::ToggleSidebar => this.toggle_sidebar(window, cx),
                     PaletteEvent::OpenReview => this.open_review(window, cx),
                     PaletteEvent::OpenPrs => this.open_prs(window, cx),
+                    PaletteEvent::OpenUsage => this.open_usage(window, cx),
                     PaletteEvent::OpenDevices => this.open_surface(Surface::Device(0), window, cx),
                     PaletteEvent::OpenPreview => this.open_preview(None, window, cx),
                     PaletteEvent::DelegateSubagent => this.toggle_delegate_bar(window, cx),

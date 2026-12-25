@@ -179,3 +179,17 @@ fn restoring_defaults_keeps_the_mode_of_the_system(cx: &mut TestAppContext) {
     assert!(saved.follow_system_appearance);
     assert_eq!(saved.dark_mode, dark);
 }
+
+#[gpui_kit::test]
+fn a_hidden_navigation_entry_leaves_the_sidebar(cx: &mut TestAppContext) {
+    let (owner, window, _ids, _dirs) = window_with_chats(cx, &["One"]);
+    frame(window, cx, |window, app| {
+        assert!(window.try_find("open-usage-overview").is_some());
+        owner.update(app, |this, _| {
+            this.settings.hidden_navigation = vec!["usage".into()];
+        });
+        window.render_frame(app);
+        assert!(window.try_find("open-usage-overview").is_none());
+        assert!(window.try_find("open-pull-requests").is_some());
+    });
+}
