@@ -8,6 +8,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- Auto-settle for merged, closed and inactive threads, with "Keep threads with a PR".
+- Choose where clones go, optionally in host folders.
+- Automatically pull a project's clean default branch.
+- Default merge method, for all projects or per project.
+- "Restart agent session" in the command palette, and `mod+shift+l` uses the previous worktree.
+- Usage: count only, or leave out, chosen models.
+- Settings: add an HTTP usage source or a CLIProxyAPI hub.
+- Usage limits: see banked Codex and Claude reset credits and use one.
 - Speed, Ultracode, backend and Kiro reasoning options show in the model picker.
 - Antigravity accounts can sign in with Google, Gemini Enterprise, a Gemini API key or Agent Platform.
 - Claude Code asks for a subscription or Console sign-in.
@@ -184,6 +192,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `/side`, "Ask in side chat" for text selected in a reply, "Add to chat" on a side chat answer, and "Fork from this response".
 
 ### Changed
+- Approvals for a push name the repository's `pre-push` hook.
+- Usage: shortening history retention asks before deleting.
 - "Auto-compact window" is now "Auto-compact after".
 - A message waits or comes back, with the reason, when the chosen backend is gone, plan mode is refused, or the agent refuses or does not answer a model or option change.
 - A backend, model or option you pick while a chat is starting or its worktree is made applies to that message.
@@ -291,6 +301,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A message going to several models can no longer be sent a second time, and closing or quitting asks first while it is on its way.
 - A resume that cannot start after a usage limit is offered again, and its queued follow-ups keep waiting.
 - Undoing an archive brings back the chat's queued follow-ups.
+- A reply, issue, pull request or file with Markdown nested some hundred levels deep no longer closes Perihelion; it shows as one code block.
 
 ## [0.1.0]
 

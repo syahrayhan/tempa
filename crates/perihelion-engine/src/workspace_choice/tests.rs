@@ -470,6 +470,7 @@ fn a_worktree_the_user_made_is_never_removed() {
         head_branch: "mine".into(),
         base_branch: "main".into(),
         head_sha: String::new(),
+        ended_at: String::new(),
     };
     assert_eq!(
         engine.merged_cleanup(&merged.id, &pr).unwrap(),

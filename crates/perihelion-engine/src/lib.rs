@@ -36,6 +36,7 @@ mod agent_browser;
 mod agent_requests;
 mod announce;
 mod antigravity_sign_in;
+mod auto_pull;
 mod background;
 mod bridge;
 mod browser;
@@ -68,8 +69,10 @@ mod kept_files;
 mod layout;
 pub use kept_files::remove_recording;
 mod licenses;
+mod limit_sources;
 mod limits;
 mod linked;
+pub mod markdown_depth;
 pub mod math;
 mod mcp_config;
 mod mcp_import;
@@ -101,6 +104,7 @@ mod recorder;
 mod references;
 mod registry;
 mod repos;
+mod reset_credits;
 mod resume;
 mod review_feedback;
 mod rewind;
@@ -111,6 +115,7 @@ mod scheduled_tasks;
 mod scratch;
 mod secrets;
 mod settings;
+mod settle;
 mod sha256;
 mod ship;
 mod side_chat;
@@ -164,6 +169,7 @@ pub use provider_instance::{
 };
 pub use references::{ChatExcerpt, ChatReferencePreview, REFERENCE_DIVIDER};
 pub use secrets::EnvVar;
+pub use settle::PullNow;
 pub use skills::{Skill, skill_instructions};
 pub use text_generation::guide::{
     Attention, AttentionKind, Excerpt, GUIDES_OFF, GuideFile, GuideNote, GuideRun, GuideStop,
@@ -186,6 +192,7 @@ pub use accounts::{
 };
 pub use agent_requests::{AgentRequest, ChatProgress};
 pub use announce::{Activity, Announcer, Heard, ScreenReaderAnnouncements, TurnStatus};
+pub use auto_pull::Checkout;
 pub use background::{Background, HostPower, host_power};
 pub use browser::{
     BROWSER_ZOOM_LEVELS, BrowserViewport, RESPONSIVE_VIEWPORT, VIEWPORT_MIN_SIDE, VIEWPORT_PRESETS,
@@ -234,6 +241,10 @@ pub use interrupted::{InterruptedTurn, continue_prompt};
 pub use keep_awake::KeepAwake;
 pub use layout::WorktreeLayout;
 pub use licenses::{Notice, Notices, open_source_notices};
+pub use limit_sources::{
+    LimitSource, LimitSourceKind, ResetCredits, ResetOption, SourceAccount, SourceReading,
+    reorders_text,
+};
 pub use limits::{LimitHit, limit_hit, resume_at};
 pub use linked::LinkedItem;
 pub use mcp_server::{MCP_SERVER_ARG, MCP_SERVER_NAME, serve_mcp, serve_mcp_as};
@@ -272,6 +283,7 @@ pub use registry::{
     registry_provider_id, safe_auth_env,
 };
 pub use repos::{LinkedRepo, ThreadRepo, repos_note};
+pub use reset_credits::{ResetDone, ResetOutcome, ResetTarget};
 pub use resume::RESTORE_TIMEOUT;
 pub use review_feedback::{FeedbackBatch, review_prompt};
 pub use rewind::Rewind;

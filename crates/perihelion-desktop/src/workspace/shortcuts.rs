@@ -30,6 +30,7 @@ gpui_kit::actions!(
         ComposerMode,
         OpenWorkspaceMenu,
         OpenBranchMenu,
+        PreviousWorktree,
         ReopenClosedPanel,
         UndoThreadAction,
         FocusNextArea,

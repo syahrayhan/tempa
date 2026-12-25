@@ -2,6 +2,7 @@
 //! by the issue a chat started from. They are of the host the chat's `origin` is on, and may
 //! be of other repositories there.
 
+use std::collections::{BTreeMap, HashSet};
 use std::path::Path;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
@@ -31,9 +32,33 @@ struct LinkRecord {
     /// Links the user removed, so the branch does not put them back.
     #[serde(default)]
     removed: Vec<String>,
+    /// What settling needs to know of each linked pull request, by its address.
+    #[serde(default)]
+    pulls: BTreeMap<String, PullLink>,
     /// Pull requests linked since the chat's panel was last offered them.
     #[serde(default)]
     unoffered: Vec<String>,
+}
+
+/// One linked pull request, for settling.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub(crate) struct PullLink {
+    pub linked_at: i64,
+    /// Linked because the chat's branch has it, not opened or asked for here.
+    pub from_branch: bool,
+    /// "OPEN", "MERGED" or "CLOSED" as last read; empty before the first read.
+    pub state: String,
+    /// When it merged or closed; 0 when unknown.
+    pub ended_at: i64,
+}
+
+impl PullLink {
+    /// Opened or asked for in the chat. A record from before this was kept
+    /// cannot tell, so it does not count.
+    pub fn opened_here(&self) -> bool {
+        !self.from_branch && self.linked_at > 0
+    }
 }
 
 /// Held over each read and write of a link record: links arrive from several threads.
@@ -45,8 +70,10 @@ fn links_lock() -> MutexGuard<'static, ()> {
 /// How many removed links are remembered per chat.
 const REMOVED_MEMORY: usize = 100;
 
+const LINK_PREFIX: &str = "linked:";
+
 pub(crate) fn link_key(thread_id: &ThreadId) -> String {
-    format!("linked:{thread_id}")
+    format!("{LINK_PREFIX}{thread_id}")
 }
 
 fn tool_repo_key(thread_id: &ThreadId) -> String {
@@ -136,7 +163,44 @@ impl Engine {
         let json = serde_json::to_string(record)
             .map_err(|e| Error::Invalid(format!("couldn't save the link: {e}")))?;
         self.inner.store.set_setting(&link_key(thread_id), &json)?;
+        *self.pull_chats() = None;
         Ok(())
+    }
+
+    fn pull_chats(&self) -> MutexGuard<'_, Option<(i64, HashSet<String>)>> {
+        self.inner
+            .pull_chats
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Whether a pull request is linked to `thread_id`. The sidebar asks for
+    /// every chat on each draw, so all are read at once and kept until this process
+    /// saves a link or another one, such as an agent's tools, writes anything.
+    pub fn has_pull_request(&self, thread_id: &ThreadId) -> bool {
+        let version = self.inner.store.changes_elsewhere().unwrap_or_default();
+        let mut chats = self.pull_chats();
+        if chats
+            .as_ref()
+            .is_none_or(|(read_at, _)| *read_at != version)
+        {
+            let rows = match self.inner.store.settings_with_prefix(LINK_PREFIX) {
+                Ok(rows) => rows,
+                Err(error) => {
+                    log::warn!("couldn't read the linked pull requests: {error}");
+                    return false;
+                }
+            };
+            let with_pull = rows.into_iter().filter_map(|(key, json)| {
+                let record: LinkRecord = serde_json::from_str(&json).ok()?;
+                let pull = record.items.iter().any(|item| !item.issue);
+                pull.then(|| key[LINK_PREFIX.len()..].to_owned())
+            });
+            *chats = Some((version, with_pull.collect()));
+        }
+        chats
+            .as_ref()
+            .is_some_and(|(_, chats)| chats.contains(thread_id.as_str()))
     }
 
     /// The pull requests and issues linked to `thread_id`, oldest link first.
@@ -209,6 +273,8 @@ impl Engine {
         record.removed.retain(|removed| *removed != url);
         record.items.push(linked.clone());
         if !linked.issue {
+            let link = record.pulls.entry(url.clone()).or_default();
+            link.linked_at = perihelion_core::now_ms();
             record.unoffered.push(url);
         }
         self.save_link_record(thread_id, &record)?;
@@ -222,6 +288,50 @@ impl Engine {
         };
         if let Err(error) = self.add_link(thread_id, &item, title, false) {
             log::warn!("couldn't link {url} to {thread_id}: {error}");
+        }
+    }
+
+    /// [`Engine::auto_link`] for the pull request of the chat's branch.
+    pub(crate) fn auto_link_branch(&self, thread_id: &ThreadId, url: &str, title: &str) {
+        let known = |engine: &Self| engine.pull_links(thread_id).unwrap_or_default().len();
+        let before = known(self);
+        self.auto_link(thread_id, url, title);
+        if known(self) > before {
+            self.change_pull_link(thread_id, url, |link| link.from_branch = true);
+        }
+    }
+
+    /// The pull requests linked to `thread_id`, with what was last read of each.
+    pub(crate) fn pull_links(&self, thread_id: &ThreadId) -> Result<Vec<(LinkedItem, PullLink)>> {
+        let mut record = self.link_record(thread_id)?;
+        Ok(record
+            .items
+            .into_iter()
+            .filter(|item| !item.issue)
+            .map(|item| {
+                let link = record.pulls.remove(&item.url).unwrap_or_default();
+                (item, link)
+            })
+            .collect())
+    }
+
+    pub(crate) fn change_pull_link(
+        &self,
+        thread_id: &ThreadId,
+        url: &str,
+        change: impl FnOnce(&mut PullLink),
+    ) {
+        let _links = links_lock();
+        let saved = self.link_record(thread_id).and_then(|mut record| {
+            // Unlinked meanwhile: nothing to keep.
+            if !record.items.iter().any(|item| item.url == url) {
+                return Ok(());
+            }
+            change(record.pulls.entry(url.to_owned()).or_default());
+            self.save_link_record(thread_id, &record)
+        });
+        if let Err(error) = saved {
+            log::warn!("couldn't note {url} of {thread_id}: {error}");
         }
     }
 
@@ -244,6 +354,7 @@ impl Engine {
         let _links = links_lock();
         let mut record = self.link_record(thread_id)?;
         record.items.retain(|item| item.url != url);
+        record.pulls.remove(url);
         record.unoffered.retain(|new| new != url);
         if !record.removed.iter().any(|removed| removed == url) {
             record.removed.push(url.to_owned());
