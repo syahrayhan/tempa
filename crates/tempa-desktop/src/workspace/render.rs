@@ -1809,7 +1809,7 @@ mod motion_tests {
             window.click("connect-provider", app);
             window.render_frame(app);
             assert!(owner.read(app).panel == Panel::Settings);
-            assert!(window.try_find("guided-add-account").is_some());
+            assert!(window.try_find("add-provider-header").is_some());
             let (settings, _) = owner.read(app).settings_view.as_ref().unwrap();
             assert_eq!(settings.read(app).shown_provider(), "codex");
             assert_eq!(

@@ -480,6 +480,8 @@ pub struct SettingsView {
     _auth_code_enter: Subscription,
     /// Whether the raw terminal output is expanded inside the sign-in card (hidden by default).
     show_auth_terminal: bool,
+    /// The open "Add provider" dialog.
+    wizard: Option<providers::Wizard>,
     /// Latest status probe per built-in provider id. A new probe keeps the
     /// previous result (and its CLI path) until it finishes.
     auth: HashMap<String, AuthProbe>,
@@ -760,6 +762,7 @@ impl SettingsView {
             auth_code_input,
             _auth_code_enter: auth_code_enter,
             show_auth_terminal: false,
+            wizard: None,
             usage: provider_usage::UsageAuthRevision::default(),
             release_checks: Default::default(),
             auth: HashMap::new(),
@@ -890,6 +893,9 @@ impl SettingsView {
             {
                 self.show_background_advanced = true;
             }
+            // These are steps of the "Add provider" dialog.
+            Group::Registry => self.open_wizard(true, false, window, cx),
+            Group::Custom => self.open_wizard(false, true, window, cx),
             _ => self.reveal_provider(found),
         }
         cx.notify();

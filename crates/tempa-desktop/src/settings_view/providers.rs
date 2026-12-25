@@ -4,8 +4,11 @@
 //! Tempa can supply named profile directories to CLIs. A signed-in probe alone
 //! does not establish that a vendor isolates its credentials across profiles.
 
+mod add_provider;
 mod page;
 mod supported_accounts;
+
+pub(super) use add_provider::Wizard;
 
 pub(super) use page::ProviderPage;
 
@@ -369,6 +372,9 @@ impl SettingsView {
                     Ok(id) => {
                         this.custom_provider_added(window, cx);
                         this.page.pick(id);
+                        if this.wizard.is_some() {
+                            this.finish_wizard(window, cx);
+                        }
                     }
                     Err(error) => {
                         this.notice = Some(format!("Couldn't save provider: {error}").into());
@@ -617,8 +623,13 @@ impl SettingsView {
         else {
             return;
         };
-        // Nothing asks an instance that is off.
-        if self.settings.is_off(&target.scope()) {
+        // Nothing asks an instance that is off. Its CLI is still looked up where
+        // accounts run on it: "Add provider" and "Add account" need the path.
+        let off = self.settings.is_off(&target.scope());
+        let cli_only = target.account.is_none()
+            && (is_managed_provider(&target.provider)
+                || (off && supports_accounts(&target.provider)));
+        if off && !cli_only {
             return;
         }
         let binary = self.binary_override(&target.scope());
@@ -636,7 +647,6 @@ impl SettingsView {
         };
         self.probed_vars
             .insert(key.clone(), vars.unwrap_or_default());
-        let cli_only = target.account.is_none() && is_managed_provider(&target.provider);
         let probed_account = target.account.clone();
         let provider = target.provider.clone();
         let scope = target.scope();
@@ -690,7 +700,7 @@ impl SettingsView {
                 this.probing.remove(&insert_key);
                 this.auth_tasks.remove(&insert_key);
                 // It was switched off while being asked.
-                if this.settings.is_off(&scope) {
+                if !cli_only && this.settings.is_off(&scope) {
                     this.asked.remove(&insert_key);
                     cx.notify();
                     return;
@@ -757,7 +767,7 @@ impl SettingsView {
         }
         if supported_named_provider(id) {
             if id == "codex" {
-                self.choose_codex_method(None, false, window, cx);
+                self.choose_codex_method(None, window, cx);
             } else {
                 self.start_supported_login(id, None, false, window, cx);
             }
@@ -2556,12 +2566,15 @@ mod tests {
             window.render_frame(app);
             assert!(window.try_find("codex-setup-guide").is_none());
             assert!(window.try_find("add-account-codex").is_none());
-            window.click("guided-add-account", app);
+            window.click("add-provider-header", app);
             window.render_frame(app);
             assert!(window.find("guided-provider-codex").visible());
             assert!(window.find("guided-provider-claude-code").visible());
-            assert!(window.try_find("guided-provider-antigravity").is_none());
+            // Every agent T3 Code features is offered.
+            assert!(window.try_find("guided-provider-antigravity").is_some());
             window.click("guided-provider-codex", app);
+            window.render_frame(app);
+            window.click("wizard-sign-in-codex", app);
             window.render_frame(app);
             assert!(window.find("guided-codex-browser").visible());
             assert!(window.find("guided-codex-device").visible());
@@ -2685,16 +2698,16 @@ mod tests {
                     .try_find(SharedString::from(format!("supported-signout-{agy_key}")))
                     .is_none()
             );
-            // Its own "Add account" is the only one on its page.
-            assert!(window.try_find("guided-add-account").is_none());
+            // Its own "Add account" sits beside the page's "Add provider".
+            assert!(window.find("add-provider-header").visible());
             owner
                 .as_ref()
                 .unwrap()
                 .update(app, |view, cx| view.show_provider("add-provider", cx));
             window.render_frame(app);
-            window.click("guided-add-account", app);
+            window.click("add-provider-header", app);
             window.render_frame(app);
-            assert!(window.try_find("guided-provider-antigravity").is_none());
+            assert!(window.try_find("guided-provider-antigravity").is_some());
         })
         .unwrap();
     }

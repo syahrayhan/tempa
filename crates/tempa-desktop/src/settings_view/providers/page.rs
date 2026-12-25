@@ -11,7 +11,7 @@ use gpui_kit::component::{ActiveTheme as _, ElementExt as _, switch::Switch};
 use gpui_kit::{App, FocusHandle, KeyDownEvent, ScrollHandle, StatefulInteractiveElement as _};
 
 use super::super::provider_instance::ProviderInstancePanel;
-use super::super::{Found, Sections, Target, disclosure, labeled_field, setting_row};
+use super::super::{Found, Sections, Target, disclosure, setting_row};
 use super::*;
 
 /// The list and the detail stand side by side from this width (48rem).
@@ -272,6 +272,10 @@ impl SettingsView {
     /// that is gone its provider's first one.
     fn shown_id(&self) -> String {
         let mut ids = self.row_ids();
+        // The "Add provider" row opens a dialog and is never the one shown.
+        if ids.len() > 1 {
+            ids.retain(|id| id != ADD);
+        }
         let Some(picked) = &self.page.picked else {
             return ids.swap_remove(0);
         };
@@ -330,7 +334,6 @@ impl SettingsView {
             }
         };
         let in_detail = match found.group {
-            Group::Custom | Group::Registry => return self.page.pick(ADD.to_owned()),
             // "Status" is a row of a provider; the section's own name is not.
             Group::Providers => found.title != found.group.title(),
             Group::Accounts
@@ -713,10 +716,8 @@ impl SettingsView {
             .py_3()
             .rounded_none()
             .accessibility_label("Add provider")
-            .toggled(shown == ADD)
-            .when(shown == ADD, |b| b.bg(look.active))
             .when_some(self.page.rows.get(ADD), |b, focus| b.track_focus(focus))
-            .on_click(cx.listener(|this, _, window, cx| this.pick_row(ADD, window, cx)))
+            .on_click(cx.listener(|this, _, window, cx| this.open_wizard(false, false, window, cx)))
             .child(
                 h_flex()
                     .w_full()
@@ -981,7 +982,7 @@ impl SettingsView {
             .auth_terminal_target
             .as_ref()
             .is_some_and(|t| t.scope() == row.id());
-        if signing_in {
+        if signing_in && !self.wizard_signs_in() {
             let scroll = if self.page.narrow.get() {
                 &self.scroll
             } else {
@@ -1081,70 +1082,6 @@ impl SettingsView {
         sections
     }
 
-    /// What "Add provider" shows: a local command, or an agent from the registry.
-    fn add_sections(&self, look: &Look, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let custom = v_flex()
-            .px_4()
-            .py_3()
-            .gap_3()
-            .child(
-                div()
-                    .text_xs()
-                    .text_color(look.muted)
-                    .child("Add one if your ACP agent runs from a local executable."),
-            )
-            .child(
-                h_flex()
-                    .flex_wrap()
-                    .items_end()
-                    .gap_2p5()
-                    .child(labeled_field(look, "Provider name", &self.new_label))
-                    .child(labeled_field(look, "Executable", &self.new_program)),
-            )
-            .child(
-                v_flex()
-                    .gap_1()
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(look.muted)
-                            .child("Arguments, one per line (optional)"),
-                    )
-                    .child(Textarea::new(&self.new_args).aria_label("Arguments, one per line")),
-            )
-            .child(
-                h_flex()
-                    .flex_wrap()
-                    .items_end()
-                    .gap_2p5()
-                    .child(labeled_field(
-                        look,
-                        "Default model (optional)",
-                        &self.new_model,
-                    ))
-                    .child(
-                        Button::new("add-custom-provider")
-                            .primary()
-                            .small()
-                            .label("Add")
-                            .disabled(self.adding_provider.is_some())
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.add_custom_provider(window, cx)
-                            })),
-                    ),
-            )
-            .into_any_element();
-        let registry = div()
-            .px_4()
-            .py_3()
-            .child(self.render_registry_section(look, cx))
-            .into_any_element();
-        vec![
-            flat_section(look, Group::Custom, vec![custom]),
-            flat_section(look, Group::Registry, vec![registry]),
-        ]
-    }
-
     /// The card with the list and the detail of the picked row.
     fn render_provider_card(&self, look: &Look, cx: &mut Context<Self>) -> AnyElement {
         let shown = self.shown_id();
@@ -1157,7 +1094,14 @@ impl SettingsView {
         }
         let sections = match self.instance_of(&shown) {
             Some(row) => self.agent_sections(&row, &detail_look, cx),
-            None => self.add_sections(&detail_look, cx),
+            None => vec![
+                div()
+                    .px_4()
+                    .text_sm()
+                    .text_color(look.muted)
+                    .child("No providers configured.")
+                    .into_any_element(),
+            ],
         };
         let detail = v_flex()
             .gap_6()
@@ -1224,22 +1168,17 @@ impl SettingsView {
         cx: &mut Context<Self>,
     ) -> Sections {
         let look = self.look(cx);
-        let add_account = Button::new("guided-add-account")
+        let add_account = Button::new("add-provider-header")
             .small()
             .ghost()
             .icon(IconName::Plus)
-            .label("Add account")
-            .disabled(self.auth_running(cx))
-            .on_click(cx.listener(|this, _, window, cx| this.choose_supported_account(window, cx)));
-        // An agent with its own "Add account" button shows only that one.
-        let shown = self.shown_id();
-        let own_add = self.instance_of(&shown).is_some_and(|i| {
-            self.add_account_button(i.agent, &self.agent_facts(i.agent))
-                .is_some()
-        });
+            .label("Add provider")
+            .on_click(
+                cx.listener(|this, _, window, cx| this.open_wizard(false, false, window, cx)),
+            );
         let actions = h_flex()
             .gap_1()
-            .children((!own_add).then_some(add_account))
+            .child(add_account)
             .child(self.auto_release_control(cx))
             .child(self.refresh_providers_button(cx))
             .into_any_element();
@@ -1274,11 +1213,12 @@ impl SettingsView {
         });
         // A sign-in the detail pane does not show: a shell, a registry agent,
         // or a provider that is not the picked one.
+        let shown = self.shown_id();
         let in_detail = self
             .auth_terminal_target
             .as_ref()
             .is_some_and(|t| t.scope() == shown);
-        let sign_in = (!in_detail)
+        let sign_in = (!in_detail && !self.wizard_signs_in())
             .then(|| self.sign_in_card(&self.scroll, &look, cx))
             .flatten();
         let body = v_flex()
@@ -1521,10 +1461,22 @@ mod tests {
             assert!(view.read(app).page.narrow.get());
             w.click(ADD, app);
         });
+        // The row opens the dialog; the command and the registry are in it.
+        frame(window, cx, |w, app| {
+            assert_ne!(view.read(app).shown_id(), ADD);
+            w.click("wizard-more", app);
+        });
+        frame(window, cx, |w, app| {
+            assert!(w.try_find("registry-refresh").is_some());
+            w.click("wizard-manual", app);
+            view.update(app, |this, cx| {
+                this.new_program
+                    .update(cx, |input, cx| input.set_value("mock-acp", w, cx));
+            });
+        });
+        frame(window, cx, |w, app| w.click("wizard-next", app));
         frame(window, cx, |w, _| {
             assert!(w.try_find("add-custom-provider").is_some());
-            assert!(w.try_find("registry-refresh").is_some());
-            assert!(w.try_find("Binary path").is_none());
         });
     }
 
@@ -1585,8 +1537,11 @@ mod tests {
             assert!(w.find("compact-window").visible());
             view.update(app, |this, cx| {
                 this.open_group(Group::Registry, w, cx);
-                assert_eq!(this.shown_id(), ADD);
             });
+        });
+        settle(window, cx);
+        frame(window, cx, |w, _| {
+            assert!(w.try_find("registry-refresh").is_some());
         });
     }
 

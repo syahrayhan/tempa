@@ -6,7 +6,7 @@ use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::input::InputState;
 use tempa_engine::supported_named_provider;
 
-const CLAUDE_SETUP_URL: &str = "https://code.claude.com/docs/en/setup";
+pub(super) const CLAUDE_SETUP_URL: &str = "https://code.claude.com/docs/en/setup";
 
 impl SettingsView {
     pub(in crate::settings_view) fn auth_running(&self, cx: &Context<Self>) -> bool {
@@ -27,55 +27,9 @@ impl SettingsView {
             })
     }
 
-    pub(super) fn choose_supported_account(&self, window: &mut Window, cx: &mut Context<Self>) {
-        let owner = cx.entity().downgrade();
-        let providers = [
-            ("codex", "Codex (ChatGPT)", CODEX_SETUP_URL),
-            ("claude-code", "Claude Code", CLAUDE_SETUP_URL),
-        ]
-        .map(|(id, label, url)| {
-            (
-                id,
-                label,
-                url,
-                self.known_cli(id).is_some(),
-                self.named_override(id),
-            )
-        });
-        window.open_dialog(cx, move |dialog, _, _| {
-            let body = v_flex().gap_2()
-                .child(div().text_sm().child("Choose where to add a named account. Existing accounts stay signed in."))
-                .children(providers.into_iter().map(|(id, label, url, installed, overridden)| {
-                    let selected = owner.clone();
-                    h_flex().gap_2().flex_wrap()
-                        .child(Button::new(SharedString::from(format!("guided-provider-{id}")))
-                            .outline().label(if installed { label.to_owned() } else { format!("{label} · CLI not found") })
-                            .disabled(!installed || overridden)
-                            .on_click(move |_, window, app| {
-                                window.close_dialog(app);
-                                let _ = selected.update(app, |this, cx| {
-                                    if id == "codex" {
-                                        this.choose_codex_method(None, true, window, cx);
-                                    } else {
-                                        this.start_supported_login(id, None, false, window, cx);
-                                    }
-                                });
-                            }))
-                        .when(!installed, |row| row.child(Button::new(SharedString::from(format!("guided-setup-{id}")))
-                            .ghost().label("Setup guide").on_click(move |_, _, app| app.open_url(url))))
-                        .when(overridden, |row| row.child(div().text_xs().child("Reset the provider’s executable and argument overrides first.")))
-                }));
-            dialog.title("Add account").child(body).footer(
-                Button::new("guided-provider-cancel").ghost().label("Cancel")
-                    .on_click(|_, window, app| window.close_dialog(app)),
-            )
-        });
-    }
-
     pub(super) fn choose_codex_method(
         &self,
         account: Option<ProviderAccount>,
-        can_go_back: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -149,36 +103,18 @@ impl SettingsView {
                                 });
                             }),
                     );
-            let back = owner.clone();
             dialog.title("Connect Codex").child(body).footer(
-                h_flex()
-                    .gap_2()
-                    .when(can_go_back, |row| {
-                        row.child(
-                            Button::new("guided-codex-back")
-                                .outline()
-                                .label("Back")
-                                .on_click(move |_, window, app| {
-                                    window.close_dialog(app);
-                                    let _ = back.update(app, |this, cx| {
-                                        this.choose_supported_account(window, cx)
-                                    });
-                                }),
-                        )
-                    })
-                    .child(
-                        Button::new("guided-codex-cancel")
-                            .ghost()
-                            .label("Cancel")
-                            .on_click(|_, window, app| window.close_dialog(app)),
-                    ),
+                Button::new("guided-codex-cancel")
+                    .ghost()
+                    .label("Cancel")
+                    .on_click(|_, window, app| window.close_dialog(app)),
             )
         });
     }
 
     /// Hands the key to `codex login` on its standard input, in the
     /// account's own folder, off the UI thread.
-    fn sign_in_codex_with_key(
+    pub(super) fn sign_in_codex_with_key(
         &mut self,
         account: Option<ProviderAccount>,
         key: String,
@@ -486,7 +422,7 @@ impl SettingsView {
                     .disabled(overrides || self.auth_running(cx))
                     .on_click(cx.listener(move |this, _, window, cx| {
                         if do_sign_in.provider_id == "codex" {
-                            this.choose_codex_method(Some(do_sign_in.clone()), false, window, cx);
+                            this.choose_codex_method(Some(do_sign_in.clone()), window, cx);
                         } else {
                             this.start_supported_login(
                                 &do_sign_in.provider_id,
