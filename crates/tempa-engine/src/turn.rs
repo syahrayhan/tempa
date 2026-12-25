@@ -128,6 +128,27 @@ pub struct TurnPlan {
 }
 
 impl Engine {
+    /// The first turn whose words a handoff of `thread_id` may carry.
+    fn context_start(&self, thread_id: &ThreadId) -> Result<u32> {
+        let stored = self
+            .store()
+            .get_setting(&format!("context_from:{thread_id}"))?;
+        Ok(stored.and_then(|value| value.parse().ok()).unwrap_or(1))
+    }
+
+    /// Makes the next turn of `thread_id` start a new agent session that is
+    /// not told what was said before. The chat keeps its history on screen.
+    pub fn start_fresh_context(&self, thread_id: &ThreadId) -> Result<()> {
+        for mut session in self.store().list_sessions(thread_id)? {
+            session.drop_native();
+            self.store().upsert_session(&session)?;
+        }
+        let from = self.next_ordinal(thread_id)?;
+        Ok(self
+            .store()
+            .set_setting(&format!("context_from:{thread_id}"), &from.to_string())?)
+    }
+
     /// The ordinal for the thread's next run. It is the next free ordinal,
     /// and also above the run ordinals of copied history, so a fork never
     /// reuses an ordinal its history already carries.
@@ -188,6 +209,7 @@ impl Engine {
         native_alive: bool,
         context: UserMessageContext,
     ) -> Result<TurnPlan> {
+        self.check_agent_on(thread_id, choice)?;
         self.ensure_current_account(choice)?;
         let _profile_use = self.use_agent_profile(choice)?;
         self.validated_account_launch(choice)?;
@@ -556,7 +578,12 @@ impl Engine {
         ordinal: u32,
     ) -> Result<std::result::Result<Option<Selection>, HandoffError>> {
         let store = &self.inner.store;
-        let Some((from, to)) = covered_runs(strategy, session, 1, ordinal - 1) else {
+        let Some((from, to)) = covered_runs(
+            strategy,
+            session,
+            self.context_start(&session.thread_id)?,
+            ordinal - 1,
+        ) else {
             return Ok(Ok(None));
         };
         let items = store.handoff_items(&session.thread_id, from, to)?;

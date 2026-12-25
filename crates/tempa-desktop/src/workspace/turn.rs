@@ -77,7 +77,13 @@ impl Workspace {
             tempa_engine::match_workflow(&self.settings.workflows, &text)
         {
             let prompt = workflow.expand(&args);
+            let name = workflow.name.clone();
             self.run_workflow_here(prompt, window, cx);
+            if let Some(open) = &self.open
+                && let Err(error) = self.engine.record_workflow_run(&name, &open.thread.id)
+            {
+                log::warn!("listing a workflow run: {error}");
+            }
             return;
         }
         if let Some((command, args)) = slash_parse(&text) {
@@ -268,6 +274,11 @@ impl Workspace {
             cx.notify();
             return false;
         }
+        if !choice.enabled {
+            self.notice = Some(tempa_engine::disabled_message(&choice.label).into());
+            cx.notify();
+            return false;
+        }
         if !choice.available {
             self.notice = Some(
                 format!(
@@ -290,17 +301,26 @@ impl Workspace {
             cx.notify();
             return false;
         }
-        self.notice = None;
+        let message: TurnMessage = text.into();
+        let task = match &message {
+            TurnMessage::Task(dispatch) => Some(dispatch.clone()),
+            _ => None,
+        };
+        let own = task.is_none();
+        if own {
+            self.notice = None;
+        }
         // A message of the user's own replaces a planned resume.
-        if self
-            .resumes
-            .get(&target.thread_id)
-            .is_some_and(|resume| !resume.fired)
+        if own
+            && self
+                .resumes
+                .get(&target.thread_id)
+                .is_some_and(|resume| !resume.fired)
         {
             self.resumes.remove(&target.thread_id);
         }
         // A pause is over once nothing waits behind it.
-        if !self.queue.has(&target.thread_id) {
+        if own && !self.queue.has(&target.thread_id) {
             self.queue.resume(&target.thread_id);
         }
 
@@ -329,7 +349,6 @@ impl Workspace {
             existing.is_some_and(|live| live.native.is_some() && live.model == model);
         let needs_connection = existing.is_none();
         let quota_revision = self.quota_profile_revision;
-        let message: TurnMessage = text.into();
         let typed = message.is_typed();
         let (text, editable, follow_on_send) = message.into_parts();
         let mut context = tempa_engine::UserMessageContext::default();
@@ -357,15 +376,18 @@ impl Workspace {
             cx.notify();
             return false;
         }
-        self.last_runs.insert(
-            thread_id.clone(),
-            last_run::LastRun {
-                scope: choice.provider_scope(),
-                model: model.clone(),
-                options: options.clone(),
-                interaction: interaction_mode,
-            },
-        );
+        // A planned resume goes with the agent of the user's own turn.
+        if own || !self.resumes.contains_key(&thread_id) {
+            self.last_runs.insert(
+                thread_id.clone(),
+                last_run::LastRun {
+                    scope: choice.provider_scope(),
+                    model: model.clone(),
+                    options: options.clone(),
+                    interaction: interaction_mode,
+                },
+            );
+        }
         let provider = choice.provider.clone();
         // A running session is put back in the chat's mode: the selectors may
         // have changed while another agent was picked. A command also waits for
@@ -385,11 +407,15 @@ impl Workspace {
             let _ = request_mode(live, &native, mode);
         }
         let engine = self.engine.clone();
+        let claim = task.clone();
         // A cleanup took the chat's worktree: this message makes it again.
         let restore = !workdir.is_dir();
         // The agent must work in this thread's checkout whatever is on screen
         // by the time it starts, so the folder travels with the request.
         self.preparing.insert(thread_id.clone());
+        if restore {
+            self.watch_submodules(cx);
+        }
         // Follow the send now, not when async planning finishes: a later
         // marker click or wheel gesture must win, even as streaming starts.
         if follow_on_send && self.open.as_ref().is_some_and(|o| o.thread.id == thread_id) {
@@ -409,6 +435,8 @@ impl Workspace {
                 .map(composer_attachments::AttachmentSelection::from_draft);
             let outcome = cx
                 .background_spawn(async move {
+                    // Refused before anything is made for it.
+                    engine.check_agent_on(&planned, &turn_choice)?;
                     if restore {
                         engine.restore_worktree(&planned)?;
                     }
@@ -470,13 +498,25 @@ impl Workspace {
                         let (files, more) = selected.record(&agent_dir);
                         context = context.with_sent_attachments(files, more);
                     }
-                    let plan = engine.begin_turn_with_context(
-                        &planned,
-                        &turn_choice,
-                        &draft,
-                        native_alive,
-                        context,
-                    )?;
+                    // A scheduled run is recorded as its turn begins, ahead
+                    // of what may wait for the user, such as the Keychain.
+                    let plan = match &claim {
+                        Some(dispatch) => engine.begin_task_turn(
+                            dispatch,
+                            &planned,
+                            &turn_choice,
+                            &draft,
+                            native_alive,
+                            context,
+                        )?,
+                        None => engine.begin_turn_with_context(
+                            &planned,
+                            &turn_choice,
+                            &draft,
+                            native_alive,
+                            context,
+                        )?,
+                    };
                     let blocks = encode_images(&images);
                     // A new session takes the MCP servers. Reading their
                     // secrets happens here, off the UI thread.
@@ -530,10 +570,15 @@ impl Workspace {
                         if started && !mcp.problems.is_empty() {
                             this.notice = Some(mcp.problems.join(" ").into());
                         }
+                        if let Some(dispatch) = &task {
+                            this.task_turn_started(dispatch, &thread_id, started, cx);
+                        }
                         if !started {
-                            this.resume_failed(&thread_id, cx);
-                            if let Some(draft) = editable {
-                                this.recover_draft(&thread_id, draft, window, cx);
+                            if own {
+                                this.resume_failed(&thread_id, cx);
+                                if let Some(draft) = editable {
+                                    this.recover_draft(&thread_id, draft, window, cx);
+                                }
                             }
                         } else if let Some(live) = this.live.get_mut(&key) {
                             if let Some(own) = own_server {
@@ -546,7 +591,7 @@ impl Workspace {
                             }
                             // A held command must be able to come back.
                             live.submitted_draft = editable.or_else(|| {
-                                held.then(|| ComposerDraft {
+                                (held && own).then(|| ComposerDraft {
                                     text,
                                     ..ComposerDraft::default()
                                 })
@@ -555,6 +600,7 @@ impl Workspace {
                         }
                     }
                     Err(error) => {
+                        let reason = error.to_string();
                         this.fail("Couldn't start the turn", error);
                         // Offer another folder when the worktree stays gone.
                         if restore && !retry_folder.is_dir() {
@@ -568,8 +614,10 @@ impl Workspace {
                             "couldn't start its turn",
                             cx,
                         );
-                        // A resume that failed has its card, not a draft.
-                        if !this.resume_failed(&thread_id, cx) {
+                        if let Some(dispatch) = &task {
+                            this.task_run_failed(dispatch, &reason, cx);
+                        } else if !this.resume_failed(&thread_id, cx) {
+                            // A resume that failed has its card, not a draft.
                             let draft = editable.unwrap_or(ComposerDraft {
                                 text,
                                 ..ComposerDraft::default()
@@ -577,6 +625,9 @@ impl Workspace {
                             this.recover_draft(&thread_id, draft, window, cx);
                         }
                     }
+                }
+                if restore && let Some(warning) = this.engine.take_worktree_warnings(&thread_id) {
+                    this.notice = Some(warning.into());
                 }
                 cx.notify();
             });
@@ -1286,17 +1337,22 @@ impl Workspace {
                 review.update(cx, |review, cx| review.refresh(cx));
             }
             self.refresh_compare_strip(cx);
-            if let Some((kind, what)) = notification {
-                self.notify_thread(&thread_id, kind, what, cx);
+            let scheduled = finished_turn.filter(|turn| self.is_task_turn(&thread_id, *turn));
+            if let Some(turn) = scheduled {
+                self.end_task_turn(thread_id.clone(), turn, notification, cx);
+            } else {
+                if let Some((kind, what)) = notification {
+                    self.notify_thread(&thread_id, kind, what, cx);
+                }
+                self.mark_unseen(&thread_id);
             }
-            self.mark_unseen(&thread_id);
             if let Some(ordinal) = finished_turn {
                 self.open_changes_after_turn(&thread_id, ordinal, cx);
             }
             if self.queue.has(&thread_id) {
                 self.dispatch_queued_soon(cx);
             }
-            let limited = self.handle_usage_limit(&thread_id, cx);
+            let limited = self.handle_usage_limit(&thread_id, scheduled.is_some(), cx);
             if !limited && !self.queue.is_paused(&thread_id) {
                 self.after_turn(&thread_id, cx);
             }
@@ -1546,12 +1602,14 @@ impl Workspace {
             return;
         }
         // Ids the user added say nothing about what the agent offers.
-        let custom = self.settings.custom_models.get(&choice.provider);
+        let scope = choice.provider_scope();
+        let custom = self.settings.custom_models_of(&scope);
         let preset_has_models = choice
             .models
             .iter()
-            .any(|m| m.id != "default" && !custom.is_some_and(|c| c.contains(&m.id)));
-        if preset_has_models || !choice.available || choice.needs_account {
+            .any(|m| m.id != "default" && !custom.contains(&m.id));
+        if preset_has_models || !choice.available || choice.needs_account || self.off_here(&choice)
+        {
             return;
         }
         self.probing_models.insert(provider.clone());
@@ -2077,7 +2135,7 @@ impl Workspace {
         let choices: Vec<(String, String)> = self
             .agents
             .iter()
-            .filter(|agent| agent.available)
+            .filter(|agent| agent.available && !self.off_here(agent))
             .map(|agent| (agent.id.clone(), agent.label.to_string()))
             .collect();
         if query.is_empty() {
@@ -2163,6 +2221,13 @@ pub(super) fn live_key(thread_id: &impl std::fmt::Display, choice: &AgentChoice)
 /// A scratch probe's default catalog, never the current options of a real chat.
 pub(super) fn catalog_scope(choice: &AgentChoice) -> String {
     format!("catalog:{}", choice.provider_scope())
+}
+
+/// The models last reported for the instance `scope`, from the store.
+pub(crate) fn kept_models(engine: &Engine, scope: &str) -> Vec<(String, String)> {
+    let key = model_cache_key(&format!("catalog:{scope}"));
+    let stored = engine.store().get_setting(&key).ok().flatten();
+    listed_models(stored.and_then(|raw| serde_json::from_str::<SessionConfig>(&raw).ok()))
 }
 
 /// Store key for the model options reported by one origin.

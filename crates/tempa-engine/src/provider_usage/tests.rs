@@ -203,18 +203,32 @@ fn the_terminal_login_reads_limits_with_the_variables_set_in_settings() {
         value: "/set/in/settings".into(),
         ..Default::default()
     };
-    engine.set_provider_env("claude-code", vec![row]).unwrap();
+    engine
+        .set_provider_env("claude-code", vec![row.clone()])
+        .unwrap();
+    // The account's own variables, but none that would leave its folder.
+    let own = crate::EnvVar {
+        name: "TEMPA_OWN".into(),
+        value: "account-value".into(),
+        ..Default::default()
+    };
+    let scope = tempa_core::provider_scope("claude-code", Some(&account.id));
+    engine.set_provider_env(&scope, vec![row, own]).unwrap();
     let seen = temp.path().join("seen");
     let cli = fixture(
         temp.path(),
-        &format!("echo \"$CLAUDE_CONFIG_DIR\" >> '{}'", seen.display()),
+        &format!(
+            "echo \"$CLAUDE_CONFIG_DIR ${{TEMPA_OWN-}}\" >> '{}'",
+            seen.display()
+        ),
     );
     engine.provider_usage("claude-code", None, &cli);
     engine.provider_usage("claude-code", Some(&account.id), &cli);
     let seen = std::fs::read_to_string(seen).unwrap();
     let folders: Vec<&str> = seen.lines().collect();
-    assert_eq!(folders[0], "/set/in/settings");
+    assert_eq!(folders[0].trim_end(), "/set/in/settings");
     assert!(folders[1].contains("/accounts/claude-code/"), "{seen}");
+    assert!(folders[1].ends_with(" account-value"), "{seen}");
     // OpenCode is asked without its command.
     let set = [("OPENCODE_API_KEY".to_owned(), "work".to_owned())];
     let auth = limits::OpenCodeAuth::of(None, &set);
@@ -286,13 +300,13 @@ echo '{"status":"SUCCESS","command":{"name":"usage","data":{"groups":[{"name":"G
     );
     let timeout = Duration::from_secs(10);
     assert!(matches!(
-        limits::antigravity(&homes, &account, &cli, timeout),
+        limits::antigravity(&homes, &account, &cli, &[], timeout),
         ProviderUsage::Unavailable { reason } if reason.starts_with("Sign in")
     ));
     let token = account.join("antigravity-acp/antigravity-oauth-token");
     std::fs::write(&token, "synthetic").unwrap();
     assert_eq!(
-        limits::antigravity(&homes, &account, &cli, timeout),
+        limits::antigravity(&homes, &account, &cli, &[], timeout),
         ProviderUsage::Reported {
             source: "Antigravity account usage",
             windows: vec![
@@ -307,7 +321,7 @@ echo '{"status":"SUCCESS","command":{"name":"usage","data":{"groups":[{"name":"G
         r#"echo 'error: unexpected argument "usage"' >&2; exit 2"#,
     );
     assert!(matches!(
-        limits::antigravity(&homes, &account, &old, timeout),
+        limits::antigravity(&homes, &account, &old, &[], timeout),
         ProviderUsage::Unavailable { reason } if reason.starts_with("Update")
     ));
 }
@@ -331,7 +345,7 @@ fn the_copy_of_the_sign_in_goes_on_every_path_and_a_changed_one_is_not_reported(
     for (end, timeout) in [("exit 1", 10_000), ("sleep 30", 2_000)] {
         let cli = fixture(temp.path(), &format!("{note}\n{end}"));
         assert!(matches!(
-            limits::antigravity(&homes, &account, &cli, Duration::from_millis(timeout)),
+            limits::antigravity(&homes, &account, &cli, &[], Duration::from_millis(timeout)),
             ProviderUsage::Unavailable { .. }
         ));
         assert!(gone(), "{end}");
@@ -345,7 +359,7 @@ fn the_copy_of_the_sign_in_goes_on_every_path_and_a_changed_one_is_not_reported(
         ),
     );
     assert!(matches!(
-        limits::antigravity(&homes, &account, &cli, Duration::from_secs(10)),
+        limits::antigravity(&homes, &account, &cli, &[], Duration::from_secs(10)),
         ProviderUsage::Unavailable { .. }
     ));
     assert!(gone());

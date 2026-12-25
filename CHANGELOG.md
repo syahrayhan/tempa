@@ -8,11 +8,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- Choose per project whether a new chat works in the project folder or in a new worktree: in Project defaults, in Settings, or in `tempa.json`.
+- New worktrees check out submodules (all, top level only, or none) and can use sparse checkout with a pattern file named in `tempa.json`. A checkout that hangs can be stopped, and one that fails is reported.
+- Settings → Worktrees → Creation: a folder of your choice for new worktrees, and a fast checkout that copies files on APFS.
+- Choose which linked repositories a chat works in, also while it runs. A chat made from another one leaves out the same repositories.
+- Storage cleanup shows what it will delete and how big it is before you confirm, and each project can have its own rules.
+- Project defaults can turn agents off for a project. An agent that is off is never started or offered there.
+- Settings → Scheduled tasks: run a prompt once, every few minutes or hours, or on chosen days and times, in a new chat or an existing one, with its own agent, model and permissions. "Run now" starts one at once, and every task keeps its last 50 runs with their results.
+- "Runs" lists what every scheduled task did, with the ones that wait for an answer first.
+- A scheduled run with nothing to report and no changed files settles its chat without an alert.
 - Link several pull requests and issues to a chat, by hand or by branch. Watch a linked pull request to wake the agent on failed checks, comments, reviews, conflicts and the merge.
 - Agents can list, read, open, update, comment on, review and merge pull requests, read CI logs, and manage issues, only in the chat's own repository and under the chat's permissions.
 - Search, filter, comment on, edit, close and reopen issues of GitHub and GitLab.
 - Links to pull requests, issues and commits open inside Tempa; `Cmd`-click opens the browser.
 - Filter and sort the pull request list, save such views, and close several pull requests at once.
+- Settings → Providers shows every account as its own row, with its own name, on/off switch, path, arguments, environment, models and usage access. A field saves when you leave it, and Escape puts the old value back.
+- The models of a provider can be filtered, hidden, reordered and given your own names.
+- "Add provider" goes step by step: pick the agent, name the account, sign in. A sign-in with an API key can be cancelled.
+- An account's environment variables also apply when it signs in and reads its limits. A variable that would point an account at another login, such as `CODEX_HOME` or `OPENCODE_CONFIG`, is not used, and its row says so.
 - Settings → Source control → "Remove agent credits when merging".
 - Repositories whose remote uses a host alias of `~/.ssh/config` work with pull requests and issues.
 - Keyboard shortcuts depend on what has the focus: `Cmd+N` opens a shell in the terminal and a chat elsewhere. "Toggle appearance" no longer has a key.
@@ -124,6 +137,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `/side`, "Ask in side chat" for text selected in a reply, "Add to chat" on a side chat answer, and "Fork from this response".
 
 ### Changed
+- `tempa.json` can now send new chats to the project folder instead of a new worktree, also when "New worktree" was chosen in Settings before this version. Choose it again in Settings to keep it.
+- Cleanup keeps a worktree Tempa did not make, one another chat or terminal uses, and one whose submodules hold work found nowhere else. Worktrees with checked-out submodules can now be removed too.
+- Schedules of `/` workflows are now scheduled tasks. Yours move over once, with the same times, agent and permissions; an older version of Tempa can't open the data after that.
+- A scheduled task skips a time while its earlier run is still open, and at most five scheduled runs are open at once. The task says so.
+- A scheduled task does not run again on the same day when the clock steps back, and follows the time zone you are in.
 - The Git actions in the thread details are hidden until you turn them on in Settings or in the row's menu.
 - In a clone of a fork, the pull request page, its issues and checkouts all use the repository `gh` or `glab` treats as the base.
 - The permissions of a chat sit beside the model picker while they differ from your default, and open their own small menu. In a narrow composer only the icon shows.

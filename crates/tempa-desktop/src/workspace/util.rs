@@ -287,8 +287,26 @@ pub(super) fn diff_mode_for(layout: DiffLayout) -> DiffMode {
 }
 
 /// The key a favorite model is saved under.
-pub(super) fn favorite_key(provider: &str, model_id: &str) -> String {
+pub(crate) fn favorite_key(provider: &str, model_id: &str) -> String {
     format!("{provider}/{model_id}")
+}
+
+/// Leaves out what the instance hides, except what `held` says is in use, and
+/// puts the rest in the user's order.
+pub(super) fn picker_models(
+    mut models: Vec<(String, String)>,
+    own: Option<&tempa_engine::InstanceSettings>,
+    held: impl Fn(&str) -> bool,
+) -> Vec<(String, String)> {
+    let Some(own) = own else {
+        return models;
+    };
+    models.retain(|(id, _)| !own.hidden_models.contains(id) || held(id));
+    models.sort_by_key(|(id, _)| {
+        let at = own.model_order.iter().position(|m| m == id);
+        at.unwrap_or(usize::MAX)
+    });
+    models
 }
 
 /// `(id, label, favorite)` for each model, favorites first.
@@ -874,6 +892,7 @@ pub(super) fn default_compare_picks(
     agents: &[AgentChoice],
     current: usize,
     limit: usize,
+    off: &[String],
 ) -> Vec<String> {
     let mut picks: Vec<&AgentChoice> = Vec::new();
     let ordered = agents.get(current).into_iter().chain(
@@ -887,7 +906,10 @@ pub(super) fn default_compare_picks(
         if picks.len() >= limit {
             break;
         }
-        if can_compare(agent) && !picks.iter().any(|p| p.provider == agent.provider) {
+        if can_compare(agent)
+            && !off.contains(&agent.provider)
+            && !picks.iter().any(|p| p.provider == agent.provider)
+        {
             picks.push(agent);
         }
     }
@@ -911,6 +933,7 @@ mod tests {
             options: Vec::new(),
             account: None,
             needs_account: false,
+            enabled: true,
         }
     }
 
@@ -933,16 +956,16 @@ mod tests {
             agent("antigravity", "antigravity", true),
         ];
         assert_eq!(
-            default_compare_picks(&agents, 1, 3),
+            default_compare_picks(&agents, 1, 3, &[]),
             vec!["codex", "claude", "antigravity"]
         );
         assert_eq!(
-            default_compare_picks(&agents, 0, 2),
+            default_compare_picks(&agents, 0, 2, &[]),
             vec!["claude", "codex"]
         );
         // Only installed agents count; one is not enough to compare.
         let lonely = vec![agent("claude", "claude", true), agent("x", "x", false)];
-        assert_eq!(default_compare_picks(&lonely, 0, 3), vec!["claude"]);
+        assert_eq!(default_compare_picks(&lonely, 0, 3, &[]), vec!["claude"]);
     }
 
     #[test]
@@ -1212,6 +1235,24 @@ mod tests {
             resolve_active_model(Some(&picked), Some(&choice), Some(&config)).as_deref(),
             Some("google/gemini-4-neon")
         );
+    }
+
+    #[test]
+    fn the_picker_follows_hidden_models_and_their_order() {
+        let list = |ids: &[&str]| -> Vec<(String, String)> {
+            ids.iter().map(|id| ((*id).into(), (*id).into())).collect()
+        };
+        let own = tempa_engine::InstanceSettings {
+            hidden_models: vec!["b".into(), "c".into()],
+            model_order: vec!["d".into(), "a".into()],
+            ..Default::default()
+        };
+        let all = list(&["a", "b", "c", "d", "e"]);
+        assert_eq!(
+            picker_models(all.clone(), Some(&own), |id| id == "c"),
+            list(&["d", "a", "c", "e"])
+        );
+        assert_eq!(picker_models(all.clone(), None, |_| false), all);
     }
 
     #[test]

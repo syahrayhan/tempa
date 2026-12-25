@@ -12,6 +12,7 @@ impl SettingsView {
     pub(crate) fn unfinished(&self, cx: &App) -> bool {
         let settings = &self.settings;
         let running = self.auth_terminal.is_some()
+            || self.auth_starting.is_some()
             || self.pruning
             || !self.removing.is_empty()
             || !self.signing_out.is_empty()
@@ -32,7 +33,6 @@ impl SettingsView {
             &self.auth_code_input,
             &self.wf_name,
             &self.wf_trigger,
-            &self.wf_schedule,
             &self.wf_prompt,
         ]
         .into_iter()
@@ -70,6 +70,7 @@ impl SettingsView {
         self.projects = self.engine.projects().unwrap_or_default();
         self.custom_providers = self.engine.custom_providers().unwrap_or_default();
         self.refresh_agents();
+        self.reload_tasks(cx);
         // A failed read of the registry is tried again.
         self.registry.error = None;
         if providers {
@@ -153,7 +154,11 @@ mod tests {
                     this.registry.sign_in.insert("agent".into(), state);
                     assert_eq!(this.unfinished(cx), running);
                 }
-                this.key_sign_ins.insert("account".into());
+                let sign_in = crate::settings_view::KeySignIn {
+                    cancel: Default::default(),
+                    ended: async_channel::bounded(1).1,
+                };
+                this.key_sign_ins.insert("account".into(), sign_in);
                 assert!(this.unfinished(cx));
             })
             .unwrap();

@@ -83,11 +83,13 @@ fn recorder_persists_fixed_buckets_only_and_clear_does_not_touch_other_logs() {
         models: vec![],
         options: vec![],
         needs_account: false,
+        enabled: true,
     };
     let refused = engine
         .connect(
             &AgentChoice {
                 needs_account: true,
+                enabled: true,
                 ..choice.clone()
             },
             &project_path,

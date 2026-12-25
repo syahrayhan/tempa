@@ -497,8 +497,9 @@ impl PrView {
             let close = (open && (self.views.speed || swept))
                 .then(|| self.close_button(ix, number, pr.url.clone(), cx));
             let place = self.render_place(number, RepoId::from_pr_url(&pr.url), cx);
+            let selected = shown == Some(number) || swept;
             let item = ListItem::new(SharedString::from(format!("pr-row:{number}")))
-                .selected(shown == Some(number) || swept)
+                .selected(selected)
                 .px_3p5()
                 .py_2p5()
                 .w_full()
@@ -571,8 +572,16 @@ impl PrView {
                 .items_center()
                 .on_mouse_move(cx.listener(move |this, _, _, cx| this.drag_sweep(ix, cx)))
                 .child(div().flex_1().min_w_0().child(item))
-                .children(place)
-                .children(close)
+                .when(place.is_some() || close.is_some(), |row| {
+                    // The row's colour goes on behind its buttons.
+                    let buttons = h_flex().self_stretch().flex_none().pr_2();
+                    row.child(
+                        buttons
+                            .when(selected, |el| el.bg(cx.theme().list_active))
+                            .children(place)
+                            .children(close),
+                    )
+                })
         });
         let rows: Vec<_> = rows.collect();
         v_flex()

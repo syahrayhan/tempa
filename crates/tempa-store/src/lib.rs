@@ -19,6 +19,7 @@ pub mod history_backup;
 mod items;
 mod memories;
 mod projects;
+mod scheduled_tasks;
 mod schema;
 mod search;
 mod threads;

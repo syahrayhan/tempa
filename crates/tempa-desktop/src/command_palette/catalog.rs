@@ -247,6 +247,19 @@ fn actions(engine: &Engine, context: &PaletteContext, current: Option<&Project>)
         Some(&NewScratchChat),
         &["new thread", "no project", "none", "chat"],
     );
+    add(
+        "Open workflows",
+        IconName::Play,
+        emit(PaletteEvent::OpenWorkflows),
+        None,
+        &[
+            "workflows",
+            "runs",
+            "automation",
+            "scheduled tasks",
+            "schedule",
+        ],
+    );
     if chat {
         add(
             "Find in current chat",

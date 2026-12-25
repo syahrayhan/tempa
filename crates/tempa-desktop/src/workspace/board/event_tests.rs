@@ -15,6 +15,7 @@ fn offline_choice() -> AgentChoice {
         offline: true,
         account: None,
         needs_account: false,
+        enabled: true,
         models: vec![],
         options: vec![],
     }

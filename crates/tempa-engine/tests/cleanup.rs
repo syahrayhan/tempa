@@ -6,7 +6,10 @@ use std::path::PathBuf;
 
 use common::{Fixture, git};
 use tempa_core::now_ms;
-use tempa_engine::{CleanupOutcome, CleanupRules, Isolation, KeepWhen};
+use tempa_engine::{
+    CleanupOutcome, CleanupRules, CleanupScope, Isolation, KeepWhen, ProjectCleanup,
+    ProjectDefaults,
+};
 
 const LATER: i64 = 2 * 60 * 60 * 1000;
 
@@ -159,6 +162,36 @@ fn old_captures_and_rotated_logs_go_and_current_ones_stay() {
     assert!(!screenshots.join("device-1.png").exists());
 }
 
+#[test]
+fn a_cleanup_by_hand_deletes_only_the_old_files_it_showed() {
+    let fx = Fixture::new();
+    let data = fx.engine.data_dir().to_path_buf();
+    std::fs::create_dir_all(&data).unwrap();
+    std::fs::write(data.join("tempa.log.1"), "old").unwrap();
+    rules(
+        &fx,
+        CleanupRules {
+            logs_after_days: Some(7),
+            ..Default::default()
+        },
+    );
+    let later = now_ms() + 8 * 86_400_000;
+    let (shown, _) = fx.engine.old_file_preview(&[], later).unwrap();
+    assert_eq!(shown, [data.join("tempa.log.1")]);
+    // Expires while the question is open: it was never shown.
+    std::fs::write(data.join("other.log.1"), "old").unwrap();
+    let plan = fx
+        .engine
+        .plan_cleanup(CleanupScope::Rules, &[], later, &|_| Ok(None))
+        .unwrap();
+    let shown = shown.into_iter().collect();
+    fx.engine
+        .finish_cleanup(plan.report, &[], Some(&shown), later)
+        .unwrap();
+    assert!(!data.join("tempa.log.1").exists());
+    assert!(data.join("other.log.1").exists());
+}
+
 /// Rules that take any clean, pushed or merged worktree of an idle chat.
 fn inactive(keep_when: KeepWhen) -> CleanupRules {
     CleanupRules {
@@ -307,4 +340,203 @@ fn captures_a_draft_or_queued_message_holds_are_kept() {
     assert!(draft.exists(), "an unsent draft holds it");
     assert!(queued.exists(), "an attachment holds it");
     assert!(!loose.exists());
+}
+
+#[test]
+fn a_project_turns_cleanup_off_or_sets_its_own_rules() {
+    let fx = Fixture::new();
+    let clean = archived(&fx, "Clean");
+    let own = |cleanup| {
+        let defaults = ProjectDefaults {
+            cleanup,
+            ..Default::default()
+        };
+        let id = fx.project.id.clone();
+        fx.engine.save_project_defaults(&id, &defaults).unwrap();
+    };
+    let unchanged = CleanupRules {
+        worktree_unchanged: true,
+        ..Default::default()
+    };
+    rules(&fx, unchanged);
+    own(Some(ProjectCleanup::Off));
+    let report = fx.engine.storage_cleanup(&[], now_ms() + LATER).unwrap();
+    assert_eq!(report.removed, 0);
+    assert!(clean.exists());
+
+    rules(&fx, CleanupRules::default());
+    assert!(!fx.engine.cleanup_enabled());
+    own(Some(ProjectCleanup::Custom(unchanged)));
+    assert!(fx.engine.cleanup_enabled());
+    let report = fx.engine.storage_cleanup(&[], now_ms() + LATER).unwrap();
+    assert_eq!(report.removed, 1);
+    assert!(!clean.exists());
+}
+
+#[test]
+fn a_repository_two_projects_share_takes_the_stricter_cleanup() {
+    let fx = Fixture::new();
+    let api = fx.data_dir.with_file_name("api");
+    std::fs::create_dir_all(&api).unwrap();
+    git(&api, &["init", "-q"]);
+    git(
+        &api,
+        &[
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@example.com",
+            "commit",
+            "-qm",
+            "init",
+            "--allow-empty",
+        ],
+    );
+    let other = fx.engine.add_project(&api).unwrap();
+    fx.engine.link_repo(&fx.project.id, &api).unwrap();
+    rules(
+        &fx,
+        CleanupRules {
+            worktree_unchanged: true,
+            ..Default::default()
+        },
+    );
+    let off = ProjectDefaults {
+        cleanup: Some(ProjectCleanup::Off),
+        ..Default::default()
+    };
+    fx.engine.save_project_defaults(&other.id, &off).unwrap();
+    let clean = archived(&fx, "Clean");
+
+    let report = fx.engine.storage_cleanup(&[], now_ms() + LATER).unwrap();
+    assert_eq!(report.removed, 0, "{:?}", report.entries);
+    assert!(clean.exists());
+
+    let inherited = ProjectDefaults::default();
+    fx.engine
+        .save_project_defaults(&other.id, &inherited)
+        .unwrap();
+    fx.engine.storage_cleanup(&[], now_ms() + LATER).unwrap();
+    assert!(!clean.exists());
+
+    // Settings, which `fx.project` follows, are the stricter ones here.
+    rules(&fx, CleanupRules::default());
+    let custom = ProjectDefaults {
+        cleanup: Some(ProjectCleanup::Custom(CleanupRules {
+            worktree_unchanged: true,
+            ..Default::default()
+        })),
+        ..Default::default()
+    };
+    fx.engine
+        .save_project_defaults(&fx.project.id, &custom)
+        .unwrap();
+    let clean = archived(&fx, "Clean too");
+    let sweep = || {
+        let report = fx.engine.storage_cleanup(&[], now_ms() + LATER).unwrap();
+        report.removed
+    };
+    assert_eq!(sweep(), 0, "the linked project follows Settings");
+    let own = |id| fx.engine.save_project_defaults(id, &custom).unwrap();
+    own(&other.id);
+    // So does a project in a folder of this one's repository.
+    let sub = fx.project_dir.join("sub");
+    std::fs::create_dir_all(&sub).unwrap();
+    let inside = fx.engine.add_project(&sub).unwrap();
+    assert_eq!(sweep(), 0, "the project inside follows Settings");
+    own(&inside.id);
+    sweep();
+    assert!(!clean.exists());
+}
+
+#[test]
+fn no_project_of_a_repository_weakens_what_another_one_keeps() {
+    let fx = Fixture::new();
+    std::fs::write(fx.project_dir.join(".gitignore"), ".env\n").unwrap();
+    git(&fx.project_dir, &["add", ".gitignore"]);
+    git(&fx.project_dir, &["commit", "-qm", "ignore"]);
+    let sub = fx.project_dir.join("sub");
+    std::fs::create_dir_all(&sub).unwrap();
+    let inside = fx.engine.add_project(&sub).unwrap();
+    let own = |id, cleanup| {
+        let defaults = ProjectDefaults {
+            cleanup: Some(cleanup),
+            ..Default::default()
+        };
+        fx.engine.save_project_defaults(id, &defaults).unwrap();
+    };
+    let keep_all = CleanupRules {
+        keep_when: KeepWhen::AnyLocalFiles,
+        ..Default::default()
+    };
+    own(&fx.project.id, ProjectCleanup::Custom(keep_all));
+    own(&inside.id, ProjectCleanup::Off);
+    let env = archived(&fx, "Env");
+    std::fs::write(env.join(".env"), "local").unwrap();
+
+    let unused = || {
+        let report = fx.engine.prune_unused_worktrees(&[], now_ms() + LATER);
+        report.unwrap()
+    };
+    assert_eq!(unused().removed, 0);
+    // The stricter one's folder is not on the branch that is checked out.
+    own(&fx.project.id, ProjectCleanup::Off);
+    own(&inside.id, ProjectCleanup::Custom(keep_all));
+    std::fs::remove_dir_all(&sub).unwrap();
+    assert_eq!(unused().removed, 0);
+    assert!(env.join(".env").exists());
+    own(&inside.id, ProjectCleanup::Off);
+    // Nor is the one that is a worktree on a disk that isn't there.
+    let disk = fx.project_dir.with_file_name("disk");
+    let tree = disk.join("tree");
+    let add = ["worktree", "add", "-q", "--detach", tree.to_str().unwrap()];
+    git(&fx.project_dir, &add);
+    let linked = fx.engine.add_project(&tree).unwrap();
+    own(&linked.id, ProjectCleanup::Custom(keep_all));
+    std::fs::rename(&disk, disk.with_file_name("away")).unwrap();
+    assert_eq!(unused().removed, 0);
+    assert!(env.join(".env").exists());
+    own(&linked.id, ProjectCleanup::Off);
+    assert_eq!(unused().removed, 1, "all keep what Settings keeps");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_worktree_made_by_hand_where_tempas_was_is_never_removed() {
+    let fx = Fixture::new();
+    let chosen = fx.data_dir.with_file_name("trees");
+    std::fs::create_dir_all(&chosen).unwrap();
+    let mut settings = fx.engine.settings().unwrap();
+    settings.worktrees_dir = chosen.to_string_lossy().into_owned();
+    fx.engine.save_settings(&settings).unwrap();
+    rules(
+        &fx,
+        CleanupRules {
+            worktree_settled_after_days: Some(0),
+            ..Default::default()
+        },
+    );
+    let by_hand = |args: &[&str]| git(&fx.project_dir, args);
+
+    // Cleaned up: Tempa forgets it, and can still make it again for the chat.
+    let thread = fx.thread("Back", Isolation::Worktree);
+    let path = PathBuf::from(thread.worktree_path.clone().unwrap());
+    fx.engine.archive_thread(&thread.id, false).unwrap();
+    fx.engine.storage_cleanup(&[], now_ms() + LATER).unwrap();
+    assert!(!path.exists());
+    assert!(fx.engine.restorable_worktree(&thread.id));
+
+    // Then the user makes their own there.
+    by_hand(&["worktree", "add", "-q", "--detach", path.to_str().unwrap()]);
+    fx.engine.storage_cleanup(&[], now_ms() + LATER).unwrap();
+    assert!(path.exists(), "a worktree the user made was removed");
+
+    // A link at Tempa's path, to a worktree of the user's.
+    let linked = archived(&fx, "Link");
+    let own = chosen.with_file_name("own");
+    by_hand(&["worktree", "remove", linked.to_str().unwrap()]);
+    by_hand(&["worktree", "add", "-q", "--detach", own.to_str().unwrap()]);
+    std::os::unix::fs::symlink(&own, &linked).unwrap();
+    fx.engine.storage_cleanup(&[], now_ms() + LATER).unwrap();
+    assert!(own.exists(), "the worktree behind a link was removed");
 }

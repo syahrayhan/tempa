@@ -255,6 +255,22 @@ impl Workspace {
             return false;
         }
 
+        // Also for a side agent that already runs: the project may have turned
+        // its provider off since.
+        let running = (self.side_chats.get(&thread_id))
+            .filter(|chat| chat.connection.is_some())
+            .and_then(|chat| self.agents.iter().find(|a| a.provider == chat.provider));
+        if let Some(choice) = supported
+            .as_ref()
+            .or(running)
+            .or_else(|| self.agents.get(self.agent_ix))
+            && let Err(error) = self.engine.check_agent_on(&thread_id, choice)
+        {
+            self.notice = Some(error.to_string().into());
+            cx.notify();
+            return false;
+        }
+
         // A running side agent answers follow-ups in the same session.
         if let Some(chat) = self.side_chats.get_mut(&thread_id)
             && chat.connection.is_some()
@@ -308,6 +324,11 @@ impl Workspace {
         let Some(choice) = supported.or_else(|| self.agents.get(self.agent_ix).cloned()) else {
             return false;
         };
+        if !choice.enabled {
+            self.notice = Some(tempa_engine::disabled_message(&choice.label).into());
+            cx.notify();
+            return false;
+        }
         if !choice.available || choice.needs_account {
             self.notice = Some(
                 format!(
@@ -881,5 +902,37 @@ mod tests {
             PermissionDecision::Selected("no".into())
         );
         chat.connection.take().unwrap().shutdown();
+    }
+
+    #[gpui_kit::test]
+    fn a_running_side_agent_the_project_turned_off_gets_no_question(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        let (view, window, ids, dirs) =
+            crate::workspace::shortcuts::tests::window_with_chats(cx, &["One"]);
+        let ran = cx.update_window(window, |_, _, app| {
+            view.update(app, |ws, cx| {
+                ws.agents.truncate(2);
+                ws.agent_ix = 1;
+                ws.blocked_named_scope = None;
+                let project = ws.open.as_ref().unwrap().thread.project_id.clone();
+                let off = ws.agents[0].provider.clone();
+                assert_ne!(off, ws.agents[1].provider);
+                let defaults = tempa_engine::ProjectDefaults {
+                    disabled_providers: vec![off.clone()],
+                    ..Default::default()
+                };
+                ws.engine
+                    .save_project_defaults(&project, &defaults)
+                    .unwrap();
+                let mut chat = listening(dirs[1].path());
+                chat.provider = off;
+                ws.side_chats.insert(ids[0].clone(), chat);
+                assert!(!ws.ask_side_question("why?".into(), cx));
+                let notice = ws.notice.as_ref().unwrap().to_string();
+                assert!(notice.contains("turned off for this project"), "{notice}");
+            });
+        });
+        ran.unwrap();
     }
 }

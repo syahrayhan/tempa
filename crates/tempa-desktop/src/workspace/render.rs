@@ -480,6 +480,10 @@ impl Workspace {
         let palette = theme::palette(cx);
         let mut out: Vec<AnyElement> = Vec::new();
 
+        if let Some(repos) = self.render_thread_repos(open, cx) {
+            out.push(repos);
+        }
+
         if let Some(recovery) = self.render_spare_draft(&open.thread.id, cx) {
             out.push(recovery);
         }
@@ -562,7 +566,7 @@ impl Workspace {
                 .agents
                 .iter()
                 .enumerate()
-                .filter(|(_, agent)| can_compare(agent))
+                .filter(|(_, agent)| can_compare(agent) && !self.off_here(agent))
                 .map(|(ix, agent)| {
                     let picked = picks.contains(&agent.id);
                     let id = agent.id.clone();
@@ -1001,6 +1005,7 @@ impl Workspace {
             )
             .child(div().flex_1().min_w_0().child(notice.clone()))
             .children(crate::working_copy::notice_button(&notice, cx))
+            .children(self.stop_submodules_button(&notice, cx))
             .child(
                 Button::new("dismiss-notice")
                     .ghost()
@@ -1672,7 +1677,7 @@ impl Render for Workspace {
             .on_action(
                 cx.listener(|this, _: &OpenSettings, window, cx| this.open_settings(window, cx)),
             )
-            .on_action(cx.listener(|this, _: &QuitApp, _, cx| this.quit_pressed(cx)))
+            .on_action(cx.listener(|this, _: &QuitApp, window, cx| this.quit_pressed(window, cx)))
             .on_action(cx.listener(|_, _: &MinimizeWindow, window, _| window.minimize_window()))
             .on_action(cx.listener(|_, _: &ZoomWindow, window, _| window.zoom_window()))
             .on_action(
@@ -1829,7 +1834,7 @@ mod motion_tests {
             window.click("connect-provider", app);
             window.render_frame(app);
             assert!(owner.read(app).panel == Panel::Settings);
-            assert!(window.try_find("guided-add-account").is_some());
+            assert!(window.try_find("add-provider-header").is_some());
             let (settings, _) = owner.read(app).settings_view.as_ref().unwrap();
             assert_eq!(settings.read(app).shown_provider(), "codex");
             assert_eq!(

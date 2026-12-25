@@ -410,6 +410,24 @@ pub fn workflows_matching<'a>(
         .collect()
 }
 
+/// What only one instance has, by provider scope.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct InstanceSettings {
+    /// Switched off: not offered, probed or updated. What it has stays.
+    pub off: bool,
+    /// The user's name for it; `None` is the default one.
+    pub name: Option<String>,
+    /// Model ids the picker leaves out.
+    pub hidden_models: Vec<String>,
+    /// Model ids in the user's order; others follow as the agent lists them.
+    pub model_order: Vec<String>,
+    /// The user's names for the models they added, by id.
+    pub model_names: BTreeMap<String, String>,
+    /// Its sign-in and limits are not read, though its agent's may be.
+    pub usage_off: bool,
+}
+
 /// Overrides the launch of a built-in provider.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProviderOverride {
@@ -445,7 +463,7 @@ fn default_model_name() -> String {
 }
 
 /// A value of the wrong shape is its default, not the end of all settings.
-fn or_default<'de, D, T>(deserializer: D) -> Result<T, D::Error>
+pub(crate) fn or_default<'de, D, T>(deserializer: D) -> Result<T, D::Error>
 where
     D: serde::Deserializer<'de>,
     T: serde::de::DeserializeOwned + Default,
@@ -672,7 +690,17 @@ pub struct AppSettings {
     /// The editor "Open in editor" starts, by its label.
     pub preferred_editor: Option<String>,
     // Threads & projects
-    pub default_worktree: bool,
+    /// Where new threads start; `None` leaves it to `tempa.json`, then a
+    /// worktree.
+    #[serde(rename = "new_thread_worktree")]
+    pub default_worktree: Option<bool>,
+    /// How new worktrees fill submodules; `None` leaves it to `tempa.json`.
+    #[serde(deserialize_with = "or_default")]
+    pub worktree_submodules: Option<crate::Submodules>,
+    /// Folder for new worktrees; blank keeps the one in Tempa's data.
+    pub worktrees_dir: String,
+    /// Clone a new worktree's unchanged files copy-on-write (macOS).
+    pub fast_worktree_checkout: bool,
     pub confirm_archive: bool,
     pub confirm_delete: bool,
     /// Ask before a terminal tab closes and ends what runs in it.
@@ -771,6 +799,8 @@ pub struct AppSettings {
     pub provider_overrides: Vec<ProviderOverride>,
     /// Environment variables per provider id; see [`Engine::set_provider_env`].
     pub provider_env: BTreeMap<String, Vec<crate::EnvVar>>,
+    /// Per provider scope; see [`Engine::set_instance`].
+    pub instances: BTreeMap<String, InstanceSettings>,
     /// Model ids the user added per provider id.
     pub custom_models: BTreeMap<String, Vec<String>>,
     /// Tokens at which Claude compacts a conversation by itself; `None` keeps
@@ -854,7 +884,10 @@ impl Default for AppSettings {
             show_details: true,
             hidden_details: Vec::new(),
             preferred_editor: None,
-            default_worktree: true,
+            default_worktree: None,
+            worktree_submodules: None,
+            worktrees_dir: String::new(),
+            fast_worktree_checkout: false,
             confirm_archive: false,
             confirm_delete: true,
             confirm_terminal_close: true,
@@ -906,6 +939,7 @@ impl Default for AppSettings {
             cleanup: Default::default(),
             provider_overrides: Vec::new(),
             provider_env: BTreeMap::new(),
+            instances: BTreeMap::new(),
             custom_models: BTreeMap::new(),
             claude_auto_compact_window: None,
             hidden_skills: Vec::new(),
@@ -990,6 +1024,12 @@ impl Engine {
                 // could be followed keep the mode they chose.
                 if !raw.contains("\"follow_system_appearance\"") {
                     settings.follow_system_appearance = false;
+                }
+                // Saved before the choice could be left open: only "local"
+                // was one the user made.
+                if raw.contains("\"default_worktree\":false") && settings.default_worktree.is_none()
+                {
+                    settings.default_worktree = Some(false);
                 }
                 Ok(settings.adopt_redesign())
             }
@@ -1140,8 +1180,9 @@ impl Engine {
         self.write_custom_providers(&list)
     }
 
-    /// Saves the binary path and extra arguments of `provider`; neither removes
-    /// its override. Those of other providers stay as they are.
+    /// Saves the binary path and extra arguments of an instance. For a provider,
+    /// neither removes its override; an account keeps the empty one, which is
+    /// its own. Those of others stay as they are.
     pub fn set_provider_override(
         &self,
         provider: &str,
@@ -1150,7 +1191,8 @@ impl Engine {
     ) -> Result<AppSettings> {
         self.update_provider_settings(provider, |s| {
             s.provider_overrides.retain(|o| o.provider_id != provider);
-            if binary_path.is_some() || !extra_args.is_empty() {
+            let own = provider != crate::scope_provider(provider);
+            if own || binary_path.is_some() || !extra_args.is_empty() {
                 s.provider_overrides.push(ProviderOverride {
                     provider_id: provider.to_owned(),
                     binary_path,
@@ -1158,6 +1200,88 @@ impl Engine {
                 });
             }
         })
+    }
+
+    /// Changes what only the instance `scope` has.
+    pub fn set_instance(
+        &self,
+        scope: &str,
+        change: impl FnOnce(&mut InstanceSettings),
+    ) -> Result<AppSettings> {
+        self.update_provider_settings(scope, |s| s.change_instance(scope, change))
+    }
+
+    /// Names the instance `scope`; a blank name brings back the default one.
+    pub fn set_instance_name(&self, scope: &str, name: &str) -> Result<AppSettings> {
+        let name = Some(name.trim()).filter(|n| !n.is_empty());
+        self.set_instance(scope, |instance| instance.name = name.map(str::to_owned))
+    }
+
+    /// Lets Tempa read the sign-in and limits of the instance `scope`, or
+    /// stops it. The agent's own access follows: on for the first instance
+    /// allowed, off when none is left.
+    pub fn set_instance_usage_access(&self, scope: &str, on: bool) -> Result<AppSettings> {
+        let id = crate::scope_provider(scope);
+        let Some(provider) = crate::UsageProvider::from_id(id) else {
+            return self.settings();
+        };
+        let accounts = self.provider_accounts(id)?;
+        let others: Vec<String> = crate::instances(id, &accounts)
+            .map(|account| tempa_core::provider_scope(id, account.map(|a| a.id.as_str())))
+            .filter(|other| other != scope)
+            .collect();
+        self.update_settings(|s| {
+            if on {
+                // Allowing one instance does not allow the rest.
+                if !s.usage.allowed(provider) {
+                    for other in &others {
+                        s.change_instance(other, |i| i.usage_off = true);
+                    }
+                }
+                s.change_instance(scope, |i| i.usage_off = false);
+                s.usage.access.insert(id.to_owned(), true);
+            } else if others.iter().any(|other| s.reads_usage(other)) {
+                s.change_instance(scope, |i| i.usage_off = true);
+            } else {
+                s.usage.access.insert(id.to_owned(), false);
+            }
+        })
+    }
+
+    /// The "Usage access" switch of a whole agent. On reads every instance of
+    /// it again, the ones no row is listed for included.
+    pub fn set_agent_usage_access(
+        &self,
+        provider: crate::UsageProvider,
+        on: bool,
+    ) -> Result<AppSettings> {
+        let id = provider.id();
+        self.update_settings(|s| {
+            s.usage.access.insert(id.to_owned(), on);
+            if on {
+                for (scope, instance) in &mut s.instances {
+                    if crate::scope_provider(scope) == id {
+                        instance.usage_off = false;
+                    }
+                }
+                s.instances
+                    .retain(|_, instance| *instance != InstanceSettings::default());
+            }
+        })
+    }
+
+    /// Switches the instance `scope` on or off.
+    pub fn set_instance_enabled(&self, scope: &str, on: bool) -> Result<AppSettings> {
+        let saved = self.set_instance(scope, |instance| instance.off = !on)?;
+        // An added agent can also be off in its own entry.
+        if on {
+            self.update_custom_providers(|list| {
+                for provider in list.iter_mut().filter(|p| p.id == scope) {
+                    provider.enabled = true;
+                }
+            })?;
+        }
+        Ok(saved)
     }
 
     /// Adds `model_key` to the favorite models, or removes it when present.
@@ -1210,19 +1334,36 @@ impl Engine {
         Ok(settings)
     }
 
-    /// [`Engine::update_settings`] for what is kept per provider: refused, under
-    /// the same lock, when no agent has that id.
+    /// [`Engine::update_settings`] for what is kept per instance: refused, under
+    /// the same lock, when no agent or account has that scope.
     pub(crate) fn update_provider_settings(
         &self,
         provider: &str,
         change: impl FnOnce(&mut AppSettings),
     ) -> Result<AppSettings> {
         let _write = self.settings_write();
-        self.check_provider(provider)?;
+        self.check_instance(provider)?;
         let mut settings = self.settings()?;
         change(&mut settings);
         self.write_settings(&settings)?;
         Ok(settings)
+    }
+
+    /// [`Engine::check_provider`] for an instance: its account must exist too.
+    pub(crate) fn check_instance(&self, instance: &str) -> Result<()> {
+        let Some((provider, account)) = instance.split_once('@') else {
+            return self.check_provider(instance);
+        };
+        if self
+            .provider_accounts(provider)?
+            .iter()
+            .any(|a| a.id == account)
+        {
+            return Ok(());
+        }
+        Err(crate::error::Error::Invalid(
+            "This account was removed, so nothing was saved for it.".into(),
+        ))
     }
 
     /// Fails for an agent that is neither built in nor added, so nothing is
@@ -1777,7 +1918,7 @@ mod tests {
         assert!(s.word_wrap);
         assert_eq!((s.theme_light, s.theme_dark), (None, None));
         assert_eq!(s.chat_width, 736);
-        assert!(s.default_worktree && s.show_slash_menu && s.queue_follow_ups);
+        assert!(s.default_worktree.is_none() && s.show_slash_menu && s.queue_follow_ups);
         assert!(s.confirm_delete && s.confirm_terminal_close && !s.confirm_archive);
         assert!(s.desktop_notifications && s.notification_sound && s.open_pr_in_browser);
         assert_eq!(s.auto_fetch_secs, None);
