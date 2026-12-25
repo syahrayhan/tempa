@@ -736,6 +736,9 @@ impl Workspace {
     /// read them on every render.
     pub(super) fn apply_settings(&mut self, settings: AppSettings, cx: &mut Context<Self>) {
         self.apply_device_settings(&settings, cx);
+        if !settings.desktop_notifications {
+            crate::dock_badge::clear(cx);
+        }
         let recover_changed =
             self.settings.recover_composer_drafts != settings.recover_composer_drafts;
         if self.settings.keybindings != settings.keybindings {
@@ -1455,7 +1458,7 @@ mod terminal_tab_tests {
             cx.update_window(window, |_, window, app| {
                 owner.update(app, |view, cx| act(view, window, cx));
                 window.render_frame(app);
-                if !key.is_empty() {
+                for key in key.split_whitespace() {
                     window.press(key, app);
                 }
                 window.render_frame(app);
@@ -1485,7 +1488,10 @@ mod terminal_tab_tests {
         assert_eq!(step(&|_, _, _| {}, close), (2, true, false));
         assert_eq!(step(&|_, _, _| {}, "escape"), (2, false, true));
         assert_eq!(step(&|_, _, _| {}, close), (2, true, false));
-        assert_eq!(step(&|_, _, _| {}, "enter"), (1, false, true));
+        // The question opens on Cancel.
+        assert_eq!(step(&|_, _, _| {}, "enter"), (2, false, true));
+        assert_eq!(step(&|_, _, _| {}, close), (2, true, false));
+        assert_eq!(step(&|_, _, _| {}, "tab enter"), (1, false, true));
         let unasked = |view: &mut Workspace, _: &mut Window, _: &mut Context<Workspace>| {
             view.settings.confirm_terminal_close = false;
         };
@@ -1503,7 +1509,7 @@ mod terminal_tab_tests {
             let tabs = view.terminals.remove(&view.terminal_dir()).unwrap();
             view.terminals.insert("/elsewhere".into(), tabs);
         };
-        step(&elsewhere, "enter");
+        step(&elsewhere, "tab enter");
         owner.read_with(cx, |view, _| assert!(view.terminals.is_empty()));
     }
 

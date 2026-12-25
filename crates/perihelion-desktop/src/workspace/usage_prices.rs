@@ -1,10 +1,13 @@
-//! Custom model prices, "Map to" and hidden models, T3 Code's
-//! `UsagePriceOverrides.tsx` in one dialog.
+//! Custom model prices and "Map to", T3 Code's `UsagePriceOverrides.tsx` in one
+//! dialog, with the models counted or left out below.
 
 use gpui_kit::component::WindowExt as _;
 use perihelion_engine::ModelPrice;
 
 use super::*;
+
+#[path = "usage_model_filter.rs"]
+mod usage_model_filter;
 
 #[derive(Debug, PartialEq)]
 enum Entry {
@@ -79,6 +82,7 @@ impl Workspace {
             prices: ["Input", "Output", "Cache read", "Cache write"]
                 .map(|label| (label, input("USD per million"))),
         };
+        let filter_model = input("Model ID");
         if let Some(model) = model {
             form.model
                 .update(cx, |state, cx| state.set_value(model, window, cx));
@@ -90,6 +94,7 @@ impl Workspace {
             };
             let page = &workspace.read(cx).usage_overview.page;
             let (settings, error) = (page.settings.clone(), page.price_error);
+            let filter_provider = page.filter_provider;
             let max = window.viewport_size();
             let row = |id: String, text: String, label: &'static str| {
                 (
@@ -130,25 +135,6 @@ impl Workspace {
                                             s.prices.remove(&model);
                                             s.aliases.remove(&model);
                                         },
-                                        cx,
-                                    )
-                                });
-                            }),
-                    ),
-                );
-            }
-            for (ix, selector) in settings.model_filter.exclude.iter().enumerate() {
-                let text = format!("{} · hidden", selector.model);
-                let (line, button) = row(format!("usage-model-show-{ix}"), text, "Show");
-                let (owner, selector) = (owner.clone(), selector.clone());
-                list = list.child(
-                    line.child(
-                        button
-                            .accessibility_label(format!("Show {}", selector.model))
-                            .on_click(move |_, _, cx| {
-                                let _ = owner.update(cx, |this, cx| {
-                                    this.change_usage_settings(
-                                        |s| s.model_filter.exclude.retain(|held| held != &selector),
                                         cx,
                                     )
                                 });
@@ -226,7 +212,14 @@ impl Workspace {
                         .children(form.prices.iter().map(|(label, state)| field(label, state)))
                         .children(
                             error.map(|error| div().text_color(cx.theme().danger).child(error)),
-                        ),
+                        )
+                        .child(usage_model_filter::lists(
+                            &owner,
+                            &settings.model_filter,
+                            filter_provider,
+                            &filter_model,
+                            cx,
+                        )),
                 )
                 .footer(
                     h_flex()

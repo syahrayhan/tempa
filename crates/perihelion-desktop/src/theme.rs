@@ -417,8 +417,8 @@ pub fn preset_colors(preset: ThemePreset, dark: bool) -> ThemeColors {
         (&["secondary"], s.secondary),
         (&["messageSurface"], s.message),
         (&["accentSurface"], s.secondary_hover),
-        (&["sidebarRowHover"], s.list_hover),
-        (&["sidebarRowActive", "sidebarRowSelected"], s.list_active),
+        (&["sidebarRowHover"], s.row_hover),
+        (&["sidebarRowActive", "sidebarRowSelected"], s.row_active),
         (&["messageAction"], s.primary),
         (&["messageActionHover"], s.primary_hover),
         (&["messageActionForeground"], s.primary_foreground),
@@ -591,6 +591,9 @@ struct Scheme {
     secondary_hover: u32,
     list_hover: u32,
     list_active: u32,
+    /// Rows of the sidebar; 0 is the colour of any other list.
+    row_hover: u32,
+    row_active: u32,
     primary: u32,
     primary_hover: u32,
     primary_foreground: u32,
@@ -635,6 +638,8 @@ const DERIVED: Scheme = Scheme {
     secondary_hover: 0,
     list_hover: 0,
     list_active: 0,
+    row_hover: 0,
+    row_active: 0,
     primary: 0,
     primary_hover: 0,
     primary_foreground: 0,
@@ -704,6 +709,8 @@ const PERIHELION_LIGHT: Scheme = Scheme {
     secondary_hover: 0xe4e4e7,
     list_hover: 0x18181b0a,
     list_active: 0x18181b12,
+    row_hover: 0xfcfcfc,
+    row_active: 0xffffff,
     primary: 0x1b4ed8,
     primary_hover: 0x3160dc,
     primary_foreground: 0xffffff,
@@ -984,7 +991,10 @@ fn preset_scheme(preset: ThemePreset, dark: bool) -> Scheme {
         _ if dark => PERIHELION_DARK,
         _ => PERIHELION_LIGHT,
     };
+    let or = |own: u32, other: u32| if own == 0 { other } else { own };
     Scheme {
+        row_hover: or(s.row_hover, s.list_hover),
+        row_active: or(s.row_active, s.list_active),
         surface: s.popover,
         message: s.secondary,
         terminal_foreground: s.foreground,
@@ -1068,8 +1078,20 @@ fn scheme_from(colors: &ThemeColors, dark: bool) -> Scheme {
         popover: flat("surfaceOverlay", base.popover),
         secondary: flat("secondary", base.secondary),
         secondary_hover: flat("accentSurface", base.secondary_hover),
-        list_hover: wash("sidebarRowHover", base.list_hover),
-        list_active: wash("sidebarRowActive", base.list_active),
+        // A light theme's rows are lighter than the sidebar, and would not
+        // show on the white of a menu.
+        list_hover: if dark {
+            wash("sidebarRowHover", base.list_hover)
+        } else {
+            base.list_hover
+        },
+        list_active: if dark {
+            wash("sidebarRowActive", base.list_active)
+        } else {
+            base.list_active
+        },
+        row_hover: wash("sidebarRowHover", base.row_hover),
+        row_active: wash("sidebarRowActive", base.row_active),
         primary: flat("messageAction", base.primary),
         primary_hover: flat("messageActionHover", base.primary_hover),
         primary_foreground: flat("messageActionForeground", base.primary_foreground),
@@ -1265,7 +1287,7 @@ fn write_colors(theme: &mut Theme, s: &Scheme) {
     colors.sidebar = solid(s.sidebar);
     colors.sidebar_foreground = solid(s.sidebar_foreground);
     colors.sidebar_border = overlay(s.border);
-    colors.sidebar_accent = overlay(s.list_active);
+    colors.sidebar_accent = overlay(s.row_active);
     colors.title_bar = solid(s.title_bar);
     colors.title_bar_border = overlay(s.border);
     colors.status_bar = solid(s.title_bar);
@@ -1319,6 +1341,9 @@ pub struct Palette {
     pub inset: Hsla,
     /// The user's own messages, one step above `surface`.
     pub message: Hsla,
+    /// A row of the sidebar under the pointer, and the one that is open.
+    pub row_hover: Hsla,
+    pub row_active: Hsla,
     /// Work in progress.
     pub info: Hsla,
     /// Secondary text, between `foreground` and `muted_foreground`.
@@ -1375,6 +1400,8 @@ fn palette_of(s: &Scheme) -> Palette {
         surface: solid(s.surface),
         inset: solid(s.inset),
         message: solid(s.message),
+        row_hover: overlay(s.row_hover),
+        row_active: overlay(s.row_active),
         // Every scheme's file glyphs already are its informational blue.
         info: solid(s.file),
         text_secondary: solid(s.text_secondary),

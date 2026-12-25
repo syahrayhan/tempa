@@ -171,7 +171,7 @@ fn working_where_mod_enter_sends(cx: &mut TestAppContext) -> Fake {
 }
 
 /// Makes the fake project a Git repository with a commit.
-fn commit(folder: &std::path::Path) {
+pub(super) fn commit(folder: &std::path::Path) {
     let git = |args: &[&str]| {
         let done = std::process::Command::new("git")
             .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])

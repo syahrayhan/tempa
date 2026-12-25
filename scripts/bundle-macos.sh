@@ -69,6 +69,22 @@ cat > "$CONTENTS/Info.plist" << EOF
     <string>en</string>
     <key>CFBundleDisplayName</key>
     <string>Perihelion</string>
+    <key>CFBundleDocumentTypes</key>
+    <array>
+        <dict>
+            <key>CFBundleTypeName</key>
+            <string>Web page</string>
+            <key>CFBundleTypeRole</key>
+            <string>Viewer</string>
+            <key>LSHandlerRank</key>
+            <string>Alternate</string>
+            <key>LSItemContentTypes</key>
+            <array>
+                <string>public.html</string>
+                <string>public.xhtml</string>
+            </array>
+        </dict>
+    </array>
     <key>CFBundleExecutable</key>
     <string>perihelion</string>
     <key>CFBundleIconFile</key>

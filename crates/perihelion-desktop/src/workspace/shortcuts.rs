@@ -174,6 +174,9 @@ impl Workspace {
             // A modifier released over another app never reaches this window.
             cx.observe_window_activation(window, |this, window, cx| {
                 this.set_jump_hints(Modifiers::default(), window, cx);
+                if window.is_window_active() {
+                    crate::dock_badge::clear(cx);
+                }
                 if !window.is_window_active() {
                     this.dictation_key_released(cx);
                     this.recent_event(perihelion_engine::SwitcherEvent::Cancel, window, cx);
@@ -182,6 +185,10 @@ impl Workspace {
             cx.on_focus_lost(window, Self::restore_focus),
         ]);
         self.match_system_appearance(window, cx);
+        // A window opened again from the Dock is already in front.
+        if window.is_window_active() {
+            crate::dock_badge::clear(cx);
+        }
     }
 
     fn set_jump_hints(&mut self, held: Modifiers, window: &mut Window, cx: &mut Context<Self>) {

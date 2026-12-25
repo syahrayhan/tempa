@@ -4,7 +4,7 @@
 
 use std::collections::{BTreeMap, HashSet};
 use std::path::Path;
-use std::sync::{MutexGuard, PoisonError};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use perihelion_acp::McpServerSpec;
 use perihelion_core::ThreadId;
@@ -35,6 +35,9 @@ struct LinkRecord {
     /// What settling needs to know of each linked pull request, by its address.
     #[serde(default)]
     pulls: BTreeMap<String, PullLink>,
+    /// Pull requests linked since the chat's panel was last offered them.
+    #[serde(default)]
+    unoffered: Vec<String>,
 }
 
 /// One linked pull request, for settling.
@@ -56,6 +59,12 @@ impl PullLink {
     pub fn opened_here(&self) -> bool {
         !self.from_branch && self.linked_at > 0
     }
+}
+
+/// Held over each read and write of a link record: links arrive from several threads.
+fn links_lock() -> MutexGuard<'static, ()> {
+    static LINKS: Mutex<()> = Mutex::new(());
+    LINKS.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 /// How many removed links are remembered per chat.
@@ -247,6 +256,7 @@ impl Engine {
         asked: bool,
     ) -> Result<LinkedItem> {
         let url = linked.url.clone();
+        let _links = links_lock();
         let mut record = self.link_record(thread_id)?;
         if let Some(known) = record.items.iter_mut().find(|known| known.url == url) {
             if !linked.title.is_empty() && known.title != linked.title {
@@ -263,8 +273,9 @@ impl Engine {
         record.removed.retain(|removed| *removed != url);
         record.items.push(linked.clone());
         if !linked.issue {
-            let link = record.pulls.entry(url).or_default();
+            let link = record.pulls.entry(url.clone()).or_default();
             link.linked_at = perihelion_core::now_ms();
+            record.unoffered.push(url);
         }
         self.save_link_record(thread_id, &record)?;
         Ok(linked)
@@ -310,6 +321,7 @@ impl Engine {
         url: &str,
         change: impl FnOnce(&mut PullLink),
     ) {
+        let _links = links_lock();
         let saved = self.link_record(thread_id).and_then(|mut record| {
             // Unlinked meanwhile: nothing to keep.
             if !record.items.iter().any(|item| item.url == url) {
@@ -323,11 +335,27 @@ impl Engine {
         }
     }
 
+    /// The chat's pull requests, when one was linked since this was last asked, else none.
+    /// So each link is told once, also across restarts.
+    pub fn take_new_pulls(&self, thread_id: &ThreadId) -> Result<Vec<LinkedItem>> {
+        let _links = links_lock();
+        let mut record = self.link_record(thread_id)?;
+        if record.unoffered.is_empty() {
+            return Ok(Vec::new());
+        }
+        record.unoffered.clear();
+        self.save_link_record(thread_id, &record)?;
+        record.items.retain(|item| !item.issue);
+        Ok(record.items)
+    }
+
     /// Removes a link and any watch on it.
     pub fn unlink_item(&self, thread_id: &ThreadId, url: &str) -> Result<()> {
+        let _links = links_lock();
         let mut record = self.link_record(thread_id)?;
         record.items.retain(|item| item.url != url);
         record.pulls.remove(url);
+        record.unoffered.retain(|new| new != url);
         if !record.removed.iter().any(|removed| removed == url) {
             record.removed.push(url.to_owned());
         }
@@ -422,5 +450,31 @@ mod tests {
         let item = ItemRef::parse(url).unwrap();
         engine.add_link(&id, &item, "One", true).unwrap();
         assert_eq!(engine.linked_items(&id).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn each_linked_pull_request_is_new_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let engine = Engine::in_memory(dir.path()).unwrap();
+        let id = ThreadId::from("t".to_owned());
+        let url = |n: u32| format!("https://github.com/o/r/pull/{n}");
+        // A record written before the update: what it holds was offered already.
+        let old = format!(
+            r#"{{"items":[{{"url":"{}","number":7,"issue":false}}]}}"#,
+            url(7)
+        );
+        engine
+            .inner
+            .store
+            .set_setting(&link_key(&id), &old)
+            .unwrap();
+        assert!(engine.take_new_pulls(&id).unwrap().is_empty());
+        engine.auto_link(&id, "https://github.com/o/r/issues/1", "Why");
+        assert!(engine.take_new_pulls(&id).unwrap().is_empty());
+        engine.auto_link(&id, &url(8), "Two");
+        assert_eq!(engine.take_new_pulls(&id).unwrap().len(), 2);
+        assert!(engine.take_new_pulls(&id).unwrap().is_empty());
+        engine.unlink_item(&id, &url(8)).unwrap();
+        assert!(engine.take_new_pulls(&id).unwrap().is_empty());
     }
 }

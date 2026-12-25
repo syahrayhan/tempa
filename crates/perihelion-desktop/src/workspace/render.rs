@@ -1748,6 +1748,7 @@ impl Render for Workspace {
             }))
             .map(|root| self.on_shortcuts(root, cx))
             .map(|root| self.strip_actions(root, cx))
+            .child(crate::zoom::wheel())
             .child(
                 div()
                     .relative()

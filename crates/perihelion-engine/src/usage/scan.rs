@@ -644,6 +644,15 @@ pub(super) fn purge(history: &Path, allowed: Allowed<'_>) -> Result<()> {
     write(history, &cache)
 }
 
+/// Whether the history holds anything from before `cutoff`.
+pub(super) fn holds_older(history: &Path, cutoff: i64) -> Result<bool> {
+    let _one_at_a_time = lock();
+    Ok(load(history)?.files.values().any(|file| {
+        let mut records = file.records.iter().chain(&file.tail);
+        records.any(|r| r.time < cutoff) || file.broken.iter().any(|t| *t < cutoff)
+    }))
+}
+
 /// Updates the history at `history` from `sources` and returns every kept
 /// record of those agents. Records of a deleted file stay until they age out;
 /// a file, there or deleted, in no history folder of `sources` is another

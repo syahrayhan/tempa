@@ -36,6 +36,11 @@ tempfile = "3"
 # Released versions loop without end on ordinary JavaScript; see vendor/syntect/README.md.
 [patch.crates-io]
 syntect = { path = "vendor/syntect" }
+# The zoom of the whole window; see vendor/gpui-pre-macos/README.md.
+gpui-pre-macos = { path = "vendor/gpui-pre-macos" }
+
+[patch."https://github.com/longbridge/gpui-component"]
+gpui-webview = { path = "vendor/gpui-webview" }
 
 # Debug builds of the UI are unusably slow without optimizing the renderer.
 [profile.dev.package]

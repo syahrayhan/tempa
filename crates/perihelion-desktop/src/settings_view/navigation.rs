@@ -32,6 +32,7 @@ pub(super) enum Group {
     AgentUpdates,
     Accounts,
     UsageAccess,
+    UsageProviders,
     Generators,
     Custom,
     Registry,
@@ -225,6 +226,11 @@ impl Group {
                 "Usage access",
                 "usage page cost tokens history read allow refuse retention keep days",
             ),
+            Self::UsageProviders => (
+                SettingsTab::Providers,
+                "Usage providers",
+                "add hub cliproxyapi http source bearer token management key",
+            ),
             Self::Generators => (
                 SettingsTab::Providers,
                 "Text generators",
@@ -258,7 +264,7 @@ impl Group {
             Self::Runtime => (
                 SettingsTab::Providers,
                 "Runtime",
-                "auto-compact window hidden skills",
+                "auto-compact window after hidden skills",
             ),
             Self::Login => (
                 SettingsTab::Providers,
@@ -492,7 +498,7 @@ impl Group {
                 "Hide whitespace changes",
                 "Default diff file state",
                 "Diff layout",
-                "Open the changes panel proactively",
+                "Open pull requests and changes panels proactively",
                 "Git actions",
                 "Open pull requests in Perihelion",
             ],
@@ -532,7 +538,7 @@ impl Group {
             Self::AgentUpdates => &["Update all providers", "Automatically update provider CLIs"],
             Self::Accounts => &["Terminal account"],
             Self::Overrides => &["Binary path", "Launch arguments", "Command"],
-            Self::Runtime => &["Auto-compact window", "Hidden skills"],
+            Self::Runtime => &["Auto-compact after", "Hidden skills"],
             Self::UsageAccess => &[
                 "Claude Code",
                 "Codex",
@@ -686,6 +692,7 @@ impl Group {
         Self::Custom,
         Self::Registry,
         Self::UsageAccess,
+        Self::UsageProviders,
         Self::Generators,
         Self::Login,
         Self::OwnTools,
@@ -845,7 +852,7 @@ impl Group {
                 diff_ignore_whitespace => "Hide whitespace changes",
                 diff_files_collapsed => "Default diff file state",
                 default_diff_layout => "Diff layout",
-                open_changes_proactively => "Open the changes panel proactively",
+                open_changes_proactively => "Open pull requests and changes panels proactively",
                 show_git_actions => "Git actions",
                 pull_request_links_open_in_app => "Open pull requests in Perihelion",
             },

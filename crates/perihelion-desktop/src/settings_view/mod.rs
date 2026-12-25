@@ -40,6 +40,7 @@ mod tool_approvals;
 mod trackers;
 mod unfinished;
 mod usage_access;
+mod usage_sources;
 mod voice;
 mod worktrees;
 mod writing;
@@ -143,6 +144,8 @@ struct Look {
     muted: Hsla,
     accent: Hsla,
     active: Hsla,
+    /// The open page in the navigation.
+    row: Hsla,
     radius: Pixels,
     mono: SharedString,
     added: Hsla,
@@ -164,6 +167,7 @@ impl Look {
             muted: theme.muted_foreground,
             accent: palette.accent,
             active: theme.list_active,
+            row: palette.row_active,
             radius: theme.radius_lg,
             mono: theme.mono_font_family.clone(),
             added: palette.added,
@@ -494,6 +498,8 @@ pub struct SettingsView {
     clis: Vec<(&'static str, bool)>,
     // Providers
     usage: provider_usage::UsageAuthRevision,
+    /// Counts presses on the usage history choices.
+    retention_press: u64,
     updates: gpui_kit::Entity<crate::updates::Updates>,
     /// What `updates` last found, for rows drawn without the app at hand.
     releases: HashMap<
@@ -824,6 +830,7 @@ impl SettingsView {
             show_auth_terminal: false,
             wizard: None,
             usage: provider_usage::UsageAuthRevision::default(),
+            retention_press: 0,
             updates,
             releases,
             auth: HashMap::new(),
@@ -1333,7 +1340,7 @@ impl SettingsView {
                     .h(px(44.))
                     .px_2()
                     .accessibility_label(format!("{}, {}", found.title, tab.label()))
-                    .when(ix == self.picked, |b| b.bg(look.active))
+                    .when(ix == self.picked, |b| b.bg(look.row))
                     .on_click(
                         cx.listener(move |this, _, window, cx| this.open_found(found, window, cx)),
                     )
@@ -1449,7 +1456,7 @@ impl SettingsView {
             .ghost()
             .accessibility_label(tab.label())
             .toggled(selected)
-            .when(selected, |b| b.bg(look.active))
+            .when(selected, |b| b.bg(look.row))
             .w_full()
             .h(px(32.))
             .px_2()
