@@ -63,7 +63,7 @@ impl Workspace {
         self.creating
             && self.open.as_ref().is_some_and(|open| {
                 self.moving_draft.as_ref() == Some(&open.thread.id)
-                    || self.stand_in.is_some() && self.listed(&open.thread.id).is_none()
+                    || self.listed(&open.thread.id).is_none()
             })
     }
 

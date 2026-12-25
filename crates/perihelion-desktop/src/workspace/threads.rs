@@ -99,32 +99,34 @@ impl Workspace {
                         {
                             this.fail("Couldn't save the chat's permissions", error);
                         }
-                        match &stand_in {
-                            Some(why) if !this.is_wanted(why) => {
-                                // It waits as the next new chat.
-                                this.moving_draft = None;
-                                return cx.notify();
-                            }
-                            Some(_) => {
-                                this.behind_page(|this| this.open_thread(&thread.id, window, cx))
-                            }
-                            None => this.open_thread(&thread.id, window, cx),
+                        if let Some(stand_in) = stand_in {
+                            this.show_stand_in(&thread, stand_in, window, cx);
+                        } else {
+                            this.open_thread(&thread.id, window, cx);
+                            this.fall_back(window, cx);
+                            this.land_moving_draft(window, cx);
                         }
-                        this.land_moving_draft(window, cx);
+                        if this.open.as_ref().is_none_or(|o| o.thread.id != thread.id) {
+                            return cx.notify();
+                        }
                         if let Some(error) = defaults_error {
                             this.fail("Couldn't apply chat defaults", error);
                         }
                         if carry {
                             this.notice = Some(carry_note(&this.engine, &thread.id).into());
                         }
-                        this.composer
-                            .update(cx, |state, cx| state.focus(window, cx));
+                        if this.panel == Panel::Chat {
+                            this.composer
+                                .update(cx, |state, cx| state.focus(window, cx));
+                        }
                     }
                     Err(error) => {
                         // The composer is this chat's again.
-                        let stays = this.moving_draft.take().is_some_and(|id| {
-                            this.open.as_ref().is_some_and(|open| open.thread.id == id)
-                        });
+                        let moving = this.moving_draft.take();
+                        let stays = this
+                            .open
+                            .as_ref()
+                            .is_some_and(|open| moving.as_ref() == Some(&open.thread.id));
                         let own_agent = (this.agents.iter())
                             .position(|agent| agent.provider_scope() == shown_pick.agent_id);
                         if this.carried_pick.take().is_some()
@@ -138,6 +140,9 @@ impl Workspace {
                         this.carried_mode = None;
                         this.show_chat_modes();
                         this.fall_back(window, cx);
+                        // Words in a chat that is gone would be out of sight.
+                        this.moving_draft = moving.filter(|id| this.listed(id).is_none());
+                        this.land_moving_draft(window, cx);
                         this.fail(context, error)
                     }
                 }

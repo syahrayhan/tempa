@@ -11,12 +11,12 @@ pub(super) enum Onward {
     NewIn(ProjectId),
 }
 
-/// Why a new chat is made that the user did not ask for.
-pub(super) enum StandIn {
-    /// The chat on screen is gone, or there is none yet.
-    Gone,
-    /// This one was settled or snoozed.
-    PutAway(ThreadId),
+/// A new chat that is being made though the user did not ask for one.
+pub(super) struct StandIn {
+    pub(super) project: ProjectId,
+    /// The chat it follows was settled or snoozed; without one, the chat on
+    /// screen is gone or there is none yet.
+    put_away: Option<ThreadId>,
 }
 
 impl Workspace {
@@ -51,10 +51,7 @@ impl Workspace {
             let _ = window.update(cx, |_, window, cx| {
                 this.update(cx, |this, cx| match onward {
                     Onward::Chat(next) => this.open_thread(&next, window, cx),
-                    Onward::NewIn(project) => {
-                        let why = left.map_or(StandIn::Gone, StandIn::PutAway);
-                        this.stand_in(&project, why, window, cx);
-                    }
+                    Onward::NewIn(project) => this.stand_in(project, left, window, cx),
                 })
             });
         });
@@ -63,28 +60,58 @@ impl Workspace {
     /// Opens a new chat of `project` that the user did not ask for.
     fn stand_in(
         &mut self,
-        project: &ProjectId,
-        why: StandIn,
+        project: ProjectId,
+        put_away: Option<ThreadId>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         if !self.creating {
-            self.new_thread(project, window, cx);
-            self.stand_in = self.creating.then_some(why);
-        } else if self.stand_in.is_some() {
-            self.stand_in = Some(why);
+            self.new_thread(&project, window, cx);
+        } else if self.stand_in.is_none() {
+            // The user asked for the one that is being made.
+            return;
+        }
+        self.stand_in = self.creating.then_some(StandIn { project, put_away });
+    }
+
+    /// Shows the chat made for `stand_in`, unless the user did something else
+    /// meanwhile or another chat went after it.
+    pub(super) fn show_stand_in(
+        &mut self,
+        made: &Thread,
+        stand_in: StandIn,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.is_wanted(&stand_in) {
+            // It waits as the next new chat, with the words meant for it.
+            if let Some(from) = self.moving_draft.take()
+                && self.listed(&from).is_none()
+            {
+                self.hand_draft_on(&from, &made.id, window, cx);
+            }
+            self.show_chat_modes();
+        } else if stand_in.project != made.project_id {
+            self.behind_page(|this| this.stand_in(stand_in.project, stand_in.put_away, window, cx));
+            if !self.creating {
+                self.land_moving_draft(window, cx);
+            }
+        } else {
+            self.behind_page(|this| this.open_thread(&made.id, window, cx));
+            self.fall_back(window, cx);
+            self.land_moving_draft(window, cx);
         }
     }
 
     /// Whether the chat made for `why` is still wanted: what the user opened
     /// or brought back meanwhile stays.
-    pub(super) fn is_wanted(&self, why: &StandIn) -> bool {
-        let Some(open) = &self.open else { return true };
-        match (self.listed(&open.thread.id), why) {
-            (None, _) => true,
-            (Some(thread), StandIn::PutAway(id)) => thread.id == *id && self.is_put_away(thread),
-            (Some(_), StandIn::Gone) => false,
-        }
+    fn is_wanted(&self, stand_in: &StandIn) -> bool {
+        let shown = self.open.as_ref();
+        shown
+            .and_then(|open| self.listed(&open.thread.id))
+            .is_none_or(|thread| {
+                stand_in.put_away.as_ref() == Some(&thread.id) && self.is_put_away(thread)
+            })
     }
 
     /// Lets `open` change the chat on screen while another page in front stays.
@@ -150,7 +177,7 @@ impl Workspace {
             // Archived: it stays on screen until the new one is made. What is
             // typed until then goes with it, unless the old one has a draft.
             self.save_chat_pick();
-            self.stand_in(&project, StandIn::Gone, window, cx);
+            self.stand_in(project, None, window, cx);
             if self.creating && self.current_draft(cx).is_empty() {
                 self.moving_draft = Some(id);
             }
@@ -196,7 +223,7 @@ impl Workspace {
     /// window asks for one.
     pub(super) fn go_home(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(project) = self.home_project() {
-            self.stand_in(&project, StandIn::Gone, window, cx);
+            self.stand_in(project, None, window, cx);
         }
     }
 
@@ -366,9 +393,18 @@ mod tests {
         .unwrap();
         let title = archive(cx, |view, window, cx| {
             let two = view.newest_active(None).unwrap();
+            let composer = view.composer.clone();
+            composer.update(cx, |state, cx| {
+                state.set_value("For the new one", window, cx)
+            });
             view.open_thread(&two, window, cx);
         });
         assert_eq!(title, "Two");
+        owner.read_with(cx, |view, _| {
+            let mut drafts = view.drafts.iter();
+            let (id, _) = drafts.find(|(_, d)| d.text == "For the new one").unwrap();
+            assert!(view.is_unsent(view.listed(id).unwrap()));
+        });
         let title = archive(cx, |view, window, cx| {
             let id = view.open.as_ref().unwrap().thread.id.clone();
             view.engine.unarchive_thread(&id).unwrap();
@@ -384,6 +420,72 @@ mod tests {
         });
         assert_eq!(title, UNTITLED);
         owner.read_with(cx, |view, _| assert!(view.panel == Panel::Chat));
+    }
+
+    #[gpui_kit::test]
+    fn nothing_is_sent_to_a_chat_that_was_archived(cx: &mut TestAppContext) {
+        for asked_first in [false, true] {
+            let (owner, window, ids, _dirs) = window_with_chats(cx, &["One", "Two"]);
+            let at = (&owner, window);
+            let title = after(cx, at, |view, window, cx| {
+                for blank in view.unsent.clone() {
+                    view.engine.delete_thread(&blank, false).unwrap();
+                }
+                view.reload_projects();
+                let composer = view.composer.clone();
+                composer.update(cx, |state, cx| state.set_value("Not sent yet", window, cx));
+                let ask = |view: &mut Workspace, window: &mut Window, cx: &mut Context<_>| {
+                    let project = view.open.as_ref().unwrap().project.id.clone();
+                    view.create_chat("", move |_| Ok(project), window, cx);
+                };
+                if asked_first {
+                    ask(view, window, cx);
+                }
+                view.engine.archive_thread(&ids[0], false).unwrap();
+                view.thread_removed(&ids[0], window, cx);
+                if !asked_first {
+                    ask(view, window, cx);
+                }
+                assert!(view.creating && view.holding_send());
+                assert!(!view.send(window, cx));
+            });
+            assert_eq!(title, UNTITLED);
+            owner.read_with(cx, |view, _| {
+                assert!(view.listed(&ids[0]).is_none());
+                assert_eq!(view.drafts[&ids[0]].text, "Not sent yet");
+            });
+        }
+    }
+
+    #[gpui_kit::test]
+    fn a_chat_brought_back_keeps_its_plan_mode(cx: &mut TestAppContext) {
+        let (owner, window, ids, _dirs) = window_with_chats(cx, &["One"]);
+        after(cx, (&owner, window), |view, window, cx| {
+            view.last_runs.insert(
+                ids[0].clone(),
+                last_run::LastRun {
+                    scope: String::new(),
+                    model: None,
+                    options: Vec::new(),
+                    interaction: InteractionMode::Plan,
+                },
+            );
+            let follow_up = drafts::ComposerDraft {
+                text: "Then this".into(),
+                ..Default::default()
+            };
+            view.queue.push_draft(ids[0].clone(), follow_up);
+            view.queue.pause(ids[0].clone());
+            view.engine.archive_thread(&ids[0], false).unwrap();
+            view.thread_removed(&ids[0], window, cx);
+            assert!(view.creating);
+            view.engine.unarchive_thread(&ids[0]).unwrap();
+            view.reload_projects();
+            view.open_thread(&ids[0], window, cx);
+        });
+        owner.read_with(cx, |view, _| {
+            assert_eq!(view.interaction_for(&ids[0]), InteractionMode::Plan);
+        });
     }
 
     #[gpui_kit::test]
@@ -403,6 +505,49 @@ mod tests {
             view.remove_project(project.id, window, cx);
         });
         assert_eq!(removed, "One");
+        // The chat just made can be gone too.
+        let gone = after(cx, at, |view, window, cx| {
+            let open = view.open.take().unwrap();
+            let mut made = open.thread.clone();
+            made.id = ThreadId::generate();
+            let stand_in = StandIn {
+                project: made.project_id.clone(),
+                put_away: None,
+            };
+            view.show_stand_in(&made, stand_in, window, cx);
+        });
+        assert_eq!(gone, "One");
+        // Two archived at once: the new chat is of the second one's project.
+        let folder = tempfile::tempdir().unwrap();
+        after(cx, at, |view, window, cx| {
+            let project = view.engine.add_project(folder.path()).unwrap();
+            let second = view
+                .engine
+                .create_thread(&project.id, "Second", Isolation::ProjectRoot)
+                .unwrap();
+            view.panel = Panel::Chat;
+            for id in [&ids[0], &second.id] {
+                view.reload_projects();
+                view.open_thread(id, window, cx);
+                view.engine.archive_thread(id, false).unwrap();
+                view.thread_removed(id, window, cx);
+                assert!(view.creating);
+            }
+        });
+        owner.read_with(cx, |view, _| {
+            let open = view.open.as_ref().unwrap();
+            assert!(view.is_unsent(&open.thread));
+            assert_eq!(open.project.root_path, view.projects[1].project.root_path);
+        });
+        cx.update_window(window, |_, window, app| {
+            owner.update(app, |view, cx| {
+                view.engine.unarchive_thread(&ids[0]).unwrap();
+                view.reload_projects();
+                view.open_thread(&ids[0], window, cx);
+                view.panel = Panel::Board;
+            })
+        })
+        .unwrap();
         // Without another chat a new one is made there, and the page stays.
         let none = after(cx, at, |view, window, cx| {
             assert!(view.panel == Panel::Board);
