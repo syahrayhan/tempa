@@ -197,6 +197,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `/side`, "Ask in side chat" for text selected in a reply, "Add to chat" on a side chat answer, and "Fork from this response".
 
 ### Changed
+- Dialogs, menus and other overlays have T3 Code's backdrop, corners, shadow and button bar. Buttons that delete or stop are solid red.
 - Approvals for a push name the repository's `pre-push` hook.
 - Usage: shortening history retention asks before deleting.
 - "Auto-compact window" is now "Auto-compact after".

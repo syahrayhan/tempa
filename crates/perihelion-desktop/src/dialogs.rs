@@ -5,7 +5,10 @@ use gpui_kit::{
     AnyElement, App, ClickEvent, FocusHandle, FontWeight, InteractiveElement as _, IntoElement,
     ParentElement as _, Pixels, Role, SharedString, StatefulInteractiveElement as _, Styled as _,
     Window,
-    base::actions::{Cancel, Confirm},
+    base::{
+        TestSupportExt as _,
+        actions::{Cancel, Confirm},
+    },
     component::{
         ActiveTheme as _, WindowExt as _,
         button::{ButtonVariant, ButtonVariants as _},
@@ -130,6 +133,7 @@ impl Question {
         // The kit takes a dialog's name from its own title, which has one size only.
         let body = v_flex()
             .id("question")
+            .test_support()
             .role(Role::Group)
             .aria_label(self.title.clone())
             .when_some(self.description.clone(), |body, text| {

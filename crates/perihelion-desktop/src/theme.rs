@@ -616,8 +616,7 @@ struct Scheme {
     terminal_cursor: u32,
     /// Always `0xRRGGBBAA`.
     terminal_selection: u32,
-    /// Error text on the canvas (`cx.theme().danger`); filled destructive
-    /// buttons keep the component library's own colour.
+    /// Error text on the canvas (`cx.theme().danger`).
     error_text: u32,
     /// The line around the composer.
     outline: u32,
@@ -1352,6 +1351,12 @@ fn write_colors(theme: &mut Theme, s: &Scheme) {
     colors.primary_hover = solid(s.primary_hover);
     colors.primary_foreground = solid(s.primary_foreground);
     colors.danger = solid(s.error_text);
+    // T3 Code's red, one for every theme, with white on it.
+    let destroy = solid(if s.dark { 0xfb414a } else { 0xfb2c36 });
+    colors.button_danger = destroy;
+    colors.button_danger_hover = destroy.opacity(0.9);
+    colors.button_danger_active = destroy.opacity(0.9);
+    colors.button_danger_foreground = gpui_kit::white();
     if BLUE_ORANGE.load(Ordering::Relaxed) {
         // The diff viewer and editor read these two for added and removed lines.
         let (added, removed) = blue_orange(s.dark);
