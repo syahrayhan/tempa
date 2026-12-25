@@ -100,10 +100,20 @@ impl Render for RunsList {
 
 impl Workspace {
     pub(super) fn open_runs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let runs = match self.engine.listed_runs() {
-            Ok(runs) => runs,
-            Err(error) => return self.fail("Couldn't list the runs", error),
-        };
+        let engine = self.engine.clone();
+        cx.spawn_in(window, async move |this, cx| {
+            let runs = cx
+                .background_spawn(async move { engine.listed_runs() })
+                .await;
+            let _ = this.update_in(cx, |this, window, cx| match runs {
+                Ok(runs) => this.show_runs(runs, window, cx),
+                Err(error) => this.fail("Couldn't list the runs", error),
+            });
+        })
+        .detach();
+    }
+
+    fn show_runs(&mut self, runs: Vec<ListedRun>, window: &mut Window, cx: &mut Context<Self>) {
         let owner = cx.entity().downgrade();
         let list: Entity<RunsList> = cx.new(|_| RunsList { owner, runs });
         window.open_dialog(cx, move |dialog, window, _| {
@@ -111,6 +121,8 @@ impl Workspace {
             dialog.title("Workflows").w(px(640.).min(room.width)).child(
                 div()
                     .id("runs-dialog")
+                    // Room for a focus ring at the edges.
+                    .px_1()
                     .max_h((room.height - px(96.)).min(px(560.)))
                     .overflow_y_scroll()
                     .child(list.clone()),

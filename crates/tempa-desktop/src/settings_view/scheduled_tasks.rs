@@ -75,23 +75,38 @@ fn status_line(task: &ScheduledTask, now: TimestampMs) -> String {
 }
 
 fn badge(task: &ScheduledTask) -> &'static str {
+    // A skip noted while a run is open must not stand for it.
     task.runs
-        .first()
+        .iter()
+        .find(|run| run.state.is_open())
+        .or_else(|| task.runs.first())
         .map_or("Never run", |run| run.state.label())
 }
 
 impl SettingsView {
+    /// Reads the tasks off the UI thread and draws them.
+    pub(crate) fn reload_tasks(&mut self, cx: &mut Context<Self>) {
+        let engine = self.engine.clone();
+        // A newer read replaces one still going.
+        self.tasks_load = cx.spawn(async move |this, cx| {
+            let tasks = cx
+                .background_spawn(async move { engine.scheduled_tasks() })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                match tasks {
+                    Ok(tasks) => this.tasks = Some(tasks),
+                    Err(error) => log::warn!("reading the scheduled tasks: {error}"),
+                }
+                cx.notify();
+            });
+        });
+    }
+
     pub(super) fn scheduled_tasks_section(
         &self,
         look: &Look,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        // shortcut: read on every draw, which is one small query. Keep the
-        // list in the view if someone has hundreds of tasks.
-        let tasks = self.engine.scheduled_tasks().unwrap_or_else(|error| {
-            log::warn!("reading the scheduled tasks: {error}");
-            Vec::new()
-        });
         let new_task = Button::new("task-new")
             .outline()
             .small()
@@ -102,14 +117,15 @@ impl SettingsView {
             }))
             .into_any_element();
         let muted = look.muted;
-        let rows: Vec<AnyElement> = if tasks.is_empty() {
-            self.empty_tasks(look, cx)
-        } else {
-            let now = now_ms();
-            tasks
+        let now = now_ms();
+        let rows: Vec<AnyElement> = match self.tasks.clone() {
+            // Not read yet: no examples that a saved task would replace.
+            None => Vec::new(),
+            Some(tasks) if tasks.is_empty() => self.empty_tasks(look, cx),
+            Some(tasks) => tasks
                 .into_iter()
                 .map(|task| self.task_row(look, task, now, cx))
-                .collect()
+                .collect(),
         };
         v_flex()
             .gap_2()
@@ -215,7 +231,7 @@ impl SettingsView {
                 .filter(|run| run.state == RunState::Failed)
                 .and_then(|run| run.error.clone())
         });
-        let toggle_id = id.clone();
+        let toggled = task.clone();
         let view = cx.weak_entity();
         let menu_task = task.clone();
         h_flex()
@@ -263,13 +279,8 @@ impl SettingsView {
                 Switch::new(SharedString::from(format!("task-on-{id}")))
                     .accessibility_label(format!("Enable {}", task.name))
                     .checked(task.enabled)
-                    .on_click(cx.listener(move |this, checked: &bool, _, cx| {
-                        let result = this.engine.set_scheduled_task_enabled(
-                            &toggle_id,
-                            *checked,
-                            &local_now(),
-                        );
-                        this.task_result(result.map(|_| ()), cx);
+                    .on_click(cx.listener(move |this, checked: &bool, window, cx| {
+                        this.switch_task(&toggled, *checked, window, cx);
                     })),
             )
             .child(
@@ -302,10 +313,39 @@ impl SettingsView {
             .into_any_element()
     }
 
+    fn switch_task(
+        &mut self,
+        task: &ScheduledTask,
+        enabled: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        // Resuming it as it is would run it where nobody chose.
+        if enabled && task.needs_project() {
+            let task = ScheduledTask {
+                enabled: true,
+                ..task.clone()
+            };
+            self.open_task_dialog(task, window, cx);
+            return;
+        }
+        let (engine, id) = (self.engine.clone(), task.id.clone());
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_spawn(async move {
+                    engine.set_scheduled_task_enabled(&id, enabled, &local_now())
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| this.task_result(result.map(|_| ()), cx));
+        })
+        .detach();
+    }
+
     fn task_result(&mut self, result: tempa_engine::Result<()>, cx: &mut Context<Self>) {
         if let Err(error) = result {
             self.status = Some(format!("Could not update scheduled task: {error}").into());
         }
+        self.reload_tasks(cx);
         cx.notify();
     }
 
@@ -436,6 +476,7 @@ struct TaskEditor {
     checkout: Entity<InputState>,
     thread: Entity<SelectState<SearchableVec<ThreadChoice>>>,
     _thread_picked: Subscription,
+    saving: bool,
     error: Option<SharedString>,
 }
 
@@ -561,8 +602,14 @@ impl TaskEditor {
             checkout: input(window, cx, "/path/to/checkout", checkout),
             thread,
             _thread_picked: thread_picked,
+            // Why it was paused, when the dialog opens to put that right.
+            error: draft
+                .needs_project()
+                .then(|| draft.pause_reason.clone())
+                .flatten()
+                .map(Into::into),
+            saving: false,
             draft,
-            error: None,
         }
     }
 
@@ -626,21 +673,39 @@ impl TaskEditor {
     }
 
     fn save(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let saved = self.task(cx).map_err(str::to_owned).and_then(|task| {
-            self.engine
-                .save_scheduled_task(task, &local_now())
-                .map_err(|error| error.to_string())
-        });
-        match saved {
-            Ok(_) => {
-                window.close_dialog(cx);
-                let _ = self.owner.update(cx, |_, cx| cx.notify());
-            }
+        // A second click must not make a second task.
+        if self.saving {
+            return;
+        }
+        let task = match self.task(cx) {
+            Ok(task) => task,
             Err(error) => {
                 self.error = Some(error.into());
                 cx.notify();
+                return;
             }
-        }
+        };
+        self.saving = true;
+        let (engine, owner) = (self.engine.clone(), self.owner.clone());
+        cx.spawn_in(window, async move |this, cx| {
+            // Saving looks at the task's folder, which may be slow to answer.
+            let saved = cx
+                .background_spawn(async move { engine.save_scheduled_task(task, &local_now()) })
+                .await;
+            if saved.is_ok() {
+                let _ = owner.update(cx, |owner, cx| owner.reload_tasks(cx));
+            }
+            // The editor is gone when the dialog was closed meanwhile.
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.saving = false;
+                match saved {
+                    Ok(_) => window.close_dialog(cx),
+                    Err(error) => this.error = Some(error.to_string().into()),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     /// A labelled drop-down that writes its pick with `apply`.
@@ -1137,5 +1202,60 @@ mod tests {
                     .visible()
             )
         });
+    }
+
+    #[gpui_kit::test]
+    fn resuming_a_moved_schedule_without_a_project_asks_for_one(cx: &mut TestAppContext) {
+        let data = tempfile::tempdir().unwrap();
+        let engine = Engine::open(data.path()).unwrap();
+        engine
+            .update_settings(|s| {
+                s.workflows = vec![tempa_engine::WorkflowConfig {
+                    id: "old".into(),
+                    name: "Old".into(),
+                    trigger: String::new(),
+                    prompt: "Do it.".into(),
+                    enabled: true,
+                    schedule: Some(tempa_engine::WorkflowSchedule::Daily {
+                        hour: 9,
+                        minute: 0,
+                        weekdays_only: false,
+                    }),
+                    project_id: None,
+                }];
+            })
+            .unwrap();
+        engine
+            .store()
+            .delete_setting("workflow_schedules_moved")
+            .unwrap();
+        // Opening moves the schedule to a task.
+        let engine = Engine::open(data.path()).unwrap();
+        cx.update(gpui_kit::init);
+        let window = cx.open_window(size(px(1000.), px(1400.)), |window, app| {
+            let entity = app.new(|cx| {
+                let mut this = SettingsView::new_unprobed(engine.clone(), None, window, cx);
+                this.tab = SettingsTab::ScheduledTasks;
+                this
+            });
+            Root::new(entity, window, app)
+        });
+        let window: gpui_kit::AnyWindowHandle = window.into();
+        let mut step = |act: &dyn Fn(&mut Window, &mut App)| {
+            cx.run_until_parked();
+            cx.update_window(window, |_, window, app| {
+                window.render_frame(app);
+                act(window, app);
+            })
+            .unwrap();
+            cx.run_until_parked();
+        };
+        step(&|window, app| window.click("task-on-workflow-old", app));
+        let task = engine.scheduled_task("workflow-old").unwrap().unwrap();
+        assert!(!task.enabled && task.needs_project());
+        // The dialog is open instead, and saving it resumes the task.
+        step(&|window, app| window.click("task-save", app));
+        let task = engine.scheduled_task("workflow-old").unwrap().unwrap();
+        assert!(task.enabled && task.pause_reason.is_none());
     }
 }

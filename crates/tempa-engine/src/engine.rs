@@ -43,6 +43,8 @@ pub(crate) struct Inner {
     pub(crate) secrets: crate::secrets::Secrets,
     /// Stand-ins for the CLIs that write text, in tests.
     pub(crate) writer_clis: Mutex<HashMap<&'static str, PathBuf>>,
+    /// The name this process claims scheduled runs under, locked while it lives.
+    pub(crate) task_owner: OnceLock<Option<(String, std::fs::File)>>,
     /// Titles, branch names and commit texts being written now.
     pub(crate) writing: std::sync::atomic::AtomicUsize,
     /// Whether the installed agent CLIs may write text.
@@ -317,6 +319,7 @@ impl Engine {
                 preamble_owed: Mutex::default(),
                 secrets,
                 writer_clis: Mutex::default(),
+                task_owner: OnceLock::new(),
                 writing: Default::default(),
                 agent_writers: AtomicBool::new(false),
                 builtin_mcp: Mutex::new(None),

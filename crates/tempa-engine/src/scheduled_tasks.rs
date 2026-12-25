@@ -71,6 +71,8 @@ pub enum RunState {
     Running,
     Succeeded,
     Failed,
+    /// Its time came while it could not start.
+    Skipped,
 }
 
 impl RunState {
@@ -84,6 +86,7 @@ impl RunState {
             Self::Starting | Self::Running => "Running",
             Self::Succeeded => "Succeeded",
             Self::Failed => "Failed",
+            Self::Skipped => "Skipped",
         }
     }
 }
@@ -103,6 +106,9 @@ pub struct TaskRun {
     /// When the prompt went to the agent.
     #[serde(default)]
     pub sent_at: Option<TimestampMs>,
+    /// The process that claimed it.
+    #[serde(default)]
+    pub owner: Option<String>,
     /// The ordinal of the turn that carries it in its chat.
     #[serde(default)]
     pub turn: Option<u32>,
@@ -173,6 +179,10 @@ impl Default for ScheduledTask {
 
 pub(crate) const PAST_RUN_TIME: &str = "The run time has passed. Pick a time in the future.";
 pub(crate) const PAUSED_BEFORE_SENT: &str = "The task was paused before this run was sent.";
+const CHANGED_BEFORE_SENT: &str = "The task was changed before this run was sent.";
+/// Why an old workflow schedule that named no project stays paused until the
+/// user saves the task.
+pub(crate) const CHOOSE_PROJECT: &str = "Choose its project: the old schedule named none.";
 
 fn millis(now: &ZonedDateTime) -> TimestampMs {
     now.timestamp().as_millisecond()
@@ -188,7 +198,24 @@ pub(crate) fn encode(task: &ScheduledTask) -> Result<String> {
     serde_json::to_string(task).map_err(|error| Error::Invalid(error.to_string()))
 }
 
+impl ScheduledTask {
+    /// Resuming it would run it where nobody chose.
+    pub fn needs_project(&self) -> bool {
+        self.project_id.is_none() && self.pause_reason.as_deref() == Some(CHOOSE_PROJECT)
+    }
+}
+
 impl Engine {
+    /// The tasks with a run in `thread_id`, without reading the others.
+    pub(crate) fn tasks_of_thread(&self, thread_id: &ThreadId) -> Result<Vec<ScheduledTask>> {
+        Ok(self
+            .store()
+            .scheduled_tasks_with_thread(&thread_id.0)?
+            .iter()
+            .filter_map(|data| parse(data))
+            .collect())
+    }
+
     /// Every task, newest first, so rows do not move when one runs.
     pub fn scheduled_tasks(&self) -> Result<Vec<ScheduledTask>> {
         let mut tasks: Vec<ScheduledTask> = self
@@ -314,7 +341,27 @@ impl Engine {
                 edited.thread_id = stored.thread_id.clone();
             }
             if !edited.enabled {
-                drop_queued(&mut edited);
+                drop_unsent(&mut edited);
+            }
+            // A run claimed for what the task was must not go as what it was.
+            let goes = |t: &ScheduledTask| {
+                (
+                    t.prompt.clone(),
+                    t.project_id.clone(),
+                    t.agent.clone(),
+                    t.workspace.clone(),
+                    t.runtime_mode,
+                    t.destination,
+                )
+            };
+            let before = goes(stored);
+            if before != goes(&edited) {
+                for run in &mut edited.runs {
+                    if run.state == RunState::Starting {
+                        run.state = RunState::Failed;
+                        run.error = Some(CHANGED_BEFORE_SENT.into());
+                    }
+                }
             }
             *stored = edited;
             true
@@ -333,6 +380,9 @@ impl Engine {
             return Err(Error::not_found("scheduled task", id));
         };
         if enabled {
+            if task.needs_project() {
+                return Err(Error::Invalid(CHOOSE_PROJECT.into()));
+            }
             if matches!(task.schedule, Schedule::Once { at } if at <= millis(now)) {
                 return Err(Error::Invalid(PAST_RUN_TIME.into()));
             }
@@ -348,7 +398,7 @@ impl Engine {
             task.pause_reason = None;
             task.next_run_at = enabled.then(|| task.schedule.next_run(now, None)).flatten();
             if !enabled {
-                drop_queued(task);
+                drop_unsent(task);
             }
             true
         })?;
@@ -396,10 +446,10 @@ impl Engine {
     }
 }
 
-/// A pause or edit that turns a task off drops the runs still waiting.
-pub(crate) fn drop_queued(task: &mut ScheduledTask) {
+/// A pause or edit that turns a task off drops the runs not sent yet.
+pub(crate) fn drop_unsent(task: &mut ScheduledTask) {
     for run in &mut task.runs {
-        if run.state == RunState::Queued && !run.manual {
+        if matches!(run.state, RunState::Queued | RunState::Starting) && !run.manual {
             run.state = RunState::Failed;
             run.error = Some(PAUSED_BEFORE_SENT.into());
         }

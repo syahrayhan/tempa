@@ -198,6 +198,13 @@ impl Schedule {
             .filter(|slot| *slot <= millis(now))
     }
 
+    /// Whether `slot` is later than any this schedule could have set by `now`:
+    /// the clock was ahead when it was set.
+    pub fn too_far(&self, slot: TimestampMs, now: &ZonedDateTime) -> bool {
+        !matches!(self, Self::Once { .. })
+            && self.next_run(now, None).is_some_and(|next| slot > next)
+    }
+
     /// Where a time-of-day slot saved in another time zone belongs in the zone
     /// of `now`: the scheduled time nearest to it, when that is still to come.
     pub fn rezoned(&self, slot: TimestampMs, now: &ZonedDateTime) -> Option<TimestampMs> {

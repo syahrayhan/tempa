@@ -13,7 +13,7 @@ use crate::engine::Engine;
 use crate::error::{Error, Result};
 use crate::schedule::Schedule;
 use crate::scheduled_tasks::{
-    RunState, ScheduledTask, TaskDestination, TaskRun, TaskWorkspace, encode,
+    CHOOSE_PROJECT, RunState, ScheduledTask, TaskDestination, TaskRun, TaskWorkspace, encode,
 };
 use crate::settings::{RuntimeMode, WorkflowConfig};
 use crate::threads::Isolation;
@@ -26,7 +26,11 @@ pub const RUNS_KEPT: usize = 50;
 const CLAIM_TIMEOUT_MS: i64 = 10 * 60_000;
 
 const MISSED_RUN: &str = "Missed a scheduled run because Tempa was not open at that time.";
-const INTERRUPTED_START: &str = "Tempa closed while starting this run.";
+/// Runs of all tasks that may be open at once. T3 names no limit.
+const MAX_OPEN_RUNS: usize = 5;
+const STILL_RUNNING: &str = "Skipped: the run before it had not finished.";
+const TOO_MANY_OPEN: &str = "Skipped: five scheduled runs were already open.";
+const CLAIM_LOST: &str = "This run is no longer waiting to be sent.";
 const ARCHIVED_CHAT: &str = "Its chat is archived.";
 
 /// A run this window claimed and now has to send.
@@ -44,6 +48,17 @@ pub struct PreparedRun {
     pub scripts: Option<WorktreeScripts>,
 }
 
+impl TaskDispatch {
+    fn run(&self) -> Option<&TaskRun> {
+        self.task.runs.iter().find(|run| run.id == self.run_id)
+    }
+
+    /// Tells this claim from a later one of the same run.
+    fn claimed_at(&self) -> Option<TimestampMs> {
+        self.run().map(|run| run.started_at)
+    }
+}
+
 fn millis(now: &ZonedDateTime) -> TimestampMs {
     now.timestamp().as_millisecond()
 }
@@ -57,6 +72,7 @@ fn new_run(now: TimestampMs, state: RunState, manual: bool, slot: Option<Timesta
         thread_id: None,
         error: None,
         sent_at: None,
+        owner: None,
         turn: None,
         slot,
     }
@@ -65,11 +81,34 @@ fn new_run(now: TimestampMs, state: RunState, manual: bool, slot: Option<Timesta
 impl ScheduledTask {
     fn push_run(&mut self, run: TaskRun) {
         self.runs.insert(0, run);
-        self.runs.truncate(RUNS_KEPT);
+        // An open run is never forgotten.
+        let mut kept = 0;
+        self.runs.retain(|run| {
+            kept += 1;
+            kept <= RUNS_KEPT || run.state.is_open()
+        });
     }
 
     fn has_run(&self, state: RunState) -> bool {
         self.runs.iter().any(|run| run.state == state)
+    }
+
+    /// Whether a run of it is claimed or with its agent.
+    fn is_going(&self) -> bool {
+        self.has_run(RunState::Starting) || self.has_run(RunState::Running)
+    }
+
+    /// Notes a slot that passes unused, once until a run starts again.
+    fn skip(&mut self, at: TimestampMs, slot: TimestampMs, why: &str) {
+        let noted = self
+            .runs
+            .first()
+            .is_some_and(|run| run.state == RunState::Skipped);
+        if !noted {
+            let mut run = new_run(at, RunState::Skipped, false, Some(slot));
+            run.error = Some(why.into());
+            self.push_run(run);
+        }
     }
 
     /// The chat its runs share, once it has one.
@@ -83,7 +122,7 @@ impl ScheduledTask {
         self.enabled = false;
         self.pause_reason = Some(reason);
         self.next_run_at = None;
-        crate::scheduled_tasks::drop_queued(self);
+        crate::scheduled_tasks::drop_unsent(self);
     }
 }
 
@@ -113,28 +152,69 @@ impl Engine {
         )
     }
 
+    fn task_owners(&self) -> std::path::PathBuf {
+        self.inner.data_dir.join("task-owners")
+    }
+
+    /// The name this process claims under, holding its file locked.
+    fn task_owner(&self) -> Option<String> {
+        let owner = self.inner.task_owner.get_or_init(|| {
+            let dir = self.task_owners();
+            let name = tempa_core::ItemId::generate().0;
+            let made = std::fs::create_dir_all(&dir)
+                .and_then(|()| std::fs::File::create(dir.join(&name)))
+                .and_then(|file| file.lock().map(|()| file));
+            match made {
+                Ok(file) => Some((name, file)),
+                Err(error) => {
+                    log::warn!("claims will only expire by time: {error}");
+                    None
+                }
+            }
+        });
+        owner.as_ref().map(|(name, _)| name.clone())
+    }
+
+    /// Whether the process that claimed under `owner` has ended.
+    fn owner_gone(&self, owner: &str) -> bool {
+        match std::fs::File::open(self.task_owners().join(owner)) {
+            Ok(file) => {
+                let gone = file.try_lock().is_ok();
+                if gone {
+                    // A missing file says the same.
+                    let _ = std::fs::remove_file(self.task_owners().join(owner));
+                }
+                gone
+            }
+            Err(error) => error.kind() == std::io::ErrorKind::NotFound,
+        }
+    }
+
+    fn open_runs(&self) -> Result<usize> {
+        Ok(self
+            .scheduled_tasks()?
+            .iter()
+            .flat_map(|task| &task.runs)
+            .filter(|run| matches!(run.state, RunState::Starting | RunState::Running))
+            .count())
+    }
+
     fn tick_task(&self, seen: &ScheduledTask, now: &ZonedDateTime) -> Result<Option<TaskDispatch>> {
         let id = seen.id.as_str();
         let at = millis(now);
+        // A claim whose window ended, or fell silent, waits to be taken again.
         let stale = |run: &TaskRun| {
-            run.state == RunState::Starting && at - run.started_at > CLAIM_TIMEOUT_MS
+            run.state == RunState::Starting
+                && (at - run.started_at > CLAIM_TIMEOUT_MS
+                    || run.owner.as_deref().is_some_and(|o| self.owner_gone(o)))
         };
         if seen.runs.iter().any(stale) {
             self.change_task(id, |task| {
-                let Some(ix) = task.runs.iter().position(stale) else {
+                let Some(run) = task.runs.iter_mut().find(|run| stale(run)) else {
                     return false;
                 };
-                // With no chat yet nothing can have been sent: run it again.
-                if task.runs[ix].thread_id.is_none() {
-                    let run = task.runs.remove(ix);
-                    if task.enabled && !run.manual && run.slot.is_some() {
-                        task.next_run_at = run.slot;
-                    }
-                    task.run_count = task.run_count.saturating_sub(1);
-                } else {
-                    task.runs[ix].state = RunState::Failed;
-                    task.runs[ix].error = Some(INTERRUPTED_START.into());
-                }
+                run.state = RunState::Queued;
+                run.owner = None;
                 true
             })?;
         }
@@ -160,32 +240,58 @@ impl Engine {
                 same
             })?;
         }
-        if task.has_run(RunState::Queued)
+        if task.enabled
+            && let Some(slot) = self.scheduled_task(id)?.and_then(|t| t.next_run_at)
+            && task.schedule.too_far(slot, now)
+        {
+            self.change_task(id, |task| {
+                let same = task.next_run_at == Some(slot);
+                if same {
+                    task.next_run_at = task.schedule.next_run(now, None);
+                }
+                same
+            })?;
+        }
+        let due = task.enabled && task.next_run_at.is_some_and(|due| due <= at);
+        if !due && !task.has_run(RunState::Queued) {
+            return Ok(None);
+        }
+        let full = self.open_runs()? >= MAX_OPEN_RUNS;
+        if !full
+            && task.has_run(RunState::Queued)
             && let Some(dispatch) = self.claim_queued(id, at)?
         {
             return Ok(Some(dispatch));
         }
-        self.claim_due(id, now)
+        self.claim_due(id, now, full)
     }
 
     fn claim_queued(&self, id: &str, at: TimestampMs) -> Result<Option<TaskDispatch>> {
+        let owner = self.task_owner();
         let mut claimed = None;
         let task = self.change_task(id, |task| {
             claimed = None;
-            if task.has_run(RunState::Starting) {
+            if task.is_going() {
                 return false;
             }
-            let Some(thread_id) = task.thread_id.clone() else {
-                return false;
-            };
-            let archived = matches!(
-                self.store().get_thread(&thread_id),
-                Ok(Some(thread)) if thread.status == ThreadStatus::Archived
-            );
-            if !archived && self.chat_is_busy(&thread_id) {
+            // Without a chat of its own yet there is nothing to wait for.
+            let chat = task.bound_thread().cloned();
+            let archived = chat.as_ref().is_some_and(|chat| {
+                matches!(
+                    self.store().get_thread(chat),
+                    Ok(Some(thread)) if thread.status == ThreadStatus::Archived
+                )
+            });
+            if !archived && chat.is_some_and(|chat| self.chat_is_busy(&chat)) {
                 return false;
             }
-            let Some(run) = task.runs.iter_mut().find(|r| r.state == RunState::Queued) else {
+            // The oldest one waiting.
+            let Some(run) = task
+                .runs
+                .iter_mut()
+                .rev()
+                .find(|r| r.state == RunState::Queued)
+            else {
                 return false;
             };
             if archived {
@@ -194,6 +300,7 @@ impl Engine {
             } else {
                 run.state = RunState::Starting;
                 run.started_at = at;
+                run.owner = owner.clone();
                 claimed = Some(run.id.clone());
             }
             true
@@ -203,16 +310,30 @@ impl Engine {
             .map(|(task, run_id)| TaskDispatch { task, run_id }))
     }
 
-    fn claim_due(&self, id: &str, now: &ZonedDateTime) -> Result<Option<TaskDispatch>> {
+    fn claim_due(&self, id: &str, now: &ZonedDateTime, full: bool) -> Result<Option<TaskDispatch>> {
         let at = millis(now);
+        let owner = self.task_owner();
         let mut claimed = None;
         let task = self.change_task(id, |task| {
             claimed = None;
             let Some(due) = task.next_run_at.filter(|due| task.enabled && *due <= at) else {
                 return false;
             };
-            if task.has_run(RunState::Starting) {
-                return false;
+            let once = matches!(task.schedule, Schedule::Once { .. });
+            let open = task.runs.iter().any(|run| run.state.is_open());
+            if open || full {
+                // A one-time task has no other slot: it waits.
+                if once {
+                    return false;
+                }
+                // A waiting run stands for the slot, and already shows.
+                if task.is_going() {
+                    task.skip(at, due, STILL_RUNNING);
+                } else if !open {
+                    task.skip(at, due, TOO_MANY_OPEN);
+                }
+                task.next_run_at = task.schedule.next_run(now, Some(due));
+                return true;
             }
             let next = task.schedule.next_run(now, Some(due));
             let Some(slot) = task.schedule.slot_to_run(due, now) else {
@@ -223,20 +344,19 @@ impl Engine {
                 return true;
             };
             task.next_run_at = next;
-            let once = matches!(task.schedule, Schedule::Once { .. });
-            let waits = task.bound_thread().cloned();
-            // A chat that stays busy must not collect one copy per slot.
-            if !once && waits.is_some() && task.has_run(RunState::Queued) {
-                return true;
-            }
-            let queued = waits.is_some_and(|thread| self.chat_is_busy(&thread));
+            let queued = task
+                .bound_thread()
+                .is_some_and(|thread| self.chat_is_busy(thread));
             let state = if queued {
                 RunState::Queued
             } else {
                 RunState::Starting
             };
-            let run = new_run(at, state, false, Some(slot));
-            claimed = (!queued).then(|| run.id.clone());
+            let mut run = new_run(at, state, false, Some(slot));
+            if !queued {
+                run.owner = owner.clone();
+                claimed = Some(run.id.clone());
+            }
             task.run_count += 1;
             task.push_run(run);
             true
@@ -256,13 +376,22 @@ impl Engine {
         let Some(seen) = self.scheduled_task(id)? else {
             return Err(Error::not_found("scheduled task", id));
         };
+        if seen.needs_project() {
+            return Err(Error::Invalid(CHOOSE_PROJECT.into()));
+        }
         if let Some(reason) = self.task_target_problem(&seen)? {
             return Err(Error::Invalid(reason));
         }
+        if self.open_runs()? >= MAX_OPEN_RUNS {
+            return Err(Error::Invalid(
+                "Five scheduled runs are open. Try again when one ends.".into(),
+            ));
+        }
+        let owner = self.task_owner();
         let mut claimed = None;
         let task = self.change_task(id, |task| {
             claimed = None;
-            if task.has_run(RunState::Starting) || task.has_run(RunState::Queued) {
+            if task.runs.iter().any(|run| run.state.is_open()) {
                 return false;
             }
             let queued = task
@@ -273,8 +402,11 @@ impl Engine {
             } else {
                 RunState::Starting
             };
-            let run = new_run(at, state, true, None);
-            claimed = (!queued).then(|| run.id.clone());
+            let mut run = new_run(at, state, true, None);
+            if !queued {
+                run.owner = owner.clone();
+                claimed = Some(run.id.clone());
+            }
             // A run by hand starts a fresh interval; other schedules stand.
             if task.enabled && matches!(task.schedule, Schedule::Every { .. }) {
                 task.next_run_at = task.schedule.next_run(now, None);
@@ -289,8 +421,54 @@ impl Engine {
         }
     }
 
+    /// Whether the stored run is still the one this dispatch claimed, unsent.
+    fn claim_holds(&self, dispatch: &TaskDispatch) -> Result<bool> {
+        Ok(self.scheduled_task(&dispatch.task.id)?.is_some_and(|task| {
+            task.runs.iter().any(|run| {
+                run.id == dispatch.run_id
+                    && run.state == RunState::Starting
+                    && Some(run.started_at) == dispatch.claimed_at()
+            })
+        }))
+    }
+
+    /// Refuses to send a run that was released, paused, edited or deleted
+    /// since it was claimed, and removes the chat made for it.
+    pub fn check_task_claim(&self, dispatch: &TaskDispatch, chat: &ThreadId) -> Result<()> {
+        if self.claim_holds(dispatch)? {
+            if self.thread_of(chat)?.status == ThreadStatus::Archived {
+                return Err(Error::Invalid(ARCHIVED_CHAT.into()));
+            }
+            return Ok(());
+        }
+        self.discard_task_chat(dispatch, chat)?;
+        Err(Error::Invalid(CLAIM_LOST.into()))
+    }
+
+    /// Removes a chat a run made and never used, unless the task still needs it.
+    fn discard_task_chat(&self, dispatch: &TaskDispatch, chat: &ThreadId) -> Result<()> {
+        if dispatch.task.bound_thread().is_some() || !self.store().list_items(chat)?.is_empty() {
+            return Ok(());
+        }
+        let wanted = self.scheduled_task(&dispatch.task.id)?.is_some_and(|task| {
+            task.bound_thread() == Some(chat)
+                || task
+                    .runs
+                    .iter()
+                    .any(|run| run.state.is_open() && run.thread_id.as_ref() == Some(chat))
+        });
+        if !wanted {
+            log::info!("removing the unused chat of a scheduled run");
+            self.delete_thread(chat, true)?;
+        }
+        Ok(())
+    }
+
     /// Makes or finds the chat of a claimed run and records it on the run.
     pub fn prepare_task_run(&self, dispatch: &TaskDispatch) -> Result<PreparedRun> {
+        if !self.claim_holds(dispatch)? {
+            return Err(Error::Invalid(CLAIM_LOST.into()));
+        }
         let task = &dispatch.task;
         let (thread, created) = match task.bound_thread() {
             Some(id) => {
@@ -307,22 +485,42 @@ impl Engine {
                 }
                 (thread, false)
             }
-            None => (self.make_task_chat(task)?, true),
+            None => (self.task_chat(dispatch)?, true),
         };
-        self.change_task(&task.id, |stored| {
-            if stored.destination != TaskDestination::NewThread && stored.thread_id.is_none() {
-                stored.thread_id = Some(thread.id.clone());
-            }
-            let Some(run) = stored.runs.iter_mut().find(|r| r.id == dispatch.run_id) else {
+        let written = self.change_task(&task.id, |stored| {
+            let claimed = dispatch.claimed_at();
+            let Some(run) = stored.runs.iter_mut().find(|r| {
+                r.id == dispatch.run_id
+                    && r.state == RunState::Starting
+                    && Some(r.started_at) == claimed
+            }) else {
                 return false;
             };
             run.thread_id = Some(thread.id.clone());
+            if stored.destination != TaskDestination::NewThread && stored.thread_id.is_none() {
+                stored.thread_id = Some(thread.id.clone());
+            }
             true
         })?;
+        if written.is_none() {
+            self.discard_task_chat(dispatch, &thread.id)?;
+            return Err(Error::Invalid(CLAIM_LOST.into()));
+        }
         let scripts = (created && thread.worktree_path.is_some())
             .then(|| self.worktree_scripts(&thread).ok())
             .flatten();
         Ok(PreparedRun { thread, scripts })
+    }
+
+    /// The chat a released claim of this run left unused, else a new one.
+    fn task_chat(&self, dispatch: &TaskDispatch) -> Result<Thread> {
+        if let Some(id) = dispatch.run().and_then(|run| run.thread_id.as_ref())
+            && let Some(thread) = self.store().get_thread(id)?
+            && self.store().list_items(id)?.is_empty()
+        {
+            return Ok(thread);
+        }
+        self.make_task_chat(&dispatch.task)
     }
 
     fn make_task_chat(&self, task: &ScheduledTask) -> Result<Thread> {
@@ -344,44 +542,56 @@ impl Engine {
         Ok(thread)
     }
 
-    /// The run's prompt is with its agent: its chat's newest turn carries it.
-    pub fn task_run_sent(&self, id: &str, run_id: &str, now: TimestampMs) -> Result<()> {
-        let chat = self
-            .scheduled_task(id)?
-            .and_then(|task| task.runs.into_iter().find(|run| run.id == run_id))
-            .and_then(|run| run.thread_id);
-        let turn = match chat {
-            Some(thread) => self.store().latest_run(&thread)?.map(|run| run.ordinal),
-            None => None,
-        };
-        self.change_run(id, run_id, |run| {
+    /// The run's prompt is with its agent, as turn `turn` of its chat.
+    pub fn task_run_sent(
+        &self,
+        dispatch: &TaskDispatch,
+        turn: u32,
+        now: TimestampMs,
+    ) -> Result<()> {
+        self.change_claimed(dispatch, |run| {
             run.state = RunState::Running;
             run.sent_at = Some(now);
-            run.turn = turn;
-        })
+            run.turn = Some(turn);
+        })?;
+        Ok(())
     }
 
     /// Puts a claimed run back to wait for its chat.
-    pub fn requeue_task_run(&self, id: &str, run_id: &str) -> Result<()> {
-        self.change_run(id, run_id, |run| run.state = RunState::Queued)
+    pub fn requeue_task_run(&self, dispatch: &TaskDispatch) -> Result<()> {
+        self.change_claimed(dispatch, |run| {
+            run.state = RunState::Queued;
+            run.owner = None;
+        })?;
+        Ok(())
     }
 
-    pub fn fail_task_run(&self, id: &str, run_id: &str, error: &str) -> Result<()> {
-        self.change_run(id, run_id, |run| {
+    /// False when the run is no longer this dispatch's to fail.
+    pub fn fail_task_run(&self, dispatch: &TaskDispatch, error: &str) -> Result<bool> {
+        self.change_claimed(dispatch, |run| {
             run.state = RunState::Failed;
             run.error = Some(error.to_owned());
         })
     }
 
-    fn change_run(&self, id: &str, run_id: &str, change: impl Fn(&mut TaskRun)) -> Result<()> {
-        self.change_task(id, |task| {
-            let Some(run) = task.runs.iter_mut().find(|run| run.id == run_id) else {
+    fn change_claimed(
+        &self,
+        dispatch: &TaskDispatch,
+        change: impl Fn(&mut TaskRun),
+    ) -> Result<bool> {
+        let claimed = dispatch.claimed_at();
+        let written = self.change_task(&dispatch.task.id, |task| {
+            let Some(run) = task.runs.iter_mut().find(|run| {
+                run.id == dispatch.run_id
+                    && matches!(run.state, RunState::Starting | RunState::Running)
+                    && Some(run.started_at) == claimed
+            }) else {
                 return false;
             };
             change(run);
             true
         })?;
-        Ok(())
+        Ok(written.is_some())
     }
 
     /// Stops a task until the user looks at it, and says why.
@@ -454,8 +664,8 @@ impl Engine {
             .then(|| task.schedule.next_run(now, None))
             .flatten();
         // It ran in whichever project was open: the user has to choose now.
-        if task.project_id.is_none() && task.enabled {
-            task.pause("Choose its project: the old schedule named none.".into());
+        if task.project_id.is_none() {
+            task.pause(CHOOSE_PROJECT.into());
         } else if let Some(reason) = self.task_target_problem(&task)? {
             task.pause(reason);
         }
@@ -597,7 +807,7 @@ mod tests {
             RuntimeMode::AutoAcceptEdits
         );
         f.engine
-            .task_run_sent(&task.id, &due[0].run_id, millis(&at(9, 30)))
+            .task_run_sent(&due[0], 1, millis(&at(9, 30)))
             .unwrap();
         let task = read(&f, &task.id);
         assert_eq!(task.thread_id, None);
@@ -608,7 +818,7 @@ mod tests {
     #[test]
     fn one_chat_is_made_once_and_then_kept() {
         let f = fixture();
-        let task = saved(
+        saved(
             &f,
             ScheduledTask {
                 destination: TaskDestination::Continue,
@@ -618,8 +828,10 @@ mod tests {
         let due = f.engine.tick_scheduled_tasks(&at(9, 30)).unwrap();
         let first = f.engine.prepare_task_run(&due[0]).unwrap().thread.id;
         f.engine
-            .task_run_sent(&task.id, &due[0].run_id, millis(&at(9, 30)))
+            .task_run_sent(&due[0], 1, millis(&at(9, 30)))
             .unwrap();
+        // The run has ended, so the next slot is free.
+        f.engine.fail_task_run(&due[0], "done").unwrap();
         let due = f.engine.tick_scheduled_tasks(&at(10, 0)).unwrap();
         assert_eq!(f.engine.prepare_task_run(&due[0]).unwrap().thread.id, first);
     }
@@ -682,9 +894,8 @@ mod tests {
         );
         let due = f.engine.tick_scheduled_tasks(&at(14, 0)).unwrap();
         assert_eq!(due.len(), 1);
-        let task = &due[0].task.id;
         f.engine
-            .task_run_sent(task, &due[0].run_id, millis(&at(14, 0)))
+            .task_run_sent(&due[0], 1, millis(&at(14, 0)))
             .unwrap();
         assert!(
             f.engine
@@ -755,7 +966,18 @@ mod tests {
         assert_eq!(a.next_run_at, Some(millis(&at(9, 0))));
         assert!(matches!(&a.schedule, Schedule::At { weekdays, .. } if weekdays.len() == 5));
         let b = read(&f, "workflow-b");
-        assert!(!b.enabled && b.pause_reason.is_some());
+        assert!(!b.enabled && b.needs_project());
+        // Resuming it as it is would run it in no project.
+        let refused = f
+            .engine
+            .set_scheduled_task_enabled("workflow-b", true, &at(8, 0))
+            .unwrap_err();
+        assert!(refused.to_string().contains(CHOOSE_PROJECT), "{refused}");
+        assert!(
+            f.engine
+                .run_scheduled_task_now("workflow-b", &at(8, 0))
+                .is_err()
+        );
 
         // Deleted, it does not come back.
         f.engine.delete_scheduled_task("workflow-a").unwrap();
@@ -787,5 +1009,155 @@ mod tests {
             "{}",
             fresh.prompt_text
         );
+    }
+
+    fn chats(f: &Fixture) -> usize {
+        f.engine.threads(&f.project).unwrap().len()
+    }
+
+    #[test]
+    fn a_run_taken_back_is_not_prepared_and_leaves_no_chat() {
+        let f = fixture();
+        let claim = |f: &Fixture| {
+            let task = saved(f, task(&f.project));
+            f.engine
+                .run_scheduled_task_now(&task.id, &at(9, 0))
+                .unwrap()
+                .unwrap()
+        };
+
+        let deleted = claim(&f);
+        f.engine.delete_scheduled_task(&deleted.task.id).unwrap();
+        assert!(f.engine.prepare_task_run(&deleted).is_err());
+
+        let edited = claim(&f);
+        let stored = read(&f, &edited.task.id);
+        saved(
+            &f,
+            ScheduledTask {
+                prompt: "Something else.".into(),
+                ..stored
+            },
+        );
+        assert!(f.engine.prepare_task_run(&edited).is_err());
+
+        let released = claim(&f);
+        f.engine.tick_scheduled_tasks(&at(9, 11)).unwrap();
+        assert!(f.engine.prepare_task_run(&released).is_err());
+        assert_eq!(chats(&f), 0);
+
+        // Paused after its chat was made, on its own schedule.
+        let task = saved(&f, task(&f.project));
+        let due = f.engine.tick_scheduled_tasks(&at(9, 30)).unwrap();
+        let due = due.iter().find(|due| due.task.id == task.id).unwrap();
+        let chat = f.engine.prepare_task_run(due).unwrap().thread.id;
+        f.engine
+            .set_scheduled_task_enabled(&task.id, false, &at(9, 30))
+            .unwrap();
+        assert!(f.engine.check_task_claim(due, &chat).is_err());
+        assert!(f.engine.store().get_thread(&chat).unwrap().is_none());
+        assert!(!f.engine.fail_task_run(due, "late").unwrap());
+    }
+
+    #[test]
+    fn a_slot_passes_while_a_run_is_open_and_says_so_once() {
+        let f = fixture();
+        let id = saved(&f, task(&f.project)).id;
+        let due = f.engine.tick_scheduled_tasks(&at(9, 30)).unwrap();
+        f.engine
+            .task_run_sent(&due[0], 1, millis(&at(9, 30)))
+            .unwrap();
+        for hour in [10, 11] {
+            assert!(
+                f.engine
+                    .tick_scheduled_tasks(&at(hour, 0))
+                    .unwrap()
+                    .is_empty()
+            );
+        }
+        let task = read(&f, &id);
+        assert_eq!(states(&task), [RunState::Skipped, RunState::Running]);
+        assert_eq!(task.runs[0].error.as_deref(), Some(STILL_RUNNING));
+        assert_eq!(task.next_run_at, Some(millis(&at(11, 30))));
+        assert!(f.engine.run_scheduled_task_now(&id, &at(11, 1)).is_err());
+    }
+
+    #[test]
+    fn five_runs_may_be_open_at_once() {
+        let f = fixture();
+        let ids: Vec<_> = (0..6).map(|_| saved(&f, task(&f.project)).id).collect();
+        assert_eq!(f.engine.tick_scheduled_tasks(&at(9, 30)).unwrap().len(), 5);
+        let left: Vec<_> = ids
+            .iter()
+            .map(|id| read(&f, id))
+            .filter(|task| states(task) == [RunState::Skipped])
+            .collect();
+        assert_eq!(left.len(), 1);
+        assert_eq!(left[0].runs[0].error.as_deref(), Some(TOO_MANY_OPEN));
+        assert!(
+            f.engine
+                .run_scheduled_task_now(&left[0].id, &at(9, 31))
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn an_open_run_is_never_forgotten() {
+        let mut task = ScheduledTask::default();
+        task.push_run(new_run(0, RunState::Running, false, None));
+        for at in 1..60 {
+            task.push_run(new_run(at, RunState::Failed, false, None));
+        }
+        assert_eq!(task.runs.len(), RUNS_KEPT + 1);
+        assert_eq!(task.runs.last().unwrap().state, RunState::Running);
+    }
+
+    #[test]
+    fn a_claim_of_a_window_that_ended_is_taken_at_once() {
+        let f = fixture();
+        let id = saved(&f, task(&f.project)).id;
+        let other = Engine::open(&f.dir.path().join("data")).unwrap();
+        assert_eq!(other.tick_scheduled_tasks(&at(9, 30)).unwrap().len(), 1);
+        assert!(
+            f.engine
+                .tick_scheduled_tasks(&at(9, 30))
+                .unwrap()
+                .is_empty()
+        );
+        drop(other);
+        assert_eq!(f.engine.tick_scheduled_tasks(&at(9, 31)).unwrap().len(), 1);
+        assert_eq!(states(&read(&f, &id)), [RunState::Starting]);
+    }
+
+    #[test]
+    fn a_released_claim_of_a_daily_run_is_not_called_missed() {
+        let f = fixture();
+        let daily = ScheduledTask {
+            schedule: Schedule::At {
+                hour: 10,
+                minute: 0,
+                weekdays: Vec::new(),
+            },
+            ..task(&f.project)
+        };
+        let id = saved(&f, daily).id;
+        f.engine.tick_scheduled_tasks(&at(10, 0)).unwrap();
+        assert_eq!(f.engine.tick_scheduled_tasks(&at(10, 15)).unwrap().len(), 1);
+        let task = read(&f, &id);
+        assert_eq!(states(&task), [RunState::Starting]);
+        assert_eq!(task.run_count, 1);
+    }
+
+    #[test]
+    fn a_clock_that_was_ahead_does_not_stop_the_task() {
+        let f = fixture();
+        // Saved while the clock said 14:00.
+        let id = f
+            .engine
+            .save_scheduled_task(task(&f.project), &at(14, 0))
+            .unwrap()
+            .id;
+        f.engine.tick_scheduled_tasks(&at(9, 0)).unwrap();
+        assert_eq!(read(&f, &id).next_run_at, Some(millis(&at(9, 30))));
     }
 }

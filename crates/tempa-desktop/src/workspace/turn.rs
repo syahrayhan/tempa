@@ -296,17 +296,26 @@ impl Workspace {
             cx.notify();
             return false;
         }
-        self.notice = None;
+        let message: TurnMessage = text.into();
+        let task = match &message {
+            TurnMessage::Task(dispatch) => Some(dispatch.clone()),
+            _ => None,
+        };
+        let own = task.is_none();
+        if own {
+            self.notice = None;
+        }
         // A message of the user's own replaces a planned resume.
-        if self
-            .resumes
-            .get(&target.thread_id)
-            .is_some_and(|resume| !resume.fired)
+        if own
+            && self
+                .resumes
+                .get(&target.thread_id)
+                .is_some_and(|resume| !resume.fired)
         {
             self.resumes.remove(&target.thread_id);
         }
         // A pause is over once nothing waits behind it.
-        if !self.queue.has(&target.thread_id) {
+        if own && !self.queue.has(&target.thread_id) {
             self.queue.resume(&target.thread_id);
         }
 
@@ -335,7 +344,6 @@ impl Workspace {
             existing.is_some_and(|live| live.native.is_some() && live.model == model);
         let needs_connection = existing.is_none();
         let quota_revision = self.quota_profile_revision;
-        let message: TurnMessage = text.into();
         let typed = message.is_typed();
         let (text, editable, follow_on_send) = message.into_parts();
         let mut context = tempa_engine::UserMessageContext::default();
@@ -363,15 +371,18 @@ impl Workspace {
             cx.notify();
             return false;
         }
-        self.last_runs.insert(
-            thread_id.clone(),
-            last_run::LastRun {
-                scope: choice.provider_scope(),
-                model: model.clone(),
-                options: options.clone(),
-                interaction: interaction_mode,
-            },
-        );
+        // A planned resume goes with the agent of the user's own turn.
+        if own || !self.resumes.contains_key(&thread_id) {
+            self.last_runs.insert(
+                thread_id.clone(),
+                last_run::LastRun {
+                    scope: choice.provider_scope(),
+                    model: model.clone(),
+                    options: options.clone(),
+                    interaction: interaction_mode,
+                },
+            );
+        }
         let provider = choice.provider.clone();
         // A running session is put back in the chat's mode: the selectors may
         // have changed while another agent was picked. A command also waits for
@@ -391,6 +402,7 @@ impl Workspace {
             let _ = request_mode(live, &native, mode);
         }
         let engine = self.engine.clone();
+        let claim = task.clone();
         // A cleanup took the chat's worktree: this message makes it again.
         let restore = !workdir.is_dir();
         // The agent must work in this thread's checkout whatever is on screen
@@ -476,6 +488,10 @@ impl Workspace {
                         let (files, more) = selected.record(&agent_dir);
                         context = context.with_sent_attachments(files, more);
                     }
+                    // The last moment the run may have been taken back.
+                    if let Some(dispatch) = &claim {
+                        engine.check_task_claim(dispatch, &planned)?;
+                    }
                     let plan = engine.begin_turn_with_context(
                         &planned,
                         &turn_choice,
@@ -516,6 +532,15 @@ impl Workspace {
                     Ok((plan, connection, blocks, bound_quota, (mcp, own_server), held)) => {
                         // The engine forgot any cut-off turn when this one began.
                         this.interrupted.remove(&thread_id);
+                        if let Some(dispatch) = &task {
+                            // Its own turn, before anything can end it.
+                            let sent =
+                                this.engine
+                                    .task_run_sent(dispatch, plan.run.ordinal, now_ms());
+                            if let Err(error) = sent {
+                                log::warn!("saving a scheduled run: {error}");
+                            }
+                        }
                         let started = this.turn_started(
                             key.clone(),
                             plan,
@@ -535,10 +560,15 @@ impl Workspace {
                         if started && !mcp.problems.is_empty() {
                             this.notice = Some(mcp.problems.join(" ").into());
                         }
+                        if let Some(dispatch) = &task {
+                            this.task_turn_started(dispatch, &thread_id, started, cx);
+                        }
                         if !started {
-                            this.resume_failed(&thread_id, cx);
-                            if let Some(draft) = editable {
-                                this.recover_draft(&thread_id, draft, window, cx);
+                            if own {
+                                this.resume_failed(&thread_id, cx);
+                                if let Some(draft) = editable {
+                                    this.recover_draft(&thread_id, draft, window, cx);
+                                }
                             }
                         } else if let Some(live) = this.live.get_mut(&key) {
                             if let Some(own) = own_server {
@@ -551,7 +581,7 @@ impl Workspace {
                             }
                             // A held command must be able to come back.
                             live.submitted_draft = editable.or_else(|| {
-                                held.then(|| ComposerDraft {
+                                (held && own).then(|| ComposerDraft {
                                     text,
                                     ..ComposerDraft::default()
                                 })
@@ -560,6 +590,7 @@ impl Workspace {
                         }
                     }
                     Err(error) => {
+                        let reason = error.to_string();
                         this.fail("Couldn't start the turn", error);
                         // Offer another folder when the worktree stays gone.
                         if restore && !retry_folder.is_dir() {
@@ -573,8 +604,10 @@ impl Workspace {
                             "couldn't start its turn",
                             cx,
                         );
-                        // A resume that failed has its card, not a draft.
-                        if !this.resume_failed(&thread_id, cx) {
+                        if let Some(dispatch) = &task {
+                            this.task_run_failed(dispatch, &reason, cx);
+                        } else if !this.resume_failed(&thread_id, cx) {
+                            // A resume that failed has its card, not a draft.
                             let draft = editable.unwrap_or(ComposerDraft {
                                 text,
                                 ..ComposerDraft::default()
@@ -1291,8 +1324,10 @@ impl Workspace {
                 review.update(cx, |review, cx| review.refresh(cx));
             }
             self.refresh_compare_strip(cx);
-            let quiet = finished_turn.is_some_and(|turn| self.end_task_turn(&thread_id, turn));
-            if !quiet {
+            let scheduled = finished_turn.filter(|turn| self.is_task_turn(&thread_id, *turn));
+            if let Some(turn) = scheduled {
+                self.end_task_turn(thread_id.clone(), turn, notification, cx);
+            } else {
                 if let Some((kind, what)) = notification {
                     self.notify_thread(&thread_id, kind, what, cx);
                 }
@@ -1304,7 +1339,7 @@ impl Workspace {
             if self.queue.has(&thread_id) {
                 self.dispatch_queued_soon(cx);
             }
-            let limited = self.handle_usage_limit(&thread_id, cx);
+            let limited = self.handle_usage_limit(&thread_id, scheduled.is_some(), cx);
             if !limited && !self.queue.is_paused(&thread_id) {
                 self.after_turn(&thread_id, cx);
             }

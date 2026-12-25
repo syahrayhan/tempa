@@ -69,6 +69,7 @@ impl SettingsView {
         self.projects = self.engine.projects().unwrap_or_default();
         self.custom_providers = self.engine.custom_providers().unwrap_or_default();
         self.refresh_agents();
+        self.reload_tasks(cx);
         // A failed read of the registry is tried again.
         self.registry.error = None;
         if providers {

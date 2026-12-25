@@ -128,9 +128,6 @@ pub struct TurnPlan {
 }
 
 impl Engine {
-    /// The ordinal for the thread's next run. It is the next free ordinal,
-    /// and also above the run ordinals of copied history, so a fork never
-    /// reuses an ordinal its history already carries.
     /// The first turn whose words a handoff of `thread_id` may carry.
     fn context_start(&self, thread_id: &ThreadId) -> Result<u32> {
         let stored = self
@@ -152,6 +149,9 @@ impl Engine {
             .set_setting(&format!("context_from:{thread_id}"), &from.to_string())?)
     }
 
+    /// The ordinal for the thread's next run. It is the next free ordinal,
+    /// and also above the run ordinals of copied history, so a fork never
+    /// reuses an ordinal its history already carries.
     pub(crate) fn next_ordinal(&self, thread_id: &ThreadId) -> Result<u32> {
         let store = &self.inner.store;
         let next = store.next_run_ordinal(thread_id)?;

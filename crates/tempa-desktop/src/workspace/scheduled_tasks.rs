@@ -2,9 +2,10 @@
 //! starts without changing what is on screen; nothing runs while Tempa is
 //! closed.
 
+use std::collections::HashSet;
 use std::time::Duration;
 
-use tempa_core::{ThreadId, now_ms};
+use tempa_core::ThreadId;
 use tempa_engine::{PreparedRun, ScheduledTask, TaskDestination, TaskDispatch, local_now};
 
 use super::ci::session_hint;
@@ -24,10 +25,13 @@ impl Workspace {
             loop {
                 cx.background_executor().timer(TICK).await;
                 let clock = engine.clone();
+                let Ok(keep) = this.update(cx, |this, _| this.chats_in_use()) else {
+                    break;
+                };
                 let (settled, due) = cx
                     .background_spawn(async move {
                         // Results first: a spent task must not be read as due.
-                        let settled = clock.finish_scheduled_runs();
+                        let settled = clock.finish_scheduled_runs(&keep);
                         (settled, clock.tick_scheduled_tasks(&local_now()))
                     })
                     .await;
@@ -62,12 +66,23 @@ impl Workspace {
     }
 
     pub(super) fn run_task_now(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
-        match self.engine.run_scheduled_task_now(id, &local_now()) {
-            Ok(Some(dispatch)) => self.send_task_run(dispatch, window, cx),
-            Ok(None) => self.notice = Some("Queued until its thread is free.".into()),
-            Err(error) => self.notice = Some(error.to_string().into()),
-        }
-        self.redraw_task_page(cx);
+        let engine = self.engine.clone();
+        let id = id.to_owned();
+        cx.spawn_in(window, async move |this, cx| {
+            // The claim looks at the task's folder, which may be slow to answer.
+            let claimed = cx
+                .background_spawn(async move { engine.run_scheduled_task_now(&id, &local_now()) })
+                .await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                match claimed {
+                    Ok(Some(dispatch)) => this.send_task_run(dispatch, window, cx),
+                    Ok(None) => this.notice = Some("Queued until its thread is free.".into()),
+                    Err(error) => this.notice = Some(error.to_string().into()),
+                }
+                this.redraw_task_page(cx);
+            });
+        })
+        .detach();
     }
 
     pub(super) fn open_task_thread(
@@ -80,30 +95,68 @@ impl Workspace {
         self.open_thread(id, window, cx);
     }
 
-    /// The open page shows what the tasks did since it was drawn.
+    /// The open page reads the tasks again.
     fn redraw_task_page(&self, cx: &mut Context<Self>) {
         if let Some((view, _)) = &self.settings_view {
-            view.update(cx, |_, cx| cx.notify());
+            view.update(cx, |view, cx| view.reload_tasks(cx));
         }
         cx.notify();
     }
 
-    /// Records the end of a turn. True when it was a scheduled run that found
-    /// nothing, which settles its chat without an alert.
-    pub(super) fn end_task_turn(&mut self, thread_id: &ThreadId, turn: u32) -> bool {
-        match self.engine.finish_task_turn(thread_id, turn) {
-            Ok(quiet) => {
-                let quiet = quiet && !self.queue.has(thread_id);
-                if quiet && let Ok(settings) = self.engine.settings() {
-                    self.settings = settings;
-                }
-                quiet
-            }
-            Err(error) => {
-                log::warn!("recording a scheduled run: {error}");
+    /// Chats holding something of the user's, which no run may settle away.
+    fn chats_in_use(&self) -> HashSet<ThreadId> {
+        self.unseen
+            .iter()
+            .cloned()
+            .chain(self.queue.iter().map(|queued| queued.thread_id.clone()))
+            .collect()
+    }
+
+    pub(super) fn is_task_turn(&self, thread_id: &ThreadId, turn: u32) -> bool {
+        self.engine
+            .is_task_turn(thread_id, turn)
+            .unwrap_or_else(|error| {
+                log::warn!("reading the scheduled tasks: {error}");
                 false
-            }
-        }
+            })
+    }
+
+    /// Records the end of a scheduled run. One that found nothing settles its
+    /// chat without an alert; any other alerts like a turn of the user's.
+    pub(super) fn end_task_turn(
+        &mut self,
+        thread_id: ThreadId,
+        turn: u32,
+        notification: Option<(NoticeKind, &'static str)>,
+        cx: &mut Context<Self>,
+    ) {
+        let engine = self.engine.clone();
+        let keep = self.chats_in_use();
+        cx.spawn(async move |this, cx| {
+            let (thread_id, result) = cx
+                .background_spawn(async move {
+                    let result = engine.finish_task_turn(&thread_id, turn, &keep);
+                    (thread_id, result)
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                let quiet = result.unwrap_or_else(|error| {
+                    log::warn!("recording a scheduled run: {error}");
+                    false
+                });
+                if quiet && !this.queue.has(&thread_id) {
+                    this.show_settled(cx);
+                } else {
+                    if let Some((kind, what)) = notification {
+                        this.notify_thread(&thread_id, kind, what, cx);
+                    }
+                    this.mark_unseen(&thread_id);
+                }
+                this.reload_projects();
+                this.redraw_task_page(cx);
+            });
+        })
+        .detach();
     }
 
     /// Takes over the chats the clock settled.
@@ -118,16 +171,18 @@ impl Workspace {
     /// The agent a run of `task` uses: its chat's, else the task's, else the
     /// one the project's new chats use. `None` when that one can't be used.
     fn task_pick(&self, task: &ScheduledTask, bound: Option<&ThreadId>) -> Option<Pick> {
-        if let Some(thread) = bound {
+        // A chat no agent has worked in yet has no agent of its own: what its
+        // composer shows is the app's default, not a choice.
+        if let Some(thread) = bound
+            && let Some(hint) = session_hint(&self.engine, thread)
+        {
             if let Some(saved) = self.saved_chat_pick(thread) {
                 let hint = (saved.agent_id, saved.model.unwrap_or_default());
                 let (agent, model) = self.agent_for(Some(hint))?;
                 return Some((agent, model, saved.options.into_iter().collect()));
             }
-            if let Some(hint) = session_hint(&self.engine, thread) {
-                let (agent, model) = self.agent_for(Some(hint))?;
-                return Some((agent, model, Vec::new()));
-            }
+            let (agent, model) = self.agent_for(Some(hint))?;
+            return Some((agent, model, Vec::new()));
         }
         let project_default = || {
             let id = task.project_id.as_ref()?;
@@ -139,7 +194,17 @@ impl Workspace {
             .as_ref()
             .map(|agent| (agent.scope.clone(), agent.model.clone().unwrap_or_default()))
             .or_else(project_default);
-        let (agent, model) = self.agent_for(hint)?;
+        let (agent, model) = match hint {
+            Some(hint) => self.agent_for(Some(hint))?,
+            // What a new chat starts with, whatever the composer shows now.
+            None => {
+                let agent = self
+                    .agents
+                    .get(default_agent_ix(&self.settings, &self.agents))
+                    .filter(|agent| agent.available && !agent.needs_account)?;
+                (agent.clone(), None)
+            }
+        };
         Some((agent, model, Vec::new()))
     }
 
@@ -160,8 +225,9 @@ impl Workspace {
             .as_ref()
             .is_some_and(|thread| self.thread_busy(thread) || self.queue.has(thread))
         {
-            let result = self.engine.requeue_task_run(&task.id, &dispatch.run_id);
+            let result = self.engine.requeue_task_run(&dispatch);
             self.log_task_error(result);
+            self.redraw_task_page(cx);
             return;
         }
         let Some(pick) = self.task_pick(task, bound.as_ref()) else {
@@ -222,46 +288,67 @@ impl Workspace {
             self.start_setup_in(&thread, workdir.clone(), scripts, window, cx);
         }
         let target = TurnTarget {
-            thread_id: thread.clone(),
+            thread_id: thread,
             workdir,
             model,
             options,
         };
-        let prompt = TurnMessage::Typed(task.prompt.clone());
+        let prompt = TurnMessage::Task(Box::new(dispatch.clone()));
         if !self.launch_turn(target, agent, prompt, Vec::new(), window, cx) {
             let reason = self.notice.clone();
             let reason = reason
                 .as_deref()
                 .unwrap_or("Tempa couldn't start the turn.");
             self.task_run_failed(&dispatch, reason, cx);
-            return;
         }
-        let result = self
-            .engine
-            .task_run_sent(&task.id, &dispatch.run_id, now_ms());
-        self.log_task_error(result);
-        if task
+    }
+
+    /// The agent has the run's prompt, or could not take it.
+    pub(super) fn task_turn_started(
+        &mut self,
+        dispatch: &TaskDispatch,
+        thread_id: &ThreadId,
+        started: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if !started {
+            let reason = self.notice.clone();
+            let reason = reason
+                .as_deref()
+                .unwrap_or("Tempa couldn't start the turn.");
+            self.task_run_failed(dispatch, reason, cx);
+        } else if dispatch
+            .task
             .runs
             .iter()
             .any(|run| run.id == dispatch.run_id && !run.manual)
         {
-            self.notify_thread(&thread, NoticeKind::Other, "started on its schedule", cx);
+            self.notify_thread(thread_id, NoticeKind::Other, "started on its schedule", cx);
         }
+        self.redraw_task_page(cx);
     }
 
-    fn task_run_failed(&mut self, dispatch: &TaskDispatch, reason: &str, cx: &mut Context<Self>) {
-        let result = self
-            .engine
-            .fail_task_run(&dispatch.task.id, &dispatch.run_id, reason);
-        self.log_task_error(result);
-        self.notice = Some(
-            format!(
-                "Scheduled task \u{201c}{}\u{201d} didn't run: {reason}",
-                dispatch.task.name
-            )
-            .into(),
-        );
-        cx.notify();
+    pub(super) fn task_run_failed(
+        &mut self,
+        dispatch: &TaskDispatch,
+        reason: &str,
+        cx: &mut Context<Self>,
+    ) {
+        match self.engine.fail_task_run(dispatch, reason) {
+            Ok(true) => {
+                self.notice = Some(
+                    format!(
+                        "Scheduled task \u{201c}{}\u{201d} didn't run: {reason}",
+                        dispatch.task.name
+                    )
+                    .into(),
+                );
+            }
+            // Released, paused, edited or deleted: the task says so itself.
+            Ok(false) => log::info!("a scheduled run that was taken back did not start"),
+            Err(error) => log::warn!("saving a scheduled run: {error}"),
+        }
+        self.redraw_task_page(cx);
     }
 
     fn log_task_error(&self, result: tempa_engine::Result<()>) {

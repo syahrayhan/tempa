@@ -15,6 +15,19 @@ impl Store {
         })
     }
 
+    /// The documents of the tasks with a run in `thread_id`.
+    pub fn scheduled_tasks_with_thread(&self, thread_id: &str) -> Result<Vec<String>> {
+        self.with_conn(|conn| {
+            let mut statement = conn.prepare_cached(
+                "SELECT data FROM scheduled_tasks WHERE EXISTS (SELECT 1 FROM \
+                 json_each(data, '$.runs') AS run \
+                 WHERE json_extract(run.value, '$.thread_id') = ?1)",
+            )?;
+            let rows = statement.query_map([thread_id], |row| row.get(0))?;
+            Ok(rows.collect::<rusqlite::Result<_>>()?)
+        })
+    }
+
     pub fn scheduled_task(&self, id: &str) -> Result<Option<(String, i64)>> {
         self.with_conn(|conn| {
             Ok(conn

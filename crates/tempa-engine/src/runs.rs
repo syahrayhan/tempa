@@ -1,6 +1,8 @@
 //! The list of what workflows and scheduled tasks have run, with those waiting
 //! for an answer first.
 
+use std::collections::HashMap;
+
 use serde::{Deserialize, Serialize};
 use tempa_core::{RunStatus, ThreadId, ThreadStatus, TimestampMs, now_ms};
 
@@ -63,21 +65,27 @@ impl Engine {
 
     /// Those that need an answer first, then the newest.
     pub fn listed_runs(&self) -> Result<Vec<ListedRun>> {
+        let chats: HashMap<_, _> = self
+            .store()
+            .thread_states()?
+            .into_iter()
+            .map(|(id, status, run)| (id, (status, run)))
+            .collect();
         let mut listed = Vec::new();
         let mut seen = std::collections::HashSet::new();
         for run in self.workflow_runs()? {
             // A deleted chat takes its runs with it.
-            let Some(thread) = self.store().get_thread(&run.thread_id)? else {
+            let Some(&(status, last)) = chats.get(&run.thread_id) else {
                 continue;
             };
             // Only the newest run of a chat speaks for what it does now.
             let newest = seen.insert(run.thread_id.clone());
-            let needs_you = newest && thread.status == ThreadStatus::NeedsApproval;
-            let state = match thread.status {
+            let needs_you = newest && status == ThreadStatus::NeedsApproval;
+            let state = match status {
                 ThreadStatus::NeedsApproval if newest => NEEDS_APPROVAL,
                 ThreadStatus::Running if newest => "Running",
                 _ if !newest => "Done",
-                _ => match self.store().latest_run(&run.thread_id)?.map(|r| r.status) {
+                _ => match last {
                     Some(RunStatus::Failed | RunStatus::Interrupted) => "Failed",
                     Some(_) => "Succeeded",
                     None => "Not sent",
@@ -96,13 +104,11 @@ impl Engine {
         for task in self.scheduled_tasks()? {
             for run in task.runs {
                 let needs_you = run.state == RunState::Running
-                    && match &run.thread_id {
-                        Some(id) => self
-                            .store()
-                            .get_thread(id)?
-                            .is_some_and(|t| t.status == ThreadStatus::NeedsApproval),
-                        None => false,
-                    };
+                    && run.thread_id.as_ref().is_some_and(|id| {
+                        chats
+                            .get(id)
+                            .is_some_and(|(status, _)| *status == ThreadStatus::NeedsApproval)
+                    });
                 listed.push(ListedRun {
                     name: task.name.clone(),
                     workflow: false,

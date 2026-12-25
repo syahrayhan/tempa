@@ -474,6 +474,9 @@ pub struct SettingsView {
     /// Providers being removed, so their buttons can't start it twice.
     removing: HashSet<String>,
     agents: Vec<AgentChoice>,
+    /// The scheduled tasks as last read; `None` until the first read ends.
+    tasks: Option<Vec<tempa_engine::ScheduledTask>>,
+    tasks_load: Task<()>,
     clis: Vec<(&'static str, bool)>,
     // Providers
     usage: provider_usage::UsageAuthRevision,
@@ -746,7 +749,7 @@ impl SettingsView {
         let releases = updates.read(cx).checks();
 
         let last_cleanup = engine.last_cleanup().unwrap_or_default();
-        Self {
+        let mut view = Self {
             engine,
             tab: SettingsTab::General,
             search,
@@ -767,6 +770,8 @@ impl SettingsView {
             custom_providers,
             removing: HashSet::new(),
             agents: Vec::new(),
+            tasks: None,
+            tasks_load: Task::ready(()),
             clis: Vec::new(),
             new_label,
             new_program,
@@ -839,7 +844,9 @@ impl SettingsView {
             licenses: licenses::LicensePanel::new(window, cx),
             show_background_advanced: false,
             show_add_workflow: false,
-        }
+        };
+        view.reload_tasks(cx);
+        view
     }
 
     /// The provider sign-in alone: the same agents, Tempa accounts and
