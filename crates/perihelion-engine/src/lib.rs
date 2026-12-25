@@ -56,6 +56,7 @@ pub mod file_log;
 mod fork;
 mod history_import;
 mod history_swipe;
+mod html_render;
 mod import;
 mod interrupted;
 mod keep_awake;
@@ -204,6 +205,11 @@ pub use history_import::{
 };
 pub use history_swipe::{
     HistorySwipe, SwipeDirection, SwipePhase, SwipeProgress, is_momentum_tail,
+};
+pub use html_render::{
+    HTML_RENDER_MAX_HEIGHT, HTML_RENDER_MIN_HEIGHT, HTML_RENDER_TOOL, HtmlRender, PageEvent,
+    browser_document, content_rules, html_render_of, page_event, public_proxy_port,
+    visual_document,
 };
 pub use import::{ImportableSession, LIST_TIMEOUT};
 pub use interrupted::{InterruptedTurn, continue_prompt};

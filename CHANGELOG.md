@@ -8,6 +8,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- Agents can show charts, tables and mockups above their reply with `html_render` (macOS). A page runs apart from Perihelion, your files and your sign-ins, and reaches public addresses only.
+- Visuals open full screen or in the browser, can be copied, and are found by "Find in thread".
 - Type `@` in the composer to add another chat by its title, a project's folder or a model. A chat can also be dragged there from the sidebar.
 - Type `#` to pick a pull request of the repository. Its chip opens the pull request.
 - Type `:skill-name` to write a skill's instructions into the message.
