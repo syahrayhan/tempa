@@ -351,7 +351,7 @@ impl Engine {
             let wt = Path::new(&path);
             if !shared && wt.exists() {
                 // Unknown status counts as dirty: never delete what we cannot inspect.
-                let clean = tempa_git::status(wt).is_ok_and(|changes| changes.is_empty());
+                let clean = tempa_git::no_local_work(wt).is_ok_and(|clean| clean);
                 let project = self.project_of(&thread.project_id)?;
                 self.remove_linked_worktrees(&project.id, wt, false);
                 if clean && let Ok(repo) = tempa_git::Repo::discover(&project.root_path) {

@@ -23,15 +23,22 @@ fn storage_stats_count_worktrees_and_pruning_keeps_live_and_dirty_ones() {
     assert!(stats.worktrees_bytes > 0);
     assert_eq!(stats.data_dir, fx.data_dir);
 
+    let later = tempa_core::now_ms() + 2 * 60 * 60 * 1000;
+    let prune = || {
+        fx.engine
+            .prune_unused_worktrees(&[], later)
+            .unwrap()
+            .removed
+    };
     // Nothing is unused yet.
-    assert_eq!(fx.engine.prune_unused_worktrees().unwrap(), 0);
+    assert_eq!(prune(), 0);
 
     // Archive without removing the worktrees; one of them also gets dirty.
     fx.engine.archive_thread(&gone.id, false).unwrap();
     fx.engine.archive_thread(&dirty.id, false).unwrap();
     std::fs::write(dirty_dir.join("scratch.txt"), "work in progress").unwrap();
 
-    assert_eq!(fx.engine.prune_unused_worktrees().unwrap(), 1);
+    assert_eq!(prune(), 1);
     assert!(!gone_dir.exists());
     assert!(dirty_dir.exists());
     assert!(

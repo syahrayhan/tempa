@@ -110,6 +110,21 @@ fn deleting_keeps_a_linked_worktree_with_changes() {
 }
 
 #[test]
+fn deleting_keeps_a_linked_worktree_with_commits_on_no_branch() {
+    let fx = Fixture::new();
+    let api = other_repo(&fx, "api");
+    fx.engine.link_repo(&fx.project.id, &api).unwrap();
+    let thread = fx.thread("Detached api", Isolation::Worktree);
+    let dir = fx.engine.thread_repos(&thread).unwrap()[0].path.clone();
+    git(&dir, &["checkout", "-q", "--detach"]);
+    git(&dir, &["commit", "-qm", "nowhere else", "--allow-empty"]);
+    let head = git(&dir, &["rev-parse", "HEAD"]);
+    fx.engine.delete_thread(&thread.id, true).unwrap();
+    assert!(dir.is_dir(), "the only copy of the commit is kept");
+    assert_eq!(git(&dir, &["rev-parse", "HEAD"]), head);
+}
+
+#[test]
 fn a_worktree_chat_is_not_given_a_discovered_main_checkout() {
     let fx = Fixture::new();
     let thread = fx.thread("Before", Isolation::Worktree);

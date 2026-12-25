@@ -412,6 +412,14 @@ impl TerminalView {
             && self.terminal.as_ref().is_some_and(Terminal::is_alive)
     }
 
+    /// The process number of the running child.
+    pub fn process_id(&self) -> Option<u32> {
+        self.terminal
+            .as_ref()
+            .filter(|terminal| terminal.is_alive())
+            .and_then(Terminal::pid)
+    }
+
     /// Whether it works on something: a script, or a program the user started.
     pub fn is_busy(&self) -> bool {
         let own_program = self.command.is_some() || !self.shell_args.is_empty();

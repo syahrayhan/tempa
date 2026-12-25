@@ -45,8 +45,8 @@ use tempa_core::{
 };
 use tempa_engine::{
     AgentChoice, AppSettings, DiffLayout, Engine, InteractionMode, Isolation, McpRequest,
-    PowerProfile, ProjectOrder, QuitShortcut, RuleAction, RuntimeMode, SendShortcut, StreamingMode,
-    TurnPlan, TurnRecorder, WorkflowScheduler, acp_mode_for, decide_permission, mode_permission,
+    ProjectOrder, QuitShortcut, RuleAction, RuntimeMode, SendShortcut, StreamingMode, TurnPlan,
+    TurnRecorder, WorkflowScheduler, acp_mode_for, decide_permission, mode_permission,
     parse_permission_rules,
 };
 use tempa_git::{BranchInfo, FileChange, PullRequestInfo};
@@ -547,6 +547,16 @@ pub struct Workspace {
     usage_overview: usage_overview::UsageOverview,
     /// Threads whose turn is being planned or whose agent is starting.
     preparing: HashSet<ThreadId>,
+    awake: tempa_engine::KeepAwake,
+    /// Chats whose checks the ship and CI watches are waiting for.
+    ship_waiting: HashSet<ThreadId>,
+    ci_waiting: HashSet<ThreadId>,
+    /// Asks the computer about its screen and power; tests answer for it.
+    host_power: fn() -> tempa_engine::HostPower,
+    /// How the sweep asks for a chat's pull request.
+    current_pr: ci::PrOfThread,
+    /// The `git fetch` loop of the open chat.
+    _auto_fetch: gpui_kit::Task<()>,
     /// Chats being archived because their pull request merged.
     archiving_merged: HashSet<ThreadId>,
     /// A chat is being created.
@@ -669,7 +679,9 @@ mod add_project;
 mod agent_commands;
 mod agent_images;
 mod agent_requests;
+mod archive;
 mod background;
+mod background_activity;
 mod board;
 mod browser;
 mod checks;
@@ -699,6 +711,7 @@ mod import;
 mod inline_media;
 pub(crate) use inline_media::assistant_markdown;
 mod interrupted;
+mod keep_awake;
 mod markers;
 mod mentions;
 mod merged;
@@ -710,6 +723,7 @@ pub(crate) mod open_in;
 mod panels;
 mod plan;
 mod proactive;
+mod processes;
 mod project_actions;
 mod project_defaults;
 mod project_icon;
@@ -741,6 +755,7 @@ mod snooze;
 mod spec;
 mod split;
 mod spotlight;
+mod storage_cleanup;
 mod suggestions;
 mod thread_find;
 pub(crate) mod thread_row;
@@ -851,6 +866,7 @@ impl Workspace {
                 }
             }),
             cx.on_app_quit(|this, cx| {
+                this.awake.set(false);
                 this.flush_composer_draft(cx);
                 std::future::ready(())
             }),
@@ -1107,6 +1123,12 @@ impl Workspace {
             quota_profile_revision: 0,
             usage_overview: usage_overview::UsageOverview::new(&settings),
             preparing: HashSet::new(),
+            awake: Default::default(),
+            ship_waiting: HashSet::new(),
+            ci_waiting: HashSet::new(),
+            host_power: tempa_engine::host_power,
+            current_pr: Engine::current_pr,
+            _auto_fetch: gpui_kit::Task::ready(()),
             archiving_merged: HashSet::new(),
             creating: false,
             notice: startup_notice,
@@ -1195,6 +1217,9 @@ impl Workspace {
         cx.observe_self(Self::leave_theme_editor).detach();
         this.watch_window_title(window, cx);
         this.start_snooze_watch(window, cx);
+        this.start_keep_awake(cx);
+        this.start_provider_health(cx);
+        this.start_cleanup(cx);
         this.ensure_model_list(cx);
         cx.spawn(async move |this, cx| {
             cx.background_spawn(async {
@@ -1509,7 +1534,7 @@ impl Workspace {
         self.sync_browser(cx);
         self.apply_composer_draft(draft, true, window, cx);
         self.refresh_side_data(cx);
-        self.start_auto_fetch(cx);
+        self.start_auto_fetch(false, cx);
         self.scroll_anim = None;
         // A follow-up waits for an ordinary visit; an inspection is read-only.
         if dispatch_queue

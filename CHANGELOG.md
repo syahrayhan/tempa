@@ -13,6 +13,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Settings → General → Navigation entries hides sidebar links. "Open Usage" is in the command palette.
 - Swipe two fingers sideways to go back and forward (macOS).
 - Each provider account can have an accent color, shown as a dot on its icon.
+- Settings → Maintenance: keep the computer awake while agents work, and background activity profiles that pause Tempa's own checks when the screen is locked, in low power mode or on battery.
+- Storage cleanup removes worktrees by your rules (with deleted chats, merged, inactive, settled or unchanged) and old browser files and logs, or at once with "Delete now", and reports what it removed, kept and why. It keeps anything git would lose: uncommitted or hidden edits, unfinished git steps, commits on no branch, nested repositories, submodules and locked worktrees, and never touches a folder in use.
+- The next message in a chat whose worktree was cleaned up makes the worktree again.
+- A list of the processes Tempa started, with their memory and a Stop button.
+- An Archive page with search, restore and delete, and the licenses of the open source software Tempa uses.
 - Each chat keeps its own permission mode: Supervised, Auto-accept edits, Auto or Full access. The picker (`Cmd+Shift+A`, `Ctrl+Shift+A` elsewhere) changes only that chat, and a message goes out only when the agent confirms the mode.
 - "Always allow in this project" for Tempa's own tools, with a list in Settings → Tools to take each back.
 - Titles of new chats, names of new worktree branches, commit messages and pull request text are written for you, by the chat's own agent (Claude Code or Codex, run without tools), a model you pick, or an API you add under Settings → Providers → Text generators. Text goes only to the provider you chose, and the content of files that look like they hold secrets is left out.
@@ -96,6 +101,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Release workflow that builds the DMG on version tags and publishes it to GitHub Releases.
 
 ### Changed
+- Deleting a chat keeps a worktree that holds another repository, and asks first when commits on no branch would be lost, also with "Delete confirmation" off.
+- New installs fetch from git every 30 seconds in the background; saved settings stay as they are.
+- Tempa stops continuing a chat by itself after three restarts in a row.
 - "Approval required" is now called "Supervised". It and the other limited modes also hold for OpenCode, which asked for nothing before.
 - Edits to `.git`, `.claude`, `.codex`, editor settings and hooks always ask, also under look-alike names.
 - Side chats wait until the agent confirms its read-only mode, and your deny rules hold there too.

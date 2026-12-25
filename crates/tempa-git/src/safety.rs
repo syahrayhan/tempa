@@ -1,0 +1,256 @@
+//! What removing a worktree would lose, asked before Tempa cleans one up.
+
+use std::path::Path;
+
+use crate::error::{Error, Result};
+use crate::git::Git;
+
+/// Files and folders git leaves in a worktree's git folder while a step waits.
+/// The edits it holds then may not show in `status`, as with `--autostash`.
+const UNFINISHED: [&str; 8] = [
+    "rebase-merge",
+    "rebase-apply",
+    "sequencer",
+    "MERGE_HEAD",
+    "MERGE_AUTOSTASH",
+    "CHERRY_PICK_HEAD",
+    "REVERT_HEAD",
+    "BISECT_LOG",
+];
+
+/// How many files and folders [`holds_repository`] looks at before it gives up.
+const WALK_LIMIT: usize = 2_000_000;
+
+/// Whether another repository, bare ones too, or a submodule lies below the
+/// worktree at `dir`, ignored folders included: its commits and stashes exist
+/// there alone. Links are not followed. An error, also for a folder too big to look through,
+/// means that nothing is known.
+pub fn holds_repository(dir: &Path) -> Result<bool> {
+    holds_repository_within(dir, WALK_LIMIT)
+}
+
+fn holds_repository_within(dir: &Path, limit: usize) -> Result<bool> {
+    let mut folders = vec![dir.to_path_buf()];
+    let mut seen = 0;
+    while let Some(folder) = folders.pop() {
+        // What a bare repository has at its top.
+        let mut bare = 0;
+        for entry in std::fs::read_dir(&folder)? {
+            let entry = entry?;
+            seen += 1;
+            if seen > limit {
+                return Err(Error::InvalidInput(format!(
+                    "{} holds too many files to look through",
+                    dir.display()
+                )));
+            }
+            let name = entry.file_name();
+            if ["HEAD", "objects", "refs"].iter().any(|part| name == *part) {
+                bare += 1;
+                if bare == 3 {
+                    return Ok(true);
+                }
+            }
+            // Any case: the disk of a Mac takes `.GIT` for `.git` too.
+            if name.eq_ignore_ascii_case(".git") {
+                // The worktree's own one is at the top.
+                if folder != dir {
+                    return Ok(true);
+                }
+            } else if entry.file_type()?.is_dir() {
+                folders.push(entry.path());
+            }
+        }
+    }
+    Ok(false)
+}
+
+/// The state of one worktree. Anything git cannot say is an error, and the
+/// caller keeps the worktree.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WorktreeSafety {
+    /// Changed and untracked files that are not committed.
+    pub uncommitted: usize,
+    /// Files `assume-unchanged` or `skip-worktree` keep out of `status`.
+    pub hidden: bool,
+    /// A rebase, merge, cherry-pick, revert or bisect is not finished.
+    pub unfinished: bool,
+    /// Ignored files other than `node_modules`, such as `.env`.
+    pub ignored: bool,
+    /// A remote-tracking branch holds `HEAD`.
+    pub pushed: bool,
+    /// `HEAD` adds no commit to the default branch, local or `origin`'s.
+    pub in_default: bool,
+    /// The commit `HEAD` points at.
+    pub head: String,
+}
+
+impl WorktreeSafety {
+    /// Why removing the worktree would lose work that is not committed.
+    pub fn local_work(&self) -> Option<&'static str> {
+        if self.uncommitted > 0 {
+            Some("It has uncommitted changes.")
+        } else if self.hidden {
+            Some("It has files marked assume-unchanged or skip-worktree.")
+        } else if self.unfinished {
+            Some("A rebase, merge, cherry-pick, revert or bisect is not finished.")
+        } else {
+            None
+        }
+    }
+
+    /// Whether every commit is kept somewhere besides this worktree's branch.
+    pub fn commits_are_safe(&self) -> bool {
+        self.pushed || self.in_default
+    }
+}
+
+/// `status` as git has it, whatever the user's settings hide from it.
+fn status(dir: &Path, args: &[&str]) -> Result<String> {
+    Ok(
+        Git::new(dir, ["status", "--porcelain", "--ignore-submodules=none"])
+            .config("core.fsmonitor=false")
+            .config("core.untrackedCache=false")
+            .config("status.renames=false")
+            .config("core.fileMode=true")
+            .args(args)
+            .run()?
+            .text(),
+    )
+}
+
+fn hidden(dir: &Path) -> Result<bool> {
+    let out = Git::new(dir, ["ls-files", "-v", "-z"]).run()?.stdout;
+    Ok(out.split(|byte| *byte == 0).any(|entry| {
+        let Some((&tag, rest)) = entry.split_first() else {
+            return false;
+        };
+        // Lowercase: assume-unchanged. `S`: skip-worktree, which a sparse
+        // checkout also sets on the files it leaves off disk.
+        tag.is_ascii_lowercase()
+            || tag == b'S' && {
+                let name = String::from_utf8_lossy(rest.get(1..).unwrap_or_default());
+                name.contains('\u{FFFD}') || dir.join(&*name).symlink_metadata().is_ok()
+            }
+    }))
+}
+
+fn unfinished(dir: &Path) -> Result<bool> {
+    let git_dir = Git::new(dir, ["rev-parse", "--absolute-git-dir"])
+        .run()?
+        .text();
+    for name in UNFINISHED {
+        if Path::new(&git_dir).join(name).try_exists()? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// Whether nothing in the worktree at `dir` is uncommitted, hidden from
+/// `status`, held by an unfinished git step or in another repository below it.
+pub fn no_local_work(dir: &Path) -> Result<bool> {
+    let clean = || -> Result<bool> {
+        Ok(status(dir, &["--untracked-files=all"])?.is_empty()
+            && !hidden(dir)?
+            && !unfinished(dir)?)
+    };
+    // Again after the walk, which can take long.
+    Ok(clean()? && !holds_repository(dir)? && clean()?)
+}
+
+/// The commits of `HEAD` that no branch, tag or remote-tracking branch holds:
+/// only a detached `HEAD` has any.
+pub fn unreferenced_commits(dir: &Path) -> Result<usize> {
+    let count = Git::new(
+        dir,
+        [
+            "rev-list",
+            "--count",
+            "HEAD",
+            "--not",
+            "--branches",
+            "--tags",
+            "--remotes",
+        ],
+    )
+    .run()?
+    .text();
+    count
+        .parse()
+        .map_err(|_| Error::Parse(format!("not a commit count: {count:?}")))
+}
+
+/// A local branch that holds `HEAD`.
+pub fn branch_holding_head(dir: &Path) -> Result<Option<String>> {
+    let args = [
+        "for-each-ref",
+        "--contains=HEAD",
+        "--format=%(refname:lstrip=2)",
+        "refs/heads",
+    ];
+    let out = Git::new(dir, args).run()?.text();
+    Ok(out.lines().next().map(str::to_owned))
+}
+
+/// Reads the safety of the worktree at `dir`, whose repository's default
+/// branch is `default_branch`.
+pub fn worktree_safety(dir: &Path, default_branch: &str) -> Result<WorktreeSafety> {
+    let text = |args: &[&str]| -> Result<String> { Ok(Git::new(dir, args).run()?.text()) };
+    let uncommitted = status(dir, &["--untracked-files=all"])?.lines().count();
+    let ignored = status(dir, &["--ignored", "--untracked-files=normal"])?
+        .lines()
+        .filter_map(|line| line.strip_prefix("!! "))
+        .any(|path| Path::new(path).file_name() != Some("node_modules".as_ref()));
+    let pushed = !text(&["branch", "--remotes", "--contains", "HEAD"])?
+        .trim()
+        .is_empty();
+    let mut in_default = false;
+    for base in [
+        format!("refs/heads/{default_branch}"),
+        format!("refs/remotes/origin/{default_branch}"),
+    ] {
+        // Exit 1: not an ancestor. 128: no such ref.
+        let out = Git::new(dir, ["merge-base", "--is-ancestor", "HEAD", &base])
+            .allow_exit(1)
+            .allow_exit(128)
+            .run()?;
+        in_default |= out.code == 0;
+    }
+    Ok(WorktreeSafety {
+        uncommitted,
+        hidden: hidden(dir)?,
+        unfinished: unfinished(dir)?,
+        ignored,
+        pushed,
+        in_default,
+        head: text(&["rev-parse", "HEAD"])?,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_walk_that_hits_its_limit_says_nothing_is_known() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(tmp.path().join("a/b")).unwrap();
+        std::fs::write(tmp.path().join("a/b/c"), "").unwrap();
+        assert!(!holds_repository_within(tmp.path(), 3).unwrap());
+        assert!(holds_repository_within(tmp.path(), 2).is_err());
+        std::fs::write(tmp.path().join("a/b/.git"), "gitdir: x").unwrap();
+        assert!(holds_repository_within(tmp.path(), 9).unwrap());
+    }
+
+    #[test]
+    fn a_bare_repository_counts() {
+        let tmp = tempfile::tempdir().unwrap();
+        let bare = tmp.path().join("cache/lib");
+        std::fs::create_dir_all(bare.join("objects")).unwrap();
+        std::fs::create_dir_all(bare.join("refs")).unwrap();
+        assert!(!holds_repository(tmp.path()).unwrap());
+        std::fs::write(bare.join("HEAD"), "ref: refs/heads/main").unwrap();
+        assert!(holds_repository(tmp.path()).unwrap());
+    }
+}

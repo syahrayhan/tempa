@@ -18,8 +18,8 @@ use gpui_kit::{
     AnyElement, Context, IntoElement as _, ParentElement as _, SharedString, Styled as _, div, px,
 };
 use tempa_engine::{
-    DiffColors, DiffLayout, InteractionMode, PowerProfile, ProjectOrder, QuitShortcut, RuleAction,
-    RuntimeMode, SendShortcut, StreamingMode, parse_permission_rules,
+    DiffColors, DiffLayout, InteractionMode, ProjectOrder, QuitShortcut, RuleAction, RuntimeMode,
+    SendShortcut, StreamingMode, parse_permission_rules,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -39,6 +39,7 @@ pub(super) enum SettingsTab {
     Worktrees,
     Maintenance,
     About,
+    Archive,
 }
 
 impl SettingsTab {
@@ -66,7 +67,7 @@ impl SettingsTab {
             ],
         ),
         (Some("Code"), &[Self::SourceControl, Self::Worktrees]),
-        (None, &[Self::Maintenance, Self::About]),
+        (None, &[Self::Maintenance, Self::About, Self::Archive]),
     ];
 
     pub(super) fn label(self) -> &'static str {
@@ -86,6 +87,7 @@ impl SettingsTab {
             Self::Worktrees => "Worktrees",
             Self::Maintenance => "Maintenance",
             Self::About => "About",
+            Self::Archive => "Archive",
         }
     }
 
@@ -106,6 +108,7 @@ impl SettingsTab {
             Self::Worktrees => IconName::FolderTree,
             Self::Maintenance => IconName::Wrench,
             Self::About => IconName::Info,
+            Self::Archive => IconName::Archive,
         }
     }
 }
@@ -128,6 +131,7 @@ impl SettingsView {
             SettingsTab::Worktrees => self.worktrees_page(cx),
             SettingsTab::Maintenance => self.maintenance_page(cx),
             SettingsTab::About => self.about_page(cx),
+            SettingsTab::Archive => self.archive_page(cx),
         }
     }
 
@@ -706,63 +710,20 @@ impl SettingsView {
             cx,
         )];
         branches.extend(self.branch_naming_rows(&look, cx));
-        let clean = setting_row(
+        let mut clean = vec![setting_row(
             &look,
             "Unused worktrees",
-            Some("Remove worktrees no thread uses. Active and modified worktrees stay.".into()),
+            Some(
+                "Remove worktrees no thread uses. Worktrees with changes or commits that are not pushed stay."
+                    .into(),
+            ),
             self.prune_worktrees_button(cx),
-        );
+        )];
+        clean.extend(self.unused_result_rows(&look));
+        clean.extend(self.cleanup_rule_rows(&look, cx));
         vec![
             self.section(&look, Group::NewWorktrees, branches),
-            self.section(&look, Group::Cleanup, vec![clean]),
-        ]
-    }
-
-    fn maintenance_page(&self, cx: &mut Context<Self>) -> Sections {
-        let look = self.look(cx);
-        let s = &self.settings;
-        let fetch = self.segmented(
-            "fetch",
-            "Git fetch interval",
-            &[("Off", 0u32), ("1 minute", 60), ("5 minutes", 300)],
-            s.auto_fetch_secs,
-            |this, v, _, cx| this.set(cx, |s| s.auto_fetch_secs = v),
-            cx,
-        );
-        let power = self.segmented(
-            "power",
-            "Power profile",
-            &[
-                ("Balanced", PowerProfile::Balanced),
-                ("Performance", PowerProfile::Performance),
-                ("Battery", PowerProfile::BatterySaver),
-            ],
-            s.power_profile,
-            |this, v, _, cx| this.set(cx, |s| s.power_profile = v),
-            cx,
-        );
-        let background = vec![
-            self.switch_row(
-                &look,
-                "continue-interrupted-turns",
-                "Continue threads after restarts",
-                "At launch, carry on turns that stopped because Tempa closed.",
-                s.continue_interrupted_turns,
-                |s, v| s.continue_interrupted_turns = v,
-                cx,
-            ),
-            setting_row(&look, "Power profile", None, power),
-            setting_row(
-                &look,
-                "Git fetch interval",
-                Some("Run git fetch in the background.".into()),
-                fetch,
-            ),
-        ];
-        vec![
-            self.section(&look, Group::Activity, background),
-            (Group::Storage, self.storage_section(&look, cx)),
-            (Group::Diagnostics, self.render_diagnostics(&look, cx)),
+            self.section(&look, Group::Cleanup, clean),
         ]
     }
 
@@ -779,7 +740,7 @@ impl SettingsView {
 
     /// A row with a switch; an empty `note` leaves the second line out.
     #[allow(clippy::too_many_arguments)]
-    fn switch_row(
+    pub(super) fn switch_row(
         &self,
         look: &Look,
         id: &'static str,
