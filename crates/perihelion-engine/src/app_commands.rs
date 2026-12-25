@@ -12,6 +12,7 @@ use crate::agent_requests::ChatProgress;
 use crate::app_socket::AppCommand;
 use crate::engine::Engine;
 use crate::mcp_server::project_for;
+use crate::outside_agents::OutsideStep;
 use crate::threads::Isolation;
 
 /// Characters of a new chat's title that is made from its first message.
@@ -53,6 +54,14 @@ impl Engine {
             AppCommand::ThreadShow { id } => self.show_named_thread(id),
             AppCommand::ThreadList => self.list_named_threads(),
             AppCommand::ThreadStatus { id } => self.status_of(id),
+            AppCommand::McpTools { token } => self.outside_tools(token.as_str()),
+            AppCommand::Mcp { token, tool, args } => {
+                match self.outside_step(token.as_str(), tool, args, false) {
+                    OutsideStep::Answer(answer) => answer,
+                    // A dialog, or a turn to stop: both are the window's.
+                    OutsideStep::Ask { .. } | OutsideStep::Stop(_) => return None,
+                }
+            }
         })
     }
 

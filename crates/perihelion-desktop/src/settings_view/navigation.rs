@@ -40,6 +40,7 @@ pub(super) enum Group {
     OwnTools,
     ToolApprovals,
     Mcp,
+    OutsideAgents,
     Threads,
     Rules,
     Snooze,
@@ -254,6 +255,11 @@ impl Group {
                 SettingsTab::Tools,
                 "Always allowed tools",
                 "always allow in this project approval revoke reset chats tool",
+            ),
+            Self::OutsideAgents => (
+                SettingsTab::Tools,
+                "Outside agents",
+                "mcp client claude code codex terminal token revoke sharing access",
             ),
             Self::Mcp => (
                 SettingsTab::Tools,
@@ -556,6 +562,7 @@ impl Group {
             Self::Licenses => &["Open source licenses"],
             Self::Processes => &["Running processes"],
             Self::Diagnostics => &["Collect local operation diagnostics"],
+            Self::OutsideAgents => &["Add an outside agent"],
             Self::AppUpdates => &[
                 "Version",
                 "Check for Perihelion updates",
@@ -652,6 +659,7 @@ impl Group {
         Self::OwnTools,
         Self::ToolApprovals,
         Self::Mcp,
+        Self::OutsideAgents,
         Self::Threads,
         Self::Rules,
         Self::Snooze,

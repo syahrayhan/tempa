@@ -22,6 +22,29 @@ const MAX_ANSWER: u64 = 8 * 1024 * 1024;
 #[cfg(unix)]
 const MAX_CONNECTIONS: usize = 16;
 
+/// An outside client's token: sent to the app, never printed.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct ClientToken(String);
+
+impl From<String> for ClientToken {
+    fn from(token: String) -> Self {
+        Self(token)
+    }
+}
+
+impl ClientToken {
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl std::fmt::Debug for ClientToken {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("[token]")
+    }
+}
+
 /// What the app is asked to do.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "cmd", rename_all = "kebab-case")]
@@ -61,6 +84,16 @@ pub enum AppCommand {
     ThreadSettle {
         id: String,
     },
+    /// An outside MCP client's tool list.
+    McpTools {
+        token: ClientToken,
+    },
+    /// One call of an outside MCP client; see `outside_agents.rs`.
+    Mcp {
+        token: ClientToken,
+        tool: String,
+        args: Value,
+    },
 }
 
 /// One command waiting for the app's answer.
@@ -69,7 +102,16 @@ pub struct AppCall {
     reply: SyncSender<Result<Value, String>>,
 }
 
+/// Where the answer to an [`AppCall`] arrives.
+pub type AppAnswer = std::sync::mpsc::Receiver<Result<Value, String>>;
+
 impl AppCall {
+    /// A call as the socket makes it, and where its answer arrives.
+    pub fn new(command: AppCommand) -> (Self, AppAnswer) {
+        let (reply, answered) = sync_channel(1);
+        (Self { command, reply }, answered)
+    }
+
     pub fn answer(self, answer: Result<Value, String>) {
         let _ = self.reply.send(answer);
     }
@@ -250,9 +292,9 @@ fn serve(stream: &std::os::unix::net::UnixStream, calls: &async_channel::Sender<
     let answer = crate::bridge::first_line(stream, MAX_REQUEST).and_then(|line| {
         let command =
             serde_json::from_slice(&line).map_err(|_| "The request is not valid.".to_owned())?;
-        let (reply, answered) = sync_channel(1);
+        let (call, answered) = AppCall::new(command);
         calls
-            .send_blocking(AppCall { command, reply })
+            .send_blocking(call)
             .map_err(|_| "Perihelion is closing.".to_owned())?;
         answered
             .recv_timeout(ANSWER_WAIT)

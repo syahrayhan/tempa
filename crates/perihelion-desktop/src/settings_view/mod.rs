@@ -15,6 +15,7 @@ mod maintenance;
 mod mcp;
 mod navigation;
 mod navigation_entries;
+mod outside_agents;
 mod pages;
 mod palette;
 pub use palette::SettingKey;
@@ -574,6 +575,7 @@ pub struct SettingsView {
     _stats_task: Task<()>,
     _prune_task: Task<()>,
     command_line: command_line::CommandLine,
+    outside: outside_agents::OutsideAgents,
     diagnostics: diagnostics::DiagnosticsPanel,
     /// Sign-out or account removal in flight per auth key.
     signout_tasks: HashMap<String, Task<()>>,
@@ -866,6 +868,7 @@ impl SettingsView {
             _stats_task: Task::ready(()),
             _prune_task: Task::ready(()),
             command_line: Default::default(),
+            outside: outside_agents::OutsideAgents::new(window, cx),
             diagnostics: diagnostics::DiagnosticsPanel::default(),
             signout_tasks: HashMap::new(),
             signing_out: HashSet::new(),

@@ -516,6 +516,7 @@ impl SettingsView {
             self.section(&look, Group::OwnTools, own),
             (Group::ToolApprovals, self.render_tool_approvals(&look, cx)),
             (Group::Mcp, self.render_mcp_section(&look, cx)),
+            self.section(&look, Group::OutsideAgents, self.outside_rows(&look, cx)),
         ]
     }
 

@@ -77,6 +77,7 @@ mod mentionable;
 mod merged;
 mod multitask;
 mod opencode_rules;
+mod outside_agents;
 pub mod palette_search;
 mod permission_modes;
 mod permission_rules;
@@ -143,12 +144,16 @@ pub use agent_browser::{
     SNAPSHOT_TEXT, agent_url, cut, page_block, page_json, page_url_allowed, parse_browser_request,
 };
 pub use app_socket::{
-    AppCall, AppCallError, AppClaim, AppCommand, AppInstance, call_app, claim_app,
+    AppAnswer, AppCall, AppCallError, AppClaim, AppCommand, AppInstance, ClientToken, call_app,
+    claim_app,
 };
 pub use bridge::{Bridge, BridgeCall, BridgeCalls, BridgeReply, BridgeSession};
 pub use deep_link::{DeepLink, LINK_PROMPT_MAX, LINK_SCHEME, LinkedPrompt, parse_deep_link};
 pub use mcp_config::{McpLaunch, replaced_by};
 pub use mcp_import::FoundMcpServer;
+pub use outside_agents::{
+    AGENT_MCP_ENV, ClientTier, OUTSIDE_TOKEN_ENV, OutsideClient, OutsideStep, serve_outside_mcp,
+};
 pub use pr_drafts::PrDrafts;
 pub use pr_prefs::choose_merge_method;
 pub use pr_prompts::{

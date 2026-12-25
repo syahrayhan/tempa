@@ -74,6 +74,9 @@ impl Workspace {
     fn take(&mut self, what: Incoming, window: &mut Window, cx: &mut Context<Self>) {
         match what {
             Incoming::Link(link) => self.open_deep_link(&link, window, cx),
+            Incoming::Call(call) if matches!(call.command, AppCommand::Mcp { .. }) => {
+                self.take_outside_call(call, window, cx);
+            }
             Incoming::Call(call) => {
                 let command = call.command.clone();
                 let done = self.run_window_command(command, window, cx);

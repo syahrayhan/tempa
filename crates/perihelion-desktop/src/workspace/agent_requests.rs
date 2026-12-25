@@ -154,7 +154,7 @@ impl Workspace {
         let mut text = request.text.clone();
         // A command is an ordinary message here, as in T3 Code.
         if request.user && starts_like_command(&text) {
-            text = format!("Message from the command line:\n{text}");
+            text = format!("Message from outside Perihelion:\n{text}");
         }
         match self.engine.claim_agent_request(&request) {
             Ok(true) => {}

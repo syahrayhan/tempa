@@ -732,6 +732,8 @@ pub struct Workspace {
     /// A second chat shown beside the open one.
     split: Option<split::SplitPane>,
     _subscriptions: Vec<Subscription>,
+    /// A dialog asks the user for an outside MCP client.
+    asking_for_client: bool,
 }
 
 mod account_quota;
@@ -777,6 +779,7 @@ mod identity;
 pub(crate) use identity::{account_accent, provider_mark};
 mod import;
 mod incoming;
+mod outside_calls;
 pub use incoming::{Incoming, receive, take_incoming};
 mod inline_media;
 pub(crate) use identity::project_tile;
@@ -1337,6 +1340,7 @@ impl Workspace {
             side_chat_input,
             split: None,
             settings,
+            asking_for_client: false,
             keys: Default::default(),
             undo: Default::default(),
             _subscriptions: subscriptions,

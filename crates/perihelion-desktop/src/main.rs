@@ -92,6 +92,19 @@ fn install_panic_hook(data_dir: &std::path::Path) {
 /// `perihelion mcp-server`: serves Perihelion's own MCP server on stdin/stdout for an
 /// agent, reading the same database as the app.
 fn serve_mcp(data_dir: &std::path::Path) -> ! {
+    // Added by hand to an outside client: it gets what the user allowed it, from
+    // the running app, and this process opens nothing.
+    if std::env::var_os(perihelion_engine::AGENT_MCP_ENV).is_none() {
+        let token = std::env::var(perihelion_engine::OUTSIDE_TOKEN_ENV).unwrap_or_default();
+        let stdin = std::io::stdin();
+        let result = perihelion_engine::serve_outside_mcp(
+            data_dir,
+            &token,
+            stdin.lock(),
+            std::io::stdout().lock(),
+        );
+        std::process::exit(i32::from(result.is_err()));
+    }
     let engine = match Engine::open_for_helper(data_dir) {
         Ok(engine) => engine,
         Err(error) => {
@@ -143,10 +156,13 @@ fn builtin_mcp_spec(data_dir: &std::path::Path) -> Option<perihelion_acp::McpSer
         name: perihelion_engine::MCP_SERVER_NAME.to_owned(),
         command: exe.to_string_lossy().into_owned(),
         args: vec![perihelion_engine::MCP_SERVER_ARG.to_owned()],
-        env: vec![(
-            "PERIHELION_DATA_DIR".to_owned(),
-            data_dir.to_string_lossy().into_owned(),
-        )],
+        env: vec![
+            (
+                "PERIHELION_DATA_DIR".to_owned(),
+                data_dir.to_string_lossy().into_owned(),
+            ),
+            (perihelion_engine::AGENT_MCP_ENV.to_owned(), "1".to_owned()),
+        ],
         ..Default::default()
     })
 }
@@ -302,8 +318,11 @@ fn main() {
         cx.spawn(async move |cx| {
             // Held while commands are taken: it is what says this app runs.
             let _instance = instance;
+            // Each on its own, so a question to the user holds up no other.
             while let Ok(call) = calls.recv().await {
-                answer(call, &engine, &data_dir, cx).await;
+                let (engine, data_dir) = (engine.clone(), data_dir.clone());
+                cx.spawn(async move |cx| answer(call, &engine, &data_dir, cx).await)
+                    .detach();
             }
         })
         .detach();
@@ -334,10 +353,11 @@ async fn answer(
         return;
     };
     // The window runs the turns: a message opens it again.
-    let message = matches!(
-        call.command,
-        AppCommand::ThreadStart { .. } | AppCommand::ThreadSend { .. }
-    );
+    let message = match &call.command {
+        AppCommand::ThreadStart { .. } | AppCommand::ThreadSend { .. } => true,
+        AppCommand::Mcp { tool, .. } => matches!(tool.as_str(), "create_chat" | "send_message"),
+        _ => false,
+    };
     let changed = message || matches!(call.command, AppCommand::ProjectAdd { .. });
     cx.update(|cx| {
         if changed && (message || !cx.windows().is_empty()) {
