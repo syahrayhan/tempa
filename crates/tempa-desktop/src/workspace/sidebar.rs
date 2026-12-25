@@ -148,12 +148,14 @@ pub(super) fn local_only_note(engine: &Engine, id: &ThreadId) -> Option<CommitsN
 pub(super) fn after_delete(note: Option<CommitsNote>, kept: &[PathBuf]) -> Option<String> {
     let told = note.as_ref().is_some_and(|note| note.only_there);
     let mut said: Vec<String> = note.map(|note| note.text).into_iter().collect();
-    if !told && !kept.is_empty() {
+    if !kept.is_empty() {
         let kept: Vec<_> = kept.iter().map(|dir| dir.display().to_string()).collect();
-        said.push(format!(
-            "Locked, or with work that is nowhere else, so it stays on disk: {}.",
-            kept.join(", ")
-        ));
+        let why = if told {
+            "Still on disk"
+        } else {
+            "Locked, or with work that is nowhere else, so it stays on disk"
+        };
+        said.push(format!("{why}: {}.", kept.join(", ")));
     }
     (!said.is_empty()).then(|| said.join(" "))
 }
@@ -1698,6 +1700,20 @@ impl Workspace {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_delete_names_every_folder_that_stays() {
+        let kept = [PathBuf::from("/w/app"), PathBuf::from("/w/api")];
+        let note = |only_there| CommitsNote {
+            text: "2 commits.".into(),
+            only_there,
+        };
+        let said = after_delete(Some(note(true)), &kept).unwrap();
+        assert_eq!(said, "2 commits. Still on disk: /w/app, /w/api.");
+        let said = after_delete(Some(note(false)), &kept[..1]).unwrap();
+        assert!(said.starts_with("2 commits. Locked, or") && said.ends_with("/w/app."));
+        assert_eq!(after_delete(None, &[]), None);
+    }
 
     #[test]
     fn a_decision_stays_in_sight_and_quiet_chats_step_aside() {

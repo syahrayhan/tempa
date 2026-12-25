@@ -262,8 +262,24 @@ mod tests {
         });
         cx.run_until_parked();
         assert!(deleted.is_dir() && engine.store().get_thread(&gone.id).unwrap().is_some());
-        // Its end is seen by the terminal, not by this test's clock.
         owner.update(cx, |owner, _| owner.terminals.clear());
+        // A shell that waits for a command loses nothing, also one the user chose.
+        #[cfg(unix)]
+        cx.update_window(window.into(), |_, window, app| {
+            owner.update(app, |owner, cx| {
+                owner.settings.terminal_shell = "/bin/sh".into();
+                owner.push_terminal(deleted.clone(), window, cx);
+            });
+        })
+        .unwrap();
+        let start = std::time::Instant::now();
+        while cx.read(|app| {
+            let tabs = owner.read(app).terminals.values().flatten();
+            tabs.into_iter().any(|tab| tab.read(app).is_busy())
+        }) {
+            assert!(start.elapsed().as_secs() < 30, "the shell never waits");
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
         delete(cx);
         assert!(engine.being_removed(&deleted));
         cx.run_until_parked();

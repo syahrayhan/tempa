@@ -693,6 +693,9 @@ impl Workspace {
             Some(None) => return,
             hold => hold.flatten(),
         };
+        // A folder another chat shares was not taken, so it stays, also when
+        // that chat goes meanwhile.
+        let takes_folder = hold.as_ref().is_some_and(|hold| !hold.taken.is_empty());
         let engine = self.engine.clone();
         let target = thread_id.clone();
         let was_open = self
@@ -708,7 +711,7 @@ impl Workspace {
                         .then(|| sidebar::local_only_note(&engine, &target))
                         .flatten();
                     let result = if delete {
-                        engine.delete_thread(&target, true)
+                        engine.delete_thread(&target, takes_folder)
                     } else {
                         engine.archive_thread(&target, false).map(|()| Vec::new())
                     };

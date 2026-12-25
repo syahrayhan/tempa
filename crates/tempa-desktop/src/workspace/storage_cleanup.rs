@@ -15,7 +15,7 @@ pub(super) struct Hold {
     in_use: Vec<PathBuf>,
     /// The app's set, so that a window that closes meanwhile frees them too.
     busy: GitBusy,
-    taken: Vec<PathBuf>,
+    pub(super) taken: Vec<PathBuf>,
     claim: RemovalClaim,
 }
 
