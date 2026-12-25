@@ -4,12 +4,13 @@ use std::collections::BTreeMap;
 use gpui_kit::component::input as edit;
 use gpui_kit::{
     Action, App, KeyBinding, KeyBindingContextPredicate, Keystroke, Menu, MenuItem, OsAction,
-    Unbind,
+    SystemMenuType, Unbind,
 };
 
 use crate::browser_view::keys::{FindInPage, FocusAddress, ReloadPage, ResetZoom, ZoomIn, ZoomOut};
 use crate::terminal_view::{NextTerminal, PreviousTerminal};
 use crate::workspace::*;
+use crate::zoom::{ActualSize, ZoomInApp, ZoomOutApp};
 
 pub(crate) type Overrides = BTreeMap<String, Option<String>>;
 
@@ -666,6 +667,13 @@ pub(crate) const SHORTCUTS: &[Shortcut] = &[
     ),
     on(
         Place::OutsideTerminal,
+        "thread.toggleRead",
+        "Thread: Toggle Read/Unread",
+        "",
+        &ToggleRead,
+    ),
+    on(
+        Place::OutsideTerminal,
         "thread.undo",
         "Thread: Undo",
         "mod-z",
@@ -1025,6 +1033,8 @@ fn reserved_reason(chord: &str, cx: &App) -> Option<String> {
         .bindings()
         .find(|binding| {
             !owned(binding)
+                // The window's zoom sits at the root: a key the user chose wins over it.
+                && !binding.action().name().starts_with("perihelion_zoom::")
                 && binding
                     .match_keystrokes(std::slice::from_ref(&key))
                     .is_some()
@@ -1195,7 +1205,16 @@ fn bind(item: Shortcut, chord: &str, custom: bool, bindings: &mut Vec<KeyBinding
 fn refresh_menus(cx: &App) {
     cx.set_menus(vec![
         Menu::new("Perihelion").items([
+            MenuItem::action("About Perihelion", About),
+            MenuItem::action("Check for Updates…", CheckForUpdates),
+            MenuItem::separator(),
             MenuItem::action("Settings…", OpenSettings),
+            MenuItem::separator(),
+            MenuItem::os_submenu("Services", SystemMenuType::Services),
+            MenuItem::separator(),
+            MenuItem::action("Hide Perihelion", Hide),
+            MenuItem::action("Hide Others", HideOthers),
+            MenuItem::action("Show All", ShowAll),
             MenuItem::separator(),
             MenuItem::action("Quit Perihelion", QuitApp),
         ]),
@@ -1212,6 +1231,7 @@ fn refresh_menus(cx: &App) {
             MenuItem::os_action("Cut", edit::Cut, OsAction::Cut),
             MenuItem::os_action("Copy", edit::Copy, OsAction::Copy),
             MenuItem::os_action("Paste", edit::Paste, OsAction::Paste),
+            MenuItem::action("Paste as Text", PasteInline),
             MenuItem::os_action("Select All", edit::SelectAll, OsAction::SelectAll),
         ]),
         Menu::new("View").items([
@@ -1227,12 +1247,23 @@ fn refresh_menus(cx: &App) {
             MenuItem::separator(),
             MenuItem::action("Back", NavigateBack),
             MenuItem::action("Forward", NavigateForward),
+            MenuItem::separator(),
+            MenuItem::action("Actual Size", ActualSize),
+            MenuItem::action("Zoom In", ZoomInApp),
+            MenuItem::action("Zoom Out", ZoomOutApp),
+            MenuItem::separator(),
+            MenuItem::action("Toggle Full Screen", ToggleFullScreen),
         ]),
         Menu::new("Window").items([
             MenuItem::action("Minimize", MinimizeWindow),
             MenuItem::action("Zoom", ZoomWindow),
+            MenuItem::separator(),
+            MenuItem::action("Bring All to Front", BringAllToFront),
         ]),
-        Menu::new("Help").items([MenuItem::action("Welcome Page", OpenWelcome)]),
+        Menu::new("Help").items([
+            MenuItem::action("Welcome Page", OpenWelcome),
+            MenuItem::action("Check for Updates…", CheckForUpdates),
+        ]),
     ]);
 }
 
@@ -1298,6 +1329,32 @@ mod tests {
             .iter()
             .find(|item| item.action.name() == name)
             .map(|item| item.id)
+    }
+
+    #[cfg(target_os = "macos")]
+    #[gpui_kit::test]
+    fn a_key_the_user_chose_wins_over_the_zooms(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let engine = perihelion_engine::Engine::in_memory(dir.path()).unwrap();
+        cx.update(|app| {
+            gpui_kit::init(app);
+            crate::zoom::install(&engine, app);
+            let overrides: Overrides = [
+                ("chat.new", "mod-0"),
+                ("diff.toggle", "mod-="),
+                ("chat.find", "mod--"),
+            ]
+            .map(|(id, chord)| (id.to_owned(), Some(chord.to_owned())))
+            .into();
+            let keys = effective(&overrides, app);
+            install(&overrides, app);
+            for (id, chord) in &overrides {
+                assert_eq!(keys[id.as_str()], chord.as_deref(), "{id}");
+                let chord = chord.as_deref().unwrap();
+                let contexts = ["Root", KEY_CONTEXT];
+                assert_eq!(resolved(chord, &contexts, app), Some(id.as_str()), "{id}");
+            }
+        });
     }
 
     #[gpui_kit::test]

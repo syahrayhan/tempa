@@ -169,6 +169,7 @@ impl Workspace {
                             this.notice = Some("Stopped. No worktree was made.".into());
                         } else {
                             this.fail("Couldn't prepare the worktree", &error);
+                            this.ask_about_scripts_again(&thread_id, &error, cx);
                             this.notify_thread(
                                 &thread_id,
                                 NoticeKind::Failed,

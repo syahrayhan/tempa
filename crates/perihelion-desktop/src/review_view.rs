@@ -478,7 +478,29 @@ impl ReviewView {
         cx: &mut Context<Self>,
     ) {
         self.repositories = repositories;
+        // A plain project folder has no changes of its own to show.
+        if let Some((_, first)) = self.repositories.first()
+            && !self.repositories.iter().any(|(_, at)| *at == self.worktree)
+        {
+            self.switch_repository(first.clone(), cx);
+        }
         cx.notify();
+    }
+
+    /// The repository a git step acts on, named when the project has several.
+    fn git_repository(&self) -> Option<&SharedString> {
+        self.repositories
+            .iter()
+            .find(|(_, path)| *path == self.worktree)
+            .map(|(name, _)| name)
+    }
+
+    /// `text` about a git step, led by the repository it was in.
+    fn in_repository(&self, text: SharedString) -> SharedString {
+        match self.git_repository() {
+            Some(name) => format!("{name}: {text}").into(),
+            None => text,
+        }
     }
 
     /// Shows the changes of another repository of the project. Refused while
@@ -990,13 +1012,16 @@ impl ReviewView {
         };
         let owner = cx.entity().downgrade();
         let deletes = deletes_on_revert(change.kind);
+        let place = self
+            .git_repository()
+            .map_or_else(String::new, |name| format!(" in {name}"));
         crate::motion::alert(window, cx, move |alert, _, _| {
             let owner = owner.clone();
             let change = change.clone();
             let title = if deletes {
-                format!("Delete {}?", change.path)
+                format!("Delete {}{place}?", change.path)
             } else {
-                format!("Revert {}?", change.path)
+                format!("Revert {}{place}?", change.path)
             };
             let description = if deletes {
                 "The agent added this file. Reverting deletes it from the working tree. \
@@ -1184,11 +1209,17 @@ impl ReviewView {
         cx: &mut Context<Self>,
     ) {
         let owner = cx.entity().downgrade();
+        let place = self
+            .git_repository()
+            .map_or_else(String::new, |name| format!(" in {name}"));
         crate::motion::alert(window, cx, move |alert, _, _| {
             let owner = owner.clone();
             let checkpoint = checkpoint.clone();
             alert
-                .title(format!("Restore checkpoint {}?", short_id(&checkpoint.id)))
+                .title(format!(
+                    "Restore checkpoint {}{place}?",
+                    short_id(&checkpoint.id)
+                ))
                 .description(format!(
                     "The working tree goes back to this snapshot. Files changed or created \
                      since then are overwritten or deleted. This can't be undone.{}",
@@ -1314,7 +1345,17 @@ impl ReviewView {
             .border_t_1()
             .border_color(cx.theme().border)
             .child(Textarea::new(&self.commit_message))
+            .when_some(self.git_repository().cloned(), |this, name| {
+                this.child(
+                    div()
+                        .truncate()
+                        .text_xs()
+                        .text_color(cx.theme().muted_foreground)
+                        .child(format!("Repository: {name}")),
+                )
+            })
             .when_some(self.commit_status.clone(), |this, (is_error, text)| {
+                let text = self.in_repository(text);
                 this.child(
                     div()
                         .truncate()
@@ -2750,6 +2791,24 @@ mod tests {
             assert_eq!(comments[0].text, "Why");
             assert!(comments[0].quote.ends_with("+TWO"), "{}", comments[0].quote);
         });
+    }
+
+    #[gpui_kit::test]
+    fn a_git_step_names_its_repository_and_a_plain_folder_shows_the_first(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        let plain = tempfile::tempdir().unwrap();
+        let repo = feature_repo();
+        let (window, view) = open_review(plain.path(), cx);
+        cx.update_window(window, |_, _, app| {
+            view.update(app, |review, cx| {
+                assert_eq!(review.in_repository("Pushed.".into()), "Pushed.");
+                review.set_repositories(vec![("api".into(), repo.path().to_path_buf())], cx);
+                assert_eq!(review.worktree, repo.path());
+                assert_eq!(review.in_repository("Pushed.".into()), "api: Pushed.");
+            });
+        })
+        .unwrap();
     }
 
     #[gpui_kit::test]

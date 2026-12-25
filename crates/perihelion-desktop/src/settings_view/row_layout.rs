@@ -197,8 +197,10 @@ impl RowLayoutEditor {
                                     .py_2()
                                     .px_2p5()
                                     .rounded(cx.theme().radius)
-                                    .when(row.selected, |this| this.bg(cx.theme().list_active))
-                                    .hover(|style| style.bg(cx.theme().list_hover))
+                                    .when(row.selected, |this| {
+                                        this.bg(theme::palette(cx).row_active)
+                                    })
+                                    .hover(|style| style.bg(theme::palette(cx).row_hover))
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         let same = this.selected == Some(ix);
                                         this.selected = (!same).then_some(ix);

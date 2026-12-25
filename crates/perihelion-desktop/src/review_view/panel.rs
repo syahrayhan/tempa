@@ -856,6 +856,7 @@ impl Render for ReviewView {
                     }),
             )
             .children(self.action_error.clone().map(|error| {
+                let error = self.in_repository(error);
                 div()
                     .id("review-error")
                     .test_support()

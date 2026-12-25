@@ -498,7 +498,7 @@ mod tests {
         let (owner, window, _, _dirs) = window_with_chats(cx, &["One"]);
         cx.update_window(window, |_, window, app| {
             window.render_frame(app);
-            window.click("add-project", app);
+            owner.update(app, |owner, cx| owner.open_add_project(None, window, cx));
             window.render_frame(app);
             window.click("add-new-project", app);
             window.render_frame(app);
@@ -531,7 +531,7 @@ mod tests {
         let (owner, window, _, _dirs) = window_with_chats(cx, &["One"]);
         cx.update_window(window, |_, window, app| {
             window.render_frame(app);
-            window.click("add-project", app);
+            owner.update(app, |owner, cx| owner.open_add_project(None, window, cx));
             window.render_frame(app);
             assert!(owner.read(app).open.is_some());
             window.click("add-local-folder", app);

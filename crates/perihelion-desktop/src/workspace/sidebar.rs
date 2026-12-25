@@ -4,7 +4,7 @@
 use perihelion_engine::LocalCommits;
 use std::cmp::Reverse;
 
-use gpui_kit::KeyDownEvent;
+use gpui_kit::{KeyDownEvent, base::TestSupportExt as _};
 
 use perihelion_engine::{RowLayout, SidebarList};
 
@@ -225,7 +225,8 @@ pub(super) enum Entry<'a> {
     /// A folder's chats beyond its preview: how many there are to show, or
     /// none left and a way back.
     FolderMore(&'a ProjectId, usize),
-    Empty(&'static str),
+    /// Nothing is at work; whether there are settled chats.
+    Blank(bool),
     /// Where to drop into an empty list.
     Zone(SidebarList, &'static str),
     /// How many more settled chats a click shows.
@@ -330,9 +331,16 @@ impl Workspace {
     }
 
     pub(super) fn render_sidebar(&self, cx: &mut Context<Self>) -> AnyElement {
-        let mut rows: Vec<AnyElement> = Vec::new();
-        rows.extend(self.render_import(cx));
-        self.push_chats(&mut rows, cx);
+        let (rows, blank) = match self.render_sidebar_results(cx) {
+            Some(results) => (results, false),
+            None => {
+                let mut rows: Vec<AnyElement> = Vec::new();
+                rows.extend(self.render_import(cx));
+                let blank = self.push_chats(&mut rows, cx);
+                (rows, blank)
+            }
+        };
+        let chip = self.render_scope_chip(cx).filter(|_| !blank);
         v_flex()
             .size_full()
             .min_w_0()
@@ -341,6 +349,7 @@ impl Workspace {
             .track_focus(&self.areas.sidebar)
             .on_key_down(cx.listener(Self::browse_key))
             .child(self.render_sidebar_search(cx))
+            .children(chip)
             .child(
                 v_flex()
                     .id("thread-list")
@@ -350,6 +359,7 @@ impl Workspace {
                     .track_scroll(&self.areas.list_scroll)
                     .px_2()
                     .pb_2()
+                    .gap_px()
                     .children(rows),
             )
             .child(self.render_sidebar_footer(cx))
@@ -413,69 +423,60 @@ impl Workspace {
     /// The sidebar's list, top to bottom, so that what the keyboard steps
     /// through is what is drawn.
     pub(super) fn sidebar_entries(&self) -> Vec<Entry<'_>> {
-        let query = self.sidebar_query.as_str();
-        let searching = !query.is_empty();
         let folders = self.settings.project_folders;
+        let scope = self.scoped_projects();
         let in_scope = |project: &ProjectId| {
-            self.project_scope
-                .as_ref()
-                .is_none_or(|scope| scope == project)
+            scope.is_empty() || scope.iter().any(|entry| entry.project.id == *project)
         };
-        let sections = self.sections(|project, thread| {
-            in_scope(&project.id)
-                && (!searching
-                    || project.name.to_lowercase().contains(query)
-                    || thread.title.to_lowercase().contains(query))
-        });
-        let nothing_found = searching && sections.iter().all(Vec::is_empty);
+        let sections = self.sections(|project, _| in_scope(&project.id));
         let [pinned, active, working, snoozed, settled] = sections;
         let mut drafts: Vec<Listed> = self
             .projects
             .iter()
-            .filter(|entry| !searching && in_scope(&entry.project.id))
+            .filter(|entry| in_scope(&entry.project.id))
             .flat_map(|entry| entry.threads.iter().map(|thread| (thread, &entry.project)))
             .filter(|(thread, _)| self.is_unsent(thread) && self.draft_row(&thread.id).is_some())
             .collect();
         drafts.sort_by_key(|(thread, _)| Reverse(thread.created_at));
+        let blank = drafts.is_empty()
+            && [&pinned, &active, &working, &snoozed].map(Vec::is_empty) == [true; 4]
+            && (settled.is_empty() || !scope.is_empty());
         let mut list: Vec<Entry> = rows(drafts, "draft", RowKind::Draft).collect();
         if !list.is_empty() {
             list.push(Entry::Line);
         }
-        if pinned.is_empty() && !searching {
+        if pinned.is_empty() {
             list.push(Entry::Zone(SidebarList::Pinned, "Drop here to pin"));
         }
         list.extend(rows(pinned, PINNED_SECTION, RowKind::Card));
-        if nothing_found {
-            list.push(Entry::Empty("No chats match."));
-        }
         if folders {
             self.folder_entries(&mut list, &active);
         } else {
-            if self.projects.is_empty() {
-                list.push(Entry::Empty("Add a project to start your first chat."));
-            }
-            if active.is_empty() && !searching {
+            if active.is_empty() {
                 list.push(Entry::Zone(SidebarList::Active, "Drop here to keep active"));
             }
             list.extend(rows(active, "thread", RowKind::Card));
         }
+        if blank && !list.iter().any(|entry| matches!(entry, Entry::Folder(_))) {
+            list.push(Entry::Blank(!settled.is_empty()));
+        }
 
         if !working.is_empty() {
-            let open = self.working_open || searching;
+            let open = self.working_open;
             list.push(Entry::Header("working", "Working", working.len(), open));
             if open {
                 list.extend(rows(working, "thread", RowKind::Card));
             }
         }
         if !snoozed.is_empty() {
-            let open = self.snoozed_open || searching;
+            let open = self.snoozed_open;
             list.push(Entry::Header("snoozed", "Snoozed", snoozed.len(), open));
             if open {
                 list.extend(rows(snoozed, "snoozed", RowKind::Slim));
             }
         }
-        if !settled.is_empty() || (!searching && !self.projects.is_empty()) {
-            let open = !settled.is_empty() && (self.settled_open || searching);
+        if !settled.is_empty() || !self.projects.is_empty() {
+            let open = !settled.is_empty() && self.settled_open;
             let count = settled.len();
             list.push(Entry::Header("settled", "Settled", count, open));
             if open {
@@ -492,7 +493,7 @@ impl Workspace {
             .iter()
             .filter(|(project, _)| in_scope(&project.id))
             .collect();
-        if !archived.is_empty() && !searching {
+        if !archived.is_empty() {
             let open = self.archived_open;
             list.push(Entry::Header("archived", "Archived", archived.len(), open));
             if open {
@@ -515,6 +516,9 @@ impl Workspace {
     }
 
     fn list_targets(&self) -> Vec<Target> {
+        if self.sidebar_search.covers_list() {
+            return Vec::new();
+        }
         self.sidebar_entries()
             .into_iter()
             .filter_map(|entry| match entry {
@@ -522,7 +526,9 @@ impl Workspace {
                     thread_key(section, &thread.id),
                     thread.id.clone(),
                 )),
-                Entry::Header(id, ..) => Some(Target::Section(format!("{id}-toggle").into(), id)),
+                Entry::Header(id, _, 1.., _) => {
+                    Some(Target::Section(format!("{id}-toggle").into(), id))
+                }
                 Entry::Folder(folder) => {
                     Some(Target::Folder(folder_key(folder.id()), folder.id().clone()))
                 }
@@ -611,7 +617,10 @@ impl Workspace {
         cx.notify();
     }
 
-    fn push_chats(&self, rows: &mut Vec<AnyElement>, cx: &mut Context<Self>) {
+    /// Whether the list says that there is nothing at work.
+    fn push_chats(&self, rows: &mut Vec<AnyElement>, cx: &mut Context<Self>) -> bool {
+        let mut blank = false;
+        let mut shelf = false;
         let mut number = 0;
         let layout = RowLayout::resolve(&self.settings.sidebar_row_layout);
         for entry in self.sidebar_entries() {
@@ -628,25 +637,28 @@ impl Workspace {
                     };
                     self.render_thread_row(chat, place, cx)
                 }
-                Entry::Header(id @ "settled", label, count, open) => {
-                    let header = self.section_header(id, label, count, open, at, cx);
-                    let line = cx.theme().primary;
-                    div()
-                        .id("settled-drop")
-                        .border_1()
-                        .border_color(gpui_kit::transparent_black())
-                        .rounded(cx.theme().radius)
-                        .child(header)
-                        .drag_over::<drag::DraggedThread>(move |style, _, _, _| {
-                            style.border_color(line)
-                        })
-                        .on_drop(cx.listener(|this, dragged: &drag::DraggedThread, _, cx| {
-                            this.move_thread(&dragged.id, SidebarList::Settled, &[], cx)
-                        }))
-                        .into_any_element()
-                }
                 Entry::Header(id, label, count, open) => {
-                    self.section_header(id, label, count, open, at, cx)
+                    // What waits elsewhere sits at the foot of a short list.
+                    let first = !std::mem::replace(&mut shelf, true);
+                    let accent = cx.theme().primary;
+                    div()
+                        .id(id)
+                        .flex_none()
+                        .mx_0p5()
+                        .when(first, |this| this.mt_auto())
+                        .text_color(cx.theme().muted_foreground)
+                        .child(self.section_header(id, label, count, open, at, cx))
+                        .when(id == "settled", |this| {
+                            this.drag_over::<drag::DraggedThread>(move |style, _, _, _| {
+                                style.text_color(accent)
+                            })
+                            .on_drop(cx.listener(
+                                |this, dragged: &drag::DraggedThread, _, cx| {
+                                    this.move_thread(&dragged.id, SidebarList::Settled, &[], cx)
+                                },
+                            ))
+                        })
+                        .into_any_element()
                 }
                 Entry::Folder(folder) => self.render_folder(folder, at, cx),
                 Entry::FolderMore(id, more) => {
@@ -657,7 +669,10 @@ impl Workspace {
                         }
                     })
                 }
-                Entry::Empty(text) => self.empty_line(text, cx),
+                Entry::Blank(settled) => {
+                    blank = true;
+                    self.render_blank_list(settled, cx)
+                }
                 Entry::Zone(list, label) => match self.drop_zone(list, label, cx) {
                     Some(zone) => zone,
                     None => continue,
@@ -676,6 +691,7 @@ impl Workspace {
                     .into_any_element(),
             });
         }
+        blank
     }
 
     /// The key that opens the `number`th chat, shown while the modifier is held.
@@ -702,13 +718,20 @@ impl Workspace {
         } else {
             (IconName::ChevronUp, "Show less".to_owned())
         };
-        ListItem::new(key)
+        let hover = theme::palette(cx).row_hover;
+        h_flex()
+            .id(key)
+            .test_support()
             .track_focus(&focus)
+            .role(gpui_kit::Role::Button)
+            .hover(move |style| style.bg(hover))
+            .cursor_pointer()
             .border_1()
             .border_color(gpui_kit::transparent_black())
             .focus_visible(move |style| style.border_color(ring))
+            .flex_none()
             .h(px(36.))
-            .px_2p5()
+            .px(px(9.))
             .rounded(cx.theme().radius)
             .on_click(cx.listener(move |this, _, _, cx| {
                 click(this, cx);
@@ -726,122 +749,29 @@ impl Workspace {
             .into_any_element()
     }
 
-    fn empty_line(&self, text: &'static str, cx: &App) -> AnyElement {
-        div()
-            .px_2p5()
-            .py_2()
-            .text_xs()
-            .text_color(cx.theme().muted_foreground)
-            .child(text)
-            .into_any_element()
-    }
-
-    /// Search, then the project filter, "add project" and "new chat".
+    /// Search, then the project filter and "new chat".
     fn render_sidebar_search(&self, cx: &mut Context<Self>) -> AnyElement {
-        let owner = cx.entity().downgrade();
-        let projects: Vec<_> = self
-            .projects
-            .iter()
-            .map(|entry| {
-                (
-                    entry.project.clone(),
-                    entry.repos.clone(),
-                    entry.meta.clone(),
-                )
-            })
-            .collect();
-        let scope = self.project_scope.clone();
-        let scoped = scope.is_some();
         h_flex()
+            .track_focus(&self.sidebar_search.header)
+            // A click beside the box leaves the focus where it is.
+            .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
             .flex_none()
             .px_2()
-            .py_2()
-            .gap_0p5()
+            .pb_2()
+            .gap_1()
             .items_center()
+            .child(self.render_search_box(cx))
             .child(
-                div().flex_1().min_w_0().child(
-                    // `Input::h` only sizes multi-line inputs and shadows
-                    // `Styled::h`, so set the height through the trait.
-                    gpui_kit::Styled::h(
-                        Input::new(&self.sidebar_filter)
-                            .appearance(false)
-                            .px_2()
-                            .prefix(
-                                Icon::new(IconName::Search)
-                                    .small()
-                                    .text_color(cx.theme().muted_foreground),
-                            ),
-                        px(32.),
-                    ),
-                ),
+                h_flex()
+                    .flex_none()
+                    .items_center()
+                    .when(!self.projects.is_empty(), |line| {
+                        line.child(self.render_project_filter(cx))
+                    })
+                    .when(self.sidebar_open, |this| {
+                        this.child(self.new_chat_button(cx))
+                    }),
             )
-            .child(
-                icon_button("project-scope", IconName::ListFilter)
-                    .toggled(scoped)
-                    .selected(scoped)
-                    .accessibility_label("Filter by project")
-                    .tooltip("Filter by project")
-                    .dropdown_menu_with_anchor(
-                        gpui_kit::Anchor::TopRight,
-                        move |menu, window, cx| {
-                            let pick = |id: Option<ProjectId>| {
-                                let owner = owner.clone();
-                                move |_: &gpui_kit::ClickEvent, _: &mut Window, cx: &mut App| {
-                                    let _ = owner.update(cx, |this, cx| {
-                                        this.project_scope = id.clone();
-                                        cx.notify();
-                                    });
-                                }
-                            };
-                            let menu = menu
-                                .item(
-                                    PopupMenuItem::new("All projects")
-                                        .checked(scope.is_none())
-                                        .on_click(pick(None)),
-                                )
-                                .separator();
-                            let listed = projects.iter().filter(|(_, _, meta)| !meta.archived);
-                            let menu = listed.fold(menu, |menu, (project, ..)| {
-                                menu.item(
-                                    PopupMenuItem::new(project.name.clone())
-                                        .checked(scope.as_ref() == Some(&project.id))
-                                        .on_click(pick(Some(project.id.clone()))),
-                                )
-                            });
-                            let (owner, projects) = (owner.clone(), projects.clone());
-                            menu.separator().submenu(
-                                "Manage projects",
-                                window,
-                                cx,
-                                move |menu, window, cx| {
-                                    projects.iter().fold(menu, |menu, (project, repos, meta)| {
-                                        let (owner, item) = (owner.clone(), project.clone());
-                                        let (repos, meta) = (repos.clone(), meta.clone());
-                                        let label = if meta.archived {
-                                            format!("{} (archived)", project.name)
-                                        } else {
-                                            project.name.clone()
-                                        };
-                                        menu.submenu(label, window, cx, move |menu, _, _| {
-                                            Self::project_menu(menu, &owner, &item, &repos, &meta)
-                                        })
-                                    })
-                                },
-                            )
-                        },
-                    ),
-            )
-            .child(
-                icon_button("add-project", IconName::FolderPlus)
-                    .accessibility_label("Add project")
-                    .tooltip("Add project…")
-                    .on_click(
-                        cx.listener(|this, _, window, cx| this.open_add_project(None, window, cx)),
-                    ),
-            )
-            .when(self.sidebar_open, |this| {
-                this.child(self.new_chat_button(cx))
-            })
             .into_any_element()
     }
 
@@ -854,10 +784,11 @@ impl Workspace {
         h_flex()
             .flex_none()
             .p_2()
-            .gap_0p5()
+            .gap_1()
             .items_center()
             .child(
                 icon_button("open-settings", IconName::Settings)
+                    .size_8()
                     .toggled(self.panel == Panel::Settings)
                     .selected(self.panel == Panel::Settings)
                     .accessibility_label("Settings")
@@ -866,6 +797,7 @@ impl Workspace {
             )
             .children(linked("pullRequests").then(|| {
                 icon_button("open-pull-requests", IconName::GitPullRequest)
+                    .size_8()
                     .toggled(self.page() == Panel::Prs)
                     .selected(self.page() == Panel::Prs)
                     .disabled(!has_open)
@@ -875,6 +807,7 @@ impl Workspace {
             }))
             .children(linked("usage").then(|| {
                 icon_button("open-usage-overview", IconName::ChartNoAxesColumn)
+                    .size_8()
                     .toggled(self.panel == Panel::Usage)
                     .selected(self.panel == Panel::Usage)
                     .accessibility_label("Usage")
@@ -883,6 +816,7 @@ impl Workspace {
             }))
             .child(
                 icon_button("sidebar-tools", IconName::Ellipsis)
+                    .size_8()
                     .toggled(tools_active)
                     .selected(tools_active)
                     .accessibility_label("More tools")
@@ -925,7 +859,7 @@ impl Workspace {
             .into_any_element()
     }
 
-    /// A section's name and size; a click folds it.
+    /// A section's name and size; a click folds it, unless it is empty.
     fn section_header(
         &self,
         id: &'static str,
@@ -935,41 +869,51 @@ impl Workspace {
         at: usize,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let line = h_flex()
+            .w_full()
+            .h(px(32.))
+            .gap_2()
+            .items_center()
+            .text_xs()
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .font_medium()
+                    .child(label),
+            )
+            .child(count.to_string());
+        if count == 0 {
+            return line.px_2().into_any_element();
+        }
         let key = SharedString::from(format!("{id}-toggle"));
         let focus = self.areas.row(&key, at, cx);
         let ring = cx.theme().ring;
-        ListItem::new(key)
+        line.id(key)
+            .test_support()
             .track_focus(&focus)
+            .role(gpui_kit::Role::Button)
+            .aria_label(format!("{label}, {count}"))
+            .aria_expanded(open)
+            .px(px(7.))
             .border_1()
             .border_color(gpui_kit::transparent_black())
             .focus_visible(move |style| style.border_color(ring))
-            .mt_1()
-            .h(px(32.))
-            .px_2p5()
             .rounded(cx.theme().radius)
-            .accessibility_label(format!("{label}, {count}"))
+            .cursor_pointer()
             .on_click(cx.listener(move |this, _, _, cx| {
                 let open = this.section_open(id);
                 *open = !*open;
                 cx.notify();
             }))
             .child(
-                h_flex()
-                    .w_full()
-                    .gap_1p5()
-                    .items_center()
-                    .text_xs()
-                    .text_color(cx.theme().muted_foreground)
-                    .child(div().flex_1().font_medium().child(label))
-                    .child(count.to_string())
-                    .child(
-                        Icon::new(if open {
-                            IconName::ChevronDown
-                        } else {
-                            IconName::ChevronRight
-                        })
-                        .xsmall(),
-                    ),
+                Icon::new(if open {
+                    IconName::ChevronDown
+                } else {
+                    IconName::ChevronRight
+                })
+                .size_3(),
             )
             .into_any_element()
     }
@@ -1154,31 +1098,8 @@ impl Workspace {
         let palette = theme::palette(cx);
         let flags = self.thread_flags(thread);
         let row_id = |part: &str| SharedString::from(format!("{part}-{section}-{}", thread.id));
-        if self.renaming_thread.as_ref() == Some(&thread.id) && !self.renaming_in_header {
-            return h_flex()
-                .h(px(36.))
-                .px_1()
-                .gap_1()
-                .items_center()
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .child(Input::new(&self.rename_input).small().px_2()),
-                )
-                .child(
-                    Button::new(row_id("rename-cancel"))
-                        .ghost()
-                        .xsmall()
-                        .icon(IconName::X)
-                        .accessibility_label("Cancel rename")
-                        .tooltip("Cancel rename")
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.renaming_thread = None;
-                            cx.notify();
-                        })),
-                )
-                .into_any_element();
+        if let Some(rename) = self.render_rename(thread, section, cx) {
+            return rename;
         }
         let key = thread_key(section, &thread.id);
         let hover_key = row_id("row");
@@ -1240,48 +1161,104 @@ impl Workspace {
         let menu_project = project.clone();
         let focus = self.areas.row(&key, at, cx);
         let ring = cx.theme().ring;
-        let row = div().id(row_id("drag")).child(
-            ListItem::new(key)
-                .track_focus(&focus)
-                .border_1()
-                .border_color(gpui_kit::transparent_black())
-                .focus_visible(move |style| style.border_color(ring))
-                .py_2()
-                .px_2p5()
-                .when(kind == RowKind::Folder, |this| this.pl(px(36.)))
-                .rounded(cx.theme().radius)
-                .when_some(draft, |this, color| this.bg(color))
-                .when(steps_back, |this| this.opacity(0.7))
-                .selected(selected)
-                .accessibility_label(label)
-                .on_click(
-                    cx.listener(move |this, _, window, cx| {
-                        this.open_thread(&thread_id, window, cx)
-                    }),
-                )
-                // Hover is tracked in state, not toggled with `group_hover` on
-                // `display`: a child that is hidden in prepaint but shown in paint
-                // was never prepainted, and gpui aborts with "must call prepaint
-                // before paint".
-                .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
-                    if *hovered {
-                        this.hovered_row = Some(hover_key.clone());
-                    } else if this.hovered_row.as_ref() == Some(&hover_key) {
-                        this.hovered_row = None;
+        // The border that shows the focus is part of the padding.
+        let row = div()
+            .id(row_id("drag"))
+            .when(matches!(kind, RowKind::Card | RowKind::Draft), |this| {
+                this.py_0p5()
+            })
+            .child(
+                h_flex()
+                    .id(key)
+                    .test_support()
+                    .track_focus(&focus)
+                    .role(gpui_kit::Role::Button)
+                    .aria_label(label)
+                    .border_1()
+                    .border_color(if selected && !cx.theme().is_dark() {
+                        cx.theme().sidebar_border.opacity(0.7)
                     } else {
-                        return;
-                    }
-                    cx.notify();
-                }))
-                .child(body)
-                .context_menu(move |menu, window, cx| match kind {
-                    RowKind::Draft => {
-                        Self::draft_menu(menu, &menu_owner, &menu_id, &menu_project, flags)
-                    }
-                    _ => Self::thread_menu(menu, &menu_owner, &menu_id, flags, false, window, cx),
-                }),
-        );
+                        gpui_kit::transparent_black()
+                    })
+                    .focus_visible(move |style| style.border_color(ring))
+                    .cursor_pointer()
+                    .py(px(7.))
+                    .px(px(9.))
+                    .when(kind == RowKind::Folder, |this| this.pl(px(35.)))
+                    .rounded(cx.theme().radius)
+                    .map(|this| match (selected, draft) {
+                        (true, _) => this.bg(palette.row_active),
+                        (false, Some(color)) => this.bg(color),
+                        (false, None) => this.hover(|style| style.bg(palette.row_hover)),
+                    })
+                    .when(steps_back, |this| this.opacity(0.7))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.open_thread(&thread_id, window, cx)
+                    }))
+                    // Hover is tracked in state, not toggled with `group_hover` on
+                    // `display`: a child that is hidden in prepaint but shown in paint
+                    // was never prepainted, and gpui aborts with "must call prepaint
+                    // before paint".
+                    .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
+                        if *hovered {
+                            this.hovered_row = Some(hover_key.clone());
+                        } else if this.hovered_row.as_ref() == Some(&hover_key) {
+                            this.hovered_row = None;
+                        } else {
+                            return;
+                        }
+                        cx.notify();
+                    }))
+                    .child(body)
+                    .context_menu(move |menu, window, cx| match kind {
+                        RowKind::Draft => {
+                            Self::draft_menu(menu, &menu_owner, &menu_id, &menu_project, flags)
+                        }
+                        _ => {
+                            Self::thread_menu(menu, &menu_owner, &menu_id, flags, false, window, cx)
+                        }
+                    }),
+            );
         self.draggable_row(row, thread, cx).into_any_element()
+    }
+
+    /// The box for a new title, in the place of the row that is renamed.
+    pub(super) fn render_rename(
+        &self,
+        thread: &Thread,
+        section: &str,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        if self.renaming_thread.as_ref() != Some(&thread.id) || self.renaming_in_header {
+            return None;
+        }
+        let cancel = SharedString::from(format!("rename-cancel-{section}-{}", thread.id));
+        Some(
+            h_flex()
+                .h(px(36.))
+                .px_1()
+                .gap_1()
+                .items_center()
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .child(Input::new(&self.rename_input).small().px_2()),
+                )
+                .child(
+                    Button::new(cancel)
+                        .ghost()
+                        .xsmall()
+                        .icon(IconName::X)
+                        .accessibility_label("Cancel rename")
+                        .tooltip("Cancel rename")
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.renaming_thread = None;
+                            cx.notify();
+                        })),
+                )
+                .into_any_element(),
+        )
     }
 
     /// Snooze and settle, in place of a hovered row's status.
@@ -1365,6 +1342,8 @@ impl Workspace {
                     button("settle", settle_icon, settle_label)
                         .when(kind == RowKind::Card && !flags.settled, |this| {
                             this.label(settle_label)
+                                .text_color(cx.theme().muted_foreground)
+                                .mr(px(-2.))
                         })
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.settle_thread(&settle_id, !flags.settled, cx)
@@ -1448,6 +1427,7 @@ impl Workspace {
         let path = project.root_path.clone();
         let (rm_owner, rm_project) = (owner.clone(), project.clone());
         let (link_owner, link_id) = (owner.clone(), project.id.clone());
+        let (import_folders_owner, import_folders_id) = (owner.clone(), project.id.clone());
         let (defaults_owner, defaults_project) = (owner.clone(), project.clone());
         let (publish_owner, publish_root) = (owner.clone(), project.root_path.clone());
         let menu = menu
@@ -1498,7 +1478,16 @@ impl Workspace {
                 move |_, window, cx| {
                     let _ = link_owner.update(cx, |this, cx| this.link_repo(&link_id, window, cx));
                 },
-            ));
+            ))
+            .item(
+                context_menu::command("Add folders from .code-workspace…").on_click(
+                    move |_, window, cx| {
+                        let _ = import_folders_owner.update(cx, |this, cx| {
+                            this.import_code_workspace(&import_folders_id, window, cx)
+                        });
+                    },
+                ),
+            );
         let menu = repos.iter().fold(menu, |menu, repo| {
             let (owner, project_id, repo) = (owner.clone(), project.id.clone(), repo.clone());
             menu.item(
@@ -1711,6 +1700,20 @@ impl Workspace {
                 },
             ),
         );
+        let unread = owner
+            .upgrade()
+            .and_then(|owner| owner.read(cx).unread(thread_id));
+        let (read_owner, read_id) = (owner.clone(), thread_id.clone());
+        let menu = menu.when_some(unread, |menu, unread| {
+            let label = if unread {
+                "Mark as read"
+            } else {
+                "Mark unread"
+            };
+            menu.item(context_menu::command(label).on_click(move |_, _, cx| {
+                let _ = read_owner.update(cx, |this, cx| this.toggle_read(&read_id, cx));
+            }))
+        });
         let menu = if approval && !snoozed {
             menu.item(context_menu::command("Snooze thread").disabled(true))
         } else {
@@ -2216,9 +2219,9 @@ mod tests {
 
                 view.open_thread(&second.id, window, cx);
                 view.visited_before = vec![first.id.clone(), second.id.clone(), doomed.id.clone()];
-                view.project_scope = Some(gone.id.clone());
+                view.set_project_scope(vec![gone.id.clone()], cx);
                 view.remove_project(gone.id.clone(), window, cx);
-                assert_eq!(view.project_scope, None);
+                assert!(view.scoped_projects().is_empty());
                 view.visit_history(true, window, cx);
                 assert_eq!(view.open.as_ref().unwrap().thread.id, first.id);
             });

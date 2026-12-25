@@ -190,10 +190,14 @@ impl Workspace {
                 .child("Nothing in this chat yet.")
                 .into_any_element()
         } else {
+            let hidden =
+                perihelion_engine::hidden_items(&split.items, self.settings.tool_calls, running);
             let rows = split
                 .items
                 .iter()
-                .filter_map(|item| split_row(item, running, self.settings.streaming_mode, cx));
+                .zip(hidden)
+                .filter(|(_, hidden)| !hidden)
+                .filter_map(|(item, _)| split_row(item, running, self.settings.streaming_mode, cx));
             div()
                 .id("split-scroll")
                 .flex_1()

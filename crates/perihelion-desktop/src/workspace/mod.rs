@@ -21,7 +21,6 @@ use gpui_kit::component::{
     diff::DiffMode,
     h_flex,
     input::{Input, InputEvent, InputState, Textarea, TextareaState},
-    list::ListItem,
     menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenu, PopupMenuItem},
     popover::Popover,
     resizable::{ResizableState, h_resizable, resizable_panel, v_resizable},
@@ -152,10 +151,12 @@ pub fn init(cx: &mut App) {
 pub fn init_with_settings(settings: &AppSettings, cx: &mut App) {
     crate::command_palette::init(cx);
     thread_find::init(cx);
+    crate::motion::init(cx);
     render::permission_menu::init(cx);
     clone_jobs::init(cx);
     usage_page::init(cx);
     crate::review_view::init(cx);
+    app_menu::init(cx);
     cx.bind_keys([KeyBinding::new(
         crate::keybindings::quit_key(),
         QuitApp,
@@ -517,7 +518,7 @@ pub struct Workspace {
     /// Additional unsent drafts. Never dispatch these automatically.
     spare_drafts: HashMap<ThreadId, std::collections::VecDeque<ComposerDraft>>,
     file_explorer: Option<(Entity<FileExplorerView>, Subscription)>,
-    sidebar_filter: Entity<InputState>,
+    sidebar_search: sidebar_search::SidebarSearch,
     sidebar_open: bool,
     /// The width it was last seen with.
     sidebar_width: Pixels,
@@ -525,8 +526,8 @@ pub struct Workspace {
     columns_shown: (bool, bool),
     /// The pointer went down on its edge and is still down.
     sidebar_drag: bool,
-    /// The one project whose chats the sidebar lists; `None` lists them all.
-    project_scope: Option<ProjectId>,
+    /// The projects whose chats the sidebar lists.
+    project_filter: project_filter::ProjectFilter,
     /// Projects whose thread list is folded in the sidebar.
     collapsed_projects: HashSet<ProjectId>,
     /// Folders that list all their chats, not only the first few.
@@ -549,8 +550,6 @@ pub struct Workspace {
     visited_after: Vec<ThreadId>,
     recent: recent_threads::RecentThreads,
     swipe: history_swipe::SwipeState,
-    /// Lower-cased text of `sidebar_filter`.
-    sidebar_query: String,
     selected_model: Option<String>,
     selected_options: HashMap<String, String>,
     /// Composer picks per thread, restored when the thread is reopened.
@@ -619,6 +618,8 @@ pub struct Workspace {
     /// Picks a session refused or does not report, by live session key: the
     /// next message waits for them, see `turn/picks.rs`.
     unconfirmed: HashMap<String, Vec<(String, String)>>,
+    /// Those of `preparing` whose files are being put back.
+    rewinding: HashSet<ThreadId>,
     awake: perihelion_engine::KeepAwake,
     /// Chats whose checks the ship and CI watches are waiting for.
     ship_waiting: HashSet<ThreadId>,
@@ -651,6 +652,7 @@ pub struct Workspace {
     areas: focus::Areas,
     /// The window's title as last set.
     window_title: String,
+    voice: announcer::Voice,
     /// The preview of the sidebar chat being dragged, while it lasts.
     dragged_row: Option<WeakEntity<drag::DraggedThread>>,
     attachment_previews: composer_attachments::DraftAttachmentPreviews,
@@ -686,12 +688,15 @@ pub struct Workspace {
     interrupted: HashMap<ThreadId, perihelion_engine::InterruptedTurn>,
     /// Projects whose unapproved scripts card was put off for this session.
     scripts_put_off: HashSet<ProjectId>,
+    scripts_read: scripts::ScriptsRead,
     /// New worktree threads whose setup script waits for the user to allow it.
     setup_waiting: HashSet<ThreadId>,
     /// The open picker of an agent's earlier sessions.
     importer: Option<import::ImportPicker>,
     /// Threads whose latest turn finished while another was on screen.
     unseen: HashSet<ThreadId>,
+    /// `unseen` as last written.
+    unseen_saved: HashSet<ThreadId>,
     /// A follow-up typed while the agent was busy, sent when its turn ends.
     queue: queue::FollowUpQueue,
     /// The sidebar thread whose title is being edited in place.
@@ -761,6 +766,7 @@ mod agent_browser;
 mod agent_commands;
 mod agent_images;
 mod agent_requests;
+mod announcer;
 mod archive;
 mod at_mentions;
 mod background;
@@ -773,6 +779,7 @@ mod ci;
 mod clone_jobs;
 mod close_guard;
 mod code_block;
+mod code_workspace;
 mod compare;
 mod composer_attachments;
 mod composer_limits;
@@ -786,6 +793,7 @@ mod dictation;
 mod discover;
 mod drafts;
 mod drag;
+mod edit_from_here;
 mod file_links;
 mod file_tabs;
 mod focus;
@@ -807,6 +815,7 @@ mod linked;
 mod markers;
 mod mentions;
 pub(crate) use mentions::rank_paths_by_words;
+mod app_menu;
 mod merged;
 mod missing_folder;
 mod move_project;
@@ -816,12 +825,20 @@ mod needs_you;
 mod next_prompt;
 mod onward;
 pub(crate) mod open_in;
+mod opened_pages;
 mod panels;
 mod plan;
 mod proactive;
+pub(crate) use app_menu::{
+    About, BringAllToFront, CheckForUpdates, Hide, HideOthers, ShowAll, ToggleFullScreen,
+};
+pub use opened_pages::{
+    opened_page, opening_failed, opening_window, show_opened_page, take_opened_pages,
+};
 mod processes;
 mod project_actions;
 mod project_defaults;
+mod project_filter;
 mod project_icon;
 mod project_overrides;
 mod prompt_history;
@@ -834,6 +851,7 @@ pub(crate) use recent_threads::{RecentThreadNext, RecentThreadPrevious};
 mod cleanup_preview;
 mod key_actions;
 pub(crate) use key_actions::*;
+mod read_state;
 mod references;
 mod render;
 mod reply;
@@ -857,6 +875,7 @@ mod side_actions;
 mod side_chat;
 mod sidebar;
 mod sidebar_edge;
+mod sidebar_search;
 mod snooze;
 mod spec;
 mod split;
@@ -943,6 +962,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> Self {
         let stash = stash::StashState::load(&engine);
+        let unseen = read_state::saved_unseen(&engine);
         let composer = cx.new(|cx| {
             TextareaState::new(window, cx)
                 .auto_grow(1, 8)
@@ -956,7 +976,6 @@ impl Workspace {
         let memory_filter = cx.new(|cx| InputState::new(window, cx).placeholder("Filter memories"));
         let find_input = cx.new(|cx| InputState::new(window, cx).placeholder("Find in thread"));
         let model_search = cx.new(|cx| InputState::new(window, cx).placeholder("Search models…"));
-        let sidebar_filter = cx.new(|cx| InputState::new(window, cx).placeholder("Search"));
         let rename_input = cx.new(|cx| InputState::new(window, cx).placeholder("Thread name"));
         let branch_input = cx.new(|cx| InputState::new(window, cx).placeholder("New branch name"));
         let delegate_input = cx.new(|cx| {
@@ -1128,17 +1147,9 @@ impl Workspace {
                     _ => {}
                 },
             ),
-            cx.subscribe_in(
-                &sidebar_filter,
-                window,
-                |this, state, event: &InputEvent, _, cx| {
-                    if matches!(event, InputEvent::Change) {
-                        this.sidebar_query = state.read(cx).value().trim().to_lowercase();
-                        cx.notify();
-                    }
-                },
-            ),
         ];
+        let project_filter = project_filter::ProjectFilter::new(&engine, window, cx);
+        let sidebar_search = sidebar_search::SidebarSearch::new(&engine, window, cx);
         let agents = engine.workspace_agents();
         let composer_scopes = composer_scopes(&engine, &agents);
         let agent_ix = default_agent_ix(&settings, &agents, &[]);
@@ -1216,12 +1227,12 @@ impl Workspace {
             _persist_draft: gpui_kit::Task::ready(()),
             spare_drafts: HashMap::new(),
             file_explorer: None,
-            sidebar_filter,
+            sidebar_search,
             sidebar_open: sidebar.open,
             sidebar_width: px(sidebar.width),
             columns_shown: (sidebar.open, false),
             sidebar_drag: false,
-            project_scope: None,
+            project_filter,
             collapsed_projects,
             whole_folders: HashSet::new(),
             archived: Vec::new(),
@@ -1236,7 +1247,6 @@ impl Workspace {
             visited_after: Vec::new(),
             recent: Default::default(),
             swipe: Default::default(),
-            sidebar_query: String::new(),
             selected_model: settings.default_model_id.clone(),
             selected_options: HashMap::new(),
             thread_models: HashMap::new(),
@@ -1278,6 +1288,7 @@ impl Workspace {
             preparing: HashSet::new(),
             late_picks: HashMap::new(),
             unconfirmed: HashMap::new(),
+            rewinding: HashSet::new(),
             awake: Default::default(),
             ship_waiting: HashSet::new(),
             ci_waiting: HashSet::new(),
@@ -1295,6 +1306,7 @@ impl Workspace {
             attachment_origins: Default::default(),
             areas: focus::Areas::new(cx),
             window_title: String::new(),
+            voice: Default::default(),
             dragged_row: None,
             attachment_previews: Default::default(),
             attached_references: Vec::new(),
@@ -1319,9 +1331,11 @@ impl Workspace {
             resumes: HashMap::new(),
             interrupted: HashMap::new(),
             scripts_put_off: HashSet::new(),
+            scripts_read: Default::default(),
             setup_waiting: HashSet::new(),
             importer: None,
-            unseen: HashSet::new(),
+            unseen_saved: unseen.clone(),
+            unseen,
             queue: queue::FollowUpQueue::default(),
             renaming_thread: None,
             regenerating_titles: HashSet::new(),
@@ -1444,6 +1458,7 @@ impl Workspace {
                 self.projects.sort_by_key(|entry| !entry.meta.pinned);
                 self.reload_row_details();
                 self.reload_thread_repos();
+                self.refresh_sidebar_search();
                 if self.page() == Panel::Board {
                     self.refresh_board_failures();
                 }
@@ -1654,7 +1669,8 @@ impl Workspace {
         self.load_spare_drafts(&view.thread.id, &view.items);
         self.revision += 1;
         let previous = self.open.as_ref().map(|open| &open.thread.id);
-        if previous != Some(thread_id) {
+        let moved = previous != Some(thread_id);
+        if moved {
             self.opened_draft = draft.label().or_else(|| self.draft_beside(&view.thread.id));
         }
         if let Some(previous) = previous
@@ -1676,7 +1692,7 @@ impl Workspace {
             items: view.items,
             linked_repos: Default::default(),
             runs: view.runs,
-            transcript: transcript::Index::default(),
+            transcript: transcript::Index::new(self.settings.tool_calls),
             sessions: view.sessions,
             changes: Vec::new(),
             branches: Vec::new(),
@@ -1700,9 +1716,12 @@ impl Workspace {
             repository: None,
             linked_repositories: false,
         });
+        if moved {
+            self.widen_project_scope(cx);
+        }
         self.reload_thread_repos();
         self.show_chat_modes();
-        self.restore_view_position();
+        self.restore_view_position(other_chat);
         if !skip_project_model_probe {
             self.ensure_model_list(cx);
         }
@@ -1733,6 +1752,7 @@ impl Workspace {
             }
         }
         self.ensure_surface(window, cx);
+        self.right.note(thread_id);
         self.sync_browser(cx);
         self.apply_composer_draft(draft, true, window, cx);
         self.refresh_side_data(cx);
@@ -1845,6 +1865,7 @@ impl Workspace {
                         this.notice = notice;
                     }
                 }
+                this.offer_pull_requests(cx);
                 cx.notify();
             });
         })

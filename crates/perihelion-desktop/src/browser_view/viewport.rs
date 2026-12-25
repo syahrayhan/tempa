@@ -32,7 +32,7 @@ impl BrowserView {
             None => {
                 // The size the page has now, so showing the toolbar moves nothing.
                 let (width, height) = self.area.get();
-                let zoom = f32::from(self.zoom) / 100.;
+                let zoom = self.layout_zoom();
                 let side = |length: f32, fallback: u16| {
                     Some((length / zoom) as u16)
                         .filter(|&side| side > 0)
@@ -52,11 +52,19 @@ impl BrowserView {
     /// The page zoom the native view needs, which shrinks with a viewport
     /// larger than the pane.
     pub(super) fn page_zoom(&self) -> f64 {
-        let zoom = f32::from(self.zoom) / 100.;
         match self.layout_size() {
-            Some(device) => f64::from(fit_viewport(self.available(), device, zoom).2),
-            None => f64::from(zoom),
+            Some(device) => {
+                let fitted = fit_viewport(self.available(), device, self.layout_zoom()).2;
+                f64::from(fitted * crate::zoom::factor())
+            }
+            None => f64::from(self.zoom) / 100.,
         }
+    }
+
+    /// The page's zoom in the window's own points, which the window's zoom enlarges. So a
+    /// sized page is laid out at its size whatever that is.
+    fn layout_zoom(&self) -> f32 {
+        f32::from(self.zoom) / 100. / crate::zoom::factor()
     }
 
     fn available(&self) -> (f32, f32) {
@@ -88,8 +96,7 @@ impl BrowserView {
         let frame = div().child(page);
         let frame = match self.layout_size() {
             Some(device) => {
-                let zoom = f32::from(self.zoom) / 100.;
-                let (width, height, _) = fit_viewport(self.available(), device, zoom);
+                let (width, height, _) = fit_viewport(self.available(), device, self.layout_zoom());
                 frame.w(px(width)).h(px(height))
             }
             None => frame.size_full(),
@@ -260,5 +267,37 @@ mod tests {
             assert_eq!(view.read(app).viewport, BrowserViewport::Fill);
         })
         .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn a_sized_page_keeps_its_size_when_the_window_is_zoomed(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let window = cx.open_window(size(px(700.), px(500.)), |window, app| {
+            let view = app.new(|cx| BrowserView::new(window, cx));
+            Root::new(view, window, app)
+        });
+        let view = window
+            .update(cx, |root, _, _| {
+                root.view().clone().downcast::<BrowserView>().unwrap()
+            })
+            .unwrap();
+        view.update(cx, |view, cx| {
+            view.area.set((1000., 1000.));
+            view.viewport = BrowserViewport::preset("iphone-12-pro").unwrap();
+            for factor in [1., 1.2, 1. / 1.2] {
+                crate::zoom::set_factor(factor);
+                // What the native view lays out: its frame in screen points over its page zoom.
+                let device = view.layout_size().unwrap();
+                let (width, ..) = fit_viewport(view.available(), device, view.layout_zoom());
+                let css = f64::from(width * factor) / view.page_zoom();
+                assert!((css - 390.).abs() < 0.5, "{css} at {factor}");
+            }
+            // The toolbar starts at the size the filled page has.
+            crate::zoom::set_factor(1.2);
+            view.viewport = BrowserViewport::Fill;
+            view.toggle_device_toolbar(cx);
+            assert_eq!(view.viewport.size(), Some((1200, 1200)));
+            crate::zoom::set_factor(1.);
+        });
     }
 }

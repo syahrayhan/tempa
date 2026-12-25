@@ -449,6 +449,10 @@ impl Workspace {
         // by the time it starts, so the folder travels with the request.
         self.preparing.insert(thread_id.clone());
         self.late_picks.remove(&key);
+        // Sending in the open chat reads it, as in T3 Code.
+        if self.open.as_ref().is_some_and(|o| o.thread.id == thread_id) {
+            self.unseen.remove(&thread_id);
+        }
         if restore {
             self.watch_submodules(cx);
         }
@@ -640,6 +644,7 @@ impl Workspace {
                     }
                     Err(error) => {
                         let reason = error.to_string();
+                        this.ask_about_scripts_again(&thread_id, &error, cx);
                         this.fail("Couldn't start the turn", error);
                         // Offer another folder when the worktree stays gone.
                         if restore && !retry_folder.is_dir() {
@@ -916,6 +921,7 @@ impl Workspace {
             open.thread.status = ThreadStatus::Running;
             open.keep_reader_in_turn(&self.transcript_scroll);
         }
+        self.right.note(&plan.thread_id);
         self.reload_projects();
         match gate {
             PromptGate::Tell(said) if started => self.notice = Some(said.into()),
@@ -1474,6 +1480,8 @@ impl Workspace {
             .map(|thread| thread.title.as_str())
             .unwrap_or(UNTITLED);
         let body = format!("{title} {what}");
+        let foreground = crate::notifications::app_in_foreground(cx);
+        crate::dock_badge::add(thread_id, foreground, cx);
         crate::notifications::post(cx, &self.engine, &self.settings, &body);
     }
 

@@ -76,7 +76,6 @@ fn preview<T: Copy>(chats: Vec<T>, count: usize, is_open: impl Fn(T) -> bool) ->
 impl Workspace {
     /// The active chats below their projects' folders.
     pub(super) fn folder_entries<'a>(&'a self, list: &mut Vec<Entry<'a>>, active: &[Listed<'a>]) {
-        let searching = !self.sidebar_query.is_empty();
         let keys: Vec<ProjectKey> = self
             .projects
             .iter()
@@ -93,6 +92,7 @@ impl Workspace {
             })
             .collect();
         let open = self.open.as_ref().map(|open| &open.thread.id);
+        let scope = self.scoped_projects();
         for ix in project_order(&keys, self.settings.project_order) {
             let entry = &self.projects[ix];
             let id = &entry.project.id;
@@ -101,17 +101,17 @@ impl Workspace {
                 .copied()
                 .filter(|(_, project)| project.id == *id)
                 .collect();
-            let hidden = self.project_scope.as_ref().is_some_and(|scope| scope != id);
+            let hidden = !scope.is_empty() && !scope.iter().any(|scoped| scoped.project.id == *id);
             // An archived project keeps a folder only for its active chats.
-            if hidden || ((searching || entry.meta.archived) && chats.is_empty()) {
+            if hidden || (entry.meta.archived && chats.is_empty()) {
                 continue;
             }
-            let collapsed = !searching && self.collapsed_projects.contains(id);
+            let collapsed = self.collapsed_projects.contains(id);
             let count = if collapsed { 0 } else { PREVIEW };
-            let whole = searching || (!collapsed && self.whole_folders.contains(id));
+            let whole = !collapsed && self.whole_folders.contains(id);
             let (first, rest) =
                 preview(chats.clone(), count, |(thread, _)| Some(&thread.id) == open);
-            let can_shrink = whole && !searching && !rest.is_empty();
+            let can_shrink = whole && !rest.is_empty();
             let (shown, hidden) = if whole {
                 (chats, Vec::new())
             } else {
@@ -216,8 +216,8 @@ impl Workspace {
                 crate::motion::Row::new(
                     h_flex(),
                     key,
-                    cx.theme().list_hover.opacity(0.),
-                    cx.theme().list_hover,
+                    theme::palette(cx).row_hover.opacity(0.),
+                    theme::palette(cx).row_hover,
                 )
                 .track_focus(&focus)
                 .border_1()
@@ -225,7 +225,7 @@ impl Workspace {
                 .focus_visible(move |style| style.border_color(ring))
                 .w_full()
                 .h(px(32.))
-                .px_2p5()
+                .px(px(9.))
                 .gap_2p5()
                 .items_center()
                 .rounded(cx.theme().radius)
@@ -273,15 +273,17 @@ impl Workspace {
                 .child(
                     h_flex()
                         .flex_none()
-                        .min_w(px(16.))
                         .justify_end()
                         .text_xs()
                         .text_color(muted)
-                        .when(held, |this| this.invisible())
-                        .group_hover(group.clone(), |this| this.invisible())
-                        .when(collapsed && hidden > 0, |this| {
-                            this.child(hidden.to_string())
-                        }),
+                        .map(|this| match (collapsed && hidden > 0, held) {
+                            (true, _) => this.child(hidden.to_string()),
+                            (false, true) => this,
+                            // Without a count it also gives back its gap.
+                            (false, false) => this.ml(px(-10.)),
+                        })
+                        .when(held, |this| this.invisible().min_w(px(16.)))
+                        .group_hover(group.clone(), |this| this.invisible().min_w(px(16.)).ml_0()),
                 )
                 .child(
                     Icon::new(if collapsed {
