@@ -681,3 +681,43 @@ fn a_chat_no_agent_worked_in_takes_the_task_s_agent(cx: &mut gpui_kit::TestAppCo
         last_run(ws, &id).is_some_and(|run| run.turn.is_some())
     });
 }
+
+#[gpui_kit::test]
+fn a_run_waits_for_what_was_sent_while_its_chat_was_made_ready(cx: &mut gpui_kit::TestAppContext) {
+    let fake = Fake::new(cx);
+    fake.send(cx, TurnMessage::Typed("hello".into()));
+    fake.wait(cx, |ws| fake.prompts().len() == 1 && fake.idle(ws));
+    let id = fake_task(&fake, cx, |task| {
+        bound_to(&fake)(task);
+        task.destination = tempa_engine::TaskDestination::FreshSession;
+    });
+    fake.act(cx, |ws, w, cx| {
+        ws.thread_models.remove(&fake.thread);
+        let due = ws
+            .engine
+            .run_scheduled_task_now(&id, &tempa_engine::local_now())
+            .unwrap()
+            .unwrap();
+        ws.send_task_run(due, w, cx);
+        // A message of the person's own, on its way.
+        ws.preparing.insert(fake.thread.clone());
+    });
+    fake.wait(cx, |ws| {
+        last_run(ws, &id).is_some_and(|run| run.state == tempa_engine::RunState::Queued)
+    });
+    fake.act(cx, |ws, _, _| {
+        assert!(ws.live.contains_key(&fake.key), "its agent was shut down");
+    });
+    // Sent once the chat is free, to a session that was told nothing.
+    fake.act(cx, |ws, w, cx| {
+        ws.preparing.remove(&fake.thread);
+        let due = ws
+            .engine
+            .tick_scheduled_tasks(&tempa_engine::local_now())
+            .unwrap();
+        ws.send_task_run(due.into_iter().next().unwrap(), w, cx);
+    });
+    fake.wait(cx, |ws| fake.prompts().len() == 2 && fake.idle(ws));
+    let sent = fake.prompts().remove(1);
+    assert!(!sent.contains("hello"), "{sent}");
+}

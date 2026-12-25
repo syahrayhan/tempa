@@ -274,7 +274,21 @@ impl Workspace {
     ) {
         let task = &dispatch.task;
         let thread = run.thread.id;
+        // The person may have sent something while the chat was made ready.
+        if task.destination != TaskDestination::NewThread
+            && (self.thread_busy(&thread) || self.queue.has(&thread))
+        {
+            let result = self.engine.requeue_task_run(&dispatch);
+            self.log_task_error(result);
+            self.redraw_task_page(cx);
+            return;
+        }
         if task.destination == TaskDestination::FreshSession {
+            // Only now: nothing else can be sent to the chat before the run.
+            if let Err(error) = self.engine.start_fresh_context(&thread) {
+                self.task_run_failed(&dispatch, &error.to_string(), cx);
+                return;
+            }
             // The process still remembers the last run.
             self.live.retain(|_, live| {
                 let keep = live.thread_id != thread;

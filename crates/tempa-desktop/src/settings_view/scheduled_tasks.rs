@@ -9,7 +9,7 @@ use gpui_kit::component::{
 use gpui_kit::{Entity, WeakEntity};
 use tempa_core::{ThreadId, ThreadStatus, TimestampMs, now_ms};
 use tempa_engine::{
-    RunState, RuntimeMode, Schedule, ScheduledTask, TaskAgent, TaskDelivery, TaskDestination,
+    RuntimeMode, Schedule, ScheduledTask, TaskAgent, TaskDelivery, TaskDestination, TaskRun,
     TaskWorkspace, WEEKDAY_NAMES, clock_time, local_now, local_time_text, parse_snooze_until,
     relative_due, time_zone_name,
 };
@@ -74,13 +74,24 @@ fn status_line(task: &ScheduledTask, now: TimestampMs) -> String {
     format!("{} · {next}", task.schedule.label())
 }
 
-fn badge(task: &ScheduledTask) -> &'static str {
-    // A skip noted while a run is open must not stand for it.
+/// The run the row speaks for. A skip noted while a run is open must not
+/// stand for it.
+fn shown(task: &ScheduledTask) -> Option<&TaskRun> {
     task.runs
         .iter()
         .find(|run| run.state.is_open())
         .or_else(|| task.runs.first())
-        .map_or("Never run", |run| run.state.label())
+}
+
+fn badge(task: &ScheduledTask) -> &'static str {
+    shown(task).map_or("Never run", |run| run.state.label())
+}
+
+/// Why the task is paused, or why its run failed, was skipped or waits.
+fn reason(task: &ScheduledTask) -> Option<String> {
+    task.pause_reason
+        .clone()
+        .or_else(|| shown(task)?.error.clone())
 }
 
 impl SettingsView {
@@ -225,12 +236,7 @@ impl SettingsView {
         let muted = look.muted;
         let danger = cx.theme().danger;
         let id = task.id.clone();
-        let error = task.pause_reason.clone().or_else(|| {
-            task.runs
-                .first()
-                .filter(|run| run.state == RunState::Failed)
-                .and_then(|run| run.error.clone())
-        });
+        let error = reason(&task);
         let toggled = task.clone();
         let view = cx.weak_entity();
         let menu_task = task.clone();
@@ -1149,6 +1155,7 @@ mod tests {
     use super::*;
     use gpui_kit::component::Root;
     use gpui_kit::{AppContext as _, TestAppContext, size, test::TestWindowExt as _};
+    use tempa_engine::RunState;
 
     #[test]
     fn a_row_says_its_schedule_state_and_last_result() {
@@ -1257,5 +1264,26 @@ mod tests {
         step(&|window, app| window.click("task-save", app));
         let task = engine.scheduled_task("workflow-old").unwrap().unwrap();
         assert!(task.enabled && task.pause_reason.is_none());
+    }
+
+    #[test]
+    fn a_row_says_why_its_time_was_skipped() {
+        let skipped = TaskRun {
+            id: "run".into(),
+            started_at: 0,
+            state: RunState::Skipped,
+            manual: false,
+            thread_id: None,
+            error: Some("Skipped: five scheduled runs were already open.".into()),
+            sent_at: None,
+            owner: None,
+            turn: None,
+            slot: None,
+        };
+        let task = ScheduledTask {
+            runs: vec![skipped.clone()],
+            ..ScheduledTask::default()
+        };
+        assert_eq!(reason(&task), skipped.error);
     }
 }

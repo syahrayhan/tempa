@@ -340,7 +340,7 @@ impl Engine {
             if edited.thread_id.is_none() && edited.destination == stored.destination {
                 edited.thread_id = stored.thread_id.clone();
             }
-            if !edited.enabled {
+            if stored.enabled && !edited.enabled {
                 drop_unsent(&mut edited);
             }
             // A run claimed for what the task was must not go as what it was.
@@ -352,6 +352,7 @@ impl Engine {
                     t.workspace.clone(),
                     t.runtime_mode,
                     t.destination,
+                    t.thread_id.clone(),
                 )
             };
             let before = goes(stored);
@@ -446,10 +447,11 @@ impl Engine {
     }
 }
 
-/// A pause or edit that turns a task off drops the runs not sent yet.
+/// A pause or edit that turns a task off drops the runs not sent yet. A run by
+/// hand keeps waiting for its chat, but one stuck on its way ends too.
 pub(crate) fn drop_unsent(task: &mut ScheduledTask) {
     for run in &mut task.runs {
-        if matches!(run.state, RunState::Queued | RunState::Starting) && !run.manual {
+        if run.state == RunState::Starting || (run.state == RunState::Queued && !run.manual) {
             run.state = RunState::Failed;
             run.error = Some(PAUSED_BEFORE_SENT.into());
         }

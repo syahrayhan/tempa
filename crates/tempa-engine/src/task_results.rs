@@ -186,9 +186,7 @@ mod tests {
         let thread = f.engine.prepare_task_run(&dispatch).unwrap().thread.id;
         let agent = f.engine.agents().into_iter().find(|a| a.offline).unwrap();
         let plan = f.engine.begin_turn(&thread, &agent, "go", false).unwrap();
-        f.engine
-            .task_run_sent(&dispatch, plan.run.ordinal, now_ms())
-            .unwrap();
+        f.engine.record_task_turn(&dispatch, &plan).unwrap();
         (saved, thread, plan.run.id)
     }
 

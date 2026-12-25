@@ -417,7 +417,6 @@ impl Store {
         })
     }
 
-    /// The run with the highest ordinal in a thread, if any.
     /// Every chat's status, with how its newest turn stands.
     pub fn thread_states(&self) -> Result<Vec<(ThreadId, ThreadStatus, Option<RunStatus>)>> {
         self.with_conn(|conn| {
@@ -439,6 +438,7 @@ impl Store {
         })
     }
 
+    /// The run with the highest ordinal in a thread, if any.
     pub fn latest_run(&self, thread_id: &ThreadId) -> Result<Option<Run>> {
         self.with_conn(|conn| {
             Ok(conn

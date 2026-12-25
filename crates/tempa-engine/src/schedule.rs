@@ -26,6 +26,8 @@ pub const MIN_TASK_INTERVAL_MINUTES: u32 = 1;
 /// How late a run at a set time of day may still start, as T3's
 /// `MISSED_FIXED_TIME_GRACE_MS`.
 const MISSED_GRACE_MS: i64 = 10 * 60_000;
+/// The widest gap between two time zones, from UTC-12 to UTC+14.
+const MAX_ZONE_SHIFT_MS: i64 = 26 * 60 * 60_000;
 
 /// When a scheduled task runs. Times of day are in the computer's time zone;
 /// a one-time run is an instant.
@@ -198,24 +200,44 @@ impl Schedule {
             .filter(|slot| *slot <= millis(now))
     }
 
-    /// Whether `slot` is later than any this schedule could have set by `now`:
-    /// the clock was ahead when it was set.
-    pub fn too_far(&self, slot: TimestampMs, now: &ZonedDateTime) -> bool {
-        !matches!(self, Self::Once { .. })
-            && self.next_run(now, None).is_some_and(|next| slot > next)
+    /// Where `slot` belongs when it is later than any this schedule could have
+    /// set by `now`: the clock was ahead when it was set. `last` is the slot of
+    /// the newest run. A time of day does not run again on the local date of
+    /// that one, after a clock that stepped back or a changed time zone, unless
+    /// it lies too far ahead for either to explain.
+    pub fn brought_back(
+        &self,
+        slot: TimestampMs,
+        last: Option<TimestampMs>,
+        now: &ZonedDateTime,
+    ) -> Option<TimestampMs> {
+        let from = match self {
+            Self::Once { .. } => return None,
+            Self::Every { .. } => None,
+            Self::At { .. } => last
+                .filter(|last| last.saturating_sub(millis(now)) <= MAX_ZONE_SHIFT_MS)
+                .and_then(|last| {
+                    let day = zoned(last, now)?.date().tomorrow().ok()?;
+                    let midnight = day.at(0, 0, 0, 0);
+                    let midnight = midnight.to_zoned_datetime(now.time_zone().clone()).ok()?;
+                    zoned(millis(&midnight) - 1, now)
+                })
+                .filter(|end| millis(end) > millis(now)),
+        };
+        let next = self.next_run(from.as_ref().unwrap_or(now), None)?;
+        (slot > next).then_some(next)
     }
 
     /// Where a time-of-day slot saved in another time zone belongs in the zone
     /// of `now`: the scheduled time nearest to it, when that is still to come.
     pub fn rezoned(&self, slot: TimestampMs, now: &ZonedDateTime) -> Option<TimestampMs> {
         const HALF_DAY: i64 = 12 * 60 * 60_000;
-        // The widest gap between two zones, from UTC-12 to UTC+14.
-        const MAX_SHIFT: i64 = 26 * 60 * 60_000;
         if !matches!(self, Self::At { .. }) {
             return None;
         }
         let nearest = self.next_run(&zoned(slot - HALF_DAY, now)?, None)?;
-        (nearest != slot && nearest > millis(now) && nearest - slot <= MAX_SHIFT).then_some(nearest)
+        (nearest != slot && nearest > millis(now) && nearest - slot <= MAX_ZONE_SHIFT_MS)
+            .then_some(nearest)
     }
 }
 
@@ -369,5 +391,50 @@ mod tests {
         // A slot that already fits this zone stays.
         let here = millis(&local("Europe/London", 2026, 12, 15, 9, 0));
         assert_eq!(schedule.rezoned(here, &now), None);
+    }
+
+    /// Where `slot` is moved to, on the clock of `now`.
+    fn back(
+        schedule: &Schedule,
+        slot: &ZonedDateTime,
+        last: &ZonedDateTime,
+        now: &ZonedDateTime,
+    ) -> Option<String> {
+        let at = schedule.brought_back(millis(slot), Some(millis(last)), now)?;
+        Some(zoned(at, now).unwrap().datetime().to_string())
+    }
+
+    #[test]
+    fn a_clock_that_steps_back_does_not_repeat_a_daily_run() {
+        let ran = local("UTC", 2026, 12, 15, 10, 0);
+        let slot = local("UTC", 2026, 12, 16, 10, 0);
+        let now = local("UTC", 2026, 12, 15, 9, 59);
+        assert_eq!(back(&daily(10, 0), &slot, &ran, &now), None);
+    }
+
+    #[test]
+    fn a_new_time_zone_does_not_repeat_a_run_of_the_same_date() {
+        let schedule = daily(10, 0);
+        let ran = local("UTC", 2026, 12, 15, 10, 0);
+        // An hour later the computer is set to New York, where it is 06:00.
+        let now = local("America/New_York", 2026, 12, 15, 6, 0);
+        let saved = local("UTC", 2026, 12, 16, 10, 0);
+        let moved = schedule.rezoned(millis(&saved), &now).unwrap();
+        assert_eq!(
+            moved,
+            millis(&local("America/New_York", 2026, 12, 16, 10, 0))
+        );
+        assert_eq!(schedule.brought_back(moved, Some(millis(&ran)), &now), None);
+    }
+
+    #[test]
+    fn a_clock_that_was_years_ahead_comes_back() {
+        let ahead = local("UTC", 2030, 1, 1, 10, 0);
+        let slot = local("UTC", 2030, 1, 2, 10, 0);
+        let now = local("UTC", 2026, 12, 15, 9, 0);
+        assert_eq!(
+            back(&daily(10, 0), &slot, &ahead, &now).as_deref(),
+            Some("2026-12-15T10:00:00")
+        );
     }
 }

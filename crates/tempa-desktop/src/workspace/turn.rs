@@ -488,17 +488,25 @@ impl Workspace {
                         let (files, more) = selected.record(&agent_dir);
                         context = context.with_sent_attachments(files, more);
                     }
-                    // The last moment the run may have been taken back.
-                    if let Some(dispatch) = &claim {
-                        engine.check_task_claim(dispatch, &planned)?;
-                    }
-                    let plan = engine.begin_turn_with_context(
-                        &planned,
-                        &turn_choice,
-                        &draft,
-                        native_alive,
-                        context,
-                    )?;
+                    // A scheduled run is recorded as its turn begins, ahead
+                    // of what may wait for the user, such as the Keychain.
+                    let plan = match &claim {
+                        Some(dispatch) => engine.begin_task_turn(
+                            dispatch,
+                            &planned,
+                            &turn_choice,
+                            &draft,
+                            native_alive,
+                            context,
+                        )?,
+                        None => engine.begin_turn_with_context(
+                            &planned,
+                            &turn_choice,
+                            &draft,
+                            native_alive,
+                            context,
+                        )?,
+                    };
                     let blocks = encode_images(&images);
                     // A new session takes the MCP servers. Reading their
                     // secrets happens here, off the UI thread.
@@ -533,15 +541,6 @@ impl Workspace {
                     Ok((plan, connection, blocks, bound_quota, (mcp, own_server), held)) => {
                         // The engine forgot any cut-off turn when this one began.
                         this.interrupted.remove(&thread_id);
-                        if let Some(dispatch) = &task {
-                            // Its own turn, before anything can end it.
-                            let sent =
-                                this.engine
-                                    .task_run_sent(dispatch, plan.run.ordinal, now_ms());
-                            if let Err(error) = sent {
-                                log::warn!("saving a scheduled run: {error}");
-                            }
-                        }
                         let started = this.turn_started(
                             key.clone(),
                             plan,
