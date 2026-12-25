@@ -1027,6 +1027,7 @@ mod tests {
             ("\u{feff}\t```\n", quotes.clone()),
             ("\u{feff}$$\n", quotes.clone()),
             ("- a\n  ```\n", format!("  {quotes}\n  ```")),
+            ("a\n\n\u{feff}<div>", format!("\n```\n\n{quotes}\n")),
             ("    a", format!("{}x", "- ".repeat(400))),
             ("[a]: u\n\"", format!("{}\"", "<b>".repeat(400))),
         ] {

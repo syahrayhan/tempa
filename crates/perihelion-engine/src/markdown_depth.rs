@@ -253,8 +253,10 @@ fn counts(text: &str, ends: bool) -> (usize, usize) {
     // Something that goes on over blank lines and may hold such a line.
     let (mut html, mut math) = (false, Math::None);
     let mut fence: Option<Raw> = None;
-    // A code block could not be followed: none is left out from there on.
-    let mut lost = false;
+    // A code block could not be followed: none is left out from there on. An end
+    // drops the byte order mark it starts with, which is a letter in the whole
+    // text: what follows can be HTML in one and words in the other.
+    let mut lost = ends && text.contains('\u{feff}');
     // A lone carriage return ends a line too.
     let lines =
         (text.split('\n')).flat_map(|line| line.strip_suffix('\r').unwrap_or(line).split('\r'));
@@ -994,6 +996,8 @@ mod tests {
             format!("    ```\na\n\n```\n{}x\n```", "> ".repeat(400)),
             format!("a{}x", "- ".repeat(400)),
             format!("\u{feff}    {}x", "> ".repeat(400)),
+            // From the mark on, the fence is inside the HTML block.
+            format!("a\n\n\u{feff}<div>\n```\n\n{}x", "> ".repeat(400)),
             // From inside the heading on, both halves are one paragraph.
             format!("# {}\n{}", "*a ".repeat(60), "a* ".repeat(60)),
         ] {
@@ -1202,7 +1206,7 @@ mod tests {
             "href=", "\"", "'", ">", "<", "</x>", "<style>", "<math>", "</b>", "$ ", " $", "=",
             "<p>", "<a x='", "&#32;", "\n```\n", "\n~~~\n", "\n    ", "\n\n    ", "\n  ```\n",
             "\n   ```\n", "\n1. a\n", "\n- a\n", "\n$$\n", "\n  $$\n", "\n      ```\n", "\n[a]: ",
-            "\n<div>\n", "\n# ",
+            "\n<div>\n", "\n# ", "\u{feff}", "\n\n\u{feff}<div>\n", "\n\n\u{feff}$$",
         ];
         const PAIRS: &[(&str, &str)] = &[
             ("*a ", " a*"),
@@ -1248,6 +1252,8 @@ mod tests {
                 }
                 text += close;
             }
+            // [`shallow`] drops the marks a text starts with.
+            text.drain(..text.len() - text.trim_start_matches('\u{feff}').len());
             let (bound, exact) = (bound(&text), exact(&text));
             assert!(bound >= exact, "{bound} < {exact}: {text:?}");
             // In pieces, as a reply comes in: the kit parses it from one of the
