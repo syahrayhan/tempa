@@ -11,6 +11,12 @@ fn pushes_are_told_from_other_commands() {
         "GIT_SSH=x /usr/bin/git push",
         "gh pr create --fill",
         "glab mr create",
+        "gh -R o/r pr create",
+        "gh pr --repo o/r create --fill",
+        "gh pr new",
+        "glab mr new",
+        "env git push",
+        "env -u A B=1 /usr/bin/git -C b push",
     ] {
         assert!(asks_to_push(yes), "{yes}");
     }
@@ -20,6 +26,9 @@ fn pushes_are_told_from_other_commands() {
         "echo git push",
         "gh pr view",
         "npm run push",
+        "gh -R o/r pr view",
+        "gh issue create",
+        "env git status",
     ] {
         assert!(!asks_to_push(no), "{no}");
     }

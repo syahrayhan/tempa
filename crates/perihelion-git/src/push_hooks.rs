@@ -16,7 +16,19 @@ pub fn asks_to_push(command: &str) -> bool {
             .map(|word| word.trim_matches(['`', '"', '\'']))
             // `NAME=value git push`.
             .skip_while(|word| word.contains('=') && !word.starts_with('-'));
-        let program = words.next().and_then(|word| word.rsplit('/').next());
+        let mut program = words.next().and_then(program_name);
+        // `env -u X NAME=value git push`.
+        if program == Some("env") {
+            program = loop {
+                match words.next() {
+                    Some("-u" | "-C") => {
+                        words.next();
+                    }
+                    Some(word) if word.starts_with('-') || word.contains('=') => {}
+                    word => break word.and_then(program_name),
+                }
+            };
+        }
         match program {
             Some("git") => {
                 while let Some(word) = words.next() {
@@ -31,11 +43,28 @@ pub fn asks_to_push(command: &str) -> bool {
                 false
             }
             Some("gh" | "glab") => {
-                matches!(words.next(), Some("pr" | "mr")) && words.next() == Some("create")
+                // The repository may be named before or between the words.
+                let mut named = std::iter::from_fn(|| {
+                    loop {
+                        match words.next()? {
+                            "-R" | "--repo" => {
+                                words.next();
+                            }
+                            flag if flag.starts_with('-') => {}
+                            word => return Some(word),
+                        }
+                    }
+                });
+                matches!(named.next(), Some("pr" | "mr"))
+                    && matches!(named.next(), Some("create" | "new"))
             }
             _ => false,
         }
     })
+}
+
+fn program_name(word: &str) -> Option<&str> {
+    word.rsplit('/').next()
 }
 
 /// The `pre-push` hook a push from `dir` runs, through `core.hooksPath` too, relative to the
