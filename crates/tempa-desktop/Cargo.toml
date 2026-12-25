@@ -44,6 +44,15 @@ image = { version = "0.25.10", default-features = false, features = ["png", "jpe
 log.workspace = true
 time = "0.3"
 url = "2"
+# Typesets LaTeX math, with KaTeX's fonts inside.
+ratex-layout = { version = "0.1.16", default-features = false }
+ratex-parser = { version = "0.1.16", default-features = false }
+ratex-types = { version = "0.1.16", default-features = false }
+ratex-svg = { version = "0.1.16", default-features = false, features = ["embed-fonts"] }
+# Already built for the above; say which glyphs the bundled fonts have.
+ratex-font = "0.1.16"
+ratex-katex-fonts = "0.1.16"
+ttf-parser = "0.25.1"
 
 # The browser pane embeds the system web view (WKWebView) through Wry. Elsewhere
 # the pane opens pages in the default browser, so other platforms build without

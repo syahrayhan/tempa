@@ -380,10 +380,11 @@ impl Workspace {
                 // can't make the outer list move the reading anchor.
                 let state = open.transcript.wheel_markdown(&item.id).unwrap_or_else(|| {
                     window.use_keyed_state(element_id("transcript-markdown"), cx, |_, cx| {
-                        TextViewState::markdown(&text, cx)
+                        TextViewState::markdown(&crate::math::shown(&text, cx), cx)
                     })
                 });
-                state.update(cx, |state, cx| state.set_text(&text, cx));
+                let shown = crate::math::shown(&text, cx);
+                state.update(cx, |state, cx| state.set_text(&shown, cx));
                 open.transcript.note_markdown(row, &state, cx);
                 let view = inline_media::assistant_markdown(&state, cx)
                     .on_link_click(Workspace::link_click(cx));

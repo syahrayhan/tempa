@@ -12,6 +12,7 @@ pub mod file_clipboard;
 mod file_explorer;
 mod keybindings;
 mod links;
+mod math;
 mod mermaid;
 mod motion;
 pub mod motion_preference;

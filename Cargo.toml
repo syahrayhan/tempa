@@ -45,6 +45,7 @@ gpui-pre-apple = { opt-level = 3 }
 taffy = { opt-level = 3 }
 resvg = { opt-level = 3 }
 ttf-parser = { opt-level = 3 }
+markdown = { opt-level = 3 }
 syntect = { opt-level = 3 }
 two-face = { opt-level = 3 }
 fancy-regex = { opt-level = 3 }
