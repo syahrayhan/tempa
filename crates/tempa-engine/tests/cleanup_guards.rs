@@ -61,6 +61,19 @@ fn a_repository_inside_an_ignored_folder_keeps_the_worktree() {
 }
 
 #[test]
+fn deleting_a_chat_keeps_a_repository_inside_an_ignored_folder() {
+    let fx = Fixture::new();
+    let (thread, dir) = worktree(&fx, "Nested");
+    ignore(&fx, "vendor/\n");
+    let inner = dir.join("vendor/lib");
+    std::fs::create_dir_all(&inner).unwrap();
+    git(&inner, &["init", "-q"]);
+    git(&inner, &["commit", "-qm", "only here", "--allow-empty"]);
+    fx.engine.delete_thread(&thread.id, true).unwrap();
+    assert!(inner.join(".git").exists());
+}
+
+#[test]
 fn a_locked_worktree_keeps_its_linked_ones_too() {
     let fx = Fixture::new();
     let api = fx.project_dir.parent().unwrap().join("api");

@@ -726,7 +726,7 @@ impl Workspace {
                         this.thread_removed(&thread_id, window, cx);
                         // Said here too, for those who turned the question off.
                         if let Some(note) = note {
-                            this.notice = Some(note.into());
+                            this.notice = Some(note.text.into());
                         }
                         if delete {
                             this.drop_right_panels(|gone| *gone == thread_id);

@@ -21,9 +21,9 @@ const UNFINISHED: [&str; 8] = [
 /// How many files and folders [`holds_repository`] looks at before it gives up.
 const WALK_LIMIT: usize = 2_000_000;
 
-/// Whether another repository or a submodule lies below the worktree at `dir`,
-/// ignored folders included: its commits and stashes exist there alone. Links
-/// are not followed. An error, also for a folder too big to look through,
+/// Whether another repository, bare ones too, or a submodule lies below the
+/// worktree at `dir`, ignored folders included: its commits and stashes exist
+/// there alone. Links are not followed. An error, also for a folder too big to look through,
 /// means that nothing is known.
 pub fn holds_repository(dir: &Path) -> Result<bool> {
     holds_repository_within(dir, WALK_LIMIT)
@@ -33,6 +33,8 @@ fn holds_repository_within(dir: &Path, limit: usize) -> Result<bool> {
     let mut folders = vec![dir.to_path_buf()];
     let mut seen = 0;
     while let Some(folder) = folders.pop() {
+        // What a bare repository has at its top.
+        let mut bare = 0;
         for entry in std::fs::read_dir(&folder)? {
             let entry = entry?;
             seen += 1;
@@ -42,8 +44,15 @@ fn holds_repository_within(dir: &Path, limit: usize) -> Result<bool> {
                     dir.display()
                 )));
             }
+            let name = entry.file_name();
+            if ["HEAD", "objects", "refs"].iter().any(|part| name == *part) {
+                bare += 1;
+                if bare == 3 {
+                    return Ok(true);
+                }
+            }
             // Any case: the disk of a Mac takes `.GIT` for `.git` too.
-            if entry.file_name().eq_ignore_ascii_case(".git") {
+            if name.eq_ignore_ascii_case(".git") {
                 // The worktree's own one is at the top.
                 if folder != dir {
                     return Ok(true);
@@ -139,9 +148,15 @@ fn unfinished(dir: &Path) -> Result<bool> {
 }
 
 /// Whether nothing in the worktree at `dir` is uncommitted, hidden from
-/// `status` or held by an unfinished git step.
+/// `status`, held by an unfinished git step or in another repository below it.
 pub fn no_local_work(dir: &Path) -> Result<bool> {
-    Ok(status(dir, &["--untracked-files=all"])?.is_empty() && !hidden(dir)? && !unfinished(dir)?)
+    let clean = || -> Result<bool> {
+        Ok(status(dir, &["--untracked-files=all"])?.is_empty()
+            && !hidden(dir)?
+            && !unfinished(dir)?)
+    };
+    // Again after the walk, which can take long.
+    Ok(clean()? && !holds_repository(dir)? && clean()?)
 }
 
 /// The commits of `HEAD` that no branch, tag or remote-tracking branch holds:
@@ -226,5 +241,16 @@ mod tests {
         assert!(holds_repository_within(tmp.path(), 2).is_err());
         std::fs::write(tmp.path().join("a/b/.git"), "gitdir: x").unwrap();
         assert!(holds_repository_within(tmp.path(), 9).unwrap());
+    }
+
+    #[test]
+    fn a_bare_repository_counts() {
+        let tmp = tempfile::tempdir().unwrap();
+        let bare = tmp.path().join("cache/lib");
+        std::fs::create_dir_all(bare.join("objects")).unwrap();
+        std::fs::create_dir_all(bare.join("refs")).unwrap();
+        assert!(!holds_repository(tmp.path()).unwrap());
+        std::fs::write(bare.join("HEAD"), "ref: refs/heads/main").unwrap();
+        assert!(holds_repository(tmp.path()).unwrap());
     }
 }

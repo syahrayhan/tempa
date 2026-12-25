@@ -173,7 +173,8 @@ impl Engine {
     }
 
     /// Removes the worktrees [`Engine::create_linked_worktrees`] made next to
-    /// `main`. Without `force`, one with uncommitted changes is kept.
+    /// `main`. Without `force`, one with uncommitted changes or with commits
+    /// that no branch holds is kept.
     pub(crate) fn remove_linked_worktrees(&self, project_id: &ProjectId, main: &Path, force: bool) {
         let Ok(repos) = self.linked_repos(project_id) else {
             return;
@@ -183,8 +184,11 @@ impl Engine {
             if !dir.exists() {
                 continue;
             }
-            if !force && !tempa_git::no_local_work(&dir).is_ok_and(|clean| clean) {
-                log::info!("kept worktree {} (uncommitted changes)", dir.display());
+            let loses_nothing = || -> tempa_git::Result<bool> {
+                Ok(tempa_git::no_local_work(&dir)? && tempa_git::unreferenced_commits(&dir)? == 0)
+            };
+            if !force && !loses_nothing().is_ok_and(|safe| safe) {
+                log::info!("kept worktree {} (work only it holds)", dir.display());
                 continue;
             }
             if let Err(error) = tempa_git::Repo::discover(&repo.root_path)

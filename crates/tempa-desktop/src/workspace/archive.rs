@@ -20,11 +20,9 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.settings.confirm_delete {
-            let owner = cx.entity().downgrade();
-            Self::ask_remove(&owner, id, true, true, window, cx);
-        } else {
-            self.remove_thread(id, true, window, cx);
-        }
+        let (owner, confirm) = (cx.entity().downgrade(), self.settings.confirm_delete);
+        window.defer(cx, move |window, cx| {
+            Self::ask_remove(&owner, id, true, confirm, window, cx);
+        });
     }
 }

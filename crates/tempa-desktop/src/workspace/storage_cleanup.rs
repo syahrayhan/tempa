@@ -203,7 +203,7 @@ impl Workspace {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gpui_kit::component::Root;
+    use gpui_kit::component::{Root, WindowExt as _};
     use gpui_kit::{TestAppContext, px, size};
 
     #[gpui_kit::test]
@@ -315,10 +315,26 @@ mod tests {
         git(&["commit", "-qm", "on no branch", "--allow-empty"]);
         let short = git(&["rev-parse", "--short", "HEAD"]);
         let note = super::super::sidebar::local_only_note(&engine, &checked.id).unwrap();
+        assert!(note.lost);
         assert_eq!(
-            note,
+            note.text,
             format!("1 commit is on no branch (at {short}) and will be lost if the worktree goes.")
         );
+
+        // So it is asked even with "Delete confirmation" off.
+        cx.update_window(window.into(), |_, window, app| {
+            let owner = owner.downgrade();
+            Workspace::ask_remove(&owner, checked.id.clone(), true, false, window, app);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window.into(), |_, window, app| {
+            assert!(window.has_active_dialog(app));
+            window.close_dialog(app);
+        })
+        .unwrap();
+        assert!(engine.store().get_thread(&checked.id).unwrap().is_some());
+        assert!(lost.is_dir());
 
         // A cleanup took the worktree; a queued message brings it back.
         let repo = tempa_git::Repo::discover(&project.root_path).unwrap();

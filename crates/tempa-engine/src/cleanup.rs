@@ -908,18 +908,30 @@ fn may_remove(
     keep: KeepWhen,
     merged_head: Option<&str>,
 ) -> Verdict {
+    git_allows(dir, owners, keep, merged_head)?;
+    // Whatever `keep` says: what another repository holds is nowhere else.
+    match tempa_git::holds_repository(dir) {
+        Ok(false) => {}
+        Ok(true) => return Err("It holds another git repository.".to_owned()),
+        Err(error) => return Err(format!("Couldn't check it: {error}")),
+    }
+    // Again after the walk, which can take long.
+    git_allows(dir, owners, keep, merged_head)
+}
+
+/// The part of [`may_remove`] that git answers.
+fn git_allows(
+    dir: &Path,
+    owners: &HashMap<PathBuf, PathBuf>,
+    keep: KeepWhen,
+    merged_head: Option<&str>,
+) -> Verdict {
     let safety = safety(dir, owners)?;
     if let Some(reason) = safety.local_work() {
         return Err(reason.to_owned());
     }
     if !safety.commits_are_safe() && merged_head != Some(safety.head.as_str()) {
         return Err("It has commits that are not pushed.".to_owned());
-    }
-    // Whatever `keep` says: what another repository holds is nowhere else.
-    match tempa_git::holds_repository(dir) {
-        Ok(false) => {}
-        Ok(true) => return Err("It holds another git repository.".to_owned()),
-        Err(error) => return Err(format!("Couldn't check it: {error}")),
     }
     if keep == KeepWhen::AnyLocalFiles && safety.ignored {
         return Err("It has ignored files.".to_owned());
