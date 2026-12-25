@@ -164,6 +164,7 @@ pub use provider_instance::{
 };
 pub use references::{ChatExcerpt, ChatReferencePreview, REFERENCE_DIVIDER};
 pub use secrets::EnvVar;
+pub use settle::PullNow;
 pub use skills::{Skill, skill_instructions};
 pub use text_generation::guide::{
     Attention, AttentionKind, Excerpt, GUIDES_OFF, GuideFile, GuideNote, GuideRun, GuideStop,

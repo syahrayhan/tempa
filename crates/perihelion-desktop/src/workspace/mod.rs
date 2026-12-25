@@ -45,8 +45,8 @@ use perihelion_core::{
 };
 use perihelion_engine::{
     AgentChoice, AppSettings, DiffLayout, Engine, InteractionMode, Isolation, McpRequest,
-    ProjectOrder, QuitShortcut, RuleAction, RuntimeMode, SendShortcut, StreamingMode, TurnPlan,
-    TurnRecorder, WorkspaceChoice, acp_mode_for, decide_permission, mode_permission,
+    ProjectOrder, PullNow, QuitShortcut, RuleAction, RuntimeMode, SendShortcut, StreamingMode,
+    TurnPlan, TurnRecorder, WorkspaceChoice, acp_mode_for, decide_permission, mode_permission,
     parse_permission_rules,
 };
 use perihelion_git::{BranchInfo, FileChange, PullRequestInfo};
@@ -1822,8 +1822,8 @@ impl Workspace {
                     return;
                 }
                 if let (Some(open), Some(pr)) = (&this.open, &pr) {
-                    let (id, number, state) = (open.thread.id.clone(), pr.number, pr.state.clone());
-                    this.settle_for_pr(&id, number, &state);
+                    let id = open.thread.id.clone();
+                    this.settle_for_pr(&id, &PullNow::from(pr));
                 }
                 let mut archive = None;
                 if let Some(open) = &mut this.open {

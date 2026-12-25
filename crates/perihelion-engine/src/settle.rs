@@ -3,14 +3,41 @@
 
 use std::path::Path;
 
-use perihelion_core::{ItemKind, ThreadId, TimestampMs};
-use perihelion_git::{ItemRef, PrState};
+use perihelion_core::{ItemKind, Thread, ThreadId, TimestampMs};
+use perihelion_git::{ItemRef, PrState, PullRequestInfo};
 
 use crate::engine::Engine;
 use crate::error::Result;
 use crate::settings::AppSettings;
 
-/// A pull request as the host has it now.
+/// A pull request that may settle a chat.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PullNow {
+    pub url: String,
+    pub number: u64,
+    /// "OPEN", "MERGED" or "CLOSED".
+    pub state: String,
+    /// When it merged or closed; 0 when unknown, which settles nothing.
+    pub ended_at: TimestampMs,
+}
+
+impl From<&PullRequestInfo> for PullNow {
+    fn from(pr: &PullRequestInfo) -> Self {
+        Self {
+            url: pr.url.clone(),
+            number: pr.number,
+            state: pr.state.clone(),
+            ended_at: millis(&pr.ended_at),
+        }
+    }
+}
+
+fn millis(at: &str) -> TimestampMs {
+    at.parse::<jiff::Timestamp>()
+        .map_or(0, |at| at.as_millisecond())
+}
+
+/// A linked pull request as the host has it now.
 pub(crate) struct PullRead {
     /// "OPEN", "MERGED" or "CLOSED".
     pub state: String,
@@ -18,7 +45,7 @@ pub(crate) struct PullRead {
     pub ended_at: TimestampMs,
 }
 
-fn ended(state: &str) -> bool {
+pub(crate) fn ended(state: &str) -> bool {
     matches!(state, "MERGED" | "CLOSED")
 }
 
@@ -29,9 +56,7 @@ fn read_pull(dir: &Path, item: &ItemRef) -> Result<PullRead> {
         PrState::Merged => ("MERGED", detail.merged_at),
         PrState::Closed => ("CLOSED", detail.closed_at),
     };
-    let ended_at = at
-        .and_then(|at| at.parse::<jiff::Timestamp>().ok())
-        .map_or(0, |at| at.as_millisecond());
+    let ended_at = at.as_deref().map_or(0, millis);
     Ok(PullRead {
         state: state.into(),
         ended_at,
@@ -58,14 +83,25 @@ impl Engine {
             .is_ok_and(|links| !links.is_empty())
     }
 
-    /// The number and state of the merged or closed pull request that may
-    /// settle `thread_id` now, or `None` while a linked one is open. `branch` is
-    /// that of the chat's own worktree. Asks the host, so it is blocking.
+    /// When the user last asked something of `thread`, or made it.
+    pub(crate) fn spoken_at(&self, thread: &Thread) -> Result<TimestampMs> {
+        Ok(self
+            .store()
+            .list_items(&thread.id)?
+            .iter()
+            .filter(|item| item.kind == ItemKind::UserMessage)
+            .map(|item| item.created_at)
+            .fold(thread.created_at, TimestampMs::max))
+    }
+
+    /// The latest merged or closed pull request that may settle `thread_id`
+    /// now, or `None` while one of them is open. `branch` is that of the chat's
+    /// own worktree. Asks the host, so it is blocking.
     pub fn ended_pull_request(
         &self,
         thread_id: &ThreadId,
-        branch: Option<(u64, &str)>,
-    ) -> Result<Option<(u64, String)>> {
+        branch: Option<&PullNow>,
+    ) -> Result<Option<PullNow>> {
         let dir = self.workdir(&self.thread_of(thread_id)?)?;
         self.ended_pull_request_with(thread_id, branch, &|item| read_pull(Path::new(&dir), item))
     }
@@ -73,27 +109,20 @@ impl Engine {
     fn ended_pull_request_with(
         &self,
         thread_id: &ThreadId,
-        branch: Option<(u64, &str)>,
+        branch: Option<&PullNow>,
         read: &dyn Fn(&ItemRef) -> Result<PullRead>,
-    ) -> Result<Option<(u64, String)>> {
-        if branch.is_some_and(|(_, state)| !ended(state)) {
+    ) -> Result<Option<PullNow>> {
+        if branch.is_some_and(|pr| !ended(&pr.state)) {
             return Ok(None);
         }
         let links = self.pull_links(thread_id)?;
-        let mut latest: Option<(TimestampMs, u64, String)> = None;
+        let mut latest = branch.cloned();
         if !links.is_empty() {
             let thread = self.thread_of(thread_id)?;
             // One that ended before the user came back is done with.
-            let spoken = self
-                .store()
-                .list_items(thread_id)?
-                .iter()
-                .filter(|item| item.kind == ItemKind::UserMessage)
-                .map(|item| item.created_at)
-                .max()
-                .unwrap_or(thread.created_at);
+            let spoken = self.spoken_at(&thread)?;
             for (item, link) in links {
-                if branch.is_some_and(|(number, _)| number == item.number) {
+                if branch.is_some_and(|pr| pr.number == item.number) {
                     continue;
                 }
                 // A merge is final; anything else may have changed.
@@ -119,23 +148,35 @@ impl Engine {
                 // Linked after it ended: a record of work, not one waited for.
                 let late = now.ended_at > 0 && now.ended_at < link.linked_at.max(spoken);
                 let owned = thread.worktree_path.is_some() || !link.from_branch;
-                if owned && !late && latest.as_ref().is_none_or(|(at, ..)| now.ended_at > *at) {
-                    latest = Some((now.ended_at, item.number, now.state));
+                if owned && !late && latest.as_ref().is_none_or(|pr| now.ended_at > pr.ended_at) {
+                    latest = Some(PullNow {
+                        url: item.url,
+                        number: item.number,
+                        state: now.state,
+                        ended_at: now.ended_at,
+                    });
                 }
             }
         }
-        Ok(latest
-            .map(|(_, number, state)| (number, state))
-            .or_else(|| branch.map(|(number, state)| (number, state.to_owned()))))
+        Ok(latest)
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use perihelion_core::now_ms;
+    use perihelion_core::{Item, ItemId, ItemStatus, now_ms};
 
     use super::*;
     use crate::Isolation;
+
+    fn pull(number: u64, state: &str) -> PullNow {
+        PullNow {
+            url: format!("https://github.com/o/r/pull/{number}"),
+            number,
+            state: state.into(),
+            ended_at: now_ms() + 1000,
+        }
+    }
 
     fn read_as(state: &'static str) -> impl Fn(&ItemRef) -> Result<PullRead> {
         move |_| {
@@ -170,7 +211,12 @@ mod tests {
         engine.auto_link(id, two, "Two");
 
         // A linked one still open, or never read, holds the others.
-        assert!(engine.settle_for_pr(id, 1, "MERGED").unwrap().is_none());
+        assert!(
+            engine
+                .settle_for_pr(id, &pull(1, "MERGED"))
+                .unwrap()
+                .is_none()
+        );
         let open_two =
             |item: &ItemRef| read_as(if item.number == 2 { "OPEN" } else { "MERGED" })(item);
         let found = engine.ended_pull_request_with(id, None, &open_two).unwrap();
@@ -179,19 +225,24 @@ mod tests {
             .ended_pull_request_with(id, None, &read_as("CLOSED"))
             .unwrap();
         // Number 1 merged on the first read, which is final.
-        let (number, state) = found.expect("all ended");
-        assert!([1, 2].contains(&number));
+        let found = found.expect("all ended");
+        assert!([1, 2].contains(&found.number));
 
         // Merged ones settle only while the setting is on; a closed one always.
         engine
             .update_settings(|s| s.auto_settle_merged = false)
             .unwrap();
-        assert!(engine.settle_for_pr(id, 1, "MERGED").unwrap().is_none());
+        assert!(
+            engine
+                .settle_for_pr(id, &pull(1, "MERGED"))
+                .unwrap()
+                .is_none()
+        );
         engine
             .update_settings(|s| s.auto_settle_merged = true)
             .unwrap();
         // Opened here, so it counts without a worktree.
-        assert!(engine.settle_for_pr(id, number, &state).unwrap().is_some());
+        assert!(engine.settle_for_pr(id, &found).unwrap().is_some());
     }
 
     #[test]
@@ -210,9 +261,50 @@ mod tests {
         assert_eq!(found, None);
         assert!(
             engine
-                .settle_for_pr(&thread.id, 3, "MERGED")
+                .settle_for_pr(&thread.id, &pull(3, "MERGED"))
                 .unwrap()
                 .is_none()
         );
+    }
+
+    #[test]
+    fn a_pull_request_from_before_the_last_message_settles_nothing() {
+        let repo = tempfile::tempdir().unwrap();
+        let data = tempfile::tempdir().unwrap();
+        let engine = Engine::in_memory(data.path()).unwrap();
+        let project = engine.add_project(repo.path()).unwrap();
+        let mut thread = engine
+            .create_thread(&project.id, "Follow-up", Isolation::ProjectRoot)
+            .unwrap();
+        thread.worktree_path = Some(repo.path().display().to_string());
+        engine.store().update_thread(&thread).unwrap();
+        let mut merged = pull(7, "MERGED");
+        merged.ended_at = thread.created_at + 500;
+        // The branch's pull request and a later linked one: the latest wins.
+        engine.auto_link(&thread.id, "https://github.com/o/r/pull/6", "Six");
+        let found = engine
+            .ended_pull_request_with(&thread.id, Some(&merged), &read_as("MERGED"))
+            .unwrap()
+            .unwrap();
+        assert_eq!(found.number, 6);
+        engine
+            .store()
+            .insert_item(&Item {
+                id: ItemId::generate(),
+                thread_id: thread.id.clone(),
+                run_id: None,
+                run_ordinal: 0,
+                session_id: None,
+                kind: ItemKind::UserMessage,
+                text: "one more thing".into(),
+                detail: None,
+                status: ItemStatus::Completed,
+                run_status: None,
+                created_at: thread.created_at + 2000,
+            })
+            .unwrap();
+        assert!(engine.settle_for_pr(&thread.id, &merged).unwrap().is_none());
+        merged.ended_at = thread.created_at + 3000;
+        assert!(engine.settle_for_pr(&thread.id, &merged).unwrap().is_some());
     }
 }
