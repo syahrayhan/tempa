@@ -149,8 +149,6 @@ pub struct TerminalView {
     cwd: PathBuf,
     /// `None` runs the user's login shell; otherwise the program and arguments.
     command: Option<(String, Vec<String>)>,
-    /// `command` is the shell the user chose, which waits for commands.
-    is_shell: bool,
     /// Arguments after the login shell's `-l` when `command` is `None`, such
     /// as `-c <script>`.
     shell_args: Vec<String>,
@@ -290,7 +288,6 @@ impl TerminalView {
         Self {
             cwd,
             command,
-            is_shell: false,
             shell_args: Vec::new(),
             label: None,
             env,
@@ -320,11 +317,6 @@ impl TerminalView {
     /// Where a clicked link goes; without one it opens in the default browser.
     pub(crate) fn set_link_opener(&mut self, open: LinkOpener) {
         self.link_opener = Some(open);
-    }
-
-    /// Tells that the command it runs is a shell for the user.
-    pub(crate) fn set_shell(&mut self) {
-        self.is_shell = true;
     }
 
     /// Enables or disables automatically opening newly printed sign-in URLs
@@ -420,11 +412,19 @@ impl TerminalView {
             && self.terminal.as_ref().is_some_and(Terminal::is_alive)
     }
 
-    /// Whether it works on something: a script, or a program the user started.
+    /// The process number of the running child.
+    pub fn process_id(&self) -> Option<u32> {
+        self.terminal
+            .as_ref()
+            .filter(|terminal| terminal.is_alive())
+            .and_then(Terminal::pid)
+    }
+
+    /// Whether the shell works on something: its script, or a program the user
+    /// started. A `command` counts as the user's own choice of shell.
     pub fn is_busy(&self) -> bool {
-        let own_program = (self.command.is_some() && !self.is_shell) || !self.shell_args.is_empty();
-        self.is_alive()
-            && (own_program || self.terminal.as_ref().is_some_and(Terminal::runs_program))
+        let script = !self.shell_args.is_empty();
+        self.is_alive() && (script || self.terminal.as_ref().is_some_and(Terminal::runs_program))
     }
 
     /// Why the child process could not be started; no exit event follows.

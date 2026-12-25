@@ -1,0 +1,310 @@
+//! Storage cleanup: what the rules remove, and everything they must not.
+
+mod common;
+
+use std::path::PathBuf;
+
+use common::{Fixture, git};
+use tempa_core::now_ms;
+use tempa_engine::{CleanupOutcome, CleanupRules, Isolation, KeepWhen};
+
+const LATER: i64 = 2 * 60 * 60 * 1000;
+
+fn rules(fx: &Fixture, rules: CleanupRules) {
+    let mut settings = fx.engine.settings().unwrap();
+    settings.cleanup = rules;
+    fx.engine.save_settings(&settings).unwrap();
+}
+
+fn archived(fx: &Fixture, title: &str) -> PathBuf {
+    let thread = fx.thread(title, Isolation::Worktree);
+    fx.engine.archive_thread(&thread.id, false).unwrap();
+    PathBuf::from(thread.worktree_path.unwrap())
+}
+
+#[test]
+fn nothing_goes_unless_a_rule_asks_and_the_work_is_kept_elsewhere() {
+    let fx = Fixture::new();
+    let clean = archived(&fx, "Clean");
+    let dirty = archived(&fx, "Dirty");
+    std::fs::write(dirty.join("notes.txt"), "not committed").unwrap();
+    let ahead = archived(&fx, "Ahead");
+    std::fs::write(ahead.join("work.txt"), "committed only here").unwrap();
+    git(&ahead, &["add", "work.txt"]);
+    git(&ahead, &["commit", "-qm", "work"]);
+    let held = archived(&fx, "Held");
+
+    let report = fx.engine.storage_cleanup(&[], now_ms() + LATER).unwrap();
+    assert_eq!((report.removed, report.kept), (0, 0), "rules are off");
+    assert!(!CleanupRules::default().any());
+
+    rules(
+        &fx,
+        CleanupRules {
+            worktree_settled_after_days: Some(0),
+            ..Default::default()
+        },
+    );
+    // Just used: nothing goes.
+    let report = fx.engine.storage_cleanup(&[], now_ms()).unwrap();
+    assert_eq!((report.removed, report.kept), (0, 4));
+
+    let report = fx
+        .engine
+        .storage_cleanup(std::slice::from_ref(&held), now_ms() + LATER)
+        .unwrap();
+    assert_eq!((report.removed, report.kept, report.failed), (1, 3, 0));
+    assert!(!clean.exists());
+    assert!(dirty.exists() && ahead.exists() && held.exists());
+    let reason = |dir: &PathBuf| {
+        report
+            .entries
+            .iter()
+            .find(|entry| entry.path.file_name() == dir.file_name())
+            .map(|entry| (entry.outcome, entry.reason.clone()))
+            .unwrap()
+    };
+    assert_eq!(reason(&clean).0, CleanupOutcome::Removed);
+    assert_eq!(reason(&dirty).1, "It has uncommitted changes.");
+    assert_eq!(reason(&ahead).1, "It has commits that are not pushed.");
+    assert!(reason(&held).1.contains("is using it"));
+    assert!(report.bytes_freed > 0);
+    assert_eq!(fx.engine.last_cleanup().unwrap().unwrap(), report);
+
+    // Once a remote holds its commits, the worktree may go; the branch stays.
+    let remote = fx.data_dir.with_file_name("remote.git");
+    git(
+        &fx.project_dir,
+        &["init", "-q", "--bare", remote.to_str().unwrap()],
+    );
+    git(
+        &ahead,
+        &[
+            "push",
+            "-q",
+            remote.to_str().unwrap(),
+            "HEAD:refs/heads/ahead",
+        ],
+    );
+    git(
+        &ahead,
+        &["remote", "add", "origin", remote.to_str().unwrap()],
+    );
+    git(&ahead, &["fetch", "-q", "origin"]);
+    fx.engine.storage_cleanup(&[], now_ms() + LATER).unwrap();
+    assert!(!ahead.exists() && dirty.exists());
+}
+
+#[test]
+fn ignored_files_keep_a_worktree_only_when_asked_and_live_chats_keep_theirs() {
+    let fx = Fixture::new();
+    std::fs::write(fx.project_dir.join(".gitignore"), ".env\n").unwrap();
+    git(&fx.project_dir, &["add", ".gitignore"]);
+    git(&fx.project_dir, &["commit", "-qm", "ignore"]);
+    let env = archived(&fx, "Env");
+    std::fs::write(env.join(".env"), "local").unwrap();
+    let live = fx.thread("Live", Isolation::Worktree);
+
+    let mut wanted = CleanupRules {
+        worktree_on_delete: true,
+        worktree_unchanged: true,
+        worktree_after_days: Some(1),
+        keep_when: KeepWhen::AnyLocalFiles,
+        ..Default::default()
+    };
+    rules(&fx, wanted);
+    let week = now_ms() + 7 * 86_400_000;
+    let report = fx.engine.storage_cleanup(&[], week).unwrap();
+    assert!(env.exists());
+    assert!(
+        report
+            .entries
+            .iter()
+            .any(|e| e.reason == "It has ignored files.")
+    );
+    assert!(
+        !PathBuf::from(live.worktree_path.unwrap()).exists(),
+        "inactive a week"
+    );
+
+    wanted.keep_when = KeepWhen::UncommittedChanges;
+    rules(&fx, wanted);
+    fx.engine.storage_cleanup(&[], week).unwrap();
+    assert!(!env.exists(), "ignored files may go");
+}
+
+#[test]
+fn old_captures_and_rotated_logs_go_and_current_ones_stay() {
+    let fx = Fixture::new();
+    let screenshots = fx.engine.data_dir().join("screenshots");
+    std::fs::create_dir_all(&screenshots).unwrap();
+    std::fs::write(screenshots.join("device-1.png"), "png").unwrap();
+    std::fs::write(fx.engine.data_dir().join("tempa.log"), "now").unwrap();
+    std::fs::write(fx.engine.data_dir().join("tempa.log.1"), "old").unwrap();
+    rules(
+        &fx,
+        CleanupRules {
+            artifacts_after_days: Some(7),
+            logs_after_days: Some(7),
+            ..Default::default()
+        },
+    );
+    assert_eq!(fx.engine.storage_cleanup(&[], now_ms()).unwrap().removed, 0);
+    let report = fx
+        .engine
+        .storage_cleanup(&[], now_ms() + 8 * 86_400_000)
+        .unwrap();
+    assert_eq!(report.removed, 2);
+    assert!(fx.engine.data_dir().join("tempa.log").exists());
+    assert!(!screenshots.join("device-1.png").exists());
+}
+
+/// Rules that take any clean, pushed or merged worktree of an idle chat.
+fn inactive(keep_when: KeepWhen) -> CleanupRules {
+    CleanupRules {
+        worktree_after_days: Some(0),
+        keep_when,
+        ..Default::default()
+    }
+}
+
+fn sweep(fx: &Fixture) {
+    fx.engine.storage_cleanup(&[], now_ms() + LATER).unwrap();
+}
+
+#[test]
+fn edits_hidden_from_status_keep_their_worktree() {
+    let fx = Fixture::new();
+    let assumed = archived(&fx, "Assumed");
+    git(
+        &assumed,
+        &["update-index", "--assume-unchanged", "AGENTS.md"],
+    );
+    std::fs::write(assumed.join("AGENTS.md"), "only here").unwrap();
+    let skipped = archived(&fx, "Skipped");
+    git(&skipped, &["update-index", "--skip-worktree", "AGENTS.md"]);
+    std::fs::write(skipped.join("AGENTS.md"), "only here").unwrap();
+    rules(&fx, inactive(KeepWhen::UncommittedChanges));
+    sweep(&fx);
+    assert!(assumed.exists(), "assume-unchanged");
+    assert!(skipped.exists(), "skip-worktree");
+}
+
+#[test]
+fn an_unfinished_rebase_keeps_its_worktree() {
+    let fx = Fixture::new();
+    std::fs::write(fx.project_dir.join("base.txt"), "base").unwrap();
+    git(&fx.project_dir, &["add", "base.txt"]);
+    git(&fx.project_dir, &["commit", "-qm", "base"]);
+    let paused = archived(&fx, "Paused");
+    std::fs::write(paused.join("base.txt"), "held by the autostash").unwrap();
+    // Stops after the pick: `status` is clean, the edit is in the autostash.
+    let _ = std::process::Command::new("git")
+        .arg("-C")
+        .arg(&paused)
+        .args(["rebase", "--autostash", "--exec", "false", "HEAD~1"])
+        .output()
+        .unwrap();
+    assert_eq!(git(&paused, &["status", "--porcelain"]).trim(), "");
+    rules(&fx, inactive(KeepWhen::UncommittedChanges));
+    sweep(&fx);
+    assert!(paused.exists());
+}
+
+#[test]
+fn settings_that_hide_untracked_files_hide_nothing_from_cleanup() {
+    let fx = Fixture::new();
+    std::fs::write(fx.project_dir.join(".gitignore"), ".env\n").unwrap();
+    git(&fx.project_dir, &["add", ".gitignore"]);
+    git(&fx.project_dir, &["commit", "-qm", "ignore"]);
+    git(
+        &fx.project_dir,
+        &["config", "status.showUntrackedFiles", "no"],
+    );
+    let env = archived(&fx, "Env");
+    std::fs::write(env.join(".env"), "local").unwrap();
+    let new = archived(&fx, "New");
+    std::fs::write(new.join("new.txt"), "not added").unwrap();
+    rules(&fx, inactive(KeepWhen::AnyLocalFiles));
+    sweep(&fx);
+    assert!(env.exists(), "ignored file");
+    assert!(new.exists(), "untracked file");
+}
+
+#[test]
+fn a_worktree_that_holds_a_linked_repository_is_never_removed() {
+    let fx = Fixture::new();
+    std::fs::write(fx.project_dir.join(".gitignore"), "vendor/\n").unwrap();
+    git(&fx.project_dir, &["add", ".gitignore"]);
+    git(&fx.project_dir, &["commit", "-qm", "ignore"]);
+    let outer = archived(&fx, "Outer");
+    let inner = outer.join("vendor");
+    std::fs::create_dir_all(&inner).unwrap();
+    git(&inner, &["init", "-q"]);
+    git(&inner, &["commit", "-qm", "only here", "--allow-empty"]);
+    fx.engine.link_repo(&fx.project.id, &inner).unwrap();
+    rules(&fx, inactive(KeepWhen::UncommittedChanges));
+    sweep(&fx);
+    assert!(inner.join(".git").exists());
+}
+
+#[test]
+fn unchanged_worktrees_go_only_once_their_chat_is_settled_or_archived() {
+    let fx = Fixture::new();
+    let done = archived(&fx, "Done");
+    let open = fx.thread("Open", Isolation::Worktree);
+    let open = PathBuf::from(open.worktree_path.unwrap());
+    rules(
+        &fx,
+        CleanupRules {
+            worktree_unchanged: true,
+            ..Default::default()
+        },
+    );
+    sweep(&fx);
+    assert!(!done.exists());
+    assert!(open.exists(), "a chat that has not committed yet");
+}
+
+#[test]
+fn captures_a_draft_or_queued_message_holds_are_kept() {
+    let fx = Fixture::new();
+    let thread = fx.thread("Draft", Isolation::ProjectRoot);
+    let shots = fx.engine.data_dir().join("screenshots");
+    std::fs::create_dir_all(&shots).unwrap();
+    let (draft, queued, loose) = (
+        shots.join("device-1.png"),
+        shots.join("device-2.png"),
+        shots.join("device-3.png"),
+    );
+    for shot in [&draft, &queued, &loose] {
+        std::fs::write(shot, "png").unwrap();
+    }
+    rules(
+        &fx,
+        CleanupRules {
+            artifacts_after_days: Some(7),
+            ..Default::default()
+        },
+    );
+    let mut settings = fx.engine.settings().unwrap();
+    settings.recover_composer_drafts = true;
+    fx.engine.save_settings(&settings).unwrap();
+    fx.engine
+        .store()
+        .save_composer_draft(
+            &thread.id,
+            &tempa_store::SavedComposerDraft {
+                text: format!("look at @{}", draft.display()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    // The app names the files attached to unsent and queued messages.
+    fx.engine
+        .storage_cleanup(std::slice::from_ref(&queued), now_ms() + 8 * 86_400_000)
+        .unwrap();
+    assert!(draft.exists(), "an unsent draft holds it");
+    assert!(queued.exists(), "an attachment holds it");
+    assert!(!loose.exists());
+}

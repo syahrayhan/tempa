@@ -161,7 +161,7 @@ impl Store {
         })
     }
 
-    /// Records the branch a thread's worktree was renamed to.
+    /// Stores the thread's branch and nothing else of it.
     pub fn set_thread_branch(&self, id: &ThreadId, branch: &str) -> Result<()> {
         self.with_conn(|conn| {
             let changed = conn.execute(

@@ -13,6 +13,7 @@ mod timeline;
 mod transcript_actions;
 
 use super::*;
+use crate::command_palette::{PALETTE_HEIGHT, PALETTE_WIDTH};
 use crate::motion::{FadeIn as _, Row};
 use gpui_kit::base::{FocusTrapElement as _, TestSupportExt as _};
 use gpui_kit::component::{ThemeStyled as _, text::TextViewState};
@@ -186,12 +187,19 @@ impl Workspace {
     fn render_palette_overlay(
         &self,
         frame: crate::motion::SurfaceFrame,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let scrim = gpui_kit::hsla(0., 0., 0., if cx.theme().is_dark() { 0.45 } else { 0.2 });
         let Some((view, _, _)) = self.palette.as_ref() else {
             return frame.palette_exit(scrim);
         };
+        // As T3 Code places it: a quarter down, higher in a short window, so
+        // its whole height fits.
+        let height = f32::from(window.viewport_size().height);
+        let top = (height * 0.25)
+            .min(height * 0.9 - PALETTE_HEIGHT)
+            .max(height * 0.1);
         Some(
             div()
                 .id("palette-overlay")
@@ -202,8 +210,9 @@ impl Workspace {
                 .flex()
                 .justify_center()
                 .items_start()
-                .pt(px(72.))
-                .px_6()
+                .pt(px(top))
+                .pb(px(height * 0.1))
+                .px_4()
                 .bg(scrim)
                 .on_mouse_down(
                     MouseButton::Left,
@@ -213,12 +222,12 @@ impl Workspace {
                     div()
                         .relative()
                         .w_full()
-                        .max_w(px(640.))
-                        .h(px(440.))
+                        .max_w(px(PALETTE_WIDTH))
+                        .max_h(px(PALETTE_HEIGHT.min(height - top - height * 0.04)))
                         .flex()
                         .flex_col()
                         .overflow_hidden()
-                        .rounded(cx.theme().radius_lg)
+                        .rounded(cx.theme().radius_lg * 2.)
                         .border_1()
                         .border_color(cx.theme().border)
                         .bg(cx.theme().popover)
@@ -1395,6 +1404,7 @@ impl Render for Workspace {
         use crate::motion::Edge;
         self.settle_right_panel(window, cx);
         self.sync_browser_visibility(cx);
+        self.sync_history_swipe();
         self.sync_attachment_previews(window, cx);
         self.sync_project_picker(window, cx);
         self.sync_snoozing_row();
@@ -1572,8 +1582,11 @@ impl Render for Workspace {
                                 resizable_panel().size_range(px(160.)..px(8000.)).child(
                                     div()
                                         .size_full()
+                                        .relative()
                                         .track_focus(&self.areas.conversation)
-                                        .child(page_frame.present(main)),
+                                        .children(self.history_swipe_watcher(cx))
+                                        .child(page_frame.present(main))
+                                        .children(self.history_swipe_layer(cx)),
                                 ),
                             )
                             .when(terminal_mounted, |rows| {
@@ -1650,6 +1663,12 @@ impl Render for Workspace {
             }))
             .on_action(cx.listener(|this, _: &OpenCommandPalette, window, cx| {
                 this.open_command_palette(window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &OpenFilePicker, window, cx| {
+                this.open_palette_search(SearchMode::Files, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &OpenProjectSearch, window, cx| {
+                this.open_palette_search(SearchMode::Contents, window, cx)
             }))
             .on_action(
                 cx.listener(|this, _: &OpenSettings, window, cx| this.open_settings(window, cx)),
@@ -1753,8 +1772,10 @@ impl Render for Workspace {
                     .children(self.render_undo(cx))
                     .children(self.render_settings_overlay(window, cx))
                     .children(self.render_clone_jobs(cx))
+                    // An overlay added here also goes in `overlay_open`.
+                    .children(self.render_recent_switcher(cx))
                     .children(self.render_link_menu())
-                    .children(self.render_palette_overlay(palette_frame, cx)),
+                    .children(self.render_palette_overlay(palette_frame, window, cx)),
             )
     }
 }

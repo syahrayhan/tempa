@@ -399,6 +399,26 @@ impl Workspace {
         self.add_project_dialog(draft, Step::Sources, window, cx);
     }
 
+    /// Opens the dialog at the way the command palette picked.
+    pub(super) fn add_project_from(
+        &mut self,
+        source: crate::command_palette::AddSource,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use crate::command_palette::AddSource;
+        match source {
+            AddSource::New => self.open_new_project(window, cx),
+            AddSource::Clone => {
+                self.add_project_dialog(None, Step::Clone, window, cx);
+            }
+            AddSource::Folder => {
+                let view = self.add_project_dialog(None, Step::Sources, window, cx);
+                view.update(cx, |view, cx| view.choose_folder(window, cx));
+            }
+        }
+    }
+
     /// Opens the same dialog on the "New project" page.
     pub(super) fn open_new_project(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.add_project_dialog(None, Step::NewProject, window, cx);
@@ -410,7 +430,7 @@ impl Workspace {
         step: Step,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) {
+    ) -> Entity<AddProjectView> {
         let owner = cx.entity().downgrade();
         let view = cx.new(|cx| AddProjectView::new(owner, draft, window, cx));
         window.open_dialog(cx, {
@@ -424,6 +444,7 @@ impl Workspace {
         });
         // After the dialog, so the field's focus is not taken back by it.
         view.update(cx, |view, cx| view.show(step, window, cx));
+        view
     }
 
     /// Makes the folder and repository in the background, then opens a chat.

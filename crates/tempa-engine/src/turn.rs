@@ -208,6 +208,15 @@ impl Engine {
         let plan = self
             .begin_turn_inner(thread_id, choice, user_text, native_alive, context)
             .inspect_err(|_| self.undo_failed_begin(thread_id, before, since))?;
+        // A new request starts the count of recoveries over; continuing does not.
+        let continuing = self
+            .interrupted_turn(thread_id)
+            .ok()
+            .flatten()
+            .is_some_and(|turn| crate::continue_prompt(&turn) == user_text);
+        if !continuing {
+            self.forget_recoveries(thread_id);
+        }
         // A new turn supersedes the one Tempa's closing cut off.
         if let Err(error) = self.forget_interrupted_turn(thread_id) {
             log::warn!("couldn't forget the interrupted turn of {thread_id}: {error}");

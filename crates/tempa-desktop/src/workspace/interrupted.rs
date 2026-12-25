@@ -44,6 +44,8 @@ impl Workspace {
         // The most recent first.
         turns.sort_by_key(|turn| std::cmp::Reverse(turn.interrupted_at));
         let mut continued = 0;
+        // The others keep their Continue card.
+        turns.retain(|turn| self.engine.resumes_by_itself(turn));
         for turn in turns.into_iter().take(AUTO_CONTINUE_MAX) {
             if self.continue_interrupted(&turn.thread_id, window, cx) {
                 continued += 1;

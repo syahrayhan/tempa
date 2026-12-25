@@ -45,6 +45,7 @@ use gpui_kit::{
 };
 
 use crate::theme::{self, Palette};
+use crate::workspace::scrolls_sideways;
 
 /// Images larger than this are refused instead of decoded.
 const IMAGE_CAP: u64 = 16 * 1024 * 1024;
@@ -979,6 +980,7 @@ impl Render for PreviewView {
             .flex_1()
             .min_h_0()
             .overflow_scroll()
+            .on_scroll(scrolls_sideways)
             .child(body);
         // A picture, a sound, a video or a PDF can be copied as the file it is.
         let media = matches!(

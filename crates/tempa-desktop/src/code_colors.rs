@@ -22,9 +22,7 @@ use gpui_kit::base::input::{
 };
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::{App, AppContext as _, Context, Global, HighlightStyle, SharedString, Task, Window};
-use syntect::parsing::{
-    ParseState, Scope, ScopeStack, SyntaxReference, SyntaxSet, without_compiling,
-};
+use syntect::parsing::{ParseState, Scope, ScopeStack, SyntaxReference, SyntaxSet, parse_until};
 use syntect::util::LinesWithEndings;
 
 static SYNTAXES: LazyLock<SyntaxSet> = LazyLock::new(two_face::syntax::extra_newlines);
@@ -36,8 +34,6 @@ const FRAME: Duration = Duration::from_millis(16);
 const SLICE: Duration = Duration::from_millis(20);
 /// Longer lines stay plain, as in T3 Code: a minified file is one line.
 const MAX_LINE: usize = 1_000;
-/// Longer lines may take a whole budget each, so the UI thread leaves them.
-const LONG_LINE: usize = 300;
 /// How many lines of code blocks are kept before the unused ones go. A block
 /// counts as some more.
 const MAX_LINES: usize = 10_000;
@@ -94,13 +90,19 @@ impl Code {
         if (old_end, new_end) == (head, head) {
             return;
         }
-        let fresh = new[head..new_end].iter().map(|text| {
-            Arc::new(Line {
-                text: (*text).into(),
-                after: None,
-                spans: Vec::new(),
+        // Until a line is parsed again, what did not change of it stays coloured.
+        let mut before = old[head..old_end].iter();
+        let fresh: Vec<_> = new[head..new_end]
+            .iter()
+            .map(|text| {
+                let spans = before.next().map(|old| spans_of_same_start(old, text));
+                Arc::new(Line {
+                    text: (*text).into(),
+                    after: None,
+                    spans: spans.unwrap_or_default(),
+                })
             })
-        });
+            .collect();
         self.lines.splice(head..old_end, fresh);
         self.stale = Some(match self.stale {
             // The end of earlier unfinished work moves with its line.
@@ -118,8 +120,8 @@ impl Code {
     }
 
     /// Parses what is stale until the time is up; whether nothing is left. The
-    /// UI thread also stops at a line that may take long: one that is long, or
-    /// one with a pattern of the syntax that is not compiled yet.
+    /// UI thread also stops inside a line, and at one with a pattern of the
+    /// syntax that is not compiled yet.
     fn parse(&mut self, until: Instant, on_ui: bool) -> bool {
         let Some((mut from, to)) = self.stale else {
             return true;
@@ -134,12 +136,11 @@ impl Code {
         let mut names = HashMap::new();
         for at in from..self.lines.len() {
             let line = &self.lines[at];
-            let long = on_ui && (LONG_LINE..=MAX_LINE).contains(&line.text.len());
             let mut spans = || parse_line(&line.text, &mut parser, &mut scopes, &mut names);
-            let spans = match (long || Instant::now() >= until, on_ui) {
-                (true, _) => None,
-                (false, true) => without_compiling(spans),
-                (false, false) => Some(spans()),
+            let spans = match on_ui {
+                _ if Instant::now() >= until => None,
+                true => parse_until(until, spans),
+                false => Some(spans()),
             };
             let Some(spans) = spans else {
                 self.stale = Some((at, to.max(at)));
@@ -230,6 +231,21 @@ impl Code {
         }
         styles
     }
+}
+
+/// The parts of `old` within the beginning it has in common with `text`.
+fn spans_of_same_start(old: &Line, text: &str) -> Vec<(Range<usize>, &'static str)> {
+    if old.spans.is_empty() {
+        return Vec::new();
+    }
+    let mut same = old.text.char_indices().zip(text.chars());
+    let end = same
+        .find(|((_, old), new)| old != new)
+        .map_or(old.text.len().min(text.len()), |((at, _), _)| at);
+    let within = |(span, name): &(Range<usize>, &'static str)| {
+        (span.start < end).then(|| (span.start..span.end.min(end), *name))
+    };
+    old.spans.iter().map_while(within).collect()
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -906,6 +922,19 @@ mod tests {
     }
 
     #[test]
+    fn the_ui_thread_stops_inside_a_line_too() {
+        let text = "See [the *guide*](https://example.com/a_b), `code` and __more__. ".repeat(14);
+        let done = named(&parsed("md", &text));
+        let mut code = Code::new(find_syntax("md").unwrap());
+        code.set_text(&text);
+        // It has begun with the line by then, which takes some milliseconds.
+        assert!(!code.parse(Instant::now() + Duration::from_micros(50), true));
+        assert_eq!(code.stale, Some((0, 1)));
+        assert!(code.parse(Instant::now() + Duration::from_secs(60), true));
+        assert_eq!(named(&code), done);
+    }
+
+    #[test]
     fn patterns_no_text_needed_yet_are_left_to_the_background() {
         let code = |text: &str| {
             let mut code = Code::new(find_syntax("kt").unwrap());
@@ -924,6 +953,43 @@ mod tests {
         let mut again = code(second);
         while !again.parse_now() {}
         assert_eq!(named(&again), done);
+    }
+
+    #[test]
+    fn a_fence_in_markdown_takes_the_ui_thread_little_time() {
+        let line = "x = [f\"{a}\", 1, None, (2, 'b')] if y else {'c': [3, 4.5, True]}\n";
+        let text = format!("```python\n{}```\n", line.repeat(20));
+        let mut code = parsed("md", &text);
+        // The end of the fence is looked for at every word, with a pattern that
+        // was compiled above: with one made for each search this takes seconds.
+        code.lines.clear();
+        code.set_text(&text);
+        let start = Instant::now();
+        assert!(code.parse(start + Duration::from_secs(60), true));
+        assert!(start.elapsed() < Duration::from_secs(1));
+
+        // An end that was never seen is left to the background.
+        let mut new = Code::new(code.syntax);
+        new.set_text(&text.replace("```", "~~~~~~~"));
+        assert!(!new.parse(start + Duration::from_secs(60), true));
+        assert!(block_on(new.finish()).stale.is_none());
+    }
+
+    #[test]
+    fn a_line_that_waits_keeps_the_colours_of_its_beginning() {
+        let mut code = parsed("json", "[1, \"é\"]\n");
+        let before = named(&code);
+        code.set_text("[1, \"é");
+        assert!(code.stale.is_some());
+        let mut kept = named(&code);
+        assert_eq!(kept.pop().unwrap().0, "\"é");
+        assert_eq!(kept, before[..kept.len()]);
+        // Another character of as many bytes, and one that ends elsewhere.
+        for text in ["[1, \"è\"]", "[1, \"€\"]", "", "x"] {
+            code.set_text(text);
+            named(&code);
+        }
+        assert_eq!(named(&block_on(code.finish())), named(&parsed("json", "x")));
     }
 
     #[test]

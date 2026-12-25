@@ -516,17 +516,17 @@ impl ParseState {
             }
         }
 
+        let filled;
         let (regex, can_cache) = match (match_pat.has_captures, captures) {
             (true, Some(captures)) => {
                 let (region, s) = captures;
-                (&match_pat.regex_with_refs(region, s), false)
+                filled = match_pat.regex_with_refs(region, s).shared();
+                (&*filled, false)
             }
             _ => (match_pat.regex(), true),
         };
         // print!("  executing regex: {:?} at pos {} on line {}", regex.regex_str(), start, line);
-        // What refers to an earlier match is small and compiled for each.
-        let allowed = !can_cache || regex.is_allowed();
-        let matched = allowed && regex.search(line, start, line.len(), Some(regions));
+        let matched = regex.is_allowed() && regex.search(line, start, line.len(), Some(regions));
 
         if matched {
             let (match_start, match_end) = regions.pos(0).unwrap();

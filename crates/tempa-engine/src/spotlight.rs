@@ -67,6 +67,7 @@ impl Engine {
     /// ending any other spotlight in that project first. The project folder
     /// must have no uncommitted changes of its own.
     pub fn start_spotlight(&self, thread_id: &ThreadId) -> Result<Spotlight> {
+        let _use = self.use_thread_folder(thread_id)?;
         let thread = self.thread_of(thread_id)?;
         let Some(worktree) = thread.worktree_path.clone() else {
             return Err(Error::Invalid(

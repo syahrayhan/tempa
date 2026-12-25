@@ -2,6 +2,7 @@
 //! chats that are working, snoozed, settled or archived.
 
 use std::cmp::Reverse;
+use tempa_engine::LocalCommits;
 
 use gpui_kit::KeyDownEvent;
 
@@ -101,6 +102,62 @@ struct Place<'a> {
     /// Its line in the list.
     at: usize,
     layout: &'a RowLayout,
+}
+
+/// What becomes of a chat's commits that are not pushed when the chat goes.
+pub(super) struct CommitsNote {
+    pub(super) text: String,
+    /// They are only there, or nobody knows: asked even with the question off.
+    pub(super) only_there: bool,
+}
+
+/// What to say about commits of the chat `id` that are only on a local branch,
+/// or only in its worktree. Blocking: it runs git.
+pub(super) fn local_only_note(engine: &Engine, id: &ThreadId) -> Option<CommitsNote> {
+    let commits = match engine.local_only_commits(id) {
+        Ok(commits) => commits?,
+        Err(error) => {
+            log::warn!("couldn't check the commits of {id}: {error}");
+            return Some(CommitsNote {
+                text: "Tempa could not check whether the worktree holds commits that are \
+                       nowhere else."
+                    .to_owned(),
+                only_there: true,
+            });
+        }
+    };
+    let only_there = matches!(commits, LocalCommits::Lost { .. });
+    let text = match commits {
+        LocalCommits::OnBranch(branch) => {
+            format!("Some commits are not pushed: they stay only on the local branch {branch}.")
+        }
+        LocalCommits::Lost { count, head } => {
+            let commits = if count == 1 {
+                "commit is"
+            } else {
+                "commits are"
+            };
+            format!("{count} {commits} on no branch (at {head}), so the worktree stays on disk.")
+        }
+    };
+    Some(CommitsNote { text, only_there })
+}
+
+/// What to say once a chat is deleted: about its commits, and about the
+/// worktrees that stay.
+pub(super) fn after_delete(note: Option<CommitsNote>, kept: &[PathBuf]) -> Option<String> {
+    let told = note.as_ref().is_some_and(|note| note.only_there);
+    let mut said: Vec<String> = note.map(|note| note.text).into_iter().collect();
+    if !kept.is_empty() {
+        let kept: Vec<_> = kept.iter().map(|dir| dir.display().to_string()).collect();
+        let why = if told {
+            "Still on disk"
+        } else {
+            "Locked, or with work that is nowhere else, so it stays on disk"
+        };
+        said.push(format!("{why}: {}.", kept.join(", ")));
+    }
+    (!said.is_empty()).then(|| said.join(" "))
 }
 
 /// How long a turn has been going: `41s`, `12m`, `1h 5m`.
@@ -731,6 +788,7 @@ impl Workspace {
         let has_open = self.open.is_some();
         let memories = self.memories.len();
         let tools_active = matches!(self.page(), Panel::Board | Panel::Memory);
+        let linked = |key: &str| !self.settings.hidden_navigation.iter().any(|h| h == key);
         h_flex()
             .flex_none()
             .p_2()
@@ -744,23 +802,23 @@ impl Workspace {
                     .tooltip_with_action("Settings", &OpenSettings, Some(KEY_CONTEXT))
                     .on_click(cx.listener(|this, _, window, cx| this.open_settings(window, cx))),
             )
-            .child(
+            .children(linked("pullRequests").then(|| {
                 icon_button("open-pull-requests", IconName::GitPullRequest)
                     .toggled(self.page() == Panel::Prs)
                     .selected(self.page() == Panel::Prs)
                     .disabled(!has_open)
                     .accessibility_label("Pull requests")
                     .tooltip("Pull requests")
-                    .on_click(cx.listener(|this, _, window, cx| this.open_prs(window, cx))),
-            )
-            .child(
+                    .on_click(cx.listener(|this, _, window, cx| this.open_prs(window, cx)))
+            }))
+            .children(linked("usage").then(|| {
                 icon_button("open-usage-overview", IconName::ChartNoAxesColumn)
                     .toggled(self.panel == Panel::Usage)
                     .selected(self.panel == Panel::Usage)
                     .accessibility_label("Usage")
                     .tooltip_with_action("Usage", &OpenUsage, Some(KEY_CONTEXT))
-                    .on_click(cx.listener(|this, _, window, cx| this.open_usage(window, cx))),
-            )
+                    .on_click(cx.listener(|this, _, window, cx| this.open_usage(window, cx)))
+            }))
             .child(
                 icon_button("sidebar-tools", IconName::Ellipsis)
                     .toggled(tools_active)
@@ -919,7 +977,12 @@ impl Workspace {
     }
 
     /// What `thread`'s row shows.
-    fn chat_row(&self, (thread, project): Listed, flags: ThreadFlags, cx: &App) -> ChatRow {
+    pub(super) fn chat_row(
+        &self,
+        (thread, project): Listed,
+        flags: ThreadFlags,
+        cx: &App,
+    ) -> ChatRow {
         let now = now_ms();
         let selected = self
             .open
@@ -979,10 +1042,19 @@ impl Workspace {
             worktree: thread.worktree_path.is_some(),
             terminals,
             subagents,
-            provider: self
+            // A named account is `provider@profile`.
+            provider: self.thread_providers.get(&thread.id).map(|scope| {
+                scope
+                    .split('@')
+                    .next()
+                    .unwrap_or_default()
+                    .to_owned()
+                    .into()
+            }),
+            accent: self
                 .thread_providers
                 .get(&thread.id)
-                .map(|provider| provider.clone().into()),
+                .and_then(|scope| identity::account_accent(&self.settings, scope)),
             pinned: flags.pinned,
             draft: self
                 .drafts
@@ -1194,8 +1266,8 @@ impl Workspace {
                 }
                 this.child(
                     button("snooze", IconName::Clock, "Snooze")
-                        .dropdown_menu(move |menu, _, _| {
-                            Self::snooze_items(menu, &menu_owner, &menu_id)
+                        .dropdown_menu(move |menu, _, cx| {
+                            Self::snooze_items(menu, &menu_owner, &menu_id, cx)
                         })
                         .anchor(gpui_kit::Anchor::TopRight)
                         // The open menu takes the pointer, so the row is
@@ -1373,7 +1445,8 @@ impl Workspace {
             )
     }
 
-    /// Asks (when `confirm`) before archiving or deleting `id`, then does it.
+    /// Asks before archiving or deleting `id`, then does it. Without `confirm`
+    /// it asks only when a delete would lose commits.
     pub(super) fn ask_remove(
         owner: &WeakEntity<Self>,
         id: ThreadId,
@@ -1382,21 +1455,61 @@ impl Workspace {
         window: &mut Window,
         cx: &mut App,
     ) {
-        if !confirm {
-            let _ = owner.update(cx, |this, cx| this.remove_thread(id, delete, window, cx));
-            return;
-        }
         let owner = owner.clone();
+        // What a delete would leave behind is asked of git first, off the UI
+        // thread.
+        let asked = id.clone();
+        let engine = delete
+            .then(|| owner.upgrade().map(|this| this.read(cx).engine.clone()))
+            .flatten();
+        let worktree = engine.filter(|engine| {
+            engine
+                .store()
+                .get_thread(&id)
+                .is_ok_and(|thread| thread.is_some_and(|t| t.worktree_path.is_some()))
+        });
+        let decide = move |note: Option<CommitsNote>, window: &mut Window, cx: &mut App| {
+            if confirm || note.as_ref().is_some_and(|note| note.only_there) {
+                let note = note.map(|note| note.text);
+                Self::confirm_remove(owner, id, delete, note, window, cx);
+            } else {
+                let _ = owner.update(cx, |this, cx| this.remove_thread(id, delete, window, cx));
+            }
+        };
+        let Some(engine) = worktree else {
+            decide(None, window, cx);
+            return;
+        };
+        let note = cx.background_spawn(async move { local_only_note(&engine, &asked) });
+        window
+            .spawn(cx, async move |cx| {
+                let note = note.await;
+                let _ = cx.update(|window, cx| decide(note, window, cx));
+            })
+            .detach();
+    }
+
+    fn confirm_remove(
+        owner: WeakEntity<Self>,
+        id: ThreadId,
+        delete: bool,
+        note: Option<String>,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
         crate::motion::alert(window, cx, move |alert, _, _| {
             let owner = owner.clone();
             let id = id.clone();
             let alert = if delete {
+                let mut description = "This permanently deletes the thread history. A clean \
+                    worktree is removed; one with uncommitted or unfinished work stays on disk."
+                    .to_owned();
+                if let Some(note) = &note {
+                    description = format!("{description} {note}");
+                }
                 alert
                     .title("Delete thread?")
-                    .description(
-                        "This permanently deletes the thread history. A clean worktree is \
-                         removed; a worktree with uncommitted changes stays on disk.",
-                    )
+                    .description(description)
                     .ok_text("Delete")
                     .ok_variant(ButtonVariant::Danger)
             } else {
@@ -1587,6 +1700,20 @@ impl Workspace {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_delete_names_every_folder_that_stays() {
+        let kept = [PathBuf::from("/w/app"), PathBuf::from("/w/api")];
+        let note = |only_there| CommitsNote {
+            text: "2 commits.".into(),
+            only_there,
+        };
+        let said = after_delete(Some(note(true)), &kept).unwrap();
+        assert_eq!(said, "2 commits. Still on disk: /w/app, /w/api.");
+        let said = after_delete(Some(note(false)), &kept[..1]).unwrap();
+        assert!(said.starts_with("2 commits. Locked, or") && said.ends_with("/w/app."));
+        assert_eq!(after_delete(None, &[]), None);
+    }
 
     #[test]
     fn a_decision_stays_in_sight_and_quiet_chats_step_aside() {
@@ -1804,5 +1931,41 @@ mod tests {
         assert_eq!(working_label(41_000), "41s");
         assert_eq!(working_label(134_000), "2m");
         assert_eq!(working_label(3_900_000), "1h 5m");
+    }
+
+    #[gpui_kit::test]
+    fn a_chat_with_no_saved_pick_keeps_its_account(cx: &mut gpui_kit::TestAppContext) {
+        use super::super::shortcuts::tests::window_with_chats;
+        let (owner, _window, ids, _dirs) = window_with_chats(cx, &["One"]);
+        cx.update(|app| {
+            owner.update(app, |this, _| {
+                let session = tempa_core::ProviderSession {
+                    id: tempa_core::ProviderSessionId::generate(),
+                    thread_id: ids[0].clone(),
+                    provider: "codex".into(),
+                    account_id: Some("work".into()),
+                    model: "default".into(),
+                    native_session_id: None,
+                    last_completed_run_ordinal: 0,
+                    context_window: None,
+                    used_tokens: None,
+                    cost_micros: None,
+                    native_cost_micros: None,
+                    cost_currency: None,
+                    created_at: 0,
+                };
+                this.engine.store().upsert_session(&session).unwrap();
+                this.thread_models.remove(&ids[0]);
+                for thread in this
+                    .projects
+                    .iter_mut()
+                    .flat_map(|entry| &mut entry.threads)
+                {
+                    thread.active_session_id = Some(session.id.clone());
+                }
+                this.reload_row_details();
+                assert_eq!(this.thread_providers[&ids[0]], "codex@work");
+            })
+        });
     }
 }
