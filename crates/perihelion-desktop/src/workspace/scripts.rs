@@ -487,6 +487,114 @@ mod tests {
         );
     }
 
+    fn window_on(
+        cx: &mut TestAppContext,
+        engine: Engine,
+        data: &std::path::Path,
+    ) -> (gpui_kit::Entity<Workspace>, gpui_kit::AnyWindowHandle) {
+        cx.update(|app| {
+            gpui_kit::init(app);
+            super::super::init(app);
+        });
+        let mut owner = None;
+        let frame = cx.open_window(size(px(1200.), px(780.)), |window, app| {
+            let entity = app.new(|cx| Workspace::new(engine, data.into(), window, cx));
+            owner = Some(entity.clone());
+            Root::new(entity, window, app)
+        });
+        cx.run_until_parked();
+        (owner.unwrap(), frame.into())
+    }
+
+    #[gpui_kit::test]
+    fn a_send_refused_over_unallowed_commands_brings_the_card_back(cx: &mut TestAppContext) {
+        let data = tempfile::tempdir().unwrap();
+        let folder = tempfile::tempdir().unwrap();
+        let root = folder.path();
+        perihelion_git::init_repository(root).unwrap();
+        let committed = std::process::Command::new("git")
+            .args(["-c", "user.name=t", "-c", "user.email=t@example.invalid"])
+            .args(["-c", "commit.gpgsign=false", "commit", "-q"])
+            .args(["--allow-empty", "-m", "first"])
+            .current_dir(root)
+            .status()
+            .unwrap();
+        assert!(committed.success());
+        let engine = Engine::in_memory(data.path()).unwrap();
+        let project = engine.add_project(root).unwrap();
+        let (view, frame) = window_on(cx, engine, data.path());
+        // A chat that has not started is made with the window open.
+        let thread = cx
+            .update_window(frame, |_, window, app| {
+                view.update(app, |ws, cx| {
+                    let thread = ws
+                        .engine
+                        .create_unstarted_thread(
+                            &project.id,
+                            "New chat",
+                            Isolation::Worktree,
+                            false,
+                            None,
+                        )
+                        .unwrap();
+                    ws.reload_projects();
+                    ws.open_thread(&thread.id, window, cx);
+                    thread
+                })
+            })
+            .unwrap();
+        cx.run_until_parked();
+        // Written while the chat is open: what was read at opening names none.
+        let layout = r#"{"worktreeLayout":{"create":"true"}}"#;
+        std::fs::write(root.join("perihelion.json"), layout).unwrap();
+        cx.update_window(frame, |_, window, app| {
+            view.update(app, |ws, cx| {
+                let choice = WorkspaceChoice::NewWorktree {
+                    base: None,
+                    from_origin: false,
+                };
+                ws.engine
+                    .set_workspace_choice(&thread.id, choice, &[])
+                    .unwrap();
+                // "Not now" was chosen before.
+                ws.scripts_put_off.insert(project.id.clone());
+                let target = TurnTarget {
+                    thread_id: thread.id.clone(),
+                    workdir: ws.open.as_ref().unwrap().workdir.clone(),
+                    model: None,
+                    options: Vec::new(),
+                };
+                let choice = ws.agents[0].clone();
+                // It quotes another chat, which `launch_turn` refuses: no
+                // agent starts even if the worktree were made.
+                let message = TurnMessage::Composer(ComposerDraft {
+                    text: "Fix it".into(),
+                    reply: Some(reply::ReplyDraft {
+                        thread: ThreadId::generate(),
+                        source: perihelion_core::ReplyContext {
+                            source_id: ItemId::generate(),
+                            source_created_at: 1,
+                            author: perihelion_core::Role::User,
+                            excerpt: "other".into(),
+                            truncated: false,
+                        },
+                    }),
+                    ..Default::default()
+                });
+                ws.make_then_launch(target, choice, message, Vec::new(), window, cx);
+            });
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(frame, |_, window, app| {
+            let notice = view.read(app).notice.as_ref().unwrap().to_string();
+            assert!(notice.contains("nobody has allowed"), "{notice}");
+            window.render_frame(app);
+            assert!(window.try_find("scripts-allow").is_some());
+        })
+        .unwrap();
+    }
+
     #[gpui_kit::test]
     fn allow_waits_until_the_end_of_the_commands_was_seen(cx: &mut TestAppContext) {
         let data = tempfile::tempdir().unwrap();
@@ -499,26 +607,16 @@ mod tests {
         engine
             .create_thread(&project.id, "Scripts", Isolation::ProjectRoot)
             .unwrap();
-        cx.update(|app| {
-            gpui_kit::init(app);
-            super::super::init(app);
-        });
-        let mut owner = None;
-        let frame = cx.open_window(size(px(1200.), px(780.)), |window, app| {
-            let entity = app.new(|cx| Workspace::new(engine, data.path().into(), window, cx));
-            owner = Some(entity.clone());
-            Root::new(entity, window, app)
-        });
-        let owner = owner.unwrap();
+        let (owner, frame) = window_on(cx, engine, data.path());
         let draw = |cx: &mut TestAppContext| {
             for _ in 0..2 {
                 cx.run_until_parked();
-                cx.update_window(frame.into(), |_, window, app| window.render_frame(app))
+                cx.update_window(frame, |_, window, app| window.render_frame(app))
                     .unwrap();
             }
         };
         draw(cx);
-        cx.update_window(frame.into(), |_, window, app| {
+        cx.update_window(frame, |_, window, app| {
             assert_eq!(window.find("scripts-allow").disabled(), Some(true));
             assert!(window.try_find("scripts-more").is_some());
             window.scroll(
@@ -529,7 +627,7 @@ mod tests {
         })
         .unwrap();
         draw(cx);
-        cx.update_window(frame.into(), |_, window, app| {
+        cx.update_window(frame, |_, window, app| {
             assert!(window.try_find("scripts-more").is_none());
             window.click("scripts-allow", app);
             let open = owner.read(app).open.as_ref().unwrap();
