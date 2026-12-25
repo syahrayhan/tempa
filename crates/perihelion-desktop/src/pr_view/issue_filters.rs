@@ -60,7 +60,12 @@ fn all_choices(
 }
 
 impl PrView {
-    /// Reads the labels and people once, when the list is first shown.
+    /// Has the labels and people read again with the next list.
+    pub(super) fn forget_issue_choices(&mut self) {
+        self.issue_filter.asked = false;
+    }
+
+    /// Reads the labels and people once, with the first list.
     pub(super) fn load_issue_choices(&mut self, cx: &mut Context<Self>) {
         if std::mem::replace(&mut self.issue_filter.asked, true) {
             return;

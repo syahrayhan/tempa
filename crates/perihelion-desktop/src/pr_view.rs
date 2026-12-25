@@ -711,6 +711,7 @@ impl PrView {
     fn refresh_all(&mut self, cx: &mut Context<Self>) {
         self.force_activity = true;
         self.unknown_reads = 0;
+        self.forget_issue_choices();
         self.refresh(cx);
     }
 

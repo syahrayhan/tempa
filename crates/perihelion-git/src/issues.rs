@@ -106,7 +106,8 @@ pub fn parse_gitlab_issue_list(json: &str) -> Result<Vec<IssueInfo>> {
         .collect()
 }
 
-/// Open issues of the repository, at most `limit`, newest first (GitHub and GitLab).
+/// Open issues of the repository, at most `limit`, most recently updated first (GitHub and
+/// GitLab).
 ///
 /// Empty when the host is unsupported or the matching CLI is not installed. Other CLI
 /// failures (not logged in, no network, issues turned off) are errors.

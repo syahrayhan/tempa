@@ -118,13 +118,11 @@ impl PrView {
         if tab == ListTab::Issues && !self.issues_loaded && !self.issues_loading {
             self.load_issues(cx);
         }
-        if tab == ListTab::Issues {
-            self.load_issue_choices(cx);
-        }
         cx.notify();
     }
 
     pub(super) fn load_issues(&mut self, cx: &mut Context<Self>) {
+        self.load_issue_choices(cx);
         self.issues_revision += 1;
         let revision = self.issues_revision;
         self.issues_loading = true;

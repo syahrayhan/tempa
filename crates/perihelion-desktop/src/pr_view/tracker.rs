@@ -164,7 +164,6 @@ impl PrView {
     ) {
         self.tab = super::list::ListTab::Issues;
         self.hide_new_issue();
-        self.load_issue_choices(cx);
         if !self.issues_loaded && !self.issues_loading {
             self.load_issues(cx);
         }
