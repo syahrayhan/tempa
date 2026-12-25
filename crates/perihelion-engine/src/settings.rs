@@ -804,6 +804,8 @@ pub struct AppSettings {
     pub remove_agent_credits_on_merge: bool,
     /// A clicked pull request, issue or commit link opens in Perihelion, not on its host.
     pub pull_request_links_open_in_app: bool,
+    /// Beta: a chat can be followed in a window of its own.
+    pub thread_popout_windows: bool,
     /// Archive a worktree chat, and remove its clean worktree, once its pull
     /// request has merged.
     pub archive_merged_chats: bool,
@@ -976,6 +978,7 @@ impl Default for AppSettings {
             pull_request_views: Vec::new(),
             remove_agent_credits_on_merge: false,
             pull_request_links_open_in_app: true,
+            thread_popout_windows: false,
             archive_merged_chats: false,
             permission_rules: String::new(),
             desktop_notifications: true,

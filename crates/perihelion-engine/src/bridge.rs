@@ -296,7 +296,10 @@ fn serve(stream: &std::os::unix::net::UnixStream, registry: &Shared) {
 /// The request's one line. The limit is for all of it, so a client that drips
 /// bytes cannot hold a connection.
 #[cfg(unix)]
-fn first_line(mut stream: &std::os::unix::net::UnixStream) -> Result<Vec<u8>, String> {
+pub(crate) fn first_line(
+    mut stream: &std::os::unix::net::UnixStream,
+    max: u64,
+) -> Result<Vec<u8>, String> {
     let unread = || "The request could not be read.".to_owned();
     let deadline = Instant::now() + READ_LIMIT;
     let mut line = Vec::new();
@@ -310,7 +313,7 @@ fn first_line(mut stream: &std::os::unix::net::UnixStream) -> Result<Vec<u8>, St
         let read = stream.read(&mut chunk).map_err(|_| unread())?;
         let end = chunk[..read].iter().position(|byte| *byte == b'\n');
         line.extend_from_slice(&chunk[..end.unwrap_or(read)]);
-        if line.len() as u64 > MAX_REQUEST {
+        if line.len() as u64 > max {
             return Err("The request is too large.".into());
         }
         if end.is_some() || read == 0 {
@@ -321,7 +324,7 @@ fn first_line(mut stream: &std::os::unix::net::UnixStream) -> Result<Vec<u8>, St
 
 #[cfg(unix)]
 fn handle(stream: &std::os::unix::net::UnixStream, registry: &Shared) -> BridgeReply {
-    let line = first_line(stream)?;
+    let line = first_line(stream, MAX_REQUEST)?;
     let request: Value =
         serde_json::from_slice(&line).map_err(|_| "The request is not valid.".to_owned())?;
     let text = |key: &str| request.get(key).and_then(Value::as_str).unwrap_or("");

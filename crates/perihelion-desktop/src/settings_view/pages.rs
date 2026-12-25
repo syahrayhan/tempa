@@ -41,6 +41,7 @@ pub(super) enum SettingsTab {
     SourceControl,
     Worktrees,
     Maintenance,
+    Labs,
     About,
     Archive,
 }
@@ -71,7 +72,10 @@ impl SettingsTab {
             ],
         ),
         (Some("Code"), &[Self::SourceControl, Self::Worktrees]),
-        (None, &[Self::Maintenance, Self::About, Self::Archive]),
+        (
+            None,
+            &[Self::Maintenance, Self::Labs, Self::About, Self::Archive],
+        ),
     ];
 
     pub(super) fn label(self) -> &'static str {
@@ -91,6 +95,7 @@ impl SettingsTab {
             Self::SourceControl => "Source control & issues",
             Self::Worktrees => "Worktrees",
             Self::Maintenance => "Maintenance",
+            Self::Labs => "Labs",
             Self::About => "About",
             Self::Archive => "Archive",
         }
@@ -113,6 +118,7 @@ impl SettingsTab {
             Self::SourceControl => IconName::GitBranch,
             Self::Worktrees => IconName::FolderTree,
             Self::Maintenance => IconName::Wrench,
+            Self::Labs => IconName::Sparkles,
             Self::About => IconName::Info,
             Self::Archive => IconName::Archive,
         }
@@ -137,6 +143,7 @@ impl SettingsView {
             SettingsTab::SourceControl => self.source_control_page(cx),
             SettingsTab::Worktrees => self.worktrees_page(cx),
             SettingsTab::Maintenance => self.maintenance_page(cx),
+            SettingsTab::Labs => self.labs_page(cx),
             SettingsTab::About => self.about_page(cx),
             SettingsTab::Archive => self.archive_page(cx),
         }
@@ -544,6 +551,21 @@ impl SettingsView {
         ]
     }
 
+    /// Features still being tried out, each off until switched on.
+    fn labs_page(&self, cx: &mut Context<Self>) -> Sections {
+        let look = self.look(cx);
+        let rows = vec![self.switch_row(
+            &look,
+            "thread-popout-windows",
+            "Thread pop-out windows",
+            "Follow a chat in a window of its own. You keep typing in the main window.",
+            self.settings.thread_popout_windows,
+            |s, v| s.thread_popout_windows = v,
+            cx,
+        )];
+        vec![self.section(&look, Group::Labs, rows)]
+    }
+
     fn tools_page(&self, cx: &mut Context<Self>) -> Sections {
         let look = self.look(cx);
         let s = &self.settings;
@@ -561,7 +583,8 @@ impl SettingsView {
                 &look,
                 "agents-manage-chats",
                 "Let agents start and message chats",
-                "Agents can open chats in their project, hand them work and wait for the reply.",
+                "Agents can open chats in their project, hand them work and wait for the reply. \
+                 The perihelion command counts as you, also when an agent runs it in a shell.",
                 s.agents_manage_chats,
                 |s, v| s.agents_manage_chats = v,
                 cx,
@@ -571,6 +594,7 @@ impl SettingsView {
             self.section(&look, Group::OwnTools, own),
             (Group::ToolApprovals, self.render_tool_approvals(&look, cx)),
             (Group::Mcp, self.render_mcp_section(&look, cx)),
+            self.section(&look, Group::OutsideAgents, self.outside_rows(&look, cx)),
         ]
     }
 

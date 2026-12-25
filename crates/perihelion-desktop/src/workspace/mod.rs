@@ -71,8 +71,8 @@ pub(crate) use shortcuts::{
     ChangeTheme, ComposerMode, CopyPullRequest, CopyPullRequestNumber, CycleAppearance,
     FocusNextArea, FocusPreviousArea, JumpThread1, JumpThread2, JumpThread3, JumpThread4,
     JumpThread5, JumpThread6, JumpThread7, JumpThread8, JumpThread9, NavigateBack, NavigateForward,
-    NextThread, OpenBranchMenu, OpenUsage, OpenWorkspaceMenu, PreviousThread, PreviousWorktree,
-    ReopenClosedPanel, StopTurn, UndoThreadAction,
+    NextThread, OpenBranchMenu, OpenUsage, OpenWorkspaceMenu, PopOutThread, PreviousThread,
+    PreviousWorktree, ReopenClosedPanel, StopTurn, UndoThreadAction,
 };
 pub(crate) use turn::kept_models;
 pub(crate) use util::{age, favorite_key, local_clock, short_path};
@@ -767,7 +767,12 @@ pub struct Workspace {
     side_chat_input: Entity<InputState>,
     /// A second chat shown beside the open one.
     split: Option<split::SplitPane>,
+    popouts: HashMap<ThreadId, popout::Popout>,
     _subscriptions: Vec<Subscription>,
+    /// The call a dialog asks the user about, for an outside MCP client. It goes with the dialog.
+    asking_for_client: std::rc::Weak<std::cell::RefCell<Option<perihelion_engine::AppCall>>>,
+    /// Goes with the dialog that asks to add the folder of a link.
+    asking_to_add: std::rc::Weak<()>,
 }
 
 mod account_quota;
@@ -816,6 +821,10 @@ pub(crate) use history_swipe::scrolls_sideways;
 mod identity;
 pub(crate) use identity::{account_accent, provider_mark};
 mod import;
+mod incoming;
+mod outside_calls;
+mod popout;
+pub use incoming::{Incoming, opening_failed, opening_window, receive, take_incoming};
 mod inline_media;
 pub(crate) use identity::project_tile;
 pub(crate) use inline_media::assistant_markdown;
@@ -843,9 +852,7 @@ mod proactive;
 pub(crate) use app_menu::{
     About, BringAllToFront, CheckForUpdates, Hide, HideOthers, ShowAll, ToggleFullScreen,
 };
-pub use opened_pages::{
-    opened_page, opening_failed, opening_window, show_opened_page, take_opened_pages,
-};
+pub use opened_pages::opened_page;
 mod processes;
 mod project_actions;
 mod project_defaults;
@@ -1384,7 +1391,10 @@ impl Workspace {
             side_quotes: HashMap::new(),
             side_chat_input,
             split: None,
+            popouts: HashMap::new(),
             settings,
+            asking_for_client: Default::default(),
+            asking_to_add: Default::default(),
             keys: Default::default(),
             undo: Default::default(),
             _subscriptions: subscriptions,
@@ -1734,6 +1744,8 @@ impl Workspace {
             self.widen_project_scope(cx);
         }
         self.reload_thread_repos();
+        // A followed chat left mid-turn keeps what was sent to it.
+        self.reload_popouts();
         self.show_chat_modes();
         self.restore_view_position(other_chat);
         if !skip_project_model_probe {
