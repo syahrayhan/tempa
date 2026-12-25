@@ -284,6 +284,8 @@ struct OpenThread {
     changes: Vec<FileChange>,
     branches: Vec<BranchInfo>,
     current_pr: Option<PullRequestInfo>,
+    /// The project's linked repositories and those this chat leaves out.
+    linked_repos: thread_repos::Linked,
     /// CI checks of `current_pr`.
     pr_checks: Vec<tempa_git::PrCheck>,
     /// Whether the chat can be archived now that `current_pr` merged.
@@ -1325,6 +1327,7 @@ impl Workspace {
                 // Pinned projects come first in every picker.
                 self.projects.sort_by_key(|entry| !entry.meta.pinned);
                 self.reload_row_details();
+                self.reload_thread_repos();
                 if self.page() == Panel::Board {
                     self.refresh_board_failures();
                 }
@@ -1546,6 +1549,7 @@ impl Workspace {
             project: view.project,
             workdir,
             items: view.items,
+            linked_repos: Default::default(),
             runs: view.runs,
             transcript: transcript::Index::default(),
             sessions: view.sessions,
@@ -1566,6 +1570,7 @@ impl Workspace {
             repository: None,
             linked_repositories: false,
         });
+        self.reload_thread_repos();
         self.show_chat_modes();
         self.restore_view_position();
         if !skip_project_model_probe {

@@ -145,12 +145,11 @@ fn source_note<T>(own: Option<T>, inherited: &str, source: &str) -> String {
 impl Editor {
     pub(super) fn override_rows(
         &self,
-        engine: &Engine,
         settings_cleanup: CleanupRules,
         agents: &[AgentChoice],
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
-        let Ok(inherited) = engine.inherited_defaults(&self.project.id) else {
+        let Some(inherited) = self.inherited else {
             return Vec::new();
         };
         let draft = &self.draft;

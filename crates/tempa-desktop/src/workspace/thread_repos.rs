@@ -1,9 +1,33 @@
 //! Which of the project's linked repositories the open chat works in. A new
 //! chat can drop and take them; a started one can only take more.
 
+use std::collections::BTreeSet;
+
+use tempa_engine::LinkedRepo;
+
 use super::*;
 
+/// The project's linked repositories and the ones the chat leaves out, kept
+/// with the open chat so that drawing it asks the store nothing.
+#[derive(Default)]
+pub(super) struct Linked {
+    repos: Vec<LinkedRepo>,
+    left_out: BTreeSet<String>,
+}
+
 impl Workspace {
+    /// Reads the open chat's repositories again: it was opened, or they changed.
+    pub(super) fn reload_thread_repos(&mut self) {
+        let Some(open) = &mut self.open else { return };
+        let repos = self.engine.linked_repos(&open.thread.project_id);
+        let left_out = self.engine.repos_left_out(&open.thread.id);
+        open.linked_repos = match (repos, left_out) {
+            (Ok(repos), Ok(left_out)) => Linked { repos, left_out },
+            // Unknown: no control rather than a wrong one.
+            _ => Linked::default(),
+        };
+    }
+
     /// The control by the composer, for a worktree chat of a project with
     /// linked repositories.
     pub(super) fn render_thread_repos(
@@ -12,11 +36,11 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         open.thread.worktree_path.as_ref()?;
-        let repos = self.engine.linked_repos(&open.thread.project_id).ok()?;
+        let Linked { repos, left_out } = &open.linked_repos;
         if repos.is_empty() {
             return None;
         }
-        let left_out = self.engine.repos_left_out(&open.thread.id).ok()?;
+        let (repos, left_out) = (repos.clone(), left_out.clone());
         let started = !open.items.is_empty();
         let label = format!(
             "Repositories {} of {}",
@@ -97,9 +121,57 @@ impl Workspace {
                     Ok(None) => {}
                     Err(error) => this.fail("Couldn't change the chat's repositories", error),
                 }
+                this.reload_thread_repos();
                 cx.notify();
             });
         })
         .detach();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui_kit::component::Root;
+
+    #[gpui_kit::test]
+    fn the_open_chat_keeps_its_repositories_and_reads_them_again_on_a_change(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        let tmp = tempfile::tempdir().unwrap();
+        let folder = |name: &str| {
+            let dir = tmp.path().join(name);
+            std::fs::create_dir_all(&dir).unwrap();
+            assert!(
+                std::process::Command::new("git")
+                    .args(["init", "-q"])
+                    .current_dir(&dir)
+                    .status()
+                    .unwrap()
+                    .success()
+            );
+            dir
+        };
+        let engine = Engine::open(&tmp.path().join("data")).unwrap();
+        let project = engine.add_project(&folder("app")).unwrap();
+        engine.link_repo(&project.id, &folder("api")).unwrap();
+        engine
+            .create_thread(&project.id, "t", Isolation::ProjectRoot)
+            .unwrap();
+        cx.update(gpui_kit::init);
+        let mut workspace = None;
+        cx.add_window(|window, app| {
+            let view = app.new(|cx| Workspace::new(engine, tmp.path().join("data"), window, cx));
+            workspace = Some(view.clone());
+            Root::new(view, window, app)
+        });
+        cx.run_until_parked();
+        workspace.unwrap().update(cx, |ws, cx| {
+            let shown = |ws: &Workspace| ws.open.as_ref().unwrap().linked_repos.repos.clone();
+            let repos = shown(ws);
+            assert_eq!(repos.len(), 1);
+            ws.unlink_repo(&project.id, &repos[0], cx);
+            assert!(shown(ws).is_empty());
+        });
     }
 }

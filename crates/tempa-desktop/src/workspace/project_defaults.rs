@@ -2,7 +2,7 @@
 
 use super::*;
 use gpui_kit::component::WindowExt as _;
-use tempa_engine::{ProjectChatDefault, ProjectDefaults, ProjectShell};
+use tempa_engine::{InheritedDefaults, ProjectChatDefault, ProjectDefaults, ProjectShell};
 
 pub(super) struct Editor {
     owner: WeakEntity<Workspace>,
@@ -10,6 +10,8 @@ pub(super) struct Editor {
     saved: ProjectDefaults,
     pub(super) draft: ProjectDefaults,
     pub(super) error: Option<String>,
+    /// What the project inherits, read off the UI thread once.
+    pub(super) inherited: Option<InheritedDefaults>,
 }
 
 impl Editor {
@@ -146,6 +148,24 @@ impl Workspace {
             draft: saved.clone(),
             saved,
             error: None,
+            inherited: None,
+        });
+        let engine = self.engine.clone();
+        let id = editor.read(cx).project.id.clone();
+        editor.update(cx, |_, cx| {
+            cx.spawn(async move |editor, cx| {
+                let inherited = cx
+                    .background_spawn(async move { engine.inherited_defaults(&id) })
+                    .await;
+                let _ = editor.update(cx, |editor, cx| {
+                    match inherited {
+                        Ok(inherited) => editor.inherited = Some(inherited),
+                        Err(error) => editor.error = Some(error.to_string()),
+                    }
+                    cx.notify();
+                });
+            })
+            .detach();
         });
         window.open_dialog(cx, move |dialog, window, _| {
             dialog
@@ -174,7 +194,7 @@ impl Render for Editor {
             return div().into_any_element();
         };
         let ws = owner.read(cx);
-        let (engine, cleanup, agents) = (ws.engine.clone(), ws.settings.cleanup, ws.agents.clone());
+        let (cleanup, agents) = (ws.settings.cleanup, ws.agents.clone());
         let accounts: Vec<_> = ws
             .verified_project_profiles()
             .filter(|c| !self.draft.disabled_providers.contains(&c.provider))
@@ -348,7 +368,7 @@ impl Render for Editor {
                                     }))
                             })
                     })))
-            .children(self.override_rows(&engine, cleanup, &agents, cx))
+            .children(self.override_rows(cleanup, &agents, cx))
             .when_some(self.error.clone(), |el, error| el.child(div().text_xs().text_color(muted).child(error)));
 
         v_flex()

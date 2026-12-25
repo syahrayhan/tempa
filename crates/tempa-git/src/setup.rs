@@ -17,8 +17,11 @@ pub struct Checkout<'a> {
     pub fast: bool,
 }
 
+/// Committed files above this size are not read.
+const MAX_FILE_BYTES: u64 = 1024 * 1024;
+
 /// The text of the regular file `path` as committed in `rev`; `None` when
-/// there is none, or when it is a link or a folder. Nothing outside the
+/// there is none, when it is over 1 MiB, or when it is a link or a folder. Nothing outside the
 /// repository can be named: git looks only in the commit's tree.
 pub fn committed_file(dir: &Path, rev: &str, path: &str) -> Result<Option<String>> {
     let parts: Vec<&str> = path.split('/').filter(|part| *part != ".").collect();
@@ -26,11 +29,15 @@ pub fn committed_file(dir: &Path, rev: &str, path: &str) -> Result<Option<String
         return Ok(None);
     }
     let path = parts.join("/");
-    let entry = Git::new(dir, ["ls-tree", "-z", rev, "--", &path])
+    let entry = Git::new(dir, ["ls-tree", "-l", "-z", rev, "--", &path])
         .run()?
         .stdout;
     let entry = String::from_utf8_lossy(&entry);
-    if !entry.starts_with("100") {
+    // `<mode> blob <oid> <size>\t<path>`.
+    let size = entry
+        .split_once('\t')
+        .and_then(|(info, _)| info.split_whitespace().nth(3)?.parse::<u64>().ok());
+    if !entry.starts_with("100") || size.is_none_or(|size| size > MAX_FILE_BYTES) {
         return Ok(None);
     }
     let blob = format!("{rev}:{path}");
@@ -319,6 +326,10 @@ mod tests {
         for path in ["link", ".t3", "../r/.t3/sparse", "/etc/hosts", "missing"] {
             assert_eq!(read(path), None, "{path}");
         }
+        std::fs::write(root.join("big"), vec![b'a'; MAX_FILE_BYTES as usize + 1]).unwrap();
+        git(&root, &["add", "big"]);
+        git(&root, &["commit", "-q", "-m", "big"]);
+        assert_eq!(read("big"), None);
     }
 
     #[test]
