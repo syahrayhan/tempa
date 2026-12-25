@@ -80,7 +80,11 @@ impl Workspace {
             return;
         }
         // The restore runs right here, so nothing can start a git step until it is done.
-        if restore_files && self.git_busy.read(cx).contains(&open.workdir) {
+        let repos = self.review_repositories();
+        let busy = self.git_busy.read(cx);
+        if restore_files
+            && (busy.contains(&open.workdir) || repos.iter().any(|(_, at)| busy.contains(at)))
+        {
             self.notice = Some(ANOTHER_GIT_STEP.into());
             cx.notify();
             return;
@@ -168,7 +172,7 @@ pub(super) fn rewind_notice(rewind: &perihelion_engine::Rewind, restore_files: b
         1 => "1 turn".to_string(),
         n => format!("{n} turns"),
     };
-    match (restore_files, rewind.files_restored) {
+    let done = match (restore_files, rewind.files_restored) {
         (true, true) => format!("Rewound {turns} and put the files back."),
         (true, false) => {
             format!(
@@ -176,7 +180,19 @@ pub(super) fn rewind_notice(rewind: &perihelion_engine::Rewind, restore_files: b
             )
         }
         (false, _) => format!("Rewound {turns}. Edit the message and send it again."),
+    };
+    if rewind.left_alone.is_empty() {
+        return done;
     }
+    let keeps = match rewind.left_alone.len() {
+        1 => "it keeps",
+        _ => "they keep",
+    };
+    format!(
+        "{done} Some repositories were not rewound: {} had no snapshot from before these \
+         turns, so {keeps} the changes. Check the uncommitted changes there.",
+        rewind.left_alone.join(", ")
+    )
 }
 
 #[cfg(test)]
@@ -189,12 +205,16 @@ mod tests {
             text: String::new(),
             runs_removed: runs,
             files_restored: files,
+            left_alone: Vec::new(),
         };
         assert_eq!(
             rewind_notice(&rewind(1, true), true),
             "Rewound 1 turn and put the files back."
         );
         assert!(rewind_notice(&rewind(3, false), true).contains("no checkpoint"));
+        let mut partly = rewind(1, true);
+        partly.left_alone = vec!["api".into()];
+        assert!(rewind_notice(&partly, true).contains("api had no snapshot"));
         assert_eq!(
             rewind_notice(&rewind(2, false), false),
             "Rewound 2 turns. Edit the message and send it again."

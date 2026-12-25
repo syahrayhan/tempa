@@ -382,6 +382,7 @@ impl Engine {
         self.forget_tool_repo(thread_id)?;
         let half_made = self.forget_workspace_choice(&thread)?;
         // The chat's run checkpoints can't be rewound to any more.
+        self.forget_repo_checkpoints(&thread);
         if self.is_repo(&thread)
             && let Ok(workdir) = self.workdir(&thread)
         {
