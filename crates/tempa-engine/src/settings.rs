@@ -688,6 +688,8 @@ pub struct AppSettings {
     /// Seconds between automatic `git fetch` runs; 0 disables.
     pub auto_fetch_secs: u32,
     pub open_pr_in_browser: bool,
+    /// A clicked pull request, issue or commit link opens in Tempa, not on its host.
+    pub pull_request_links_open_in_app: bool,
     /// Archive a worktree chat, and remove its clean worktree, once its pull
     /// request has merged.
     pub archive_merged_chats: bool,
@@ -811,6 +813,7 @@ impl Default for AppSettings {
             start_worktree_from_remote: false,
             auto_fetch_secs: 0,
             open_pr_in_browser: true,
+            pull_request_links_open_in_app: true,
             archive_merged_chats: false,
             permission_rules: String::new(),
             desktop_notifications: true,

@@ -81,7 +81,7 @@ impl Workspace {
                         this.pick_candidate(&comparison_id, &thread_id, window, cx);
                     }
                     &ReviewEvent::ShowGitActions(shown) => {
-                        this.edit_settings(|settings| settings.show_git_actions = shown, cx);
+                        this.show_git_actions(shown, cx);
                     }
                 }
                 cx.notify();
@@ -656,6 +656,10 @@ impl Workspace {
         let usage = std::mem::take(&mut self.settings.usage);
         self.settings = settings;
         self.settings.usage = usage;
+        if let Some((review, _)) = &self.review {
+            let shown = self.settings.show_git_actions;
+            review.update(cx, |review, cx| review.set_git_actions(shown, cx));
+        }
         self.provider_env_changed(cx);
         if recover_changed {
             self.flush_composer_draft(cx);

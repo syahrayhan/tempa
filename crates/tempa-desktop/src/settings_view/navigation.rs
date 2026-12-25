@@ -339,6 +339,7 @@ impl Group {
                 "Diff layout",
                 "Open the changes panel proactively",
                 "Git actions",
+                "Open pull requests in Tempa",
             ],
             Self::PullRequests => &["Open new pull requests in the browser"],
             Self::OwnTools => &[
@@ -553,6 +554,7 @@ impl Group {
                 default_diff_layout => "Diff layout",
                 open_changes_proactively => "Open the changes panel proactively",
                 show_git_actions => "Git actions",
+                pull_request_links_open_in_app => "Open pull requests in Tempa",
             },
             Self::PullRequests => restore! {
                 open_pr_in_browser => "Open new pull requests in the browser",

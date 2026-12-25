@@ -3,7 +3,7 @@
 
 use gpui_kit::component::WindowExt as _;
 use tempa_engine::{LinkedItem, WatchWake};
-use tempa_git::ItemRef;
+use tempa_git::{CommitInfo, ItemRef};
 
 use super::ci::SessionHint;
 use super::render::details_card::row as details_row;
@@ -88,32 +88,57 @@ impl Workspace {
         .detach();
     }
 
-    /// Shows the pull request or issue at `url` inside Tempa when it is of the open chat's
-    /// repository, and in the browser otherwise.
-    pub(super) fn open_item(&mut self, url: &str, window: &mut Window, cx: &mut Context<Self>) {
+    /// Takes a link to a pull request, issue or commit, when such links open in Tempa.
+    /// One of the chat's repository opens beside the chat; any other goes on to the browser.
+    pub(super) fn open_forge_link(
+        &mut self,
+        url: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if !self.settings.pull_request_links_open_in_app {
+            return false;
+        }
         let item = ItemRef::parse(url);
-        let (Some(item), Some(open)) = (item, &self.open) else {
-            let _ = crate::links::open_url(url, cx);
-            return;
-        };
+        let commit = tempa_git::parse_commit_url(url).map(|(_, sha)| sha);
+        let Some(open) = &self.open else { return false };
+        if item.is_none() && commit.is_none() {
+            return false;
+        }
         let workdir = open.workdir.clone();
         let url = url.to_owned();
         cx.spawn_in(window, async move |this, cx| {
-            let origin = cx
-                .background_spawn(async move { tempa_git::origin_repo(&workdir) })
+            let (origin, commit) = cx
+                .background_spawn(async move {
+                    let origin = tempa_git::origin_repo(&workdir);
+                    let commit = commit.and_then(|sha| tempa_git::find_commit(&workdir, &sha));
+                    (origin, commit)
+                })
                 .await;
             let _ = this.update_in(cx, |this, window, cx| {
-                if origin.as_ref() == Some(&item.repo) && !item.issue {
-                    this.show_pr(item.number, window, cx);
-                } else if origin.as_ref() == Some(&item.repo) {
-                    this.show_issue(item.number, window, cx);
-                } else if let Err(reason) = crate::links::open_url(&url, cx) {
-                    this.notice = Some(reason.into());
+                match (
+                    item.filter(|item| origin.as_ref() == Some(&item.repo)),
+                    commit,
+                ) {
+                    (Some(item), _) if item.issue => this.show_issue(item.number, window, cx),
+                    (Some(item), _) => this.show_pr(item.number, window, cx),
+                    (None, Some(commit)) => this.show_commit(commit, window, cx),
+                    (None, None) => this.open_web_link(&url, false, window, cx),
                 }
                 cx.notify();
             });
         })
         .detach();
+        true
+    }
+
+    fn show_commit(&mut self, commit: CommitInfo, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_surface(Surface::Diff, window, cx);
+        if let Some((review, _)) = &self.review {
+            review.update(cx, |review, cx| {
+                review.show_commit(commit.id, commit.subject, cx)
+            });
+        }
     }
 
     /// Opens pull request `number` of the open chat's repository beside the chat.
@@ -197,7 +222,9 @@ impl Workspace {
         let open_row = details_row(("linked-item", ix), icon, &text, cx)
             .flex_1()
             .tooltip(item.url.clone())
-            .on_click(cx.listener(move |this, _, window, cx| this.open_item(&url, window, cx)));
+            .on_click(
+                cx.listener(move |this, _, window, cx| this.open_link(&url, false, window, cx)),
+            );
         let watch = (!item.issue).then(|| {
             let (url, id) = (item.url.clone(), id.clone());
             let name = if watched {
@@ -336,7 +363,7 @@ impl Workspace {
 #[cfg(test)]
 mod tests {
     use super::super::shortcuts::tests::window_with_chats;
-    use gpui_kit::TestAppContext;
+    use gpui_kit::{AppContext as _, TestAppContext};
 
     #[gpui_kit::test]
     fn a_linked_pull_request_is_watched_until_the_chat_settles(cx: &mut TestAppContext) {
@@ -364,6 +391,56 @@ mod tests {
             view.toggle_watch(id, &item.url, cx);
             view.unlink_item(id, &item.url, cx);
             assert!(view.engine.watched_threads().is_empty());
+        });
+    }
+
+    #[gpui_kit::test]
+    fn git_actions_stay_hidden_until_turned_on(cx: &mut TestAppContext) {
+        let (owner, _window, _ids, _dirs) = window_with_chats(cx, &["One"]);
+        owner.update(cx, |view, cx| {
+            assert!(!view.details_item("git"));
+            assert!(view.details_item("branch"));
+            view.show_git_actions(true, cx);
+            assert!(view.details_item("git"));
+            assert!(view.engine.settings().unwrap().show_git_actions);
+        });
+    }
+
+    #[gpui_kit::test]
+    fn a_commit_link_opens_in_the_changes_panel(cx: &mut TestAppContext) {
+        let (owner, window, ids, dirs) = window_with_chats(cx, &["One"]);
+        let git = |args: &[&str]| {
+            let done = std::process::Command::new("git")
+                .args(["-c", "user.name=T", "-c", "user.email=t@example.com"])
+                .args(["-c", "commit.gpgsign=false"])
+                .args(args)
+                .current_dir(dirs[1].path())
+                .output()
+                .unwrap();
+            assert!(done.status.success());
+            String::from_utf8(done.stdout).unwrap().trim().to_owned()
+        };
+        git(&["init", "-q"]);
+        git(&["commit", "-q", "--allow-empty", "-m", "Say why"]);
+        let url = format!(
+            "https://github.com/o/r/commit/{}",
+            git(&["rev-parse", "HEAD"])
+        );
+        cx.update_window(window, |_, window, app| {
+            owner.update(app, |view, cx| {
+                view.open_thread(&ids[0], window, cx);
+                view.settings.pull_request_links_open_in_app = false;
+                assert!(!view.open_forge_link(&url, window, cx));
+                view.settings.pull_request_links_open_in_app = true;
+                assert!(!view.open_forge_link("https://example.com/", window, cx));
+                view.open_link(&url, false, window, cx);
+            });
+        })
+        .unwrap();
+        cx.run_until_parked();
+        owner.update(cx, |view, cx| {
+            let (review, _) = view.review.as_ref().unwrap();
+            assert_eq!(review.read(cx).scope_label(), "Say why");
         });
     }
 }
