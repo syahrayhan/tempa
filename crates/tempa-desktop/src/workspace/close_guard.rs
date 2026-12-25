@@ -39,7 +39,7 @@ impl Workspace {
     }
 
     /// Whether the window can close now. Otherwise the user is asked.
-    fn may_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+    pub(super) fn may_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let running = !self.git_busy.read(cx).is_empty();
         let typed = self
             .reviews
@@ -51,9 +51,15 @@ impl Workspace {
             .any(|(_, view)| view.read(cx).has_unsaved_text(cx));
         // Elsewhere than macOS, closing the last window quits (see `main.rs`).
         let quits = !cfg!(target_os = "macos");
-        let Some(why) = close_warning(running, typed, pr_text, quits) else {
+        let why: Vec<_> = self
+            .unsent_warning("close")
+            .into_iter()
+            .chain(close_warning(running, typed, pr_text, quits))
+            .collect();
+        if why.is_empty() {
             return true;
-        };
+        }
+        let why = why.join(" ");
         crate::motion::alert(window, cx, move |alert, _, _| {
             alert
                 .title("Close the window?")
@@ -67,6 +73,41 @@ impl Workspace {
                 })
         });
         false
+    }
+
+    /// What `leaving` now would do to a message still on its way.
+    fn unsent_warning(&self, leaving: &str) -> Option<String> {
+        (!self.sending_draft.is_empty()).then(|| {
+            format!(
+                "A message is still being sent to several models. If you {leaving} now, some \
+                 chats may not start and the message may be lost."
+            )
+        })
+    }
+
+    /// Quits, after asking when a message is still on its way.
+    pub(super) fn quit_when_safe(&mut self, cx: &mut Context<Self>) {
+        let Some(why) = self.unsent_warning("quit") else {
+            cx.quit();
+            return;
+        };
+        let handle = self.window_handle;
+        cx.defer(move |cx| {
+            let _ = handle.update(cx, |_, window, cx| {
+                crate::motion::alert(window, cx, move |alert, _, _| {
+                    alert
+                        .title("Quit Tempa?")
+                        .description(why.clone())
+                        .confirm()
+                        .ok_text("Quit")
+                        .ok_variant(ButtonVariant::Danger)
+                        .on_ok(|_, _, cx| {
+                            cx.quit();
+                            true
+                        })
+                });
+            });
+        });
     }
 }
 

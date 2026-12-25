@@ -1,13 +1,24 @@
 //! The browser pane's shortcuts. A page that has the keyboard reports them
 //! itself, since GPUI does not see its key events.
 
-use gpui_kit::{App, Context, Div, Global, InteractiveElement as _, KeyBinding, Stateful, actions};
+use gpui_kit::{App, Context, Div, InteractiveElement as _, Stateful, Window, actions};
 
 use tempa_engine::step_zoom;
 
 use super::BrowserView;
 
-actions!(tempa_browser, [FindInPage, ZoomIn, ZoomOut, ResetZoom]);
+// Their keys are in the shortcut list.
+actions!(
+    tempa_browser,
+    [
+        FindInPage,
+        ZoomIn,
+        ZoomOut,
+        ResetZoom,
+        ReloadPage,
+        FocusAddress
+    ]
+);
 
 /// Key context of the whole pane.
 pub(super) const KEY_CONTEXT: &str = "TempaBrowser";
@@ -22,6 +33,8 @@ pub(super) const KEY_HOOK: &str = r#"(() => {
     if (!event.metaKey || event.ctrlKey || event.altKey) return;
     const key = {
       f: "find",
+      r: "reload",
+      l: "address",
       "=": "zoom-in",
       "+": "zoom-in",
       "-": "zoom-out",
@@ -40,6 +53,8 @@ pub(super) enum PageKey {
     ZoomIn,
     ZoomOut,
     ResetZoom,
+    Reload,
+    Address,
 }
 
 /// The shortcut an IPC message carries, if it is one. A page, or a frame in it,
@@ -56,42 +71,10 @@ pub(super) fn page_key(body: &str) -> Option<PageKey> {
         "zoom-in" => Some(PageKey::ZoomIn),
         "zoom-out" => Some(PageKey::ZoomOut),
         "zoom-reset" => Some(PageKey::ResetZoom),
+        "reload" => Some(PageKey::Reload),
+        "address" => Some(PageKey::Address),
         _ => None,
     }
-}
-
-struct BindingsInstalled;
-
-impl Global for BindingsInstalled {}
-
-pub(super) fn install_bindings(cx: &mut App) {
-    if cx.has_global::<BindingsInstalled>() {
-        return;
-    }
-    cx.set_global(BindingsInstalled);
-    cx.bind_keys([
-        #[cfg(target_os = "macos")]
-        KeyBinding::new("cmd-f", FindInPage, Some(KEY_CONTEXT)),
-        #[cfg(not(target_os = "macos"))]
-        KeyBinding::new("ctrl-f", FindInPage, Some(KEY_CONTEXT)),
-        #[cfg(target_os = "macos")]
-        KeyBinding::new("cmd-=", ZoomIn, Some(KEY_CONTEXT)),
-        // macOS reports Cmd+Shift+= as Cmd++.
-        #[cfg(target_os = "macos")]
-        KeyBinding::new("cmd-+", ZoomIn, Some(KEY_CONTEXT)),
-        #[cfg(target_os = "macos")]
-        KeyBinding::new("cmd--", ZoomOut, Some(KEY_CONTEXT)),
-        #[cfg(target_os = "macos")]
-        KeyBinding::new("cmd-0", ResetZoom, Some(KEY_CONTEXT)),
-        #[cfg(not(target_os = "macos"))]
-        KeyBinding::new("ctrl-=", ZoomIn, Some(KEY_CONTEXT)),
-        #[cfg(not(target_os = "macos"))]
-        KeyBinding::new("ctrl-+", ZoomIn, Some(KEY_CONTEXT)),
-        #[cfg(not(target_os = "macos"))]
-        KeyBinding::new("ctrl--", ZoomOut, Some(KEY_CONTEXT)),
-        #[cfg(not(target_os = "macos"))]
-        KeyBinding::new("ctrl-0", ResetZoom, Some(KEY_CONTEXT)),
-    ]);
 }
 
 impl BrowserView {
@@ -136,6 +119,11 @@ impl BrowserView {
             PageKey::ZoomIn => self.set_zoom(step_zoom(self.zoom, true), cx),
             PageKey::ZoomOut => self.set_zoom(step_zoom(self.zoom, false), cx),
             PageKey::ResetZoom => self.set_zoom(100, cx),
+            PageKey::Reload => self.reload(cx),
+            PageKey::Address => {
+                self.pending_focus_address = true;
+                cx.notify();
+            }
         }
     }
 
@@ -143,6 +131,16 @@ impl BrowserView {
     pub(crate) fn request_find(&mut self, cx: &mut Context<Self>) {
         self.pending_find = true;
         cx.notify();
+    }
+
+    pub(super) fn focus_address(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // The page holds the keyboard when the shortcut was pressed in it.
+        #[cfg(target_os = "macos")]
+        if let Some(page) = &self.page {
+            let _ = page.read(cx).raw().focus_parent();
+        }
+        self.address.update(cx, |input, cx| input.focus(window, cx));
+        window.dispatch_action(Box::new(gpui_kit::component::input::SelectAll), cx);
     }
 
     pub(super) fn pane_actions(
@@ -154,6 +152,8 @@ impl BrowserView {
             this.pending_find = true;
             cx.notify();
         }))
+        .on_action(cx.listener(|this, _: &ReloadPage, _, cx| this.reload(cx)))
+        .on_action(cx.listener(|this, _: &FocusAddress, window, cx| this.focus_address(window, cx)))
         .on_action(cx.listener(|this, _: &ZoomIn, _, cx| this.page_key(PageKey::ZoomIn, cx)))
         .on_action(cx.listener(|this, _: &ZoomOut, _, cx| this.page_key(PageKey::ZoomOut, cx)))
         .on_action(cx.listener(|this, _: &ResetZoom, _, cx| this.page_key(PageKey::ResetZoom, cx)))

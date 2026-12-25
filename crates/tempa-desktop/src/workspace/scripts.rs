@@ -100,12 +100,11 @@ impl Workspace {
         self.open_script_tab(SETUP_TAB, &setup, scripts.env.clone(), window, cx);
     }
 
-    /// [`Self::start_setup`] for a chat that is not on screen: the script
-    /// runs on a terminal tab of that chat's folder.
-    pub(super) fn start_setup_off_screen(
+    /// [`Self::start_setup`] for a chat that is not on screen.
+    pub(super) fn start_setup_in(
         &mut self,
         thread_id: &ThreadId,
-        cwd: std::path::PathBuf,
+        workdir: PathBuf,
         scripts: &WorktreeScripts,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -121,11 +120,11 @@ impl Workspace {
             return;
         }
         let env = scripts.env.clone();
-        let view =
-            cx.new(|cx| TerminalView::script(cwd.clone(), SETUP_TAB, &setup, env, window, cx));
+        let cwd = workdir.clone();
+        let view = cx.new(|cx| TerminalView::script(cwd, SETUP_TAB, &setup, env, window, cx));
         cx.subscribe(&view, |_, _, _: &TerminalExited, cx| cx.notify())
             .detach();
-        self.terminals.entry(cwd).or_default().push(view);
+        self.terminals.entry(workdir).or_default().push(view);
     }
 
     /// Allows the open project's `tempa.json` scripts to run by themselves,

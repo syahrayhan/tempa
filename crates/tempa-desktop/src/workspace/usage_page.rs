@@ -26,40 +26,14 @@ gpui_kit::actions!(
     ]
 );
 
-const CONTEXT: &str = "TempaUsage";
+pub(crate) const CONTEXT: &str = "TempaUsage";
 const CHART_HEIGHT: f32 = 160.;
 /// Models with their own colour in the chart; the rest share one.
 const CHART_MODELS: usize = 5;
 
-/// The page's own keys, which apply only while it has the focus.
+/// Escape leaves the page; its other keys are in the shortcut list.
 pub(super) fn init(cx: &mut App) {
-    macro_rules! keys {
-        ($($chord:literal => $action:ident),* $(,)?) => {
-            [$(KeyBinding::new($chord, $action, Some(CONTEXT))),*]
-        };
-    }
-    cx.bind_keys(keys!(
-        "c" => ShowCost,
-        "t" => ShowTokens,
-        "l" => ShowLimits,
-        "escape" => CloseUsage,
-    ));
-    // macOS reports a shifted digit as its symbol, and keeps Cmd+Shift+3 and 4
-    // for screenshots, so T3 uses Cmd+Option for those there.
-    #[cfg(target_os = "macos")]
-    cx.bind_keys(keys!(
-        "cmd-shift-1" => PastDay, "cmd-!" => PastDay, "cmd-alt-1" => PastDay,
-        "cmd-shift-2" => PastWeek, "cmd-@" => PastWeek, "cmd-alt-2" => PastWeek,
-        "cmd-shift-3" => PastMonth, "cmd-#" => PastMonth, "cmd-alt-3" => PastMonth,
-        "cmd-shift-4" => PastQuarter, "cmd-$" => PastQuarter, "cmd-alt-4" => PastQuarter,
-    ));
-    #[cfg(not(target_os = "macos"))]
-    cx.bind_keys(keys!(
-        "ctrl-shift-1" => PastDay, "ctrl-!" => PastDay,
-        "ctrl-shift-2" => PastWeek, "ctrl-@" => PastWeek,
-        "ctrl-shift-3" => PastMonth, "ctrl-#" => PastMonth,
-        "ctrl-shift-4" => PastQuarter, "ctrl-$" => PastQuarter,
-    ));
+    cx.bind_keys([KeyBinding::new("escape", CloseUsage, Some(CONTEXT))]);
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -1085,7 +1059,13 @@ mod tests {
             w.press("l", app);
             assert_eq!(page(app).0, Metric::Limits);
             w.press("c", app);
-            w.press(&format!("{main}-shift-4"), app);
+            // macOS keeps Cmd+Shift+4 for screenshots.
+            let quarter = if cfg!(target_os = "macos") {
+                "cmd-alt-4"
+            } else {
+                "ctrl-shift-4"
+            };
+            w.press(quarter, app);
             assert_eq!(page(app), (Metric::Cost, UsageRange::Quarter));
             w.press("escape", app);
             // Back to whatever was open before.

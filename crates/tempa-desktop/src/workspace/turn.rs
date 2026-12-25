@@ -32,6 +32,8 @@ use plan_hold::{mode_switch, request_mode};
 mod account_tests;
 #[cfg(test)]
 mod prompt_tests;
+#[cfg(test)]
+mod send_tests;
 
 /// The model, options, attachments and MCP servers a turn starts with.
 type TurnInput = (
@@ -41,6 +43,8 @@ type TurnInput = (
     Vec<tempa_acp::McpServerSpec>,
     // A command that waits for the session to confirm plan mode.
     bool,
+    // The plan mode of the turn.
+    InteractionMode,
     // The agent's provider.
     String,
 );
@@ -62,6 +66,9 @@ impl Workspace {
     /// Enter (or the shortcut the setting picks) in the composer: runs a
     /// complete slash command, otherwise sends the message.
     pub(super) fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.holding_send() {
+            return;
+        }
         let text = self.composer.read(cx).value().trim().to_string();
         // Commands work whether or not the menu is shown: the setting only
         // hides the list of suggestions.
@@ -115,30 +122,46 @@ impl Workspace {
         cx.notify();
     }
 
-    pub(super) fn send(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// Sends or queues the composer's message. `false` when it stays unsent.
+    pub(super) fn send(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let mut draft = self.current_draft(cx);
         // A comment still being typed stays in its box.
         draft.boxes.clear();
         if (draft.text.trim().is_empty() && draft.comments.is_empty())
             || self.preparing_open()
+            || self.holding_send()
             || !self.check_reply_draft(&draft, cx)
         {
-            return;
+            return false;
         }
-        let Some(open) = &self.open else { return };
+        if self.several_models_unknown() {
+            self.notice = Some("Still reading the project. Send again in a moment.".into());
+            cx.notify();
+            return false;
+        }
+        let Some(open) = &self.open else {
+            return false;
+        };
         if open.running.is_some() {
             if self.settings.queue_follow_ups {
                 self.queue.push_draft(open.thread.id.clone(), draft);
                 self.clear_composer(window, cx);
+                return true;
             }
-            return;
+            return false;
+        }
+        if self.several_models().is_some() {
+            self.send_to_models(draft, window, cx);
+            return true;
         }
         // Small images also travel as image blocks when the agent supports them;
         // keeping `@path` for all attachments ensures a clean fallback otherwise.
         let (images, _) = split_images(&draft.files, &open.workdir);
-        if self.start_turn(TurnMessage::Composer(draft), images, window, cx) {
+        let started = self.start_turn(TurnMessage::Composer(draft), images, window, cx);
+        if started {
             self.clear_composer(window, cx);
         }
+        started
     }
 
     /// Sends the next queued follow-up if its thread is on screen and idle.
@@ -189,6 +212,10 @@ impl Workspace {
         let Some(open) = &self.open else {
             return false;
         };
+        // The composer's picks are the next draft's: nothing here sends with them.
+        if self.holding_send() {
+            return false;
+        }
         if self.blocked_named_scope.is_some() {
             self.notice = Some(
                 "This chat’s named account is disconnected. Choose an account before sending."
@@ -270,6 +297,14 @@ impl Workspace {
             return false;
         }
         self.notice = None;
+        // A message of the user's own replaces a planned resume.
+        if self
+            .resumes
+            .get(&target.thread_id)
+            .is_some_and(|resume| !resume.fired)
+        {
+            self.resumes.remove(&target.thread_id);
+        }
         // A pause is over once nothing waits behind it.
         if !self.queue.has(&target.thread_id) {
             self.queue.resume(&target.thread_id);
@@ -317,7 +352,7 @@ impl Workspace {
         } else {
             Vec::new()
         };
-        let interaction_mode = self.interaction_mode;
+        let interaction_mode = self.interaction_for(&thread_id);
         // Before anything is sent: a planning turn that can't be noted could
         // have another chat work outside plan mode.
         if let Err(error) = self
@@ -328,6 +363,15 @@ impl Workspace {
             cx.notify();
             return false;
         }
+        self.last_runs.insert(
+            thread_id.clone(),
+            last_run::LastRun {
+                scope: choice.provider_scope(),
+                model: model.clone(),
+                options: options.clone(),
+                interaction: interaction_mode,
+            },
+        );
         let provider = choice.provider.clone();
         // A running session is put back in the chat's mode: the selectors may
         // have changed while another agent was picked. A command also waits for
@@ -477,13 +521,22 @@ impl Workspace {
                             plan,
                             connection,
                             workdir,
-                            (model, options, blocks, mcp.servers, held, provider),
+                            (
+                                model,
+                                options,
+                                blocks,
+                                mcp.servers,
+                                held,
+                                interaction_mode,
+                                provider,
+                            ),
                             cx,
                         );
                         if started && !mcp.problems.is_empty() {
                             this.notice = Some(mcp.problems.join(" ").into());
                         }
                         if !started {
+                            this.resume_failed(&thread_id, cx);
                             if let Some(draft) = editable {
                                 this.recover_draft(&thread_id, draft, window, cx);
                             }
@@ -520,15 +573,14 @@ impl Workspace {
                             "couldn't start its turn",
                             cx,
                         );
-                        this.recover_draft(
-                            &thread_id,
-                            editable.unwrap_or(ComposerDraft {
+                        // A resume that failed has its card, not a draft.
+                        if !this.resume_failed(&thread_id, cx) {
+                            let draft = editable.unwrap_or(ComposerDraft {
                                 text,
                                 ..ComposerDraft::default()
-                            }),
-                            window,
-                            cx,
-                        );
+                            });
+                            this.recover_draft(&thread_id, draft, window, cx);
+                        }
                     }
                 }
                 cx.notify();
@@ -546,7 +598,7 @@ impl Workspace {
             tempa_engine::Result<(AgentConnection, async_channel::Receiver<AgentEvent>)>,
         >,
         workdir: PathBuf,
-        (model, options, images, mcp, held, provider): TurnInput,
+        (model, options, images, mcp, held, interaction, provider): TurnInput,
         cx: &mut Context<Self>,
     ) -> bool {
         let mut recorder = self.engine.recorder(&plan);
@@ -669,6 +721,7 @@ impl Workspace {
         live.answered.clear();
         live.model = model;
         live.options = options;
+        live.mode.interaction = interaction;
         if let Some((generation, events)) = queued {
             // Apply the restored session's mode, model and options now, before
             // the prompt goes out, as for a new session.
@@ -802,7 +855,7 @@ impl Workspace {
                 mode_switch(
                     &live.provider,
                     self.engine.chat_runtime_mode(&live.thread_id),
-                    self.interaction_mode,
+                    live.mode.interaction,
                     c,
                 )
             });
@@ -871,7 +924,7 @@ impl Workspace {
                 if let Some(mode) = mode_switch(
                     &live.provider,
                     self.engine.chat_runtime_mode(&live.thread_id),
-                    self.interaction_mode,
+                    live.mode.interaction,
                     config,
                 ) {
                     let _ = request_mode(live, session_id, mode);
@@ -894,7 +947,7 @@ impl Workspace {
                     && let Some(mode) = mode_switch(
                         &live.provider,
                         self.engine.chat_runtime_mode(&live.thread_id),
-                        self.interaction_mode,
+                        live.mode.interaction,
                         config,
                     )
                 {
@@ -1080,7 +1133,7 @@ impl Workspace {
         {
             let gate = if live.held_for_plan {
                 plan_hold::plan_gate(
-                    self.interaction_mode == InteractionMode::Plan,
+                    live.mode.interaction == InteractionMode::Plan,
                     live.session_config.as_ref(),
                     &event,
                 )
@@ -1641,15 +1694,7 @@ impl Workspace {
         let Some(thread_id) = self.open.as_ref().map(|open| open.thread.id.clone()) else {
             return;
         };
-        let choice = ChatModelChoice {
-            agent_id: self
-                .agents
-                .get(self.agent_ix)
-                .map(AgentChoice::provider_scope)
-                .unwrap_or_default(),
-            model: self.selected_model.clone(),
-            options: self.selected_options.clone(),
-        };
+        let choice = self.composer_pick();
         if let Err(error) = self
             .engine
             .store()
@@ -1671,7 +1716,10 @@ impl Workspace {
             self.selected_model = None;
             self.selected_options.clear();
             self.ensure_model_list(cx);
-            self.save_chat_pick();
+            if !self.carry_pick() {
+                self.drop_resume();
+                self.save_chat_pick();
+            }
         }
         cx.notify();
     }
@@ -1707,7 +1755,14 @@ impl Workspace {
     }
 
     pub(super) fn select_model(&mut self, id: String, cx: &mut Context<Self>) {
+        if !self.holding_send() && self.active_model().as_ref() != Some(&id) {
+            self.drop_resume();
+        }
         self.selected_model = Some(id.clone());
+        if self.carry_pick() {
+            cx.notify();
+            return;
+        }
         self.save_chat_pick();
         let result = self.active_live().and_then(|live| {
             let native = live.native.as_ref()?;
@@ -1729,6 +1784,11 @@ impl Workspace {
     }
 
     pub(super) fn select_option(&mut self, id: String, value: String, cx: &mut Context<Self>) {
+        self.selected_options.insert(id.clone(), value.clone());
+        if self.carry_pick() {
+            cx.notify();
+            return;
+        }
         let result = self.active_live().and_then(|live| {
             let native = live.native.as_ref()?;
             Some(live.connection.set_config_option(native, &id, &value))
@@ -1736,7 +1796,6 @@ impl Workspace {
         if let Some(Err(error)) = result {
             self.fail("The agent couldn't change that option now", error);
         }
-        self.selected_options.insert(id, value);
         self.save_chat_pick();
         cx.notify();
     }
@@ -1746,6 +1805,13 @@ impl Workspace {
         mode: RuntimeMode,
         cx: &mut Context<Self>,
     ) {
+        // The sent chat keeps its mode: this pick is the next draft's.
+        if self.holding_send() {
+            self.carried_mode = Some(mode);
+            self.runtime_mode = mode;
+            cx.notify();
+            return;
+        }
         // Saved first: what runs answers from the saved mode, so the selector
         // must not show another.
         if let Some(open) = &self.open
@@ -1763,7 +1829,11 @@ impl Workspace {
     pub(super) fn set_interaction_mode(&mut self, mode: InteractionMode, cx: &mut Context<Self>) {
         self.interaction_mode = mode;
         // The reply in progress moves with the switch, see `push_mode_to_live`.
-        if let Some(open) = self.open.as_ref().filter(|open| open.running.is_some())
+        let holding = self.holding_send();
+        if let Some(open) = self
+            .open
+            .as_ref()
+            .filter(|open| !holding && open.running.is_some())
             && let Err(error) = self
                 .engine
                 .record_chat_interaction(&open.thread.id, mode, true)
@@ -1771,6 +1841,7 @@ impl Workspace {
             self.fail("Couldn't save the chat's mode", error);
         }
         if mode != InteractionMode::Plan
+            && !holding
             && let Some(key) = self.open.as_ref().and_then(|o| o.running.clone())
         {
             self.drop_held_command(&key, plan_hold::TURNED_OFF, cx);
@@ -1790,14 +1861,29 @@ impl Workspace {
         }
     }
 
-    /// Asks the live agent to switch to the mode the two selectors imply.
+    /// Gives the open chat the modes the composer shows, and asks its agent to
+    /// switch to them.
     pub(super) fn push_mode_to_live(&mut self) {
-        let (Some(open), Some(choice)) = (&self.open, self.agents.get(self.agent_ix)) else {
+        // The composer already belongs to the next draft.
+        if self.holding_send() {
+            return;
+        }
+        let Some(open) = &self.open else { return };
+        if let Some(run) = self.last_runs.get_mut(&open.thread.id) {
+            run.interaction = self.interaction_mode;
+        }
+        let picked = self.agents.get(self.agent_ix);
+        let Some(key) = open
+            .running
+            .clone()
+            .or_else(|| picked.map(|choice| live_key(&open.thread.id, choice)))
+        else {
             return;
         };
-        let Some(live) = self.live.get_mut(&live_key(&open.thread.id, choice)) else {
+        let Some(live) = self.live.get_mut(&key) else {
             return;
         };
+        live.mode.interaction = self.interaction_mode;
         if live.recorder.is_some() && plan_hold::acts_unasked(live, self.runtime_mode) {
             self.notice = Some(
                 "This reply keeps Full access until it ends or you stop it. The new mode applies \

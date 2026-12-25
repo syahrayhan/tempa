@@ -219,7 +219,7 @@ impl Workspace {
             });
         }
         if let Some(scripts) = &run.scripts {
-            self.start_setup_off_screen(&thread, workdir.clone(), scripts, window, cx);
+            self.start_setup_in(&thread, workdir.clone(), scripts, window, cx);
         }
         let target = TurnTarget {
             thread_id: thread.clone(),

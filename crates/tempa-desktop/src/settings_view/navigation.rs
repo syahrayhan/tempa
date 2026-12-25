@@ -235,7 +235,7 @@ impl Group {
             Self::UsageLimits => (
                 SettingsTab::Threads,
                 "Usage limits",
-                "continue resume rate limit reset",
+                "continue resume rate limit reset snooze until limits reset",
             ),
             Self::Settle => (
                 SettingsTab::Threads,
@@ -366,6 +366,7 @@ impl Group {
             Self::Confirmations => &[
                 "Archive confirmation",
                 "Delete confirmation",
+                "Terminal close confirmation",
                 "Quit shortcut",
             ],
             Self::Terminal => &["Terminal shell"],
@@ -607,6 +608,7 @@ impl Group {
             Self::Confirmations => restore! {
                 confirm_archive => "Archive confirmation",
                 confirm_delete => "Delete confirmation",
+                confirm_terminal_close => "Terminal close confirmation",
                 quit_shortcut => "Quit shortcut",
             },
             Self::Terminal => restore! { terminal_shell => "Terminal shell" },

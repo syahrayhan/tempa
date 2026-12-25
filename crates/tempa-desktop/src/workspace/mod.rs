@@ -145,10 +145,20 @@ pub fn init_with_settings(settings: &AppSettings, cx: &mut App) {
     )]);
     // Keep macOS window shortcuts separate from user-configurable commands.
     #[cfg(target_os = "macos")]
-    cx.bind_keys([
-        KeyBinding::new("cmd-m", MinimizeWindow, Some(KEY_CONTEXT)),
-        KeyBinding::new("cmd-w", CloseTab, Some(KEY_CONTEXT)),
-    ]);
+    cx.bind_keys([KeyBinding::new("cmd-m", MinimizeWindow, Some(KEY_CONTEXT))]);
+    // The text box binds no Shift variant of its own modifier Enter.
+    cx.bind_keys([KeyBinding::new(
+        if cfg!(target_os = "macos") {
+            "cmd-shift-enter"
+        } else {
+            "ctrl-shift-enter"
+        },
+        gpui_kit::component::input::Enter {
+            secondary: true,
+            shift: true,
+        },
+        Some("TempaComposer"),
+    )]);
     crate::keybindings::install(&settings.keybindings, cx);
 }
 
@@ -526,6 +536,16 @@ pub struct Workspace {
     project_picker: render::draft_hero::ProjectPicker,
     /// The blank chat whose message moves to the one being opened.
     moving_draft: Option<ThreadId>,
+    /// The agent and model the next created chat starts with.
+    carried_pick: Option<ChatModelChoice>,
+    /// The permission mode picked for the next draft while a sent chat showed.
+    carried_mode: Option<RuntimeMode>,
+    /// The new chats that send to several models, and which.
+    multi_models: HashMap<ThreadId, Vec<multi_model::ModelPick>>,
+    /// What each chat last ran with in this session.
+    last_runs: HashMap<ThreadId, last_run::LastRun>,
+    /// Chats whose saved draft is a message on its way, so it is not overwritten.
+    sending_draft: HashSet<ThreadId>,
     /// The chat whose folder was last found missing.
     missing_folder: Option<ThreadId>,
     /// Projects whose folder is being looked through for repositories.
@@ -670,6 +690,8 @@ pub struct Workspace {
     last_quit_press: Option<std::time::Instant>,
     /// Side chats (`/btw`) per thread; each has its own read-only agent.
     side_chats: HashMap<ThreadId, side_chat::SideChat>,
+    /// A passage quoted into a chat's side chat and not asked yet.
+    side_quotes: HashMap<ThreadId, String>,
     side_chat_input: Entity<InputState>,
     /// A second chat shown beside the open one.
     split: Option<split::SplitPane>,
@@ -691,6 +713,7 @@ mod checks;
 mod ci;
 mod clone_jobs;
 mod close_guard;
+mod code_block;
 mod compare;
 mod composer_attachments;
 mod conflicts;
@@ -716,12 +739,14 @@ pub(crate) use identity::project_tile;
 pub(crate) use inline_media::assistant_markdown;
 mod interrupted;
 mod keep_awake;
+mod last_run;
 mod markers;
 mod mentions;
 pub(crate) use mentions::rank_paths_by_words;
 mod merged;
 mod missing_folder;
 mod move_project;
+mod multi_model;
 mod multitask;
 mod needs_you;
 pub(crate) mod open_in;
@@ -737,6 +762,8 @@ mod publish_repository;
 mod queue;
 mod recent_threads;
 pub(crate) use recent_threads::{RecentThreadNext, RecentThreadPrevious};
+mod key_actions;
+pub(crate) use key_actions::*;
 mod references;
 mod render;
 mod reply;
@@ -751,10 +778,12 @@ mod scheduled_tasks;
 mod scratch;
 mod scripts;
 mod scroll;
+mod send_keys;
 #[cfg(test)]
 mod settings_tests;
 mod ship;
 mod shortcuts;
+mod side_actions;
 mod side_chat;
 mod sidebar;
 mod sidebar_edge;
@@ -775,6 +804,10 @@ mod unsaved_tests;
 mod update_button;
 mod usage_overview;
 mod usage_page;
+pub(crate) use usage_page::{
+    CONTEXT as USAGE_CONTEXT, PastDay, PastMonth, PastQuarter, PastWeek, ShowCost, ShowLimits,
+    ShowTokens,
+};
 mod usage_prices;
 mod util;
 mod view_position;
@@ -897,13 +930,7 @@ impl Workspace {
                 window,
                 |this, _, event: &InputEvent, window, cx| match event {
                     InputEvent::PressEnter { secondary, shift } => {
-                        let submit = match this.settings.send_shortcut {
-                            SendShortcut::Enter => !*shift,
-                            SendShortcut::CmdEnter => *secondary,
-                        };
-                        if submit {
-                            this.submit(window, cx);
-                        }
+                        this.composer_enter(*secondary, *shift, window, cx)
                     }
                     // The slash and `@` menus follow the text.
                     InputEvent::Change => {
@@ -995,7 +1022,7 @@ impl Workspace {
                         this.model_query = state.read(cx).value().trim().to_lowercase();
                         cx.notify();
                     }
-                    InputEvent::PressEnter { .. } => this.pick_first_match(cx),
+                    InputEvent::PressEnter { shift, .. } => this.pick_first_match(*shift, cx),
                     _ => {}
                 },
             ),
@@ -1114,6 +1141,11 @@ impl Workspace {
             model_search,
             project_picker: render::draft_hero::ProjectPicker::new(window, cx),
             moving_draft: None,
+            carried_pick: None,
+            carried_mode: None,
+            multi_models: HashMap::new(),
+            last_runs: HashMap::new(),
+            sending_draft: HashSet::new(),
             missing_folder: None,
             scanning: HashSet::new(),
             clones: Vec::new(),
@@ -1202,6 +1234,7 @@ impl Workspace {
             open_comparison: None,
             last_quit_press: None,
             side_chats: HashMap::new(),
+            side_quotes: HashMap::new(),
             side_chat_input,
             split: None,
             settings,
@@ -1365,7 +1398,10 @@ impl Workspace {
         self.park_view_position();
         // Keep what was typed and picked for the thread being left.
         self.park_open_draft(cx);
-        if let Some(previous) = &self.open {
+        if let Some(previous) = &self.open
+            // A sent chat keeps the pick it was sent with, not the next draft's.
+            && self.moving_draft.as_ref() != Some(&previous.thread.id)
+        {
             self.thread_models.insert(
                 previous.thread.id.clone(),
                 ChatModelChoice {
@@ -1490,7 +1526,6 @@ impl Workspace {
             self.visited_after.clear();
             self.close_composer_menus(window, cx);
         }
-        self.runtime_mode = self.engine.chat_runtime_mode(&view.thread.id);
         // Or the same one in another folder.
         let other_chat = self
             .open
@@ -1521,6 +1556,7 @@ impl Workspace {
             repository: None,
             linked_repositories: false,
         });
+        self.show_chat_modes();
         self.restore_view_position();
         if !skip_project_model_probe {
             self.ensure_model_list(cx);
