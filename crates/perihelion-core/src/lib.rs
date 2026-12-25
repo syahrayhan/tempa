@@ -11,8 +11,8 @@ pub mod assistant_image;
 mod reply;
 mod sent_attachment;
 pub use reply::{
-    CHAT_REFERENCE_DIVIDER, COMPOSER_PLAN_PREFIX, REPLY_DETAIL_KEY, ReplyContext,
-    only_attachment_references,
+    CHAT_REFERENCE_DIVIDER, CITATIONS_CLOSE, CITATIONS_OPEN, COMPOSER_PLAN_PREFIX,
+    REPLY_DETAIL_KEY, ReplyContext, only_attachment_references, plain_citations,
 };
 pub use sent_attachment::{
     AttachmentRoot, AttachmentVersion, SENT_ATTACHMENTS_DETAIL_KEY, SENT_ATTACHMENTS_LIMIT,

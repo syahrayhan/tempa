@@ -254,6 +254,13 @@ pub(super) fn streamed_text(mode: StreamingMode, text: &str) -> &str {
 
 /// What a sent message says: its typed words, or its first comment when it has only files.
 pub(super) fn words_of(sent: &str) -> std::borrow::Cow<'_, str> {
+    match perihelion_core::plain_citations(sent) {
+        std::borrow::Cow::Borrowed(sent) => typed_words(sent),
+        std::borrow::Cow::Owned(sent) => typed_words(&sent).into_owned().into(),
+    }
+}
+
+fn typed_words(sent: &str) -> std::borrow::Cow<'_, str> {
     let (prompt, mut comments) = crate::review_comment::split_comments(sent);
     let (prompt, references) = super::references::split_references(prompt);
     if !comments.is_empty() && (prompt.is_empty() || only_mentions(prompt)) {

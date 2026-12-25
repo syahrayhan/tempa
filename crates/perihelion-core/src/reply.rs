@@ -4,6 +4,7 @@
 use crate::{Item, ItemId, ItemKind, ItemStatus, Role, RunStatus, ThreadId, TimestampMs};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use std::borrow::Cow;
 
 pub const REPLY_DETAIL_KEY: &str = "reply_to";
 pub const COMPOSER_PLAN_PREFIX: &str =
@@ -99,6 +100,35 @@ fn eligible(item: &Item) -> bool {
     item.kind.is_conversation()
         && item.status == ItemStatus::Completed
         && item.run_status != Some(RunStatus::RolledBack)
+}
+
+/// The tags of the block a sent message quotes earlier replies in. Its JSON
+/// escapes `<`, so quoted words never hold either.
+pub const CITATIONS_OPEN: &str = "<assistant_citations>\n";
+pub const CITATIONS_CLOSE: &str = "\n</assistant_citations>";
+
+/// A sent message as a person reads it: each quote where its `[id]` marker is,
+/// and no block. A block that does not read back stays.
+pub fn plain_citations(text: &str) -> Cow<'_, str> {
+    plain(text).map_or(Cow::Borrowed(text), Cow::Owned)
+}
+
+fn plain(text: &str) -> Option<String> {
+    let (body, block) = text.rsplit_once(CITATIONS_OPEN)?;
+    let (block, after) = block.split_once(CITATIONS_CLOSE)?;
+    let entries: Vec<Value> = serde_json::from_str(block.split_once('\n')?.1).ok()?;
+    let mut body = body.trim_end().to_owned();
+    for entry in &entries {
+        let marker = format!("[{}]", entry["id"].as_str()?);
+        let citation = &entry["citation"];
+        let mut quoted = citation["text"].as_str()?.to_owned();
+        if let Some(comment) = citation["comment"].as_str() {
+            quoted = format!("{quoted}\nComment: {comment}");
+        }
+        body = body.replace(&marker, &quoted);
+    }
+    body.push_str(after);
+    Some(body)
 }
 
 fn visible_user_text(text: &str) -> &str {
