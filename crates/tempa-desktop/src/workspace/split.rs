@@ -231,6 +231,7 @@ fn split_row(
     let row = match item.kind {
         ItemKind::UserMessage => {
             let (prompt, comments) = crate::review_comment::split_comments(&item.text);
+            let (prompt, references) = references::split_references(prompt);
             h_flex()
                 .w_full()
                 .justify_end()
@@ -243,6 +244,10 @@ fn split_row(
                         .rounded(px(12.))
                         .bg(palette.accent_surface)
                         .text_sm()
+                        .when(!references.is_empty(), |this| {
+                            let key = format!("split-{}", item.id);
+                            this.child(Workspace::sent_references(&key, &references, cx))
+                        })
                         .when(!prompt.is_empty(), |this| this.child(prompt.to_owned()))
                         .children(review_comments::sent_comments(&item.id, comments, cx)),
                 )

@@ -135,6 +135,13 @@ impl Workspace {
     ) {
         let text = sent.strip_prefix(PLAN_PREFIX).unwrap_or(sent);
         let (text, comments) = crate::review_comment::split_comments(text);
+        let (text, references) = super::references::split_references(text);
+        for reference in references {
+            if !self.attached_references.iter().any(|r| r.same(&reference)) {
+                self.attached_references.push(reference);
+            }
+        }
+        self.drop_unusable_references(cx);
         self.review_comments.update(cx, |list, cx| {
             list.splice(0..0, comments);
             cx.notify();

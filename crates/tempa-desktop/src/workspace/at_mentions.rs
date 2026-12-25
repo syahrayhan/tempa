@@ -221,11 +221,25 @@ mod tests {
         let (view, window, ids, _dirs) = typed(cx, true, "");
         cx.update_window(window, |_, w, app| {
             w.render_frame(app);
+            view.update(app, |view, _| {
+                view.settings.recover_composer_drafts = true;
+                view.engine
+                    .update_settings(|s| s.recover_composer_drafts = true)
+                    .unwrap();
+            });
             let row = SharedString::from(format!("thread-{}", ids[2]));
             w.drag_to(row, "composer", app);
             w.render_frame(app);
             assert_eq!(view.read(app).attached_references.len(), 1);
         })
         .unwrap();
+        // The draft is saved as after a pick, once the typing delay has passed.
+        cx.executor().advance_clock(Duration::from_secs(1));
+        cx.run_until_parked();
+        cx.update(|app| {
+            let engine = &view.read(app).engine;
+            let saved = engine.store().saved_composer_draft(&ids[0]).unwrap();
+            assert_eq!(saved.unwrap().references.len(), 1);
+        });
     }
 }

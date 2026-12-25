@@ -544,7 +544,10 @@ fn view_pr(dir: &Path, host: PrHost, target: &[&str]) -> Result<Option<PullReque
                 "--json",
                 "number,title,url,state,isDraft,headRefName,baseRefName,headRefOid",
             ],
-            &["no pull requests found"],
+            &[
+                "no pull requests found",
+                "could not resolve to a pullrequest",
+            ],
         ),
         PrHost::GitLab => (
             "glab",

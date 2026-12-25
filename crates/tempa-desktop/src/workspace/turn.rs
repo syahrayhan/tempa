@@ -127,7 +127,7 @@ impl Workspace {
         let mut draft = self.current_draft(cx);
         // A comment still being typed stays in its box.
         draft.boxes.clear();
-        if (draft.text.trim().is_empty() && draft.comments.is_empty())
+        if !draft.says_something()
             || self.preparing_open()
             || self.holding_send()
             || !self.check_reply_draft(&draft, cx)
@@ -358,7 +358,11 @@ impl Workspace {
         let needs_connection = existing.is_none();
         let quota_revision = self.quota_profile_revision;
         let typed = message.is_typed();
-        let (text, editable, follow_on_send) = message.into_parts();
+        let (mut text, editable, follow_on_send) = message.into_parts();
+        // Sharing may have been turned off since the chips were picked.
+        if editable.is_some() && !self.settings.share_chats_with_agents {
+            text = references::without_chat_reading(text);
+        }
         let mut context = tempa_engine::UserMessageContext::default();
         if let Some(reply) = editable.as_ref().and_then(|draft| draft.reply.as_ref()) {
             if reply.thread != thread_id {

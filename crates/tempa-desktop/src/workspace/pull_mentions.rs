@@ -80,6 +80,8 @@ pub(super) struct PullMentions {
     pub(super) loading: bool,
     /// The query the host was last asked for, and the wait for its answer.
     asked: String,
+    searching: bool,
+    search_failed: bool,
     lookup: Option<gpui_kit::Task<()>>,
 }
 
@@ -175,6 +177,10 @@ impl Workspace {
             return;
         }
         self.pulls.asked = query.clone();
+        self.pulls.searching = false;
+        self.pulls.search_failed = false;
+        // An older search must not answer for this one.
+        self.pulls.lookup = None;
         let dir = self.pulls.dir.clone();
         let number = query
             .parse::<u64>()
@@ -183,39 +189,48 @@ impl Workspace {
         if number.is_none() && query.chars().all(|c| c.is_ascii_digit()) {
             return;
         }
+        self.pulls.searching = true;
         self.pulls.lookup = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(SETTLED).await;
             let found = cx
                 .background_spawn({
                     let dir = dir.clone();
                     async move {
-                        // A number nobody has, or a search the host refuses, adds nothing.
                         match number {
                             Some(number) => tempa_git::pr_of_number(&dir, &repo, number)
                                 .map(|pr| pr.into_iter().collect()),
                             None => tempa_git::search_prs(&dir, &repo, "all", &query, RECENT, true),
                         }
-                        .unwrap_or_default()
                     }
                 })
                 .await;
             let _ = this.update(cx, |this, cx| {
-                if this.pulls.dir != dir {
-                    return;
+                if this.pulls.dir == dir {
+                    this.pulls_found(found.map_err(pull_error), cx);
                 }
-                for pr in &found {
-                    if !this
-                        .pulls
-                        .list
-                        .iter()
-                        .any(|known| known.number == pr.number)
-                    {
-                        this.pulls.list.push(pr.into());
-                    }
-                }
-                cx.notify();
             });
         }));
+    }
+
+    /// Takes the answer of a search for older pull requests.
+    fn pulls_found(
+        &mut self,
+        found: Result<Vec<PullRequestInfo>, PullError>,
+        cx: &mut Context<Self>,
+    ) {
+        self.pulls.searching = false;
+        self.pulls.search_failed = found.is_err();
+        for pr in &found.unwrap_or_default() {
+            if !self
+                .pulls
+                .list
+                .iter()
+                .any(|known| known.number == pr.number)
+            {
+                self.pulls.list.push(pr.into());
+            }
+        }
+        cx.notify();
     }
 
     /// The rows of the `#` list.
@@ -282,6 +297,10 @@ impl Workspace {
             }
             Some(PullError::Failed) => "Pull requests could not be read for this project.",
             None if query.is_empty() => "No pull requests found in this repository.",
+            None if pulls.asked == query && pulls.searching => "Searching pull requests...",
+            None if pulls.asked == query && pulls.search_failed => {
+                "Pull requests could not be searched."
+            }
             None => return format!("No pull request matches {query}.").into(),
         }
         .into()
@@ -404,5 +423,39 @@ mod tests {
             });
         })
         .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn an_older_number_is_searched_for_and_a_failure_is_told(cx: &mut TestAppContext) {
+        let (view, window, ids, _dirs) = window_with_chats(cx, &["One"]);
+        cx.update_window(window, |_, w, app| {
+            view.update(app, |view, cx| {
+                view.open_thread(&ids[0], w, cx);
+                view.composer.update(cx, |state, cx| state.focus(w, cx));
+                view.pulls = PullMentions {
+                    dir: view.open.as_ref().unwrap().workdir.clone(),
+                    repo: ItemRef::parse("https://github.com/up/r/pull/1").map(|item| item.repo),
+                    read_at: Some(Instant::now()),
+                    ..PullMentions::default()
+                };
+            });
+            w.render_frame(app);
+            w.input("#999999", app);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        // The clock has not moved, so the host has not been asked yet.
+        cx.update(|app| {
+            view.update(app, |view, cx| {
+                assert_eq!(view.no_pulls("999999"), "Searching pull requests...");
+                view.pulls_found(Err(PullError::Failed), cx);
+                assert_eq!(
+                    view.no_pulls("999999"),
+                    "Pull requests could not be searched."
+                );
+                view.pulls_found(Ok(Vec::new()), cx);
+                assert_eq!(view.no_pulls("999999"), "No pull request matches 999999.");
+            });
+        });
     }
 }

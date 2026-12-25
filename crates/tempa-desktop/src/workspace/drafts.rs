@@ -30,6 +30,11 @@ impl ComposerDraft {
             && self.boxes.is_empty()
     }
 
+    /// Whether it may be sent: words, review comments or an attached reference.
+    pub(super) fn says_something(&self) -> bool {
+        !self.text.trim().is_empty() || !self.comments.is_empty() || !self.references.is_empty()
+    }
+
     pub(super) fn prompt(&self) -> String {
         let prompt = references::with_references(
             with_attachments(self.text.trim(), &self.files),

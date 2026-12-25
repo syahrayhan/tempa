@@ -1252,3 +1252,59 @@ fn a_prediction_belongs_to_its_session_and_turn(cx: &mut TestAppContext) {
     });
     assert_eq!(hint(cx), PLACEHOLDER);
 }
+
+#[gpui_kit::test]
+fn a_chip_alone_is_sent_queued_and_edited(cx: &mut TestAppContext) {
+    let fake = Fake::new(cx);
+    use_fake(&fake, cx);
+    let other = fake.workspace.read_with(cx, |ws, _| {
+        let project = ws.open.as_ref().unwrap().project.id.clone();
+        ws.engine
+            .create_thread(&project, "Flaky test", Isolation::ProjectRoot)
+            .unwrap()
+            .id
+    });
+    fake.act(cx, |ws, w, cx| {
+        ws.settings.share_chats_with_agents = true;
+        assert!(ws.reference_chat(&other, cx));
+        // Turned off after the pick: the agent is not told to read it.
+        ws.settings.share_chats_with_agents = false;
+        assert!(ws.send(w, cx));
+        assert!(ws.attached_references.is_empty());
+    });
+    fake.wait(cx, |ws| fake.prompts().len() == 1 && fake.idle(ws));
+    let prompt = fake.prompts().remove(0);
+    assert!(prompt.contains(other.as_str()), "{prompt}");
+    assert!(!prompt.contains("read_chat"), "{prompt}");
+    let sent = fake.workspace.read_with(cx, |ws, _| {
+        let items = &ws.open.as_ref().unwrap().items;
+        items
+            .iter()
+            .find(|item| item.kind == ItemKind::UserMessage)
+            .unwrap()
+            .clone()
+    });
+    assert_eq!(super::super::util::title_from(&sent.text), "Flaky test");
+    cx.update_window(fake.frame, |_, w, app| {
+        w.render_frame(app);
+        let chip = SharedString::from(format!("chat-chip-{}-0", sent.id));
+        assert!(w.try_find(chip).is_some(), "the bubble shows the chip");
+    })
+    .unwrap();
+
+    // Editing what was sent brings the chip back, not the block of text.
+    fake.act(cx, |ws, w, cx| {
+        ws.put_back_in_composer(&sent.text, w, cx);
+        assert_eq!(ws.composer.read(cx).value(), "");
+        assert_eq!(ws.attached_references.len(), 1);
+        ws.settings.queue_follow_ups = true;
+        ws.open.as_mut().unwrap().running = Some("turn".into());
+        assert!(ws.send(w, cx));
+        let queued = ws.queue.for_thread(&fake.thread).next().unwrap();
+        assert_eq!(queued.preview(), "Flaky test");
+        let id = queued.id;
+        ws.edit_queued(id, w, cx);
+        assert_eq!(ws.attached_references.len(), 1);
+        assert!(!ws.queue.has(&fake.thread));
+    });
+}
