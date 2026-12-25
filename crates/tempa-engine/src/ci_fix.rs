@@ -14,7 +14,6 @@ use tempa_git::{CiVerdict, IssueInfo, PrCheck};
 
 use crate::engine::{Engine, is_git_repo};
 use crate::error::{Error, Result};
-use crate::threads::Isolation;
 
 /// How many fixes in a row are sent for one PR before auto-fix waits for a
 /// green run (or for the user to turn it off and on again).
@@ -287,17 +286,13 @@ impl Engine {
     }
 
     /// Creates a thread for `issue` in `project_id` and returns it with the
-    /// prompt to send. Isolation follows `default_worktree`, like workflows.
+    /// prompt to send. Isolation follows the project's default, like workflows.
     pub fn start_issue_thread(
         &self,
         project_id: &ProjectId,
         issue: &IssueInfo,
     ) -> Result<(Thread, String)> {
-        let isolation = if self.settings()?.default_worktree {
-            Isolation::Worktree
-        } else {
-            Isolation::ProjectRoot
-        };
+        let isolation = self.default_isolation(project_id);
         let title = format!("#{} {}", issue.number, issue.title.trim());
         let thread = self.create_thread(project_id, &title, isolation)?;
         Ok((thread, issue_prompt(issue)))

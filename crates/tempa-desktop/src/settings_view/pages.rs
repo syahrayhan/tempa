@@ -493,7 +493,11 @@ impl SettingsView {
         let isolation = self.segmented(
             "isolation",
             "New threads",
-            &[("New worktree", true), ("Local checkout", false)],
+            &[
+                ("Default", None),
+                ("New worktree", Some(true)),
+                ("Local checkout", Some(false)),
+            ],
             s.default_worktree,
             |this, v, _, cx| this.set(cx, |s| s.default_worktree = v),
             cx,
@@ -536,7 +540,7 @@ impl SettingsView {
             setting_row(
                 &look,
                 "New threads",
-                Some("Where new threads start. A worktree is a separate checkout; a project can override it.".into()),
+                Some("Where new threads start. A worktree is a separate checkout. Default follows the repository's tempa.json, then New worktree; a project can override it.".into()),
                 isolation,
             ),
             setting_row(

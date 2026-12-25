@@ -20,6 +20,13 @@ pub struct ProjectDefaults {
     pub shell: Option<ProjectShell>,
     /// Permission mode of new chats; None inherits the one from Settings.
     pub runtime_mode: Option<RuntimeMode>,
+    /// Whether new threads get their own worktree.
+    pub new_worktree: Option<bool>,
+    pub submodules: Option<crate::Submodules>,
+    /// Whether new branches start at the remote's default branch.
+    pub start_from_remote: Option<bool>,
+    /// Providers no new turn of this project starts on.
+    pub disabled_providers: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -207,13 +214,13 @@ mod tests {
                 .unwrap();
         }
         let choose = |account: &crate::ProviderAccount, model: &str| ProjectDefaults {
-            runtime_mode: None,
             chat: Some(ProjectChatDefault {
                 provider: "codex".into(),
                 account_id: account.id.clone(),
                 model: Some(model.into()),
             }),
             shell: ProjectShell::Sh.available().then_some(ProjectShell::Sh),
+            ..Default::default()
         };
         let first_default = choose(&account_a, "model-a");
         let second_default = choose(&account_b, "model-b");
@@ -278,13 +285,12 @@ mod tests {
         let engine = Engine::open(&dir.path().join("data")).unwrap();
         let project = engine.add_project(dir.path()).unwrap();
         let defaults = ProjectDefaults {
-            runtime_mode: None,
             chat: Some(ProjectChatDefault {
                 provider: "codex".into(),
                 account_id: "missing-id".into(),
                 model: None,
             }),
-            shell: None,
+            ..Default::default()
         };
         assert!(
             engine
@@ -298,13 +304,12 @@ mod tests {
             .record_supported_account_status("antigravity", &agy.id, true)
             .unwrap();
         let unsupported = ProjectDefaults {
-            runtime_mode: None,
             chat: Some(ProjectChatDefault {
                 provider: "antigravity".into(),
                 account_id: agy.id,
                 model: None,
             }),
-            shell: None,
+            ..Default::default()
         };
         assert!(
             engine

@@ -18,7 +18,7 @@ use serde::{Deserialize, Serialize};
 use tempa_core::{Thread, ThreadId, ThreadStatus, TimestampMs};
 use tempa_git::{PullRequestInfo, WorktreeSafety};
 
-use crate::engine::{Engine, canonical, dir_size, worktree_dirs};
+use crate::engine::{Engine, canonical, dir_size};
 use crate::error::{Error, Result};
 use crate::settings::{AppSettings, is_settled};
 
@@ -357,7 +357,7 @@ impl Engine {
         if scope == CleanupScope::Unused || settings.cleanup.removes_worktrees() {
             let facts = self.cleanup_facts()?;
             let in_use: Vec<PathBuf> = in_use.iter().map(|path| canonical(path)).collect();
-            for group in groups(worktree_dirs(&self.data_dir().join("worktrees"))) {
+            for group in groups(self.made_worktrees()) {
                 let merged_head = (scope == CleanupScope::Rules
                     && settings.cleanup.worktree_on_merge)
                     .then(|| merged_head(&group.dirs[0], &facts, pr_of))
@@ -731,6 +731,7 @@ impl Engine {
         let path = PathBuf::from(path);
         let root = self.data_dir().join("worktrees");
         let ours = path.starts_with(&root)
+            || self.is_recorded_worktree(&path)
             || path
                 .parent()
                 .is_some_and(|parent| canonical(parent).starts_with(canonical(&root)));
@@ -772,9 +773,10 @@ impl Engine {
             std::fs::create_dir_all(parent)
                 .map_err(|e| Error::io(format!("creating {}", parent.display()), e))?;
         }
-        repo.create_worktree(&path, &branch, None)?;
+        self.make_worktree(&repo, &path, &branch, None)?;
         self.prepare_new_worktree(Path::new(&project.root_path), &path);
         self.create_linked_worktrees(&project, &path, &branch);
+        self.init_worktree_submodules(&project.id, &path);
         Ok(())
     }
 }

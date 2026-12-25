@@ -162,6 +162,7 @@ impl Engine {
                     return Ok(false);
                 }
                 git.create_worktree(&dir, branch, None)?;
+                self.remember_worktree(&dir);
                 Ok(true)
             });
             match made {

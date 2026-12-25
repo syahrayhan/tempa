@@ -73,6 +73,15 @@ pub struct ProjectConfig {
     /// Folders, relative to the project root, whose repositories are not
     /// linked by themselves.
     pub ignore_repositories: Vec<String>,
+    /// Where new threads start: `local` or `worktree`.
+    #[serde(deserialize_with = "crate::settings::or_default")]
+    pub default_thread_env_mode: Option<crate::ThreadEnv>,
+    /// How new worktrees fill submodules: `recursive`, `top-level` or `none`.
+    #[serde(deserialize_with = "crate::settings::or_default")]
+    pub worktree_submodules: Option<crate::Submodules>,
+    /// A file of non-cone sparse-checkout patterns, relative to the project
+    /// root and committed with it.
+    pub worktree_sparse_patterns_path: Option<String>,
 }
 
 /// Shell commands of a project.

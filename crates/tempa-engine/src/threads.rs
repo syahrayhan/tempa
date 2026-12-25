@@ -182,9 +182,7 @@ impl Engine {
         let leaf = format!("{}-{suffix}", tempa_git::sanitize_branch_name(title));
         let branch = format!("tempa/{leaf}");
         let dir = self
-            .inner
-            .data_dir
-            .join("worktrees")
+            .worktrees_root()?
             .join(path_component(&project.name))
             .join(&leaf);
         if let Some(parent) = dir.parent() {
@@ -196,9 +194,9 @@ impl Engine {
         let base = if carry {
             None
         } else {
-            self.remote_base(&repo, root)
+            self.remote_base(&project.id, &repo, root)
         };
-        let worktree = repo.create_worktree(&dir, &branch, base.as_deref())?;
+        let worktree = self.make_worktree(&repo, &dir, &branch, base.as_deref())?;
         let carried = if carry {
             match tempa_git::carry_changes(root, &worktree.path) {
                 Ok(carried) => carried.files(),
@@ -212,17 +210,14 @@ impl Engine {
         };
         self.prepare_new_worktree(root, &worktree.path);
         self.create_linked_worktrees(project, &worktree.path, &branch);
+        self.init_worktree_submodules(&project.id, &worktree.path);
         Ok((Some(worktree.path), Some(branch), carried))
     }
 
     /// `origin/<default>` when `start_worktree_from_remote` is on and that
     /// remote branch exists locally; `None` otherwise.
-    fn remote_base(&self, repo: &tempa_git::Repo, root: &Path) -> Option<String> {
-        if !self
-            .settings()
-            .ok()
-            .is_some_and(|s| s.start_worktree_from_remote)
-        {
+    fn remote_base(&self, id: &ProjectId, repo: &tempa_git::Repo, root: &Path) -> Option<String> {
+        if !self.start_from_remote(id).is_ok_and(|from| from.value) {
             return None;
         }
         let remote = format!("origin/{}", repo.default_branch().ok()?);
