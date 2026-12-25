@@ -320,7 +320,7 @@ impl SettingsView {
                     let compact = agent.id == "claude-code";
                     let skills = hidden && !agent.offline;
                     match found.title {
-                        "Auto-compact window" => compact,
+                        "Auto-compact after" => compact,
                         "Hidden skills" => skills,
                         _ => compact || skills,
                     }
@@ -1543,7 +1543,7 @@ mod tests {
             "Binary path",
             "Launch arguments",
             "Command",
-            "Auto-compact window",
+            "Auto-compact after",
             "Hidden skills",
         ] {
             assert!(seen.contains(&row), "{row} is not drawn");

@@ -196,7 +196,7 @@ impl Group {
             Self::Runtime => (
                 SettingsTab::Providers,
                 "Runtime",
-                "auto-compact window hidden skills",
+                "auto-compact window after hidden skills",
             ),
             Self::Login => (
                 SettingsTab::Providers,
@@ -428,7 +428,7 @@ impl Group {
             Self::AgentUpdates => &["Update all providers", "Automatically update provider CLIs"],
             Self::Accounts => &["Terminal account"],
             Self::Overrides => &["Binary path", "Launch arguments", "Command"],
-            Self::Runtime => &["Auto-compact window", "Hidden skills"],
+            Self::Runtime => &["Auto-compact after", "Hidden skills"],
             Self::UsageAccess => &[
                 "Claude Code",
                 "Codex",

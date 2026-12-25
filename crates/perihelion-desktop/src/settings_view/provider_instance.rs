@@ -1052,7 +1052,7 @@ impl SettingsView {
         );
         setting_row(
             look,
-            "Auto-compact window",
+            "Auto-compact after",
             Some("Claude compacts a conversation as it nears this many tokens, from 100,000 to 1,000,000. Empty keeps its default.".into()),
             control,
         )
