@@ -786,6 +786,7 @@ mod multi_model;
 mod multitask;
 mod needs_you;
 mod next_prompt;
+mod onward;
 pub(crate) mod open_in;
 mod panels;
 mod plan;
@@ -885,9 +886,30 @@ struct ProjectKey {
 }
 
 impl Workspace {
+    /// The window as the app starts it: a new chat in the project used last.
+    pub fn at_home(
+        engine: Engine,
+        data_dir: PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        Self::build(engine, data_dir, true, window, cx)
+    }
+
+    /// The window with the newest chat open.
     pub fn new(
         engine: Engine,
         data_dir: PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        Self::build(engine, data_dir, false, window, cx)
+    }
+
+    fn build(
+        engine: Engine,
+        data_dir: PathBuf,
+        home: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -1304,7 +1326,9 @@ impl Workspace {
         };
         this.reload_projects();
         this.load_saved_drafts();
-        if let Some(thread_id) = this.latest_thread_id() {
+        if home {
+            this.go_home(window, cx);
+        } else if let Some(thread_id) = this.latest_thread_id() {
             this.open_thread(&thread_id, window, cx);
         }
         if !this.settings.onboarding_completed && this.projects.is_empty() {

@@ -253,7 +253,7 @@ fn open_main_window(engine: Engine, data_dir: PathBuf, cx: &mut App) {
         ..TitleBar::window_options()
     };
     gpui_kit::open_window(options, cx, move |window, cx| {
-        cx.new(|cx| Workspace::new(engine, data_dir, window, cx))
+        cx.new(|cx| Workspace::at_home(engine, data_dir, window, cx))
     })
     .detach_and_log_err(cx);
     cx.activate(true);

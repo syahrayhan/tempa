@@ -124,6 +124,12 @@ impl Workspace {
                         }
                         this.carried_mode = None;
                         this.show_chat_modes();
+                        // The chat still on screen may be an archived one.
+                        if let Some(open) = &this.open
+                            && this.listed(&open.thread.id).is_none()
+                        {
+                            this.close_last_chat(window, cx);
+                        }
                         this.fail(context, error)
                     }
                 }
@@ -141,7 +147,10 @@ impl Workspace {
     ) {
         // Already looking at an empty chat of this project: just refocus it.
         if self.open.as_ref().is_some_and(|open| {
-            open.project.id == *project_id && open.items.is_empty() && open.running.is_none()
+            open.project.id == *project_id
+                && open.items.is_empty()
+                && open.running.is_none()
+                && self.listed(&open.thread.id).is_some()
         }) && self.current_draft(cx).label().is_none()
         {
             self.panel = Panel::Chat;
@@ -408,6 +417,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let before = self.settings.placement(thread_id.as_str());
+        let onward = settled.then(|| self.onward(thread_id, true)).flatten();
         if settled {
             self.engine.unwatch_all(thread_id);
         }
@@ -419,6 +429,9 @@ impl Workspace {
                     self.offer_undo("Settled", revert, cx);
                 } else {
                     self.undo.forget(thread_id);
+                }
+                if let Some(onward) = onward {
+                    self.go_onward(onward, cx);
                 }
             }
             Err(error) => self.fail("Couldn't settle the thread", error),
@@ -679,9 +692,12 @@ impl Workspace {
             .as_ref()
             .is_some_and(|open| open.project.id == project_id)
         {
-            match self.latest_thread_id() {
-                Some(next) => self.open_thread(&next, window, cx),
-                None => self.close_last_chat(window, cx),
+            let (page, pulls) = (self.panel, self.pr_view.take());
+            self.close_last_chat(window, cx);
+            if page == Panel::Chat {
+                self.go_home(window, cx);
+            } else {
+                (self.panel, self.pr_view) = (page, pulls);
             }
         }
         self.drafts.retain(|id, _| !doomed.contains(id));
@@ -811,14 +827,11 @@ impl Workspace {
         {
             return;
         }
-        match self.latest_thread_id() {
-            Some(next) => self.open_thread(&next, window, cx),
-            None => self.close_last_chat(window, cx),
-        }
+        self.leave_removed(window, cx);
     }
 
     /// The open chat went and no other is left.
-    fn close_last_chat(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn close_last_chat(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.park_open_draft(cx);
         self.open = None;
         self.review = None;
