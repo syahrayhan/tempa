@@ -30,6 +30,7 @@ pub(crate) use providers::extract_email;
 mod providers;
 mod registry;
 mod row_layout;
+mod scheduled_tasks;
 mod snooze_options;
 mod storage;
 mod tabs;
@@ -113,6 +114,9 @@ pub enum SettingsEvent {
     OpenOnboarding,
     /// Start a thread for the workflow with this id.
     RunWorkflow(String),
+    /// Run the scheduled task with this id now.
+    RunTask(String),
+    OpenThread(tempa_core::ThreadId),
     /// Run the cleanup rules; the workspace knows which folders are in use.
     CleanUpNow,
     /// Remove the worktrees no live chat uses, keeping clear of those in use.
@@ -480,6 +484,9 @@ pub struct SettingsView {
     /// Providers being removed, so their buttons can't start it twice.
     removing: HashSet<String>,
     agents: Vec<AgentChoice>,
+    /// The scheduled tasks as last read; `None` until the first read ends.
+    tasks: Option<Vec<tempa_engine::ScheduledTask>>,
+    tasks_load: Task<()>,
     clis: Vec<(&'static str, bool)>,
     // Providers
     usage: provider_usage::UsageAuthRevision,
@@ -545,7 +552,6 @@ pub struct SettingsView {
     mcp: mcp::McpPanel,
     wf_name: Entity<InputState>,
     wf_trigger: Entity<InputState>,
-    wf_schedule: Entity<InputState>,
     wf_prompt: Entity<InputState>,
     /// Project open when settings were opened; a new scheduled workflow
     /// starts its threads there.
@@ -734,12 +740,6 @@ impl SettingsView {
             "Trigger (e.g. /review; words after it fill $ARGUMENTS)",
             "",
         );
-        let wf_schedule = new_input(
-            window,
-            cx,
-            "Schedule (optional: every 30m, daily 09:00, weekdays 09:00)",
-            "",
-        );
         let wf_prompt = new_input(window, cx, "Prompt", "");
         let linear = new_input(
             window,
@@ -775,7 +775,7 @@ impl SettingsView {
         let releases = updates.read(cx).checks();
 
         let last_cleanup = engine.last_cleanup().unwrap_or_default();
-        Self {
+        let mut view = Self {
             engine,
             tab: SettingsTab::General,
             search,
@@ -796,6 +796,8 @@ impl SettingsView {
             custom_providers,
             removing: HashSet::new(),
             agents: Vec::new(),
+            tasks: None,
+            tasks_load: Task::ready(()),
             clis: Vec::new(),
             new_label,
             new_program,
@@ -841,7 +843,6 @@ impl SettingsView {
             mcp: mcp::McpPanel::new(window, cx),
             wf_name,
             wf_trigger,
-            wf_schedule,
             wf_prompt,
             current_project,
             projects,
@@ -871,7 +872,9 @@ impl SettingsView {
             licenses: licenses::LicensePanel::new(window, cx),
             show_background_advanced: false,
             show_add_workflow: false,
-        }
+        };
+        view.reload_tasks(cx);
+        view
     }
 
     /// The provider sign-in alone: the same agents, Tempa accounts and

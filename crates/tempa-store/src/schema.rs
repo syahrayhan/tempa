@@ -10,6 +10,7 @@ pub(crate) const MIGRATIONS: &[&str] = &[
     MIGRATION_3,
     MIGRATION_4,
     MIGRATION_5,
+    MIGRATION_6,
 ];
 
 const MIGRATION_1: &str = r#"
@@ -198,4 +199,14 @@ CREATE TABLE assistant_image_previews (
     rgba        BLOB NOT NULL CHECK (typeof(rgba) = 'blob' AND length(rgba) = width * height * 4)
 );
 CREATE INDEX assistant_images_by_thread ON assistant_image_previews(thread_id);
+"#;
+
+/// Scheduled tasks, one JSON document each. `revision` counts the writes, so
+/// two Tempa processes on one data folder cannot both claim the same run.
+const MIGRATION_6: &str = r#"
+CREATE TABLE scheduled_tasks (
+    id       TEXT PRIMARY KEY,
+    revision INTEGER NOT NULL,
+    data     TEXT NOT NULL
+);
 "#;

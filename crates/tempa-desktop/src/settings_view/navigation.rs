@@ -42,6 +42,7 @@ pub(super) enum Group {
     Browser,
     Devices,
     Wifi,
+    ScheduledTasks,
     Workflows,
     Git,
     Writing,
@@ -261,6 +262,11 @@ impl Group {
                 SettingsTab::Devices,
                 "Android over Wi-Fi",
                 "adb pair connect wireless debugging phone",
+            ),
+            Self::ScheduledTasks => (
+                SettingsTab::ScheduledTasks,
+                "Scheduled tasks",
+                "schedule automation cron interval daily weekly once run now prompt new task",
             ),
             Self::Workflows => (
                 SettingsTab::ScheduledTasks,
@@ -565,6 +571,7 @@ impl Group {
         Self::Browser,
         Self::Devices,
         Self::Wifi,
+        Self::ScheduledTasks,
         Self::Workflows,
         Self::Git,
         Self::Writing,
