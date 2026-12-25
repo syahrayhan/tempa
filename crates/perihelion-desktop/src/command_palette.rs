@@ -571,7 +571,7 @@ impl CommandPaletteView {
             let (hits, memories) = cx
                 .background_spawn(async move {
                     (
-                        engine.search(&text, 12),
+                        engine.search_messages(&text, 12, |_| true),
                         engine.search_memories(&text, project_id.as_ref(), 8),
                     )
                 })

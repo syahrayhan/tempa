@@ -37,7 +37,11 @@ pub(super) struct SidebarSearch {
     pub(super) input: Entity<InputState>,
     /// What the box holds, trimmed; empty when the chats are listed.
     query: String,
+    /// Whether the focus is in the header, or on the button that forgets the
+    /// last searches.
     focused: bool,
+    pub(super) header: gpui_kit::FocusHandle,
+    forget: gpui_kit::FocusHandle,
     /// The chats to search, read when a search starts.
     subjects: Vec<(ThreadId, ProjectId, ThreadSubject)>,
     messages: Messages,
@@ -48,8 +52,11 @@ pub(super) struct SidebarSearch {
     /// The row Enter takes, by what it shows, so a late row does not move it.
     highlight: Option<String>,
     history: Vec<String>,
-    _searching: Task<()>,
-    _typed: Subscription,
+    searching: Task<()>,
+    /// The messages are being searched; `stale` when the chats changed since.
+    looking: bool,
+    stale: bool,
+    _subscriptions: [Subscription; 4],
 }
 
 impl SidebarSearch {
@@ -60,20 +67,31 @@ impl SidebarSearch {
                 let text = input.read(cx).value().trim().to_owned();
                 this.search_sidebar(text, cx);
             }
-            InputEvent::Focus | InputEvent::Blur => {
-                this.sidebar_search.focused = matches!(event, InputEvent::Focus);
-                if this.sidebar_search.query.is_empty() {
-                    this.sidebar_search.highlight = None;
-                }
-                cx.notify();
-            }
+            InputEvent::Focus => this.sidebar_search_focused(true, cx),
             _ => {}
+        });
+        let [header, forget] = [(); 2].map(|()| cx.focus_handle());
+        // The one listens where the focus went when it leaves the other.
+        let left = [(&header, forget.clone()), (&forget, header.clone())].map(|(from, other)| {
+            cx.on_focus_out(from, window, move |this, _, window, cx| {
+                let stays = window.is_window_active() && other.contains_focused(window, cx);
+                this.sidebar_search_focused(stays, cx);
+            })
+        });
+        let [header_left, forget_left] = left;
+        let changed = cx.observe_self(|this, cx| {
+            let search = &this.sidebar_search;
+            if search.stale && !search.looking {
+                this.search_messages(cx);
+            }
         });
         let saved = engine.store().get_setting(HISTORY_KEY).ok().flatten();
         Self {
             input,
             query: String::new(),
             focused: false,
+            header,
+            forget,
             subjects: Vec::new(),
             messages: Messages::Ready,
             hits: Vec::new(),
@@ -82,13 +100,20 @@ impl SidebarSearch {
             history: saved
                 .and_then(|saved| serde_json::from_str(&saved).ok())
                 .unwrap_or_default(),
-            _searching: Task::ready(()),
-            _typed: typed,
+            searching: Task::ready(()),
+            looking: false,
+            stale: false,
+            _subscriptions: [typed, header_left, forget_left, changed],
         }
     }
 
     fn is_searching(&self) -> bool {
         !self.query.is_empty()
+    }
+
+    /// A single letter is looked for in the titles alone.
+    fn reads_messages(&self) -> bool {
+        self.query.chars().take(2).count() == 2
     }
 
     /// Whether the last searches take the place of the list.
@@ -131,6 +156,14 @@ fn remember(history: &[String], query: &str) -> Vec<String> {
 }
 
 impl Workspace {
+    fn sidebar_search_focused(&mut self, focused: bool, cx: &mut Context<Self>) {
+        self.sidebar_search.focused = focused;
+        if self.sidebar_search.query.is_empty() {
+            self.sidebar_search.highlight = None;
+        }
+        cx.notify();
+    }
+
     fn search_sidebar(&mut self, text: String, cx: &mut Context<Self>) {
         if text == self.sidebar_search.query {
             return;
@@ -139,14 +172,17 @@ impl Workspace {
         self.sidebar_search.query = text;
         self.sidebar_search.highlight = None;
         self.areas.list_scroll.set_offset(Point::default());
-        let query = self.sidebar_search.query.clone();
-        let long_enough = query.chars().take(2).count() == 2;
-        if !long_enough {
+        if self.sidebar_search.reads_messages() {
+            self.sidebar_search.messages = Messages::Searching;
+            self.search_messages(cx);
+        } else {
             self.sidebar_search.hits.clear();
             self.sidebar_search.messages = Messages::Ready;
-            self.sidebar_search._searching = Task::ready(());
+            self.sidebar_search.searching = Task::ready(());
+            self.sidebar_search.looking = false;
+            self.sidebar_search.stale = false;
         }
-        if query.is_empty() {
+        if !self.sidebar_search.is_searching() {
             self.sidebar_search.subjects.clear();
             self.sidebar_search.found.clear();
             cx.notify();
@@ -155,41 +191,63 @@ impl Workspace {
         if started {
             self.sidebar_search.subjects = self.search_subjects();
         }
-        if long_enough {
-            self.sidebar_search.messages = Messages::Searching;
-            let engine = self.engine.clone();
-            self.sidebar_search._searching = cx.spawn(async move |this, cx| {
-                cx.background_executor().timer(PAUSE).await;
-                let hits = cx
-                    .background_spawn(async move { engine.search(&query, LIMIT) })
-                    .await;
-                let _ = this.update(cx, |this, cx| {
-                    this.sidebar_search.messages = if hits.is_ok() {
-                        Messages::Ready
-                    } else {
-                        Messages::Failed
-                    };
-                    this.sidebar_search.hits.clear();
-                    for hit in hits.unwrap_or_default() {
-                        let hits = &mut this.sidebar_search.hits;
-                        if hits.iter().all(|(id, _)| *id != hit.item.thread_id) {
-                            let (text, marks) = crate::command_palette::marked(&hit.snippet);
-                            let found = Hit {
-                                item: hit.item.id,
-                                by_user: hit.item.kind == ItemKind::UserMessage,
-                                text: text.into(),
-                                marks,
-                            };
-                            hits.push((hit.item.thread_id, found));
-                        }
-                    }
-                    this.rank_sidebar_search();
-                    cx.notify();
-                });
-            });
-        }
         self.rank_sidebar_search();
         cx.notify();
+    }
+
+    /// Looks for the text in what was said in the chats that no title found,
+    /// in place of an earlier look. The old matches stay until then.
+    fn search_messages(&mut self, cx: &mut Context<Self>) {
+        self.sidebar_search.looking = true;
+        self.sidebar_search.searching = cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(PAUSE).await;
+            let asked = this.update(cx, |this, _| {
+                this.sidebar_search.stale = false;
+                let search = &this.sidebar_search;
+                let titled: HashSet<_> = search
+                    .found
+                    .iter()
+                    .filter(|(_, hit)| hit.is_none())
+                    .map(|(id, _)| id)
+                    .collect();
+                let rest: HashSet<ThreadId> = this
+                    .searched_chats()
+                    .into_iter()
+                    .filter(|(id, ..)| !titled.contains(id))
+                    .map(|(id, ..)| id.clone())
+                    .collect();
+                (this.engine.clone(), search.query.clone(), rest)
+            });
+            let Ok((engine, query, rest)) = asked else {
+                return;
+            };
+            let hits = cx
+                .background_spawn(async move {
+                    engine.search_messages(&query, LIMIT, |id| rest.contains(id))
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                let search = &mut this.sidebar_search;
+                search.looking = false;
+                search.messages = match hits {
+                    Ok(_) => Messages::Ready,
+                    Err(_) => Messages::Failed,
+                };
+                let hits = hits.unwrap_or_default().into_iter().map(|hit| {
+                    let (text, marks) = crate::command_palette::marked(&hit.snippet);
+                    let found = Hit {
+                        item: hit.item.id,
+                        by_user: hit.item.kind == ItemKind::UserMessage,
+                        text: text.into(),
+                        marks,
+                    };
+                    (hit.item.thread_id, found)
+                });
+                search.hits = hits.collect();
+                this.rank_sidebar_search();
+                cx.notify();
+            });
+        });
     }
 
     fn search_subjects(&self) -> Vec<(ThreadId, ProjectId, ThreadSubject)> {
@@ -223,6 +281,20 @@ impl Workspace {
         subjects
     }
 
+    /// The chats of the projects the sidebar lists.
+    fn searched_chats(&self) -> Vec<&(ThreadId, ProjectId, ThreadSubject)> {
+        let scope: Vec<_> = self
+            .scoped_projects()
+            .into_iter()
+            .map(|entry| &entry.project.id)
+            .collect();
+        let in_scope = |project: &ProjectId| scope.is_empty() || scope.contains(&project);
+        let subjects = self.sidebar_search.subjects.iter();
+        subjects
+            .filter(|(_, project, _)| in_scope(project))
+            .collect()
+    }
+
     /// Lists the chats again after the text, the matches, the filter or the
     /// chats changed.
     fn rank_sidebar_search(&mut self) {
@@ -230,18 +302,8 @@ impl Workspace {
             self.sidebar_search.found.clear();
             return;
         };
-        let scope: Vec<_> = self
-            .scoped_projects()
-            .into_iter()
-            .map(|entry| &entry.project.id)
-            .collect();
-        let in_scope = |project: &ProjectId| scope.is_empty() || scope.contains(&project);
         let search = &self.sidebar_search;
-        let listed: Vec<_> = search
-            .subjects
-            .iter()
-            .filter(|(_, project, _)| in_scope(project))
-            .collect();
+        let listed = self.searched_chats();
         let now = now_ms();
         let ranked = rank_groups(&[(listed.len(), LIMIT)], |_, row, typos| {
             score_thread(&query, &listed[row].2, now, typos)
@@ -258,13 +320,16 @@ impl Workspace {
                 found.push((id.clone(), Some(at)));
             }
         }
+        found.truncate(LIMIT);
         self.sidebar_search.found = found;
     }
 
-    /// Takes over what changed about the chats while a search is open.
+    /// Takes over what changed about the chats while a search is open. The
+    /// messages are searched again once the window is told of the change.
     pub(super) fn refresh_sidebar_search(&mut self) {
         if self.sidebar_search.is_searching() {
             self.sidebar_search.subjects = self.search_subjects();
+            self.sidebar_search.stale = self.sidebar_search.reads_messages();
             self.rank_sidebar_search();
         }
     }
@@ -334,7 +399,7 @@ impl Workspace {
             return;
         }
         let searching = self.sidebar_search.is_searching();
-        if !self.sidebar_search.covers_list() {
+        if !self.sidebar_search.covers_list() && event.keystroke.key != "escape" {
             return;
         }
         let rows = self.sidebar_search.rows();
@@ -527,6 +592,7 @@ impl Workspace {
             rows.push(
                 h_flex()
                     .mt_2()
+                    .track_focus(&search.forget)
                     .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
                     .child(
                         Button::new("clear-searches")
@@ -650,6 +716,33 @@ mod tests {
         cx.run_until_parked();
     }
 
+    fn say(
+        cx: &mut TestAppContext,
+        owner: &Entity<Workspace>,
+        chat: &ThreadId,
+        kind: ItemKind,
+        text: &str,
+    ) {
+        let said = Item {
+            id: ItemId::generate(),
+            thread_id: chat.clone(),
+            kind,
+            text: text.into(),
+            status: ItemStatus::Completed,
+            run_id: None,
+            run_ordinal: 0,
+            session_id: None,
+            run_status: None,
+            detail: None,
+            created_at: 1,
+        };
+        owner.update(cx, |view, cx| {
+            view.engine.store().insert_item(&said).unwrap();
+            view.reload_projects();
+            cx.notify();
+        });
+    }
+
     fn found(cx: &mut TestAppContext, owner: &Entity<Workspace>) -> Vec<(ThreadId, bool)> {
         owner.read_with(cx, |view, _| {
             let found = view.sidebar_search.found.iter();
@@ -671,28 +764,10 @@ mod tests {
         ];
         let (owner, window, ids, _dirs) = window_with_chats(cx, &titles);
         let at = (&owner, window);
-        owner.update(cx, |view, _| {
-            for (id, text) in [
-                (&ids[2], "The login is mentioned"),
-                (&ids[0], "login login"),
-            ] {
-                let said = Item {
-                    id: ItemId::generate(),
-                    thread_id: id.clone(),
-                    kind: ItemKind::AssistantMessage,
-                    text: text.into(),
-                    status: ItemStatus::Completed,
-                    run_id: None,
-                    run_ordinal: 0,
-                    session_id: None,
-                    run_status: None,
-                    detail: None,
-                    created_at: 1,
-                };
-                view.engine.store().insert_item(&said).unwrap();
-            }
-            view.reload_projects();
-        });
+        use ItemKind::{AssistantMessage, CommandExecution};
+        say(cx, &owner, &ids[2], AssistantMessage, "The login is said");
+        say(cx, &owner, &ids[0], AssistantMessage, "login login");
+        say(cx, &owner, &ids[3], CommandExecution, "last login: today");
         type_in(cx, at, "login");
         let rows = found(cx, &owner);
         assert_eq!(rows.len(), 3, "{rows:?}");
@@ -724,6 +799,12 @@ mod tests {
             assert!(window.try_find("no-chats-found").is_some());
         })
         .unwrap();
+        // Until somebody says it.
+        let id = &ids[3];
+        say(cx, &owner, id, AssistantMessage, "now nothing has this");
+        cx.executor().advance_clock(PAUSE * 2);
+        cx.run_until_parked();
+        assert_eq!(found(cx, &owner), [(id.clone(), true)]);
     }
 
     #[gpui_kit::test]
@@ -753,6 +834,35 @@ mod tests {
             assert!(!view.sidebar_search.covers_list());
             assert_eq!(view.visible_threads(), ids);
         });
+
+        // Tab goes through the header to the button that forgets them.
+        type_in(cx, at, "");
+        let on_button = (0..8).any(|_| {
+            press(cx, window, &["tab"]);
+            cx.update_window(window, |_, window, _| {
+                let button = window.try_find("clear-searches");
+                button.is_some_and(|button| button.focused() == Some(true))
+            })
+            .unwrap()
+        });
+        assert!(on_button);
+        press(cx, window, &["enter"]);
+        let in_box = |cx: &mut TestAppContext| {
+            cx.update_window(window, |_, window, app| {
+                let input = &owner.read(app).sidebar_search.input;
+                input.focus_handle(app).is_focused(window)
+            })
+            .unwrap()
+        };
+        owner.read_with(cx, |view, _| {
+            assert!(view.sidebar_search.history.is_empty())
+        });
+        assert!(in_box(cx));
+        press(cx, window, &["escape"]);
+        assert!(
+            !in_box(cx),
+            "Escape leaves the box with nothing to offer too"
+        );
     }
 
     #[test]

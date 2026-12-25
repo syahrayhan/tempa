@@ -738,6 +738,7 @@ impl Workspace {
     /// Search, then the project filter and "new chat".
     fn render_sidebar_search(&self, cx: &mut Context<Self>) -> AnyElement {
         h_flex()
+            .track_focus(&self.sidebar_search.header)
             .flex_none()
             .px_2()
             .py_2()

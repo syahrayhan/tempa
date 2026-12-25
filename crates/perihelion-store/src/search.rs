@@ -3,8 +3,16 @@
 use crate::items::{ITEM_COLS, item_from_row};
 use crate::memories::{MEMORY_COLS, NOT_SUPERSEDED, memory_from_row};
 use crate::{Result, Store};
-use perihelion_core::{Item, Memory, ProjectId};
+use perihelion_core::{Item, Memory, ProjectId, ThreadId};
 use rusqlite::params;
+
+/// The items that match `?1`, without those of rolled-back runs.
+const MATCHING: &str = "FROM items_fts
+     JOIN items i ON i.seq = items_fts.rowid
+     LEFT JOIN runs r ON r.id = i.run_id
+     WHERE items_fts MATCH ?1
+       AND (r.status IS NULL OR r.status != 'rolled_back')";
+const SNIPPET: &str = "snippet(items_fts, 0, '<mark>', '</mark>', '…', 16)";
 
 /// One item matching a search query.
 #[derive(Clone, Debug, PartialEq)]
@@ -34,6 +42,13 @@ fn fts_query(input: &str) -> Option<String> {
     }
 }
 
+fn hit_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<SearchHit> {
+    Ok(SearchHit {
+        item: item_from_row(row)?,
+        snippet: row.get(11)?,
+    })
+}
+
 impl Store {
     /// Full-text search over every thread's items, best match first (bm25).
     /// Items of rolled-back runs are left out, as they are from the thread.
@@ -45,22 +60,51 @@ impl Store {
         };
         self.with_conn(|conn| {
             let mut stmt = conn.prepare(&format!(
-                "SELECT {ITEM_COLS}, snippet(items_fts, 0, '<mark>', '</mark>', '…', 16)
-                 FROM items_fts
-                 JOIN items i ON i.seq = items_fts.rowid
-                 LEFT JOIN runs r ON r.id = i.run_id
-                 WHERE items_fts MATCH ?1
-                   AND (r.status IS NULL OR r.status != 'rolled_back')
+                "SELECT {ITEM_COLS}, {SNIPPET} {MATCHING}
                  ORDER BY bm25(items_fts), i.seq
                  LIMIT ?2"
             ))?;
-            let rows = stmt.query_map(params![fts, limit_to_sql(limit)], |row| {
-                Ok(SearchHit {
-                    item: item_from_row(row)?,
-                    snippet: row.get(11)?,
-                })
-            })?;
+            let rows = stmt.query_map(params![fts, limit_to_sql(limit)], hit_from_row)?;
             Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+        })
+    }
+
+    /// The best message of each chat that says `query`, best chat first, from the
+    /// chats `wanted` takes. Only what the user and the agents said counts, not
+    /// what their tools printed. Otherwise like [`Store::search_items`].
+    pub fn search_messages(
+        &self,
+        query: &str,
+        limit: usize,
+        wanted: impl Fn(&ThreadId) -> bool,
+    ) -> Result<Vec<SearchHit>> {
+        let Some(fts) = fts_query(query) else {
+            return Ok(Vec::new());
+        };
+        self.with_conn(|conn| {
+            let mut ranked = conn.prepare(&format!(
+                "SELECT i.seq, i.thread_id {MATCHING}
+                   AND i.kind IN ('user_message', 'assistant_message')
+                 ORDER BY bm25(items_fts), i.seq"
+            ))?;
+            let mut rows = ranked.query(params![fts])?;
+            let mut best: Vec<(i64, ThreadId)> = Vec::new();
+            while best.len() < limit
+                && let Some(row) = rows.next()?
+            {
+                let chat = ThreadId::from(row.get::<_, String>(1)?);
+                if best.iter().all(|(_, other)| *other != chat) && wanted(&chat) {
+                    best.push((row.get(0)?, chat));
+                }
+            }
+            // The excerpts are cut for the chosen ones alone.
+            let mut read = conn.prepare(&format!(
+                "SELECT {ITEM_COLS}, {SNIPPET} {MATCHING} AND items_fts.rowid = ?2"
+            ))?;
+            let hits = best
+                .iter()
+                .map(|(seq, _)| read.query_row(params![fts, seq], hit_from_row));
+            Ok(hits.collect::<rusqlite::Result<Vec<_>>>()?)
         })
     }
 

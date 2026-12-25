@@ -1247,6 +1247,44 @@ fn search_items_ranks_by_relevance_and_returns_snippets() {
 }
 
 #[test]
+fn message_search_gives_each_wanted_chat_its_best_message() {
+    let store = store();
+    let project = project(&store);
+    let [busy, quiet, tool, other] =
+        ["busy", "quiet", "tool", "other"].map(|title| thread_in(&store, &project, title, 1));
+    for _ in 0..60 {
+        let said = item(&busy, ItemKind::AssistantMessage, "zebra", 1);
+        store.insert_item(&said).unwrap();
+    }
+    let long = "a zebra among many more words than the short ones have";
+    let said = item(&quiet, ItemKind::UserMessage, long, 2);
+    store.insert_item(&said).unwrap();
+    let printed = item(&tool, ItemKind::CommandExecution, "zebra", 3);
+    store.insert_item(&printed).unwrap();
+    let elsewhere = item(&other, ItemKind::UserMessage, "zebra", 4);
+    store.insert_item(&elsewhere).unwrap();
+
+    let found = |limit, wanted: &[&Thread]| {
+        let hits = store
+            .search_messages("zebra", limit, |id| wanted.iter().any(|t| t.id == *id))
+            .unwrap();
+        assert!(
+            hits.iter()
+                .all(|h| h.snippet.contains("<mark>zebra</mark>"))
+        );
+        let chats: Vec<_> = hits.into_iter().map(|hit| hit.item.thread_id).collect();
+        chats
+    };
+    let all = [&busy, &quiet, &tool, &other];
+    assert_eq!(
+        found(50, &all),
+        [busy.id.clone(), other.id.clone(), quiet.id.clone()]
+    );
+    assert_eq!(found(1, &[&quiet, &tool]), [quiet.id.clone()]);
+    assert!(found(0, &all).is_empty());
+}
+
+#[test]
 fn search_leaves_out_rolled_back_runs() {
     let store = store();
     let project = project(&store);
