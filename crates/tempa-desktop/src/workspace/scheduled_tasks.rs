@@ -285,10 +285,11 @@ impl Workspace {
         }
         if task.destination == TaskDestination::FreshSession {
             // Only now: nothing else can be sent to the chat before the run. One
-            // that was paused meanwhile is not sent, so the chat keeps its context.
+            // that was paused meanwhile is not sent, so the chat keeps its context
+            // and its process.
             let fresh = match self.engine.claim_holds(&dispatch) {
                 Ok(true) => self.engine.start_fresh_context(&thread),
-                Ok(false) => Ok(()),
+                Ok(false) => return self.redraw_task_page(cx),
                 Err(error) => Err(error),
             };
             if let Err(error) = fresh {

@@ -204,7 +204,8 @@ impl Schedule {
     /// set by `now`: the clock was ahead when it was set. `last` is the slot of
     /// the newest run and `ran_on` its date where it ran. A time of day does not
     /// run again on that date, after a clock that stepped back or a changed time
-    /// zone, unless it lies too far ahead for either to explain.
+    /// zone, unless it lies too far ahead for either to explain. A slot that was
+    /// set before a flight west can still land on that date: see [`Self::rezoned`].
     pub fn brought_back(
         &self,
         slot: TimestampMs,
