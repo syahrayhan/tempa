@@ -27,6 +27,8 @@ const AUTOSAVE_DELAY: Duration = Duration::from_millis(500);
 
 pub(crate) enum EditEvent {
     Changed,
+    /// It holds the file's new text; nobody typed.
+    Renewed,
     Status,
     Saved,
 }
@@ -108,6 +110,38 @@ pub(crate) fn editor_state<T: 'static>(
         editor.set_highlighter_factory(crate::code_colors::editor_factory(), cx);
         editor
     })
+}
+
+/// Where the byte `at` of `before` is in `after`: behind the same words, or else in the
+/// line that is the same, or else in the line with the same number.
+fn carried(before: &str, after: &str, at: usize) -> usize {
+    let same = |pairs: &mut dyn Iterator<Item = (u8, u8)>| {
+        pairs.take_while(|(old, new)| old == new).count()
+    };
+    if at <= same(&mut before.bytes().zip(after.bytes())) {
+        return at;
+    }
+    let line = before[..at].rfind('\n').map_or(0, |ix| ix + 1);
+    if before.len() - line <= same(&mut before.bytes().rev().zip(after.bytes().rev())) {
+        return after.len() - (before.len() - at);
+    }
+    let (old, new): (Vec<_>, Vec<_>) = (before.split('\n').collect(), after.split('\n').collect());
+    let row = before[..at].matches('\n').count();
+    // Of lines with the same words, the one between the same lines.
+    let beside = |ix: usize| {
+        let above = ix > 0 && row > 0 && new[ix - 1] == old[row - 1];
+        let below = new
+            .get(ix + 1)
+            .is_some_and(|next| old.get(row + 1) == Some(next));
+        usize::from(above) + usize::from(below)
+    };
+    let found = (0..new.len())
+        .filter(|ix| new[*ix] == old[row])
+        .max_by_key(|ix| (beside(*ix), std::cmp::Reverse(ix.abs_diff(row))))
+        .unwrap_or(row.min(new.len() - 1));
+    let above: usize = new[..found].iter().map(|line| line.len() + 1).sum();
+    // The input moves a caret off the middle of a character.
+    above + (at - line).min(new[found].len())
 }
 
 impl WorkingCopy {
@@ -390,7 +424,7 @@ impl WorkingCopy {
     }
 
     /// Holds `text` of `file` from here on. The input stays the same one, so what has the
-    /// keyboard keeps it, its find field too.
+    /// keyboard keeps it, its find field too, and typing goes on at the same words.
     pub fn take(
         &mut self,
         file: Document,
@@ -400,15 +434,32 @@ impl WorkingCopy {
     ) {
         self.file = file;
         self.disk = text.clone();
-        self.input
-            .update(cx, |input, cx| input.set_value(text, window, cx));
-        self.clean = self.input.read(cx).text().to_string();
+        self.clean = self.input.update(cx, |input, cx| {
+            let before = input.text().to_string();
+            let (selections, scroll) = (input.selections(), input.scroll_offset());
+            let line = input.cursor_position().line;
+            input.set_value(text, window, cx);
+            let after = input.text().to_string();
+            let at = |place| carried(&before, &after, place);
+            let selections = (selections.into_iter())
+                .map(|(range, reversed)| (at(range.start)..at(range.end), reversed))
+                .collect();
+            input.set_selections(selections, cx);
+            // The caret stays where it is on screen.
+            let moved = input.cursor_position().line as f32 - line as f32;
+            let height = input.line_height().unwrap_or_default();
+            input.set_scroll_offset(
+                scroll - gpui_kit::point(gpui_kit::px(0.), height * moved),
+                cx,
+            );
+            after
+        });
         self.dirty = false;
         self.conflict = false;
         self.seen = None;
         self.changed_again = false;
         self.error = None;
-        cx.emit(EditEvent::Changed);
+        cx.emit(EditEvent::Renewed);
         cx.notify();
     }
 
@@ -513,6 +564,30 @@ mod tests {
     use super::*;
     use gpui_kit::test::TestWindowExt as _;
     use gpui_kit::{AnyWindowHandle, TestAppContext, base::Root, px, size};
+
+    #[test]
+    fn a_caret_is_carried_to_the_same_words() {
+        // `|` is the caret, before and after.
+        for (before, after) in [
+            ("one|\ntwo\n", "one|\ntwo\nthree\n"),
+            ("one\ntwo|\n", "zero\none\ntwo|\n"),
+            ("one\ntwo|\n", "zero\none\ntwo|\nthree\n"),
+            ("a\n}|\nb\n}\n", "}\nx\na\n}|\nb\n}\nc\n"),
+            ("one\ntw|o\nend\n", "zero\nTW|O\n\nlast\n"),
+            ("é\nfür| x\n", "ü\né\nfür| x\ny\n"),
+            ("one\ntwo|", "|"),
+            ("|one", "zero|"),
+        ] {
+            let at = before.find('|').unwrap();
+            let want = after.find('|').unwrap();
+            let (before, after) = (before.replace('|', ""), after.replace('|', ""));
+            if at > 0 {
+                assert_eq!(carried(&before, &after, at), want, "{before:?} {after:?}");
+            } else {
+                assert_eq!(carried(&before, &after, 0), 0);
+            }
+        }
+    }
 
     fn key(dir: &Path) -> FileKey {
         FileKey {

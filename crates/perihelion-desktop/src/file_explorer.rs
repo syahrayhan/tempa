@@ -710,7 +710,10 @@ impl FileExplorerView {
                                 if matches!(event, EditEvent::Saved) {
                                     cx.emit(FileExplorerEvent::FileSaved(closing.root.clone()));
                                 }
-                                cx.emit(FileExplorerEvent::Edited(closing.path.clone()));
+                                // Text read again is no reason to keep a passing tab.
+                                if !matches!(event, EditEvent::Renewed) {
+                                    cx.emit(FileExplorerEvent::Edited(closing.path.clone()));
+                                }
                                 this.finish_closing(&closing, &editor, cx);
                                 cx.notify();
                             });

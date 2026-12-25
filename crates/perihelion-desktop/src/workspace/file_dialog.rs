@@ -474,7 +474,7 @@ mod tests {
     ) {
         let (owner, window, _ids, _dirs) = two_folders(cx);
         let dir = cx.read(|app| owner.read(app).open.as_ref().unwrap().workdir.clone());
-        std::fs::write(dir.join("a.txt"), "one\n").unwrap();
+        std::fs::write(dir.join("a.txt"), "one\ntwo\n").unwrap();
         cx.executor().allow_parking();
         let mut step = |act: &mut dyn FnMut(&mut Window, &mut App)| {
             cx.update_window(window, |_, window, app| {
@@ -492,14 +492,21 @@ mod tests {
             });
         });
         step(&mut |_, _| {});
-        std::fs::write(dir.join("a.txt"), "two\n").unwrap();
+        step(&mut |window, app| window.press("down", app));
+        step(&mut |window, app| window.press("end", app));
+        std::fs::write(dir.join("a.txt"), "zero\none\ntwo\nthree\n").unwrap();
         step(&mut |window, app| owner.update(app, |this, cx| this.ensure_explorer(window, cx)));
-        step(&mut |_, _| {});
+        step(&mut |_, app| {
+            owner.update(app, |this, _| {
+                let mut files = this.tabs_mut().unwrap().files.values();
+                assert!(files.any(|tab| tab.preview), "nobody edited the file");
+            });
+        });
         step(&mut |window, app| window.input("XY", app));
         step(&mut |_, app| {
             let (files, _) = owner.read(app).file_explorer.as_ref().unwrap();
             let text = files.read(app).editor_text("a.txt", app).unwrap();
-            assert_eq!(text, "XYtwo\n");
+            assert_eq!(text, "zero\none\ntwoXY\nthree\n");
         });
     }
 

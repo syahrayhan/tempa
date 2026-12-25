@@ -176,7 +176,17 @@ pub fn without_cut_citations(excerpt: &str) -> &str {
                     .iter()
                     .any(|line| rest.starts_with(line) || line.starts_with(rest))
         })
-        .map_or(excerpt, |(at, _)| excerpt[..at].trim_end())
+        .map(|(at, _)| at)
+        // The cut can also lie within the opening tag.
+        .or_else(|| {
+            let at = excerpt.rfind('<')?;
+            let tag = &excerpt[at..];
+            (tag.len() > 2
+                && CITATIONS_OPEN.starts_with(tag)
+                && (at == 0 || excerpt[..at].ends_with("\n\n")))
+            .then_some(at)
+        })
+        .map_or(excerpt, |at| excerpt[..at].trim_end())
 }
 
 /// A sent message as a person reads it: each quote where its `[id]` marker is,
@@ -266,6 +276,11 @@ mod tests {
         assert_eq!(without_cut_citations(&pasted), pasted);
         let behind = format!("Why?\n\n{block}{CITATIONS_CLOSE}\n\n<review_com");
         assert_eq!(without_cut_citations(&behind), "Why?");
+        for cut in 3..CITATIONS_OPEN.len() {
+            let excerpt = format!("Why?\n\n{}", &CITATIONS_OPEN[..cut]);
+            assert_eq!(without_cut_citations(&excerpt), "Why?");
+        }
+        assert_eq!(without_cut_citations("Is a <as"), "Is a <as");
     }
 
     #[test]
