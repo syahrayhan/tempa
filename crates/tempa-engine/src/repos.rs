@@ -554,4 +554,38 @@ mod thread_tests {
             assert!(!linked_worktree_dir(&main, "api").exists());
         }
     }
+
+    #[test]
+    fn a_submodule_failure_in_a_linked_repository_is_told() {
+        let tmp = tempfile::tempdir().unwrap();
+        repo(&tmp.path().join("app"));
+        let api = tmp.path().join("api");
+        repo(&api);
+        let gitmodules = "[submodule \"sub\"]\n\tpath = sub\n\turl = ./nowhere\n";
+        std::fs::write(api.join(".gitmodules"), gitmodules).unwrap();
+        let link = format!("160000,{},sub", "1".repeat(40));
+        for args in [
+            &["update-index", "--add", "--cacheinfo", link.as_str()][..],
+            &["add", ".gitmodules"],
+            &["commit", "-q", "-m", "submodule"],
+        ] {
+            let ok = std::process::Command::new("git")
+                .arg("-C")
+                .arg(&api)
+                .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
+                .args(args)
+                .status()
+                .unwrap();
+            assert!(ok.success(), "{args:?}");
+        }
+        let engine = Engine::in_memory(&tmp.path().join("data")).unwrap();
+        let project = engine.add_project(&tmp.path().join("app")).unwrap();
+        engine.link_repo(&project.id, &api).unwrap();
+        let thread = engine
+            .create_thread(&project.id, "t", Isolation::Worktree)
+            .unwrap();
+        let warning = engine.take_worktree_warnings(&thread.id).unwrap();
+        assert!(warning.contains("+api"), "{warning}");
+        assert_eq!(engine.take_worktree_warnings(&thread.id), None);
+    }
 }

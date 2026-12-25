@@ -79,10 +79,7 @@ impl Workspace {
                         None => None,
                     };
                     let defaults_error = engine.snapshot_new_chat_project_default(&thread).err();
-                    let warning = thread
-                        .worktree_path
-                        .as_deref()
-                        .and_then(|dir| engine.take_worktree_warning(std::path::Path::new(dir)));
+                    let warning = engine.take_worktree_warnings(&thread.id);
                     Ok::<_, tempa_engine::Error>((
                         thread,
                         scripts,

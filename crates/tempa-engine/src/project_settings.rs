@@ -472,8 +472,9 @@ impl Engine {
         });
         if let Err(error) = made {
             log::warn!("submodules of {}: {error}", dir.display());
+            let folder = dir.file_name().unwrap_or(dir.as_os_str()).to_string_lossy();
             let warning = format!(
-                "Couldn't check out every submodule: {error}. Run git submodule update --init in the thread's folder."
+                "Couldn't check out every submodule of {folder}: {error}. Run git submodule update --init there."
             );
             self.inner
                 .worktree_warnings
@@ -501,6 +502,19 @@ impl Engine {
         for stop in self.submodule_checkouts().iter() {
             stop.store(true, Ordering::Relaxed);
         }
+    }
+
+    /// What went wrong with the worktrees of `thread_id`, those of linked
+    /// repositories too, told once.
+    pub fn take_worktree_warnings(&self, thread_id: &ThreadId) -> Option<String> {
+        let thread = self.thread_of(thread_id).ok()?;
+        let warnings: Vec<String> = self
+            .thread_worktrees(&thread)
+            .ok()?
+            .iter()
+            .filter_map(|dir| self.take_worktree_warning(dir))
+            .collect();
+        (!warnings.is_empty()).then(|| warnings.join(" "))
     }
 
     /// What went wrong making the worktree at `dir`, told once.

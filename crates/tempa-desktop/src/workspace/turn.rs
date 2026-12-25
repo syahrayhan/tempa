@@ -582,6 +582,9 @@ impl Workspace {
                         }
                     }
                 }
+                if restore && let Some(warning) = this.engine.take_worktree_warnings(&thread_id) {
+                    this.notice = Some(warning.into());
+                }
                 cx.notify();
             });
         })
