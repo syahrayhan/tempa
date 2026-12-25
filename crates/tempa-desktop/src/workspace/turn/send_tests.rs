@@ -130,7 +130,7 @@ fn where_mod_enter_sends_shift_steers_with_what_is_typed(cx: &mut TestAppContext
         fake.prompts().len() == 1 && ws.open.as_ref().unwrap().running.is_some()
     });
     fake.act(cx, |ws, _, _| {
-        ws.queue.push(fake.thread.clone(), "queued".into())
+        ws.queue.push(fake.thread.clone(), "queued".into());
     });
     fake.type_message(cx, "now this");
     fake.press(cx, &primary("shift-enter"));
