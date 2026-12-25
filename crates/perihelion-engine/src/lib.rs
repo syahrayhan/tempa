@@ -34,6 +34,7 @@
 mod accounts;
 mod agent_browser;
 mod agent_requests;
+mod announce;
 mod background;
 mod bridge;
 mod browser;
@@ -171,6 +172,7 @@ pub use accounts::{
     is_managed_provider, supported_named_provider, supports_accounts,
 };
 pub use agent_requests::{AgentRequest, ChatProgress};
+pub use announce::{Activity, Announcer, Heard, ScreenReaderAnnouncements, TurnStatus};
 pub use background::{Background, HostPower, host_power};
 pub use browser::{
     BROWSER_ZOOM_LEVELS, BrowserViewport, RESPONSIVE_VIEWPORT, VIEWPORT_MIN_SIDE, VIEWPORT_PRESETS,

@@ -849,6 +849,7 @@ impl Workspace {
                 this.attach_to_draft(&thread, paths.paths(), &workdir, false, cx);
             }))
             .children(child_threads)
+            .children(self.render_announcements())
             .children(self.render_thread_find(open, cx))
             .child(self.render_conversation(open, cx))
             .into_any_element()

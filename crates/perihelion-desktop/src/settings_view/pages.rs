@@ -19,7 +19,8 @@ use gpui_kit::{
 };
 use perihelion_engine::{
     DiffColors, DiffLayout, InteractionMode, ProjectOrder, QuitShortcut, RuleAction, RuntimeMode,
-    SendShortcut, StreamingMode, ToolCallVisibility, parse_permission_rules,
+    ScreenReaderAnnouncements, SendShortcut, StreamingMode, ToolCallVisibility,
+    parse_permission_rules,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -386,10 +387,37 @@ impl SettingsView {
             Some("Hide the commands, edits, and searches agents run. Hide successful keeps failures. Zen shows only final answers. Approvals, questions, and errors always show.".into()),
             calls,
         )];
+        let levels = ScreenReaderAnnouncements::ALL.map(|level| (level.label(), level));
+        let levels = self.segmented(
+            "screen-reader-announcements",
+            "Screen reader announcements",
+            &levels,
+            s.screen_reader_announcements,
+            |this, v, _, cx| this.set(cx, |s| s.screen_reader_announcements = v),
+            cx,
+        );
+        let screen_reader = vec![
+            setting_row(
+                &look,
+                "Screen reader announcements",
+                Some("What a screen reader hears from the open thread: a turn starting, needing you, and ending. Status and messages adds what the agent writes before its last message. Everything adds each step.".into()),
+                levels,
+            ),
+            self.switch_row(
+                &look,
+                "screen-reader-window-title",
+                "Screen reader window title",
+                "Start the window title with the thread's status, like Needs approval, and its name, so screen readers read them first when you switch apps. Taskbars, shared screens, and time trackers see it too.",
+                s.screen_reader_window_title,
+                |s, v| s.screen_reader_window_title = v,
+                cx,
+            ),
+        ];
         vec![
             self.section(&look, Group::Composer, composer),
             self.section(&look, Group::FollowUps, follow_ups),
             self.section(&look, Group::ChatActivity, activity),
+            self.section(&look, Group::ScreenReader, screen_reader),
         ]
     }
 

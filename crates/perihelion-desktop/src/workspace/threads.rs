@@ -1,6 +1,7 @@
 //! Threads: creating, forking, renaming, archiving and removing chats.
 
 use super::*;
+use perihelion_engine::TurnStatus;
 
 impl Workspace {
     /// Creates a chat in `project` and opens it. `prepare` runs first, off the
@@ -432,38 +433,31 @@ impl Workspace {
     /// Keeps the window title on the open chat and what it is doing, whether
     /// or not the window is being drawn.
     pub(super) fn watch_window_title(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        cx.observe_in(&cx.entity(), window, |this, _, window, _| {
+        cx.observe_in(&cx.entity(), window, |this, _, window, cx| {
             let title = this.window_title();
             if title != this.window_title {
                 window.set_window_title(&title);
                 this.window_title = title;
             }
+            this.announce(cx);
         })
         .detach();
     }
 
+    /// `project / chat`, as in T3 Code. "Screen reader window title" puts the
+    /// status and the chat first, since a screen reader reads from the start.
     fn window_title(&self) -> String {
-        let Some(open) = &self.open else {
+        let (Some(open), Some((thread, status))) = (&self.open, self.open_turn_status()) else {
             return "Perihelion".to_owned();
         };
-        let id = &open.thread.id;
-        // The open chat's own copy is not refreshed while a turn runs.
-        let thread = self
-            .projects
-            .iter()
-            .flat_map(|entry| &entry.threads)
-            .find(|thread| thread.id == *id)
-            .unwrap_or(&open.thread);
-        let status = if thread.status == ThreadStatus::NeedsApproval || open.permission.is_some() {
-            Some("Needs approval")
-        } else if thread.status == ThreadStatus::Running || self.preparing.contains(id) {
-            Some("Working")
-        } else {
-            None
-        };
+        let (title, project) = (&thread.title, &open.project.name);
+        if !self.settings.screen_reader_window_title {
+            return format!("{project} / {title}");
+        }
         match status {
-            Some(status) => format!("{status}: {} — Perihelion", thread.title),
-            None => format!("{} — Perihelion", thread.title),
+            TurnStatus::Approval => format!("Needs approval: {title} - {project}"),
+            TurnStatus::Working => format!("Working: {title} - {project}"),
+            TurnStatus::Idle => format!("{title} - {project}"),
         }
     }
 
@@ -875,9 +869,11 @@ mod tests {
     fn the_window_title_leads_with_what_the_chat_is_doing(cx: &mut gpui_kit::TestAppContext) {
         use super::super::shortcuts::tests::window_with_chats;
         let (owner, window, ids, _dirs) = window_with_chats(cx, &["One"]);
-        let mut title = |status: ThreadStatus| {
+        let project = cx.update(|app| owner.read(app).projects[0].project.name.clone());
+        let mut title = |status: ThreadStatus, spoken: bool| {
             cx.update_window(window, |_, _, app| {
                 owner.update(app, |view, cx| {
+                    view.settings.screen_reader_window_title = spoken;
                     for entry in &mut view.projects {
                         for thread in &mut entry.threads {
                             assert_eq!(thread.id, ids[0]);
@@ -892,12 +888,22 @@ mod tests {
             // The test platform keeps no title; this is what was last set.
             cx.update(|app| owner.read(app).window_title.clone())
         };
-        assert_eq!(title(ThreadStatus::Running), "Working: One — Perihelion");
-        assert_eq!(
-            title(ThreadStatus::NeedsApproval),
-            "Needs approval: One — Perihelion"
-        );
-        assert_eq!(title(ThreadStatus::Idle), "One — Perihelion");
+        for (status, spoken, expected) in [
+            (ThreadStatus::Running, false, format!("{project} / One")),
+            (
+                ThreadStatus::Running,
+                true,
+                format!("Working: One - {project}"),
+            ),
+            (
+                ThreadStatus::NeedsApproval,
+                true,
+                format!("Needs approval: One - {project}"),
+            ),
+            (ThreadStatus::Idle, true, format!("One - {project}")),
+        ] {
+            assert_eq!(title(status, spoken), expected);
+        }
     }
 
     #[test]

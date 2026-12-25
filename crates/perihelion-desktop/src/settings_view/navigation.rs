@@ -16,6 +16,7 @@ pub(super) enum Group {
     Composer,
     FollowUps,
     ChatActivity,
+    ScreenReader,
     Diffs,
     PullRequests,
     Keybindings,
@@ -133,6 +134,11 @@ impl Group {
                 SettingsTab::Chat,
                 "Activity",
                 "tool calls hide show commands edits searches zen quiet noise thinking successful",
+            ),
+            Self::ScreenReader => (
+                SettingsTab::Chat,
+                "Screen reader",
+                "accessibility voiceover announce announcements status messages window title",
             ),
             Self::Diffs => (
                 SettingsTab::Diffs,
@@ -398,6 +404,7 @@ impl Group {
             ],
             Self::FollowUps => &["Queue follow-ups"],
             Self::ChatActivity => &["Tool calls in chat"],
+            Self::ScreenReader => &["Screen reader announcements", "Screen reader window title"],
             Self::Diffs => &[
                 "Diff colors",
                 "Hide whitespace changes",
@@ -566,6 +573,7 @@ impl Group {
         Self::Composer,
         Self::FollowUps,
         Self::ChatActivity,
+        Self::ScreenReader,
         Self::Diffs,
         Self::PullRequests,
         Self::Keybindings,
@@ -678,6 +686,10 @@ impl Group {
             },
             Self::FollowUps => restore! { queue_follow_ups => "Queue follow-ups" },
             Self::ChatActivity => restore! { tool_calls => "Tool calls in chat" },
+            Self::ScreenReader => restore! {
+                screen_reader_announcements => "Screen reader announcements",
+                screen_reader_window_title => "Screen reader window title",
+            },
             Self::Diffs => restore! {
                 diff_colors => "Diff colors",
                 diff_ignore_whitespace => "Hide whitespace changes",

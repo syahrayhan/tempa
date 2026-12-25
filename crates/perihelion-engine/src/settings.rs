@@ -646,6 +646,9 @@ pub struct AppSettings {
     pub streaming_mode: StreamingMode,
     /// "Tool calls in chat".
     pub tool_calls: crate::ToolCallVisibility,
+    pub screen_reader_announcements: crate::ScreenReaderAnnouncements,
+    /// Start the window title with the open chat's status.
+    pub screen_reader_window_title: bool,
     pub quit_shortcut: QuitShortcut,
     /// Executable name or full path of the shell for new terminals, without
     /// arguments. Blank, or not found, uses the login shell. A project's own
@@ -876,6 +879,8 @@ impl Default for AppSettings {
             send_shortcut: SendShortcut::default(),
             streaming_mode: StreamingMode::default(),
             tool_calls: Default::default(),
+            screen_reader_announcements: Default::default(),
+            screen_reader_window_title: false,
             quit_shortcut: QuitShortcut::default(),
             terminal_shell: String::new(),
             use_devices: false,

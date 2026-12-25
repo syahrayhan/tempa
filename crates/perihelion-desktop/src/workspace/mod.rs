@@ -626,6 +626,7 @@ pub struct Workspace {
     areas: focus::Areas,
     /// The window's title as last set.
     window_title: String,
+    voice: announcer::Voice,
     /// The preview of the sidebar chat being dragged, while it lasts.
     dragged_row: Option<WeakEntity<drag::DraggedThread>>,
     attachment_previews: composer_attachments::DraftAttachmentPreviews,
@@ -734,6 +735,7 @@ mod agent_browser;
 mod agent_commands;
 mod agent_images;
 mod agent_requests;
+mod announcer;
 mod archive;
 mod at_mentions;
 mod background;
@@ -1237,6 +1239,7 @@ impl Workspace {
             attachment_origins: Default::default(),
             areas: focus::Areas::new(cx),
             window_title: String::new(),
+            voice: Default::default(),
             dragged_row: None,
             attachment_previews: Default::default(),
             attached_references: Vec::new(),
