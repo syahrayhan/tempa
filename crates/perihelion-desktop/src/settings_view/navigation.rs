@@ -875,6 +875,7 @@ impl Group {
                 pause_when_on_battery => "Pause on battery",
                 keep_awake => "Keep awake while agents work",
             },
+            Self::NewWorktrees => restore! { start_worktree_from_remote => "Start from remote" },
             Self::Cleanup => restore! { cleanup => "Cleanup rules" },
             Self::Keybindings => {
                 // Explicitly saving the default chord is not a real change.
@@ -1023,6 +1024,16 @@ mod tests {
             ["Reduced motion", "Chat width", "Toggle File Explorer"]
         );
         assert_eq!(settings, kept);
+    }
+
+    #[test]
+    fn restoring_defaults_turns_start_from_remote_off_again() {
+        let mut settings = AppSettings {
+            start_worktree_from_remote: true,
+            ..Default::default()
+        };
+        assert_eq!(Group::restore_all(&mut settings), ["Start from remote"]);
+        assert!(!settings.start_worktree_from_remote);
     }
 
     #[test]
