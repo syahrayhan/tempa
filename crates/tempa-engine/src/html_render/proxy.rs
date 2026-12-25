@@ -102,10 +102,12 @@ fn tunnel(mut client: TcpStream, allowed: fn(IpAddr) -> bool, idle: Duration) ->
     if addresses.is_empty() || !addresses.iter().all(|address| allowed(address.ip())) {
         return reply(&mut client, 2);
     }
-    // One limit for all the addresses together.
+    // One limit for all the addresses together; a dead one leaves time for the rest.
     let deadline = Instant::now() + STEP;
+    let mut untried = addresses.len() as u32;
     let Some(upstream) = addresses.iter().find_map(|address| {
-        let left = deadline.checked_duration_since(Instant::now())?;
+        let left = deadline.checked_duration_since(Instant::now())? / untried;
+        untried -= 1;
         TcpStream::connect_timeout(address, left).ok()
     }) else {
         return reply(&mut client, 4);

@@ -5,18 +5,21 @@
 //! menus like the other rows. The page itself runs only full screen.
 
 use super::*;
-use gpui_kit::base::TestSupportExt as _;
+use gpui_kit::base::{FocusTrapElement as _, TestSupportExt as _};
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{WindowExt as _, h_flex};
 use gpui_kit::{ClipboardItem, FocusHandle, RenderImage, Task, canvas, img};
 use std::hash::{DefaultHasher, Hash as _, Hasher as _};
 use std::sync::Arc;
+use std::time::Instant;
 use tempa_engine::{HTML_RENDER_MIN_HEIGHT, HtmlRender, html_render_of, visual_document};
 
 /// Pictures kept, about four bytes a pixel.
 const PICTURE_BYTES: usize = 192 << 20;
 /// Visuals waiting for their picture; the oldest ask is dropped first.
 const WAITING: usize = 16;
+/// How long a link must show before a click can open it.
+const UNREAD: Duration = Duration::from_millis(500);
 
 #[derive(Default)]
 pub(super) struct Visuals {
@@ -106,8 +109,8 @@ pub(super) struct FullScreen {
     title: SharedString,
     /// `None` until the page is read, and once it is stopped.
     page: Option<FullPage>,
-    /// A link the page asked to open, waiting for the user.
-    link: Option<url::Url>,
+    /// A link the page asked to open, waiting for the user, and since when.
+    link: Option<(url::Url, Instant)>,
     stopped: Option<&'static str>,
     focus: FocusHandle,
     before: Option<FocusHandle>,
@@ -117,11 +120,12 @@ pub(super) struct FullScreen {
 impl FullScreen {
     /// The first link stays until it is answered, so the page cannot swap it
     /// while it is read.
-    fn ask(&mut self, link: &str) {
+    fn ask(&mut self, link: &str, now: Instant) {
         if self.link.is_none() {
             self.link = url::Url::parse(link)
                 .ok()
-                .filter(|link| link.host_str().is_some());
+                .filter(|link| link.host_str().is_some())
+                .map(|link| (link, now));
         }
     }
 }
@@ -402,7 +406,7 @@ mod native {
                         PageEvent::Link(link) => {
                             let _ = workspace.update(cx, |this, cx| {
                                 if let Some(full) = &mut this.visuals.full {
-                                    full.ask(&link);
+                                    full.ask(&link, cx.background_executor().now());
                                     cx.notify();
                                 }
                             });
@@ -849,7 +853,7 @@ impl Workspace {
                         cx.listener(|this, _, window, cx| this.close_full_visual(window, cx)),
                     ),
             );
-        let prompt = full.link.clone().map(|link| {
+        let prompt = full.link.clone().map(|(link, asked)| {
             let address = SharedString::from(link.to_string());
             let answered = |this: &mut Self, cx: &mut Context<Self>| {
                 if let Some(full) = &mut this.visuals.full {
@@ -882,6 +886,10 @@ impl Workspace {
                                 .on_click(cx.listener({
                                     let address = address.clone();
                                     move |this, _, _, cx| {
+                                        // Meant for the page, or for the link before.
+                                        if cx.background_executor().now() - asked < UNREAD {
+                                            return;
+                                        }
                                         if let Err(why) = crate::links::open_url(&address, cx) {
                                             this.notice = Some(why.into());
                                         }
@@ -921,7 +929,6 @@ impl Workspace {
             v_flex()
                 .id("visual-fullscreen")
                 .test_support()
-                .track_focus(&full.focus)
                 .on_key_down(
                     cx.listener(|this, event: &gpui_kit::KeyDownEvent, window, cx| {
                         if event.keystroke.key == "escape" {
@@ -943,6 +950,7 @@ impl Workspace {
                         .justify_center()
                         .child(div().h_full().w_full().max_w(px(1176.)).child(body)),
                 )
+                .focus_trap("visual-trap", &full.focus)
                 .into_any_element(),
         )
     }
@@ -1129,11 +1137,12 @@ mod tests {
             before: None,
             _run: Task::ready(()),
         });
-        full.ask("not an address");
+        let now = Instant::now();
+        full.ask("not an address", now);
         assert!(full.link.is_none());
-        full.ask("https://example.com/a");
-        full.ask("https://elsewhere.example/b");
-        assert_eq!(full.link.unwrap().as_str(), "https://example.com/a");
+        full.ask("https://example.com/a", now);
+        full.ask("https://elsewhere.example/b", now);
+        assert_eq!(full.link.unwrap().0.as_str(), "https://example.com/a");
 
         let link = format!("https://example.com/{}end", "a".repeat(500));
         let cut = middle_cut(&url::Url::parse(&link).unwrap(), 60);
@@ -1213,6 +1222,55 @@ mod tests {
             .unwrap();
         cx.run_until_parked();
         assert_eq!(state(cx, &owner, window), (false, true));
+    }
+
+    #[gpui_kit::test]
+    fn tab_stays_in_full_screen(cx: &mut TestAppContext) {
+        let (owner, window, ids, _dirs) = window_with_chats(cx, &["One"]);
+        open_full(cx, &owner, window, &ids[0]);
+        for key in ["tab"; 5].into_iter().chain(["shift-tab"; 9]) {
+            cx.update_window(window, |_, window, app| window.press(key, app))
+                .unwrap();
+            cx.run_until_parked();
+            assert_eq!(state(cx, &owner, window), (true, false));
+        }
+    }
+
+    #[gpui_kit::test]
+    fn a_link_must_show_a_while_before_a_click_opens_it(cx: &mut TestAppContext) {
+        let (owner, window, ids, _dirs) = window_with_chats(cx, &["One"]);
+        open_full(cx, &owner, window, &ids[0]);
+        let click = |cx: &mut TestAppContext| {
+            cx.update_window(window, |_, window, app| {
+                window.click("visual-link-open", app)
+            })
+            .unwrap();
+            cx.run_until_parked();
+            cx.update(|app| {
+                owner
+                    .read(app)
+                    .visuals
+                    .full
+                    .as_ref()
+                    .unwrap()
+                    .link
+                    .is_some()
+            })
+        };
+        cx.update(|app| {
+            owner.update(app, |view, cx| {
+                let now = cx.background_executor().now();
+                let full = view.visuals.full.as_mut().unwrap();
+                full.ask("https://example.com/a", now);
+                cx.notify();
+            })
+        });
+        state(cx, &owner, window);
+        assert!(click(cx));
+        assert_eq!(cx.opened_url(), None);
+        cx.executor().advance_clock(UNREAD);
+        assert!(!click(cx));
+        assert_eq!(cx.opened_url().as_deref(), Some("https://example.com/a"));
     }
 
     #[gpui_kit::test]
