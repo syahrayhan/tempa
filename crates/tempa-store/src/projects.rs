@@ -43,6 +43,35 @@ impl Store {
         })
     }
 
+    /// The project of `project.root_path`: the one there, else `project`,
+    /// inserted. `true` says it was inserted. One transaction, so two callers
+    /// cannot make two projects of one folder.
+    pub fn find_or_insert_project(&self, project: &Project) -> Result<(Project, bool)> {
+        self.with_tx(|tx| {
+            let there = tx
+                .query_row(
+                    "SELECT id, name, root_path, created_at FROM projects WHERE root_path = ?1
+                     ORDER BY created_at, id LIMIT 1",
+                    [&project.root_path],
+                    project_from_row,
+                )
+                .optional()?;
+            if let Some(there) = there {
+                return Ok((there, false));
+            }
+            tx.execute(
+                "INSERT INTO projects (id, name, root_path, created_at) VALUES (?1, ?2, ?3, ?4)",
+                params![
+                    project.id.as_str(),
+                    project.name,
+                    project.root_path,
+                    project.created_at
+                ],
+            )?;
+            Ok((project.clone(), true))
+        })
+    }
+
     /// The project with this id, if any.
     pub fn get_project(&self, id: &ProjectId) -> Result<Option<Project>> {
         self.with_conn(|conn| {

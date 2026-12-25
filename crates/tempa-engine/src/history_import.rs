@@ -891,6 +891,8 @@ impl Engine {
                     report.threads += 1;
                     report.shortened += usize::from(shortened);
                 }
+                // Another import wrote it in the meantime.
+                Err(_) if self.has_thread(&id) => report.already += 1,
                 Err(error) => {
                     log::warn!("couldn't import a conversation: {error}");
                     leave(LeftOut::Unreadable);

@@ -360,3 +360,35 @@ fn a_fork_of_an_imported_chat_is_told_what_was_said() {
         plan.prompt_text
     );
 }
+
+#[test]
+fn two_imports_at_once_make_one_project_and_one_chat_each() {
+    for _ in 0..30 {
+        let fixture = Fixture::new();
+        let repo = fixture.repo("app");
+        for id in ["aaaa-1", "aaaa-2", "aaaa-3"] {
+            fixture.claude(&repo, id, "Fix the login");
+        }
+        let found = fixture.scan().projects;
+        let start = std::sync::Barrier::new(2);
+        let reports = std::thread::scope(|scope| {
+            [(); 2]
+                .map(|()| {
+                    scope.spawn(|| {
+                        start.wait();
+                        fixture.import(&found)
+                    })
+                })
+                .map(|job| job.join().unwrap())
+        });
+        assert_eq!(fixture.engine.projects().unwrap().len(), 1);
+        assert_eq!(reports.iter().map(|r| r.threads).sum::<usize>(), 3);
+        for report in reports {
+            assert_eq!(report.threads + report.already, 3, "{report:?}");
+            assert!(
+                report.left_out.is_empty() && report.failed.is_empty(),
+                "{report:?}"
+            );
+        }
+    }
+}
