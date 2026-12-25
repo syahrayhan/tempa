@@ -5,10 +5,12 @@ use std::{
     cell::Cell,
     collections::{HashMap, HashSet},
     rc::Rc,
+    sync::{Arc, OnceLock},
 };
 
 use gpui_kit::component::{ActiveTheme as _, ElementExt as _, switch::Switch};
 use gpui_kit::{App, FocusHandle, KeyDownEvent, ScrollHandle, StatefulInteractiveElement as _};
+use perihelion_engine::EnvVar;
 
 use super::super::provider_instance::ProviderInstancePanel;
 use super::super::{Found, Sections, Target, disclosure, setting_row};
@@ -47,6 +49,16 @@ impl Instance<'_> {
     }
 }
 
+/// One queued write of an agent's variables.
+pub(in crate::settings_view) struct EnvWrite {
+    /// Closes once it is done.
+    pub(in crate::settings_view) done: async_channel::Receiver<()>,
+    pub(in crate::settings_view) rows: Vec<EnvVar>,
+    /// What the next write is an edit of: `rows`, or what these were an edit of
+    /// when the write failed.
+    pub(in crate::settings_view) then_base: Arc<OnceLock<Vec<EnvVar>>>,
+}
+
 /// What the page shows.
 #[derive(Default)]
 pub(in crate::settings_view) struct ProviderPage {
@@ -58,10 +70,8 @@ pub(in crate::settings_view) struct ProviderPage {
     pub(in crate::settings_view) drafts: HashMap<String, ProviderInstancePanel>,
     /// Agents removed elsewhere that keep their row for their unsaved forms.
     removed: HashSet<String>,
-    /// Agents whose environment is being written, until the channel closes.
-    pub(in crate::settings_view) saving_env: HashMap<String, async_channel::Receiver<()>>,
-    /// Those of them to write again once that is done.
-    pub(in crate::settings_view) env_again: HashSet<String>,
+    /// Agents whose environment is being written: the last write queued.
+    pub(in crate::settings_view) saving_env: HashMap<String, EnvWrite>,
     /// The row the keyboard moved to on a narrow page, to scroll into view.
     reveal_row: Option<(String, Rc<Cell<bool>>)>,
     rows: HashMap<String, FocusHandle>,

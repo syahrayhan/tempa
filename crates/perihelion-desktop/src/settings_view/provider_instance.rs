@@ -2,6 +2,7 @@
 //! name/value rows shared with the MCP server form.
 
 use std::collections::HashSet;
+use std::sync::{Arc, OnceLock};
 
 use crate::motion::Button;
 use gpui_kit::assets::IconName;
@@ -17,6 +18,7 @@ use gpui_kit::{
 };
 use perihelion_engine::{AppSettings, EnvMerge, EnvVar, merge_env_rows};
 
+use super::providers::EnvWrite;
 use super::{Look, SettingsEvent, SettingsView, read_text, setting_row};
 use crate::theme;
 
@@ -566,7 +568,8 @@ impl SettingsView {
 
     /// Each closes once the variables it stands for are written.
     pub(crate) fn env_writes(&self) -> Vec<async_channel::Receiver<()>> {
-        self.page.saving_env.values().cloned().collect()
+        let writes = self.page.saving_env.values();
+        writes.map(|write| write.done.clone()).collect()
     }
 
     /// Runs `act` with the forms of `scope` as the shown ones.
@@ -678,13 +681,7 @@ impl SettingsView {
         if !self.instance.env_typed(cx) || !self.instance.env_complete(cx) {
             return;
         }
-        match &self.instance.provider {
-            // A field left while a save runs: it is written after it.
-            Some(id) if self.page.saving_env.contains_key(id) => {
-                self.page.env_again.insert(id.clone());
-            }
-            _ => self.save_instance_env(window, cx),
-        }
+        self.save_instance_env(window, cx);
     }
 
     /// Escape in an edited field puts the saved text back; anywhere else it is
@@ -887,28 +884,49 @@ impl SettingsView {
         let Some(provider) = self.instance.provider.clone() else {
             return;
         };
-        // A second save would start from rows the first has yet to report.
-        if self.page.saving_env.contains_key(&provider) {
+        let queued = self.page.saving_env.get(&provider);
+        if queued.is_some_and(|write| write.rows == self.instance.env.read(cx)) {
             return;
         }
-        let (running, written) = async_channel::bounded::<()>(1);
-        self.page.saving_env.insert(provider.clone(), written);
         self.catch_up(window, cx);
         // What the rows are an edit of: the engine applies only that edit.
-        let base = self.instance.loaded.env.clone();
+        let loaded = self.instance.loaded.env.clone();
         let rows = self.instance.env.read(cx);
         let engine = self.engine.clone();
         let id = provider.clone();
         let submitted = rows.clone();
+        let (running, done) = async_channel::bounded::<()>(1);
+        let then_base = Arc::new(OnceLock::new());
+        let before = self.page.saving_env.insert(
+            provider.clone(),
+            EnvWrite {
+                done,
+                rows: rows.clone(),
+                then_base: then_base.clone(),
+            },
+        );
         // Started here: on a quit nothing polls the task below any more.
+        let queued = then_base.clone();
         let write = cx.background_spawn(async move {
             let _running = running;
-            engine.merge_provider_env(&id, &base, rows)
+            let base = match before {
+                Some(before) => {
+                    let _ = before.done.recv().await;
+                    before.then_base.get().cloned().unwrap_or(loaded)
+                }
+                None => loaded,
+            };
+            let result = engine.merge_provider_env(&id, &base, rows.clone());
+            let _ = queued.set(if result.is_ok() { rows } else { base });
+            result
         });
         cx.spawn_in(window, async move |this, cx| {
             let result = write.await;
             let _ = this.update_in(cx, |this, window, cx| {
-                this.page.saving_env.remove(&provider);
+                let last = this.page.saving_env.get(&provider);
+                if last.is_some_and(|write| Arc::ptr_eq(&write.then_base, &then_base)) {
+                    this.page.saving_env.remove(&provider);
+                }
                 match result {
                     Ok(saved) => {
                         let vars = saved.provider_env;
@@ -918,12 +936,8 @@ impl SettingsView {
                         this.notice = None;
                         this.status = Some("Environment saved. New agent sessions use it.".into());
                         this.reload_env(&provider, &submitted, window, cx);
-                        if this.page.env_again.remove(&provider) {
-                            this.with_forms(&provider, window, cx, Self::save_env_if_ready);
-                        }
                     }
                     Err(error) => {
-                        this.page.env_again.remove(&provider);
                         this.status = None;
                         this.notice = Some(error.to_string().into());
                         // It can be refused because the provider is gone.
@@ -1273,9 +1287,8 @@ mod tests {
                 secret.sensitive = true;
                 this.instance.env = VarRows::new(&[secret.clone()], false, window, cx);
                 this.save_instance_env(window, cx);
-                // Added while the Keychain asks; saving again has to wait.
+                // Added while the Keychain asks, and not left yet.
                 this.instance.env = VarRows::new(&[secret, plain("MEANWHILE")], false, window, cx);
-                this.save_instance_env(window, cx);
             });
         })
         .unwrap();

@@ -330,36 +330,32 @@ impl SettingsView {
             }
             let provider = account.provider_id.clone();
             let id = account.id.clone();
-            let result = cx
+            let dir = engine.provider_account_dir(&account);
+            let (result, folder_gone) = cx
                 .background_spawn(async move {
-                    engine.disconnect_supported_profile(&provider, &id, cli.as_deref(), &preferred)
+                    let result = engine.disconnect_supported_profile(
+                        &provider,
+                        &id,
+                        cli.as_deref(),
+                        &preferred,
+                    );
+                    (result, dir.is_ok_and(|dir| !dir.exists()))
                 })
                 .await;
             let _ = this.update_in(cx, |this, _, cx| {
                 this.signout_tasks.remove(&finish_key);
                 this.signing_out.remove(&finish_key);
                 match result {
-                    Ok(()) => {
+                    Ok(signed_out) => {
                         this.auth.remove(&finish_key);
                         this.adopt_instances(cx);
-                        this.status = Some(
-                            format!(
-                                "Signed out of {}. Existing chats are unchanged.",
-                                account.label
-                            )
-                            .into(),
-                        );
+                        this.status = Some(removed_text(&account.label, signed_out).into());
                         this.refresh_agents();
                         cx.emit(SettingsEvent::ProvidersChanged);
                     }
                     Err(error) => {
-                        this.notice = Some(
-                            format!(
-                                "Couldn't sign out of {}: {error}. The profile was kept.",
-                                account.label
-                            )
-                            .into(),
-                        )
+                        this.notice =
+                            Some(removal_failed_text(&account.label, &error, folder_gone).into())
                     }
                 }
                 cx.notify();
@@ -495,5 +491,42 @@ impl SettingsView {
                 })),
         )
         .into_any_element()
+    }
+}
+
+/// What is said once an account is removed.
+fn removed_text(label: &str, signed_out: bool) -> String {
+    if signed_out {
+        format!("Signed out of {label}. Existing chats are unchanged.")
+    } else {
+        format!(
+            "Removed {label}. Its folder was already gone, so sign-out was skipped: its login \
+             may still be in the Keychain."
+        )
+    }
+}
+
+/// What is said when the removal failed, before or after the folder went.
+fn removal_failed_text(label: &str, error: &dyn std::fmt::Display, folder_gone: bool) -> String {
+    if folder_gone {
+        format!(
+            "Couldn't finish removing {label}: {error}. Its folder is deleted already, so remove \
+             it again to finish."
+        )
+    } else {
+        format!("Couldn't sign out of {label}: {error}. The profile was kept.")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_removal_says_only_what_happened() {
+        assert!(removed_text("Work", true).starts_with("Signed out of Work."));
+        assert!(!removed_text("Work", false).contains("Signed out"));
+        assert!(removal_failed_text("Work", &"no", false).ends_with("The profile was kept."));
+        assert!(!removal_failed_text("Work", &"no", true).contains("kept"));
     }
 }

@@ -214,14 +214,20 @@ mod tests {
         cx.run_until_parked();
         let engine = owner.read_with(cx, |ws, _| ws.engine.clone());
         assert_eq!(engine.settings().unwrap().name_of("codex"), Some("Work"));
-        // Quitting from the Dock waits for a variable that is written elsewhere.
+        // Quitting from the Dock waits for a variable that is written elsewhere,
+        // and for one typed again while that write still runs.
         cx.update_window(window, |_, w, app| {
             let settings = owner.read(app).settings_view.as_ref().unwrap().0.clone();
-            settings.update(app, |this, cx| this.type_variable("TYPED", w, cx));
+            settings.update(app, |this, cx| {
+                this.type_variable("FIRST", w, cx);
+                this.commit_forms(w, cx);
+                this.type_variable("TYPED", w, cx);
+            });
         })
         .unwrap();
         cx.quit();
         let saved = engine.settings().unwrap();
+        assert_eq!(saved.provider_env["codex"].len(), 1);
         assert_eq!(saved.provider_env["codex"][0].name, "TYPED");
     }
 }

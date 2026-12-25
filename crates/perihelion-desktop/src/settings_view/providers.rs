@@ -8,6 +8,7 @@ mod add_provider;
 mod page;
 mod supported_accounts;
 mod welcome;
+pub(super) use page::EnvWrite;
 
 pub(crate) use welcome::{WelcomeAgent, WelcomeState};
 
