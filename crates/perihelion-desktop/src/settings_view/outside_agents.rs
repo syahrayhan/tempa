@@ -21,7 +21,7 @@ pub(super) struct OutsideAgents {
 impl OutsideAgents {
     pub(super) fn new(window: &mut Window, cx: &mut Context<SettingsView>) -> Self {
         Self {
-            name: new_input(window, cx, "Name, for example Claude Code", ""),
+            name: new_input(window, cx, "Name, such as Codex", ""),
             tier: ClientTier::ReadOnly,
             added: None,
         }
