@@ -5,11 +5,11 @@ use std::collections::HashSet;
 
 use crate::motion::Button;
 use gpui_kit::assets::IconName;
+use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{
     Sizable as _, button::ButtonVariants as _, h_flex, input::Escape, input::Input,
     input::InputEvent, input::InputState, switch::Switch, v_flex,
 };
-use gpui_kit::test::TestSupportExt as _;
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, Entity, Focusable as _, InteractiveElement as _,
     IntoElement as _, ParentElement as _, SharedString, Styled as _, Subscription, Window, div,
