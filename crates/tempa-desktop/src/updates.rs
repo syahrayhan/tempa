@@ -477,17 +477,16 @@ impl Updates {
                         let Some(agent) = this.agents.get_mut(&vendor) else {
                             continue;
                         };
-                        let command = agent.check.as_ref().and_then(|(_, c)| c.update.clone());
-                        let Some(command) = command.filter(|_| !dropped) else {
+                        if dropped {
                             agent.run = Run::Idle;
                             continue;
-                        };
-                        return Some((vendor, command, agent.cancel.clone()));
+                        }
+                        return Some((vendor, agent.cancel.clone()));
                     }
                     this.worker = None;
                     None
                 });
-                let Ok(Some((vendor, command, cancel))) = next else {
+                let Ok(Some((vendor, cancel))) = next else {
                     break;
                 };
                 let Ok(tools) = this.update(cx, |this, cx| {
@@ -495,6 +494,21 @@ impl Updates {
                     this.tools.clone()
                 }) else {
                     break;
+                };
+                // The command comes from a look taken now: the CLI may have
+                // been reinstalled or updated elsewhere since the last one.
+                let inspect = tools.inspect.clone();
+                let before = cx.background_spawn(async move { inspect(vendor) }).await;
+                let current =
+                    before.installed.is_some() && before.release.is_some() && !before.is_newer();
+                let Some(command) = before.update.clone().filter(|_| !current) else {
+                    let _ = this.update(cx, |this, cx| {
+                        let agent = this.agents.entry(vendor).or_default();
+                        agent.run = if current { Run::Updated } else { Run::Idle };
+                        agent.check = Some((Instant::now(), before));
+                        cx.notify();
+                    });
+                    continue;
                 };
                 let (lines, progress) = async_channel::unbounded();
                 let (install, stop) = (tools.install.clone(), cancel.clone());
@@ -710,6 +724,27 @@ pub(crate) mod tests {
         updates.update(cx, |this, cx| this.update_by_itself(later, cx));
         cx.run_until_parked();
         assert_eq!(ran.lock().expect("ran").len(), 1);
+    }
+
+    #[gpui_kit::test]
+    fn an_agent_updated_elsewhere_is_not_installed_over(cx: &mut TestAppContext) {
+        let data = tempfile::tempdir().expect("tempdir");
+        let engine = Engine::open(data.path()).expect("engine");
+        let ran = Arc::new(Mutex::new(Vec::new()));
+        let updates = cx.update(|cx| shared(&engine, cx));
+        let tools = fake(Arc::default(), ran.clone());
+        updates.update(cx, |this, cx| {
+            this.tools = tools;
+            this.check(Vendor::Codex, true, cx);
+        });
+        cx.run_until_parked();
+        updates.update(cx, |this, cx| {
+            this.tools.inspect = Arc::new(|_| release("2.0.0", "2.0.0"));
+            this.update(Vendor::Codex, false, cx);
+        });
+        cx.run_until_parked();
+        assert!(ran.lock().expect("ran").is_empty());
+        updates.read_with(cx, |this, _| assert!(this.pending().is_empty()));
     }
 
     #[gpui_kit::test]
