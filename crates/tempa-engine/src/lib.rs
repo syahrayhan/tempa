@@ -208,7 +208,10 @@ pub use rewind::Rewind;
 pub use row_layout::{
     RowForm, RowItem, RowLayout, RowLine, RowPlace, RowToken, ShownLines, StoredRowLayout,
 };
-pub use schedule::{Schedule, WorkflowSchedule, local_now};
+pub use schedule::{
+    Schedule, WEEKDAY_NAMES, WorkflowSchedule, local_now, local_time_text, relative_due,
+    time_zone_name,
+};
 pub use scheduled_tasks::{
     RunState, ScheduledTask, TaskAgent, TaskDelivery, TaskDestination, TaskRun, TaskWorkspace,
 };

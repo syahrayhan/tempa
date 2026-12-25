@@ -29,6 +29,7 @@ pub(crate) use providers::extract_email;
 mod providers;
 mod registry;
 mod row_layout;
+mod scheduled_tasks;
 mod snooze_options;
 mod storage;
 mod tabs;
@@ -110,6 +111,9 @@ pub enum SettingsEvent {
     OpenOnboarding,
     /// Start a thread for the workflow with this id.
     RunWorkflow(String),
+    /// Run the scheduled task with this id now.
+    RunTask(String),
+    OpenThread(tempa_core::ThreadId),
     /// Run the cleanup rules; the workspace knows which folders are in use.
     CleanUpNow,
     /// Remove the worktrees no live chat uses, keeping clear of those in use.

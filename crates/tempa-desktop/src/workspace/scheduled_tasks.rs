@@ -45,6 +45,9 @@ impl Workspace {
                         }
                         Err(error) => log::warn!("reading the scheduled tasks: {error}"),
                     }
+                    if this.panel == Panel::Settings {
+                        this.redraw_task_page(cx);
+                    }
                     // Keep the sidebar's working times moving.
                     if !this.working_since.is_empty() {
                         cx.notify();
@@ -56,6 +59,33 @@ impl Workspace {
             }
         })
         .detach();
+    }
+
+    pub(super) fn run_task_now(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        match self.engine.run_scheduled_task_now(id, &local_now()) {
+            Ok(Some(dispatch)) => self.send_task_run(dispatch, window, cx),
+            Ok(None) => self.notice = Some("Queued until its thread is free.".into()),
+            Err(error) => self.notice = Some(error.to_string().into()),
+        }
+        self.redraw_task_page(cx);
+    }
+
+    pub(super) fn open_task_thread(
+        &mut self,
+        id: &ThreadId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.close_settings(window, cx);
+        self.open_thread(id, window, cx);
+    }
+
+    /// The open page shows what the tasks did since it was drawn.
+    fn redraw_task_page(&self, cx: &mut Context<Self>) {
+        if let Some((view, _)) = &self.settings_view {
+            view.update(cx, |_, cx| cx.notify());
+        }
+        cx.notify();
     }
 
     /// Records the end of a turn. True when it was a scheduled run that found

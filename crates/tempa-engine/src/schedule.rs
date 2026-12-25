@@ -73,6 +73,38 @@ pub fn local_now() -> ZonedDateTime {
     ZonedDateTime::now()
 }
 
+/// The computer's time zone, as the task form names it.
+pub fn time_zone_name() -> String {
+    let now = local_now();
+    now.time_zone()
+        .iana_name()
+        .map_or_else(|| "local time".to_owned(), str::to_owned)
+}
+
+/// `at` as `2026-12-31 09:00` on this computer's clock.
+pub fn local_time_text(at: TimestampMs) -> String {
+    zoned(at, &local_now())
+        .map(|time| time.strftime("%Y-%m-%d %H:%M").to_string())
+        .unwrap_or_default()
+}
+
+/// How far off `at` is, worded as T3 words a next run.
+pub fn relative_due(at: TimestampMs, now: TimestampMs) -> String {
+    // Rounded up, then to the nearest hour and day.
+    let minutes = (at.saturating_sub(now).max(0) + 59_999) / 60_000;
+    let hours = (minutes + 30) / 60;
+    match minutes {
+        0 => "now".to_owned(),
+        1 => "in under a minute".to_owned(),
+        2..60 => format!("in {minutes}m"),
+        _ if hours < 24 => format!("in {hours}h"),
+        _ => format!("in {}d", (hours + 12) / 24),
+    }
+}
+
+/// Weekday names, Sunday first as [`Schedule::At`] counts them.
+pub const WEEKDAY_NAMES: [&str; 7] = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+
 /// `at` in the zone of `like`.
 fn zoned(at: TimestampMs, like: &ZonedDateTime) -> Option<ZonedDateTime> {
     let instant = Timestamp::from_millisecond(at).ok()?;
@@ -84,6 +116,34 @@ fn millis(at: &ZonedDateTime) -> TimestampMs {
 }
 
 impl Schedule {
+    /// How the task list names it, as T3 does.
+    pub fn label(&self) -> String {
+        match *self {
+            Self::Every { minutes } => format!("Every {minutes} min"),
+            Self::Once { at } => format!("Once, {}", local_time_text(at)),
+            Self::At {
+                hour,
+                minute,
+                ref weekdays,
+            } => {
+                let mut days = weekdays.clone();
+                days.retain(|day| *day < 7);
+                days.sort_unstable();
+                days.dedup();
+                let days = match days.as_slice() {
+                    [] | [_, _, _, _, _, _, _] => "Daily".to_owned(),
+                    [1, 2, 3, 4, 5] => "Weekdays".to_owned(),
+                    days => days
+                        .iter()
+                        .map(|day| WEEKDAY_NAMES[usize::from(*day)])
+                        .collect::<Vec<_>>()
+                        .join(", "),
+                };
+                format!("{days} at {hour:02}:{minute:02}")
+            }
+        }
+    }
+
     /// The first run strictly after `from`. An interval keeps the cadence of
     /// `due`, the run that was due, so a late start does not push the later
     /// ones back and passed ones are skipped.
@@ -180,6 +240,24 @@ mod tests {
     fn next(schedule: &Schedule, from: &ZonedDateTime) -> String {
         let at = schedule.next_run(from, None).unwrap();
         zoned(at, from).unwrap().datetime().to_string()
+    }
+
+    #[test]
+    fn schedules_and_next_runs_are_worded_as_t3_words_them() {
+        let at = |weekdays: &[u8]| Schedule::At {
+            hour: 9,
+            minute: 30,
+            weekdays: weekdays.to_vec(),
+        };
+        assert_eq!(at(&[]).label(), "Daily at 09:30");
+        assert_eq!(at(&[5, 4, 3, 2, 1]).label(), "Weekdays at 09:30");
+        assert_eq!(at(&[3, 1]).label(), "Mon, Wed at 09:30");
+        assert_eq!(Schedule::Every { minutes: 90 }.label(), "Every 90 min");
+        let minutes = |n: i64| relative_due(n * 60_000, 0);
+        assert_eq!(relative_due(30_000, 0), "in under a minute");
+        assert_eq!(minutes(5), "in 5m");
+        assert_eq!(minutes(95), "in 2h");
+        assert_eq!(minutes(60 * 36), "in 2d");
     }
 
     #[test]

@@ -272,7 +272,13 @@ impl SettingsView {
                     })
                     .into_any_element(),
             );
-        vec![(Group::Workflows, section_workflows)]
+        vec![
+            (
+                Group::ScheduledTasks,
+                self.scheduled_tasks_section(&look, cx),
+            ),
+            (Group::Workflows, section_workflows),
+        ]
     }
 
     /// Links to the team's issue trackers.
