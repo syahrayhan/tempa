@@ -190,8 +190,10 @@ impl Workspace {
             })
             .detach();
         });
-        crate::dialogs::form(window, cx, move |form, _, _| {
-            form.title("Project defaults").child(editor.clone())
+        crate::dialogs::form(window, cx, move |form, _, cx| {
+            form.title("Project defaults")
+                .child(editor.clone())
+                .footer(editor.update(cx, |editor, cx| editor.buttons(cx)))
         });
     }
 }
@@ -208,8 +210,31 @@ fn account_label(choice: &AgentChoice) -> String {
     }
 }
 
+impl Editor {
+    fn buttons(&self, cx: &mut Context<Self>) -> gpui_kit::Div {
+        h_flex()
+            .w_full()
+            .flex_wrap()
+            .justify_end()
+            .gap_2()
+            .child(
+                Button::new("cancel-project-defaults")
+                    .outline()
+                    .label("Cancel")
+                    .on_click(|_, window, cx| window.close_dialog(cx)),
+            )
+            .child(
+                Button::new("save-project-defaults")
+                    .primary()
+                    .label("Save defaults")
+                    .disabled(self.saved == self.draft)
+                    .on_click(cx.listener(|this, _, window, cx| this.save(window, cx))),
+            )
+    }
+}
+
 impl Render for Editor {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let Some(owner) = self.owner.upgrade() else {
             return div().into_any_element();
         };
@@ -430,32 +455,7 @@ impl Render for Editor {
                     })))
             .when_some(self.error.clone(), |el, error| el.child(div().text_xs().text_color(muted).child(error)));
 
-        v_flex()
-            .gap_3()
-            .child(
-                div()
-                    .id("project-defaults-fields")
-                    .max_h((window.viewport_size().height - px(132.)).clamp(px(108.), px(620.)))
-                    .overflow_y_scroll()
-                    .child(options),
-            )
-            .child(
-                crate::dialogs::form_footer(cx)
-                    .child(
-                        Button::new("cancel-project-defaults")
-                            .outline()
-                            .label("Cancel")
-                            .on_click(|_, window, cx| window.close_dialog(cx)),
-                    )
-                    .child(
-                        Button::new("save-project-defaults")
-                            .primary()
-                            .label("Save defaults")
-                            .disabled(self.saved == self.draft)
-                            .on_click(cx.listener(|this, _, window, cx| this.save(window, cx))),
-                    ),
-            )
-            .into_any_element()
+        options.into_any_element()
     }
 }
 
@@ -589,6 +589,8 @@ mod tests {
         cx.run_until_parked();
         cx.update_window(frame.into(), |_, window, app| {
             window.render_frame(app);
+            let save = window.find("save-project-defaults").bounds();
+            assert!(save.bottom() < window.find("surface").bounds().bottom());
             window.click("save-project-defaults", app);
             assert!(!window.has_active_dialog(app));
             let ws = workspace.read(app);

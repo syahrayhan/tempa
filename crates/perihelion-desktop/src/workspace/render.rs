@@ -238,7 +238,7 @@ impl Workspace {
                         .overflow_hidden()
                         .rounded(cx.theme().radius_lg)
                         .border_1()
-                        .border_color(cx.theme().border)
+                        .border_color(theme::dialog_line(cx))
                         .bg(cx.theme().background)
                         .shadow(theme::dialog_shadow(cx))
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
