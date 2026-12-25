@@ -672,6 +672,33 @@ fn modes_announced_before_the_session_answer_are_kept() {
     }
 }
 
+/// What came before a refused restore says nothing about the next one.
+#[test]
+fn modes_of_a_refused_restore_are_forgotten() {
+    let mut h = Harness::start_with(
+        &[
+            ("TEMPA_MOCK_EARLY_MODE", "refused"),
+            ("TEMPA_MOCK_RESTORE", "both"),
+        ],
+        ClientOptions::default(),
+    );
+    assert!(matches!(h.next_event(), AgentEvent::Initialized { .. }));
+    let how = h
+        .conn
+        .restore_session("mock-session-noresume", h.cwd.clone(), &[], RESTORE_TIMEOUT)
+        .unwrap();
+    assert_eq!(how, SessionRestore::Loaded);
+    let events = h.collect_until(|e| matches!(e, AgentEvent::SessionStarted { .. }));
+    let config = events.iter().find_map(|e| match e {
+        AgentEvent::SessionConfig { config, .. } => Some(config),
+        _ => None,
+    });
+    assert!(
+        config.is_some_and(|c| c.available_modes.is_empty()),
+        "{events:#?}"
+    );
+}
+
 #[test]
 fn cancel_while_a_permission_is_open_answers_it_as_cancelled() {
     let mut h = Harness::start();

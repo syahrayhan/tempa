@@ -46,7 +46,8 @@
 //! `TEMPA_MOCK_EARLY_MODE=models|bare` announces the modes as a config option
 //! before it answers `session/new` or `session/load`, in mode `yolo`, and
 //! leaves them out of the answer (`bare` leaves everything out). Only
-//! `session/set_config_option` then switches the mode.
+//! `session/set_config_option` then switches the mode. `refused` announces them
+//! only ahead of a restore it refuses, and answers others with models only.
 
 use std::collections::{HashMap, VecDeque};
 use std::io::{self, BufRead, Write};
@@ -304,16 +305,19 @@ impl Mock {
     /// With `TEMPA_MOCK_EARLY_MODE`, sends the modes now and takes them out of
     /// the answer `result`.
     fn announce_mode_early(&self, session_id: &str, result: &mut Value) {
-        let Ok(kind) = std::env::var("TEMPA_MOCK_EARLY_MODE") else {
+        let kind = std::env::var("TEMPA_MOCK_EARLY_MODE").unwrap_or_default();
+        if kind.is_empty() {
             return;
-        };
-        self.update(
-            session_id,
-            json!({"sessionUpdate": "config_option_update",
-                   "configOptions": Self::mode_option("yolo")}),
-        );
+        }
+        if kind != "refused" {
+            self.update(
+                session_id,
+                json!({"sessionUpdate": "config_option_update",
+                       "configOptions": Self::mode_option("yolo")}),
+            );
+        }
         if let Some(map) = result.as_object_mut() {
-            map.retain(|key, _| key == "sessionId" || kind == "models" && key == "models");
+            map.retain(|key, _| key == "sessionId" || kind != "bare" && key == "models");
         }
     }
 
@@ -330,6 +334,13 @@ impl Mock {
         let refused =
             !session_id.starts_with("mock-session-") || (!load && session_id.contains("noresume"));
         if refused {
+            if std::env::var("TEMPA_MOCK_EARLY_MODE").is_ok_and(|kind| kind == "refused") {
+                self.update(
+                    &session_id,
+                    json!({"sessionUpdate": "config_option_update",
+                           "configOptions": Self::mode_option("default")}),
+                );
+            }
             respond_error(id, -32602, &format!("unknown session: {session_id}"));
             return;
         }

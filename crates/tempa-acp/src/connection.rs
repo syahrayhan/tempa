@@ -925,7 +925,12 @@ impl Core {
             Pending::Restore {
                 session_id, done, ..
             } => {
-                lock(&self.state).replaying.remove(&session_id);
+                {
+                    let mut state = lock(&self.state);
+                    state.replaying.remove(&session_id);
+                    // What came before a refusal says nothing about the next try.
+                    state.early_options.remove(&session_id);
+                }
                 match done {
                     Some(done) => {
                         let _ = done.send(Err(message));
