@@ -26,7 +26,7 @@ mod threads;
 #[cfg(test)]
 mod tests;
 
-pub use drafts::SavedComposerDraft;
+pub use drafts::{SavedComposerDraft, SavedFile};
 pub use error::{Result, StoreError};
 pub use search::SearchHit;
 

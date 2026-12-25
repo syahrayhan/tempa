@@ -255,6 +255,12 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
+        let text: TurnMessage = text.into();
+        if let TurnMessage::Typed(typed) = &text
+            && self.refuses_long_text(typed, cx)
+        {
+            return false;
+        }
         // Also covers a chat whose folder is being changed.
         if self.preparing.contains(&target.thread_id) {
             self.notice = Some("This chat is busy. Try again in a moment.".into());
@@ -337,7 +343,7 @@ impl Workspace {
             existing.is_some_and(|live| live.native.is_some() && live.model == model);
         let needs_connection = existing.is_none();
         let quota_revision = self.quota_profile_revision;
-        let message: TurnMessage = text.into();
+        let message = text;
         let typed = message.is_typed();
         let (text, editable, follow_on_send) = message.into_parts();
         let mut context = tempa_engine::UserMessageContext::default();
@@ -878,10 +884,19 @@ impl Workspace {
                 let _ = live.connection.set_config_option(session_id, id, value);
             }
         }
-        if let AgentEvent::PromptSuggested { text, .. } = &event {
-            let thread = live.thread_id.clone();
-            self.next_prompt.set(thread, text.clone());
-            cx.notify();
+        if let AgentEvent::PromptSuggested { session_id, text } = &event {
+            // One made for an earlier turn can still arrive while the next runs.
+            if live.recorder.is_none() && live.native.as_ref() == Some(session_id) {
+                let predicted = text.clone().map(|text| next_prompt::Predicted {
+                    text,
+                    key: key.to_owned(),
+                    generation,
+                    session: session_id.clone(),
+                });
+                let thread = live.thread_id.clone();
+                self.next_prompt.set(thread, predicted);
+                cx.notify();
+            }
             return;
         }
         if let AgentEvent::CommandsUpdated { commands, .. } = &event {

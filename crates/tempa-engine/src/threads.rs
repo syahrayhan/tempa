@@ -355,6 +355,7 @@ impl Engine {
             kept = self.thread_worktrees(&thread)?;
         }
         self.inner.store.delete_thread(thread_id)?;
+        self.sweep_kept_files();
         Ok(kept)
     }
 

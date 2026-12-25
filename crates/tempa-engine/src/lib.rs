@@ -55,6 +55,7 @@ mod history_swipe;
 mod import;
 mod interrupted;
 mod keep_awake;
+mod kept_files;
 mod licenses;
 mod limits;
 mod linked;
@@ -250,7 +251,7 @@ pub use spec::{
 pub use spotlight::Spotlight;
 pub use stash::{STASH_LIMIT, StashedFile, StashedPrompt};
 pub use tempa_acp::processes::{Process, child_processes, stop_process};
-pub use tempa_store::{SavedComposerDraft, SearchHit};
+pub use tempa_store::{SavedComposerDraft, SavedFile, SearchHit};
 pub use text_generation::{
     BranchNaming, FALLBACK_TIMEOUT, GeneratorKind, TextGenerationSettings, TextGenerator,
     TextModel, WRITE_TIMEOUT, WritingStyle, WrittenBranch,

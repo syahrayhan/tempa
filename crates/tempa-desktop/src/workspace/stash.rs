@@ -108,7 +108,7 @@ fn merged(
 }
 
 impl Workspace {
-    fn stash_menu_row(&self, cx: &App) -> Option<usize> {
+    pub(super) fn stash_menu_row(&self, cx: &App) -> Option<usize> {
         let menu = self.stash.menu.as_ref()?;
         let open = self.open.as_ref()?;
         (open.thread.id == menu.thread
@@ -175,16 +175,12 @@ impl Workspace {
                 .collect(),
             ..StashedPrompt::default()
         };
-        // A paste, a temporary file or a screenshot may be cleared away.
-        let temp = std::env::temp_dir();
-        let screenshots = self.data_dir.join("screenshots");
         let files = draft
             .files
             .iter()
             .map(|file| {
                 let path = workdir.join(file);
-                let fleeting = (path.starts_with(&temp) || path.starts_with(&screenshots))
-                    && !path.starts_with(&workdir);
+                let fleeting = self.may_not_last(&path, &workdir);
                 (path, fleeting)
             })
             .collect();
@@ -281,13 +277,22 @@ impl Workspace {
             return;
         };
         let had_reply = stashed.draft.reply.is_some();
+        // The message can quote one thing: the present quote stays.
+        let quoting = self.reply_draft.is_some();
         let mut restored = drafts::revive_draft(thread, stashed.draft.clone(), &open.items);
         restored.references = stashed
             .references
             .iter()
             .filter_map(|value| serde_json::from_value(value.clone()).ok())
             .collect();
-        if had_reply && restored.reply.is_none() {
+        let other_quote = had_reply && quoting;
+        if other_quote {
+            self.notice = Some(
+                "The composer already quotes a message, so the stashed quote was left out. \
+                 The stash still holds it."
+                    .into(),
+            );
+        } else if had_reply && restored.reply.is_none() {
             self.notice =
                 Some("The quoted reply belongs to another chat, so it was left out.".into());
         }
@@ -300,7 +305,10 @@ impl Workspace {
         }
         self.recalled_prompt = None;
         self.apply_composer_draft(draft, true, window, cx);
-        self.drop_stash(&stashed.id, cx);
+        // The stash goes only once the draft holds what it held.
+        if self.persist_composer_draft(thread, &self.current_draft(cx)) && !other_quote {
+            self.drop_stash(&stashed.id, cx);
+        }
     }
 
     fn drop_stash(&mut self, id: &str, cx: &mut Context<Self>) {
@@ -560,5 +568,86 @@ mod tests {
             assert_eq!(view.stash.list.len(), 1);
             assert_eq!(view.stash.list[0].draft.text, "second");
         });
+    }
+
+    #[gpui_kit::test]
+    fn drafts_and_restored_stashes_keep_their_files(cx: &mut TestAppContext) {
+        let (owner, window, ids, _dirs) = window_with_chats(cx, &["One"]);
+        let temp = tempfile::tempdir().unwrap();
+        let file = temp.path().join("pasted-text.txt");
+        std::fs::write(&file, "kept").unwrap();
+        cx.update_window(window, |_, w, app| {
+            owner.update(app, |view, cx| {
+                view.settings.recover_composer_drafts = true;
+                view.engine
+                    .update_settings(|s| s.recover_composer_drafts = true)
+                    .unwrap();
+                view.open_thread(&ids[0], w, cx);
+                view.attached_files = vec![file.to_string_lossy().into_owned()];
+                view.flush_composer_draft(cx);
+                std::fs::remove_file(&file).unwrap();
+                let draft = view.restore_composer_draft(&ids[0], &[]);
+                assert_eq!(draft.files, [file.to_string_lossy()]);
+                assert_eq!(std::fs::read_to_string(&file).unwrap(), "kept");
+                view.stash_key(w, cx);
+            });
+        })
+        .unwrap();
+        cx.run_until_parked();
+        std::fs::remove_file(&file).unwrap();
+        cx.update_window(window, |_, w, app| {
+            owner.update(app, |view, cx| view.stash_key(w, cx));
+        })
+        .unwrap();
+        cx.run_until_parked();
+        // The stash and its copy are gone: the draft has its own.
+        std::fs::remove_file(&file).unwrap();
+        cx.update(|app| {
+            let view = owner.read(app);
+            assert!(view.engine.stashed_prompts().unwrap().is_empty());
+            let draft = view.restore_composer_draft(&ids[0], &[]);
+            assert_eq!(draft.files, [file.to_string_lossy()]);
+        });
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "kept");
+    }
+
+    #[gpui_kit::test]
+    fn a_stashed_quote_never_vanishes(cx: &mut TestAppContext) {
+        let (owner, window, ids, _dirs) = window_with_chats(cx, &["One"]);
+        cx.update_window(window, |_, w, app| {
+            owner.update(app, |view, cx| {
+                view.open_thread(&ids[0], w, cx);
+                let quote = |text: &str| {
+                    tempa_core::ReplyContext::from_source(&Item {
+                        id: ItemId::generate(),
+                        thread_id: ids[0].clone(),
+                        run_id: None,
+                        run_ordinal: 0,
+                        session_id: None,
+                        kind: ItemKind::AssistantMessage,
+                        text: text.into(),
+                        detail: None,
+                        status: ItemStatus::Completed,
+                        run_status: None,
+                        created_at: 1,
+                    })
+                    .unwrap()
+                };
+                view.reply_draft = Some(reply::ReplyDraft {
+                    thread: ids[0].clone(),
+                    source: quote("present"),
+                });
+                let mut stashed = StashedPrompt::default();
+                stashed.draft.text = "later".into();
+                stashed.draft.reply = Some(quote("stashed"));
+                view.stash.list = vec![stashed.clone()];
+                view.put_back_stash(&ids[0], stashed, w, cx);
+                assert_eq!(view.reply_draft.as_ref().unwrap().source.excerpt, "present");
+                assert_eq!(view.composer.read(cx).value(), "later");
+                assert!(view.notice.as_ref().unwrap().contains("already quotes"));
+                assert_eq!(view.stash.list.len(), 1);
+            });
+        })
+        .unwrap();
     }
 }

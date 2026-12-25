@@ -7,18 +7,27 @@ use gpui_kit::component::input::{Escape, IndentInline, MoveRight};
 /// What the composer says with no prediction to show.
 pub(super) const PLACEHOLDER: &str = "Ask anything. @ files, / commands";
 
+/// One prediction and who made it.
+pub(super) struct Predicted {
+    pub(super) text: String,
+    /// The agent's process and session.
+    pub(super) key: String,
+    pub(super) generation: u64,
+    pub(super) session: String,
+}
+
 #[derive(Default)]
 pub(super) struct NextPrompt {
-    predicted: HashMap<ThreadId, String>,
+    predicted: HashMap<ThreadId, Predicted>,
     /// The hint the composer was last given; none is its own.
-    shown: Option<SharedString>,
+    pub(super) shown: Option<SharedString>,
 }
 
 impl NextPrompt {
     /// Keeps what the agent predicts for a chat, or forgets it.
-    pub(super) fn set(&mut self, thread: ThreadId, text: Option<String>) {
-        match text {
-            Some(text) => self.predicted.insert(thread, text),
+    pub(super) fn set(&mut self, thread: ThreadId, predicted: Option<Predicted>) {
+        match predicted {
+            Some(predicted) => self.predicted.insert(thread, predicted),
             None => self.predicted.remove(&thread),
         };
     }
@@ -32,8 +41,32 @@ impl Workspace {
     /// The prediction the empty composer of the open chat shows.
     fn offered_prompt(&self) -> Option<&str> {
         let open = self.open.as_ref().filter(|open| open.running.is_none())?;
-        let text = self.next_prompt.predicted.get(&open.thread.id)?;
-        (self.settings.suggest_next_prompt && !self.preparing_open()).then_some(text.as_str())
+        let predicted = self.next_prompt.predicted.get(&open.thread.id)?;
+        (self.settings.suggest_next_prompt && !self.preparing_open())
+            .then_some(predicted.text.as_str())
+    }
+
+    /// Forgets a prediction whose agent has exited, restarted or been changed.
+    fn forget_stale_prompt(&mut self) {
+        let Some(thread) = self.open.as_ref().map(|open| &open.thread.id) else {
+            return;
+        };
+        let Some(predicted) = self.next_prompt.predicted.get(thread) else {
+            return;
+        };
+        let alive = self.live.get(&predicted.key).is_some_and(|live| {
+            live.generation == predicted.generation
+                && live.native.as_ref() == Some(&predicted.session)
+                && !live.connection.is_closed()
+        });
+        let chosen = self
+            .agents
+            .get(self.agent_ix)
+            .is_some_and(|choice| turn::live_key(thread, choice) == predicted.key);
+        if !(alive && chosen) {
+            let thread = thread.clone();
+            self.next_prompt.forget(&thread);
+        }
     }
 
     /// The prediction, while the composer is empty and has the keys.
@@ -41,12 +74,15 @@ impl Workspace {
         let composer = self.composer.read(cx);
         (composer.focus_handle(cx).is_focused(window)
             && !composer.is_composing()
-            && composer.value().is_empty())
+            && composer.value().is_empty()
+            // The open stash list has the keys.
+            && self.stash_menu_row(cx).is_none())
         .then(|| self.offered_prompt().map(str::to_owned))?
     }
 
     /// Writes the prediction, or the usual hint, where the composer is empty.
     pub(super) fn sync_next_prompt(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.forget_stale_prompt();
         let hint: SharedString = match self.offered_prompt() {
             Some(text) => {
                 let line = text.split_whitespace().collect::<Vec<_>>().join(" ");
@@ -106,55 +142,5 @@ impl Workspace {
                 }
             }))
             .child(composer)
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::super::shortcuts::tests::window_with_chats;
-    use super::*;
-    use gpui_kit::{TestAppContext, test::TestWindowExt as _};
-
-    #[gpui_kit::test]
-    fn a_prediction_is_taken_with_tab_and_put_away_with_escape(cx: &mut TestAppContext) {
-        let (owner, window, ids, _dirs) = window_with_chats(cx, &["One"]);
-        cx.update_window(window, |_, w, app| {
-            let predict = |app: &mut App, w: &mut Window| {
-                owner.update(app, |view, cx| {
-                    view.next_prompt
-                        .set(ids[0].clone(), Some("run\nthe tests".into()));
-                    view.composer.update(cx, |input, cx| {
-                        input.set_value("", w, cx);
-                        input.focus(w, cx);
-                    });
-                    cx.notify();
-                });
-                w.render_frame(app);
-            };
-            owner.update(app, |view, cx| view.open_thread(&ids[0], w, cx));
-            predict(app, w);
-            let hint = |app: &App| {
-                let shown = owner.read(app).next_prompt.shown.clone();
-                shown.map_or(PLACEHOLDER.into(), |hint| hint.to_string())
-            };
-            assert_eq!(hint(app), "run the tests  (Tab)");
-            for key in ["tab", "right"] {
-                predict(app, w);
-                w.press(key, app);
-                w.render_frame(app);
-                assert_eq!(owner.read(app).composer.read(app).value(), "run\nthe tests");
-                assert_eq!(hint(app), PLACEHOLDER);
-            }
-            predict(app, w);
-            w.press("escape", app);
-            w.render_frame(app);
-            assert_eq!(hint(app), PLACEHOLDER);
-            assert_eq!(owner.read(app).composer.read(app).value(), "");
-            // Turned off, nothing is offered.
-            owner.update(app, |view, _| view.settings.suggest_next_prompt = false);
-            predict(app, w);
-            assert_eq!(hint(app), PLACEHOLDER);
-        })
-        .unwrap();
     }
 }

@@ -77,7 +77,24 @@ impl Workspace {
                 cx.notify();
                 return;
             }
-            "clear" | "pause" | "resume" => {}
+            "clear" | "pause" => {}
+            // Sent now, the goal's prompt would wait in the queue the stop
+            // paused. The command stays for another Enter.
+            _ if open
+                .running
+                .as_ref()
+                .and_then(|key| self.live.get(key))
+                .is_some_and(|live| live.stop_requested) =>
+            {
+                let command = format!("/goal {text}");
+                self.composer
+                    .update(cx, |state, cx| state.set_value(command, window, cx));
+                self.notice =
+                    Some("The turn is still stopping. Press Enter again in a moment.".into());
+                cx.notify();
+                return;
+            }
+            "resume" => {}
             _ => return self.set_goal(text.to_owned(), window, cx),
         }
         let Some(goal) = self.goals.get_mut(&thread_id) else {

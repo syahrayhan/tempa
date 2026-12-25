@@ -48,6 +48,32 @@ fn attaches(pasted: &str, typed: usize, selected: usize) -> bool {
     pasted.len() >= LARGE_PASTE || typed.saturating_sub(selected) + length(pasted) > MESSAGE_LIMIT
 }
 
+/// Why a paste that would be a file went nowhere, and what else there is.
+fn full_notice(inline: bool) -> String {
+    let key = if cfg!(target_os = "macos") {
+        "Cmd+Shift+V"
+    } else {
+        "Ctrl+Shift+V"
+    };
+    let full = composer_limits::TOO_MANY;
+    match inline {
+        true => format!("{full} Press {key} to paste this as text."),
+        false => format!("{full} This paste is also too long to send as text."),
+    }
+}
+
+/// Refuses text past the limit that was not typed in the composer.
+impl Workspace {
+    pub(super) fn refuses_long_text(&mut self, text: &str, cx: &mut Context<Self>) -> bool {
+        let Some(why) = too_long_message(length(text.trim())) else {
+            return false;
+        };
+        self.notice = Some(why.into());
+        cx.notify();
+        true
+    }
+}
+
 /// `pasted-text.txt`, or the next number that no attached file has.
 fn pasted_text_name(taken: &[String]) -> String {
     let taken: Vec<String> = taken
@@ -124,8 +150,16 @@ impl Workspace {
         let Some(open) = &self.open else { return false };
         let composer = self.composer.read(cx);
         let typed = length(&composer.value());
-        if !attaches(text, typed, length(&composer.selected_value())) {
+        let selected = length(&composer.selected_value());
+        if !attaches(text, typed, selected) {
             return false;
+        }
+        let waiting = self.paste.attaching.get(&open.thread.id);
+        if self.attached_files.len() + waiting.copied().unwrap_or(0) >= composer_limits::MAX_FILES {
+            let inline = typed.saturating_sub(selected) + length(text) <= MESSAGE_LIMIT;
+            self.notice = Some(full_notice(inline).into());
+            cx.notify();
+            return true;
         }
         let thread = open.thread.id.clone();
         let workdir = open.workdir.clone();
@@ -208,6 +242,8 @@ mod tests {
                 .is_some_and(|m| m.starts_with("Prompt is 1 character over"))
         );
         let taken = ["/tmp/a/pasted-text.txt".to_owned()];
+        assert!(full_notice(true).contains("Shift+V to paste this as text"));
+        assert!(!full_notice(false).contains("Shift+V"));
         assert_eq!(pasted_text_name(&[]), "pasted-text.txt");
         assert_eq!(pasted_text_name(&taken), "pasted-text-2.txt");
     }
@@ -263,6 +299,25 @@ mod tests {
                 assert!(view.paste.too_long);
                 assert_eq!(view.composer.read(cx).value().len(), MESSAGE_LIMIT + 1);
                 assert!(view.render_length_error(cx).is_some());
+
+                // A hundred files: the paste is not silently left out.
+                view.composer
+                    .update(cx, |input, cx| input.set_value("", w, cx));
+                view.attached_files = (0..100).map(|n| format!("{n}.txt")).collect();
+                assert!(view.paste_large_text(&"x".repeat(LARGE_PASTE), cx));
+                assert!(view.notice.as_ref().unwrap().contains("Shift+V"));
+                assert_eq!(view.attached_files.len(), 100);
+
+                // Typed elsewhere than the composer, the limit holds too.
+                let long = "y".repeat(MESSAGE_LIMIT + 1);
+                view.notice = None;
+                assert!(!view.ask_side_question(long.clone(), cx));
+                assert!(view.notice.as_ref().unwrap().contains("over the 120,000"));
+                view.compare_input
+                    .update(cx, |input, cx| input.set_value(long, w, cx));
+                view.notice = None;
+                view.run_comparison_from_input(w, cx);
+                assert!(view.notice.as_ref().unwrap().contains("over the 120,000"));
             });
         })
         .unwrap();

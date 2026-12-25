@@ -29,20 +29,40 @@ fn line_end(text: &str, at: usize) -> usize {
     text[at..].find('\n').map_or(text.len(), |ix| at + ix)
 }
 
-fn is_fence(line: &str) -> bool {
-    line.trim_start().starts_with("```")
+/// The run of backticks or tildes with which `line` opens a code block. As in
+/// T3 Code, a backtick after the backticks makes it code within a line.
+fn opening(line: &str) -> Option<&str> {
+    let body = line.trim_start();
+    let mark = body.chars().next().filter(|c| matches!(c, '`' | '~'))?;
+    let info = body.trim_start_matches(mark);
+    let run = &body[..body.len() - info.len()];
+    (run.len() >= 3 && !(mark == '`' && info.contains('`'))).then_some(run)
 }
 
-/// Whether the line starting at `start` is inside a fenced block.
-fn fenced(text: &str, start: usize) -> bool {
-    text[..start].lines().filter(|line| is_fence(line)).count() % 2 == 1
+/// Whether `line` closes the block that `fence` opened.
+fn closes(line: &str, fence: &str) -> bool {
+    let body = line.trim();
+    body.len() >= fence.len() && body.chars().all(|c| fence.starts_with(c))
+}
+
+/// The fence still open after `line`, `open` being the one before it.
+fn after_line<'a>(open: Option<&'a str>, line: &'a str) -> Option<&'a str> {
+    match open {
+        Some(fence) => (!closes(line, fence)).then_some(fence),
+        None => opening(line),
+    }
+}
+
+/// The fence of the block that the line starting at `start` is inside.
+fn fenced(text: &str, start: usize) -> Option<&str> {
+    text[..start].lines().fold(None, after_line)
 }
 
 /// Whether Enter at `cursor` stays in the message: in a code block, or on the
 /// line that opens or closes one.
 pub fn enter_stays_in_code(text: &str, cursor: usize) -> bool {
     let start = line_start(text, cursor);
-    fenced(text, start) || is_fence(&text[start..line_end(text, cursor)])
+    fenced(text, start).is_some() || opening(&text[start..line_end(text, cursor)]).is_some()
 }
 
 /// The list or quote mark a line starts with.
@@ -93,13 +113,25 @@ pub fn new_line(text: &str, selection: Range<usize>) -> Option<ComposerEdit> {
     let indent = &line[..line.len() - line.trim_start_matches([' ', '\t']).len()];
     let indent = &indent[..indent.len().min(cursor - start)];
     let inside = fenced(text, start);
-    if inside || is_fence(line) {
-        // Two blank lines close the block.
-        if inside && selection.is_empty() && line.trim().is_empty() && start > 0 {
+    if inside.is_some() || opening(line).is_some() {
+        // Two blank lines at the end of a block leave it.
+        if let Some(fence) = inside
+            && selection.is_empty()
+            && line.trim().is_empty()
+            && start > 0
+        {
             let before = line_start(text, start - 1);
-            let previous = &text[before..start - 1];
-            if previous.trim().is_empty() && fenced(text, before) {
-                return Some(replace(before..line_end(text, cursor), "```\n".into()));
+            if text[before..start - 1].trim().is_empty() && fenced(text, before).is_some() {
+                let end = line_end(text, cursor);
+                if end == text.len() {
+                    return Some(replace(before..end, format!("{fence}\n")));
+                }
+                // A block closed further down has more code to come.
+                let next_end = line_end(text, end + 1);
+                let next = &text[end + 1..next_end];
+                if closes(next, fence) {
+                    return Some(replace(before..next_end, format!("{next}\n")));
+                }
             }
         }
         return Some(replace(selection, format!("\n{indent}")));
@@ -133,7 +165,7 @@ pub fn indent(text: &str, selection: Range<usize>, out: bool) -> Option<Composer
         false => selection.end,
     };
     let end = line_end(text, last);
-    let code = fenced(text, start);
+    let code = fenced(text, start).is_some();
     let block = &text[start..end];
     if !code && !block.split('\n').any(|line| mark(line).is_some()) {
         return None;
@@ -193,15 +225,16 @@ pub enum Style {
 /// The stretches of `text` to style, in order and never overlapping.
 pub fn styles(text: &str) -> Vec<(Range<usize>, Style)> {
     let mut found = Vec::new();
-    let mut code = false;
+    let mut code = None;
     let mut at = 0;
     for line in text.split('\n') {
         let (start, end) = (at, at + line.len());
         at = end + 1;
-        if is_fence(line) {
-            code = !code;
+        let open = after_line(code, line);
+        if code.is_some() != open.is_some() {
+            code = open;
             found.push((start..end, Style::Mark));
-        } else if code {
+        } else if code.is_some() {
             found.push((start..end, Style::Code));
         } else {
             let hashes = line.len() - line.trim_start_matches('#').len();
@@ -328,6 +361,30 @@ mod tests {
         let (text, at) = marked("```\na\n```\nb|");
         assert!(!enter_stays_in_code(&text, at.start));
         assert!(enter_stays_in_code("```\né", 6));
+    }
+
+    #[test]
+    fn inline_backticks_are_not_a_fence() {
+        let text = "```npm test``` fails, why?";
+        assert!(!enter_stays_in_code(text, text.len()));
+        assert_eq!(enter("```npm test``` fails|"), None);
+        // A line with words after the backticks closes nothing.
+        assert!(enter_stays_in_code("```\n``` not yet", 13));
+        assert!(!enter_stays_in_code("~~~\n```\n~~~\nout", 15));
+    }
+
+    #[test]
+    fn only_the_end_of_a_block_is_left() {
+        assert_eq!(
+            enter("```\na\n\n|\nb\n```").as_deref(),
+            Some("```\na\n\n\n|\nb\n```")
+        );
+        assert_eq!(enter("```\na\n\n|\n```").as_deref(), Some("```\na\n```\n|"));
+        assert_eq!(
+            enter("```\na\n\n|\n```\nmore").as_deref(),
+            Some("```\na\n```\n|\nmore")
+        );
+        assert_eq!(enter("~~~\na\n\n|").as_deref(), Some("~~~\na\n~~~\n|"));
     }
 
     #[test]

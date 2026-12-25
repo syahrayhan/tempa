@@ -8,7 +8,7 @@ use super::*;
 use crate::attachment_preview::{image_format, is_animated_file};
 use image::{DynamicImage, ImageDecoder as _, ImageReader, codecs::jpeg::JpegEncoder};
 
-const MAX_FILES: usize = 100;
+pub(super) const MAX_FILES: usize = 100;
 const MIB: u64 = 1024 * 1024;
 const MAX_IMAGE: u64 = 10 * MIB;
 const MAX_IMAGES: u64 = 80 * MIB;
@@ -16,7 +16,12 @@ const MAX_FILE: u64 = 2048 * MIB;
 /// A picture past this is refused rather than read into memory.
 const MAX_SOURCE: u64 = 50 * MIB;
 
-const TOO_MANY: &str = "You can attach up to 100 files per message.";
+/// A picture that would take more than this once decoded is refused.
+const MAX_DECODED: u64 = 512 * MIB;
+/// One picture is made smaller at a time: each may take `MAX_DECODED`.
+static SHRINKING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+pub(super) const TOO_MANY: &str = "You can attach up to 100 files per message.";
 const TOO_MUCH: &str = "Pictures in one message can be 80 MiB together. Remove one to add more.";
 
 /// The size of the picture at `path`; 0 for anything else.
@@ -46,6 +51,10 @@ fn file_name(path: &Path) -> String {
 /// A copy of the picture at `path` that is at most `limit` bytes, in the folder
 /// pastes go to. Transparency stays; an animation can't be made smaller.
 fn shrink(path: &Path, limit: u64) -> Option<PathBuf> {
+    shrink_within(path, limit, MAX_DECODED)
+}
+
+fn shrink_within(path: &Path, limit: u64, max_decoded: u64) -> Option<PathBuf> {
     let size = std::fs::metadata(path).ok()?.len();
     let gif = image_format(path) == Some(image::ImageFormat::Gif);
     if size > MAX_SOURCE || gif || is_animated_file(path) {
@@ -53,9 +62,13 @@ fn shrink(path: &Path, limit: u64) -> Option<PathBuf> {
     }
     let mut reader = ImageReader::open(path).ok()?.with_guessed_format().ok()?;
     let mut limits = image::Limits::default();
-    limits.max_alloc = Some(512 * MIB);
+    limits.max_alloc = Some(max_decoded);
     reader.limits(limits);
     let mut decoder = reader.into_decoder().ok()?;
+    // `from_decoder` does not hold the size against the limit, so this does.
+    if decoder.total_bytes() > max_decoded {
+        return None;
+    }
     let orientation = decoder.orientation().ok()?;
     let mut picture = DynamicImage::from_decoder(decoder).ok()?;
     picture.apply_orientation(orientation);
@@ -131,7 +144,7 @@ impl Workspace {
         let waiting = self.paste.attaching.get(thread).copied().unwrap_or(0);
         let mut images: u64 = files.iter().map(|f| image_bytes(&workdir.join(f))).sum();
         let (mut refused, mut large, mut by_path) = (None, Vec::new(), Vec::new());
-        for path in paths {
+        for (at, path) in paths.iter().enumerate() {
             if files.contains(&attachment_label(path, workdir)) {
                 continue;
             }
@@ -142,7 +155,12 @@ impl Workspace {
             let size = std::fs::metadata(path).map_or(0, |m| if m.is_file() { m.len() } else { 0 });
             let picture = image_format(path).is_some();
             if picture && size > MAX_IMAGE {
-                large.push(path.clone());
+                // Its place is before whatever was given after it.
+                let later: Vec<String> = paths[at + 1..]
+                    .iter()
+                    .map(|path| attachment_label(path, workdir))
+                    .collect();
+                large.push((path.clone(), later));
                 continue;
             }
             if picture && images + size > MAX_IMAGES {
@@ -179,43 +197,76 @@ impl Workspace {
         if let Some(why) = refused {
             self.notice = Some(why.into());
         }
-        for path in large {
-            self.shrink_then_attach(thread.clone(), path, workdir.to_path_buf(), cx);
+        if !large.is_empty() {
+            self.shrink_then_attach(thread.clone(), large, workdir.to_path_buf(), cx);
+        }
+        // A parked draft is written here; the one on screen as it is typed.
+        if on_screen {
+            self.schedule_composer_draft_save(cx);
+        } else if let Some(draft) = self.drafts.get(thread) {
+            self.persist_composer_draft(thread, draft);
         }
         cx.notify();
     }
 
+    /// Makes each of `large` smaller, in turn, and puts it before the first
+    /// of the files given after it.
     fn shrink_then_attach(
         &mut self,
         thread: ThreadId,
-        path: PathBuf,
+        large: Vec<(PathBuf, Vec<String>)>,
         workdir: PathBuf,
         cx: &mut Context<Self>,
     ) {
-        *self.paste.attaching.entry(thread.clone()).or_default() += 1;
+        *self.paste.attaching.entry(thread.clone()).or_default() += large.len();
         cx.spawn(async move |this, cx| {
-            let source = path.clone();
-            let small = cx
-                .background_spawn(async move { shrink(&source, MAX_IMAGE) })
-                .await;
-            let _ = this.update(cx, |this, cx| {
-                this.attached(&thread);
-                match small {
-                    Some(small) => this.attach_to_draft(&thread, &[small], &workdir, true, cx),
-                    None => {
-                        this.notice = Some(
-                            format!(
-                                "'{}' is too large to attach, even after compression.",
-                                file_name(&path)
-                            )
-                            .into(),
-                        );
+            for (path, later) in large {
+                let source = path.clone();
+                let small = cx
+                    .background_spawn(async move {
+                        let _one = SHRINKING.lock();
+                        shrink(&source, MAX_IMAGE)
+                    })
+                    .await;
+                let _ = this.update(cx, |this, cx| {
+                    this.attached(&thread);
+                    match small {
+                        Some(small) => {
+                            this.attach_to_draft(&thread, &[small], &workdir, true, cx);
+                            this.move_last_before(&thread, &later);
+                        }
+                        None => {
+                            this.notice = Some(
+                                format!(
+                                    "'{}' is too large to attach, even after compression.",
+                                    file_name(&path)
+                                )
+                                .into(),
+                            );
+                        }
                     }
-                }
-                cx.notify();
-            });
+                    cx.notify();
+                });
+            }
         })
         .detach();
+    }
+
+    /// Moves the file just added to `thread` before the first of `later`.
+    fn move_last_before(&mut self, thread: &ThreadId, later: &[String]) {
+        let on_screen = self.open.as_ref().is_some_and(|o| &o.thread.id == thread);
+        let files = if on_screen {
+            &mut self.attached_files
+        } else if let Some(draft) = self.drafts.get_mut(thread) {
+            &mut draft.files
+        } else {
+            return;
+        };
+        if let Some(to) = files.iter().position(|file| later.contains(file))
+            && let Some(added) = files.pop()
+        {
+            files.insert(to, added);
+        }
     }
 }
 
@@ -251,6 +302,49 @@ mod tests {
             shrink(&sized(dir.path(), "a.gif", 11 * MIB), MAX_IMAGE),
             None
         );
+    }
+
+    #[test]
+    fn a_picture_too_large_to_decode_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("flat.png");
+        image::RgbImage::new(100, 100).save(&path).unwrap();
+        // 30,000 bytes once decoded, however small the file.
+        assert_eq!(shrink_within(&path, MAX_IMAGE, 29_999), None);
+        assert!(shrink_within(&path, MAX_IMAGE, 30_000).is_some());
+    }
+
+    #[gpui_kit::test]
+    fn a_picture_made_smaller_keeps_its_place(cx: &mut TestAppContext) {
+        let (owner, window, ids, _dirs) = window_with_chats(cx, &["One"]);
+        let dir = tempfile::tempdir().unwrap();
+        let large = dir.path().join("1-before.png");
+        let noise = image::RgbImage::from_fn(2400, 1800, |x, y| {
+            let n = (x * 7919 + y * 104_729).wrapping_mul(2_654_435_761);
+            image::Rgb(n.to_le_bytes()[1..].try_into().unwrap())
+        });
+        noise.save(&large).unwrap();
+        assert!(std::fs::metadata(&large).unwrap().len() > MAX_IMAGE);
+        let small = sized(dir.path(), "2-after.png", 1);
+        cx.executor().allow_parking();
+        cx.update_window(window, |_, w, app| {
+            owner.update(app, |view, cx| {
+                view.open_thread(&ids[0], w, cx);
+                let workdir = view.open.as_ref().unwrap().workdir.clone();
+                view.attach_to_draft(&ids[0], &[large, small], &workdir, false, cx);
+            });
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update(|app| {
+            let names: Vec<_> = owner
+                .read(app)
+                .attached_files
+                .iter()
+                .map(|file| file_name(Path::new(file)))
+                .collect();
+            assert_eq!(names, ["1-before.jpg", "2-after.png"]);
+        });
     }
 
     #[gpui_kit::test]

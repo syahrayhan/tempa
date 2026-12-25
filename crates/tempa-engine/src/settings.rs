@@ -1057,6 +1057,7 @@ impl Engine {
             self.inner
                 .store
                 .save_settings_without_composer_drafts(&json)?;
+            self.sweep_kept_files();
         }
         Ok(())
     }

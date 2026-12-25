@@ -225,6 +225,9 @@ impl Workspace {
     /// with the thread's context when it isn't running. Returns whether the
     /// question went out.
     pub(super) fn ask_side_question(&mut self, question: String, cx: &mut Context<Self>) -> bool {
+        if self.open.is_none() || self.refuses_long_text(&question, cx) {
+            return false;
+        }
         let Some(open) = &self.open else { return false };
         if self.blocked_named_scope.is_some() || !self.active_project_default_is_available() {
             self.notice = Some("This chat’s named account is disconnected. Choose an account before asking a side question.".into());

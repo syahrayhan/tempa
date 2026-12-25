@@ -6,11 +6,14 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 use tempa_core::{ItemId, ThreadId, now_ms};
 
-use crate::{Engine, Error, Result, SavedComposerDraft};
+use crate::{Engine, Error, Result, SavedComposerDraft, kept_files};
+
+/// An attached file of a stashed composer.
+pub use crate::SavedFile as StashedFile;
 
 /// As T3 Code: the stash never drops one to make room.
 pub const STASH_LIMIT: usize = 100;
-const PREFIX: &str = "prompt_stash:v1:";
+pub(crate) const PREFIX: &str = "prompt_stash:v1:";
 
 /// One stashed composer.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -28,14 +31,6 @@ pub struct StashedPrompt {
     /// Chats attached as references, as the desktop app serializes them.
     #[serde(default)]
     pub references: Vec<serde_json::Value>,
-}
-
-/// An attached file of a stashed composer.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct StashedFile {
-    pub path: PathBuf,
-    /// The stash's own copy, in its folder, of a file that may not last.
-    pub copy: Option<String>,
 }
 
 impl Engine {
@@ -76,16 +71,27 @@ impl Engine {
         prompt.id = ItemId::generate().to_string();
         prompt.created_at = now_ms();
         let dir = self.stash_dir(&prompt.id);
-        let written = copy_files(&dir, files).and_then(|files| {
-            prompt.files = files;
-            let value = serde_json::to_string(&prompt)
-                .map_err(|error| Error::Invalid(error.to_string()))?;
-            self.inner
-                .store
-                .set_setting(&format!("{PREFIX}{}", prompt.id), &value)?;
-            Ok(())
-        });
+        // A folder is attached as its path; a file already gone has nothing
+        // to copy.
+        prompt.files = files
+            .into_iter()
+            .enumerate()
+            .map(|(ix, (path, keep))| {
+                let copy = (keep && path.is_file()).then(|| {
+                    let name = path.file_name().unwrap_or_default().to_string_lossy();
+                    format!("{ix}-{name}")
+                });
+                StashedFile { path, copy }
+            })
+            .collect();
+        let value =
+            serde_json::to_string(&prompt).map_err(|error| Error::Invalid(error.to_string()))?;
+        let key = format!("{PREFIX}{}", prompt.id);
+        // The row before the folder, so the sweep never takes it.
+        self.inner.store.set_setting(&key, &value)?;
+        let written = copy_files(&dir, &prompt.files);
         if let Err(error) = written {
+            let _ = self.inner.store.delete_setting(&key);
             let _ = std::fs::remove_dir_all(&dir);
             return Err(error);
         }
@@ -94,19 +100,7 @@ impl Engine {
 
     /// Puts back the files of `prompt` that have gone from where they were.
     pub fn restore_stash_files(&self, prompt: &StashedPrompt) -> Result<()> {
-        let dir = self.stash_dir(&prompt.id);
-        for file in &prompt.files {
-            let Some(copy) = &file.copy else { continue };
-            if file.path.exists() {
-                continue;
-            }
-            let failed = |error| Error::io(format!("restoring {}", file.path.display()), error);
-            if let Some(parent) = file.path.parent() {
-                std::fs::create_dir_all(parent).map_err(failed)?;
-            }
-            std::fs::copy(dir.join(copy), &file.path).map_err(failed)?;
-        }
-        Ok(())
+        kept_files::put_back(&self.stash_dir(&prompt.id), &prompt.files)
     }
 
     /// Removes one stashed prompt and the copies it kept.
@@ -127,24 +121,14 @@ impl Engine {
     }
 }
 
-fn copy_files(dir: &Path, files: Vec<(PathBuf, bool)>) -> Result<Vec<StashedFile>> {
-    files
-        .into_iter()
-        .enumerate()
-        .map(|(ix, (path, keep))| {
-            // A folder is attached as its path; a file already gone has nothing to copy.
-            let copy = (keep && path.is_file()).then(|| {
-                let name = path.file_name().unwrap_or_default().to_string_lossy();
-                format!("{ix}-{name}")
-            });
-            if let Some(copy) = &copy {
-                std::fs::create_dir_all(dir)
-                    .and_then(|()| std::fs::copy(&path, dir.join(copy)))
-                    .map_err(|error| Error::io(format!("copying {}", path.display()), error))?;
-            }
-            Ok(StashedFile { path, copy })
-        })
-        .collect()
+fn copy_files(dir: &Path, files: &[StashedFile]) -> Result<()> {
+    for file in files {
+        let Some(copy) = &file.copy else { continue };
+        std::fs::create_dir_all(dir)
+            .and_then(|()| std::fs::copy(&file.path, dir.join(copy)))
+            .map_err(|error| Error::io(format!("copying {}", file.path.display()), error))?;
+    }
+    Ok(())
 }
 
 #[cfg(test)]

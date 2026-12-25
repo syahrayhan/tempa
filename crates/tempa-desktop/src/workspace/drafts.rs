@@ -73,9 +73,8 @@ impl TurnMessage {
     }
 }
 
-/// What of a draft may cross a restart: editable text, the quote and the
-/// review comments. Files verified by a picker, chat references, and send intent
-/// stay in RAM.
+/// What of a draft may cross a restart, its files aside: editable text, the
+/// quote and the review comments. Chat references and send intent stay in RAM.
 pub(super) fn saved_form(id: &ThreadId, draft: &ComposerDraft) -> SavedComposerDraft {
     let json = |comments: &[ReviewComment]| {
         comments
@@ -92,6 +91,7 @@ pub(super) fn saved_form(id: &ThreadId, draft: &ComposerDraft) -> SavedComposerD
             .map(|reply| reply.source.clone()),
         comments: json(&draft.comments),
         comment_boxes: json(&draft.boxes),
+        files: Vec::new(),
     }
 }
 
@@ -154,15 +154,90 @@ impl Workspace {
         self.persist_composer_draft(&open.thread.id, &self.current_draft(cx));
     }
 
-    pub(super) fn persist_composer_draft(&self, id: &ThreadId, draft: &ComposerDraft) {
-        if !self.settings.recover_composer_drafts || self.sending_draft.contains(id) {
-            return;
+    /// Returns false when what should be kept was not.
+    pub(super) fn persist_composer_draft(&self, id: &ThreadId, draft: &ComposerDraft) -> bool {
+        if !self.settings.recover_composer_drafts {
+            return true;
         }
-        let draft = saved_form(id, draft);
-        if self.engine.store().save_composer_draft(id, &draft).is_err() {
+        // The message on its way is the one kept until the agent has it.
+        if self.sending_draft.contains(id) {
+            return false;
+        }
+        let draft = self.saved_with_files(id, draft);
+        let saved = self.engine.save_composer_draft(id, &draft);
+        if saved.is_err() {
             // Do not put draft text, quoted text or other user data in logs.
             log::warn!("couldn't save the local composer draft");
         }
+        saved.is_ok()
+    }
+
+    /// Where the files of `id`'s message are named from.
+    fn draft_workdir(&self, id: &ThreadId) -> Option<PathBuf> {
+        if let Some(open) = self.open.as_ref().filter(|open| &open.thread.id == id) {
+            return Some(open.workdir.clone());
+        }
+        let thread = self.engine.store().get_thread(id).ok()??;
+        self.engine.workdir(&thread).ok()
+    }
+
+    /// Whether an attached file may be cleared away: a paste, a temporary file
+    /// or a screenshot.
+    pub(super) fn may_not_last(&self, path: &std::path::Path, workdir: &std::path::Path) -> bool {
+        let temp = std::env::temp_dir();
+        !path.starts_with(workdir)
+            && (path.starts_with(&temp)
+                || temp.canonicalize().is_ok_and(|temp| path.starts_with(temp))
+                || path.starts_with(self.data_dir.join("screenshots")))
+    }
+
+    fn saved_with_files(&self, id: &ThreadId, draft: &ComposerDraft) -> SavedComposerDraft {
+        let mut saved = saved_form(id, draft);
+        if !draft.files.is_empty()
+            && let Some(workdir) = self.draft_workdir(id)
+        {
+            saved.files = draft
+                .files
+                .iter()
+                .map(|file| {
+                    let path = workdir.join(file);
+                    let fleeting = self.may_not_last(&path, &workdir);
+                    self.engine.draft_file(path, fleeting)
+                })
+                .collect();
+        }
+        saved
+    }
+
+    /// A saved draft with its files back, those that have gone put back first.
+    fn revive_with_files(
+        &self,
+        id: &ThreadId,
+        mut saved: SavedComposerDraft,
+        items: &[Item],
+    ) -> ComposerDraft {
+        if self.engine.restore_draft_files(&saved).is_err() {
+            log::warn!("couldn't put back a file of the local composer draft");
+        }
+        let files = std::mem::take(&mut saved.files);
+        let mut draft = revive_draft(id, saved, items);
+        if let Some(workdir) = self.draft_workdir(id) {
+            let pasted = crate::attachment_preview::pasted_root();
+            // One gone with no copy of it can't come back.
+            for file in files
+                .iter()
+                .filter(|file| file.copy.is_some() || file.path.exists())
+            {
+                composer_attachments::add_attachment(
+                    &mut draft.files,
+                    &mut draft.attachment_origins,
+                    &file.path,
+                    &workdir,
+                    file.path.starts_with(&pasted),
+                );
+            }
+        }
+        draft
     }
 
     pub(super) fn restore_composer_draft(&self, id: &ThreadId, items: &[Item]) -> ComposerDraft {
@@ -178,7 +253,7 @@ impl Workspace {
                 return ComposerDraft::default();
             }
         };
-        revive_draft(id, saved, items)
+        self.revive_with_files(id, saved, items)
     }
 
     pub(super) fn persist_spare_drafts(&self, id: &ThreadId) {
@@ -190,15 +265,10 @@ impl Workspace {
             .get(id)
             .into_iter()
             .flatten()
-            .map(|draft| saved_form(id, draft))
+            .map(|draft| self.saved_with_files(id, draft))
             .filter(|draft| *draft != SavedComposerDraft::default())
             .collect();
-        if self
-            .engine
-            .store()
-            .save_spare_composer_drafts(id, &drafts)
-            .is_err()
-        {
+        if self.engine.save_spare_composer_drafts(id, &drafts).is_err() {
             log::warn!("couldn't save the local composer draft");
         }
     }
@@ -212,7 +282,7 @@ impl Workspace {
             Ok(saved) if !saved.is_empty() => {
                 let drafts = saved
                     .into_iter()
-                    .map(|saved| revive_draft(id, saved, items))
+                    .map(|saved| self.revive_with_files(id, saved, items))
                     .collect();
                 self.spare_drafts.insert(id.clone(), drafts);
             }
@@ -370,16 +440,21 @@ impl Workspace {
         let Some(drafts) = self.spare_drafts.get_mut(id) else {
             return;
         };
-        let Some(next) = drafts.pop_front() else {
+        let Some(next) = drafts.front().cloned() else {
             return;
         };
         if !current.is_empty() {
             drafts.push_back(current);
         }
-        if drafts.is_empty() {
-            self.spare_drafts.remove(id);
-        }
+        // A row names a draft's files before the other one lets go of them.
+        self.persist_spare_drafts(id);
         self.apply_composer_draft(next, true, window, cx);
+        if let Some(drafts) = self.spare_drafts.get_mut(id) {
+            drafts.pop_front();
+            if drafts.is_empty() {
+                self.spare_drafts.remove(id);
+            }
+        }
         self.persist_spare_drafts(id);
         cx.notify();
     }
@@ -600,6 +675,46 @@ mod tests {
         .unwrap();
         assert!(engine.store().list_runs(&a).unwrap().is_empty());
         assert!(engine.store().list_runs(&b).unwrap().is_empty());
+    }
+
+    #[gpui_kit::test]
+    fn swapping_drafts_keeps_the_only_copy_of_a_file(cx: &mut TestAppContext) {
+        let (owner, window, ids, _dirs) =
+            super::super::shortcuts::tests::window_with_chats(cx, &["One"]);
+        let temp = tempfile::tempdir().unwrap();
+        let [a, b] = ["a.txt", "b.txt"].map(|name| {
+            let path = temp.path().join(name);
+            std::fs::write(&path, name).unwrap();
+            path.to_string_lossy().into_owned()
+        });
+        cx.update_window(window, |_, w, app| {
+            owner.update(app, |view, cx| {
+                view.settings.recover_composer_drafts = true;
+                view.engine
+                    .update_settings(|s| s.recover_composer_drafts = true)
+                    .unwrap();
+                view.open_thread(&ids[0], w, cx);
+                let spare = ComposerDraft {
+                    files: vec![b.clone()],
+                    ..Default::default()
+                };
+                view.spare_drafts
+                    .entry(ids[0].clone())
+                    .or_default()
+                    .push_back(spare);
+                view.persist_spare_drafts(&ids[0]);
+                view.attached_files = vec![a.clone()];
+                view.flush_composer_draft(cx);
+                // Both are gone from where they were.
+                std::fs::remove_file(&a).unwrap();
+                std::fs::remove_file(&b).unwrap();
+                view.swap_draft(&ids[0], w, cx);
+                let spares = view.engine.store().spare_composer_drafts(&ids[0]).unwrap();
+                view.engine.restore_draft_files(&spares[0]).unwrap();
+                assert_eq!(std::fs::read_to_string(&a).unwrap(), "a.txt");
+            });
+        })
+        .unwrap();
     }
 
     #[gpui_kit::test]
