@@ -33,6 +33,12 @@ const MAX_TRIES: usize = 6;
 /// runs on while the machine sleeps.
 const CLOCK_CHECK_MS: u64 = 30_000;
 
+/// How long the timer sleeps next: never past a look at the wall clock, and
+/// not at all once the time has come.
+fn next_step(left: u64, now: TimestampMs, at: TimestampMs) -> Option<u64> {
+    (left > 0 && now < at).then(|| left.min(CLOCK_CHECK_MS))
+}
+
 /// The retry wait a new stop starts from: the next one when the try Tempa
 /// just made came back without a reset time, else the first.
 fn next_retry(previous: Option<&PendingResume>) -> usize {
@@ -68,6 +74,14 @@ impl Workspace {
             }
         };
         let Some(hit) = hit else {
+            // A try that failed before it could work is offered again.
+            let failed = matches!(
+                self.engine.store().latest_run(thread_id),
+                Ok(Some(run)) if run.status == tempa_core::RunStatus::Failed
+            );
+            if failed && self.resume_failed(thread_id, cx) {
+                return true;
+            }
             // A turn that got through ends the retries.
             self.resumes.remove(thread_id);
             return false;
@@ -137,8 +151,7 @@ impl Workspace {
         let id = thread_id.clone();
         cx.spawn(async move |this, cx| {
             let mut left = delay;
-            while left > 0 && now_ms() < at {
-                let step = left.min(CLOCK_CHECK_MS);
+            while let Some(step) = next_step(left, now_ms(), at) {
                 cx.background_executor()
                     .timer(Duration::from_millis(step))
                     .await;
@@ -192,18 +205,28 @@ impl Workspace {
             // Follow-ups held by the limit go after this turn.
             self.queue.resume(thread_id);
         } else {
-            if let Some(resume) = self.resumes.get_mut(thread_id) {
-                resume.fired = false;
-                resume.at = None;
-            }
-            self.notify_thread(
-                thread_id,
-                NoticeKind::Failed,
-                "couldn't continue after its usage limit",
-                cx,
-            );
+            self.resume_failed(thread_id, cx);
         }
         cx.notify();
+    }
+
+    /// The try that was on its way did not start: the card comes back with
+    /// "Resume now" and what waits behind it keeps waiting. False when none was.
+    pub(super) fn resume_failed(&mut self, thread_id: &ThreadId, cx: &mut Context<Self>) -> bool {
+        let Some(resume) = self.resumes.get_mut(thread_id).filter(|r| r.fired) else {
+            return false;
+        };
+        resume.fired = false;
+        resume.at = None;
+        self.queue.pause(thread_id.clone());
+        self.notify_thread(
+            thread_id,
+            NoticeKind::Failed,
+            "couldn't continue after its usage limit",
+            cx,
+        );
+        cx.notify();
+        true
     }
 
     /// Where the resume turn runs and with what; `None` when the chat or the
@@ -372,6 +395,15 @@ mod tests {
         pending.resets_at = None;
         pending.fired = false;
         assert_eq!(next_retry(Some(&pending)), 0);
+    }
+
+    #[test]
+    fn the_timer_fires_once_the_wall_clock_is_there_whatever_it_had_left() {
+        assert_eq!(next_step(600_000, 0, 600_000), Some(CLOCK_CHECK_MS));
+        assert_eq!(next_step(5_000, 0, 5_000), Some(5_000));
+        // The machine slept past it.
+        assert_eq!(next_step(600_000, 600_000, 600_000), None);
+        assert_eq!(next_step(0, 0, 600_000), None);
     }
 
     #[test]

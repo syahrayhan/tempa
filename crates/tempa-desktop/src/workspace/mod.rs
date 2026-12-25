@@ -537,6 +537,8 @@ pub struct Workspace {
     moving_draft: Option<ThreadId>,
     /// The agent and model the next created chat starts with.
     carried_pick: Option<ChatModelChoice>,
+    /// The permission mode picked for the next draft while a sent chat showed.
+    carried_mode: Option<RuntimeMode>,
     /// The new chats that send to several models, and which.
     multi_models: HashMap<ThreadId, Vec<multi_model::ModelPick>>,
     /// What each chat last ran with in this session.
@@ -1104,6 +1106,7 @@ impl Workspace {
             project_picker: render::draft_hero::ProjectPicker::new(window, cx),
             moving_draft: None,
             carried_pick: None,
+            carried_mode: None,
             multi_models: HashMap::new(),
             last_runs: HashMap::new(),
             sending_draft: HashSet::new(),
@@ -1349,7 +1352,10 @@ impl Workspace {
         self.park_view_position();
         // Keep what was typed and picked for the thread being left.
         self.park_open_draft(cx);
-        if let Some(previous) = &self.open {
+        if let Some(previous) = &self.open
+            // A sent chat keeps the pick it was sent with, not the next draft's.
+            && self.moving_draft.as_ref() != Some(&previous.thread.id)
+        {
             self.thread_models.insert(
                 previous.thread.id.clone(),
                 ChatModelChoice {

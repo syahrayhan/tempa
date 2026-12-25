@@ -73,16 +73,9 @@ impl Workspace {
         } else {
             Isolation::ProjectRoot
         };
-        let pick = ChatModelChoice {
-            agent_id: self
-                .agents
-                .get(self.agent_ix)
-                .map(AgentChoice::provider_scope)
-                .unwrap_or_default(),
-            model: self.selected_model.clone(),
-            options: self.selected_options.clone(),
-        };
+        let pick = self.composer_pick();
         if self.send(window, cx) {
+            self.save_chat_pick();
             self.carried_pick = Some(pick);
             self.new_chat_isolated(&project, isolation, window, cx);
             // What is typed until it opens goes with it.
@@ -117,6 +110,7 @@ impl Workspace {
                     .update(cx, |state, cx| state.focus(window, cx));
             }
             None => {
+                self.save_chat_pick();
                 self.new_chat(window, cx);
                 if self.creating {
                     self.moving_draft = Some(source);

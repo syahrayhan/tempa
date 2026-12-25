@@ -18,10 +18,17 @@ modes='{"currentModeId":"default","availableModes":[{"id":"default","name":"Defa
 reply() { printf '{"jsonrpc":"2.0","id":%s,%s}\n' "$id" "$1"; }
 case "$line" in
 *'"method":"initialize"'*) reply '"result":{"protocolVersion":1,"agentCapabilities":{"loadSession":true}}' ;;
-*'"method":"session/new"'*) [ "$how" = mute ] || reply "\"result\":{\"sessionId\":\"s1\",\"modes\":$modes}" ;;
-*'"method":"session/load"'*) reply "\"result\":{\"modes\":$modes}" ;;
+*'"method":"session/new"'*) case "$how" in
+    mute) ;;
+    nosession) reply '"error":{"code":-32603,"message":"no session"}' ;;
+    *) reply "\"result\":{\"sessionId\":\"s1\",\"modes\":$modes}" ;;
+  esac ;;
+*'"method":"session/load"'*) case "$how" in
+    nosession) reply '"error":{"code":-32603,"message":"no session"}' ;;
+    *) reply "\"result\":{\"modes\":$modes}" ;;
+  esac ;;
 *'"method":"session/set_mode"'*) case "$how" in
-    confirm) reply '"result":{}' ;;
+    confirm|later) reply '"result":{}' ;;
     refuse|stuck) reply '"error":{"code":-32603,"message":"not now"}' ;;
   esac ;;
 *'"method":"session/prompt"'*) said=
@@ -149,7 +156,7 @@ impl Fake {
         self.send(cx, TurnMessage::Typed("/deploy now".into()));
     }
 
-    fn requests(&self, method: &str) -> Vec<String> {
+    pub(super) fn requests(&self, method: &str) -> Vec<String> {
         let method = format!("\"method\":\"{method}\"");
         std::fs::read_to_string(&self.log)
             .unwrap_or_default()

@@ -98,6 +98,11 @@ impl Workspace {
                         if let Some(pick) = this.carried_pick.take() {
                             this.thread_models.insert(thread.id.clone(), pick);
                         }
+                        if let Some(mode) = this.carried_mode.take()
+                            && let Err(error) = this.engine.set_chat_runtime_mode(&thread.id, mode)
+                        {
+                            this.fail("Couldn't save the chat's permissions", error);
+                        }
                         this.open_thread(&thread.id, window, cx);
                         this.land_moving_draft(window, cx);
                         if let Some(error) = defaults_error {
@@ -115,6 +120,9 @@ impl Workspace {
                     Err(error) => {
                         this.moving_draft = None;
                         this.carried_pick = None;
+                        this.carried_mode = None;
+                        // The composer is this chat's again.
+                        this.show_chat_modes();
                         this.fail(context, error)
                     }
                 }
@@ -774,7 +782,12 @@ impl Workspace {
         }
         self.drop_side_chats(|gone| gone == thread_id);
         self.drop_split(|gone| gone == thread_id);
-        self.forget_chats(|gone| gone == thread_id);
+        // An archived chat keeps what waits in it, so that Undo brings it back.
+        if matches!(self.engine.store().get_thread(thread_id), Ok(Some(_))) {
+            self.resumes.remove(thread_id);
+        } else {
+            self.forget_chats(|gone| gone == thread_id);
+        }
         self.reload_projects();
         if self
             .open

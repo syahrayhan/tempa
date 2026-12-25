@@ -205,7 +205,7 @@ impl Workspace {
             .last_quit_press
             .is_some_and(|at| at.elapsed() <= QUIT_CONFIRM);
         if self.settings.quit_shortcut == QuitShortcut::Direct || confirmed {
-            cx.quit();
+            self.quit_when_safe(cx);
             return;
         }
         self.last_quit_press = Some(std::time::Instant::now());

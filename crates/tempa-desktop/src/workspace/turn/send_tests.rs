@@ -2,8 +2,10 @@
 
 use super::prompt_tests::{AGENT, Fake};
 use super::*;
+use crate::workspace::drafts::ComposerDraft;
 use crate::workspace::multi_model::ModelPick;
 use gpui_kit::TestAppContext;
+use gpui_kit::component::WindowExt as _;
 use gpui_kit::test::TestWindowExt as _;
 use tempa_engine::SendShortcut;
 
@@ -409,8 +411,9 @@ fn a_chat_off_screen_resumes_with_its_own_agent_and_a_removed_one_not_at_all(
         ws.remove_thread(fake.thread.clone(), false, w, cx);
     });
     fake.wait(cx, |ws| !ws.resumes.contains_key(&fake.thread));
+    // The follow-up waits for Undo.
     fake.workspace
-        .read_with(cx, |ws, _| assert!(!ws.queue.has(&fake.thread)));
+        .read_with(cx, |ws, _| assert!(ws.queue.has(&fake.thread)));
     pass(cx, 10);
     assert_eq!(fake.prompts().len(), 3);
 }
@@ -635,4 +638,320 @@ fn the_saved_message_stays_until_the_several_chats_start(cx: &mut TestAppContext
         assert!(!ws.multi_models.contains_key(&fake.thread));
         assert!(ws.multi_models.contains_key(&other_chat));
     });
+}
+
+/// Another chat of the fake project.
+fn new_chat(fake: &Fake, cx: &mut TestAppContext) -> ThreadId {
+    let id = fake.workspace.read_with(cx, |ws, _| {
+        let project = ws.open.as_ref().unwrap().project.id.clone();
+        ws.engine
+            .create_thread(&project, "Elsewhere", Isolation::ProjectRoot)
+            .unwrap()
+            .id
+    });
+    fake.act(cx, |ws, _, _| ws.reload_projects());
+    id
+}
+
+/// A permission request of the fake chat's running turn.
+fn ask(ws: &mut Workspace, key: &str, cx: &mut Context<Workspace>) {
+    let generation = ws.live[key].generation;
+    let request = AgentEvent::PermissionRequest {
+        request_id: "ask".into(),
+        session_id: "s1".into(),
+        tool_call_id: "t".into(),
+        title: "Run it".into(),
+        options: vec![tempa_acp::PermissionOption {
+            id: "yes".into(),
+            label: "Yes".into(),
+            kind: tempa_acp::PermissionKind::AllowOnce,
+        }],
+    };
+    ws.on_agent_event(key, generation, request, cx);
+}
+
+#[gpui_kit::test]
+fn a_queued_follow_up_runs_in_its_chats_mode_whatever_is_picked_elsewhere(cx: &mut TestAppContext) {
+    let fake = Fake::new(cx);
+    use_fake(&fake, cx);
+    let other_chat = new_chat(&fake, cx);
+    fake.how("hang");
+    fake.act(cx, |ws, w, cx| {
+        ws.set_runtime_mode(RuntimeMode::ApprovalRequired, cx);
+        ws.composer
+            .update(cx, |state, cx| state.set_value("work", w, cx));
+        assert!(ws.send(w, cx));
+        ws.queue.push(fake.thread.clone(), "and then this".into());
+    });
+    fake.wait(cx, |ws| {
+        fake.prompts().len() == 1 && ws.live.contains_key(&fake.key)
+    });
+    fake.act(cx, |ws, w, cx| {
+        ws.open_thread(&other_chat, w, cx);
+        // Full access, here and as the default for new chats.
+        ws.set_runtime_mode(RuntimeMode::FullAccess, cx);
+        let mut settings = ws.settings.clone();
+        settings.runtime_mode = RuntimeMode::FullAccess;
+        ws.engine.save_settings(&settings).unwrap();
+        ws.apply_settings(settings, cx);
+        let generation = ws.live[&fake.key].generation;
+        let ended = AgentEvent::PromptFinished {
+            session_id: "s1".into(),
+            stop_reason: "end_turn".into(),
+        };
+        ws.on_agent_event(&fake.key, generation, ended, cx);
+    });
+    fake.act(cx, |ws, w, cx| ws.open_thread(&fake.thread, w, cx));
+    fake.wait(cx, |_| fake.prompts().len() == 2);
+    fake.act(cx, |ws, w, cx| {
+        assert_eq!(ws.runtime_mode, RuntimeMode::ApprovalRequired);
+        ask(ws, &fake.key, cx);
+        assert!(
+            ws.live[&fake.key].answered.is_empty(),
+            "answered without the user"
+        );
+        ws.open_thread(&other_chat, w, cx);
+        assert_eq!(ws.runtime_mode, RuntimeMode::FullAccess);
+        ws.live[&fake.key].connection.shutdown();
+    });
+}
+
+#[gpui_kit::test]
+fn picks_made_while_the_next_draft_is_made_are_the_drafts_alone(cx: &mut TestAppContext) {
+    let fake = Fake::new(cx);
+    let (other, _) = add_other(&fake, cx);
+    fake.act(cx, |ws, _, _| ws.reload_agents());
+    use_fake(&fake, cx);
+    fake.act(cx, |ws, w, cx| {
+        ws.set_runtime_mode(RuntimeMode::ApprovalRequired, cx);
+        ws.composer
+            .update(cx, |state, cx| state.set_value("one", w, cx));
+        assert!(ws.send(w, cx));
+    });
+    fake.wait(cx, |ws| fake.prompts().len() == 1 && fake.idle(ws));
+    fake.how("hang");
+    fake.type_message(cx, "two");
+    fake.act(cx, |ws, w, cx| {
+        ws.send_chord(w, cx);
+        assert!(ws.holding_send());
+
+        ws.set_runtime_mode(RuntimeMode::FullAccess, cx);
+        ws.set_interaction_mode(InteractionMode::Plan, cx);
+        ws.select_option("effort".into(), "high".into(), cx);
+        ws.select_model("theirs".into(), cx);
+        let ix = ws.agents.iter().position(|a| a.provider == other).unwrap();
+        ws.select_agent(ix, cx);
+        ws.select_model("mine".into(), cx);
+        ws.show_chat_modes();
+
+        assert_eq!(ws.runtime_mode, RuntimeMode::FullAccess);
+        assert_eq!(ws.interaction_mode, InteractionMode::Plan);
+        assert_eq!(
+            ws.engine.chat_runtime_mode(&fake.thread),
+            RuntimeMode::ApprovalRequired
+        );
+        assert_eq!(
+            ws.live[&fake.key].mode.interaction,
+            InteractionMode::Default
+        );
+        assert_eq!(ws.interaction_for(&fake.thread), InteractionMode::Default);
+    });
+    fake.wait(cx, |ws| !ws.creating && fake.prompts().len() == 2);
+    fake.act(cx, |ws, _, cx| {
+        let new = ws.open.as_ref().unwrap().thread.id.clone();
+        assert_ne!(new, fake.thread);
+        assert_eq!(ws.agents[ws.agent_ix].provider, other);
+        assert_eq!(ws.selected_model.as_deref(), Some("mine"));
+        assert_eq!(ws.runtime_mode, RuntimeMode::FullAccess);
+        assert_eq!(ws.engine.chat_runtime_mode(&new), RuntimeMode::FullAccess);
+        let sent = ws.saved_chat_pick(&fake.thread).unwrap();
+        assert_eq!(sent.agent_id, fake.choice.provider_scope());
+        assert_eq!(sent.model, None);
+        ask(ws, &fake.key, cx);
+        assert!(
+            ws.live[&fake.key].answered.is_empty(),
+            "the sent chat took the next draft's mode"
+        );
+        ws.live[&fake.key].connection.shutdown();
+    });
+    for method in ["session/set_model", "session/set_config_option"] {
+        assert_eq!(fake.requests(method), Vec::<String>::new());
+    }
+}
+
+#[gpui_kit::test]
+fn a_failed_message_stays_with_its_chat_while_the_next_draft_is_made(cx: &mut TestAppContext) {
+    let fake = Fake::new(cx);
+    use_fake(&fake, cx);
+    fake.act(cx, |ws, w, cx| {
+        ws.creating = true;
+        ws.moving_draft = Some(fake.thread.clone());
+        let lost = ComposerDraft {
+            text: "lost".into(),
+            ..ComposerDraft::default()
+        };
+        ws.recover_draft(&fake.thread, lost, w, cx);
+        assert_eq!(ws.composer.read(cx).value().as_ref(), "");
+        assert_eq!(ws.spare_drafts[&fake.thread][0].text, "lost");
+
+        // Nor does a queued follow-up leave with the next draft's picks.
+        ws.queue.push(fake.thread.clone(), "queued".into());
+        ws.dispatch_queued(w, cx);
+        assert!(ws.queue.has(&fake.thread));
+        assert!(ws.preparing.is_empty());
+    });
+}
+
+#[gpui_kit::test]
+fn a_chat_off_screen_resumes_in_its_own_plan_mode(cx: &mut TestAppContext) {
+    let fake = Fake::new(cx);
+    use_fake(&fake, cx);
+    let other_chat = new_chat(&fake, cx);
+    fake.act(cx, |ws, _, cx| {
+        ws.set_interaction_mode(InteractionMode::Plan, cx)
+    });
+    stop_on_limit(&fake, cx, "later");
+    fake.how("confirm");
+    fake.act(cx, |ws, w, cx| {
+        ws.open_thread(&other_chat, w, cx);
+        ws.set_interaction_mode(InteractionMode::Default, cx);
+    });
+    pass(cx, 10);
+    fake.wait(cx, |ws| fake.prompts().len() == 2 && fake.idle(ws));
+    let planned = serde_json::to_string(PLAN_PREFIX).unwrap();
+    for prompt in fake.prompts() {
+        assert!(prompt.contains(planned.trim_matches('"')), "{prompt}");
+    }
+}
+
+#[gpui_kit::test]
+fn removing_a_project_drops_what_waited_in_its_chats(cx: &mut TestAppContext) {
+    let fake = Fake::new(cx);
+    use_fake(&fake, cx);
+    stop_on_limit(&fake, cx, "later");
+    fake.act(cx, |ws, w, cx| {
+        ws.queue.push(fake.thread.clone(), "and then this".into());
+        ws.multi_models.insert(fake.thread.clone(), Vec::new());
+        let project = ws.open.as_ref().unwrap().project.id.clone();
+        ws.remove_project(project, w, cx);
+        assert!(ws.resumes.is_empty());
+        assert!(ws.last_runs.is_empty());
+        assert!(ws.multi_models.is_empty());
+        assert!(!ws.queue.has(&fake.thread));
+    });
+    pass(cx, 10);
+    assert_eq!(fake.prompts().len(), 1);
+}
+
+#[gpui_kit::test]
+fn undoing_an_archive_brings_the_queued_follow_ups_back(cx: &mut TestAppContext) {
+    let fake = Fake::new(cx);
+    fake.act(cx, |ws, w, cx| {
+        ws.queue.push(fake.thread.clone(), "later".into());
+        ws.queue.pause(fake.thread.clone());
+        ws.remove_thread(fake.thread.clone(), false, w, cx);
+    });
+    fake.wait(cx, |ws| ws.undo.pending());
+    fake.act(cx, |ws, w, cx| {
+        ws.undo_last(w, cx);
+        assert_eq!(ws.open.as_ref().unwrap().thread.id, fake.thread);
+        assert!(ws.queue.has(&fake.thread));
+        // A deleted chat's follow-ups go with it.
+        ws.remove_thread(fake.thread.clone(), true, w, cx);
+    });
+    fake.wait(cx, |ws| ws.open.is_none());
+    fake.workspace
+        .read_with(cx, |ws, _| assert!(!ws.queue.has(&fake.thread)));
+}
+
+#[gpui_kit::test]
+fn a_resume_that_cannot_start_offers_it_again(cx: &mut TestAppContext) {
+    for how in ["no program", "no session"] {
+        let fake = Fake::new(cx);
+        use_fake(&fake, cx);
+        stop_on_limit(&fake, cx, "later");
+        fake.act(cx, |ws, _, _| {
+            ws.queue.push(fake.thread.clone(), "and then this".into());
+            ws.live.remove(&fake.key).unwrap().connection.shutdown();
+            if how == "no session" {
+                fake.how("nosession");
+            } else {
+                let ix = ws.agent_ix;
+                ws.agents[ix].launch.program = "/no/such/program".into();
+            }
+        });
+        pass(cx, 10);
+        fake.wait(cx, |ws| {
+            fake.idle(ws)
+                && ws
+                    .resumes
+                    .get(&fake.thread)
+                    .is_some_and(|r| !r.fired && r.at.is_none())
+        });
+        fake.workspace.read_with(cx, |ws, cx| {
+            assert!(ws.queue.has(&fake.thread), "{how}");
+            assert!(ws.queue.is_paused(&fake.thread), "{how}");
+            assert!(ws.current_draft(cx).is_empty(), "{how}");
+            assert!(!ws.spare_drafts.contains_key(&fake.thread), "{how}");
+        });
+        assert_eq!(fake.prompts().len(), 1, "{how}");
+    }
+}
+
+/// Picks two models for the fake project's new chat, with drafts kept.
+fn two_models(fake: &Fake, cx: &mut TestAppContext) {
+    commit(fake.folder.path());
+    let (other, _) = add_other(fake, cx);
+    fake.act(cx, |ws, _, _| {
+        ws.reload_agents();
+        ws.settings.recover_composer_drafts = true;
+        ws.engine.save_settings(&ws.settings).unwrap();
+    });
+    use_fake(fake, cx);
+    fake.act(cx, |ws, _, cx| {
+        ws.open.as_mut().unwrap().repository = Some(true);
+        let second = ws.agents.iter().find(|a| a.provider == other).unwrap();
+        let pick = ModelPick {
+            scope: second.provider_scope(),
+            model: "default".into(),
+            label: "Other model".into(),
+        };
+        ws.toggle_model_pick(pick, cx);
+    });
+}
+
+#[gpui_kit::test]
+fn a_message_on_its_way_is_not_put_back_into_the_composer(cx: &mut TestAppContext) {
+    let fake = Fake::new(cx);
+    two_models(&fake, cx);
+    let other_chat = new_chat(&fake, cx);
+    fake.type_message(cx, "compare this");
+    fake.act(cx, |ws, w, cx| {
+        assert!(ws.send(w, cx));
+        ws.open_thread(&other_chat, w, cx);
+        ws.open_thread(&fake.thread, w, cx);
+        assert_eq!(ws.composer.read(cx).value().as_ref(), "");
+    });
+    fake.wait(cx, |ws| ws.preparing.is_empty());
+}
+
+#[gpui_kit::test]
+fn leaving_while_the_worktrees_are_made_asks_first(cx: &mut TestAppContext) {
+    let fake = Fake::new(cx);
+    two_models(&fake, cx);
+    fake.type_message(cx, "compare this");
+    fake.act(cx, |ws, w, cx| {
+        ws.settings.recover_composer_drafts = false;
+        ws.settings.quit_shortcut = tempa_engine::QuitShortcut::Direct;
+        assert!(ws.may_close(w, cx));
+        assert!(ws.send(w, cx));
+        assert!(!ws.may_close(w, cx));
+        w.close_all_dialogs(cx);
+        ws.quit_pressed(cx);
+    });
+    cx.update_window(fake.frame, |_, window, app| {
+        assert!(window.has_active_dialog(app), "quit without asking");
+    })
+    .unwrap();
+    fake.wait(cx, |ws| ws.preparing.is_empty());
 }

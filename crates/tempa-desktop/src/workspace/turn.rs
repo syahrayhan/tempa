@@ -206,6 +206,10 @@ impl Workspace {
         let Some(open) = &self.open else {
             return false;
         };
+        // The composer's picks are the next draft's: nothing here sends with them.
+        if self.holding_send() {
+            return false;
+        }
         if self.blocked_named_scope.is_some() {
             self.notice = Some(
                 "This chat’s named account is disconnected. Choose an account before sending."
@@ -517,6 +521,7 @@ impl Workspace {
                             this.notice = Some(mcp.problems.join(" ").into());
                         }
                         if !started {
+                            this.resume_failed(&thread_id, cx);
                             if let Some(draft) = editable {
                                 this.recover_draft(&thread_id, draft, window, cx);
                             }
@@ -549,15 +554,14 @@ impl Workspace {
                             "couldn't start its turn",
                             cx,
                         );
-                        this.recover_draft(
-                            &thread_id,
-                            editable.unwrap_or(ComposerDraft {
+                        // A resume that failed has its card, not a draft.
+                        if !this.resume_failed(&thread_id, cx) {
+                            let draft = editable.unwrap_or(ComposerDraft {
                                 text,
                                 ..ComposerDraft::default()
-                            }),
-                            window,
-                            cx,
-                        );
+                            });
+                            this.recover_draft(&thread_id, draft, window, cx);
+                        }
                     }
                 }
                 cx.notify();
@@ -1668,15 +1672,7 @@ impl Workspace {
         let Some(thread_id) = self.open.as_ref().map(|open| open.thread.id.clone()) else {
             return;
         };
-        let choice = ChatModelChoice {
-            agent_id: self
-                .agents
-                .get(self.agent_ix)
-                .map(AgentChoice::provider_scope)
-                .unwrap_or_default(),
-            model: self.selected_model.clone(),
-            options: self.selected_options.clone(),
-        };
+        let choice = self.composer_pick();
         if let Err(error) = self
             .engine
             .store()
@@ -1697,9 +1693,11 @@ impl Workspace {
             self.agent_ix = ix;
             self.selected_model = None;
             self.selected_options.clear();
-            self.drop_resume();
             self.ensure_model_list(cx);
-            self.save_chat_pick();
+            if !self.carry_pick() {
+                self.drop_resume();
+                self.save_chat_pick();
+            }
         }
         cx.notify();
     }
@@ -1735,10 +1733,14 @@ impl Workspace {
     }
 
     pub(super) fn select_model(&mut self, id: String, cx: &mut Context<Self>) {
-        if self.active_model().as_ref() != Some(&id) {
+        if !self.holding_send() && self.active_model().as_ref() != Some(&id) {
             self.drop_resume();
         }
         self.selected_model = Some(id.clone());
+        if self.carry_pick() {
+            cx.notify();
+            return;
+        }
         self.save_chat_pick();
         let result = self.active_live().and_then(|live| {
             let native = live.native.as_ref()?;
@@ -1760,6 +1762,11 @@ impl Workspace {
     }
 
     pub(super) fn select_option(&mut self, id: String, value: String, cx: &mut Context<Self>) {
+        self.selected_options.insert(id.clone(), value.clone());
+        if self.carry_pick() {
+            cx.notify();
+            return;
+        }
         let result = self.active_live().and_then(|live| {
             let native = live.native.as_ref()?;
             Some(live.connection.set_config_option(native, &id, &value))
@@ -1767,7 +1774,6 @@ impl Workspace {
         if let Some(Err(error)) = result {
             self.fail("The agent couldn't change that option now", error);
         }
-        self.selected_options.insert(id, value);
         self.save_chat_pick();
         cx.notify();
     }
@@ -1777,6 +1783,13 @@ impl Workspace {
         mode: RuntimeMode,
         cx: &mut Context<Self>,
     ) {
+        // The sent chat keeps its mode: this pick is the next draft's.
+        if self.holding_send() {
+            self.carried_mode = Some(mode);
+            self.runtime_mode = mode;
+            cx.notify();
+            return;
+        }
         // Saved first: what runs answers from the saved mode, so the selector
         // must not show another.
         if let Some(open) = &self.open
@@ -1794,7 +1807,11 @@ impl Workspace {
     pub(super) fn set_interaction_mode(&mut self, mode: InteractionMode, cx: &mut Context<Self>) {
         self.interaction_mode = mode;
         // The reply in progress moves with the switch, see `push_mode_to_live`.
-        if let Some(open) = self.open.as_ref().filter(|open| open.running.is_some())
+        let holding = self.holding_send();
+        if let Some(open) = self
+            .open
+            .as_ref()
+            .filter(|open| !holding && open.running.is_some())
             && let Err(error) = self
                 .engine
                 .record_chat_interaction(&open.thread.id, mode, true)
@@ -1802,7 +1819,7 @@ impl Workspace {
             self.fail("Couldn't save the chat's mode", error);
         }
         if mode != InteractionMode::Plan
-            && !self.holding_send()
+            && !holding
             && let Some(key) = self.open.as_ref().and_then(|o| o.running.clone())
         {
             self.drop_held_command(&key, plan_hold::TURNED_OFF, cx);

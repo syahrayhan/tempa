@@ -162,7 +162,8 @@ impl Workspace {
     }
 
     pub(super) fn restore_composer_draft(&self, id: &ThreadId, items: &[Item]) -> ComposerDraft {
-        if !self.settings.recover_composer_drafts {
+        // A message on its way is still on disk: showing it could send it twice.
+        if !self.settings.recover_composer_drafts || self.sending_draft.contains(id) {
             return ComposerDraft::default();
         }
         let saved = match self.engine.store().saved_composer_draft(id) {

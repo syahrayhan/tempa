@@ -42,9 +42,10 @@ pub(super) fn rebase_attachments(draft: &mut ComposerDraft, from: &Path, to: &Pa
 impl Workspace {
     /// Whether the open chat can send to several models: new, and in a Git project.
     pub(super) fn offers_several_models(&self) -> bool {
-        self.open.as_ref().is_some_and(|open| {
-            open.items.is_empty() && open.running.is_none() && open.repository == Some(true)
-        })
+        !self.holding_send()
+            && self.open.as_ref().is_some_and(|open| {
+                open.items.is_empty() && open.running.is_none() && open.repository == Some(true)
+            })
     }
 
     /// The models the open chat sends to, when more than one.
@@ -74,6 +75,10 @@ impl Workspace {
 
     /// Shift-click on a model: adds it to the set, or takes it out.
     pub(super) fn toggle_model_pick(&mut self, pick: ModelPick, cx: &mut Context<Self>) {
+        // The sent chat takes no picks, see `holding_send`.
+        if self.holding_send() {
+            return;
+        }
         let Some(thread) = self.open.as_ref().map(|open| open.thread.id.clone()) else {
             return;
         };
