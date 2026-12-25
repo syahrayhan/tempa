@@ -8,6 +8,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- Usage: count only, or leave out, chosen models.
+- Settings: add an HTTP usage source or a CLIProxyAPI hub.
+- Usage limits: see banked Codex and Claude reset credits and use one.
 - Speed, Ultracode, backend and Kiro reasoning options show in the model picker.
 - Antigravity accounts can sign in with Google, Gemini Enterprise, a Gemini API key or Agent Platform.
 - Claude Code asks for a subscription or Console sign-in.
@@ -184,6 +187,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `/side`, "Ask in side chat" for text selected in a reply, "Add to chat" on a side chat answer, and "Fork from this response".
 
 ### Changed
+- Usage: shortening history retention asks before deleting.
 - "Auto-compact window" is now "Auto-compact after".
 - A message waits or comes back, with the reason, when the chosen backend is gone, plan mode is refused, or the agent refuses or does not answer a model or option change.
 - A backend, model or option you pick while a chat is starting or its worktree is made applies to that message.
