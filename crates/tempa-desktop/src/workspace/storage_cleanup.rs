@@ -165,6 +165,12 @@ impl Workspace {
             .chain(self.split.iter().map(|split| split.thread.id.clone()))
             .chain(self.queue.iter().map(|item| item.thread_id.clone()))
             .chain(self.resumes.keys().cloned())
+            .chain(
+                self.checks
+                    .iter()
+                    .filter(|(_, check)| matches!(check, super::checks::CheckView::Running))
+                    .map(|(id, _)| id.clone()),
+            )
             .chain(self.ci_waiting.iter().cloned())
             .filter_map(|id| self.engine.workdir_of(&id).ok());
         let current = self.open.is_some().then(|| self.current_draft(cx));
@@ -218,6 +224,7 @@ mod tests {
         };
         let (shown, waiting) = (chat("Shown"), chat("Waiting"));
         let checked = chat("Checked");
+        let checked_id = checked.id.clone();
         cx.update(|app| {
             gpui_kit::init(app);
             super::super::init(app);
@@ -248,6 +255,14 @@ mod tests {
                 assert!(in_use.contains(&PathBuf::from(waiting.worktree_path.clone().unwrap())));
                 assert!(in_use.contains(&PathBuf::from("/shots/device-1.png")));
 
+                // So is the folder of a running check.
+                let checked = PathBuf::from(checked.worktree_path.clone().unwrap());
+                assert!(!in_use.contains(&checked));
+                owner
+                    .checks
+                    .insert(checked_id.clone(), super::checks::CheckView::Running);
+                assert!(owner.folders_in_use(cx).contains(&checked));
+
                 // A removal holds the folder: no terminal and no turn starts.
                 let claim = owner.engine.claim_removal(std::slice::from_ref(&folder));
                 owner.add_terminal_tab(window, cx);
@@ -258,6 +273,11 @@ mod tests {
                 owner.send(window, cx);
                 assert_eq!(owner.composer.read(cx).value(), "hello");
                 assert!(owner.preparing.is_empty());
+                // Nor a check or a side question.
+                owner.run_check_again(cx);
+                assert!(!owner.checks.contains_key(&shown.id));
+                assert!(!owner.ask_side_question("why?".into(), cx));
+                assert!(owner.side_chats.is_empty());
                 drop(claim);
                 owner
                     .composer

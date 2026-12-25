@@ -240,6 +240,7 @@ impl Engine {
             }
         }
         let workdir = self.workdir(&thread)?;
+        let _use = self.use_folder(&workdir)?;
         Ok(Some(run_check_script(
             &check,
             &workdir,

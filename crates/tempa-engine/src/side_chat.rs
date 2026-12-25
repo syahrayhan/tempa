@@ -52,6 +52,7 @@ impl Engine {
         choice: &AgentChoice,
         workdir: &Path,
     ) -> Result<(AgentConnection, Receiver<AgentEvent>)> {
+        let _use = self.use_folder(workdir)?;
         let options = ClientOptions {
             allow_fs_write: false,
             ..ClientOptions::default()

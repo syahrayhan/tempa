@@ -82,3 +82,58 @@ fn a_locked_worktree_keeps_its_linked_ones_too() {
     assert_eq!((report.removed, report.kept, report.failed), (0, 1, 0));
     assert_eq!(report.entries[0].reason, "Git has it locked.");
 }
+
+#[test]
+fn a_running_check_keeps_its_folder() {
+    let fx = Fixture::new();
+    let (thread, dir) = worktree(&fx, "Checked");
+    let started = fx.data_dir.join("check-started");
+    std::fs::write(
+        fx.project_dir.join("tempa.json"),
+        format!(
+            r#"{{"scripts":{{"check":"touch '{}' && sleep 3"}}}}"#,
+            started.display()
+        ),
+    )
+    .unwrap();
+    let scripts = fx.engine.worktree_scripts(&thread).unwrap();
+    fx.engine
+        .trust_project_scripts(&thread.project_id, &scripts.fingerprint)
+        .unwrap();
+    rules(&fx, inactive());
+    let engine = fx.engine.clone();
+    let id = thread.id.clone();
+    let check = std::thread::spawn(move || engine.check_after_turn(&id, true).unwrap());
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while !started.exists() {
+        assert!(Instant::now() < deadline, "the check starts");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+
+    let report = sweep(&fx);
+    assert!(dir.is_dir(), "{report:?}");
+    assert!(fx.engine.claim_removal(std::slice::from_ref(&dir)).is_none());
+    check.join().unwrap();
+    assert!(fx.engine.claim_removal(std::slice::from_ref(&dir)).is_some());
+}
+
+#[test]
+fn no_git_step_starts_in_a_folder_being_removed() {
+    let fx = Fixture::new();
+    let (thread, dir) = worktree(&fx, "Held");
+    let claim = fx
+        .engine
+        .claim_removal(std::slice::from_ref(&dir))
+        .unwrap();
+    for refused in [
+        fx.engine.create_branch(&thread.id, "other", None).err(),
+        fx.engine.commit_all(&thread.id, "message").err(),
+        fx.engine.push_branch(&thread.id).err(),
+        fx.engine.update_from_base(&thread.id).err(),
+    ] {
+        let error = refused.expect("refused").to_string();
+        assert!(error.contains("cleaning up"), "{error}");
+    }
+    drop(claim);
+    fx.engine.create_branch(&thread.id, "other", None).unwrap();
+}

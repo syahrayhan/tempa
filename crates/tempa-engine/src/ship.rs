@@ -367,6 +367,7 @@ impl Engine {
     /// `gh`); call it off the UI thread, and only while no turn runs on the
     /// chat, so Tempa never commits half of the agent's work.
     pub fn ship_step(&self, thread_id: &ThreadId) -> Result<ShipStep> {
+        let _use = self.use_thread_folder(thread_id)?;
         let mut record = self.ship_record(thread_id)?;
         if !record.active {
             return Ok(ShipStep::Off);

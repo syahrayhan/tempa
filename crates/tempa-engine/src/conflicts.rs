@@ -97,6 +97,7 @@ impl Engine {
     /// feature branch, with no uncommitted changes to tracked files; call it
     /// while no turn runs. Blocking (runs `git`, and `gh` to find the base).
     pub fn update_from_base(&self, thread_id: &ThreadId) -> Result<BaseUpdate> {
+        let _use = self.use_thread_folder(thread_id)?;
         let thread = self.thread_of(thread_id)?;
         if thread.worktree_path.is_none() {
             return Err(Error::Invalid(

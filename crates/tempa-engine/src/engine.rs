@@ -44,8 +44,8 @@ pub(crate) struct Inner {
     pub(crate) builtin_mcp: Mutex<Option<tempa_acp::McpServerSpec>>,
     /// Made on first use: helper processes must not touch the device hub.
     pub(crate) devices: OnceLock<Arc<crate::Devices>>,
-    /// Folders a cleanup is removing right now.
-    pub(crate) removing: Mutex<HashSet<PathBuf>>,
+    /// Folders a cleanup removes or a step works in right now.
+    pub(crate) folders: Mutex<crate::cleanup::Folders>,
     /// Throwaway homes `agy` reads its limits in.
     pub(crate) agy: crate::provider_usage::AgyHomes,
 }
@@ -305,7 +305,7 @@ impl Engine {
                 secrets,
                 builtin_mcp: Mutex::new(None),
                 devices: OnceLock::new(),
-                removing: Mutex::default(),
+                folders: Mutex::default(),
                 agy: crate::provider_usage::AgyHomes::new(data_dir.join("agy-temp")),
             }),
         }
@@ -855,6 +855,7 @@ impl Engine {
     /// Checks out `branch` in the thread's work directory and updates the
     /// thread's stored branch name.
     pub fn checkout_branch(&self, thread_id: &tempa_core::ThreadId, branch: &str) -> Result<()> {
+        let _use = self.use_thread_folder(thread_id)?;
         let dir = self.workdir_of(thread_id)?;
         tempa_git::checkout_branch(&dir, branch)?;
         let mut thread = self.thread_of(thread_id)?;
@@ -871,6 +872,7 @@ impl Engine {
         name: &str,
         start_point: Option<&str>,
     ) -> Result<()> {
+        let _use = self.use_thread_folder(thread_id)?;
         let dir = self.workdir_of(thread_id)?;
         tempa_git::create_branch(&dir, name, start_point)?;
         let mut thread = self.thread_of(thread_id)?;
@@ -882,6 +884,7 @@ impl Engine {
 
     /// Stages and commits all working-tree changes with `message`.
     pub fn commit_all(&self, thread_id: &tempa_core::ThreadId, message: &str) -> Result<String> {
+        let _use = self.use_thread_folder(thread_id)?;
         let dir = self.workdir_of(thread_id)?;
         refuse_protected_branch(&dir)?;
         Ok(tempa_git::commit_all(&dir, message)?)
@@ -889,6 +892,7 @@ impl Engine {
 
     /// Pushes the current branch to its remote (never force-pushes).
     pub fn push_branch(&self, thread_id: &tempa_core::ThreadId) -> Result<String> {
+        let _use = self.use_thread_folder(thread_id)?;
         let dir = self.workdir_of(thread_id)?;
         Ok(tempa_git::push_branch(&dir)?)
     }
@@ -904,6 +908,7 @@ impl Engine {
         commit: Option<&str>,
         pr: Option<&str>,
     ) -> Result<Option<String>> {
+        let _use = self.use_thread_folder(thread_id)?;
         let dir = self.workdir_of(thread_id)?;
         if tempa_git::is_protected_branch(branch) {
             return Err(Error::Invalid(format!(
@@ -953,27 +958,32 @@ impl Engine {
         body: &str,
         draft: bool,
     ) -> Result<String> {
+        let _use = self.use_thread_folder(thread_id)?;
         let dir = self.workdir_of(thread_id)?;
         Ok(tempa_git::create_pr(&dir, title, body, draft)?)
     }
 
     /// Stages one file in the thread's work directory.
     pub fn stage_file(&self, thread_id: &tempa_core::ThreadId, path: &str) -> Result<()> {
+        let _use = self.use_thread_folder(thread_id)?;
         Ok(tempa_git::stage_file(&self.workdir_of(thread_id)?, path)?)
     }
 
     /// Removes one file from the index, keeping its work tree content.
     pub fn unstage_file(&self, thread_id: &tempa_core::ThreadId, path: &str) -> Result<()> {
+        let _use = self.use_thread_folder(thread_id)?;
         Ok(tempa_git::unstage_file(&self.workdir_of(thread_id)?, path)?)
     }
 
     /// Throws away the work tree changes of one file. This cannot be undone.
     pub fn discard_file(&self, thread_id: &tempa_core::ThreadId, path: &str) -> Result<()> {
+        let _use = self.use_thread_folder(thread_id)?;
         Ok(tempa_git::discard_file(&self.workdir_of(thread_id)?, path)?)
     }
 
     /// Commits only what is staged and returns the new commit's SHA.
     pub fn commit_staged(&self, thread_id: &tempa_core::ThreadId, message: &str) -> Result<String> {
+        let _use = self.use_thread_folder(thread_id)?;
         let dir = self.workdir_of(thread_id)?;
         refuse_protected_branch(&dir)?;
         Ok(tempa_git::commit_staged(&dir, message)?)

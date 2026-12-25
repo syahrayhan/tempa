@@ -164,6 +164,39 @@ pub enum LocalCommits {
     Lost { count: usize, head: String },
 }
 
+/// Who has which folder: a cleanup that removes it, or a step working in it.
+/// One lock for both, so that neither starts under the other.
+#[derive(Debug, Default)]
+pub(crate) struct Folders {
+    removing: HashSet<PathBuf>,
+    used: HashMap<PathBuf, usize>,
+}
+
+impl Folders {
+    fn used_below(&self, dir: &Path) -> bool {
+        self.used.keys().any(|used| used.starts_with(dir))
+    }
+}
+
+/// A folder something works in: no cleanup removes it until this is dropped.
+#[derive(Debug)]
+pub struct FolderUse {
+    engine: Engine,
+    dir: PathBuf,
+}
+
+impl Drop for FolderUse {
+    fn drop(&mut self) {
+        let mut folders = self.engine.folders();
+        if let Some(count) = folders.used.get_mut(&self.dir) {
+            *count -= 1;
+            if *count == 0 {
+                folders.used.remove(&self.dir);
+            }
+        }
+    }
+}
+
 /// Holds folders while a cleanup removes them; see [`Engine::being_removed`].
 #[derive(Debug)]
 pub struct RemovalClaim {
@@ -173,9 +206,9 @@ pub struct RemovalClaim {
 
 impl Drop for RemovalClaim {
     fn drop(&mut self) {
-        let mut held = self.engine.removing();
+        let mut folders = self.engine.folders();
         for dir in &self.dirs {
-            held.remove(dir);
+            folders.removing.remove(dir);
         }
     }
 }
@@ -210,22 +243,26 @@ impl Engine {
             .and_then(|json| serde_json::from_str(&json).ok()))
     }
 
-    fn removing(&self) -> MutexGuard<'_, HashSet<PathBuf>> {
+    fn folders(&self) -> MutexGuard<'_, Folders> {
         self.inner
-            .removing
+            .folders
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Takes `dirs` for a removal; `None` when one is already taken.
+    /// Takes `dirs` for a removal; `None` when one is already taken or a step
+    /// works in one.
     pub fn claim_removal(&self, dirs: &[PathBuf]) -> Option<RemovalClaim> {
         let dirs: Vec<PathBuf> = dirs.iter().map(|dir| canonical(dir)).collect();
-        let mut held = self.removing();
-        if dirs.iter().any(|dir| held.contains(dir)) {
+        let mut folders = self.folders();
+        if dirs
+            .iter()
+            .any(|dir| folders.removing.contains(dir) || folders.used_below(dir))
+        {
             return None;
         }
-        held.extend(dirs.iter().cloned());
-        drop(held);
+        folders.removing.extend(dirs.iter().cloned());
+        drop(folders);
         Some(RemovalClaim {
             engine: self.clone(),
             dirs,
@@ -235,11 +272,38 @@ impl Engine {
     /// Whether a cleanup is removing the folder `dir` is in. No agent or
     /// terminal may start there meanwhile.
     pub fn being_removed(&self, dir: &Path) -> bool {
-        let held = self.removing();
-        !held.is_empty() && {
+        let folders = self.folders();
+        !folders.removing.is_empty() && {
             let dir = canonical(dir);
-            held.iter().any(|taken| dir.starts_with(taken))
+            folders.removing.iter().any(|taken| dir.starts_with(taken))
         }
+    }
+
+    /// Holds `dir` for a step that works in it: a script, an agent or git. No
+    /// cleanup removes it meanwhile. A terminal or a turn that stays is named
+    /// in the cleanup's `in_use` instead, after asking [`Self::being_removed`].
+    ///
+    /// # Errors
+    /// When a cleanup is removing it.
+    pub fn use_folder(&self, dir: &Path) -> Result<FolderUse> {
+        let dir = canonical(dir);
+        let mut folders = self.folders();
+        if folders.removing.iter().any(|taken| dir.starts_with(taken)) {
+            return Err(Error::Invalid(
+                "Tempa is cleaning up this folder. Try again in a moment.".into(),
+            ));
+        }
+        *folders.used.entry(dir.clone()).or_default() += 1;
+        drop(folders);
+        Ok(FolderUse {
+            engine: self.clone(),
+            dir,
+        })
+    }
+
+    /// [`Self::use_folder`] for the folder `thread_id` works in.
+    pub(crate) fn use_thread_folder(&self, thread_id: &ThreadId) -> Result<FolderUse> {
+        self.use_folder(&self.workdir_of(thread_id)?)
     }
 
     /// Applies the cleanup rules at time `now`. `in_use` are folders and files
@@ -539,6 +603,9 @@ impl Engine {
             .any(|dir| in_use.iter().any(|path| path.starts_with(dir)))
         {
             return Err("An agent, a terminal or the open chat is using it.".to_owned());
+        }
+        if dirs.iter().any(|dir| self.folders().used_below(dir)) {
+            return Err("Another step is running in it.".to_owned());
         }
         if dirs.iter().any(|dir| {
             facts
