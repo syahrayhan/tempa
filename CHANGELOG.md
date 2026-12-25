@@ -180,6 +180,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `/side`, "Ask in side chat" for text selected in a reply, "Add to chat" on a side chat answer, and "Fork from this response".
 
 ### Changed
+- The sidebar, the chat header and icon buttons have T3 Code's sizes, spacing and colours.
 - The window reopens where you left it.
 - Project scripts you allowed before are asked about once more: an approval now holds their whole text.
 - Git results and dialogs name the repository in a multi-repo project.
@@ -236,6 +237,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - CI runs `cargo clippy` and `cargo test` with `--locked`.
 
 ### Fixed
+- A double click on the chat title renames it.
 - An edit of a Linear or Jira issue whose answer was lost counts as saved when it was.
 - Cancelling a new connection to Linear or Jira keeps the key that was there before.
 - Label filters on GitHub handle quotes and commas.
