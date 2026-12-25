@@ -75,6 +75,7 @@ mod processes;
 mod project_defaults;
 mod project_meta;
 mod projects;
+mod provider_auto_update;
 mod provider_instance;
 mod provider_usage;
 mod recent_threads;
@@ -182,7 +183,7 @@ pub use permission_rules::{
 pub use preview::{
     default_preview_url, expand_vars, find_local_url, local_endpoint, normalize_address, same_page,
 };
-pub use processes::{Process, ProcessOwner, child_processes, stop_process};
+pub use processes::ProcessOwner;
 pub use project_defaults::{ProjectChatDefault, ProjectDefaults, ProjectShell};
 pub use project_meta::{ProjectIcon, ProjectMeta};
 pub use projects::{NewProject, default_clone_destination, expand_home, project_folder_name};
@@ -210,8 +211,9 @@ pub use settings::{
     AppSettings, BrowserAppearance, BrowserLinkTarget, BrowserSearchEngine, CustomProviderConfig,
     CustomThemeColors, DiffColors, DiffLayout, DiffView, DiffViewScope, FileViewSettings,
     InteractionMode, McpServerConfig, PowerProfile, ProjectOrder, ProviderOverride, QuitShortcut,
-    RuntimeMode, SendShortcut, SettleMark, StreamingMode, WORKFLOW_ARGS, WorkflowConfig,
-    is_settled, match_workflow, merge_settings, normalize_trigger, workflows_matching,
+    RuntimeMode, SendShortcut, SettleMark, StreamingMode, UpdateTrack, WORKFLOW_ARGS,
+    WorkflowConfig, is_settled, match_workflow, merge_settings, normalize_trigger,
+    workflows_matching,
 };
 pub use ship::{
     MAX_CONFLICT_ROUNDS, MAX_FEEDBACK_ROUNDS, MAX_SHIP_FIXES, ShipState, ShipStep, waits_on_checks,
@@ -232,6 +234,7 @@ pub use spec::{
     spec_task_prompt,
 };
 pub use spotlight::Spotlight;
+pub use tempa_acp::processes::{Process, child_processes, stop_process};
 pub use tempa_store::{SavedComposerDraft, SearchHit};
 pub use text_generation::{
     BranchNaming, FALLBACK_TIMEOUT, GeneratorKind, TextGenerationSettings, TextGenerator,
