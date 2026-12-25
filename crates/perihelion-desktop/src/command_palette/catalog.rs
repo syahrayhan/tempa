@@ -311,6 +311,15 @@ fn actions(engine: &Engine, context: &PaletteContext, current: Option<&Project>)
         );
         if !context.busy {
             add(
+                "Restart agent session",
+                IconName::Redo,
+                emit(PaletteEvent::RestartAgentSession),
+                None,
+                &[
+                    "restart", "reset", "reload", "agent", "session", "skills", "plugins", "mcp",
+                ],
+            );
+            add(
                 "Move to project…",
                 IconName::Folder,
                 Run::Open(List::MoveTo),

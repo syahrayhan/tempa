@@ -822,6 +822,7 @@ mod push_hooks;
 mod queue;
 mod read_aloud;
 mod recent_threads;
+mod restart_session;
 pub(crate) use recent_threads::{RecentThreadNext, RecentThreadPrevious};
 mod cleanup_preview;
 mod key_actions;
