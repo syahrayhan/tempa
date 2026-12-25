@@ -291,6 +291,11 @@ impl Workspace {
         }
         let files: Vec<PathBuf> = stashed.files.iter().map(|file| file.path.clone()).collect();
         let draft = merged(self.current_draft(cx), restored, &files, &open.workdir);
+        // Past a limit, it stays in the stash until there is room.
+        if let Some(why) = composer_limits::over_limit(&draft.files, &open.workdir) {
+            self.notice = Some(why.into());
+            return;
+        }
         self.recalled_prompt = None;
         self.apply_composer_draft(draft, true, window, cx);
         self.drop_stash(&stashed.id, cx);

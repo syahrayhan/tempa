@@ -723,6 +723,7 @@ mod close_guard;
 mod code_block;
 mod compare;
 mod composer_attachments;
+mod composer_limits;
 mod composer_paste;
 mod conflicts;
 mod cross_review;

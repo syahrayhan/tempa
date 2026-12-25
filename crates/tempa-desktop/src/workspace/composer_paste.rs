@@ -22,13 +22,20 @@ fn length(text: &str) -> usize {
 
 /// How long the message `draft` would send is, its quote included.
 fn message_length(draft: &ComposerDraft) -> usize {
-    let quote = draft.reply.as_ref().map_or(0, |r| length(&r.source.excerpt));
+    let quote = draft
+        .reply
+        .as_ref()
+        .map_or(0, |r| length(&r.source.excerpt));
     length(draft.prompt().trim()) + quote
 }
 
 fn too_long_message(length: usize) -> Option<String> {
     let excess = length.checked_sub(MESSAGE_LIMIT).filter(|n| *n > 0)?;
-    let characters = if excess == 1 { "character" } else { "characters" };
+    let characters = if excess == 1 {
+        "character"
+    } else {
+        "characters"
+    };
     Some(format!(
         "Prompt is {excess} {characters} over the 120,000-character limit. Shorten or split it \
          before sending."
@@ -38,15 +45,21 @@ fn too_long_message(length: usize) -> Option<String> {
 /// Whether pasting `pasted` over `selected` units of a message of `typed` units
 /// makes it an attachment.
 fn attaches(pasted: &str, typed: usize, selected: usize) -> bool {
-    pasted.len() >= LARGE_PASTE
-        || typed.saturating_sub(selected) + length(pasted) > MESSAGE_LIMIT
+    pasted.len() >= LARGE_PASTE || typed.saturating_sub(selected) + length(pasted) > MESSAGE_LIMIT
 }
 
 /// `pasted-text.txt`, or the next number that no attached file has.
 fn pasted_text_name(taken: &[String]) -> String {
     let taken: Vec<String> = taken
         .iter()
-        .filter_map(|file| Some(std::path::Path::new(file).file_name()?.to_string_lossy().to_lowercase()))
+        .filter_map(|file| {
+            Some(
+                std::path::Path::new(file)
+                    .file_name()?
+                    .to_string_lossy()
+                    .to_lowercase(),
+            )
+        })
         .collect();
     std::iter::once("pasted-text.txt".to_owned())
         .chain((2..).map(|n| format!("pasted-text-{n}.txt")))
@@ -161,34 +174,6 @@ impl Workspace {
         }
     }
 
-    /// Adds `paths` to the draft of `thread`, on screen or not.
-    pub(super) fn attach_to_draft(
-        &mut self,
-        thread: &ThreadId,
-        paths: &[PathBuf],
-        workdir: &std::path::Path,
-        pasted: bool,
-        cx: &mut Context<Self>,
-    ) {
-        let (files, origins) = if self.open.as_ref().is_some_and(|o| &o.thread.id == thread) {
-            (&mut self.attached_files, &mut self.attachment_origins)
-        } else if self
-            .engine
-            .store()
-            .get_thread(thread)
-            .is_ok_and(|found| found.is_some())
-        {
-            let draft = self.drafts.entry(thread.clone()).or_default();
-            (&mut draft.files, &mut draft.attachment_origins)
-        } else {
-            return;
-        };
-        for path in paths {
-            composer_attachments::add_attachment(files, origins, path, workdir, pasted);
-        }
-        cx.notify();
-    }
-
     /// Mod+Shift+V: the clipboard goes into the message however large it is.
     pub(super) fn paste_inline(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) else {
@@ -259,7 +244,12 @@ mod tests {
             assert_eq!(std::fs::read_to_string(file).unwrap().len(), LARGE_PASTE);
         });
         paste(format!("{main}-shift-v"), cx);
-        cx.update(|app| assert_eq!(owner.read(app).composer.read(app).value().len(), LARGE_PASTE));
+        cx.update(|app| {
+            assert_eq!(
+                owner.read(app).composer.read(app).value().len(),
+                LARGE_PASTE
+            )
+        });
 
         cx.update_window(window, |_, w, app| {
             owner.update(app, |view, cx| {

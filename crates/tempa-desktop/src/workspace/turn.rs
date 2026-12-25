@@ -127,6 +127,7 @@ impl Workspace {
             || !self.check_reply_draft(&draft, cx)
             || self.still_attaching(cx)
             || self.refuses_long_message(&draft, cx)
+            || self.refuses_attachments(&draft.files, cx)
         {
             return false;
         }
@@ -2104,7 +2105,8 @@ impl Workspace {
         let origin = open.thread.id.clone();
         let paths = cx.prompt_for_paths(PathPromptOptions {
             files: true,
-            directories: false,
+            // Elsewhere a folder chooser can't also pick files.
+            directories: cfg!(target_os = "macos"),
             multiple: true,
             prompt: Some("Attach".into()),
         });
@@ -2112,29 +2114,9 @@ impl Workspace {
             let Ok(Ok(Some(paths))) = paths.await else {
                 return;
             };
+            // A picker can finish after switching chats or deleting its origin.
             let _ = this.update(cx, |this, cx| {
-                // A picker can finish after switching chats or deleting its origin.
-                let (files, origins) = if this
-                    .open
-                    .as_ref()
-                    .is_some_and(|open| open.thread.id == origin)
-                {
-                    (&mut this.attached_files, &mut this.attachment_origins)
-                } else if this
-                    .engine
-                    .store()
-                    .get_thread(&origin)
-                    .is_ok_and(|t| t.is_some())
-                {
-                    let draft = this.drafts.entry(origin).or_default();
-                    (&mut draft.files, &mut draft.attachment_origins)
-                } else {
-                    return;
-                };
-                for path in paths {
-                    composer_attachments::add_attachment(files, origins, &path, &workdir, false);
-                }
-                cx.notify();
+                this.attach_to_draft(&origin, &paths, &workdir, false, cx)
             });
         })
         .detach();

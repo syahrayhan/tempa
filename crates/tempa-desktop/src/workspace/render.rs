@@ -827,19 +827,9 @@ impl Workspace {
             .size_full()
             .min_h_0()
             .on_drop(cx.listener(|this, paths: &gpui_kit::ExternalPaths, _, cx| {
-                let Some(workdir) = this.open.as_ref().map(|open| open.workdir.clone()) else {
-                    return;
-                };
-                for path in paths.paths() {
-                    composer_attachments::add_attachment(
-                        &mut this.attached_files,
-                        &mut this.attachment_origins,
-                        path,
-                        &workdir,
-                        false,
-                    );
-                }
-                cx.notify();
+                let Some(open) = &this.open else { return };
+                let (thread, workdir) = (open.thread.id.clone(), open.workdir.clone());
+                this.attach_to_draft(&thread, paths.paths(), &workdir, false, cx);
             }))
             .children(child_threads)
             .children(self.render_thread_find(open, cx))
