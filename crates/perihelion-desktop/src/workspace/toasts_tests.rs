@@ -468,3 +468,22 @@ fn a_toast_goes_with_the_screen_that_said_it(cx: &mut TestAppContext) {
     t.pass(cx, SECOND);
     assert_eq!(t.mounted(cx), 0);
 }
+
+#[gpui_kit::test]
+fn an_emptied_stack_forgets_the_pointer(cx: &mut TestAppContext) {
+    let t = Fixture::new(cx);
+    t.say(cx, Some("First"));
+    t.pass(cx, SECOND);
+    let id = t.with(cx, |view, _, _| view.toasts.next);
+    t.draw(cx, |window, app| {
+        window.hover(SharedString::from(format!("toast-{id}")), app);
+        window.render_frame(app);
+        window.click(SharedString::from(format!("toast-close-{id}")), app)
+    });
+    t.pass(cx, SECOND);
+    assert_eq!(t.mounted(cx), 0);
+    // The pointer has not moved since, and the next toast is not under it yet.
+    t.say(cx, Some("Second"));
+    t.pass(cx, SECOND * 7);
+    assert!(t.toasts(cx).is_empty());
+}

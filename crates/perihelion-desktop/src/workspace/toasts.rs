@@ -514,18 +514,22 @@ impl Workspace {
         }
         changed |= self.toasts.manager.advance(now, false).changed;
 
-        // The time stands still while the toasts are looked at, and while they
-        // can't be: behind a dialog, or in a window that is not the active one.
-        let paused = self.toasts.stack.is_expanded()
-            || self.toasts.drag.is_some()
-            || !window.is_window_active()
-            || window.has_active_dialog(cx);
         let shown: Vec<u64> = self
             .toasts
             .shown(&on_screen)
             .iter()
             .map(|(id, ..)| *id)
             .collect();
+        // With nothing to draw, the kit never hears the pointer leave.
+        if shown.is_empty() {
+            self.toasts.stack = ToastStackState::default();
+        }
+        // The time stands still while the toasts are looked at, and while they
+        // can't be: behind a dialog, or in a window that is not the active one.
+        let paused = self.toasts.stack.is_expanded()
+            || self.toasts.drag.is_some()
+            || !window.is_window_active()
+            || window.has_active_dialog(cx);
         let mut next: Option<Instant> = None;
         let mut due = |at: Instant| next = Some(next.map_or(at, |next| next.min(at)));
         for (id, toast, status) in self.toasts.manager.iter() {
