@@ -535,6 +535,9 @@ impl Workspace {
                             Default::default()
                         };
                     engine.offer_forge_tools(&mut mcp.servers, &planned);
+                    if needs_connection || plan.needs_new_native_session || !native_alive {
+                        engine.offer_browser_tools(&mut mcp, &planned);
+                    }
                     engine.name_caller_chat(&mut mcp.servers, &planned);
                     // Set when this turn opens or restores a session.
                     let own_server = (needs_connection
@@ -591,6 +594,7 @@ impl Workspace {
                         } else if let Some(live) = this.live.get_mut(&key) {
                             if let Some(own) = own_server {
                                 live.mcp.own_server = own;
+                                live.mcp.bridge = mcp.bridge;
                             }
                             if let Some(bound) = bound_quota
                                 && this.quota_profile_revision == quota_revision
@@ -1458,6 +1462,9 @@ impl Workspace {
         let Some(key) = self.open.as_ref().and_then(|open| open.running.clone()) else {
             return;
         };
+        if let Some(open) = &self.open {
+            self.engine.stop_browser_requests(&open.thread.id);
+        }
         // Nothing was sent yet, so there is nothing to cancel.
         self.drop_held_command(&key, plan_hold::STOPPED, cx);
         self.withdraw_prompt(&key, None, cx);

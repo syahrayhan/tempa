@@ -53,7 +53,7 @@ impl BrowserView {
     /// larger than the pane.
     pub(super) fn page_zoom(&self) -> f64 {
         let zoom = f32::from(self.zoom) / 100.;
-        match self.viewport.size() {
+        match self.layout_size() {
             Some(device) => f64::from(fit_viewport(self.available(), device, zoom).2),
             None => f64::from(zoom),
         }
@@ -86,7 +86,7 @@ impl BrowserView {
         .absolute()
         .size_full();
         let frame = div().child(page);
-        let frame = match self.viewport.size() {
+        let frame = match self.layout_size() {
             Some(device) => {
                 let zoom = f32::from(self.zoom) / 100.;
                 let (width, height, _) = fit_viewport(self.available(), device, zoom);
@@ -100,7 +100,7 @@ impl BrowserView {
             .flex()
             .items_center()
             .justify_center()
-            .when(self.viewport.size().is_some(), |this| {
+            .when(self.layout_size().is_some(), |this| {
                 this.bg(cx.theme().muted)
             })
             .child(measure)
