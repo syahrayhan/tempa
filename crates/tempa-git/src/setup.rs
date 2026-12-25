@@ -58,7 +58,7 @@ impl Repo {
             base_ref.unwrap_or("HEAD")
         };
         // A sparse checkout writes little, and its files are git's to choose.
-        let fast = how.fast && how.sparse.is_none() && can_clone(self.root())?;
+        let fast = how.fast && how.sparse.is_none() && can_clone(self.root(), rev)?;
         if how.sparse.is_none() && !fast {
             return self.create_worktree(dir, branch, base_ref);
         }
@@ -92,10 +92,11 @@ fn sparse_checkout(dir: &Path, patterns: &str) -> Result<()> {
     Ok(())
 }
 
-/// Whether the main checkout's files are byte for byte what a checkout writes
-/// and skipping git's writing of them changes nothing else.
-fn can_clone(root: &Path) -> Result<bool> {
-    if !cfg!(target_os = "macos") {
+/// Whether a file the main checkout has unchanged holds byte for byte what a
+/// checkout of `rev` writes, and skipping git's writing of it changes nothing
+/// else. In doubt: no.
+fn can_clone(root: &Path, rev: &str) -> Result<bool> {
+    if !cfg!(target_os = "macos") || rev.starts_with('-') {
         return Ok(false);
     }
     let config = |key: &str| -> Result<String> {
@@ -105,7 +106,10 @@ fn can_clone(root: &Path) -> Result<bool> {
             .text()
             .to_lowercase())
     };
-    if config("core.autocrlf")? == "true" || config("core.eol")? == "crlf" {
+    // Both let a file on disk differ from what is stored while git calls it
+    // unchanged.
+    if !matches!(config("core.autocrlf")?.as_str(), "" | "false") || !config("core.eol")?.is_empty()
+    {
         return Ok(false);
     }
     // A checkout runs this hook; one that writes no files would not.
@@ -115,31 +119,58 @@ fn can_clone(root: &Path) -> Result<bool> {
     if root.join(hook).exists() {
         return Ok(false);
     }
-    let files = Git::new(root, ["ls-files", "-z"]).run()?.stdout;
+    let files = Git::new(root, ["ls-tree", "-r", "-z", "--name-only", rev])
+        .run()?
+        .stdout;
     if files.is_empty() {
         return Ok(false);
     }
-    // Attributes that make a checkout write something else than is stored.
+    // Attributes that make a checkout write something else than is stored, as
+    // `rev` has them: the main checkout may be on another commit. The user's and
+    // the repository's own attribute files count too.
+    let source = format!("--source={rev}");
     let attrs = Git::new(
         root,
         [
             "check-attr",
+            &source,
             "--stdin",
             "-z",
             "filter",
+            "text",
+            "crlf",
             "eol",
             "ident",
             "working-tree-encoding",
         ],
     )
     .stdin(files)
-    .run()?
-    .stdout;
+    .run();
+    // A git too old for `--source` cannot tell.
+    let Ok(attrs) = attrs else {
+        return Ok(false);
+    };
     Ok(attrs
+        .stdout
         .split(|byte| *byte == 0)
         .skip(2)
         .step_by(3)
         .all(|value| matches!(value, b"unspecified" | b"unset" | b"")))
+}
+
+/// The permissions git gives a new file with `bits` here: the umask applies.
+#[cfg(unix)]
+fn created_mode(dir: &Path) -> Result<u32> {
+    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+    let probe = dir.join(".tempa-umask");
+    let file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o777)
+        .open(&probe)?;
+    let mode = file.metadata()?.permissions().mode() & 0o777;
+    std::fs::remove_file(&probe)?;
+    Ok(mode)
 }
 
 /// Fills the empty worktree at `dir`: files the main checkout has unchanged are
@@ -169,6 +200,8 @@ fn clone_checkout(root: &Path, dir: &Path) -> Result<()> {
         })
         .collect();
     let root = root.canonicalize()?;
+    #[cfg(unix)]
+    let allowed = created_mode(dir)?;
     for entry in list(&root, &["ls-files", "-s", "-z"])? {
         let Some((info, path)) = entry.split_once('\t') else {
             continue;
@@ -191,7 +224,20 @@ fn clone_checkout(root: &Path, dir: &Path) -> Result<()> {
             std::fs::create_dir_all(parent)?;
         }
         // `clonefile` on APFS. A file that fails is written by git below.
-        let _ = std::fs::copy(&source, &target);
+        if std::fs::copy(&source, &target).is_err() {
+            continue;
+        }
+        // The copy has the source's permissions; a checkout would not.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let bits = if mode == "100755" { 0o777 } else { 0o666 };
+            let permissions = std::fs::Permissions::from_mode(bits & allowed);
+            if std::fs::set_permissions(&target, permissions).is_err() {
+                // Not there: git writes it below.
+                std::fs::remove_file(&target)?;
+            }
+        }
     }
     Git::new(dir, ["read-tree", "HEAD"])
         .timeout(LONG_TIMEOUT)
@@ -327,6 +373,85 @@ mod tests {
         // Writing in the clone leaves the source alone.
         std::fs::write(dir.join("d/b"), "new").unwrap();
         assert_eq!(std::fs::read_to_string(root.join("d/b")).unwrap(), "b");
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_fast_checkout_writes_what_a_normal_one_writes() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::tempdir().unwrap();
+        // Each case leaves the main checkout with other bytes or permissions
+        // than a checkout of `base` writes, while git calls it unchanged.
+        type Case = (&'static str, fn(&Path), &'static str);
+        let crlf = |root: &Path| {
+            std::fs::write(root.join("a"), "one\r\n").unwrap();
+            git(root, &["add", "a"]);
+        };
+        let cases: [Case; 5] = [
+            (
+                "auto",
+                |root| {
+                    std::fs::write(root.join(".git/info/attributes"), "* text=auto\n").unwrap();
+                },
+                "HEAD",
+            ),
+            (
+                "autocrlf",
+                |root| {
+                    git(root, &["config", "core.autocrlf", "input"]);
+                },
+                "HEAD",
+            ),
+            (
+                "behind",
+                |root| {
+                    git(root, &["checkout", "-q", "-b", "next"]);
+                    std::fs::write(root.join(".gitattributes"), "a text eol=crlf\n").unwrap();
+                    git(root, &["add", "-A"]);
+                    git(root, &["commit", "-q", "-m", "crlf"]);
+                    git(root, &["checkout", "-q", "main"]);
+                },
+                "next",
+            ),
+            (
+                "info",
+                |root| {
+                    std::fs::write(root.join(".git/info/attributes"), "a eol=crlf\n").unwrap();
+                },
+                "HEAD",
+            ),
+            (
+                "mode",
+                |root| {
+                    let only_me = std::fs::Permissions::from_mode(0o600);
+                    std::fs::set_permissions(root.join("a"), only_me).unwrap();
+                },
+                "HEAD",
+            ),
+        ];
+        for (name, set_up, base) in cases {
+            let root = repo(&tmp.path().join(name), &[("a", "one\n")]);
+            set_up(&root);
+            if matches!(name, "auto" | "autocrlf") {
+                crlf(&root);
+            }
+            let repo = Repo::discover(&root).unwrap();
+            let fast = tmp.path().join(format!("{name}-fast"));
+            let plain = tmp.path().join(format!("{name}-plain"));
+            let how = Checkout {
+                sparse: None,
+                fast: true,
+            };
+            repo.create_worktree_with(&fast, "fast", Some(base), how)
+                .unwrap();
+            repo.create_worktree(&plain, "plain", Some(base)).unwrap();
+            let file = |dir: &Path| {
+                let path = dir.join("a");
+                let mode = std::fs::metadata(&path).unwrap().permissions().mode();
+                (std::fs::read(&path).unwrap(), mode)
+            };
+            assert_eq!(file(&fast), file(&plain), "{name}");
+        }
     }
 
     #[test]
