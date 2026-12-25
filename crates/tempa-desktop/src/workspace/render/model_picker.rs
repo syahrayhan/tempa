@@ -286,6 +286,7 @@ impl Workspace {
                 cx.notify();
             }))
             .track_focus(&self.model_search.focus_handle(cx))
+            .trigger_style(gpui_kit::StyleRefinement::default().min_w_0())
             .trigger(
                 Button::new("model-picker-button")
                     .custom(timeline::quiet(cx))
@@ -293,6 +294,7 @@ impl Workspace {
                     .h(px(28.))
                     .px_2()
                     .min_w_0()
+                    .flex_shrink(1.)
                     .accessibility_label(format!("Choose model: {name}"))
                     .tooltip(name)
                     .child(
@@ -316,9 +318,9 @@ impl Workspace {
                                     .text_color(cx.theme().foreground.opacity(0.8))
                                     .child(model),
                             )
-                            .children(
-                                effort.map(|effort| div().max_w(px(96.)).truncate().child(effort)),
-                            ),
+                            .children(effort.map(|effort| {
+                                div().max_w(px(96.)).min_w_0().truncate().child(effort)
+                            })),
                     ),
             )
             .appearance(false)

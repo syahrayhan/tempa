@@ -9,7 +9,7 @@ pub(super) mod context_menu;
 pub(super) mod details_card;
 pub(super) mod draft_hero;
 mod model_picker;
-mod permission_menu;
+pub(super) mod permission_menu;
 mod timeline;
 mod transcript_actions;
 
@@ -1400,6 +1400,9 @@ impl Render for Workspace {
         self.sync_attachment_previews(window, cx);
         self.sync_project_picker(window, cx);
         self.sync_snoozing_row();
+        if (self.model_menu_open || self.permission_menu_open) && !self.composer_menu_open() {
+            self.close_composer_menus(window, cx);
+        }
         self.areas.note_focused_row(window, cx);
         let browser = self.surface() == Some(Surface::Browser);
         let split_frame = self.motion.split.frame(
@@ -1421,8 +1424,7 @@ impl Render for Workspace {
             .page
             .frame(Some((page, chat_id.clone())), window, cx);
         let model_frame = self.motion.model_picker.frame_if(
-            (self.model_menu_open && self.panel == Panel::Chat && self.open.is_some())
-                .then_some(()),
+            self.model_menu_open.then_some(()),
             !browser,
             window,
             cx,

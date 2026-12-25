@@ -133,6 +133,7 @@ pub fn init(cx: &mut App) {
 pub fn init_with_settings(settings: &AppSettings, cx: &mut App) {
     crate::command_palette::init(cx);
     thread_find::init(cx);
+    render::permission_menu::init(cx);
     clone_jobs::init(cx);
     usage_page::init(cx);
     crate::review_view::init(cx);
@@ -1485,6 +1486,7 @@ impl Workspace {
         {
             self.visited_before.push(previous.clone());
             self.visited_after.clear();
+            self.close_composer_menus(window, cx);
         }
         self.runtime_mode = self.engine.chat_runtime_mode(&view.thread.id);
         self.open = Some(OpenThread {

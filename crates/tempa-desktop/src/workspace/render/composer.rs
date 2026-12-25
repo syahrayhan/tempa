@@ -55,6 +55,7 @@ impl Workspace {
         let right = h_flex()
             .flex_1()
             .min_w_0()
+            .flex_wrap()
             .justify_end()
             .gap_1p5()
             .child(self.picker_and_permissions(busy, cx))

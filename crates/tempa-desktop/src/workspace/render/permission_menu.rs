@@ -2,21 +2,23 @@
 
 use super::*;
 use gpui_kit::{
-    AvailableSpace, Bounds, Element, ElementId, GlobalElementId, InspectorElementId, KeyDownEvent,
-    LayoutId, Pixels, Style, component::popover::Popover, point, relative, size,
+    AvailableSpace, Bounds, Element, ElementId, GlobalElementId, InspectorElementId, KeyBinding,
+    KeyDownEvent, LayoutId, NoAction, Pixels, Style, component::popover::Popover, point, relative,
+    size,
 };
+
+const KEY_CONTEXT: &str = "TempaPermissions";
 
 /// Between the model picker and the permissions.
 const GAP: f32 = 2.;
 /// The model picker is not squeezed below its icon and a few letters.
 const PICKER_MIN_W: f32 = 52.;
+/// The permissions as an icon only.
+const ICON_W: f32 = 32.;
 
-/// How much of the permissions control there is room for, widest first.
-#[derive(Clone, Copy, PartialEq)]
-enum Form {
-    Label,
-    Icon,
-    More,
+/// Tab moves among the modes, as the arrows do, instead of out of the menu.
+pub(in crate::workspace) fn init(cx: &mut App) {
+    cx.bind_keys(["tab", "shift-tab"].map(|key| KeyBinding::new(key, NoAction, Some(KEY_CONTEXT))));
 }
 
 /// The mode `step` places from `shown`, stopping at both ends.
@@ -35,7 +37,24 @@ impl Workspace {
 
     /// A menu of the composer is open and has the keys.
     pub(in crate::workspace) fn composer_menu_open(&self) -> bool {
-        self.model_menu_open || (self.permission_menu_open && self.shows_permission_chip())
+        self.panel == Panel::Chat
+            && self.open.is_some()
+            && (self.model_menu_open || (self.permission_menu_open && self.shows_permission_chip()))
+    }
+
+    /// Closes the composer's menus, which belong to the chat they opened in.
+    pub(in crate::workspace) fn close_composer_menus(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.permission_menu_open = false;
+        self.permission_preview = None;
+        if std::mem::take(&mut self.model_menu_open) {
+            self.model_rail = None;
+            self.model_search
+                .update(cx, |state, cx| state.set_value("", window, cx));
+        }
     }
 
     /// Opens the permissions where they show.
@@ -57,8 +76,8 @@ impl Workspace {
                 .child(self.model_picker(busy, cx))
                 .into_any_element(),
             forms: if self.shows_permission_chip() {
-                [Form::Label, Form::Icon, Form::More]
-                    .map(|form| self.permission_chip(form, cx))
+                [true, false]
+                    .map(|labelled| self.permission_chip(labelled, cx))
                     .into()
             } else {
                 Vec::new()
@@ -66,7 +85,7 @@ impl Workspace {
         }
     }
 
-    fn permission_chip(&self, form: Form, cx: &mut Context<Self>) -> AnyElement {
+    fn permission_chip(&self, labelled: bool, cx: &mut Context<Self>) -> AnyElement {
         let mode = self.runtime_mode;
         let foreground = cx.theme().foreground.opacity(0.8);
         let trigger = Button::new("runtime-mode-chip")
@@ -74,32 +93,24 @@ impl Workspace {
             .small()
             .h(px(28.))
             .px_2()
-            .map(|button| match form {
-                Form::More => button.accessibility_label("More composer controls").child(
-                    Icon::new(IconName::Ellipsis)
-                        .size(px(16.))
-                        .text_color(cx.theme().muted_foreground),
-                ),
-                _ => button
-                    .accessibility_label(format!("Permissions: {}", mode.label()))
-                    .tooltip(format!(
-                        "Permissions: {}. {}",
-                        mode.label(),
-                        mode.description()
-                    ))
+            .accessibility_label(format!("Permissions: {}", mode.label()))
+            .tooltip(format!(
+                "Permissions: {}. {}",
+                mode.label(),
+                mode.description()
+            ))
+            .child(
+                h_flex()
+                    .gap_1p5()
+                    .font_medium()
+                    .text_color(foreground)
                     .child(
-                        h_flex()
-                            .gap_1p5()
-                            .font_medium()
-                            .text_color(foreground)
-                            .child(
-                                Icon::new(permission_icon(mode))
-                                    .size(px(16.))
-                                    .text_color(foreground),
-                            )
-                            .when(form == Form::Label, |row| row.child(mode.label())),
-                    ),
-            });
+                        Icon::new(permission_icon(mode))
+                            .size(px(16.))
+                            .text_color(foreground),
+                    )
+                    .when(labelled, |row| row.child(mode.label())),
+            );
         Popover::new("permission-menu")
             .anchor(gpui_kit::Anchor::BottomLeft)
             .open(self.permission_menu_open)
@@ -127,16 +138,20 @@ impl Workspace {
         v_flex()
             .id("permission-modes")
             .test_support()
+            .key_context(KEY_CONTEXT)
             .track_focus(&self.permission_focus)
             .w(px(288.))
             .px_2()
             .py_1p5()
             .gap_1p5()
-            .on_key_down(cx.listener(move |this, event: &KeyDownEvent, _, cx| {
+            .on_key_down(cx.listener(move |this, event: &KeyDownEvent, window, cx| {
+                let back = event.keystroke.modifiers.shift;
                 match event.keystroke.key.as_str() {
+                    "tab" if back => this.permission_preview = Some(neighbour(shown, -1)),
+                    "tab" => this.permission_preview = Some(neighbour(shown, 1)),
                     "left" | "up" => this.permission_preview = Some(neighbour(shown, -1)),
                     "right" | "down" => this.permission_preview = Some(neighbour(shown, 1)),
-                    "enter" | "space" => this.pick_permission(shown, cx),
+                    "enter" | "space" => this.pick_permission(shown, window, cx),
                     _ => return,
                 }
                 cx.stop_propagation();
@@ -180,6 +195,8 @@ impl Workspace {
                                 .w_full()
                                 .h(px(24.))
                                 .icon(Icon::new(permission_icon(mode)).size(px(14.)))
+                                // The menu has the keys and shows where they are.
+                                .tab_stop(false)
                                 .toggled(checked)
                                 .when(checked || mode == shown, |button| {
                                     button
@@ -191,11 +208,11 @@ impl Workspace {
                                     mode.label(),
                                     mode.description()
                                 ))
-                                .on_click(
-                                    cx.listener(move |this, _, _, cx| {
-                                        this.pick_permission(mode, cx)
-                                    }),
-                                ),
+                                .on_click(cx.listener(
+                                    move |this, _, window, cx| {
+                                        this.pick_permission(mode, window, cx)
+                                    },
+                                )),
                             )
                     })),
             )
@@ -221,18 +238,22 @@ impl Workspace {
             .into_any_element()
     }
 
-    fn pick_permission(&mut self, mode: RuntimeMode, cx: &mut Context<Self>) {
+    fn pick_permission(&mut self, mode: RuntimeMode, window: &mut Window, cx: &mut Context<Self>) {
         self.permission_menu_open = false;
         self.permission_preview = None;
         if mode != self.runtime_mode {
             self.set_runtime_mode(mode, cx);
         }
+        // The popover cannot give the focus back when the default hides it.
+        self.composer
+            .update(cx, |state, cx| state.focus(window, cx));
         cx.notify();
     }
 }
 
 /// `lead` with the widest of `forms` that fits after it, against the right
-/// edge. When none fits, the narrowest stays and `lead` gives way.
+/// edge. When none fits, the narrowest stays and `lead` gives way. In a row that
+/// wraps it takes a line of its own rather than less than both need.
 pub(super) struct FitBeside {
     lead: AnyElement,
     forms: Vec<AnyElement>,
@@ -258,10 +279,15 @@ impl Element for FitBeside {
         window: &mut Window,
         cx: &mut App,
     ) -> (LayoutId, ()) {
+        let form = if self.forms.is_empty() {
+            0.
+        } else {
+            GAP + ICON_W
+        };
         let style = Style {
             flex_grow: 1.,
             flex_basis: relative(0.).into(),
-            min_size: size(px(0.).into(), px(28.).into()),
+            min_size: size(px(PICKER_MIN_W + form).into(), px(28.).into()),
             ..Style::default()
         };
         (window.request_layout(style, [], cx), ())
@@ -288,7 +314,7 @@ impl Element for FitBeside {
             .position(|width| lead + *width <= bounds.size.width)
             .unwrap_or(widths.len().saturating_sub(1));
         let form = widths.get(chosen).copied().unwrap_or_default();
-        let lead_w = lead.min((bounds.size.width - form).max(px(PICKER_MIN_W)));
+        let lead_w = lead.min(bounds.size.width - form);
         let mut place = |element: &mut AnyElement, left: Pixels, width| {
             let space = size(width, AvailableSpace::MaxContent);
             let height = element.layout_as_root(space, window, cx).height;
@@ -348,7 +374,7 @@ mod tests {
                     .w_full()
                     .child(block("lead", 100.))
                     .into_any_element(),
-                forms: [("label", 80.), ("icon", 30.), ("more", 20.)]
+                forms: [("label", 80.), ("icon", 32.)]
                     .map(|(id, width)| block(id, width).into_any_element())
                     .into(),
             })
@@ -363,16 +389,16 @@ mod tests {
             (300., "label", 100.),
             (182., "label", 100.),
             (181., "icon", 100.),
-            (131., "more", 100.),
-            (102., "more", 80.),
-            (40., "more", 52.),
+            (134., "icon", 100.),
+            (114., "icon", 80.),
+            (86., "icon", 52.),
         ] {
             let frame = cx.open_window(size(px(400.), px(100.)), |w, app| {
                 Root::new(app.new(|_| Row(width)), w, app)
             });
             cx.update_window(frame.into(), |_, w, app| {
                 w.render_frame(app);
-                let shown: Vec<_> = ["label", "icon", "more"]
+                let shown: Vec<_> = ["label", "icon"]
                     .into_iter()
                     .filter(|id| w.try_find(*id).is_some())
                     .collect();
@@ -387,20 +413,114 @@ mod tests {
         }
     }
 
+    /// Lets the open chat send, as an account that is signed in does.
+    fn sign_in(ws: &mut Workspace, cx: &mut Context<Workspace>) {
+        ws.agents.truncate(1);
+        ws.agents[0].available = true;
+        ws.agent_ix = 0;
+        ws.blocked_named_scope = None;
+        ws.composer_scopes = HashSet::from([ws.agents[0].provider_scope()]);
+        assert_eq!(ws.runtime_mode, ws.settings.runtime_mode);
+        cx.notify();
+    }
+
+    #[gpui_kit::test]
+    fn the_controls_of_a_narrow_composer_stay_apart(cx: &mut TestAppContext) {
+        let (view, frame, _, _dirs) =
+            crate::workspace::shortcuts::tests::window_with_chats(cx, &["One"]);
+        cx.update_window(frame, |_, w, app| {
+            view.update(app, |ws, cx| {
+                sign_in(ws, cx);
+                ws.set_runtime_mode(RuntimeMode::Auto, cx);
+                ws.sidebar_open = false;
+                ws.composer.update(cx, |s, cx| s.set_value("Next", w, cx));
+            });
+        })
+        .unwrap();
+        for width in [320., 400., 480., 900.] {
+            gpui_kit::VisualTestContext::from_window(frame, cx)
+                .simulate_resize(size(px(width), px(700.)));
+            for (running, plan) in [(false, false), (false, true), (true, false), (true, true)] {
+                cx.update_window(frame, |_, w, app| {
+                    view.update(app, |ws, cx| {
+                        ws.interaction_mode = if plan {
+                            InteractionMode::Plan
+                        } else {
+                            InteractionMode::Default
+                        };
+                        ws.open.as_mut().unwrap().running = running.then(|| "run".into());
+                        cx.notify();
+                    });
+                    w.render_frame(app);
+                    let place = format!("{width} px, running {running}, plan {plan}");
+                    let inside = w.find("composer").bounds();
+                    let ids = ["attach", "plan-toggle", "model-picker-button"];
+                    let more = ["runtime-mode-chip", "steer", "queue", "send", "stop"];
+                    let shown: Vec<_> = (ids.into_iter().chain(more))
+                        .filter_map(|id| Some((id, w.try_find(id)?.bounds())))
+                        .collect();
+                    assert_eq!(
+                        shown.len(),
+                        4 + 2 * usize::from(running) + usize::from(plan)
+                    );
+                    for (at, (id, bounds)) in shown.iter().enumerate() {
+                        assert!(
+                            bounds.left() >= inside.left() && bounds.right() <= inside.right(),
+                            "{place}: {id} {bounds:?} leaves {inside:?}"
+                        );
+                        for (other, others) in &shown[..at] {
+                            assert!(
+                                !bounds.intersects(others),
+                                "{place}: {id} {bounds:?} over {other} {others:?}"
+                            );
+                        }
+                    }
+                })
+                .unwrap();
+            }
+        }
+    }
+
+    #[gpui_kit::test]
+    fn the_menu_goes_with_its_chat_and_its_page(cx: &mut TestAppContext) {
+        let (view, frame, ids, _dirs) =
+            crate::workspace::shortcuts::tests::window_with_chats(cx, &["One", "Two"]);
+        for leave in [true, false] {
+            cx.update_window(frame, |_, w, app| {
+                view.update(app, |ws, cx| {
+                    ws.panel = Panel::Chat;
+                    ws.open_thread(&ids[0], w, cx);
+                    sign_in(ws, cx);
+                    ws.set_runtime_mode(RuntimeMode::Auto, cx);
+                    ws.open_permissions(cx);
+                    ws.permission_preview = Some(RuntimeMode::FullAccess);
+                    assert!(ws.composer_menu_open());
+                    if leave {
+                        ws.open_thread(&ids[1], w, cx);
+                        ws.open_thread(&ids[0], w, cx);
+                    } else {
+                        ws.panel = Panel::Usage;
+                        cx.notify();
+                    }
+                });
+                w.render_frame(app);
+                let ws = view.read(app);
+                assert!(!ws.permission_menu_open && ws.permission_preview.is_none());
+                view.update(app, |ws, cx| {
+                    let default = ws.settings.runtime_mode;
+                    ws.set_runtime_mode(default, cx)
+                });
+            })
+            .unwrap();
+        }
+    }
+
     #[gpui_kit::test]
     fn arrows_show_a_mode_and_enter_picks_it(cx: &mut TestAppContext) {
         let (view, frame, _, _dirs) =
             crate::workspace::shortcuts::tests::window_with_chats(cx, &["One"]);
         cx.update_window(frame, |_, w, app| {
-            view.update(app, |ws, cx| {
-                ws.agents.truncate(1);
-                ws.agents[0].available = true;
-                ws.agent_ix = 0;
-                ws.blocked_named_scope = None;
-                ws.composer_scopes = HashSet::from([ws.agents[0].provider_scope()]);
-                assert_eq!(ws.runtime_mode, ws.settings.runtime_mode);
-                cx.notify();
-            });
+            view.update(app, sign_in);
             w.render_frame(app);
             assert!(
                 w.try_find("runtime-mode-chip").is_none(),
@@ -437,6 +557,12 @@ mod tests {
                 RuntimeMode::Auto,
                 "looking at a mode does not pick it"
             );
+            // Tab moves among the modes too: what shows is what Enter picks.
+            w.press("shift-tab", app);
+            w.render_frame(app);
+            assert_eq!(view.read(app).permission_preview, Some(RuntimeMode::Auto));
+            w.press("tab", app);
+            w.render_frame(app);
             w.press("enter", app);
             w.render_frame(app);
             assert_eq!(view.read(app).runtime_mode, RuntimeMode::FullAccess);
@@ -453,6 +579,13 @@ mod tests {
             assert_eq!(view.read(app).runtime_mode, default);
             assert!(w.try_find("runtime-mode-chip").is_none());
             assert!(!view.read(app).composer_menu_open());
+        })
+        .unwrap();
+        // The chip is gone, so the message has the keys again.
+        cx.run_until_parked();
+        cx.update_window(frame, |_, w, app| {
+            w.input("x", app);
+            assert_eq!(view.read(app).composer.read(app).value(), "x");
         })
         .unwrap();
     }
