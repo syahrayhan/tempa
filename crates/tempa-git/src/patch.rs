@@ -5,7 +5,7 @@ use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
-use crate::changes::diff_file_bytes;
+use crate::changes::{ChangeKind, FileChange, diff_file_bytes};
 use crate::git::Git;
 use crate::repo::Repo;
 use crate::{Error, Result};
@@ -366,6 +366,141 @@ pub fn revert_hunk(
     Ok(())
 }
 
+/// `patch` with changes of whitespace alone shown as unchanged: at the start and end of each
+/// run of replaced lines, a pair that differs only in whitespace becomes one context line. The
+/// line numbers of both files stay as they were.
+pub fn without_whitespace_changes(patch: &str) -> String {
+    fn bare(line: &str) -> String {
+        line[1..].split_whitespace().collect()
+    }
+    fn flush(out: &mut String, removed: &mut Vec<&str>, added: &mut Vec<&str>) {
+        let pairs = removed.len().min(added.len());
+        let head = (0..pairs)
+            .take_while(|&i| bare(removed[i]) == bare(added[i]))
+            .count();
+        let tail = (0..pairs - head)
+            .take_while(|&i| {
+                bare(removed[removed.len() - 1 - i]) == bare(added[added.len() - 1 - i])
+            })
+            .count();
+        let same = |out: &mut String, line: &str| {
+            out.push(' ');
+            out.push_str(&line[1..]);
+        };
+        added[..head].iter().for_each(|line| same(out, line));
+        out.extend(removed[head..removed.len() - tail].iter().copied());
+        out.extend(added[head..added.len() - tail].iter().copied());
+        added[added.len() - tail..]
+            .iter()
+            .for_each(|line| same(out, line));
+        removed.clear();
+        added.clear();
+    }
+
+    // A run with a line that has no newline is left as it is.
+    let mut out = String::with_capacity(patch.len());
+    let (mut removed, mut added) = (Vec::new(), Vec::new());
+    let mut in_hunk = false;
+    for line in patch.split_inclusive('\n') {
+        if line.starts_with("diff --git ") {
+            in_hunk = false;
+        } else if line.starts_with("@@") {
+            flush(&mut out, &mut removed, &mut added);
+            in_hunk = true;
+            out.push_str(line);
+            continue;
+        }
+        if in_hunk && line.starts_with('-') && line.ends_with('\n') && added.is_empty() {
+            removed.push(line);
+        } else if in_hunk && line.starts_with('+') && line.ends_with('\n') {
+            added.push(line);
+        } else if line.starts_with('\\') {
+            out.extend(removed.drain(..));
+            out.extend(added.drain(..));
+            out.push_str(line);
+        } else {
+            flush(&mut out, &mut removed, &mut added);
+            out.push_str(line);
+        }
+    }
+    flush(&mut out, &mut removed, &mut added);
+    out
+}
+
+/// Cuts a multi-file patch into one text per `diff --git` section. Hunk lines start with a
+/// space, `+`, `-` or `\`, so a line starting with `diff --git ` is always a file header.
+pub fn split_patch_sections(patch: &str) -> Vec<String> {
+    let mut sections: Vec<String> = Vec::new();
+    for line in patch.split_inclusive('\n') {
+        match sections.last_mut() {
+            Some(last) if !line.starts_with("diff --git ") => last.push_str(line),
+            _ if line.starts_with("diff --git ") => sections.push(line.to_string()),
+            _ => {}
+        }
+    }
+    sections
+}
+
+/// The file list of a patch.
+pub fn changes_from_patch(patch: &str) -> Vec<FileChange> {
+    let mut changes = Vec::new();
+    for section in split_patch_sections(patch) {
+        let Some(file) = parse_patch(&section).into_iter().next() else {
+            continue;
+        };
+        let (mut additions, mut deletions) = (0, 0);
+        for line in file.hunks.iter().flat_map(|hunk| &hunk.lines) {
+            match line.kind {
+                DiffLineKind::Add => additions += 1,
+                DiffLineKind::Remove => deletions += 1,
+                _ => {}
+            }
+        }
+        let binary = file.hunks.is_empty()
+            && (section.contains("\nBinary files ") || section.contains("\nGIT binary patch"));
+        let kind = if section.contains("\nnew file mode") {
+            ChangeKind::Added
+        } else if section.contains("\ndeleted file mode") {
+            ChangeKind::Deleted
+        } else if file.old_path.is_some() {
+            ChangeKind::Renamed
+        } else {
+            ChangeKind::Modified
+        };
+        changes.push(FileChange {
+            path: file.path.clone(),
+            old_path: file.old_path.clone(),
+            kind,
+            additions,
+            deletions,
+            binary,
+        });
+    }
+    changes
+}
+
+/// Whether `path` looks like a test or spec file.
+pub fn is_test_path(path: &str) -> bool {
+    let mut segments = path.split('/');
+    let name = segments.next_back().unwrap_or("");
+    if segments.any(|dir| {
+        matches!(
+            dir.to_lowercase().as_str(),
+            "test" | "tests" | "spec" | "specs" | "__tests__"
+        )
+    }) {
+        return true;
+    }
+    let lower = name.to_lowercase();
+    let stem = name.split('.').next().unwrap_or(name);
+    ["_test.", ".test.", "_spec.", ".spec."]
+        .iter()
+        .any(|marker| lower.contains(marker))
+        || lower.starts_with("test_")
+        || stem.ends_with("Test")
+        || stem.ends_with("Tests")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -495,5 +630,98 @@ Binary files a/img.png and b/img.png differ
         assert_eq!(unquote("plain name"), "plain name");
         let p = parse_patch("diff --git \"a/x\\ty\" \"b/x\\ty\"\nnew file mode 100644\n");
         assert_eq!(p[0].path, "x\ty");
+    }
+
+    const SINCE_PATCH: &str = "diff --git a/a.txt b/a.txt
+index 111..222 100644
+--- a/a.txt
++++ b/a.txt
+@@ -1,2 +1,2 @@
+ keep
+-old
++new
+diff --git a/b.txt b/b.txt
+new file mode 100644
+index 0000000..333
+--- /dev/null
++++ b/b.txt
+@@ -0,0 +1,2 @@
++hello
++world
+diff --git a/c.txt b/c.txt
+deleted file mode 100644
+index 444..0000000
+--- a/c.txt
++++ /dev/null
+@@ -1 +0,0 @@
+-bye
+";
+
+    #[test]
+    fn detects_test_paths() {
+        for path in [
+            "tests/a.rs",
+            "crates/x/tests/it.rs",
+            "src/foo_test.go",
+            "src/foo.test.ts",
+            "src/foo.spec.ts",
+            "spec/models/user_spec.rb",
+            "test_utils.py",
+            "app/FooTest.java",
+            "src/__tests__/a.js",
+        ] {
+            assert!(is_test_path(path), "{path}");
+        }
+        for path in [
+            "src/latest.rs",
+            "src/inspector.rs",
+            "crates/tempa-desktop/src/review_view.rs",
+            "README.md",
+            "src/contest/mod.rs",
+        ] {
+            assert!(!is_test_path(path), "{path}");
+        }
+    }
+
+    #[test]
+    fn splits_a_checkpoint_patch_per_file() {
+        let sections = split_patch_sections(SINCE_PATCH);
+        assert_eq!(sections.len(), 3);
+        assert!(sections[1].starts_with("diff --git a/b.txt"));
+        assert_eq!(sections.concat(), SINCE_PATCH);
+        assert!(split_patch_sections("").is_empty());
+    }
+
+    #[test]
+    fn lists_changes_since_a_checkpoint() {
+        let changes = changes_from_patch(SINCE_PATCH);
+        let summary: Vec<_> = changes
+            .iter()
+            .map(|c| (c.path.as_str(), c.kind, c.additions, c.deletions))
+            .collect();
+        assert_eq!(
+            summary,
+            [
+                ("a.txt", ChangeKind::Modified, 1, 1),
+                ("b.txt", ChangeKind::Added, 2, 0),
+                ("c.txt", ChangeKind::Deleted, 0, 1),
+            ]
+        );
+    }
+
+    #[test]
+    fn whitespace_only_pairs_become_context_and_numbers_hold() {
+        let patch = "diff --git a/a b/a\n--- a/a\n+++ b/a\n@@ -1,3 +1,3 @@\n-  a\n-b\n-c \n\
+                     +a\n+B\n+c\n";
+        let quiet = without_whitespace_changes(patch);
+        assert!(
+            quiet.ends_with("@@ -1,3 +1,3 @@\n a\n-b\n+B\n c\n"),
+            "{quiet}"
+        );
+        let lines = &parse_patch(&quiet)[0].hunks[0].lines;
+        assert_eq!(lines.len(), 4);
+        // Lines that only look like headers stay what they are.
+        let dashes = "diff --git a/a b/a\n@@ -1 +1 @@\n--- x\n+++ x\n";
+        assert_eq!(without_whitespace_changes(dashes), dashes);
     }
 }

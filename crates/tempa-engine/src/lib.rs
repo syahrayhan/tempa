@@ -60,8 +60,10 @@ mod multitask;
 mod opencode_rules;
 mod permission_modes;
 mod permission_rules;
+mod pr_drafts;
 mod pr_prefs;
 mod pr_prompts;
+mod pr_timeline;
 mod preview;
 mod project_defaults;
 mod project_meta;
@@ -103,12 +105,14 @@ mod worktree_setup;
 
 pub use mcp_config::{McpLaunch, replaced_by};
 pub use mcp_import::FoundMcpServer;
+pub use pr_drafts::PrDrafts;
 pub use pr_prefs::choose_merge_method;
 pub use pr_prompts::{
-    PrRef, ReviewComments, ask_prompt, chat_note_prompt, chat_thread_prompt, explain_prompt,
-    fix_check_prompt, fix_findings_prompt, fix_note_prompt, fix_thread_prompt, has_findings,
-    resolve_conflicts_prompt,
+    PrRef, ReviewComments, ask_prompt, chat_lines_prompt, chat_note_prompt, chat_thread_prompt,
+    explain_prompt, fix_check_prompt, fix_findings_prompt, fix_note_prompt, fix_thread_prompt,
+    has_findings, resolve_conflicts_prompt,
 };
+pub use pr_timeline::{TimelineEvent, timeline};
 pub use provider_instance::{EnvMerge, literal_args, merge_env_rows};
 pub use references::{ChatExcerpt, ChatReferencePreview, REFERENCE_DIVIDER};
 pub use secrets::EnvVar;
