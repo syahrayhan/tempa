@@ -57,6 +57,8 @@ pub(super) struct Page {
     focus: Option<FocusHandle>,
     previous: Option<Panel>,
     pub(super) price_error: Option<&'static str>,
+    /// The agent the next counted or left-out model is for; `None` is any.
+    pub(super) filter_provider: Option<UsageProvider>,
     /// Why the settings, and so the access answers, could not be read.
     unreadable: Option<String>,
     /// Agents switched off in the access question.

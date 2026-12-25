@@ -35,6 +35,7 @@ mod accounts;
 mod agent_browser;
 mod agent_requests;
 mod announce;
+mod antigravity_sign_in;
 mod background;
 mod bridge;
 mod browser;
@@ -67,6 +68,7 @@ mod kept_files;
 mod layout;
 pub use kept_files::remove_recording;
 mod licenses;
+mod limit_sources;
 mod limits;
 mod linked;
 pub mod math;
@@ -100,6 +102,7 @@ mod recorder;
 mod references;
 mod registry;
 mod repos;
+mod reset_credits;
 mod resume;
 mod review_feedback;
 mod rewind;
@@ -233,6 +236,10 @@ pub use interrupted::{InterruptedTurn, continue_prompt};
 pub use keep_awake::KeepAwake;
 pub use layout::WorktreeLayout;
 pub use licenses::{Notice, Notices, open_source_notices};
+pub use limit_sources::{
+    LimitSource, LimitSourceKind, ResetCredits, ResetOption, SourceAccount, SourceReading,
+    reorders_text,
+};
 pub use limits::{LimitHit, limit_hit, resume_at};
 pub use linked::LinkedItem;
 pub use mcp_server::{MCP_SERVER_ARG, MCP_SERVER_NAME, serve_mcp, serve_mcp_as};
@@ -271,6 +278,7 @@ pub use registry::{
     registry_provider_id, safe_auth_env,
 };
 pub use repos::{LinkedRepo, ThreadRepo, repos_note};
+pub use reset_credits::{ResetDone, ResetOutcome, ResetTarget};
 pub use resume::RESTORE_TIMEOUT;
 pub use review_feedback::{FeedbackBatch, review_prompt};
 pub use rewind::Rewind;

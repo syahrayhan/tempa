@@ -257,12 +257,13 @@ impl Workspace {
                     let mut message = draft.clone();
                     rebase_attachments(&mut message, &from, &workdir);
                     let (images, _) = split_images(&message.files, &workdir);
-                    let target = TurnTarget {
+                    let mut target = TurnTarget {
                         thread_id: thread.id.clone(),
                         workdir: workdir.clone(),
                         model,
                         options: options.into_iter().collect(),
                     };
+                    this.take_late_picks(&mut target, &choice);
                     if this.launch_turn(
                         target,
                         choice,

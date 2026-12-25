@@ -258,7 +258,11 @@ impl Engine {
         let mut vars = self.provider_env(instance)?;
         let provider = scope_provider(instance);
         if instance != provider {
-            let denied: Vec<String> = account_denied(provider).collect();
+            let settings = self.settings()?;
+            let key = self.method_key(instance, settings.env_of(instance).0);
+            let denied: Vec<String> = account_denied(provider)
+                .filter(|name| Some(name.as_str()) != key)
+                .collect();
             vars.retain(|(name, _)| !denied.contains(name) && !HOME_VARS.contains(&name.as_str()));
         }
         Ok(vars)
@@ -278,11 +282,13 @@ impl Engine {
         // What a named account relies on, before anything else is added: what
         // points at its folder, and the fixed deny list.
         let account_vars: Vec<String> = if choice.account.is_some() {
+            let instance = choice.provider_scope();
+            let key = self.method_key(&instance, settings.env_of(&instance).0);
             launch
                 .env
                 .iter()
                 .map(|(name, _)| name.clone())
-                .chain(account_denied(&choice.provider))
+                .chain(account_denied(&choice.provider).filter(|name| Some(name.as_str()) != key))
                 .collect()
         } else {
             Vec::new()
@@ -375,14 +381,19 @@ impl Engine {
     }
 
     /// Forgets everything saved for one account that is being removed, secrets
-    /// first, so a failure keeps the rows that name them.
-    pub(crate) fn forget_account_settings(&self, instance: &str) -> Result<()> {
+    /// first, so a failure keeps the rows that name them. The caller gets the
+    /// secrets and settings locks back and drops the account while it holds
+    /// them, so a save that waits puts nothing back under it.
+    pub(crate) fn forget_account_settings(
+        &self,
+        instance: &str,
+    ) -> Result<(MutexGuard<'_, ()>, MutexGuard<'_, ()>)> {
         debug_assert_ne!(instance, scope_provider(instance));
-        let _secrets = self.secrets_write();
+        let secrets = self.secrets_write();
         if let Some(rows) = self.settings()?.provider_env.get(instance) {
             self.delete_secrets(&scope(instance), rows)?;
         }
-        let _write = self.settings_write();
+        let write = self.settings_write();
         let mut settings = self.settings()?;
         settings.provider_env.remove(instance);
         settings.custom_models.remove(instance);
@@ -390,7 +401,42 @@ impl Engine {
         settings
             .provider_overrides
             .retain(|o| o.provider_id != instance);
-        self.write_settings(&settings)
+        self.write_settings(&settings)?;
+        Ok((secrets, write))
+    }
+
+    /// Puts an account back on its provider's variables, when its own rows are
+    /// the provider's: the same names and values, leaving out `ignored`.
+    pub(crate) fn follow_provider_env(&self, instance: &str, ignored: &[&str]) -> Result<()> {
+        let _secrets = self.secrets_write();
+        let settings = self.settings()?;
+        let Some(own) = settings.provider_env.get(instance) else {
+            return Ok(());
+        };
+        let provider = scope_provider(instance);
+        let theirs: Vec<EnvVar> = settings
+            .env_of(provider)
+            .1
+            .iter()
+            .filter(|row| !ignored.contains(&row.name.as_str()))
+            .cloned()
+            .collect();
+        let shape = |rows: &[EnvVar]| -> Vec<(String, bool)> {
+            rows.iter()
+                .map(|row| (row.name.clone(), row.sensitive))
+                .collect()
+        };
+        if shape(own) != shape(&theirs)
+            || self.load_vars(&scope(instance), own)?
+                != self.load_vars(&scope(provider), &theirs)?
+        {
+            return Ok(());
+        }
+        self.update_settings(|s| {
+            s.provider_env.remove(instance);
+        })?;
+        self.drop_secrets(&scope(instance), own, &[]);
+        Ok(())
     }
 
     /// Forgets the variables and models of a provider that is being removed or
@@ -888,5 +934,25 @@ mod tests {
             .unwrap();
         let model = account.models.iter().find(|m| m.id == "gpt-own").unwrap();
         assert_eq!(model.label, "Mine");
+    }
+
+    #[test]
+    fn a_named_accounts_chat_gets_home_from_settings_and_its_sign_in_does_not() {
+        let (_dir, engine) = engine();
+        let work = engine.add_provider_account("claude-code", "Work").unwrap();
+        let scope = perihelion_core::provider_scope("claude-code", Some(&work.id));
+        engine
+            .set_provider_env(&scope, vec![var("HOME", "/srv/home", false)])
+            .unwrap();
+        let home = ("HOME".to_owned(), "/srv/home".to_owned());
+        assert!(!engine.instance_env(&scope).unwrap().contains(&home));
+        let choice = engine
+            .agents()
+            .into_iter()
+            .find(|a| a.id == "claude-code" && a.account.as_ref().is_some_and(|a| a.id == work.id))
+            .expect("the account's choice");
+        let mut launch = choice.launch.clone();
+        engine.apply_provider_env(&choice, &mut launch).unwrap();
+        assert!(launch.env.contains(&home));
     }
 }

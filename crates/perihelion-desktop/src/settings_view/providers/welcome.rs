@@ -113,7 +113,7 @@ impl SettingsView {
             match facts.accounts.first().cloned() {
                 None => self.add_account(id, window, cx),
                 Some(account) if supported_named_provider(id) => {
-                    self.start_supported_login(id, Some(account), false, window, cx)
+                    self.start_supported_login(id, Some(account), None, window, cx)
                 }
                 Some(account) => {
                     if let (Some(target), Some(cli)) =

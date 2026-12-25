@@ -38,6 +38,7 @@ mod tool_approvals;
 mod trackers;
 mod unfinished;
 mod usage_access;
+mod usage_sources;
 mod voice;
 mod worktrees;
 mod writing;
@@ -495,6 +496,8 @@ pub struct SettingsView {
     clis: Vec<(&'static str, bool)>,
     // Providers
     usage: provider_usage::UsageAuthRevision,
+    /// Counts presses on the usage history choices.
+    retention_press: u64,
     updates: gpui_kit::Entity<crate::updates::Updates>,
     /// What `updates` last found, for rows drawn without the app at hand.
     releases: HashMap<
@@ -821,6 +824,7 @@ impl SettingsView {
             show_auth_terminal: false,
             wizard: None,
             usage: provider_usage::UsageAuthRevision::default(),
+            retention_press: 0,
             updates,
             releases,
             auth: HashMap::new(),

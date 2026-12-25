@@ -32,6 +32,7 @@ pub(super) enum Group {
     AgentUpdates,
     Accounts,
     UsageAccess,
+    UsageProviders,
     Generators,
     Custom,
     Registry,
@@ -223,6 +224,11 @@ impl Group {
                 "Usage access",
                 "usage page cost tokens history read allow refuse retention keep days",
             ),
+            Self::UsageProviders => (
+                SettingsTab::Providers,
+                "Usage providers",
+                "add hub cliproxyapi http source bearer token management key",
+            ),
             Self::Generators => (
                 SettingsTab::Providers,
                 "Text generators",
@@ -256,7 +262,7 @@ impl Group {
             Self::Runtime => (
                 SettingsTab::Providers,
                 "Runtime",
-                "auto-compact window hidden skills",
+                "auto-compact window after hidden skills",
             ),
             Self::Login => (
                 SettingsTab::Providers,
@@ -513,7 +519,7 @@ impl Group {
             Self::AgentUpdates => &["Update all providers", "Automatically update provider CLIs"],
             Self::Accounts => &["Terminal account"],
             Self::Overrides => &["Binary path", "Launch arguments", "Command"],
-            Self::Runtime => &["Auto-compact window", "Hidden skills"],
+            Self::Runtime => &["Auto-compact after", "Hidden skills"],
             Self::UsageAccess => &[
                 "Claude Code",
                 "Codex",
@@ -665,6 +671,7 @@ impl Group {
         Self::Custom,
         Self::Registry,
         Self::UsageAccess,
+        Self::UsageProviders,
         Self::Generators,
         Self::Login,
         Self::OwnTools,

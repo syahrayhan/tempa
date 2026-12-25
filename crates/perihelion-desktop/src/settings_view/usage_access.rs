@@ -37,7 +37,7 @@ impl SettingsView {
 
     /// Takes what a change stored. `instances` says that which instances are
     /// read may have changed too.
-    fn adopt_usage(
+    pub(super) fn adopt_usage(
         &mut self,
         saved: perihelion_engine::Result<perihelion_engine::AppSettings>,
         instances: bool,
@@ -66,6 +66,55 @@ impl SettingsView {
             Err(error) => self.notice = Some(format!("Couldn't save settings: {error}").into()),
         }
         cx.notify();
+    }
+
+    /// Sets how long history is kept, asking first when that would delete some.
+    fn keep_history(&mut self, days: u32, window: &mut Window, cx: &mut Context<Self>) {
+        // The last press wins over one still looking at the history.
+        self.retention_press += 1;
+        let press = self.retention_press;
+        let kept = self.settings.usage.retention_days;
+        if days == 0 || (kept != 0 && days >= kept) {
+            return self.change_usage(cx, |usage| usage.retention_days = days);
+        }
+        let engine = self.engine.clone();
+        cx.spawn_in(window, async move |this, cx| {
+            // A history that can't be read is asked about too.
+            let older = cx
+                .background_spawn(async move { engine.usage_history_past(days).unwrap_or(true) })
+                .await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                if this.retention_press != press {
+                    return;
+                }
+                if !older {
+                    return this.change_usage(cx, |usage| usage.retention_days = days);
+                }
+                let view = cx.weak_entity();
+                crate::motion::alert(window, cx, move |alert, _, _| {
+                    let view = view.clone();
+                    alert
+                        .title("Delete older usage history?")
+                        .description(format!(
+                            "Usage from before the last {days} days is deleted and can't be \
+                             brought back."
+                        ))
+                        .button_props(
+                            DialogButtonProps::default()
+                                .ok_text("Delete older history")
+                                .ok_variant(ButtonVariant::Danger)
+                                .show_cancel(true),
+                        )
+                        .on_ok(move |_, _, cx| {
+                            let _ = view.update(cx, |this, cx| {
+                                this.change_usage(cx, |usage| usage.retention_days = days)
+                            });
+                            true
+                        })
+                });
+            });
+        })
+        .detach();
     }
 
     pub(super) fn render_usage_access(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -106,9 +155,9 @@ impl SettingsView {
                     .accessibility_label(format!("Keep usage history: {label}"))
                     .when(kept == days, |b| b.primary())
                     .when(kept != days, |b| b.outline())
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.change_usage(cx, |usage| usage.retention_days = days)
-                    }))
+                    .on_click(
+                        cx.listener(move |this, _, window, cx| this.keep_history(days, window, cx)),
+                    )
             }),
         );
         rows.push(setting_row(
@@ -147,6 +196,60 @@ mod tests {
         let stored = engine.settings().unwrap().usage;
         assert!(stored.allowed(UsageProvider::Codex));
         assert_eq!(stored.retention_days, 30);
+    }
+
+    #[gpui_kit::test]
+    fn shortening_history_asks_only_when_something_would_go(cx: &mut TestAppContext) {
+        use gpui_kit::component::WindowExt as _;
+        let data = tempfile::tempdir().unwrap();
+        let engine = Engine::in_memory(data.path()).unwrap();
+        cx.update(gpui_kit::init);
+        let mut view = None;
+        let window = cx.open_window(gpui_kit::size(px(800.), px(600.)), |window, cx| {
+            let settings = cx.new(|cx| SettingsView::new(engine.clone(), None, window, cx));
+            view = Some(settings.clone());
+            gpui_kit::base::Root::new(settings, window, cx)
+        });
+        let view = view.unwrap();
+        cx.update_window(window.into(), |_, window, app| {
+            view.update(app, |view, cx| view.keep_history(30, window, cx));
+        })
+        .unwrap();
+        cx.run_until_parked();
+        assert_eq!(engine.settings().unwrap().usage.retention_days, 30);
+        // Nor is a history that can't be read deleted without a yes.
+        cx.update_window(window.into(), |_, window, app| {
+            view.update(app, |view, cx| view.keep_history(0, window, cx));
+        })
+        .unwrap();
+        std::fs::create_dir(data.path().join("usage-history.json")).unwrap();
+        cx.update_window(window.into(), |_, window, app| {
+            view.update(app, |view, cx| view.keep_history(30, window, cx));
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window.into(), |_, window, app| {
+            assert!(window.has_active_dialog(app));
+        })
+        .unwrap();
+        assert_eq!(engine.settings().unwrap().usage.retention_days, 0);
+    }
+
+    #[gpui_kit::test]
+    fn a_later_press_wins_over_one_still_reading_the_history(cx: &mut TestAppContext) {
+        let data = tempfile::tempdir().unwrap();
+        let engine = Engine::in_memory(data.path()).unwrap();
+        cx.update(gpui_kit::init);
+        let window =
+            cx.add_window(|window, cx| SettingsView::new(engine.clone(), None, window, cx));
+        window
+            .update(cx, |view, window, cx| {
+                view.keep_history(30, window, cx);
+                view.keep_history(0, window, cx);
+            })
+            .unwrap();
+        cx.run_until_parked();
+        assert_eq!(engine.settings().unwrap().usage.retention_days, 0);
     }
 
     #[gpui_kit::test]

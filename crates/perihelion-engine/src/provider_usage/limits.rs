@@ -46,12 +46,16 @@ fn reported(source: &'static str, windows: Vec<UsageWindow>) -> ProviderUsage {
     if windows.is_empty() {
         UNAVAILABLE
     } else {
-        ProviderUsage::Reported { source, windows }
+        ProviderUsage::Reported {
+            source,
+            windows,
+            credits: None,
+        }
     }
 }
 
 /// The answer to Claude Code's `get_usage` control request.
-pub(super) fn parse_claude(response: &Value) -> ProviderUsage {
+pub(crate) fn parse_claude(response: &Value) -> ProviderUsage {
     if response["rate_limits_available"] == false {
         return ProviderUsage::Unsupported;
     }

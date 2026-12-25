@@ -33,6 +33,12 @@ pub(crate) struct Inner {
     /// before `settings_writes`, never after.
     pub(crate) secret_writes: Mutex<()>,
     pub(crate) account_runtime: Mutex<HashMap<String, crate::accounts::AccountRuntime>>,
+    /// Per Antigravity account: whether its `agy` last said that Enterprise is
+    /// a Google sign-in.
+    pub(crate) enterprise_google: Mutex<HashMap<String, bool>>,
+    /// Per Antigravity account: one start at a time, as each may write the
+    /// settings the process reads as it starts.
+    pub(crate) antigravity_starts: Mutex<HashMap<String, Arc<Mutex<()>>>>,
     /// Snapshot of `(memory_id -> content fingerprint)` seen by each provider
     /// session, so a live session receives only memories created or edited
     /// after its last snapshot. Never hold this lock across file or SQLite I/O.
@@ -151,7 +157,7 @@ impl AgentChoice {
 }
 
 /// Puts the user's binary path and arguments into what `preset` starts.
-fn apply_override(
+pub(crate) fn apply_override(
     preset: &mut perihelion_acp::AgentPreset,
     over: Option<&crate::ProviderOverride>,
 ) {
@@ -356,6 +362,8 @@ impl Engine {
                 settings_writes: Mutex::new(()),
                 secret_writes: Mutex::new(()),
                 account_runtime: Mutex::default(),
+                enterprise_google: Mutex::default(),
+                antigravity_starts: Mutex::default(),
                 injected_memories: Mutex::new(HashMap::new()),
                 scratch_available: OnceLock::new(),
                 preamble_owed: Mutex::default(),
@@ -829,7 +837,7 @@ impl Engine {
             if options.asks_first {
                 crate::opencode_rules::make_opencode_ask(&mut launch, workdir)?;
             }
-            let result = AgentConnection::spawn(launch, workdir.to_path_buf(), options)?;
+            let result = self.spawn_agent(choice, launch, workdir, options)?;
             if let Some(lease) = use_profile {
                 lease.track_process(result.0.weak_process());
             }

@@ -52,6 +52,7 @@ impl Workspace {
             return false;
         }
         let thread_id = target.thread_id.clone();
+        self.late_picks.remove(&turn::live_key(&thread_id, &choice));
         let stop = Arc::new(AtomicBool::new(false));
         self.strip
             .making
@@ -135,6 +136,7 @@ impl Workspace {
                             }
                             after = Some((scripts, workdir, shown));
                         }
+                        this.take_late_picks(&mut target, &choice);
                         let task = task_of(&message);
                         let notice = this.notice.take();
                         let started = if stopped {

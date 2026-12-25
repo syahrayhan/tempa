@@ -123,7 +123,21 @@ const REVEAL_LABEL: &str = "Reveal in file manager";
 /// Prepended to a prompt sent in plan mode.
 const PLAN_PREFIX: &str = perihelion_core::COMPOSER_PLAN_PREFIX;
 /// Config option ids or categories shown as the effort / thinking selector.
-const TUNING_OPTIONS: [&str; 4] = ["thought_level", "effort", "variant", "agent"];
+/// Ids and categories of the agent's options the model picker offers.
+const TUNING_OPTIONS: [&str; 10] = [
+    "thought_level",
+    "effort",
+    "variant",
+    "agent",
+    // Speed: Codex and Claude by category, Fx by id.
+    "speed",
+    "fast",
+    "ultrafast",
+    // Claude's Ultracode, Kiro's reasoning level and Fx's backend.
+    "model_config",
+    "effortLevel",
+    "provider",
+];
 
 /// A second quit press within this long confirms [`QuitShortcut::DoublePress`].
 const QUIT_CONFIRM: Duration = Duration::from_secs(2);
@@ -137,7 +151,7 @@ pub fn init(cx: &mut App) {
 pub fn init_with_settings(settings: &AppSettings, cx: &mut App) {
     crate::command_palette::init(cx);
     thread_find::init(cx);
-    edit_from_here::init(cx);
+    crate::motion::init(cx);
     render::permission_menu::init(cx);
     clone_jobs::init(cx);
     usage_page::init(cx);
@@ -219,6 +233,8 @@ struct Live {
     model: Option<String>,
     /// Option values to apply as soon as the session starts.
     options: Vec<(String, String)>,
+    /// What the prompt waits for before the picks are in, see `turn/picks.rs`.
+    picking: Option<turn::Picking>,
 }
 
 impl Live {
@@ -597,6 +613,11 @@ pub struct Workspace {
     strip: render::context_strip::Strip,
     /// Threads whose turn is being planned or whose agent is starting.
     preparing: HashSet<ThreadId>,
+    /// Picks made while a turn was being planned, by live session key.
+    late_picks: HashMap<String, turn::LatePicks>,
+    /// Picks a session refused or does not report, by live session key: the
+    /// next message waits for them, see `turn/picks.rs`.
+    unconfirmed: HashMap<String, Vec<(String, String)>>,
     /// Those of `preparing` whose files are being put back.
     rewinding: HashSet<ThreadId>,
     awake: perihelion_engine::KeepAwake,
@@ -1265,6 +1286,8 @@ impl Workspace {
             usage_overview: usage_overview::UsageOverview::new(&settings),
             strip: render::context_strip::Strip::new(window, cx),
             preparing: HashSet::new(),
+            late_picks: HashMap::new(),
+            unconfirmed: HashMap::new(),
             rewinding: HashSet::new(),
             awake: Default::default(),
             ship_waiting: HashSet::new(),

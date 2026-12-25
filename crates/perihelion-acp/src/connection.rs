@@ -138,6 +138,8 @@ enum Pending {
     },
     SetConfigOption {
         session_id: String,
+        config_id: String,
+        value: String,
     },
     Authenticate {
         method_id: String,
@@ -812,12 +814,23 @@ impl Core {
             Pending::SetModel {
                 session_id,
                 model_id,
-            } => match result.get("configOptions") {
-                Some(options) => {
-                    self.emit_config_options(session_id, wire::parse_config_options(options));
+            } => {
+                match result.get("configOptions") {
+                    Some(options) => {
+                        let options = wire::parse_config_options(options);
+                        self.emit_config_options(session_id.clone(), options);
+                    }
+                    None => {
+                        log::debug!("model of {session_id} set to {model_id}; no configOptions")
+                    }
                 }
-                None => log::debug!("model of {session_id} set to {model_id}; no configOptions"),
-            },
+                self.emit(AgentEvent::ConfigOptionAnswered {
+                    session_id,
+                    config_id: "model".to_owned(),
+                    value: model_id,
+                    ok: true,
+                });
+            }
             // Not every agent sends `current_mode_update`, so the response
             // itself confirms the switch.
             Pending::SetMode {
@@ -854,10 +867,21 @@ impl Core {
                     });
                 }
             }
-            Pending::SetConfigOption { session_id } => {
+            Pending::SetConfigOption {
+                session_id,
+                config_id,
+                value,
+            } => {
                 if let Some(options) = result.get("configOptions") {
-                    self.emit_config_options(session_id, wire::parse_config_options(options));
+                    let options = wire::parse_config_options(options);
+                    self.emit_config_options(session_id.clone(), options);
                 }
+                self.emit(AgentEvent::ConfigOptionAnswered {
+                    session_id,
+                    config_id,
+                    value,
+                    ok: true,
+                });
             }
             Pending::Authenticate { method_id } => {
                 lock(&self.state).image_sessions.clear();
@@ -916,6 +940,31 @@ impl Core {
     fn fail_pending(&self, pending: Pending, text: String) {
         let message = format!("{} failed: {text}", pending.method());
         match pending {
+            Pending::SetConfigOption {
+                session_id,
+                config_id,
+                value,
+            } => {
+                self.emit(AgentEvent::Error { message });
+                self.emit(AgentEvent::ConfigOptionAnswered {
+                    session_id,
+                    config_id,
+                    value,
+                    ok: false,
+                });
+            }
+            Pending::SetModel {
+                session_id,
+                model_id,
+            } => {
+                self.emit(AgentEvent::Error { message });
+                self.emit(AgentEvent::ConfigOptionAnswered {
+                    session_id,
+                    config_id: "model".to_owned(),
+                    value: model_id,
+                    ok: false,
+                });
+            }
             Pending::Initialize(done) => {
                 let _ = done.send(Err(message));
             }
@@ -1660,16 +1709,21 @@ impl AgentConnection {
         config_id: impl Into<String>,
         value: impl Into<String>,
     ) -> Result<()> {
-        let session_id = session_id.into();
+        let (session_id, config_id) = (session_id.into(), config_id.into());
+        let value = value.into();
         let params = json!({
             "sessionId": session_id,
-            "configId": config_id.into(),
-            "value": value.into(),
+            "configId": config_id,
+            "value": &value,
         });
         self.core.send_request(
             "session/set_config_option",
             params,
-            Pending::SetConfigOption { session_id },
+            Pending::SetConfigOption {
+                session_id,
+                config_id,
+                value,
+            },
         )
     }
 
