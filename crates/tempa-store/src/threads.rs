@@ -234,8 +234,12 @@ impl Store {
             )?;
             // The chat's permission and plan mode: nothing may run under them now.
             tx.execute(
-                "DELETE FROM kv WHERE key IN (?1, ?2)",
-                [format!("chat_mode:{id}"), format!("chat_interaction:{id}")],
+                "DELETE FROM kv WHERE key IN (?1, ?2, ?3)",
+                [
+                    format!("chat_mode:{id}"),
+                    format!("chat_interaction:{id}"),
+                    format!("context_from:{id}"),
+                ],
             )?;
             let changed = tx.execute("DELETE FROM threads WHERE id = ?1", [id.as_str()])?;
             Ok(changed > 0)
@@ -410,6 +414,27 @@ impl Store {
                 [thread_id.as_str()],
                 |row| row.get(0),
             )?)
+        })
+    }
+
+    /// Every chat's status, with how its newest turn stands.
+    pub fn thread_states(&self) -> Result<Vec<(ThreadId, ThreadStatus, Option<RunStatus>)>> {
+        self.with_conn(|conn| {
+            let mut statement = conn.prepare_cached(
+                "SELECT t.id, t.status, r.status FROM threads t LEFT JOIN runs r \
+                 ON r.thread_id = t.id AND r.ordinal = \
+                 (SELECT MAX(ordinal) FROM runs WHERE thread_id = t.id)",
+            )?;
+            let rows = statement.query_map([], |row| {
+                let run: Option<String> = row.get(2)?;
+                Ok((
+                    ThreadId(row.get(0)?),
+                    parse_enum(1, &row.get::<_, String>(1)?, parse_thread_status)?,
+                    run.map(|run| parse_enum(2, &run, RunStatus::parse))
+                        .transpose()?,
+                ))
+            })?;
+            Ok(rows.collect::<rusqlite::Result<_>>()?)
         })
     }
 

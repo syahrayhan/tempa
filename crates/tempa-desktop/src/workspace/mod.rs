@@ -46,8 +46,7 @@ use tempa_core::{
 use tempa_engine::{
     AgentChoice, AppSettings, DiffLayout, Engine, InteractionMode, Isolation, McpRequest,
     ProjectOrder, QuitShortcut, RuleAction, RuntimeMode, SendShortcut, StreamingMode, TurnPlan,
-    TurnRecorder, WorkflowScheduler, acp_mode_for, decide_permission, mode_permission,
-    parse_permission_rules,
+    TurnRecorder, acp_mode_for, decide_permission, mode_permission, parse_permission_rules,
 };
 use tempa_git::{BranchInfo, FileChange, PullRequestInfo};
 
@@ -284,6 +283,8 @@ struct OpenThread {
     changes: Vec<FileChange>,
     branches: Vec<BranchInfo>,
     current_pr: Option<PullRequestInfo>,
+    /// The project's linked repositories and those this chat leaves out.
+    linked_repos: thread_repos::Linked,
     /// CI checks of `current_pr`.
     pr_checks: Vec<tempa_git::PrCheck>,
     /// Whether the chat can be archived now that `current_pr` merged.
@@ -363,17 +364,15 @@ fn composer_scopes(engine: &Engine, agents: &[AgentChoice]) -> HashSet<String> {
 
 /// The agent a chat starts on: the default from settings when installed,
 /// else the first installed online agent, else any installed one.
-fn default_agent_ix(settings: &AppSettings, agents: &[AgentChoice]) -> usize {
+fn default_agent_ix(settings: &AppSettings, agents: &[AgentChoice], off: &[String]) -> usize {
+    let on = |agent: &AgentChoice| agent.available && !off.contains(&agent.provider);
     settings
         .default_provider_id
         .as_deref()
         .and_then(|id| default_agent_position(id, agents))
-        .or_else(|| {
-            agents
-                .iter()
-                .position(|agent| agent.available && !agent.offline)
-        })
-        .or_else(|| agents.iter().position(|agent| agent.available))
+        .filter(|&ix| on(&agents[ix]))
+        .or_else(|| agents.iter().position(|agent| on(agent) && !agent.offline))
+        .or_else(|| agents.iter().position(on))
         .unwrap_or(0)
 }
 
@@ -421,6 +420,8 @@ pub struct Workspace {
     agents: Vec<AgentChoice>,
     // Menu eligibility is cached outside render; a click revalidates its exact account.
     composer_scopes: HashSet<String>,
+    /// Providers the open chat's project turned off.
+    off_providers: Vec<String>,
     agent_ix: usize,
     /// A missing named Codex or Claude binding is not permission to use another account.
     blocked_named_scope: Option<String>,
@@ -604,10 +605,6 @@ pub struct Workspace {
     keys: shortcuts::KeyState,
     undo: undo::UndoState,
     settings: AppSettings,
-    /// Next run of each scheduled workflow; only ticks while the app is open.
-    scheduler: WorkflowScheduler,
-    /// Scheduled workflows that came due while another panel was on screen.
-    pending_workflows: Vec<String>,
     window_handle: AnyWindowHandle,
     /// Files picked with the paperclip, sent to the agent as `@path` references.
     attached_files: Vec<String>,
@@ -772,11 +769,13 @@ mod processes;
 mod project_actions;
 mod project_defaults;
 mod project_icon;
+mod project_overrides;
 mod prompt_history;
 mod publish_repository;
 mod queue;
 mod recent_threads;
 pub(crate) use recent_threads::{RecentThreadNext, RecentThreadPrevious};
+mod cleanup_preview;
 mod key_actions;
 pub(crate) use key_actions::*;
 mod references;
@@ -788,6 +787,8 @@ mod review;
 mod review_comments;
 mod rewind;
 mod right_panel;
+mod runs;
+mod scheduled_tasks;
 mod scratch;
 mod scripts;
 mod scroll;
@@ -807,6 +808,7 @@ mod spotlight;
 mod storage_cleanup;
 mod suggestions;
 mod thread_find;
+mod thread_repos;
 pub(crate) mod thread_row;
 mod threads;
 mod transcript;
@@ -1052,7 +1054,7 @@ impl Workspace {
         ];
         let agents = engine.workspace_agents();
         let composer_scopes = composer_scopes(&engine, &agents);
-        let agent_ix = default_agent_ix(&settings, &agents);
+        let agent_ix = default_agent_ix(&settings, &agents, &[]);
         let review_comments: PendingComments = cx.new(|_| Vec::new());
         let diff_box = CommentBox::new(review_comments.clone(), window, cx);
         let file_box = CommentBox::new(review_comments.clone(), window, cx);
@@ -1075,6 +1077,7 @@ impl Workspace {
             data_dir,
             agents,
             composer_scopes,
+            off_providers: Vec::new(),
             agent_ix,
             blocked_named_scope: None,
             projects: Vec::new(),
@@ -1255,8 +1258,6 @@ impl Workspace {
             settings,
             keys: Default::default(),
             undo: Default::default(),
-            scheduler: WorkflowScheduler::new(),
-            pending_workflows: Vec::new(),
             _subscriptions: subscriptions,
         };
         this.reload_projects();
@@ -1270,7 +1271,7 @@ impl Workspace {
         this.start_ci_watch(window, cx);
         this.start_agent_requests(window, cx);
         this.start_ship_watch(window, cx);
-        this.start_workflow_schedule(window, cx);
+        this.start_task_clock(window, cx);
         this.start_browser_watch(window, cx);
         this.start_agent_browser(window, cx);
         this.start_shortcuts(window, cx);
@@ -1337,6 +1338,7 @@ impl Workspace {
                 // Pinned projects come first in every picker.
                 self.projects.sort_by_key(|entry| !entry.meta.pinned);
                 self.reload_row_details();
+                self.reload_thread_repos();
                 if self.page() == Panel::Board {
                     self.refresh_board_failures();
                 }
@@ -1441,7 +1443,11 @@ impl Workspace {
         // just left, not even its agent. Start from the saved defaults, then
         // let the chat's own pick, session or project default replace them.
         self.blocked_named_scope = None;
-        self.agent_ix = default_agent_ix(&self.settings, &self.agents);
+        self.off_providers = self
+            .engine
+            .providers_off(&view.thread.project_id)
+            .unwrap_or_default();
+        self.agent_ix = default_agent_ix(&self.settings, &self.agents, &self.off_providers);
         self.selected_model = None;
         self.selected_options.clear();
         let mut skip_project_model_probe = false;
@@ -1554,6 +1560,7 @@ impl Workspace {
             project: view.project,
             workdir,
             items: view.items,
+            linked_repos: Default::default(),
             runs: view.runs,
             transcript: transcript::Index::default(),
             sessions: view.sessions,
@@ -1574,6 +1581,7 @@ impl Workspace {
             repository: None,
             linked_repositories: false,
         });
+        self.reload_thread_repos();
         self.show_chat_modes();
         self.restore_view_position();
         if !skip_project_model_probe {

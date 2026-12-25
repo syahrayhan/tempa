@@ -43,6 +43,8 @@ pub(crate) struct Inner {
     pub(crate) secrets: crate::secrets::Secrets,
     /// Stand-ins for the CLIs that write text, in tests.
     pub(crate) writer_clis: Mutex<HashMap<&'static str, PathBuf>>,
+    /// The name this process claims scheduled runs under, locked while it lives.
+    pub(crate) task_owner: OnceLock<Option<(String, std::fs::File)>>,
     /// Titles, branch names and commit texts being written now.
     pub(crate) writing: std::sync::atomic::AtomicUsize,
     /// Whether the installed agent CLIs may write text.
@@ -57,6 +59,10 @@ pub(crate) struct Inner {
     pub(crate) bridge: OnceLock<crate::bridge::Bridge>,
     /// Folders a cleanup removes or a step works in right now.
     pub(crate) folders: Mutex<crate::cleanup::Folders>,
+    /// Why a new worktree is not quite as asked, by folder, until it is shown.
+    /// One flag per submodule checkout that runs; setting it stops it.
+    pub(crate) submodule_checkouts: Mutex<Vec<Arc<AtomicBool>>>,
+    pub(crate) worktree_warnings: Mutex<HashMap<std::path::PathBuf, String>>,
     /// Throwaway homes `agy` reads its limits in.
     pub(crate) agy: crate::provider_usage::AgyHomes,
 }
@@ -182,6 +188,9 @@ impl Engine {
         let engine = Engine::with_store(store, data_dir, Secrets::Keychain);
         engine.recover_interrupted_runs()?;
         engine.write_chat_modes()?;
+        if let Err(error) = engine.move_workflow_schedules(&crate::local_now()) {
+            log::warn!("couldn't move the workflow schedules to tasks: {error}");
+        }
         crate::text_generation::sweep_runs(data_dir);
         Ok(engine)
     }
@@ -338,6 +347,7 @@ impl Engine {
                 preamble_owed: Mutex::default(),
                 secrets,
                 writer_clis: Mutex::default(),
+                task_owner: OnceLock::new(),
                 writing: Default::default(),
                 agent_writers: AtomicBool::new(false),
                 builtin_mcp: Mutex::new(None),
@@ -345,6 +355,8 @@ impl Engine {
                 devices: OnceLock::new(),
                 bridge: OnceLock::new(),
                 folders: Mutex::default(),
+                worktree_warnings: Mutex::default(),
+                submodule_checkouts: Mutex::default(),
                 agy: crate::provider_usage::AgyHomes::new(data_dir.join("agy-temp")),
             }),
         }
@@ -1109,8 +1121,7 @@ impl Engine {
             .filter_map(|name| std::fs::metadata(dir.join(name)).ok())
             .map(|m| m.len())
             .sum();
-        let root = dir.join("worktrees");
-        let dirs = worktree_dirs(&root);
+        let dirs = self.made_worktrees();
         let logs_bytes = ["tempa.log", "tempa.log.1", "crash.log"]
             .iter()
             .filter_map(|name| std::fs::metadata(dir.join(name)).ok())
@@ -1129,7 +1140,7 @@ impl Engine {
     // ---- workflows ---------------------------------------------------------
 
     /// Starts a thread for the saved workflow `workflow_id` and returns it
-    /// with the workflow prompt to send. Isolation follows `default_worktree`.
+    /// with the workflow prompt to send. Isolation follows the project's default.
     pub fn start_workflow_thread(
         &self,
         workflow_id: &str,
@@ -1141,13 +1152,12 @@ impl Engine {
             .into_iter()
             .find(|w| w.id == workflow_id)
             .ok_or_else(|| Error::not_found("workflow", workflow_id))?;
-        let isolation = if settings.default_worktree {
-            crate::Isolation::Worktree
-        } else {
-            crate::Isolation::ProjectRoot
-        };
+        let isolation = self.default_isolation(project_id);
         let thread =
             self.create_thread(project_id, &format!("Workflow: {}", wf.name), isolation)?;
+        if let Err(error) = self.record_workflow_run(&wf.name, &thread.id) {
+            log::warn!("listing a workflow run: {error}");
+        }
         Ok((thread, wf.prompt))
     }
 

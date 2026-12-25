@@ -10,8 +10,13 @@ const REVIEW_DIFF_LIMIT: usize = 80_000;
 /// The agent that should review work done by `agents[current]`: the one
 /// `query` names, or else the first usable agent from another provider, or
 /// else any other usable agent.
-pub(super) fn reviewer_for(agents: &[AgentChoice], current: usize, query: &str) -> Option<usize> {
-    let usable = |ix: &usize| can_compare(&agents[*ix]);
+pub(super) fn reviewer_for(
+    agents: &[AgentChoice],
+    current: usize,
+    query: &str,
+    off: &[String],
+) -> Option<usize> {
+    let usable = |ix: &usize| can_compare(&agents[*ix]) && !off.contains(&agents[*ix].provider);
     let query = query.trim();
     if !query.is_empty() {
         let choices: Vec<(String, String)> = (0..agents.len())
@@ -68,7 +73,9 @@ impl Workspace {
             cx.notify();
             return;
         }
-        let Some(reviewer_ix) = reviewer_for(&self.agents, self.agent_ix, query) else {
+        let Some(reviewer_ix) =
+            reviewer_for(&self.agents, self.agent_ix, query, &self.off_providers)
+        else {
             self.notice = Some(if query.trim().is_empty() {
                 "A review needs another agent that is installed and signed in. Set one up in Settings → Providers.".into()
             } else {
@@ -162,15 +169,15 @@ mod tests {
             agent("codex", "codex", true),
             agent("gemini", "gemini", false),
         ];
-        assert_eq!(reviewer_for(&agents, 0, ""), Some(2));
-        assert_eq!(reviewer_for(&agents, 2, ""), Some(0));
+        assert_eq!(reviewer_for(&agents, 0, "", &[]), Some(2));
+        assert_eq!(reviewer_for(&agents, 2, "", &[]), Some(0));
         // A named agent wins, but only a usable one.
-        assert_eq!(reviewer_for(&agents, 0, "claude-b"), Some(1));
-        assert_eq!(reviewer_for(&agents, 0, "gemini"), None);
+        assert_eq!(reviewer_for(&agents, 0, "claude-b", &[]), Some(1));
+        assert_eq!(reviewer_for(&agents, 0, "gemini", &[]), None);
         // With one provider, another agent of it still beats none.
         let same = vec![agent("a", "claude", true), agent("b", "claude", true)];
-        assert_eq!(reviewer_for(&same, 0, ""), Some(1));
-        assert_eq!(reviewer_for(&same[..1], 0, ""), None);
+        assert_eq!(reviewer_for(&same, 0, "", &[]), Some(1));
+        assert_eq!(reviewer_for(&same[..1], 0, "", &[]), None);
     }
 
     #[test]

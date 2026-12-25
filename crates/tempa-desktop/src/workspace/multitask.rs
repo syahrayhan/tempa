@@ -102,6 +102,11 @@ impl Workspace {
         let Some(choice) = self.agents.get(self.agent_ix).cloned() else {
             return;
         };
+        if let Err(error) = self.engine.check_agent_on(&open.thread.id, &choice) {
+            self.fail("Couldn't start the subtasks", error);
+            cx.notify();
+            return;
+        }
         let parent = open.thread.id.clone();
         let model = self.selected_model.clone();
         let options: Vec<(String, String)> = self

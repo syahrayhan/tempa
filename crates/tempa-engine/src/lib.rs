@@ -78,6 +78,7 @@ mod preview;
 mod processes;
 mod project_defaults;
 mod project_meta;
+mod project_settings;
 mod projects;
 mod provider_auto_update;
 mod provider_instance;
@@ -91,7 +92,9 @@ mod resume;
 mod review_feedback;
 mod rewind;
 mod row_layout;
+mod runs;
 mod schedule;
+mod scheduled_tasks;
 mod scratch;
 mod secrets;
 mod settings;
@@ -103,6 +106,8 @@ mod skills;
 mod snooze;
 mod spec;
 mod spotlight;
+mod task_clock;
+mod task_results;
 mod text_generation;
 mod theme_color;
 mod theme_file;
@@ -134,6 +139,7 @@ pub use pr_prompts::{
 };
 pub use pr_timeline::{TimelineEvent, timeline};
 pub use pr_views::{PrListFilter, PrListSort, PrListState, SavedPrView};
+pub use project_settings::{InheritedDefaults, Resolved, Source, Submodules, ThreadEnv};
 pub use provider_instance::{
     EnvMerge, account_denied, literal_args, merge_env_rows, scope_provider,
 };
@@ -156,7 +162,7 @@ pub use check::{CHECK_TIMEOUT, CheckOutcome, CheckProblem, Severity, run_check_s
 pub use ci_fix::{CiFix, CiWatch, MAX_CI_FIX_ATTEMPTS, ci_fix_prompt, issue_prompt};
 pub use cleanup::{
     CleanupCandidate, CleanupEntry, CleanupOutcome, CleanupPlan, CleanupReport, CleanupRules,
-    CleanupScope, FolderUse, KeepWhen, LocalCommits, PrOf, RemovalClaim,
+    CleanupScope, FolderUse, KeepWhen, LocalCommits, PrOf, ProjectCleanup, RemovalClaim,
 };
 pub use compare::{
     CandidateStatus, CompareCandidate, Comparison, ComparisonPick, MAX_COMPARE_AGENTS,
@@ -220,7 +226,14 @@ pub use rewind::Rewind;
 pub use row_layout::{
     RowForm, RowItem, RowLayout, RowLine, RowPlace, RowToken, ShownLines, StoredRowLayout,
 };
-pub use schedule::{WorkflowSchedule, WorkflowScheduler};
+pub use runs::{ListedRun, RUNS_LISTED};
+pub use schedule::{
+    Schedule, WEEKDAY_NAMES, WorkflowSchedule, local_now, local_time_text, relative_due,
+    time_zone_name,
+};
+pub use scheduled_tasks::{
+    RunState, ScheduledTask, TaskAgent, TaskDelivery, TaskDestination, TaskRun, TaskWorkspace,
+};
 pub use scratch::SCRATCH_PROJECT_NAME;
 pub use settings::{
     AppSettings, BrowserAppearance, BrowserLinkTarget, BrowserSearchEngine, CustomProviderConfig,
@@ -249,6 +262,7 @@ pub use spec::{
     spec_task_prompt,
 };
 pub use spotlight::Spotlight;
+pub use task_clock::{PreparedRun, RUNS_KEPT, TaskDispatch};
 pub use tempa_acp::processes::{Process, child_processes, stop_process};
 pub use tempa_store::{SavedComposerDraft, SearchHit};
 pub use text_generation::{
