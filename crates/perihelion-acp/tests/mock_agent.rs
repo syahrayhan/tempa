@@ -897,6 +897,7 @@ fn set_model_updates_the_config_options() {
     let answered = AgentEvent::ConfigOptionAnswered {
         session_id: session.clone(),
         config_id: "model".into(),
+        value: "demo-pro".into(),
         ok: true,
     };
     assert_eq!(h.next_event(), answered);
@@ -965,6 +966,7 @@ fn set_config_option_returns_the_updated_options() {
     let answered = AgentEvent::ConfigOptionAnswered {
         session_id: session.clone(),
         config_id: "thought_level".into(),
+        value: "high".into(),
         ok: true,
     };
     assert_eq!(h.next_event(), answered);
@@ -976,6 +978,7 @@ fn set_config_option_returns_the_updated_options() {
     let refused = AgentEvent::ConfigOptionAnswered {
         session_id: session,
         config_id: "thought_level".into(),
+        value: "bogus".into(),
         ok: false,
     };
     assert_eq!(h.next_event(), refused);

@@ -396,11 +396,7 @@ pub fn antigravity_sign_in(dir: &Path) -> AntigravitySignIn {
 pub fn set_antigravity_sign_in(dir: &Path, sign_in: &AntigravitySignIn) -> io::Result<()> {
     create_private_dir(&dir.join(AGY_APP_DATA))?;
     let path = antigravity_settings_file(dir);
-    // A linked file stays a link: what it points at is written.
-    let target = std::fs::canonicalize(&path).unwrap_or_else(|_| match std::fs::read_link(&path) {
-        Ok(to) => dir.join(AGY_APP_DATA).join(to),
-        Err(_) => path.clone(),
-    });
+    let target = settings_target(dir);
     let mut json: Value = match std::fs::read(&target) {
         Ok(bytes) => serde_json::from_slice(&bytes)
             .ok()
@@ -439,12 +435,27 @@ pub fn set_antigravity_sign_in(dir: &Path, sign_in: &AntigravitySignIn) -> io::R
     {
         object.remove("gcp");
     }
-    replace_file(&target, &format!("{json}\n"))
+    replace_file(&target, format!("{json}\n").as_bytes())
+}
+
+/// Puts back settings as they were read before a change to them.
+pub fn restore_antigravity_settings(dir: &Path, content: &[u8]) -> io::Result<()> {
+    replace_file(&settings_target(dir), content)
+}
+
+/// The file the settings are in: a linked one stays a link, what it points at
+/// is written.
+fn settings_target(dir: &Path) -> PathBuf {
+    let path = antigravity_settings_file(dir);
+    std::fs::canonicalize(&path).unwrap_or_else(|_| match std::fs::read_link(&path) {
+        Ok(to) => dir.join(AGY_APP_DATA).join(to),
+        Err(_) => path,
+    })
 }
 
 /// Writes `content` through a file beside `target`, readable by nobody the
 /// target is not, and leaves none behind.
-fn replace_file(target: &Path, content: &str) -> io::Result<()> {
+fn replace_file(target: &Path, content: &[u8]) -> io::Result<()> {
     use std::io::Write as _;
     static WRITES: AtomicU64 = AtomicU64::new(0);
     let known = std::fs::metadata(target).map(|known| known.permissions());
@@ -459,7 +470,7 @@ fn replace_file(target: &Path, content: &str) -> io::Result<()> {
         if let Ok(known) = known {
             file.set_permissions(known)?;
         }
-        file.write_all(content.as_bytes())?;
+        file.write_all(content)?;
         std::fs::rename(&temporary, target)
     });
     if written.is_err() {
@@ -1568,7 +1579,7 @@ fi"#,
         // Nothing can be renamed over a folder that holds something.
         let target = dir.path().join("settings.json");
         std::fs::create_dir_all(target.join("in-the-way")).unwrap();
-        assert!(replace_file(&target, "{}").is_err());
+        assert!(replace_file(&target, b"{}").is_err());
         let left: Vec<_> = std::fs::read_dir(dir.path()).unwrap().collect();
         assert_eq!(left.len(), 1, "{left:?}");
     }

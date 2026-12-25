@@ -616,6 +616,9 @@ pub struct Workspace {
     preparing: HashSet<ThreadId>,
     /// Picks made while a turn was being planned, by live session key.
     late_picks: HashMap<String, turn::LatePicks>,
+    /// Picks a session refused or does not report, by live session key: the
+    /// next message waits for them, see `turn/picks.rs`.
+    unconfirmed: HashMap<String, Vec<(String, String)>>,
     awake: perihelion_engine::KeepAwake,
     /// Chats whose checks the ship and CI watches are waiting for.
     ship_waiting: HashSet<ThreadId>,
@@ -1274,6 +1277,7 @@ impl Workspace {
             strip: render::context_strip::Strip::new(window, cx),
             preparing: HashSet::new(),
             late_picks: HashMap::new(),
+            unconfirmed: HashMap::new(),
             awake: Default::default(),
             ship_waiting: HashSet::new(),
             ci_waiting: HashSet::new(),

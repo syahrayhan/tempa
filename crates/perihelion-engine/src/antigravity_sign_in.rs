@@ -4,6 +4,7 @@
 
 use std::collections::HashMap;
 use std::path::Path;
+use std::sync::{Arc, Mutex};
 
 use async_channel::Receiver;
 use perihelion_acp::{
@@ -29,6 +30,11 @@ fn without_keys(rows: &[EnvVar]) -> Vec<EnvVar> {
             ..row.clone()
         })
         .collect()
+}
+
+/// Where [`Engine::antigravity_mapped`] is kept.
+fn mapped_key(account: &str) -> String {
+    format!("antigravity-mapped:{account}")
 }
 
 fn scope_of(account: &ProviderAccount) -> String {
@@ -126,8 +132,8 @@ impl Engine {
     }
 
     /// Starts the agent of `choice`. Antigravity reads its settings as it
-    /// starts, so one whose Enterprise account is written for another version
-    /// is started again, on the file as it takes it.
+    /// starts, so one that may have read an Enterprise account written for
+    /// another version is started again, on the file as it takes it.
     pub(crate) fn spawn_agent(
         &self,
         choice: &AgentChoice,
@@ -135,47 +141,83 @@ impl Engine {
         workdir: &Path,
         options: ClientOptions,
     ) -> Result<(AgentConnection, Receiver<AgentEvent>)> {
-        let started =
-            AgentConnection::spawn(launch.clone(), workdir.to_path_buf(), options.clone())?;
-        if !self.map_antigravity_enterprise(choice, &started.0.auth_methods()) {
+        let spawn = |launch, options| {
+            AgentConnection::spawn(launch, workdir.to_path_buf(), options).map_err(Error::from)
+        };
+        let account = choice
+            .account
+            .as_ref()
+            .filter(|_| choice.provider == "antigravity");
+        let Some((account, dir)) = account.and_then(|account| {
+            let dir = self.provider_account_dir(account).ok()?;
+            Some((account, dir))
+        }) else {
+            return spawn(launch, options);
+        };
+        let lock = self.antigravity_start(&account.id);
+        let _starting = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        // Read before the start: that is what the process may have read.
+        let read = perihelion_acp::antigravity_enterprise_through_google(&dir);
+        let started = spawn(launch.clone(), options.clone())?;
+        let methods = started.0.auth_methods();
+        if !self.map_antigravity_enterprise(&account.id, &dir, &methods, read) {
             return Ok(started);
         }
         started.0.shutdown();
-        Ok(AgentConnection::spawn(
-            launch,
-            workdir.to_path_buf(),
-            options,
-        )?)
+        spawn(launch, options)
+    }
+
+    fn antigravity_start(&self, account: &str) -> Arc<Mutex<()>> {
+        let starts = self.inner.antigravity_starts.lock();
+        let mut starts = starts.unwrap_or_else(|poisoned| poisoned.into_inner());
+        starts.entry(account.to_owned()).or_default().clone()
     }
 
     /// Writes Gemini Enterprise as the `agy` that offers `methods` takes it:
-    /// it may have been saved for another version. True when the file changed.
-    fn map_antigravity_enterprise(&self, choice: &AgentChoice, methods: &[AuthMethod]) -> bool {
-        let Some(account) = choice
-            .account
-            .as_ref()
-            .filter(|_| choice.provider == "antigravity")
-        else {
+    /// it may have been saved for another version. A file that Perihelion did
+    /// not write as a Google sign-in is left as it is. True when `agy` takes
+    /// another form than the one it `read`.
+    fn map_antigravity_enterprise(
+        &self,
+        account: &str,
+        dir: &Path,
+        methods: &[AuthMethod],
+        read: bool,
+    ) -> bool {
+        let Some(google) = self.note_antigravity_methods(account, methods) else {
             return false;
         };
-        let Some(google) = self.note_antigravity_methods(&account.id, methods) else {
-            return false;
-        };
-        let Ok(dir) = self.provider_account_dir(account) else {
-            return false;
-        };
-        let mut sign_in = perihelion_acp::antigravity_sign_in(&dir);
-        if sign_in.method != "oauth-business"
-            || google == perihelion_acp::antigravity_enterprise_through_google(&dir)
-        {
+        let mut sign_in = perihelion_acp::antigravity_sign_in(dir);
+        if sign_in.method != "oauth-business" {
             return false;
         }
-        if google {
-            sign_in.method = perihelion_acp::ANTIGRAVITY_METHODS[0].0.to_owned();
+        if google != perihelion_acp::antigravity_enterprise_through_google(dir) {
+            if google {
+                sign_in.method = perihelion_acp::ANTIGRAVITY_METHODS[0].0.to_owned();
+            } else if !self.antigravity_mapped(account) {
+                return false;
+            }
+            if let Err(error) = perihelion_acp::set_antigravity_sign_in(dir, &sign_in) {
+                log::warn!("writing the Antigravity sign-in method: {error}");
+                return false;
+            }
+            self.set_antigravity_mapped(account, google);
         }
-        perihelion_acp::set_antigravity_sign_in(&dir, &sign_in)
-            .inspect_err(|error| log::warn!("writing the Antigravity sign-in method: {error}"))
-            .is_ok()
+        google != read
+    }
+
+    /// Whether Perihelion wrote the account's Enterprise as a Google sign-in.
+    /// Kept by Perihelion: the file itself is the user's to edit.
+    fn antigravity_mapped(&self, account: &str) -> bool {
+        let kept = self.inner.store.get_setting(&mapped_key(account));
+        kept.ok().flatten().is_some_and(|value| value == "true")
+    }
+
+    fn set_antigravity_mapped(&self, account: &str, mapped: bool) {
+        let value = if mapped { "true" } else { "false" };
+        if let Err(error) = self.inner.store.set_setting(&mapped_key(account), value) {
+            log::warn!("keeping how the Antigravity sign-in was written: {error}");
+        }
     }
 
     /// Not through [`Engine::connect`]: an account that is still being signed
@@ -241,7 +283,7 @@ impl Engine {
         let failed = |e| Error::io("saving the sign-in method", e);
         perihelion_acp::set_antigravity_sign_in(&dir, &written).map_err(failed)?;
         let restore = || match &old {
-            Some(old) => std::fs::write(&file, old).map_err(failed),
+            Some(old) => perihelion_acp::restore_antigravity_settings(&dir, old).map_err(failed),
             None => std::fs::remove_file(&file).map_err(failed),
         };
         // Another Google sign-in: the token of the old one is not its token.
@@ -272,6 +314,8 @@ impl Engine {
         if keys.is_err() {
             // A method without its key would not sign in.
             restore()?;
+        } else {
+            self.set_antigravity_mapped(&account.id, written.method != sign_in.method);
         }
         keys
     }
@@ -599,6 +643,101 @@ mod tests {
         assert!(!google());
     }
 
+    /// Starts Antigravity for the only account and says how many processes it
+    /// took.
+    #[cfg(unix)]
+    fn starts_taken(engine: &Engine, dir: &std::path::Path, account: &ProviderAccount) -> usize {
+        let mut choice = engine
+            .agents()
+            .into_iter()
+            .find(|a| a.provider == "antigravity")
+            .unwrap();
+        choice.account = Some(account.clone());
+        let program = dir.join(format!("agy-{}", account.id));
+        let log = dir.join(format!("agy-{}.starts", account.id));
+        let _ = std::fs::remove_file(&log);
+        let launch = AgentLaunch {
+            program: program.display().to_string(),
+            ..AgentLaunch::default()
+        };
+        engine
+            .spawn_agent(&choice, launch, dir, ClientOptions::default())
+            .unwrap();
+        std::fs::read_to_string(&log).unwrap().lines().count()
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_start_that_may_have_read_the_old_form_is_taken_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let engine = Engine::in_memory(dir.path()).unwrap();
+        let account = engine.add_provider_account("antigravity", "Work").unwrap();
+        fake_agy(
+            &engine,
+            dir.path(),
+            &account,
+            &["oauth-personal", "oauth-business"],
+        );
+        let business = sign_in("oauth-business", "proj", "us");
+        engine
+            .set_antigravity_sign_in(&account, business, Some(""))
+            .unwrap();
+        let folder = engine.provider_account_dir(&account).unwrap();
+        fake_agy(&engine, dir.path(), &account, &["oauth-personal"]);
+        // Another start writes the new form while this one's `agy` comes up.
+        let program = dir.path().join(format!("agy-{}", account.id));
+        let other = program.with_file_name("other.json");
+        let mapped =
+            r#"{"auth":{"type":"oauth-personal"},"gcp":{"project":"proj","location":"us"}}"#;
+        std::fs::write(&other, mapped).unwrap();
+        let settings = perihelion_acp::antigravity_settings_file(&folder);
+        let script = std::fs::read_to_string(&program).unwrap().replacen(
+            '\n',
+            &format!(
+                "\n[ -f '{0}' ] && /bin/mv -f '{0}' '{1}'\n",
+                other.display(),
+                settings.display()
+            ),
+            1,
+        );
+        std::fs::write(&program, script).unwrap();
+        assert_eq!(starts_taken(&engine, dir.path(), &account), 2);
+        assert_eq!(starts_taken(&engine, dir.path(), &account), 1);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn only_a_sign_in_that_perihelion_wrote_as_google_is_written_back() {
+        let dir = tempfile::tempdir().unwrap();
+        let engine = Engine::in_memory(dir.path()).unwrap();
+        let account = engine.add_provider_account("antigravity", "Work").unwrap();
+        let old = ["oauth-personal", "oauth-business"];
+        fake_agy(&engine, dir.path(), &account, &old);
+        let folder = engine.provider_account_dir(&account).unwrap();
+        let settings = perihelion_acp::antigravity_settings_file(&folder);
+        let by_hand = r#"{"auth":{"type":"oauth-personal"},"gcp":{"project":"p"}}"#;
+        std::fs::write(&settings, by_hand).unwrap();
+        assert_eq!(starts_taken(&engine, dir.path(), &account), 1);
+        assert_eq!(std::fs::read_to_string(&settings).unwrap(), by_hand);
+
+        // Saved where Enterprise is a Google sign-in, it follows `agy` back.
+        let other = engine.add_provider_account("antigravity", "Other").unwrap();
+        fake_agy(&engine, dir.path(), &other, &["oauth-personal"]);
+        let business = sign_in("oauth-business", "proj", "us");
+        engine
+            .set_antigravity_sign_in(&other, business, Some(""))
+            .unwrap();
+        let folder = engine.provider_account_dir(&other).unwrap();
+        assert!(perihelion_acp::antigravity_enterprise_through_google(
+            &folder
+        ));
+        fake_agy(&engine, dir.path(), &other, &old);
+        assert_eq!(starts_taken(&engine, dir.path(), &other), 2);
+        assert!(!perihelion_acp::antigravity_enterprise_through_google(
+            &folder
+        ));
+    }
+
     #[cfg(unix)]
     #[test]
     fn a_token_that_cannot_go_is_tried_again_by_the_next_save() {
@@ -614,6 +753,11 @@ mod tests {
         let folder = engine.provider_account_dir(&account).unwrap();
         let token = folder.join("antigravity-acp/acp_token.json");
         std::fs::create_dir_all(token.join("in-the-way")).unwrap();
+        // Read-only settings are put back all the same.
+        let settings = perihelion_acp::antigravity_settings_file(&folder);
+        std::fs::write(&settings, r#"{"auth":{"type":"oauth-personal"}}"#).unwrap();
+        let mode = std::os::unix::fs::PermissionsExt::from_mode(0o400);
+        std::fs::set_permissions(&settings, mode).unwrap();
         let business = sign_in("oauth-business", "proj", "us");
         let save = || engine.set_antigravity_sign_in(&account, business.clone(), Some(""));
         assert!(save().is_err());

@@ -2,13 +2,16 @@
 //! offers: backend, model, then the rest.
 
 use super::prompt_tests::Fake;
+use super::send_tests::commit;
 use super::*;
+use crate::workspace::multi_model::ModelPick;
+use perihelion_engine::WorkspaceChoice;
 use std::time::Duration;
 
 /// An agent whose model and speed options depend on the backend and the model,
 /// with a plan mode. The first word of `$0.how` is the model its session starts
 /// on; the rest say how it misbehaves: `refuse` plan mode, `deny` a backend,
-/// list `nobackend`, take the model by `session/set_model` only (`plain`), or
+/// list `nobackend`, refuse a model or `fast` (`nomodel`, `nofast`), take the model by `session/set_model` only (`plain`), or
 /// leave a pick unanswered (`mute`), or bring a session back without listing
 /// options (`bare`). `$0.hold` holds the answer to a pick back and `$0.wait`
 /// the new session.
@@ -45,13 +48,14 @@ case "$line" in
   value=${line#*\"value\":\"}; value=${value%%\"*}
   case "$line" in
     *'"modelId":"'*) model=${line#*\"modelId\":\"}; model=${model%%\"*} ;;
-    *'"configId":"provider"'*) case $how in *deny*) ;; *) backend=$value; [ $value = b ] && model=b1 ;; esac ;;
-    *'"configId":"model"'*) model=$value ;;
-    *'"configId":"fast"'*) fast=$value ;;
+    *'"configId":"provider"'*) case "$how $value" in *deny*b) ;; *) backend=$value; [ $value = b ] && model=b1 ;; esac ;;
+    *'"configId":"model"'*) case $how in *nomodel*) ;; *) model=$value ;; esac ;;
+    *'"configId":"fast"'*) case $how in *nofast*) ;; *) fast=$value ;; esac ;;
   esac
   case "$how $line" in
     *mute*) ;;
-    *deny*'"configId":"provider"'*) error ;;
+    *deny*'"configId":"provider"'*'"value":"b"'*|*nomodel*'"configId":"model"'*) error ;;
+    *nofast*'"configId":"fast"'*) error ;;
     *) reply "\"result\":{\"configOptions\":$(config)}" ;;
   esac ;;
 *'"method":"session/prompt"'*) reply '"result":{"stopReason":"end_turn"}' ;;
@@ -116,9 +120,15 @@ fn picked(fake: &Fake) -> Vec<String> {
 }
 
 /// The message never went and is back in the composer, the notice says why
-/// and the session is gone.
-fn assert_withheld(fake: &Fake, cx: &mut gpui_kit::TestAppContext, text: &str, why: &str) {
-    assert_eq!(fake.prompts().len(), 0);
+/// and the session is gone. `before` prompts had gone already.
+fn assert_withheld(
+    fake: &Fake,
+    cx: &mut gpui_kit::TestAppContext,
+    before: usize,
+    text: &str,
+    why: &str,
+) {
+    assert_eq!(fake.prompts().len(), before);
     fake.act(cx, |ws, _, cx| {
         assert!(!ws.live.contains_key(&fake.key));
         assert_eq!(ws.composer.read(cx).value().as_ref(), text);
@@ -205,7 +215,7 @@ fn a_backend_that_is_gone_or_refused_withholds_the_message(cx: &mut gpui_kit::Te
             "go",
         );
         fake.wait(cx, |ws| fake.idle(ws) && ws.notice.is_some());
-        assert_withheld(&fake, cx, "go", why);
+        assert_withheld(&fake, cx, 0, "go", why);
     }
 }
 
@@ -227,7 +237,7 @@ fn a_backend_pick_an_agent_without_backends_cannot_take_is_dropped_once_said(
         "go",
     );
     fake.wait(cx, |ws| fake.idle(ws) && ws.notice.is_some());
-    assert_withheld(&fake, cx, "go", "lists no backends now");
+    assert_withheld(&fake, cx, 0, "go", "lists no backends now");
     fake.act(cx, |ws, _, _| {
         assert!(!ws.selected_options.contains_key("provider"));
     });
@@ -267,15 +277,24 @@ fn a_pick_that_is_never_answered_ends_the_turn(cx: &mut gpui_kit::TestAppContext
         let answer = AgentEvent::ConfigOptionAnswered {
             session_id: "other".into(),
             config_id: "model".into(),
+            value: "m2".into(),
             ok: true,
         };
         let generation = ws.live[&fake.key].generation;
+        ws.on_agent_event(&fake.key, generation, answer, cx);
+        // Nor is the answer to another value of the same option.
+        let answer = AgentEvent::ConfigOptionAnswered {
+            session_id: "s1".into(),
+            config_id: "model".into(),
+            value: "m1".into(),
+            ok: true,
+        };
         ws.on_agent_event(&fake.key, generation, answer, cx);
     });
     assert_eq!(fake.prompts().len(), 0);
     cx.executor().advance_clock(Duration::from_secs(31));
     fake.wait(cx, |ws| fake.idle(ws) && ws.notice.is_some());
-    assert_withheld(&fake, cx, "go", "did not answer");
+    assert_withheld(&fake, cx, 0, "go", "did not answer");
 }
 
 #[gpui_kit::test]
@@ -390,4 +409,270 @@ fn a_restored_session_that_lists_nothing_is_judged_by_what_it_last_listed(
         let notice = ws.notice.clone().unwrap();
         assert!(notice.contains("Pick another"), "{notice}");
     });
+}
+
+/// A chat that already ran picks what its agent refuses, and sends the next
+/// message with it: after the refusal was said, and `at_once` as well.
+fn refused_between_turns(
+    cx: &mut gpui_kit::TestAppContext,
+    how: &str,
+    started: (&str, &str, &str),
+    picked: (&str, &str, &str),
+    why: &str,
+    at_once: &[bool],
+) {
+    for &at_once in at_once {
+        let fake = Fake::with_agent(cx, AGENT);
+        fake.how(how);
+        let (model, id, value) = started;
+        launch(
+            &fake,
+            cx,
+            InteractionMode::Default,
+            model,
+            &[(id, value)],
+            "go",
+        );
+        fake.wait(cx, |ws| fake.prompts().len() == 1 && fake.idle(ws));
+        let (model, id, value) = picked;
+        let pick = |ws: &mut Workspace, cx: &mut Context<Workspace>| {
+            if model == started.0 {
+                ws.select_option(id.into(), value.into(), cx);
+            } else {
+                ws.select_model(model.into(), cx);
+            }
+        };
+        let send = |cx: &mut gpui_kit::TestAppContext, text| {
+            launch(
+                &fake,
+                cx,
+                InteractionMode::Default,
+                model,
+                &[(id, value)],
+                text,
+            );
+        };
+        if at_once {
+            fake.act(cx, |ws, w, cx| {
+                pick(ws, cx);
+                let target = TurnTarget {
+                    thread_id: fake.thread.clone(),
+                    workdir: fake.folder.path().into(),
+                    model: Some(model.into()),
+                    options: vec![(id.into(), value.into())],
+                };
+                let message = TurnMessage::Composer(ComposerDraft {
+                    text: "second".to_owned(),
+                    ..ComposerDraft::default()
+                });
+                assert!(ws.launch_turn(target, fake.choice.clone(), message, Vec::new(), w, cx));
+            });
+        } else {
+            fake.act(cx, |ws, _, cx| pick(ws, cx));
+            fake.wait(cx, |ws| ws.notice.is_some());
+            send(cx, "second");
+        }
+        fake.wait(cx, |ws| fake.idle(ws) && !ws.live.contains_key(&fake.key));
+        assert_withheld(&fake, cx, 1, "second", why);
+        // The session is brought back and asked again: still no.
+        send(cx, "third");
+        fake.wait(cx, |ws| fake.idle(ws) && !ws.live.contains_key(&fake.key));
+        assert_eq!(fake.prompts().len(), 1);
+        // With what it had before, the message goes.
+        let (model, id, value) = started;
+        launch(
+            &fake,
+            cx,
+            InteractionMode::Default,
+            model,
+            &[(id, value)],
+            "fourth",
+        );
+        fake.wait(cx, |ws| fake.prompts().len() == 2 && fake.idle(ws));
+    }
+}
+
+#[gpui_kit::test]
+fn a_backend_refused_between_turns_takes_no_message_to_the_old_one(
+    cx: &mut gpui_kit::TestAppContext,
+) {
+    refused_between_turns(
+        cx,
+        "m1 deny",
+        ("m1", "provider", "a"),
+        ("m1", "provider", "b"),
+        "did not switch to the backend",
+        &[false, true],
+    );
+}
+
+#[gpui_kit::test]
+fn a_model_refused_between_turns_takes_no_message_to_the_old_one(
+    cx: &mut gpui_kit::TestAppContext,
+) {
+    refused_between_turns(
+        cx,
+        "m1 nomodel",
+        ("m1", "effort", "high"),
+        ("m2", "effort", "high"),
+        "did not switch to \u{201c}m2\u{201d}",
+        // Another model is another session: nothing to ask the old one.
+        &[false],
+    );
+}
+
+#[gpui_kit::test]
+fn an_option_refused_between_turns_takes_no_message_to_the_old_one(
+    cx: &mut gpui_kit::TestAppContext,
+) {
+    refused_between_turns(
+        cx,
+        "m2 nofast",
+        ("m2", "fast", "off"),
+        ("m2", "fast", "on"),
+        "did not switch to \u{201c}on\u{201d}",
+        &[false, true],
+    );
+}
+
+#[gpui_kit::test]
+fn a_model_picked_while_the_worktree_is_made_is_the_one_sent(cx: &mut gpui_kit::TestAppContext) {
+    let fake = Fake::with_agent(cx, AGENT);
+    fake.how("m1");
+    commit(fake.folder.path());
+    let mut thread = None;
+    fake.act(cx, |ws, w, cx| {
+        let project = ws.projects[0].project.id.clone();
+        let made = ws
+            .engine
+            .create_unstarted_thread(&project, "New chat", Isolation::Worktree, false, None)
+            .unwrap();
+        let choice = WorkspaceChoice::NewWorktree {
+            base: None,
+            from_origin: false,
+        };
+        ws.engine
+            .set_workspace_choice(&made.id, choice, &[])
+            .unwrap();
+        ws.reload_projects();
+        ws.open_thread(&made.id, w, cx);
+        ws.agent_ix = ws
+            .agents
+            .iter()
+            .position(|a| a.provider == fake.choice.provider)
+            .unwrap();
+        let target = TurnTarget {
+            thread_id: made.id.clone(),
+            workdir: fake.folder.path().into(),
+            model: Some("m1".into()),
+            options: Vec::new(),
+        };
+        let message = TurnMessage::from("go".to_owned());
+        assert!(ws.launch_turn(target, fake.choice.clone(), message, Vec::new(), w, cx));
+        assert!(ws.strip.making.contains_key(&made.id));
+        ws.select_model("m2".into(), cx);
+        thread = Some(made.id);
+    });
+    let thread = thread.unwrap();
+    fake.wait(cx, |ws| {
+        fake.prompts().len() == 1
+            && ws.preparing.is_empty()
+            && !ws.strip.making.contains_key(&thread)
+    });
+    assert_eq!(picked(&fake), ["model=m2"]);
+}
+
+#[gpui_kit::test]
+fn a_model_picked_while_several_chats_are_made_is_the_one_sent(cx: &mut gpui_kit::TestAppContext) {
+    let fake = Fake::with_agent(cx, AGENT);
+    fake.how("m1");
+    commit(fake.folder.path());
+    fake.act(cx, |ws, _, _| {
+        ws.reload_agents();
+        ws.agent_ix = ws
+            .agents
+            .iter()
+            .position(|a| a.provider == fake.choice.provider)
+            .unwrap();
+        ws.open.as_mut().unwrap().repository = Some(true);
+        let picks = ["m1", "default"].map(|model| ModelPick {
+            scope: fake.choice.provider_scope(),
+            model: model.into(),
+            label: model.into(),
+        });
+        ws.multi_models.insert(fake.thread.clone(), picks.into());
+    });
+    // Not `act`, which would let every chat be made at once.
+    cx.update_window(fake.frame, |_, w, app| {
+        fake.workspace.update(app, |ws, cx| {
+            let draft = ComposerDraft {
+                text: "go".to_owned(),
+                ..ComposerDraft::default()
+            };
+            ws.send_to_models(draft, w, cx);
+        });
+    })
+    .unwrap();
+    // The first chat is there, the second not yet.
+    let made = |ws: &Workspace| ws.preparing.iter().find(|id| **id != fake.thread).cloned();
+    let first = loop {
+        if let Some(id) = fake.workspace.read_with(cx, |ws, _| made(ws)) {
+            break id;
+        }
+        assert!(cx.executor().tick(), "no chat was made");
+    };
+    fake.act(cx, |ws, w, cx| {
+        ws.reload_projects();
+        ws.open_thread(&first, w, cx);
+        assert_eq!(ws.selected_model.as_deref(), Some("m1"));
+        ws.select_model("m2".into(), cx);
+    });
+    fake.wait(cx, |ws| {
+        fake.prompts().len() == 2 && ws.preparing.is_empty()
+    });
+    assert_eq!(picked(&fake), ["model=m2"]);
+}
+
+#[gpui_kit::test]
+fn a_pick_still_on_its_way_is_waited_for_and_then_the_message_goes(
+    cx: &mut gpui_kit::TestAppContext,
+) {
+    let (fake, _) = sent(cx, "m2", "m2", &[("fast", "off")]);
+    let hold = fake.hold();
+    cx.update_window(fake.frame, |_, w, app| {
+        fake.workspace.update(app, |ws, cx| {
+            ws.select_option("fast".into(), "on".into(), cx);
+            let target = TurnTarget {
+                thread_id: fake.thread.clone(),
+                workdir: fake.folder.path().into(),
+                model: Some("m2".into()),
+                options: vec![("fast".into(), "on".into())],
+            };
+            let message = TurnMessage::from("second".to_owned());
+            assert!(ws.launch_turn(target, fake.choice.clone(), message, Vec::new(), w, cx));
+        });
+    })
+    .unwrap();
+    fake.wait(cx, |ws| {
+        !ws.preparing.contains(&fake.thread) && ws.live[&fake.key].pending_prompt.is_some()
+    });
+    assert_eq!(fake.prompts().len(), 1);
+    std::fs::remove_file(hold).unwrap();
+    fake.wait(cx, |ws| fake.prompts().len() == 2 && fake.idle(ws));
+    assert_eq!(fake.requests("session/new").len(), 1);
+}
+
+#[gpui_kit::test]
+fn a_model_the_session_never_took_takes_no_second_message(cx: &mut gpui_kit::TestAppContext) {
+    // The first goes as before, with the agent's refusal said.
+    let (fake, _) = sent(cx, "m1 nomodel", "m2", &[]);
+    launch(&fake, cx, InteractionMode::Default, "m2", &[], "second");
+    fake.wait(cx, |ws| fake.idle(ws) && !ws.live.contains_key(&fake.key));
+    assert_withheld(
+        &fake,
+        cx,
+        1,
+        "second",
+        "did not switch to \u{201c}m2\u{201d}",
+    );
 }

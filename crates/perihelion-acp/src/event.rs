@@ -351,6 +351,8 @@ pub enum AgentEvent {
         session_id: String,
         /// The option that was set; `model` for a `session/set_model`.
         config_id: String,
+        /// What was asked for.
+        value: String,
         /// Whether the agent took it.
         ok: bool,
     },

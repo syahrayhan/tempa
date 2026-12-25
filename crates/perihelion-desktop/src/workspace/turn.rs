@@ -809,10 +809,8 @@ impl Workspace {
         live.recorder = Some(recorder);
         live.stop_requested = false;
         live.answered.clear();
-        // What the composer shows by now, unless a running session has it.
-        if let Some(late) = late
-            && (reconnected || plan.needs_new_native_session || live.native.is_none())
-        {
+        // What the composer shows by now.
+        if let Some(late) = late {
             late.apply(&mut model, &mut options);
         }
         live.model = model;
@@ -849,6 +847,13 @@ impl Workspace {
             return false;
         };
         live.held_for_plan = held;
+        // A session that was running takes no new picks unless they are asked.
+        if !reconnected && !plan.needs_new_native_session && live.native.is_some() {
+            self.confirm_picks(&key, cx);
+        }
+        let Some(live) = self.live.get_mut(&key) else {
+            return false;
+        };
         // Set before anything can refuse the message and put it back.
         live.submitted_draft = draft;
         let planning = live.session_config.as_ref().is_some_and(in_plan_mode);

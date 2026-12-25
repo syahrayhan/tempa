@@ -36,6 +36,9 @@ pub(crate) struct Inner {
     /// Per Antigravity account: whether its `agy` last said that Enterprise is
     /// a Google sign-in.
     pub(crate) enterprise_google: Mutex<HashMap<String, bool>>,
+    /// Per Antigravity account: one start at a time, as each may write the
+    /// settings the process reads as it starts.
+    pub(crate) antigravity_starts: Mutex<HashMap<String, Arc<Mutex<()>>>>,
     /// Snapshot of `(memory_id -> content fingerprint)` seen by each provider
     /// session, so a live session receives only memories created or edited
     /// after its last snapshot. Never hold this lock across file or SQLite I/O.
@@ -360,6 +363,7 @@ impl Engine {
                 secret_writes: Mutex::new(()),
                 account_runtime: Mutex::default(),
                 enterprise_google: Mutex::default(),
+                antigravity_starts: Mutex::default(),
                 injected_memories: Mutex::new(HashMap::new()),
                 scratch_available: OnceLock::new(),
                 preamble_owed: Mutex::default(),

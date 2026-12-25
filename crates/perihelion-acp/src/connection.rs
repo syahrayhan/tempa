@@ -139,6 +139,7 @@ enum Pending {
     SetConfigOption {
         session_id: String,
         config_id: String,
+        value: String,
     },
     Authenticate {
         method_id: String,
@@ -826,6 +827,7 @@ impl Core {
                 self.emit(AgentEvent::ConfigOptionAnswered {
                     session_id,
                     config_id: "model".to_owned(),
+                    value: model_id,
                     ok: true,
                 });
             }
@@ -868,6 +870,7 @@ impl Core {
             Pending::SetConfigOption {
                 session_id,
                 config_id,
+                value,
             } => {
                 if let Some(options) = result.get("configOptions") {
                     let options = wire::parse_config_options(options);
@@ -876,6 +879,7 @@ impl Core {
                 self.emit(AgentEvent::ConfigOptionAnswered {
                     session_id,
                     config_id,
+                    value,
                     ok: true,
                 });
             }
@@ -939,19 +943,25 @@ impl Core {
             Pending::SetConfigOption {
                 session_id,
                 config_id,
+                value,
             } => {
                 self.emit(AgentEvent::Error { message });
                 self.emit(AgentEvent::ConfigOptionAnswered {
                     session_id,
                     config_id,
+                    value,
                     ok: false,
                 });
             }
-            Pending::SetModel { session_id, .. } => {
+            Pending::SetModel {
+                session_id,
+                model_id,
+            } => {
                 self.emit(AgentEvent::Error { message });
                 self.emit(AgentEvent::ConfigOptionAnswered {
                     session_id,
                     config_id: "model".to_owned(),
+                    value: model_id,
                     ok: false,
                 });
             }
@@ -1700,10 +1710,11 @@ impl AgentConnection {
         value: impl Into<String>,
     ) -> Result<()> {
         let (session_id, config_id) = (session_id.into(), config_id.into());
+        let value = value.into();
         let params = json!({
             "sessionId": session_id,
             "configId": config_id,
-            "value": value.into(),
+            "value": &value,
         });
         self.core.send_request(
             "session/set_config_option",
@@ -1711,6 +1722,7 @@ impl AgentConnection {
             Pending::SetConfigOption {
                 session_id,
                 config_id,
+                value,
             },
         )
     }

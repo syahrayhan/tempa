@@ -49,7 +49,8 @@ pub use auth::{
     ANTIGRAVITY_METHODS, AntigravitySignIn, AuthMode, AuthStatus, CliCommand, Profile,
     antigravity_enterprise_through_google, antigravity_settings_file, antigravity_sign_in,
     codex_api_key_login, forget_antigravity_token, isolate, isolation_vars, login_command, logout,
-    logout_command, named_account_denied, prepare_profile, set_antigravity_sign_in, status,
+    logout_command, named_account_denied, prepare_profile, restore_antigravity_settings,
+    set_antigravity_sign_in, status,
 };
 pub use connection::{
     AgentConnection, ClientOptions, LIST_PAGES, SessionRestore, WeakAgentProcess, launch_output,
