@@ -158,6 +158,61 @@ fn an_approval_given_without_a_repository_never_covers_one() {
 }
 
 #[test]
+fn an_approval_does_not_follow_a_changed_binding() {
+    let (chat, _requests) = chat(Vec::new());
+    let engine = &chat.engine;
+    let project = engine.thread_of(&chat.chat).unwrap().project_id;
+    let account = engine.tracker_accounts().unwrap()[0].id.clone();
+    let bind = |scopes: &[&str]| {
+        let scopes = scopes.iter().map(|s| (*s).to_owned()).collect();
+        engine.bind_tracker(&project, &account, scopes).unwrap();
+    };
+    let allowed = || engine.tool_is_approved(&chat.chat, "codex", "create_issue");
+    for args in [
+        vec!["init", "-q"],
+        vec!["remote", "add", "origin", "git@github.com:o/r.git"],
+    ] {
+        let done = std::process::Command::new("git")
+            .args(args)
+            .current_dir(chat.dir.path())
+            .status()
+            .unwrap();
+        assert!(done.success());
+    }
+    engine.name_caller_chat(&mut [], &chat.chat);
+
+    // Allowed for the repository alone, then a team is bound.
+    bind(&[]);
+    engine
+        .approve_tool(&chat.chat, "codex", "create_issue")
+        .unwrap();
+    assert!(allowed());
+    bind(&["ENG"]);
+    assert!(!allowed());
+
+    engine
+        .approve_tool(&chat.chat, "codex", "create_issue")
+        .unwrap();
+    assert!(allowed());
+    bind(&["OPS"]);
+    assert!(!allowed());
+    bind(&["ENG"]);
+    assert!(allowed());
+
+    // One kept before approvals named a tracker covers no bound project.
+    let old = json!([{"project_id": project, "provider": "codex", "tool": "comment_on_issue",
+                      "repository": "github.com/o/r"}]);
+    engine
+        .store()
+        .set_setting("tool_approvals", &old.to_string())
+        .unwrap();
+    assert_eq!(engine.tool_approvals().unwrap().len(), 1);
+    assert!(!engine.tool_is_approved(&chat.chat, "codex", "comment_on_issue"));
+    bind(&[]);
+    assert!(engine.tool_is_approved(&chat.chat, "codex", "comment_on_issue"));
+}
+
+#[test]
 fn a_planning_chat_writes_nothing_to_a_tracker() {
     let (chat, requests) = chat(Vec::new());
     chat.engine

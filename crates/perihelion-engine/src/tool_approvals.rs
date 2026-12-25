@@ -23,6 +23,18 @@ pub struct ToolApproval {
     /// For a pull request or issue tool, the repository it was allowed in.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub repository: Option<String>,
+    /// For an issue tool, the teams or projects the project read when it was allowed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tracker: Option<ApprovedTracker>,
+}
+
+/// What a project read of a tracker when a tool was always allowed.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ApprovedTracker {
+    pub account: String,
+    /// A replaced key may belong to another workspace or site.
+    pub site: String,
+    pub scopes: Vec<String>,
 }
 
 /// What the adapter stated about one permission request.
@@ -148,12 +160,14 @@ impl Engine {
             .store()
             .get_thread(chat)?
             .ok_or_else(|| Error::not_found("thread", chat))?;
+        let tracker = match is_issue_tool(tool) {
+            true => self.approved_tracker(&thread.project_id)?,
+            false => None,
+        };
         let repository = if is_forge_tool(tool) {
             let kept = self.tool_repo(chat)?.filter(|slug| !slug.is_empty());
             // An issue tool also serves a chat whose project reads a tracker and nothing else.
-            let tracked =
-                is_issue_tool(tool) && self.tracker_binding(&thread.project_id)?.is_some();
-            if kept.is_none() && !tracked {
+            if kept.is_none() && tracker.is_none() {
                 return Err(Error::Invalid("this chat has no repository".into()));
             }
             kept
@@ -162,10 +176,24 @@ impl Engine {
         };
         Ok(ToolApproval {
             repository,
+            tracker,
             project_id: thread.project_id,
             provider: provider.to_owned(),
             tool: tool.to_owned(),
         })
+    }
+
+    fn approved_tracker(&self, project: &ProjectId) -> Result<Option<ApprovedTracker>> {
+        let Some(binding) = self.tracker_binding(project)? else {
+            return Ok(None);
+        };
+        let accounts = self.tracker_accounts()?;
+        let account = accounts.into_iter().find(|a| a.id == binding.account);
+        Ok(account.map(|account| ApprovedTracker {
+            account: account.id,
+            site: account.site,
+            scopes: binding.scopes,
+        }))
     }
 
     /// Whether `chat`'s project always allows `tool` for `provider`. Asks

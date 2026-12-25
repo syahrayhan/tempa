@@ -307,7 +307,7 @@ pub use theme_palettes::{
     OCEAN_LIGHT, ORCHID_DARK, ORCHID_LIGHT, STANDARD_DARK, STANDARD_LIGHT, THEME_COLOR_ROLES,
 };
 pub use threads::{Isolation, ThreadReadChunk, ThreadView};
-pub use tool_approvals::{McpRequest, ToolApproval};
+pub use tool_approvals::{ApprovedTracker, McpRequest, ToolApproval};
 pub use tour::tour_prompt;
 pub use turn::{TurnPlan, UserMessageContext};
 pub use watch::{WATCH_FAILURE_LIMIT, WATCH_WAKE_LIMIT, WatchWake};
