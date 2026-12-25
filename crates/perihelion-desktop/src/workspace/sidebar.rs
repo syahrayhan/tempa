@@ -286,8 +286,13 @@ impl Workspace {
 
     /// What the draft of a chat that is not on screen is called.
     pub(super) fn waiting_draft(&self, id: &ThreadId) -> Option<SharedString> {
-        let spare = || self.spare_drafts.get(id)?.front();
-        self.drafts.get(id).or_else(spare)?.label()
+        let main = self.drafts.get(id).and_then(ComposerDraft::label);
+        main.or_else(|| self.draft_beside(id))
+    }
+
+    /// What the first of the drafts kept beside a chat's main one is called.
+    pub(super) fn draft_beside(&self, id: &ThreadId) -> Option<SharedString> {
+        self.spare_drafts.get(id)?.front()?.label()
     }
 
     /// What the row of an unsent chat says, if it has one. The open chat keeps
@@ -1990,6 +1995,30 @@ mod tests {
                 this.load_saved_drafts();
                 assert_eq!(row(this).as_deref(), Some("Second"));
                 assert_eq!(this.visible_threads(), [ids[1].clone(), ids[0].clone()]);
+
+                // Nor does it lose its row to a stray space, or by being opened.
+                let blank = ComposerDraft {
+                    text: " ".into(),
+                    ..Default::default()
+                };
+                this.drafts.insert(ids[1].clone(), blank);
+                assert_eq!(row(this).as_deref(), Some("Second"));
+                this.open_thread(&ids[1], window, cx);
+                assert_eq!(row(this).as_deref(), Some("Second"));
+                let project = this.open.as_ref().unwrap().project.id.clone();
+                this.new_thread(&project, window, cx);
+            });
+        })
+        .unwrap();
+        // "New chat" there makes another one.
+        cx.executor().allow_parking();
+        cx.run_until_parked();
+        cx.update_window(window, |_, window, app| {
+            owner.update(app, |this, cx| {
+                let open = this.open.as_ref().unwrap().thread.id.clone();
+                assert!(!ids.contains(&open));
+                this.open_thread(&ids[0], window, cx);
+                assert_eq!(row(this).as_deref(), Some("Second"));
             });
             // A draft is called by what it says, so F2 does not rename it.
             window.render_frame(app);

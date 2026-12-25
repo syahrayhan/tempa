@@ -508,7 +508,8 @@ impl Workspace {
             self.opened_draft = None;
             draft
         } else {
-            let draft = self.drafts.remove(id).filter(|draft| !draft.is_empty());
+            let draft = self.drafts.remove(id);
+            let draft = draft.filter(|draft| draft.label().is_some());
             self.persist_composer_draft(id, &ComposerDraft::default());
             // Without one the row shows the first of those kept beside it.
             draft

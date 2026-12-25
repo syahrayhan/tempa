@@ -141,7 +141,10 @@ impl Workspace {
     ) {
         // Already looking at an empty chat of this project: just refocus it.
         if self.open.as_ref().is_some_and(|open| {
-            open.project.id == *project_id && open.items.is_empty() && open.running.is_none()
+            open.project.id == *project_id
+                && open.items.is_empty()
+                && open.running.is_none()
+                && self.draft_beside(&open.thread.id).is_none()
         }) && self.current_draft(cx).label().is_none()
         {
             self.panel = Panel::Chat;
