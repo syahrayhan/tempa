@@ -172,7 +172,12 @@ impl AntigravityForm {
         };
         let project = input("my-project-id", saved.project);
         let location = input("us-central1", saved.location);
-        let key = input("Empty keeps the saved key", String::new());
+        let kept = if saved.method == "gemini-api-key" || saved.method == "agent-platform" {
+            "Empty keeps the saved key"
+        } else {
+            "Paste the key"
+        };
+        let key = input(kept, String::new());
         key.update(cx, |key, cx| key.set_masked(true, window, cx));
         Self {
             owner,
