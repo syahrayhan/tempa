@@ -129,7 +129,7 @@ fn disconnected_named_chat_requires_an_explicit_pick_after_reload_and_reopen(
             assert!(!ws.start_turn("Must not send".to_owned(), Vec::new(), window, cx));
             assert!(!ws.ask_side_question("Must not send sideways".into(), cx));
             assert!(
-                ws.agent_for(None).is_none(),
+                ws.agent_for(&project.id, None).is_none(),
                 "no automated prompt can inherit another agent"
             );
             assert!(ws.live.is_empty() && ws.side_chats.is_empty());

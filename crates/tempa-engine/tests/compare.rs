@@ -16,6 +16,7 @@ fn a_comparison_gives_every_agent_its_own_worktree() {
             &fx.project.id,
             "Add a greeting\nwith details",
             &[fx.a.clone(), fx.b.clone()],
+            None,
         )
         .unwrap();
     assert_eq!(comparison.prompt, "Add a greeting\nwith details");
@@ -55,7 +56,7 @@ fn picking_a_winner_archives_the_others_and_keeps_their_work() {
     let fx = Fixture::new();
     let comparison = fx
         .engine
-        .start_comparison(&fx.project.id, "Task", &[fx.a.clone(), fx.b.clone()])
+        .start_comparison(&fx.project.id, "Task", &[fx.a.clone(), fx.b.clone()], None)
         .unwrap();
     let winner = comparison.candidates[0].thread_id.clone();
     let loser = comparison.candidates[1].thread_id.clone();
@@ -114,17 +115,17 @@ fn bad_comparisons_leave_nothing_behind() {
 
     assert!(
         engine
-            .start_comparison(&fx.project.id, "Task", std::slice::from_ref(&fx.a))
+            .start_comparison(&fx.project.id, "Task", std::slice::from_ref(&fx.a), None)
             .is_err()
     );
     assert!(
         engine
-            .start_comparison(&fx.project.id, "Task", &[fx.a.clone(), fx.a.clone()])
+            .start_comparison(&fx.project.id, "Task", &[fx.a.clone(), fx.a.clone()], None)
             .is_err()
     );
     assert!(
         engine
-            .start_comparison(&fx.project.id, "   ", &[fx.a.clone(), fx.b.clone()])
+            .start_comparison(&fx.project.id, "   ", &[fx.a.clone(), fx.b.clone()], None)
             .is_err()
     );
     assert!(engine.threads(&fx.project.id).unwrap().is_empty());
@@ -134,7 +135,7 @@ fn bad_comparisons_leave_nothing_behind() {
     std::fs::create_dir_all(&plain).unwrap();
     let project = engine.add_project(&plain).unwrap();
     let error = engine
-        .start_comparison(&project.id, "Task", &[fx.a.clone(), fx.b.clone()])
+        .start_comparison(&project.id, "Task", &[fx.a.clone(), fx.b.clone()], None)
         .unwrap_err();
     assert!(error.to_string().contains("git repository"), "{error}");
     assert!(engine.threads(&project.id).unwrap().is_empty());

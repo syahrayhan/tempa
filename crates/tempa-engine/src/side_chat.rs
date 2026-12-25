@@ -53,6 +53,7 @@ impl Engine {
         choice: &AgentChoice,
         workdir: &Path,
     ) -> Result<(AgentConnection, Receiver<AgentEvent>)> {
+        self.check_agent_on(thread_id, choice)?;
         let _use = self.use_folder(workdir)?;
         let options = ClientOptions {
             // Read-only, whatever mode the chat is in.

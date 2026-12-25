@@ -520,7 +520,11 @@ impl SettingsView {
         let isolation = self.segmented(
             "isolation",
             "New threads",
-            &[("New worktree", true), ("Local checkout", false)],
+            &[
+                ("Default", None),
+                ("New worktree", Some(true)),
+                ("Local checkout", Some(false)),
+            ],
             s.default_worktree,
             |this, v, _, cx| this.set(cx, |s| s.default_worktree = v),
             cx,
@@ -563,7 +567,7 @@ impl SettingsView {
             setting_row(
                 &look,
                 "New threads",
-                Some("Where new threads start. A worktree is a separate checkout; a project can override it.".into()),
+                Some("Where new threads start. A worktree is a separate checkout. Default follows the repository's tempa.json, then New worktree; a project can override it.".into()),
                 isolation,
             ),
             setting_row(
@@ -753,7 +757,7 @@ impl SettingsView {
 
     fn worktrees_page(&self, cx: &mut Context<Self>) -> Sections {
         let look = self.look(cx);
-        let mut branches = vec![self.switch_row(
+        let from_remote = self.switch_row(
             &look,
             "from-remote",
             "Start from remote",
@@ -761,8 +765,11 @@ impl SettingsView {
             self.settings.start_worktree_from_remote,
             |s, v| s.start_worktree_from_remote = v,
             cx,
-        )];
-        branches.extend(self.branch_naming_rows(&look, cx));
+        );
+        let mut creation = self.new_worktree_rows(&look, cx);
+        // After the location, which comes first.
+        creation.insert(1, from_remote);
+        let branches = self.branch_naming_rows(&look, cx);
         let mut clean = vec![setting_row(
             &look,
             "Unused worktrees",
@@ -775,7 +782,8 @@ impl SettingsView {
         clean.extend(self.unused_result_rows(&look));
         clean.extend(self.cleanup_rule_rows(&look, cx));
         vec![
-            self.section(&look, Group::NewWorktrees, branches),
+            self.section(&look, Group::NewWorktrees, creation),
+            self.section(&look, Group::Branches, branches),
             self.section(&look, Group::Cleanup, clean),
         ]
     }

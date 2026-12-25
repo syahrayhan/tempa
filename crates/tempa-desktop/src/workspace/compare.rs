@@ -26,13 +26,14 @@ impl Workspace {
         let installed: Vec<&str> = self
             .agents
             .iter()
-            .filter(|a| can_compare(a))
+            .filter(|a| can_compare(a) && !self.off_here(a))
             .map(|a| a.id.as_str())
             .collect();
         self.compare_picks
             .retain(|id| installed.contains(&id.as_str()));
         if self.compare_picks.len() < MIN_COMPARE_AGENTS {
-            self.compare_picks = default_compare_picks(&self.agents, self.agent_ix, 3);
+            self.compare_picks =
+                default_compare_picks(&self.agents, self.agent_ix, 3, &self.off_providers);
         }
         let task = task.to_string();
         self.compare_input.update(cx, |state, cx| {
@@ -77,7 +78,9 @@ impl Workspace {
         let picks: Vec<AgentChoice> = self
             .compare_picks
             .iter()
-            .filter_map(|id| self.agents.iter().find(|a| &a.id == id && can_compare(a)))
+            .filter_map(|id| {
+                (self.agents.iter()).find(|a| &a.id == id && can_compare(a) && !self.off_here(a))
+            })
             .cloned()
             .collect();
         if picks.len() < MIN_COMPARE_AGENTS {
@@ -105,12 +108,17 @@ impl Workspace {
         let engine = self.engine.clone();
         let prompt = task.clone();
         let agents = picks.clone();
+        self.watch_submodules(cx);
         // Every compared chat runs in the composer's mode.
         let mode = self.runtime_mode;
+        let from = (self.open.as_ref())
+            .filter(|open| open.project.id == project_id)
+            .map(|open| open.thread.id.clone());
         cx.spawn_in(window, async move |this, cx| {
             let result = cx
                 .background_spawn(async move {
-                    let comparison = engine.start_comparison(&project_id, &prompt, &agents)?;
+                    let comparison =
+                        engine.start_comparison(&project_id, &prompt, &agents, from.as_ref())?;
                     for candidate in &comparison.candidates {
                         engine.set_chat_runtime_mode(&candidate.thread_id, mode)?;
                     }

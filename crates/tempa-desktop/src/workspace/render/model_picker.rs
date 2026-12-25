@@ -84,6 +84,7 @@ impl Workspace {
     fn pickable_agents(&self) -> Vec<usize> {
         let kept = self.picked_agent().map(|_| self.agent_ix);
         (0..self.agents.len())
+            .filter(|&ix| !self.off_here(&self.agents[ix]))
             .filter(|&ix| Some(ix) == kept || self.is_usable(ix))
             .collect()
     }
@@ -304,7 +305,12 @@ impl Workspace {
                 .find(|&&ix| self.agents[ix].provider_scope() == scope)
                 .map(|&ix| self.agent_models(ix))
                 .unwrap_or_default(),
-            None => self.agent_models(self.agent_ix),
+            None => agents
+                .iter()
+                .find(|&&ix| ix == self.agent_ix)
+                .or_else(|| agents.first())
+                .map(|&ix| self.agent_models(ix))
+                .unwrap_or_default(),
         }
     }
 
@@ -335,7 +341,9 @@ impl Workspace {
             // The popup can outlive a settings refresh; never resolve an old
             // row to a different account after a reorder or removal.
             let agent = self.agents.iter().position(|agent| {
-                agent.provider_scope() == scope && composer_pick_allowed(&self.engine, agent)
+                agent.provider_scope() == scope
+                    && composer_pick_allowed(&self.engine, agent)
+                    && !self.off_here(agent)
             });
             let Some(agent) = agent else {
                 self.composer_scopes.remove(scope);
@@ -831,6 +839,65 @@ mod tests {
         assert!(!is_effort(&spec("agent")));
         assert_eq!(spec("effort").current_label(), "High");
         assert_eq!(capitalized(""), "");
+    }
+
+    #[gpui_kit::test]
+    fn an_agent_turned_off_for_the_project_is_not_offered(cx: &mut gpui_kit::TestAppContext) {
+        use gpui_kit::{base::Root, test::TestWindowExt as _};
+        let data = tempfile::tempdir().unwrap();
+        let folder = tempfile::tempdir().unwrap();
+        let engine = Engine::open(data.path()).unwrap();
+        let project = engine.add_project(folder.path()).unwrap();
+        engine
+            .create_thread(&project.id, "Off", Isolation::ProjectRoot)
+            .unwrap();
+        cx.update(gpui_kit::init);
+        let mut workspace = None;
+        let frame = cx.open_window(gpui_kit::size(px(1400.), px(780.)), |w, app| {
+            let entity = app.new(|cx| Workspace::new(engine.clone(), data.path().into(), w, cx));
+            workspace = Some(entity.clone());
+            Root::new(entity, w, app)
+        });
+        let workspace = workspace.unwrap();
+        cx.run_until_parked();
+        cx.update_window(frame.into(), |_, w, app| {
+            app.set_reduce_motion(true);
+            let (off, on) = workspace.update(app, |ws, cx| {
+                ws.agents.truncate(2);
+                for (ix, agent) in ws.agents.iter_mut().enumerate() {
+                    agent.available = true;
+                    agent.models = vec![tempa_acp::PresetModel {
+                        id: format!("model-{ix}"),
+                        label: format!("Model {ix}"),
+                    }];
+                }
+                ws.agent_ix = 0;
+                ws.blocked_named_scope = None;
+                ws.composer_scopes = ws.agents.iter().map(AgentChoice::provider_scope).collect();
+                let defaults = tempa_engine::ProjectDefaults {
+                    disabled_providers: vec![ws.agents[0].provider.clone()],
+                    ..Default::default()
+                };
+                engine
+                    .save_project_defaults(&project.id, &defaults)
+                    .unwrap();
+                ws.reload_off_providers();
+                assert_eq!(
+                    crate::workspace::default_agent_ix(&ws.settings, &ws.agents, &ws.off_providers),
+                    1
+                );
+                cx.notify();
+                (ws.agents[0].provider_scope(), ws.agents[1].provider_scope())
+            });
+            w.render_frame(app);
+            w.click("model-picker-button", app);
+            w.render_frame(app);
+            let rail = |scope: &str| SharedString::from(format!("model-rail-{scope}"));
+            assert!(w.try_find(rail(&off)).is_none(), "the off agent is offered");
+            assert!(w.try_find(rail(&on)).is_some());
+            assert!(w.try_find("model-choice-model-0").is_none());
+        })
+        .unwrap();
     }
 
     #[gpui_kit::test]

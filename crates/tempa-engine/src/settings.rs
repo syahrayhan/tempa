@@ -463,7 +463,7 @@ fn default_model_name() -> String {
 }
 
 /// A value of the wrong shape is its default, not the end of all settings.
-fn or_default<'de, D, T>(deserializer: D) -> Result<T, D::Error>
+pub(crate) fn or_default<'de, D, T>(deserializer: D) -> Result<T, D::Error>
 where
     D: serde::Deserializer<'de>,
     T: serde::de::DeserializeOwned + Default,
@@ -694,7 +694,17 @@ pub struct AppSettings {
     /// The editor "Open in editor" starts, by its label.
     pub preferred_editor: Option<String>,
     // Threads & projects
-    pub default_worktree: bool,
+    /// Where new threads start; `None` leaves it to `tempa.json`, then a
+    /// worktree.
+    #[serde(rename = "new_thread_worktree")]
+    pub default_worktree: Option<bool>,
+    /// How new worktrees fill submodules; `None` leaves it to `tempa.json`.
+    #[serde(deserialize_with = "or_default")]
+    pub worktree_submodules: Option<crate::Submodules>,
+    /// Folder for new worktrees; blank keeps the one in Tempa's data.
+    pub worktrees_dir: String,
+    /// Clone a new worktree's unchanged files copy-on-write (macOS).
+    pub fast_worktree_checkout: bool,
     pub confirm_archive: bool,
     pub confirm_delete: bool,
     /// Ask before a terminal tab closes and ends what runs in it.
@@ -873,7 +883,10 @@ impl Default for AppSettings {
             show_details: true,
             hidden_details: Vec::new(),
             preferred_editor: None,
-            default_worktree: true,
+            default_worktree: None,
+            worktree_submodules: None,
+            worktrees_dir: String::new(),
+            fast_worktree_checkout: false,
             confirm_archive: false,
             confirm_delete: true,
             confirm_terminal_close: true,
@@ -1007,6 +1020,12 @@ impl Engine {
                 // could be followed keep the mode they chose.
                 if !raw.contains("\"follow_system_appearance\"") {
                     settings.follow_system_appearance = false;
+                }
+                // Saved before the choice could be left open: only "local"
+                // was one the user made.
+                if raw.contains("\"default_worktree\":false") && settings.default_worktree.is_none()
+                {
+                    settings.default_worktree = Some(false);
                 }
                 Ok(settings.adopt_redesign())
             }
@@ -1896,7 +1915,7 @@ mod tests {
         assert!(s.word_wrap);
         assert_eq!((s.theme_light, s.theme_dark), (None, None));
         assert_eq!(s.chat_width, 736);
-        assert!(s.default_worktree && s.show_slash_menu && s.queue_follow_ups);
+        assert!(s.default_worktree.is_none() && s.show_slash_menu && s.queue_follow_ups);
         assert!(s.confirm_delete && s.confirm_terminal_close && !s.confirm_archive);
         assert!(s.desktop_notifications && s.notification_sound && s.open_pr_in_browser);
         assert_eq!(s.auto_fetch_secs, None);

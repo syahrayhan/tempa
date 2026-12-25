@@ -139,6 +139,21 @@ impl Fixture {
 
 #[cfg(unix)]
 #[test]
+fn a_provider_turned_off_for_the_project_writes_nothing() {
+    let f = fixture();
+    f.stand_in("codex", r#"{"title":"Search box"}"#, "");
+    let id = f.chat("codex", Isolation::ProjectRoot);
+    let off = crate::ProjectDefaults {
+        disabled_providers: vec!["codex".into()],
+        ..Default::default()
+    };
+    f.engine.save_project_defaults(&f.project.id, &off).unwrap();
+    assert_eq!(f.engine.write_title(&id, "Add a box").unwrap(), None);
+    assert_eq!(f.read("runs"), "");
+}
+
+#[cfg(unix)]
+#[test]
 fn a_title_comes_from_the_chats_agent_without_tools_and_never_over_a_rename() {
     let f = fixture();
     f.stand_in(

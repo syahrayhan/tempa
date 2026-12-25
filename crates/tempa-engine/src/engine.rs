@@ -57,6 +57,10 @@ pub(crate) struct Inner {
     pub(crate) devices: OnceLock<Arc<crate::Devices>>,
     /// Folders a cleanup removes or a step works in right now.
     pub(crate) folders: Mutex<crate::cleanup::Folders>,
+    /// Why a new worktree is not quite as asked, by folder, until it is shown.
+    /// One flag per submodule checkout that runs; setting it stops it.
+    pub(crate) submodule_checkouts: Mutex<Vec<Arc<AtomicBool>>>,
+    pub(crate) worktree_warnings: Mutex<HashMap<std::path::PathBuf, String>>,
     /// Throwaway homes `agy` reads its limits in.
     pub(crate) agy: crate::provider_usage::AgyHomes,
 }
@@ -349,6 +353,8 @@ impl Engine {
                 watches: Mutex::default(),
                 devices: OnceLock::new(),
                 folders: Mutex::default(),
+                worktree_warnings: Mutex::default(),
+                submodule_checkouts: Mutex::default(),
                 agy: crate::provider_usage::AgyHomes::new(data_dir.join("agy-temp")),
             }),
         }
@@ -1114,8 +1120,7 @@ impl Engine {
             .filter_map(|name| std::fs::metadata(dir.join(name)).ok())
             .map(|m| m.len())
             .sum();
-        let root = dir.join("worktrees");
-        let dirs = worktree_dirs(&root);
+        let dirs = self.made_worktrees();
         let logs_bytes = ["tempa.log", "tempa.log.1", "crash.log"]
             .iter()
             .filter_map(|name| std::fs::metadata(dir.join(name)).ok())
@@ -1134,7 +1139,7 @@ impl Engine {
     // ---- workflows ---------------------------------------------------------
 
     /// Starts a thread for the saved workflow `workflow_id` and returns it
-    /// with the workflow prompt to send. Isolation follows `default_worktree`.
+    /// with the workflow prompt to send. Isolation follows the project's default.
     pub fn start_workflow_thread(
         &self,
         workflow_id: &str,
@@ -1146,11 +1151,7 @@ impl Engine {
             .into_iter()
             .find(|w| w.id == workflow_id)
             .ok_or_else(|| Error::not_found("workflow", workflow_id))?;
-        let isolation = if settings.default_worktree {
-            crate::Isolation::Worktree
-        } else {
-            crate::Isolation::ProjectRoot
-        };
+        let isolation = self.default_isolation(project_id);
         let thread =
             self.create_thread(project_id, &format!("Workflow: {}", wf.name), isolation)?;
         if let Err(error) = self.record_workflow_run(&wf.name, &thread.id) {

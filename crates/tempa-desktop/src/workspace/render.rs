@@ -480,6 +480,10 @@ impl Workspace {
         let palette = theme::palette(cx);
         let mut out: Vec<AnyElement> = Vec::new();
 
+        if let Some(repos) = self.render_thread_repos(open, cx) {
+            out.push(repos);
+        }
+
         if let Some(recovery) = self.render_spare_draft(&open.thread.id, cx) {
             out.push(recovery);
         }
@@ -562,7 +566,7 @@ impl Workspace {
                 .agents
                 .iter()
                 .enumerate()
-                .filter(|(_, agent)| can_compare(agent))
+                .filter(|(_, agent)| can_compare(agent) && !self.off_here(agent))
                 .map(|(ix, agent)| {
                     let picked = picks.contains(&agent.id);
                     let id = agent.id.clone();
@@ -991,6 +995,7 @@ impl Workspace {
             )
             .child(div().flex_1().min_w_0().child(notice.clone()))
             .children(crate::working_copy::notice_button(&notice, cx))
+            .children(self.stop_submodules_button(&notice, cx))
             .child(
                 Button::new("dismiss-notice")
                     .ghost()

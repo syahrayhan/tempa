@@ -239,8 +239,11 @@ impl Workspace {
         let run = self.last_runs.get(thread_id)?;
         let thread = self.engine.store().get_thread(thread_id).ok()??;
         let workdir = self.engine.workdir(&thread).ok()?;
+        let off = self.engine.providers_off(&thread.project_id).ok()?;
         let choice = self.agents.iter().find(|agent| {
-            agent.provider_scope() == run.scope && composer_pick_allowed(&self.engine, agent)
+            agent.provider_scope() == run.scope
+                && composer_pick_allowed(&self.engine, agent)
+                && !off.contains(&agent.provider)
         })?;
         // Effort and the like may have been changed since the stop.
         let options = self

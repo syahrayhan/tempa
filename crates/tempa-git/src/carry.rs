@@ -1,5 +1,6 @@
 //! Copying uncommitted work from one checkout into another.
 
+use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -64,6 +65,7 @@ pub fn carry_changes(from: &Path, to: &Path) -> Result<CarriedChanges> {
             .arg("--ignore-submodules=all")
             .run()?
             .stdout;
+        write_left_out(&from, &to)?;
         Git::new(&to, ["apply", "--binary", "--whitespace=nowarn", "-"])
             .stdin(patch)
             .timeout(LONG_TIMEOUT)
@@ -93,6 +95,42 @@ pub fn carry_changes(from: &Path, to: &Path) -> Result<CarriedChanges> {
     Ok(CarriedChanges { patched, copied })
 }
 
+/// Writes the edited files a sparse checkout at `to` left off disk, so their
+/// edits have somewhere to go. They stay, outside the patterns, as changes.
+fn write_left_out(from: &Path, to: &Path) -> Result<()> {
+    // `S <path>`: left out of the checkout.
+    let listed = Git::new(to, ["ls-files", "-t", "-z"]).run()?.stdout;
+    let left_out: HashSet<&[u8]> = listed
+        .split(|b| *b == 0)
+        .filter_map(|entry| entry.strip_prefix(b"S "))
+        .collect();
+    if left_out.is_empty() {
+        return Ok(());
+    }
+    // Without renames, so that the old name of a moved file is there too.
+    let changed = Git::new(from, ["diff", "HEAD", "--name-only", "--no-renames", "-z"])
+        .arg("--ignore-submodules=all")
+        .run()?
+        .stdout;
+    let mut wanted = Vec::new();
+    for name in changed.split(|b| *b == 0) {
+        if left_out.contains(name) {
+            wanted.extend_from_slice(name);
+            wanted.push(0);
+        }
+    }
+    if wanted.is_empty() {
+        return Ok(());
+    }
+    for args in [
+        ["update-index", "--no-skip-worktree", "-z", "--stdin"].as_slice(),
+        ["checkout-index", "-f", "-z", "--stdin"].as_slice(),
+    ] {
+        Git::new(to, args).stdin(wanted.clone()).run()?;
+    }
+    Ok(())
+}
+
 /// Copies one file or symlink, creating parent directories. `Ok(false)` when the
 /// destination already exists or the source is neither.
 fn copy_entry(source: &Path, dest: &Path) -> std::io::Result<bool> {
@@ -117,4 +155,44 @@ fn copy_entry(source: &Path, dest: &Path) -> std::io::Result<bool> {
         return Ok(true);
     }
     Ok(false)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::Checkout;
+
+    #[test]
+    fn an_edit_outside_the_sparse_patterns_comes_along() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("r");
+        fs::create_dir_all(root.join("src")).unwrap();
+        let git = |args: &[&str]| {
+            Git::new(&root, args)
+                .config("user.name=t")
+                .config("user.email=t@example.com")
+                .run()
+                .unwrap();
+        };
+        git(&["init", "-q"]);
+        for path in ["src/a", "out.txt", "gone.txt"] {
+            fs::write(root.join(path), "one\n").unwrap();
+        }
+        git(&["add", "-A"]);
+        git(&["commit", "-q", "-m", "init"]);
+        let to = tmp.path().join("wt");
+        let how = Checkout {
+            sparse: Some("/src/\n"),
+            fast: false,
+        };
+        let repo = Repo::discover(&root).unwrap();
+        repo.create_worktree_with(&to, "side", None, how).unwrap();
+        fs::write(root.join("out.txt"), "two\n").unwrap();
+        fs::remove_file(root.join("gone.txt")).unwrap();
+
+        let carried = carry_changes(&root, &to).unwrap();
+        assert_eq!(carried.patched, 2);
+        assert_eq!(fs::read_to_string(to.join("out.txt")).unwrap(), "two\n");
+        assert!(!to.join("gone.txt").exists());
+    }
 }

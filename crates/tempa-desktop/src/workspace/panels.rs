@@ -696,10 +696,10 @@ impl Workspace {
                     SettingsEvent::RunTask(id) => this.run_task_now(id, window, cx),
                     SettingsEvent::OpenThread(id) => this.open_task_thread(id, window, cx),
                     SettingsEvent::CleanUpNow => {
-                        this.run_cleanup(tempa_engine::CleanupScope::Rules, cx)
+                        this.preview_cleanup(tempa_engine::CleanupScope::Rules, window, cx)
                     }
                     SettingsEvent::RemoveUnused => {
-                        this.run_cleanup(tempa_engine::CleanupScope::Unused, cx)
+                        this.preview_cleanup(tempa_engine::CleanupScope::Unused, window, cx)
                     }
                     SettingsEvent::ReadProcesses => this.read_processes(cx),
                     SettingsEvent::RestoreArchived(id) => this.restore_thread(id, cx),
@@ -819,7 +819,9 @@ impl Workspace {
                         .position(|agent| agent.provider == provider)
                 })
             })
-            .or_else(|| self.agents.iter().position(|agent| agent.available))
+            .or_else(|| {
+                (self.agents.iter()).position(|agent| agent.available && !self.off_here(agent))
+            })
             .unwrap_or(0);
         if self.blocked_named_scope.is_some() {
             self.agent_ix = usize::MAX;
