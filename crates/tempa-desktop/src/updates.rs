@@ -48,8 +48,11 @@ pub(crate) fn provider_name(vendor: Vendor) -> &'static str {
 }
 
 type Inspect = Arc<dyn Fn(Vendor) -> ReleaseCheck + Send + Sync>;
+/// Whether it may wait for another copy of Tempa comes after the command.
 type Install = Arc<
-    dyn Fn(&UpdateCommand, &Cancel, &dyn Fn(String)) -> Result<(), UpdateFailure> + Send + Sync,
+    dyn Fn(&UpdateCommand, bool, &Cancel, &dyn Fn(String)) -> Result<(), UpdateFailure>
+        + Send
+        + Sync,
 >;
 
 /// The releases of this build's own project, asked with its track.
@@ -85,7 +88,7 @@ impl Default for Tools {
     fn default() -> Self {
         Self {
             inspect: Arc::new(|_| ReleaseCheck::default()),
-            install: Arc::new(|_, _, _| panic!("a test installed without a fake")),
+            install: Arc::new(|_, _, _, _| panic!("a test installed without a fake")),
             app: Arc::new(|_| Err(Unreachable)),
             power: HostPower::default,
         }
@@ -183,9 +186,11 @@ fn merged(old: Option<&ReleaseCheck>, mut new: ReleaseCheck) -> ReleaseCheck {
     let Some(old) = old else {
         return new;
     };
-    if new.installed.is_none() {
-        new.command = new.command.or_else(|| old.command.clone());
-        new.update = new.update.or_else(|| old.update.clone());
+    // Both or neither: a CLI that moved to another installer is not updated with
+    // the old one's command.
+    if new.installed.is_none() && new.command.is_none() {
+        new.command = old.command.clone();
+        new.update = old.update.clone();
     }
     new.release = new.release.or_else(|| old.release.clone());
     new
@@ -555,9 +560,21 @@ impl Updates {
                 };
                 // The command comes from a look taken now: the CLI may have
                 // been reinstalled or updated elsewhere since the last one.
-                let inspect = tools.inspect.clone();
-                let found = cx.background_spawn(async move { inspect(vendor) }).await;
+                let (inspect, by_itself) = (tools.inspect.clone(), due.is_some());
+                let (found, installing) = cx
+                    .background_spawn(async move {
+                        let found = inspect(vendor);
+                        // One that started by itself does not wait for another
+                        // copy of Tempa: an agent may work by the time it is done.
+                        let installing = by_itself
+                            && found.update.as_ref().is_some_and(|update| {
+                                tempa_acp::provider_release::installer_busy(&update.program)
+                            });
+                        (found, installing)
+                    })
+                    .await;
                 let paused = match due {
+                    Some(_) if installing => true,
                     Some(_) => {
                         let Ok(allowed) = this.update(cx, |this, cx| this.background_allows(cx))
                         else {
@@ -579,7 +596,7 @@ impl Updates {
                 let (lines, progress) = async_channel::unbounded();
                 let (install, stop) = (tools.install.clone(), cancel.clone());
                 let running = cx.background_spawn(async move {
-                    install(&command, &stop, &|line| {
+                    install(&command, !by_itself, &stop, &|line| {
                         let _ = lines.try_send(line);
                     })
                 });
@@ -621,7 +638,7 @@ impl Updates {
         });
         let known = self.agents.get(&vendor)?.check.as_ref().map(|(_, c)| c);
         // Only the retry of a CLI an update removed runs the last known command.
-        let removed = known.filter(|c| c.installed.is_none());
+        let removed = known.filter(|c| c.installed.is_none() && found.command.is_none());
         let update = found
             .update
             .clone()
@@ -726,7 +743,7 @@ pub(crate) mod tests {
                 };
                 release(now, "2.0.0")
             }),
-            install: Arc::new(move |command, _, progress| {
+            install: Arc::new(move |command, _, _, progress| {
                 ran.lock().expect("ran").push(command.args.clone());
                 progress("Downloading".into());
                 if works.load(Ordering::SeqCst) {
@@ -860,6 +877,65 @@ pub(crate) mod tests {
         updates.update(cx, |this, cx| this.update_by_itself(later, cx));
         cx.run_until_parked();
         assert_eq!(ran.lock().expect("ran").len(), 1);
+    }
+
+    #[gpui_kit::test]
+    fn an_automatic_update_leaves_an_installer_another_copy_uses(cx: &mut TestAppContext) {
+        let data = tempfile::tempdir().expect("tempdir");
+        let engine = Engine::open(data.path()).expect("engine");
+        let ran = Arc::new(Mutex::new(Vec::new()));
+        let updates = cx.update(|cx| shared(&engine, cx));
+        let mut tools = fake(Arc::new(AtomicBool::new(true)), ran.clone());
+        // A name of its own, so that no real installer's lock is touched.
+        let name = format!("fake-automatic-{}", std::process::id());
+        let (inspect, program) = (tools.inspect.clone(), name.clone());
+        tools.inspect = Arc::new(move |vendor| {
+            let mut check = inspect(vendor);
+            check.update.as_mut().expect("update").program = program.clone().into();
+            check
+        });
+        engine
+            .update_settings(|s| {
+                s.auto_update_providers = true;
+                s.set_power_profile(PowerProfile::Performance);
+            })
+            .expect("save");
+        updates.update(cx, |this, cx| {
+            this.tools = tools;
+            this.check(Vendor::Codex, true, cx);
+        });
+        cx.run_until_parked();
+        let path = std::env::temp_dir().join(format!("tempa-update-{name}.lock"));
+        let other = std::fs::File::create(&path).expect("lock file");
+        other.lock().expect("the other copy holds it");
+        let day = 86_400_000;
+        updates.update(cx, |this, cx| {
+            this.update_by_itself(0, cx);
+            this.update_by_itself(day, cx);
+        });
+        cx.run_until_parked();
+        assert!(ran.lock().expect("ran").is_empty(), "two at once");
+        updates.read_with(cx, |this, _| {
+            assert_eq!(this.agent(Vendor::Codex).expect("codex").run, Run::Idle);
+        });
+        // It used no attempt, so it runs as soon as the other one is done.
+        other.unlock().expect("unlock");
+        updates.update(cx, |this, cx| this.update_by_itself(day, cx));
+        cx.run_until_parked();
+        assert_eq!(ran.lock().expect("ran").len(), 1);
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn a_cli_that_moved_is_not_updated_with_the_old_command() {
+        let old = release("1.0.0", "2.0.0");
+        let gone = ReleaseCheck::default();
+        assert_eq!(merged(Some(&old), gone.clone()).update, old.update);
+        let moved = ReleaseCheck {
+            command: Some("volta install @openai/codex@latest".into()),
+            ..gone
+        };
+        assert_eq!(merged(Some(&old), moved).update, None);
     }
 
     #[gpui_kit::test]

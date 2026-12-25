@@ -205,8 +205,8 @@ impl SettingsView {
                 look,
                 "Automatically update provider CLIs",
                 Some(
-                    "Install newer provider CLIs when no agent is working, a day after their \
-                     release. Needs provider update checks; pinned or manually installed CLIs \
+                    "Install newer provider CLIs a day after their release, when no agent is \
+                     working or waiting for you. Needs provider update checks; pinned or manually installed CLIs \
                      are left alone."
                         .into(),
                 ),
@@ -274,7 +274,8 @@ mod tests {
                         assert_eq!(vendor, Vendor::Codex);
                         release("0.9.0", "0.11.0")
                     });
-                    updates.tools.install = Arc::new(|_, _, _| panic!("no update without a click"));
+                    updates.tools.install =
+                        Arc::new(|_, _, _, _| panic!("no update without a click"));
                 });
                 view
             });

@@ -397,28 +397,45 @@ const UPDATE_TIMEOUT: Duration = Duration::from_secs(10 * 60);
 fn lock_path(program: &Path) -> PathBuf {
     let name = program.file_name().unwrap_or_default().to_string_lossy();
     // shortcut: the temporary folder is one user's on macOS; where it is shared,
-    // a second user cannot open the file and is told so.
+    // a second user cannot open the file and installs without the lock.
     std::env::temp_dir().join(format!("tempa-update-{name}.lock"))
 }
 
-/// Holds this installer for one copy of Tempa; the system lets go of the lock
-/// when the file closes or the process ends.
-fn lock_installer(
-    program: &Path,
-    cancel: &Cancel,
-    progress: &dyn Fn(String),
-) -> std::io::Result<std::fs::File> {
-    let file = std::fs::File::options()
+fn open_lock(program: &Path) -> std::io::Result<std::fs::File> {
+    std::fs::File::options()
         .create(true)
         .truncate(false)
         .write(true)
-        .open(lock_path(program))?;
+        .open(lock_path(program))
+}
+
+/// Whether another copy of Tempa installs with `program` right now.
+pub fn installer_busy(program: &Path) -> bool {
+    open_lock(program)
+        .is_ok_and(|file| matches!(file.try_lock(), Err(std::fs::TryLockError::WouldBlock)))
+}
+
+/// Holds this installer for one copy of Tempa; the system lets go of the lock
+/// when the file closes or the process ends. `None` where there is no lock to
+/// have: an update without it is better than none.
+fn lock_installer(
+    program: &Path,
+    wait: bool,
+    cancel: &Cancel,
+    progress: &dyn Fn(String),
+) -> std::io::Result<Option<std::fs::File>> {
+    let Ok(file) = open_lock(program) else {
+        return Ok(None);
+    };
     let mut said = false;
     loop {
         match file.try_lock() {
-            Ok(()) => return Ok(file),
-            Err(std::fs::TryLockError::WouldBlock) => {}
-            Err(std::fs::TryLockError::Error(error)) => return Err(error),
+            Ok(()) => return Ok(Some(file)),
+            Err(std::fs::TryLockError::WouldBlock) if wait => {}
+            Err(std::fs::TryLockError::WouldBlock) => {
+                return Err(std::io::ErrorKind::WouldBlock.into());
+            }
+            Err(std::fs::TryLockError::Error(_)) => return Ok(None),
         }
         if cancel.cancelled() {
             return Err(std::io::ErrorKind::Interrupted.into());
@@ -433,8 +450,10 @@ fn lock_installer(
 
 /// Runs an update command to its end, away from the UI thread. `Ok` means the
 /// command exited cleanly; the caller reads the version again to know more.
+/// Without `wait` it fails while another copy of Tempa has the installer.
 pub fn run_update(
     update: &UpdateCommand,
+    wait: bool,
     cancel: &Cancel,
     progress: &dyn Fn(String),
 ) -> Result<(), UpdateFailure> {
@@ -445,7 +464,7 @@ pub fn run_update(
         .env("PATH", login_path())
         .current_dir(std::env::temp_dir())
         .stdin(Stdio::null());
-    let outcome = lock_installer(&update.program, cancel, progress)
+    let outcome = lock_installer(&update.program, wait, cancel, progress)
         .and_then(|_held| run_cancellable(&mut cmd, UPDATE_TIMEOUT, cancel, progress));
     match outcome {
         Ok(out) if out.status.success() => Ok(()),
@@ -461,6 +480,10 @@ pub fn run_update(
         Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {
             failed("Update cancelled.".into(), String::new())
         }
+        Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => failed(
+            "Another copy of Tempa is updating. Try again when it is done.".into(),
+            String::new(),
+        ),
         Err(error) if error.kind() == std::io::ErrorKind::TimedOut => failed(
             format!(
                 "The update command did not finish within {} minutes.",
@@ -894,16 +917,25 @@ mod tests {
         let cancel = Cancel::default();
         let failure = run_update(
             &update("/bin/sh", &["-c", "echo $FAKE_HOME; echo no >&2; exit 3"]),
+            true,
             &cancel,
             &|_| {},
         )
         .expect_err("exit 3");
         assert!(failure.message.contains("failed"), "{failure:?}");
         assert_eq!(failure.output, "/nowhere\nno");
-        assert!(run_update(&update("/bin/echo", &["a;", "false"]), &cancel, &|_| {}).is_ok());
+        assert!(
+            run_update(
+                &update("/bin/echo", &["a;", "false"]),
+                true,
+                &cancel,
+                &|_| {}
+            )
+            .is_ok()
+        );
         cancel.cancel();
         assert_eq!(
-            run_update(&update("/bin/echo", &[]), &cancel, &|_| {})
+            run_update(&update("/bin/echo", &[]), true, &cancel, &|_| {})
                 .expect_err("cancelled")
                 .message,
             "Update cancelled."
@@ -959,9 +991,14 @@ mod tests {
             env: Vec::new(),
         };
         let other = std::fs::File::create(lock_path(&program)).expect("lock file");
+        assert!(!installer_busy(&program));
         other.lock().expect("the other copy holds it");
+        assert!(installer_busy(&program));
+        // One that started by itself does not wait: by then an agent may work.
+        let failure = run_update(&update, false, &Cancel::default(), &|_| {});
+        assert!(failure.is_err_and(|f| f.message.starts_with("Another copy")));
         std::thread::scope(|scope| {
-            let running = scope.spawn(|| run_update(&update, &Cancel::default(), &|_| {}));
+            let running = scope.spawn(|| run_update(&update, true, &Cancel::default(), &|_| {}));
             std::thread::sleep(Duration::from_millis(600));
             let ran_early = marker.exists();
             other.unlock().expect("unlock");
