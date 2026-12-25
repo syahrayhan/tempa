@@ -61,7 +61,7 @@
 <main id="main" tabindex="-1">
 
 <div class="sky" data-sky>
-<canvas class="sky-star" aria-hidden="true"></canvas>
+<div class="sky-back" aria-hidden="true"><canvas class="sky-star"></canvas></div>
 
 <section class="hero" id="top" aria-labelledby="hero-title">
   <div class="wrap hero-copy" data-hero-copy>
@@ -107,12 +107,12 @@
         <li style="--a:328deg" data-ring="1"><button type="button" data-agent="Codex" aria-pressed="true"><img src="assets/agents/openai.svg" width="22" height="22" alt="" loading="lazy"><span>Codex</span></button></li>
         <li style="--a:25deg" data-ring="1"><button type="button" data-agent="Gemini CLI" aria-pressed="false"><img src="assets/agents/gemini.svg" width="22" height="22" alt="" loading="lazy"><span>Gemini CLI</span></button></li>
         <li style="--a:118deg" data-ring="1"><button type="button" data-agent="Antigravity" aria-pressed="false"><img src="assets/agents/antigravity.webp" width="22" height="22" alt="" loading="lazy"><span>Antigravity</span></button></li>
-        <li style="--a:8deg" data-ring="2"><button type="button" data-agent="OpenCode" aria-pressed="false"><img src="assets/agents/opencode.svg" width="18" height="22" alt="" loading="lazy"><span>OpenCode</span></button></li>
-        <li style="--a:68deg" data-ring="2"><button type="button" data-agent="Cursor" aria-pressed="false"><img src="assets/agents/cursor.svg" width="20" height="22" alt="" loading="lazy"><span>Cursor</span></button></li>
+        <li style="--a:8deg" data-ring="2"><button type="button" data-agent="OpenCode" aria-pressed="false"><img src="assets/agents/opencode.svg" width="16" height="20" alt="" loading="lazy"><span>OpenCode</span></button></li>
+        <li style="--a:68deg" data-ring="2"><button type="button" data-agent="Cursor" aria-pressed="false"><img src="assets/agents/cursor.svg" width="20" height="23" alt="" loading="lazy"><span>Cursor</span></button></li>
         <li style="--a:128deg" data-ring="2"><button type="button" data-agent="Kiro" aria-pressed="false"><img src="assets/agents/kiro.svg" width="22" height="22" alt="" loading="lazy"><span>Kiro</span></button></li>
         <li style="--a:188deg" data-ring="2"><button type="button" data-agent="Fx" aria-pressed="false"><img src="assets/agents/fx.svg" width="22" height="22" alt="" loading="lazy"><span>Fx</span></button></li>
         <li style="--a:248deg" data-ring="2"><button type="button" data-agent="Pi" aria-pressed="false"><img src="assets/agents/pi.svg" width="20" height="20" alt="" loading="lazy"><span>Pi</span></button></li>
-        <li style="--a:308deg" data-ring="2"><button type="button" data-agent="any ACP agent" aria-pressed="false"><img src="assets/agents/acp.svg" width="30" height="12" alt="" loading="lazy"><span>Any ACP agent</span></button></li>
+        <li style="--a:308deg" data-ring="2"><button type="button" data-agent="any ACP agent" aria-pressed="false"><img src="assets/agents/acp.svg" width="29" height="11" alt="" loading="lazy"><span>Any ACP agent</span></button></li>
       </ul>
     </div>
 
@@ -150,7 +150,7 @@
     <ul class="branches">
       <li class="branch branch-a"><img src="assets/agents/openai.svg" width="18" height="18" alt="" loading="lazy"><span>feat/offline-sync</span><small>:50000</small></li>
       <li class="branch branch-b"><img src="assets/agents/gemini.svg" width="18" height="18" alt="" loading="lazy"><span>fix/flaky-replay-test</span><small>:50010</small></li>
-      <li class="branch branch-c"><img src="assets/agents/opencode.svg" width="15" height="18" alt="" loading="lazy"><span>perf/tile-cache</span><small>:50020</small></li>
+      <li class="branch branch-c"><img src="assets/agents/opencode.svg" width="16" height="20" alt="" loading="lazy"><span>perf/tile-cache</span><small>:50020</small></li>
       <li class="branch branch-main"><svg aria-hidden="true"><use href="#i-branch"/></svg><span>main</span></li>
     </ul>
   </div>
@@ -169,7 +169,7 @@
       <h2 id="review-title">Diffs and pull requests beside chat</h2>
       <p>Inspect every change in the panel beside chat. Tempa guards protected branches on commit and counts changed pixels across before-and-after page captures.</p>
     </div>
-    <div class="tabs" data-tabs>
+    <div class="tabs">
       <div class="tablist js-only" role="tablist" aria-label="Review views">
         <button type="button" role="tab" id="tab-diff" aria-controls="panel-diff" aria-selected="true">Stacked diff</button>
         <button type="button" role="tab" id="tab-lines" aria-controls="panel-lines" aria-selected="false" tabindex="-1">Line comments</button>
@@ -185,7 +185,7 @@
           <div class="window"><picture><source media="(max-width: 640px)" srcset="assets/app/comment-phone.webp" width="920" height="1200"><img src="assets/app/comment.webp" srcset="assets/app/comment-1280.webp 1280w, assets/app/comment.webp 2560w" sizes="(max-width: 1440px) 90vw, 1280px" width="2560" height="1600" alt="Comments on lines of a diff in Tempa, waiting to be sent to the agent together." loading="lazy"></picture></div>
         </div>
         <div class="panel" role="tabpanel" id="panel-pr" aria-labelledby="tab-pr">
-          <div class="panel-text"><h3>GitHub and GitLab PRs via gh and glab</h3><p>Read descriptions, checks, code, timelines, and review threads beside your chat. Forward failing CI logs straight to the agent.</p></div>
+          <div class="panel-text"><h3>GitHub and GitLab PRs via gh and glab</h3><p>Read descriptions, code, timelines, and review threads beside your chat. On GitHub, see checks and forward failing Actions logs to the agent.</p></div>
           <div class="window"><picture><source media="(max-width: 640px)" srcset="assets/app/pr-phone.webp" width="1078" height="1464"><img src="assets/app/pr.webp" srcset="assets/app/pr-1280.webp 1280w, assets/app/pr.webp 2560w" sizes="(max-width: 1440px) 90vw, 1280px" width="2560" height="1600" alt="Pull request 128 beside its thread in Tempa: reviewers, labels, four checks and a review comment." loading="lazy"></picture></div>
         </div>
       </div>
@@ -193,11 +193,11 @@
   </div>
 </section>
 
-<section class="ship" id="ship" aria-labelledby="ship-title" data-ship>
+<section class="ship" id="ship" aria-labelledby="ship-title">
   <div class="wrap">
     <div class="ship-head">
       <h2 id="ship-title">From branch to merge with <span class="cmd">/ship</span></h2>
-      <p>Type /ship when your local changes are ready. One command carries the branch through CI and review with your active agent.</p>
+      <p>Type /ship when your local changes are ready. One command carries the branch through GitHub checks and review with your active agent.</p>
     </div>
     <svg class="ascent" viewBox="0 0 1280 380" aria-hidden="true">
       <path class="ascent-base" d="M0 379.5H1280"/>
@@ -243,11 +243,11 @@
       </article>
       <article class="card card-btw">
         <div class="card-text"><h3>Side questions with /btw</h3><p>Ask about a running thread while its agent keeps working. Nothing from /btw is added to the thread.</p></div>
-        <div class="shot"><img src="assets/app/sidechat.webp" width="1082" height="800" alt="A side chat open beside a running thread." loading="lazy"></div>
+        <div class="shot"><img src="assets/app/sidechat.webp" width="1078" height="800" alt="A side chat open beside a running thread." loading="lazy"></div>
       </article>
       <article class="card card-sqlite">
         <div class="card-text"><h3>Local SQLite storage</h3><p>Projects, threads, notes, settings, and the Cmd+K search index stay in one SQLite database. Tempa never uploads diagnostics.</p></div>
-        <div class="shot"><img src="assets/app/palette.webp" width="1278" height="878" alt="The Cmd+K search over threads and messages." loading="lazy"></div>
+        <div class="shot"><img src="assets/app/palette.webp" width="1148" height="836" alt="The Cmd+K search over threads and messages." loading="lazy"></div>
       </article>
       <article class="card card-rust">
         <div class="card-text"><h3>Native Rust desktop app</h3><p>Tempa is written in Rust and drawn with GPUI. You get a native desktop app with no Electron.</p></div>

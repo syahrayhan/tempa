@@ -9,9 +9,11 @@ const root = document.documentElement;
 const reduced = matchMedia('(prefers-reduced-motion: reduce)');
 
 /* Motion switch: one button stops everything that moves by itself. */
-let paused = reduced.matches;
+let paused = reduced.matches, flightsSeen = false;
 const motionButton = $('[data-motion]');
 const flights = $('[data-flights]');
+function fly() { if (paused || !flightsSeen) flights.pauseAnimations(); else flights.unpauseAnimations(); }
+new IntersectionObserver((entries) => { flightsSeen = entries.at(-1).isIntersecting; fly(); }).observe(flights);
 function setPaused(value) {
   paused = value;
   root.toggleAttribute('data-paused', paused);
@@ -19,7 +21,7 @@ function setPaused(value) {
   motionButton.setAttribute('aria-label', label);
   motionButton.title = label;
   $('use', motionButton).setAttribute('href', paused ? '#i-play' : '#i-pause');
-  if (paused) flights.pauseAnimations(); else flights.unpauseAnimations();
+  fly();
   wake();
 }
 
@@ -36,6 +38,8 @@ function measure() {
   // Layout position, whatever the entrance animation is doing to the element.
   const top = (el) => { let y = 0; for (; el; el = el.offsetParent) y += el.offsetTop; return y; };
   const width = canvas.clientWidth, height = canvas.clientHeight, wide = width >= 1000;
+  drawnAt = -1;
+  if (!width || !height) { place = null; return; }
   const box = orbit.getBoundingClientRect(), style = getComputedStyle(orbit);
   const read = (name) => parseFloat(style.getPropertyValue(name));
   const windowTop = top(heroWindow), windowWidth = heroWindow.offsetWidth, windowHeight = heroWindow.offsetHeight;
@@ -78,13 +82,16 @@ function starFor(y) {
 }
 
 /* Agents in orbit. The active one holds the thread. */
-const agents = $$('.orbit-list li').map((item) => ({ item, button: $('button', item), ring: item.dataset.ring - 1, angle: parseFloat(item.style.getPropertyValue('--a')) * Math.PI / 180, x: 0, y: 0 }));
+const agentList = $('.orbit-list');
+const agents = $$('li', agentList).map((item) => ({ item, button: $('button', item), ring: item.dataset.ring - 1, angle: parseFloat(item.style.getPropertyValue('--a')) * Math.PI / 180, x: 0, y: 0 }));
 const tethers = [$('[data-tether]'), $('[data-tether-flow]')], pulse = $('[data-pulse]');
 let active = agents.find(({ button }) => button.getAttribute('aria-pressed') === 'true');
-let speed = 1, calm = false, flash = 0, handoff = null;
+let speed = 1, hovered = false, flash = 0, handoff = null;
 
 function moveAgents(dt) {
-  speed = mix(speed, paused ? 0 : calm || handoff ? .12 : 1, 1 - Math.exp(-dt / 180));
+  // Nobody has to chase an agent: the orbit slows down under the pointer and for the keyboard.
+  const calm = handoff || hovered || agentList.querySelector(':focus-visible');
+  speed = paused ? 0 : mix(speed, calm ? .12 : 1, 1 - Math.exp(-dt / 180));
   const cos = Math.cos(place.tilt), sin = Math.sin(place.tilt);
   for (const agent of agents) {
     const [rx, ry] = place.rings[agent.ring];
@@ -97,7 +104,7 @@ function moveAgents(dt) {
     agent.item.style.zIndex = depth > 0 ? 2 : 1;
   }
   const cx = orbit.offsetWidth / 2, cy = orbit.offsetHeight / 2;
-  const length = Math.hypot(active.x, active.y), start = place.sun.r / length;
+  const start = place.sun.r / (Math.hypot(active.x, active.y) || 1);
   for (const line of tethers) {
     line.setAttribute('x1', cx + active.x * start);
     line.setAttribute('y1', cy + active.y * start);
@@ -128,14 +135,11 @@ function handOff(to) {
   wake();
 }
 for (const agent of agents) agent.button.addEventListener('click', () => handOff(agent));
-const calmer = (value) => () => { calm = value; };
-$('.orbit-list').addEventListener('pointerover', calmer(true));
-$('.orbit-list').addEventListener('pointerout', calmer(false));
-$('.orbit-list').addEventListener('focusin', calmer(true));
-$('.orbit-list').addEventListener('focusout', calmer(false));
+agentList.addEventListener('pointerenter', () => { hovered = true; });
+agentList.addEventListener('pointerleave', () => { hovered = false; });
 
 /* One loop draws the sky, and sleeps when nothing moves or the sky is out of view. */
-let frame = 0, last = 0, drawn = 0, drawnAt = -1, time = 24, born = 0, slow = 0, quality = 1, star = null;
+let frame = 0, last = 0, drawn = 0, drawnAt = -1, time = 24, born = 0, slow = 0, patience = 2, quality = 1, star = null;
 function wake() { if (!frame && !document.hidden) { last = 0; frame = requestAnimationFrame(tick); } }
 
 function tick(now) {
@@ -148,6 +152,7 @@ function tick(now) {
   moveAgents(dt);
 
   // Easing works on the distance to the orbit, so a docked star keeps up with the page.
+  // The canvas leaves with the agents, so from the end of the sky on the star stands still in it.
   const y = Math.min(scrollY, place.end), goal = starFor(y), orbitY = place.sun.top - y;
   goal.y -= orbitY;
   star ||= { ...goal };
@@ -166,16 +171,20 @@ function tick(now) {
     drawn = now;
     drawnAt = y;
   }
-  // A machine that cannot keep up gets fewer pixels, then a star that only moves with the page.
-  if (dawn === 1 && !paused) {
+  // A machine that cannot keep up gets fewer pixels, then a paused sky. Playing it again is up to its owner.
+  if (dawn === 1 && !paused && patience) {
     slow = dt > 45 ? slow + 1 : Math.max(0, slow - .5);
-    if (slow > 24) { slow = 0; if (quality > .6) quality = .6; else return; }
+    if (slow > 24) {
+      slow = 0;
+      quality = .6;
+      if (!--patience) { setPaused(true); return; }
+    }
   }
   if (moving || dawn < 1 || handoff || !paused) frame = requestAnimationFrame(tick);
 }
 
 /* Page scroll */
-const nav = $('[data-nav]'), words = $('[data-words]'), ship = $('[data-ship]'), live = $('[data-ascent]'), head = $('[data-ascent-head]'), nodes = $$('.ascent-nodes circle');
+const nav = $('[data-nav]'), words = $('[data-words]'), live = $('[data-ascent]'), head = $('[data-ascent-head]'), nodes = $$('.ascent-nodes circle');
 words.innerHTML = words.textContent.trim().split(/\s+/).map((word) => `<span>${word}</span>`).join(' ');
 const lights = $$('span', words);
 const shipLength = live.getTotalLength();
@@ -243,12 +252,14 @@ tabs.forEach((tab, i) => {
 });
 
 /* Copy the build commands */
-const copy = $('[data-copy]'), copyLabel = $('span', copy), copyText = copyLabel.textContent;
+const copy = $('[data-copy]'), copyLabel = $('span', copy), copySay = $('[data-copy-say]'), copyText = copyLabel.textContent;
+let copyReset;
 copy.addEventListener('click', async () => {
   let said = 'Copied to clipboard';
   try { await navigator.clipboard.writeText($('.terminal code').textContent); } catch { said = 'Clipboard copy failed'; getSelection().selectAllChildren($('.terminal code')); }
-  copyLabel.textContent = $('[data-copy-say]').textContent = said;
-  setTimeout(() => { copyLabel.textContent = copyText; }, 2200);
+  copyLabel.textContent = copySay.textContent = said;
+  clearTimeout(copyReset);
+  copyReset = setTimeout(() => { copyLabel.textContent = copyText; copySay.textContent = ''; }, 2200);
 });
 
 /* The pointer lights the feature cards. */
