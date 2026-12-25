@@ -241,3 +241,41 @@ fn a_unique_line_moves_only_between_the_same_neighbours() {
     let lone = added("+let a = 1;\n", 1);
     assert_eq!(follow(&lone, 1, &lone), None);
 }
+
+/// The same guard in another function, on the very line the comment was on.
+#[test]
+fn a_comment_does_not_go_to_a_look_alike_in_another_function() {
+    let guard = "+    if x {\n+        return None;\n+    }\n";
+    let was = added(&format!(" top\n fn a() {{\n{guard} }}\n"), 9);
+    let now = added(&format!(" top\n fn b() {{\n{guard} }}\n"), 9);
+    assert_eq!(follow(&was, 12, &was).unwrap().line, 12);
+    assert_eq!(follow(&was, 12, &now), None);
+}
+
+/// Blank rows as far as the kept ones reach say nothing about what is above them.
+#[test]
+fn a_comment_between_blank_rows_stays_behind() {
+    let blanks = "+\n".repeat(CONTEXT);
+    let was = added(&format!("+first();\n{blanks}+x = 1;\n+end();\n"), 1);
+    let now = added(&format!("+other();\n{blanks}+x = 1;\n+end();\n"), 1);
+    assert_eq!(follow(&was, 12, &now), None);
+}
+
+/// One commit puts the removed guard of `a` back and removes that of `b`.
+#[test]
+fn a_comment_on_a_removed_line_never_goes_to_another_number() {
+    let patch = |start: u32| {
+        let lines = " x\n-if x {\n-    return None;\n-}\n y\n";
+        format!(
+            "diff --git a/n.rs b/n.rs\n--- a/n.rs\n+++ b/n.rs\n@@ -{start},5 +{start},2 @@\n{lines}"
+        )
+    };
+    let hunks = parse_patch(&patch(10)).remove(0).hunks;
+    let draft = DraftComment {
+        path: "n.rs".into(),
+        ..line_draft(&hunks, (true, 12), (true, 12)).unwrap()
+    };
+    let moved = |start| moved_drafts(&patch(start), std::slice::from_ref(&draft), "new").pop();
+    assert_eq!(moved(10).unwrap().line, 12);
+    assert_eq!(moved(30), None);
+}

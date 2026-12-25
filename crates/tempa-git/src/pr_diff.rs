@@ -76,6 +76,8 @@ struct Entry {
     renamed: bool,
     /// What the host says it holds, to tell when a file changed that came without its lines.
     blob: String,
+    /// It changed, but no line of it did: a picture, or its rights.
+    textless: bool,
 }
 
 /// Builds a patch from per-file answers. Files whose path would break a patch header are left
@@ -104,6 +106,9 @@ fn patch_of(files: &[Entry]) -> (String, bool, Vec<usize>) {
         if diff.is_empty() {
             if !file.blob.is_empty() && file.blob.chars().all(|c| c.is_ascii_hexdigit()) {
                 patch.push_str(&format!("index 0000000..{}\n", file.blob));
+            }
+            if file.textless {
+                patch.push_str(&format!("Binary files a/{old} and b/{new} differ\n"));
             }
             bare.push(ix);
             continue;
@@ -149,6 +154,12 @@ fn patch_from_gitlab(files: &[Value]) -> (String, bool) {
     (patch, left_out || missing)
 }
 
+/// What git calls a file without content, with SHA-1 and SHA-256.
+const EMPTY_BLOBS: [&str; 2] = [
+    "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391",
+    "473a0f4c3be8a93681a267e3b1e9a7dcda1185436fe141f7749120a303721813",
+];
+
 /// GitHub's list of a pull request's files as a diff.
 fn diff_from_github(files: &[Value]) -> (String, bool, Vec<OmittedPatch>) {
     let count = |file: &Value, key: &str| {
@@ -170,13 +181,16 @@ fn diff_from_github(files: &[Value]) -> (String, bool, Vec<OmittedPatch>) {
                 deleted: status == "removed",
                 renamed: status == "renamed" || status == "copied",
                 blob: opt_str(file, "sha"),
+                textless: count(file, "changes") == 0
+                    && !opt_str(file, "status").starts_with("rename")
+                    && !EMPTY_BLOBS.contains(&opt_str(file, "sha").as_str()),
             }
         })
         .collect();
     let (patch, left_out, bare) = patch_of(&entries);
     let omitted = bare
         .iter()
-        // An empty file, a mode change and a pure rename have no lines to leave out.
+        // An empty file, a picture and a pure rename have no lines to leave out.
         .filter(|&&ix| count(&files[ix], "changes") != 0)
         .map(|&ix| OmittedPatch {
             path: entries[ix].new.clone(),
@@ -324,7 +338,8 @@ mod tests {
               {"filename":"big.rs","status":"modified","sha":"abc2","additions":9000,
                "deletions":2,"changes":9002},
               {"filename":"gone.rs","status":"removed","patch":"@@ -1 +0,0 @@\n-x"},
-              {"filename":"empty","status":"added","sha":"e69de29","changes":0},
+              {"filename":"empty","status":"added",
+               "sha":"e69de29bb2d1d6434b8b29ae775ad8c2e48c5391","changes":0},
               {"filename":"run.sh","status":"modified","sha":"abc3","changes":0}
             ]"#,
         )
@@ -340,6 +355,9 @@ mod tests {
         assert_eq!(changes[4].kind, crate::ChangeKind::Added);
         assert_eq!(changes[1].old_path.as_deref(), Some("o.rs"));
         assert_eq!(changes[3].kind, crate::ChangeKind::Deleted);
+        // Only the last one changed in a way that has no lines to show.
+        let binary: Vec<bool> = changes.iter().map(|c| c.binary).collect();
+        assert_eq!(binary, [false, false, false, false, false, true]);
         let big = OmittedPatch {
             path: "big.rs".into(),
             additions: 9000,
