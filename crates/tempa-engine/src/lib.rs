@@ -46,6 +46,7 @@ mod engine;
 mod error;
 pub mod file_log;
 mod fork;
+mod history_swipe;
 mod import;
 mod interrupted;
 mod limits;
@@ -133,6 +134,9 @@ pub use devices::{
 pub use engine::{AgentChoice, Engine, StorageStats};
 pub use error::{Error, Result};
 pub use fork::MergeBack;
+pub use history_swipe::{
+    HistorySwipe, SwipeDirection, SwipePhase, SwipeProgress, is_momentum_tail,
+};
 pub use import::{ImportableSession, LIST_TIMEOUT};
 pub use interrupted::{InterruptedTurn, continue_prompt};
 pub use limits::{LimitHit, limit_hit};

@@ -1572,8 +1572,10 @@ impl Render for Workspace {
                                 resizable_panel().size_range(px(160.)..px(8000.)).child(
                                     div()
                                         .size_full()
+                                        .relative()
                                         .track_focus(&self.areas.conversation)
-                                        .child(page_frame.present(main)),
+                                        .child(page_frame.present(main))
+                                        .child(self.history_swipe_layer(cx)),
                                 ),
                             )
                             .when(terminal_mounted, |rows| {

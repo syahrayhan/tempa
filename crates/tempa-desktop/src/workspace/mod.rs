@@ -471,6 +471,7 @@ pub struct Workspace {
     visited_before: Vec<ThreadId>,
     visited_after: Vec<ThreadId>,
     recent: recent_threads::RecentThreads,
+    swipe: history_swipe::SwipeState,
     /// Lower-cased text of `sidebar_filter`.
     sidebar_query: String,
     selected_model: Option<String>,
@@ -655,6 +656,7 @@ mod focus;
 mod folders;
 mod git;
 mod header;
+mod history_swipe;
 mod identity;
 pub(crate) use identity::provider_mark;
 mod import;
@@ -1039,6 +1041,7 @@ impl Workspace {
             visited_before: Vec::new(),
             visited_after: Vec::new(),
             recent: Default::default(),
+            swipe: Default::default(),
             sidebar_query: String::new(),
             selected_model: settings.default_model_id.clone(),
             selected_options: HashMap::new(),
