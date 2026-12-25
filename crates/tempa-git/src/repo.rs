@@ -190,7 +190,14 @@ impl Repo {
     /// Without `force`, git refuses when the worktree has uncommitted changes or untracked
     /// files. With `force` they are discarded. Locked worktrees are never removed. The branch
     /// is kept.
+    ///
+    /// Git takes no worktree with filled submodules without `force`: their
+    /// repositories are checked and cleared first, and it stays when anything
+    /// in them exists only there.
     pub fn remove_worktree(&self, dir: &Path, force: bool) -> Result<()> {
+        if !force && dir.join(".git").is_file() {
+            crate::submodules::clear_submodules(dir)?;
+        }
         // git's own last look before it deletes must not miss what the user's
         // settings hide from `status`.
         let mut git = Git::new(&self.root, ["worktree", "remove"])

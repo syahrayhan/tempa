@@ -1026,9 +1026,9 @@ fn may_remove(
 ) -> Verdict {
     git_allows(dir, owners, keep, merged_head)?;
     // Whatever `keep` says: what another repository holds is nowhere else.
-    match tempa_git::holds_repository(dir) {
-        Ok(false) => {}
-        Ok(true) => return Err("It holds another git repository.".to_owned()),
+    match tempa_git::held_below(dir) {
+        Ok(None) => {}
+        Ok(Some(reason)) => return Err(reason.to_owned()),
         Err(error) => return Err(format!("Couldn't check it: {error}")),
     }
     // Again after the walk, which can take long.

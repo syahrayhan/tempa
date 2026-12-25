@@ -37,6 +37,7 @@ mod safety;
 mod search;
 mod setup;
 mod spotlight;
+mod submodules;
 mod sync;
 mod writing;
 
@@ -94,7 +95,7 @@ pub use pr_review::{
 pub use publish::{init_repository, publish_repository, scaffold_repository};
 pub use repo::{Repo, Worktree, branch_exists, repair_worktrees};
 pub use safety::{
-    WorktreeSafety, branch_holding_head, git_dir, holds_repository, is_removable, no_local_work,
+    WorktreeSafety, branch_holding_head, git_dir, is_removable, no_local_work,
     unreferenced_commits, worktree_safety,
 };
 pub use search::{
@@ -103,6 +104,7 @@ pub use search::{
 };
 pub use setup::{Checkout, committed_file, init_submodules};
 pub use spotlight::{SpotlightRecord, spotlight_off, spotlight_on};
+pub use submodules::held_below;
 pub use sync::{
     BaseMerge, conflicted_files, files_with_conflict_markers, finish_merge, merge_base_in,
     merge_in_progress,

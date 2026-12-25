@@ -4,10 +4,11 @@ use std::path::{Path, PathBuf};
 
 use crate::error::{Error, Result};
 use crate::git::Git;
+use crate::submodules::{held_below, submodule_checkouts};
 
 /// Files and folders git leaves in a worktree's git folder while a step waits.
 /// The edits it holds then may not show in `status`, as with `--autostash`.
-const UNFINISHED: [&str; 8] = [
+pub(crate) const UNFINISHED: [&str; 8] = [
     "rebase-merge",
     "rebase-apply",
     "sequencer",
@@ -18,18 +19,20 @@ const UNFINISHED: [&str; 8] = [
     "BISECT_LOG",
 ];
 
-/// How many files and folders [`holds_repository`] looks at before it gives up.
-const WALK_LIMIT: usize = 2_000_000;
+/// How many files and folders [`walk_for_repositories`] looks at before it
+/// gives up.
+pub(crate) const WALK_LIMIT: usize = 2_000_000;
 
-/// Whether another repository, bare ones too, or a submodule lies below the
-/// worktree at `dir`, ignored folders included: its commits and stashes exist
-/// there alone. Links are not followed. An error, also for a folder too big to look through,
-/// means that nothing is known.
-pub fn holds_repository(dir: &Path) -> Result<bool> {
-    holds_repository_within(dir, WALK_LIMIT)
-}
-
-fn holds_repository_within(dir: &Path, limit: usize) -> Result<bool> {
+/// Whether a repository of its own lies below the worktree at `dir`, a bare
+/// one or one with a `.git` folder, ignored folders included: its commits and
+/// stashes exist there alone. Folders with a `.git` file, as a submodule has,
+/// are collected in `gitfiles`. Links are not followed. An error, also for a
+/// folder too big to look through, means that nothing is known.
+pub(crate) fn walk_for_repositories(
+    dir: &Path,
+    limit: usize,
+    gitfiles: &mut Vec<PathBuf>,
+) -> Result<bool> {
     let mut folders = vec![dir.to_path_buf()];
     let mut seen = 0;
     while let Some(folder) = folders.pop() {
@@ -55,7 +58,10 @@ fn holds_repository_within(dir: &Path, limit: usize) -> Result<bool> {
             if name.eq_ignore_ascii_case(".git") {
                 // The worktree's own one is at the top.
                 if folder != dir {
-                    return Ok(true);
+                    if !entry.file_type()?.is_file() {
+                        return Ok(true);
+                    }
+                    gitfiles.push(folder.clone());
                 }
             } else if entry.file_type()?.is_dir() {
                 folders.push(entry.path());
@@ -106,7 +112,7 @@ impl WorktreeSafety {
 }
 
 /// `status` as git has it, whatever the user's settings hide from it.
-fn status(dir: &Path, args: &[&str]) -> Result<String> {
+pub(crate) fn status(dir: &Path, args: &[&str]) -> Result<String> {
     Ok(
         Git::new(dir, ["status", "--porcelain", "--ignore-submodules=none"])
             .config("core.fsmonitor=false")
@@ -119,7 +125,7 @@ fn status(dir: &Path, args: &[&str]) -> Result<String> {
     )
 }
 
-fn hidden(dir: &Path) -> Result<bool> {
+pub(crate) fn hidden(dir: &Path) -> Result<bool> {
     let out = Git::new(dir, ["ls-files", "-v", "-z"]).run()?.stdout;
     Ok(out.split(|byte| *byte == 0).any(|entry| {
         let Some((&tag, rest)) = entry.split_first() else {
@@ -135,7 +141,6 @@ fn hidden(dir: &Path) -> Result<bool> {
     }))
 }
 
-/// The worktree's own git folder.
 /// The git folder of the checkout `dir` itself: a worktree has its own.
 pub fn git_dir(dir: &Path) -> Result<PathBuf> {
     let out = Git::new(dir, ["rev-parse", "--absolute-git-dir"]).run()?;
@@ -153,7 +158,7 @@ fn unfinished(dir: &Path) -> Result<bool> {
 }
 
 /// Whether nothing in the worktree at `dir` is uncommitted, hidden from
-/// `status`, held by an unfinished git step or in another repository below it.
+/// `status`, held by an unfinished git step or only in a repository below it.
 pub fn no_local_work(dir: &Path) -> Result<bool> {
     let clean = || -> Result<bool> {
         Ok(status(dir, &["--untracked-files=all"])?.is_empty()
@@ -161,7 +166,7 @@ pub fn no_local_work(dir: &Path) -> Result<bool> {
             && !unfinished(dir)?)
     };
     // Again after the walk, which can take long.
-    Ok(clean()? && !holds_repository(dir)? && clean()?)
+    Ok(clean()? && held_below(dir)?.is_none() && clean()?)
 }
 
 /// The commits of `HEAD` that no branch, tag or remote-tracking branch holds:
@@ -211,10 +216,14 @@ pub fn branch_holding_head(dir: &Path) -> Result<Option<String>> {
 pub fn worktree_safety(dir: &Path, default_branch: &str) -> Result<WorktreeSafety> {
     let text = |args: &[&str]| -> Result<String> { Ok(Git::new(dir, args).run()?.text()) };
     let uncommitted = status(dir, &["--untracked-files=all"])?.lines().count();
-    let ignored = status(dir, &["--ignored", "--untracked-files=normal"])?
-        .lines()
-        .filter_map(|line| line.strip_prefix("!! "))
-        .any(|path| Path::new(path).file_name() != Some("node_modules".as_ref()));
+    // Submodules too: their ignored files go with the worktree.
+    let mut ignored = false;
+    for folder in std::iter::once(dir.to_path_buf()).chain(submodule_checkouts(dir)?) {
+        ignored |= status(&folder, &["--ignored", "--untracked-files=normal"])?
+            .lines()
+            .filter_map(|line| line.strip_prefix("!! "))
+            .any(|path| Path::new(path).file_name() != Some("node_modules".as_ref()));
+    }
     let pushed = !text(&["branch", "--remotes", "--contains", "HEAD"])?
         .trim()
         .is_empty();
@@ -245,6 +254,11 @@ pub fn worktree_safety(dir: &Path, default_branch: &str) -> Result<WorktreeSafet
 mod tests {
     use super::*;
 
+    fn holds_repository_within(dir: &Path, limit: usize) -> Result<bool> {
+        let mut gitfiles = Vec::new();
+        Ok(walk_for_repositories(dir, limit, &mut gitfiles)? || !gitfiles.is_empty())
+    }
+
     #[test]
     fn a_walk_that_hits_its_limit_says_nothing_is_known() {
         let tmp = tempfile::tempdir().unwrap();
@@ -262,8 +276,8 @@ mod tests {
         let bare = tmp.path().join("cache/lib");
         std::fs::create_dir_all(bare.join("objects")).unwrap();
         std::fs::create_dir_all(bare.join("refs")).unwrap();
-        assert!(!holds_repository(tmp.path()).unwrap());
+        assert!(!holds_repository_within(tmp.path(), 99).unwrap());
         std::fs::write(bare.join("HEAD"), "ref: refs/heads/main").unwrap();
-        assert!(holds_repository(tmp.path()).unwrap());
+        assert!(holds_repository_within(tmp.path(), 99).unwrap());
     }
 }
