@@ -449,7 +449,8 @@ fn may_rewrite(dir: &Path, repo: &RepoId, base: &str, layers: &[&StackLayer]) ->
 }
 
 /// Rebases every unmerged layer of the stack on the remote, bottom to top, each onto the one
-/// rebased below it. It works in a repository of its own, so the checkout is not touched.
+/// rebased below it, and pushes once all of them rebased. It works in a repository of its own,
+/// so the checkout is not touched.
 ///
 /// Blocking.
 ///
@@ -502,8 +503,13 @@ fn cascade(remote: &str, base: &str, layers: &[&StackLayer], merged: Option<&str
     let stopped = |step: &str, number: u64, done: usize, error: Error| {
         // Git repeats what the host printed.
         let error = shown(&error.to_string().replace('\n', " "));
+        let done = match done {
+            0 => "Nothing was rebased.".to_owned(),
+            1 => "1 layer was rebased.".to_owned(),
+            done => format!("{done} layers were rebased."),
+        };
         Error::InvalidInput(format!(
-            "Stack rebase stopped at PR #{number} while {step}. {done} layers were rebased. {error}"
+            "Stack rebase stopped at PR #{number} while {step}. {done} {error}"
         ))
     };
     let first = layers.first().map_or(0, |layer| layer.number);
@@ -534,15 +540,34 @@ fn cascade(remote: &str, base: &str, layers: &[&StackLayer], merged: Option<&str
         .run()
         .map_err(|error| stopped("fetching", first, 0, error))?;
 
-    let mut parent_old = format!("origin/{base}");
-    let mut parent_new = parent_old.clone();
-    for (done, layer) in layers.iter().enumerate() {
+    // Every branch is compared before any of them is written.
+    for layer in layers {
+        let fetched = git(&[
+            "rev-parse",
+            &format!("refs/remotes/origin/{}", layer.branch),
+        ])
+        .run()
+        .map_err(|error| stopped("fetching", layer.number, 0, error))?;
+        if fetched.text() != layer.head {
+            return Err(Error::InvalidInput(format!(
+                "The stack changed at PR #{}. Refresh it before trying again. Nothing was rebased.",
+                layer.number
+            )));
+        }
+    }
+
+    // All layers rebase before the first push, so a conflict higher up rewrites nothing.
+    let base = format!("origin/{base}");
+    let mut parent_old = base.clone();
+    let mut parent_new = base.clone();
+    let mut pushes = Vec::new();
+    for (index, layer) in layers.iter().enumerate() {
         let number = layer.number;
-        let fail = |step: &'static str| move |error| stopped(step, number, done, error);
+        let fail = |step: &'static str| move |error| stopped(step, number, 0, error);
         // Left out of this layer: the merged layer or the fork point below the bottom one,
         // the head shown for the layer below above it. A squash merge leaves the merged
         // layer's commits outside the base's history.
-        let upstream = if done > 0 {
+        let upstream = if index > 0 {
             parent_old.clone()
         } else {
             let ancestor = merged.filter(|sha| {
@@ -558,39 +583,69 @@ fn cascade(remote: &str, base: &str, layers: &[&StackLayer], merged: Option<&str
                     .text(),
             }
         };
+        // What the base already has is left out too, such as a commit merged into this layer
+        // and reverted on the base since. Rebase takes one upstream, so this joins the two.
+        let tree = format!("{upstream}^{{tree}}");
+        let left_out = git(&[
+            "commit-tree",
+            &tree,
+            "-p",
+            &upstream,
+            "-p",
+            &base,
+            "-m",
+            "left out",
+        ])
+        .run()
+        .map_err(fail("reading the base"))?
+        .text();
         git(&["checkout", "--quiet", "--detach", &layer.head])
             .run()
             .map_err(fail("checking out"))?;
-        if let Err(error) = git(&["rebase", "--quiet", "--onto", &parent_new, &upstream]).run() {
+        if let Err(error) = git(&["rebase", "--quiet", "--onto", &parent_new, &left_out]).run() {
             let conflicted = git(&["ls-files", "--unmerged"])
                 .run()
                 .is_ok_and(|found| !found.text().is_empty());
             return Err(if conflicted {
                 Error::InvalidInput(format!(
-                    "PR #{number} conflicts with the layer below it. {done} layers were \
-                     rebased; resolve #{number} with `gh stack rebase` and push."
+                    "PR #{number} conflicts with the layer below it. Nothing was rebased; \
+                     resolve #{number} with `gh stack rebase` and push."
                 ))
             } else {
-                stopped("rebasing", number, done, error)
+                stopped("rebasing", number, 0, error)
             });
         }
         let rebased = git(&["rev-parse", "HEAD"])
             .run()
             .map_err(fail("rebasing"))?
             .text();
+        let below = git(&["rev-parse", &parent_new])
+            .run()
+            .map_err(fail("rebasing"))?
+            .text();
+        if rebased == below {
+            return Err(Error::InvalidInput(format!(
+                "PR #{number} would be left with no commits, and GitHub would close it. Nothing \
+                 was rebased."
+            )));
+        }
         if rebased != layer.head {
-            let lease = format!(
-                "--force-with-lease=refs/heads/{}:{}",
-                layer.branch, layer.head
-            );
-            let to = format!("{rebased}:refs/heads/{}", layer.branch);
-            git(&["push", "--quiet", &lease, "origin", &to])
-                .timeout(NETWORK_TIMEOUT)
-                .run()
-                .map_err(fail("pushing"))?;
+            pushes.push((*layer, rebased.clone()));
         }
         parent_old = layer.head.clone();
         parent_new = rebased;
+    }
+
+    for (done, (layer, rebased)) in pushes.iter().enumerate() {
+        let lease = format!(
+            "--force-with-lease=refs/heads/{}:{}",
+            layer.branch, layer.head
+        );
+        let to = format!("{rebased}:refs/heads/{}", layer.branch);
+        git(&["push", "--quiet", &lease, "origin", &to])
+            .timeout(NETWORK_TIMEOUT)
+            .run()
+            .map_err(|error| stopped("pushing", layer.number, done, error))?;
     }
     Ok(())
 }

@@ -182,10 +182,10 @@ fn a_branch_pushed_after_it_was_shown_is_not_overwritten() {
     let pushed = remote.head("b");
     let refused = remote.rebase(&[&a, &b], None).unwrap_err().to_string();
     assert!(
-        refused.contains("PR #2") && refused.contains("pushing") && refused.contains("1 layers"),
+        refused.contains("changed at PR #2") && refused.contains("Nothing was rebased"),
         "{refused}"
     );
-    assert_eq!(remote.head("b"), pushed);
+    assert_eq!((remote.head("a"), remote.head("b")), (a.head, pushed));
 }
 
 #[test]
@@ -199,11 +199,49 @@ fn a_conflict_stops_the_rebase_and_leaves_that_layer_as_it_was() {
     git(&remote.work, &["push", "-q", "origin", "main"]);
     let refused = remote.rebase(&[&a, &b], None).unwrap_err().to_string();
     assert!(
-        refused.contains("PR #2 conflicts") && refused.contains("1 layers were rebased"),
+        refused.contains("PR #2 conflicts") && refused.contains("Nothing was rebased"),
         "{refused}"
     );
-    assert_ne!(remote.head("a"), a.head);
-    assert_eq!(remote.head("b"), b.head);
+    assert_eq!((remote.head("a"), remote.head("b")), (a.head, b.head));
+}
+
+#[test]
+fn a_commit_reverted_on_the_base_does_not_come_back_with_a_layer_that_had_merged_it() {
+    if !crate::is_git_available() {
+        return;
+    }
+    let remote = Remote::new();
+    remote.commit("x.txt", "x", "X");
+    git(&remote.work, &["switch", "-q", "b"]);
+    git(
+        &remote.work,
+        &["merge", "-q", "--no-ff", "-m", "Merge main", "main"],
+    );
+    git(&remote.work, &["switch", "-q", "main"]);
+    git(&remote.work, &["revert", "--no-edit", "HEAD"]);
+    let [a, b] = remote.layers();
+    remote.commit("a.txt", "a", "A (#1)");
+    git(&remote.work, &["push", "-q", "origin", "main", "b"]);
+    let b = layer(2, "b", &remote.head("b"), b.state);
+    remote.rebase(&[&b], Some(&a.head)).unwrap();
+    assert_eq!(remote.subjects("main..b"), "B");
+}
+
+#[test]
+fn a_layer_that_would_be_left_empty_stops_the_rebase_before_any_push() {
+    if !crate::is_git_available() {
+        return;
+    }
+    let remote = Remote::new();
+    let [a, b] = remote.layers();
+    remote.commit("b.txt", "b", "B, taken early");
+    git(&remote.work, &["push", "-q", "origin", "main"]);
+    let refused = remote.rebase(&[&a, &b], None).unwrap_err().to_string();
+    assert!(
+        refused.contains("PR #2 would be left with no commits"),
+        "{refused}"
+    );
+    assert_eq!((remote.head("a"), remote.head("b")), (a.head, b.head));
 }
 
 /// Runs the test `name` again with a fake `gh` first on `PATH`, since `PATH` is the whole
