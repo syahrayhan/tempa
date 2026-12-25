@@ -762,36 +762,58 @@ impl Workspace {
         let memories = self.memories.len();
         let tools_active = matches!(self.page(), Panel::Board | Panel::Memory);
         let linked = |key: &str| !self.settings.hidden_navigation.iter().any(|h| h == key);
+        // On a page of every project the links give way to the way back, as in T3 Code.
+        let away = matches!(self.page(), Panel::Prs | Panel::Issues);
+        let links = (!away).then(|| {
+            [
+                Some(
+                    icon_button("open-settings", IconName::Settings)
+                        .toggled(self.panel == Panel::Settings)
+                        .selected(self.panel == Panel::Settings)
+                        .accessibility_label("Settings")
+                        .tooltip_with_action("Settings", &OpenSettings, Some(KEY_CONTEXT))
+                        .on_click(
+                            cx.listener(|this, _, window, cx| this.open_settings(window, cx)),
+                        ),
+                ),
+                linked("pullRequests").then(|| {
+                    icon_button("open-pull-requests", IconName::GitPullRequest)
+                        .accessibility_label("Pull requests")
+                        .tooltip("Pull requests")
+                        .on_click(cx.listener(|this, _, window, cx| this.open_prs(window, cx)))
+                }),
+                linked("issues").then(|| {
+                    icon_button("open-issues", IconName::CircleDot)
+                        .accessibility_label("Issues")
+                        .tooltip("Issues")
+                        .on_click(cx.listener(|this, _, window, cx| this.open_issues(window, cx)))
+                }),
+                linked("usage").then(|| {
+                    icon_button("open-usage-overview", IconName::ChartNoAxesColumn)
+                        .toggled(self.panel == Panel::Usage)
+                        .selected(self.panel == Panel::Usage)
+                        .accessibility_label("Usage")
+                        .tooltip_with_action("Usage", &OpenUsage, Some(KEY_CONTEXT))
+                        .on_click(cx.listener(|this, _, window, cx| this.open_usage(window, cx)))
+                }),
+            ]
+        });
         h_flex()
             .flex_none()
             .p_2()
             .gap_0p5()
             .items_center()
-            .child(
-                icon_button("open-settings", IconName::Settings)
-                    .toggled(self.panel == Panel::Settings)
-                    .selected(self.panel == Panel::Settings)
-                    .accessibility_label("Settings")
-                    .tooltip_with_action("Settings", &OpenSettings, Some(KEY_CONTEXT))
-                    .on_click(cx.listener(|this, _, window, cx| this.open_settings(window, cx))),
-            )
-            .children(linked("pullRequests").then(|| {
-                icon_button("open-pull-requests", IconName::GitPullRequest)
-                    .toggled(self.page() == Panel::Prs)
-                    .selected(self.page() == Panel::Prs)
-                    .disabled(!has_open)
-                    .accessibility_label("Pull requests")
-                    .tooltip("Pull requests")
-                    .on_click(cx.listener(|this, _, window, cx| this.open_prs(window, cx)))
+            .children(away.then(|| {
+                Button::new("sidebar-back")
+                    .ghost()
+                    .small()
+                    .flex_1()
+                    .icon(IconName::ArrowLeft)
+                    .label("Back")
+                    .accessibility_label("Back")
+                    .on_click(cx.listener(|this, _, window, cx| this.leave_list_page(window, cx)))
             }))
-            .children(linked("usage").then(|| {
-                icon_button("open-usage-overview", IconName::ChartNoAxesColumn)
-                    .toggled(self.panel == Panel::Usage)
-                    .selected(self.panel == Panel::Usage)
-                    .accessibility_label("Usage")
-                    .tooltip_with_action("Usage", &OpenUsage, Some(KEY_CONTEXT))
-                    .on_click(cx.listener(|this, _, window, cx| this.open_usage(window, cx)))
-            }))
+            .children(links.into_iter().flatten().flatten())
             .child(
                 icon_button("sidebar-tools", IconName::Ellipsis)
                     .toggled(tools_active)

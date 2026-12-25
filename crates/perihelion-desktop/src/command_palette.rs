@@ -124,6 +124,7 @@ pub enum PaletteEvent {
     ToggleSidebar,
     OpenReview,
     OpenPrs,
+    OpenIssues,
     OpenUsage,
     OpenDevices,
     OpenPreview,

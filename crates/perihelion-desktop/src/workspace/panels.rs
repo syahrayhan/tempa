@@ -1165,7 +1165,12 @@ impl Workspace {
             PaletteEvent::ToggleSideChat => self.toggle_side_chat(window, cx),
             PaletteEvent::ToggleSidebar => self.toggle_sidebar(window, cx),
             PaletteEvent::OpenReview => self.open_review(window, cx),
-            PaletteEvent::OpenPrs => self.open_prs(window, cx),
+            PaletteEvent::OpenPrs => {
+                self.show_list_page(PageKind::PullRequests, window, cx);
+            }
+            PaletteEvent::OpenIssues => {
+                self.show_list_page(PageKind::Issues, window, cx);
+            }
             PaletteEvent::OpenDevices => self.open_surface(Surface::Device(0), window, cx),
             PaletteEvent::OpenPreview => self.open_preview(None, window, cx),
             PaletteEvent::DelegateSubagent => self.toggle_delegate_bar(window, cx),
