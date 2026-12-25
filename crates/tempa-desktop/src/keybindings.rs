@@ -213,6 +213,13 @@ pub(crate) const SHORTCUTS: &[Shortcut] = &[
         &ComposerMode,
     ),
     on(
+        Place::Composer,
+        "composer.stash",
+        "Composer: Stash Prompt",
+        "mod-s",
+        &StashPrompt,
+    ),
+    on(
         Place::OutsideTerminal,
         "diff.toggle",
         "Diff: Toggle",

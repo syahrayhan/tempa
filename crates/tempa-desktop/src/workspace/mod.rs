@@ -625,6 +625,7 @@ pub struct Workspace {
     /// The checkout whose files are being listed.
     mention_loading: Option<PathBuf>,
     suggestion_menu: suggestions::SuggestionMenu,
+    stash: stash::StashState,
     /// The sent message the up arrow brought back into the composer.
     recalled_prompt: Option<prompt_history::Recalled>,
     /// Threads waiting to continue after a usage limit.
@@ -794,6 +795,7 @@ mod snooze;
 mod spec;
 mod split;
 mod spotlight;
+mod stash;
 mod storage_cleanup;
 mod suggestions;
 mod thread_find;
@@ -847,6 +849,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        let stash = stash::StashState::load(&engine);
         let composer = cx.new(|cx| {
             TextareaState::new(window, cx)
                 .auto_grow(1, 8)
@@ -1199,6 +1202,7 @@ impl Workspace {
             mention_loading: None,
             suggestion_menu: Default::default(),
             recalled_prompt: None,
+            stash,
             resumes: HashMap::new(),
             interrupted: HashMap::new(),
             scripts_put_off: HashSet::new(),

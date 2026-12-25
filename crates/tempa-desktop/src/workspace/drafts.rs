@@ -76,7 +76,7 @@ impl TurnMessage {
 /// What of a draft may cross a restart: editable text, the quote and the
 /// review comments. Files verified by a picker, chat references, and send intent
 /// stay in RAM.
-fn saved_form(id: &ThreadId, draft: &ComposerDraft) -> SavedComposerDraft {
+pub(super) fn saved_form(id: &ThreadId, draft: &ComposerDraft) -> SavedComposerDraft {
     let json = |comments: &[ReviewComment]| {
         comments
             .iter()
@@ -95,7 +95,11 @@ fn saved_form(id: &ThreadId, draft: &ComposerDraft) -> SavedComposerDraft {
     }
 }
 
-fn revive_draft(id: &ThreadId, saved: SavedComposerDraft, items: &[Item]) -> ComposerDraft {
+pub(super) fn revive_draft(
+    id: &ThreadId,
+    saved: SavedComposerDraft,
+    items: &[Item],
+) -> ComposerDraft {
     // The current thread history, not the saved snapshot, authorizes a quote.
     let reply = saved.reply.and_then(|source| {
         let ix = source.resolve(id, items)?;

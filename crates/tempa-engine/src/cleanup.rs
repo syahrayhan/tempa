@@ -497,6 +497,12 @@ impl Engine {
                 .into_iter()
                 .map(|(_, draft)| draft),
         );
+        held.extend(
+            store
+                .settings_with_prefix("prompt_stash:")?
+                .into_iter()
+                .map(|(_, stashed)| stashed),
+        );
         held.extend(self.pending_agent_requests()?.into_iter().map(|r| r.text));
         Ok(held)
     }

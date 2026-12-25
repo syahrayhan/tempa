@@ -99,6 +99,7 @@ mod skills;
 mod snooze;
 mod spec;
 mod spotlight;
+mod stash;
 mod text_generation;
 mod theme_color;
 mod theme_file;
@@ -234,6 +235,7 @@ pub use spec::{
     spec_task_prompt,
 };
 pub use spotlight::Spotlight;
+pub use stash::{STASH_LIMIT, StashedFile, StashedPrompt};
 pub use tempa_acp::processes::{Process, child_processes, stop_process};
 pub use tempa_store::{SavedComposerDraft, SearchHit};
 pub use text_generation::{
