@@ -529,7 +529,7 @@ impl Workspace {
         let Some(reason) = self.surface_unavailable(surface) else {
             return true;
         };
-        self.notice = Some(format!("Can't open {}. {reason}", surface.label()).into());
+        self.error_line(format!("Can't open {}. {reason}", surface.label()));
         cx.notify();
         false
     }

@@ -539,3 +539,18 @@ fn a_toast_is_not_left_under_a_native_view(cx: &mut TestAppContext) {
     t.open_panel(cx, Surface::AgentBrowser(slot), true);
     assert!(t.over_page(cx));
 }
+
+#[gpui_kit::test]
+fn what_cannot_be_opened_is_an_error(cx: &mut TestAppContext) {
+    let t = Fixture::new(cx);
+    t.with(cx, |view, _, cx| {
+        assert!(!view.offer_surface(Surface::Diff, cx));
+    });
+    let (kind, said) = t.draw(cx, |_, app| {
+        let view = t.owner.read(app);
+        let (_, toast) = view.toasts.front(&view.chats_on_screen()).unwrap();
+        (toast.kind, toast.said.to_string())
+    });
+    assert!(said.starts_with("Can't open "), "{said}");
+    assert_eq!(kind, Kind::Error);
+}

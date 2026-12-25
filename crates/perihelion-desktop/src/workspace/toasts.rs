@@ -377,6 +377,19 @@ impl Workspace {
         self.tell_error(context, error.to_string(), false, Some(thread.clone()));
     }
 
+    /// A whole line that is an error, whatever it quotes from outside.
+    pub(super) fn error_line(&mut self, said: impl Into<SharedString>) {
+        let said = said.into();
+        self.toasts.told = Some(Told {
+            said: said.clone(),
+            kind: Kind::Error,
+            parts: None,
+            stays: false,
+            thread: None,
+        });
+        self.notice = Some(said);
+    }
+
     /// A line about a git step that worked.
     pub(super) fn succeed(&mut self, said: impl Into<SharedString>) {
         let said = said.into();
