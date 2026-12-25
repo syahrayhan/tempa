@@ -1,6 +1,7 @@
 //! Threads: creating, forking, renaming, archiving and removing chats.
 
 use super::*;
+use perihelion_engine::TurnStatus;
 
 impl Workspace {
     /// Creates a chat in `project` and opens it. `prepare` runs first, off the
@@ -329,6 +330,12 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let Some(open) = &self.open else { return };
+        // The fork would write in the folder while its files are put back.
+        if self.rewinding.contains(&open.thread.id) {
+            self.notice = Some("Wait until the files are back.".into());
+            cx.notify();
+            return;
+        }
         let title = format!("{} (fork)", open.thread.title);
         match self.engine.fork_thread(&open.thread.id, from_item, &title) {
             Ok(thread) => {
@@ -476,38 +483,32 @@ impl Workspace {
     /// Keeps the window title on the open chat and what it is doing, whether
     /// or not the window is being drawn.
     pub(super) fn watch_window_title(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        cx.observe_in(&cx.entity(), window, |this, _, window, _| {
+        cx.observe_in(&cx.entity(), window, |this, _, window, cx| {
             let title = this.window_title();
             if title != this.window_title {
                 window.set_window_title(&title);
                 this.window_title = title;
             }
+            this.announce(cx);
+            this.save_unseen();
         })
         .detach();
     }
 
+    /// `project / chat`, as in T3 Code. "Screen reader window title" puts the
+    /// status and the chat first, since a screen reader reads from the start.
     fn window_title(&self) -> String {
-        let Some(open) = &self.open else {
+        let (Some(open), Some((thread, status))) = (&self.open, self.open_turn_status()) else {
             return "Perihelion".to_owned();
         };
-        let id = &open.thread.id;
-        // The open chat's own copy is not refreshed while a turn runs.
-        let thread = self
-            .projects
-            .iter()
-            .flat_map(|entry| &entry.threads)
-            .find(|thread| thread.id == *id)
-            .unwrap_or(&open.thread);
-        let status = if thread.status == ThreadStatus::NeedsApproval || open.permission.is_some() {
-            Some("Needs approval")
-        } else if thread.status == ThreadStatus::Running || self.preparing.contains(id) {
-            Some("Working")
-        } else {
-            None
-        };
+        let (title, project) = (&thread.title, &open.project.name);
+        if !self.settings.screen_reader_window_title {
+            return format!("{project} / {title}");
+        }
         match status {
-            Some(status) => format!("{status}: {} — Perihelion", thread.title),
-            None => format!("{} — Perihelion", thread.title),
+            TurnStatus::Approval => format!("Needs approval: {title} - {project}"),
+            TurnStatus::Working => format!("Working: {title} - {project}"),
+            TurnStatus::Idle => format!("{title} - {project}"),
         }
     }
 
@@ -768,7 +769,7 @@ impl Workspace {
             .as_ref()
             .is_some_and(|open| open.thread.id == thread_id);
         cx.spawn_in(window, async move |this, cx| {
-            let (before, note, result) = cx
+            let (before, note, warned, result) = cx
                 .background_spawn(async move {
                     // What an undone archive puts back.
                     let before = engine.store().get_thread(&target).ok().flatten();
@@ -780,7 +781,13 @@ impl Workspace {
                     } else {
                         engine.archive_thread(&target, false).map(|()| Vec::new())
                     };
-                    (before, note, result)
+                    // What the project's `remove` command made the app do.
+                    let warned = before
+                        .as_ref()
+                        .filter(|_| delete)
+                        .and_then(|thread| thread.worktree_path.as_ref())
+                        .and_then(|dir| engine.take_worktree_warning(std::path::Path::new(dir)));
+                    (before, note, warned, result)
                 })
                 .await;
             if let Some(hold) = hold {
@@ -791,8 +798,10 @@ impl Workspace {
                     Ok(kept) => {
                         this.thread_removed(&thread_id, window, cx);
                         // Said here too, for those who turned the question off.
-                        if let Some(text) = sidebar::after_delete(note, &kept) {
-                            this.notice = Some(text.into());
+                        let said = sidebar::after_delete(note, &kept);
+                        let said: Vec<_> = said.into_iter().chain(warned).collect();
+                        if !said.is_empty() {
+                            this.notice = Some(said.join(" ").into());
                         }
                         if delete {
                             this.drop_right_panels(|gone| *gone == thread_id);
@@ -915,9 +924,11 @@ mod tests {
     fn the_window_title_leads_with_what_the_chat_is_doing(cx: &mut gpui_kit::TestAppContext) {
         use super::super::shortcuts::tests::window_with_chats;
         let (owner, window, ids, _dirs) = window_with_chats(cx, &["One"]);
-        let mut title = |status: ThreadStatus| {
+        let project = cx.update(|app| owner.read(app).projects[0].project.name.clone());
+        let mut title = |status: ThreadStatus, spoken: bool| {
             cx.update_window(window, |_, _, app| {
                 owner.update(app, |view, cx| {
+                    view.settings.screen_reader_window_title = spoken;
                     for entry in &mut view.projects {
                         for thread in &mut entry.threads {
                             assert_eq!(thread.id, ids[0]);
@@ -932,12 +943,22 @@ mod tests {
             // The test platform keeps no title; this is what was last set.
             cx.update(|app| owner.read(app).window_title.clone())
         };
-        assert_eq!(title(ThreadStatus::Running), "Working: One — Perihelion");
-        assert_eq!(
-            title(ThreadStatus::NeedsApproval),
-            "Needs approval: One — Perihelion"
-        );
-        assert_eq!(title(ThreadStatus::Idle), "One — Perihelion");
+        for (status, spoken, expected) in [
+            (ThreadStatus::Running, false, format!("{project} / One")),
+            (
+                ThreadStatus::Running,
+                true,
+                format!("Working: One - {project}"),
+            ),
+            (
+                ThreadStatus::NeedsApproval,
+                true,
+                format!("Needs approval: One - {project}"),
+            ),
+            (ThreadStatus::Idle, true, format!("One - {project}")),
+        ] {
+            assert_eq!(title(status, spoken), expected);
+        }
     }
 
     #[test]

@@ -441,6 +441,10 @@ impl Workspace {
         // The agent must work in this thread's checkout whatever is on screen
         // by the time it starts, so the folder travels with the request.
         self.preparing.insert(thread_id.clone());
+        // Sending in the open chat reads it, as in T3 Code.
+        if self.open.as_ref().is_some_and(|o| o.thread.id == thread_id) {
+            self.unseen.remove(&thread_id);
+        }
         if restore {
             self.watch_submodules(cx);
         }
@@ -631,6 +635,7 @@ impl Workspace {
                     }
                     Err(error) => {
                         let reason = error.to_string();
+                        this.ask_about_scripts_again(&thread_id, &error, cx);
                         this.fail("Couldn't start the turn", error);
                         // Offer another folder when the worktree stays gone.
                         if restore && !retry_folder.is_dir() {

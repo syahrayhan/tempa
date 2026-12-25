@@ -73,7 +73,9 @@ pub use commit::{
 };
 pub use error::{Error, Result};
 pub use feedback::{FeedbackItem, FeedbackKind, parse_github_feedback, pr_feedback};
-pub use git::{cancellable, ignored_paths, is_git_available, is_ignored, run_with_input};
+pub use git::{
+    cancellable, cancelled, ignored_paths, is_git_available, is_ignored, run_with_input,
+};
 pub use issues::{
     Assignee, IssueAction, IssueChoices, IssueComment, IssueDetail, IssueFilter, IssueInfo,
     IssueState, NewIssue, Person, change_issue, create_issue, issue_choices, issue_detail,
@@ -120,8 +122,9 @@ pub use repo::{
     Repo, Worktree, branch_exists, only_on_branch, remote_branch_exists, repair_worktrees,
 };
 pub use safety::{
-    WorktreeSafety, branch_holding_head, git_dir, holds_only_checkout, is_removable, no_local_work,
-    unlock_initializing, unreferenced_commits, worktree_safety,
+    WorktreeSafety, branch_holding_head, branch_is_safe, branch_tip, git_dir, holds_only_checkout,
+    holds_repository, is_removable, keep_branch, no_local_work, unlock_initializing,
+    unreferenced_commits, worktree_safety,
 };
 pub use search::{
     ContentMatches, ContentQuery, LineMatch, MAX_FILES, MAX_MATCHES, PatternError, list_files,

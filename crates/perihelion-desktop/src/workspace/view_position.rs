@@ -32,29 +32,47 @@ impl Workspace {
         );
     }
 
-    pub(super) fn restore_view_position(&mut self) {
+    /// Puts the reader back where they left the chat. One left at its end
+    /// opens there, or at its last prompt when the settings say so.
+    pub(super) fn restore_view_position(&mut self, newly_shown: bool) {
         let Some(open) = &mut self.open else { return };
-        let Some(saved) = self.view_positions.remove(&open.thread.id) else {
-            return;
-        };
-        open.expanded = saved.expanded;
-        open.expanded_runs = saved.expanded_runs;
+        let saved = self.view_positions.remove(&open.thread.id);
+        if let Some(saved) = &saved {
+            open.expanded = saved.expanded.clone();
+            open.expanded_runs = saved.expanded_runs.clone();
+        }
         let rows = open.transcript.sync(open, &self.transcript_scroll);
-        if let Some((id, kind, offset)) = saved.anchor
-            && let Some(index) = open.items.iter().position(|item| item.id == id)
-        {
-            let item_ix = rows.row_for(index);
-            // The turn may have folded since; an offset into the old row
-            // means nothing in the one that replaced it.
-            let same = rows
-                .entries
-                .get(item_ix)
-                .is_some_and(|row| std::mem::discriminant(row) == kind);
+        let target = match saved.and_then(|saved| saved.anchor) {
+            Some((id, kind, offset)) => {
+                open.items
+                    .iter()
+                    .position(|item| item.id == id)
+                    .map(|index| {
+                        let item_ix = rows.row_for(index);
+                        // The turn may have folded since; an offset into the old row
+                        // means nothing in the one that replaced it.
+                        let same = rows
+                            .entries
+                            .get(item_ix)
+                            .is_some_and(|row| std::mem::discriminant(row) == kind);
+                        (item_ix, if same { offset } else { px(0.) })
+                    })
+            }
+            None => (newly_shown && self.settings.open_threads_at_last_message)
+                .then(|| {
+                    open.items
+                        .iter()
+                        .rposition(|item| item.kind == ItemKind::UserMessage)
+                })
+                .flatten()
+                .map(|index| (rows.row_for(index), px(0.))),
+        };
+        if let Some((item_ix, offset_in_item)) = target {
             self.transcript_scroll
                 .set_follow_mode(gpui_kit::FollowMode::Normal);
             self.transcript_scroll.scroll_to(gpui_kit::ListOffset {
                 item_ix,
-                offset_in_item: if same { offset } else { px(0.) },
+                offset_in_item,
             });
         }
     }

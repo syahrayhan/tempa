@@ -16,11 +16,16 @@ fn rename_project(fx: &Fixture) -> PathBuf {
 }
 
 /// Rewinds `thread` to its first message, files included.
-fn rewind_to_first(fx: &Fixture, thread: &Thread) -> bool {
+fn rewind_to_first(fx: &Fixture, thread: &Thread) -> Result<bool, perihelion_engine::Error> {
     let view = fx.engine.thread_view(&thread.id).unwrap();
     let first = of_kind(&view.items, ItemKind::UserMessage)[0].id.clone();
-    let rewind = fx.engine.rewind_thread(&thread.id, &first, true).unwrap();
-    rewind.files_restored
+    let rewind = fx.engine.rewind_thread(&thread.id, &first, true)?;
+    Ok(rewind.files_restored)
+}
+
+/// Whether the rewind was refused for want of a checkpoint of the folder.
+fn no_checkpoint(rewound: Result<bool, perihelion_engine::Error>) -> bool {
+    rewound.is_err_and(|error| error.to_string().contains("no checkpoint"))
 }
 
 /// A checkpoint as made before its folder was recorded.
@@ -61,34 +66,36 @@ fn old_checkpoint(dir: &Path, thread: &Thread) {
 #[test]
 fn a_rewind_keeps_the_files_of_a_folder_the_checkpoint_is_not_of() {
     let fx = Fixture::new();
-    let thread = fx.thread("Fix", Isolation::ProjectRoot);
+    let mut thread = fx.thread("Fix", Isolation::Worktree);
     fx.driver().turn(&thread, &fx.a, "first request");
-    let moved = rename_project(&fx);
-    fx.engine
-        .change_project_folder(&fx.project.id, &moved)
-        .unwrap();
-    std::fs::write(moved.join("uncommitted.txt"), "mine").unwrap();
+    // The chat now works in another worktree of the same repository.
+    let elsewhere = tempfile::tempdir().unwrap();
+    let other = elsewhere.path().join("other");
+    let path = other.to_str().unwrap();
+    git(&fx.project_dir, &["worktree", "add", "--detach", path]);
+    thread = fx.engine.thread_view(&thread.id).unwrap().thread;
+    thread.worktree_path = Some(path.to_owned());
+    fx.engine.store().update_thread(&thread).unwrap();
+    std::fs::write(other.join("uncommitted.txt"), "mine").unwrap();
 
-    assert!(!rewind_to_first(&fx, &thread));
-    assert!(moved.join("uncommitted.txt").exists());
+    assert!(no_checkpoint(rewind_to_first(&fx, &thread)));
+    assert!(other.join("uncommitted.txt").exists());
 }
 
 #[test]
 fn an_unrecorded_checkpoint_counts_only_while_the_folder_never_changed() {
     let fx = Fixture::new();
-    let stayed = fx.thread("Stayed", Isolation::ProjectRoot);
+    let stayed = fx.thread("Stayed", Isolation::Worktree);
     fx.driver().turn(&stayed, &fx.a, "first request");
     old_checkpoint(&fx.project_dir, &stayed);
-    assert!(rewind_to_first(&fx, &stayed));
+    assert!(rewind_to_first(&fx, &stayed).unwrap());
 
-    let thread = fx.thread("Moved", Isolation::ProjectRoot);
+    let thread = fx.thread("Moved", Isolation::Worktree);
     fx.driver().turn(&thread, &fx.a, "first request");
     old_checkpoint(&fx.project_dir, &thread);
-    let moved = rename_project(&fx);
-    fx.engine
-        .change_project_folder(&fx.project.id, &moved)
-        .unwrap();
-    assert!(!rewind_to_first(&fx, &thread));
+    let moved = format!("thread_moved.{}", thread.id);
+    fx.engine.store().set_setting(&moved, "1").unwrap();
+    assert!(no_checkpoint(rewind_to_first(&fx, &thread)));
 }
 
 #[test]

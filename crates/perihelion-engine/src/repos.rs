@@ -35,6 +35,9 @@ pub struct ThreadRepo {
     pub path: PathBuf,
 }
 
+/// Repositories one project holds at most, as in T3 Code.
+pub(crate) const MAX_LINKED: usize = 128;
+
 /// With more repositories than this, a new chat starts with none of them.
 const ALL_BY_DEFAULT: usize = 8;
 
@@ -76,6 +79,21 @@ impl Engine {
     /// When `path` is not inside a git repository, or is the project's own
     /// repository.
     pub fn link_repo(&self, project_id: &ProjectId, path: &Path) -> Result<LinkedRepo> {
+        self.link_resolved(project_id, path, None)
+    }
+
+    /// Links a folder [`Engine::code_workspace_folders`] listed, and only while
+    /// it still resolves to the path the user was shown.
+    pub fn link_shown_repo(&self, project_id: &ProjectId, shown: &Path) -> Result<LinkedRepo> {
+        self.link_resolved(project_id, shown, Some(shown))
+    }
+
+    fn link_resolved(
+        &self,
+        project_id: &ProjectId,
+        path: &Path,
+        shown: Option<&Path>,
+    ) -> Result<LinkedRepo> {
         let project = self.project_of(project_id)?;
         let dir = path
             .canonicalize()
@@ -83,6 +101,13 @@ impl Engine {
         let repo = perihelion_git::Repo::discover(&dir)
             .map_err(|_| Error::Invalid(format!("{} is not a git repository", dir.display())))?;
         let root = repo.root().to_path_buf();
+        if let Some(shown) = shown.filter(|shown| *shown != root) {
+            return Err(Error::Invalid(format!(
+                "{} now leads to {}, which was not shown",
+                shown.display(),
+                root.display()
+            )));
+        }
         let own = perihelion_git::Repo::discover(&project.root_path)
             .map(|repo| repo.root().to_path_buf())
             .unwrap_or_else(|_| PathBuf::from(&project.root_path));
@@ -97,6 +122,11 @@ impl Engine {
         let mut repos = self.linked_repos(project_id)?;
         if let Some(existing) = repos.iter().find(|repo| repo.root_path == root_path) {
             return Ok(existing.clone());
+        }
+        if repos.len() >= MAX_LINKED {
+            return Err(Error::Invalid(format!(
+                "A project holds at most {MAX_LINKED} repositories."
+            )));
         }
         let base = root
             .file_name()
@@ -371,6 +401,34 @@ pub(crate) fn linked_worktree_dir(main: &Path, name: &str) -> PathBuf {
         .map(|leaf| leaf.to_string_lossy().into_owned())
         .unwrap_or_default();
     main.with_file_name(format!("{leaf}+{name}"))
+}
+
+/// Whether `repo` is the worktree made for `thread`, not a checkout it shares
+/// with the user and other chats.
+pub(crate) fn is_own_worktree(thread: &Thread, repo: &ThreadRepo) -> bool {
+    let main = thread.worktree_path.as_deref().map(Path::new);
+    main.is_some_and(|main| repo.path == linked_worktree_dir(main, &repo.name))
+}
+
+/// The names of the worktrees made for `thread` that `repos` no longer has: a
+/// repository unlinked since keeps its worktree.
+pub(crate) fn unlinked_worktrees(thread: &Thread, repos: &[ThreadRepo]) -> Vec<String> {
+    let Some(main) = thread.worktree_path.as_deref().map(Path::new) else {
+        return Vec::new();
+    };
+    let beside = linked_worktree_dir(main, "");
+    let beside = beside.file_name().unwrap_or_default().to_string_lossy();
+    let folders = main.parent().and_then(|dir| dir.read_dir().ok());
+    let mut names: Vec<_> = (folders.into_iter().flatten().flatten())
+        .filter(|entry| entry.path().join(".git").exists())
+        .filter(|entry| repos.iter().all(|repo| repo.path != entry.path()))
+        .filter_map(|entry| {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            name.strip_prefix(&*beside).map(str::to_owned)
+        })
+        .collect();
+    names.sort();
+    names
 }
 
 /// `base`, or `base-2`, `base-3`... when the project or another linked
