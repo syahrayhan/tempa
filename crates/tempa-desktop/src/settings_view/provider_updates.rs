@@ -114,36 +114,35 @@ impl SettingsView {
         );
         cx.notify();
     }
-    pub(super) fn auto_release_control(&self, look: &Look, cx: &mut Context<Self>) -> AnyElement {
+    /// What the last release check found for the CLI in use now.
+    pub(super) fn release(&self, id: &str) -> Option<&ReleaseCheck> {
+        let path = self.release_path(id)?;
+        self.release_checks
+            .rows
+            .get(&Vendor::from_id(id)?)
+            .filter(|entry| entry.path == path)
+            .map(|entry| &entry.result)
+    }
+    pub(super) fn auto_release_control(&self, cx: &mut Context<Self>) -> AnyElement {
         let enabled = self.settings.check_provider_releases;
-        h_flex()
-            .gap_2()
-            .flex_wrap()
-            .items_center()
-            .child(
-                Button::new("provider-auto-release-check")
-                    .small()
-                    .outline()
-                    .label(if enabled {
-                        "Auto-check: on"
-                    } else {
-                        "Auto-check: off"
-                    })
-                    .accessibility_label("Check for provider updates when opening Providers")
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.set(cx, |s| s.check_provider_releases = !enabled);
-                        if this.settings.check_provider_releases {
-                            for id in ["codex", "claude-code", "antigravity"] {
-                                this.check_release(id, false, cx);
-                            }
-                        }
-                    })),
-            )
-            .child(
-                div().text_xs().text_color(look.muted).child(
-                    "Checks vendor releases when you open Providers. No updates are installed.",
-                ),
-            )
+        Button::new("provider-auto-release-check")
+            .small()
+            .ghost()
+            .label(if enabled {
+                "Auto-check: on"
+            } else {
+                "Auto-check: off"
+            })
+            .accessibility_label("Check for provider updates when opening Providers")
+            .tooltip("Checks vendor releases when you open Providers. No updates are installed.")
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.set(cx, |s| s.check_provider_releases = !enabled);
+                if this.settings.check_provider_releases {
+                    for id in ["codex", "claude-code", "antigravity"] {
+                        this.check_release(id, false, cx);
+                    }
+                }
+            }))
             .into_any_element()
     }
     pub(super) fn release_controls(
@@ -161,18 +160,14 @@ impl SettingsView {
         if path.is_none() && !overridden {
             return None;
         }
-        let entry = self
-            .release_checks
-            .rows
-            .get(&vendor)
-            .filter(|e| Some(&e.path) == path.as_ref());
+        let entry = self.release(id);
         let busy = self.release_checks.tasks.contains_key(&vendor);
         let label = if overridden {
             "Custom executable: check its version with its distributor.".to_string()
         } else if busy {
             "Checking CLI version and vendor release…".to_string()
         } else if let Some(e) = entry {
-            e.result.label(vendor)
+            e.label(vendor)
         } else {
             "Vendor CLI update status not checked".to_string()
         };
@@ -190,12 +185,9 @@ impl SettingsView {
                     ),
             );
         }
-        if let Some(command) = entry.and_then(|e| {
-            e.result
-                .is_newer()
-                .then_some(e.result.manual_command)
-                .flatten()
-        }) {
+        if let Some(command) =
+            entry.and_then(|e| e.is_newer().then_some(e.manual_command).flatten())
+        {
             actions = actions.child(
                 Button::new(SharedString::from(format!("copy-upgrade-{id}")))
                     .small()
@@ -214,10 +206,10 @@ impl SettingsView {
                 .label("Upgrade guide")
                 .on_click(move |_, _, cx| cx.open_url(vendor.guide())),
         );
-        let newer = entry.is_some_and(|e| e.result.is_newer());
+        let newer = entry.is_some_and(ReleaseCheck::is_newer);
         Some(
             v_flex()
-                .px_3p5()
+                .px_4()
                 .pb_3()
                 .gap_1()
                 .min_w(px(0.))

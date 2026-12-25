@@ -11,11 +11,11 @@ use crate::workspace::{
     ChangeTheme, CloseTab, CloseWindow, ComposerMode, CopyPullRequest, CopyPullRequestNumber,
     CycleAppearance, FocusNextArea, FocusPreviousArea, JumpThread1, JumpThread2, JumpThread3,
     JumpThread4, JumpThread5, JumpThread6, JumpThread7, JumpThread8, JumpThread9, KEY_CONTEXT,
-    MinimizeWindow, NavigateBack, NavigateForward, NewChat, NewPanelTab, NewScratchChat,
-    NextThread, OpenCommandPalette, OpenSettings, OpenUsage, PreviousThread, QuitApp,
-    ReopenClosedPanel, StopTurn, ToggleAppearance, ToggleBrowser, ToggleDetails, ToggleDiff,
-    ToggleFileExplorer, TogglePanelSize, ToggleRightPanel, ToggleSideChat, ToggleSidebar,
-    ToggleTerminal, UndoThreadAction, ZoomWindow,
+    MinimizeWindow, NavigateBack, NavigateForward, NewChat, NewLocalChat, NewPanelTab,
+    NewScratchChat, NextThread, OpenCommandPalette, OpenSettings, OpenUsage, PreviousThread,
+    QuitApp, ReopenClosedPanel, StopTurn, ToggleAppearance, ToggleBrowser, ToggleDetails,
+    ToggleDiff, ToggleFileExplorer, TogglePanelSize, ToggleRightPanel, ToggleSideChat,
+    ToggleSidebar, ToggleTerminal, UndoThreadAction, ZoomWindow,
 };
 
 pub(crate) type Overrides = BTreeMap<String, Option<String>>;
@@ -34,6 +34,12 @@ pub(crate) const SHORTCUTS: &[Shortcut] = &[
         label: "New Chat",
         default: "mod-n",
         action: &NewChat,
+    },
+    Shortcut {
+        id: "chat.newLocal",
+        label: "New Chat in Current Project",
+        default: "mod-shift-n",
+        action: &NewLocalChat,
     },
     Shortcut {
         id: "chat.newWithoutProject",

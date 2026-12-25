@@ -391,7 +391,7 @@ mod tests {
             w.render_frame(app);
             let mut menu = w.within("popup-menu");
             assert!(menu.find_by_label("Copy thread ID").visible());
-            menu.click(5usize, app);
+            menu.click(6usize, app);
             assert_eq!(
                 app.read_from_clipboard()
                     .and_then(|item| item.text())

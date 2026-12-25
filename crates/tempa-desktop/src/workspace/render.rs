@@ -1397,6 +1397,7 @@ impl Render for Workspace {
         self.sync_browser_visibility(cx);
         self.sync_attachment_previews(window, cx);
         self.sync_project_picker(window, cx);
+        self.sync_snoozing_row();
         self.areas.note_focused_row(window, cx);
         let browser = self.surface() == Some(Surface::Browser);
         let split_frame = self.motion.split.frame(
@@ -1413,7 +1414,10 @@ impl Render for Workspace {
         } else {
             None
         };
-        let page_frame = self.motion.page.frame(Some((page, chat_id)), window, cx);
+        let page_frame = self
+            .motion
+            .page
+            .frame(Some((page, chat_id.clone())), window, cx);
         let model_frame = self.motion.model_picker.frame_if(
             (self.model_menu_open && self.panel == Panel::Chat && self.open.is_some())
                 .then_some(()),
@@ -1468,6 +1472,7 @@ impl Render for Workspace {
             .take_if(|_| self.right_panel_floats(window))
             .map(|panel| self.render_floating_panel(panel, window, cx));
         let right_dock = panel;
+        self.place_sidebar(right_dock.is_some(), window, cx);
         let dock_w = match self.columns.read(cx).sizes().get(2) {
             Some(width) if right_dock.is_some() => *width,
             _ => px(0.),
@@ -1477,11 +1482,7 @@ impl Render for Workspace {
         // two join the layout only when they first open.
         let dock_mounted = right_dock.is_some() || self.columns.read(cx).sizes().len() > 2;
         let terminal_mounted = terminal.is_some() || self.rows.read(cx).sizes().len() > 1;
-        let sidebar_w = match self.columns.read(cx).sizes().first() {
-            _ if !self.sidebar_open => px(0.),
-            Some(width) => *width,
-            None => theme::layout::sidebar_w(),
-        };
+        let sidebar_w = self.sidebar_on_screen(window, cx);
         let dock_max_w = (window.viewport_size().width - sidebar_w - CHAT_MIN_W)
             .max(theme::layout::right_dock_min_w());
         let main_header = self.render_main_header(right_dock.is_none(), window, cx);
@@ -1491,21 +1492,49 @@ impl Render for Workspace {
             .child(self.render_sidebar_header(window, cx))
             .child(div().flex_1().min_h_0().child(self.render_sidebar(cx)))
             .into_any_element();
-        let sidebar_frame = self
-            .motion
-            .sidebar
-            .frame(self.sidebar_open.then_some(()), window, cx);
-        let terminal_frame =
+        let panel_time = crate::motion::panel_time(self.settings.panel_animation_ms, cx);
+        // Under the pointer the edge is where the pointer is.
+        let sidebar_time = if self.sidebar_drag {
+            Duration::ZERO
+        } else {
+            panel_time
+        };
+        let sidebar_frame =
             self.motion
-                .terminal
-                .frame(terminal.is_some().then_some(()), window, cx);
-        let dock = self.surface().filter(|_| right_dock.is_some());
-        // The macOS webview is composited outside GPUI. Don't layer a GPUI
-        // dock transition or palette exit underneath an already visible page.
-        let dock_frame = self
-            .motion
-            .dock
-            .frame_if(dock.filter(|_| !browser), !browser, window, cx);
+                .sidebar
+                .frame((), self.sidebar_open, sidebar_time, window, cx);
+        let terminal_frame = self.motion.terminal.frame(
+            (page, chat_id.clone()),
+            terminal.is_some(),
+            panel_time,
+            window,
+            cx,
+        );
+        // The macOS webview is composited outside GPUI. Don't slide a GPUI
+        // dock or fade a palette underneath an already visible page.
+        let covering = self.chat_covered(window);
+        let dock_frame = self.motion.dock.frame(
+            (page, chat_id, covering),
+            right_dock.is_some(),
+            if browser { Duration::ZERO } else { panel_time },
+            window,
+            cx,
+        );
+        let leaving_terminal = (terminal_frame.leaving()
+            && self.surface() != Some(Surface::Terminal))
+        .then(|| self.render_terminal(cx))
+        .flatten()
+        .and_then(|body| terminal_frame.leave(Edge::Bottom, body));
+        let leaving_dock = dock_frame
+            .leaving()
+            .then(|| self.render_leaving_panel(window, cx))
+            .flatten()
+            .and_then(|body| dock_frame.leave(Edge::Right, body));
+        let (sidebar, leaving_sidebar) = if sidebar_frame.leaving() {
+            (None, sidebar_frame.leave(Edge::Left, sidebar))
+        } else {
+            (Some(sidebar_frame.enter(Edge::Left, sidebar)), None)
+        };
         let palette_frame = self.motion.palette.frame_if(
             self.palette.is_some().then_some(()),
             !browser || self.palette.is_some(),
@@ -1557,7 +1586,7 @@ impl Render for Workspace {
                                             div()
                                                 .size_full()
                                                 .track_focus(&self.areas.terminal)
-                                                .child(terminal_frame.present(body))
+                                                .child(terminal_frame.enter(Edge::Bottom, body))
                                         })),
                                 )
                             }),
@@ -1588,15 +1617,16 @@ impl Render for Workspace {
                     this.cycle_terminal_tab(-1, window, cx)
                 }
             }))
-            .on_action(cx.listener(|this, _: &NewChat, window, cx| this.new_chat(window, cx)))
+            .on_action(cx.listener(|this, _: &NewChat, window, cx| this.start_chat(window, cx)))
+            .on_action(cx.listener(|this, _: &NewLocalChat, window, cx| this.new_chat(window, cx)))
             .on_action(
                 cx.listener(|this, _: &NewScratchChat, window, cx| {
                     this.new_scratch_chat(window, cx)
                 }),
             )
-            .on_action(cx.listener(|this, _: &ToggleSidebar, _, cx| {
+            .on_action(cx.listener(|this, _: &ToggleSidebar, window, cx| {
                 if !this.covered(cx) {
-                    this.toggle_sidebar(cx)
+                    this.toggle_sidebar(window, cx)
                 }
             }))
             .on_action(cx.listener(|this, _: &ToggleAppearance, window, cx| {
@@ -1681,9 +1711,9 @@ impl Render for Workspace {
                                     .fixed()
                                     .size_range(
                                         theme::layout::sidebar_min_w()
-                                            ..theme::layout::sidebar_max_w(),
+                                            ..sidebar_edge::max_width(window),
                                     )
-                                    .child(sidebar_frame.present(sidebar)),
+                                    .children(sidebar),
                             )
                             .child(
                                 resizable_panel()
@@ -1703,15 +1733,17 @@ impl Render for Workspace {
                                             if browser {
                                                 area.child(body)
                                             } else {
-                                                area.child(dock_frame.present(body))
+                                                area.child(dock_frame.enter(Edge::Right, body))
                                             }
                                         })),
                                 )
                             }),
                     )
-                    .children(sidebar_frame.seam(Edge::Right, accent))
-                    .children(terminal_frame.seam(Edge::Top, accent))
-                    .children(dock_frame.seam(Edge::Left, accent))
+                    .child(self.sidebar_edge(sidebar_w, cx))
+                    .children(self.sidebar_handle(cx))
+                    .children(leaving_terminal)
+                    .children(leaving_dock)
+                    .children(leaving_sidebar)
                     .children(split_frame.seam(Edge::Left, accent))
                     .children(notice_frame.seam(Edge::Top, accent))
                     .children(model_frame.seam(Edge::Bottom, accent))
@@ -1777,6 +1809,8 @@ mod motion_tests {
             window.render_frame(app);
             assert!(owner.read(app).panel == Panel::Settings);
             assert!(window.try_find("guided-add-account").is_some());
+            let (settings, _) = owner.read(app).settings_view.as_ref().unwrap();
+            assert_eq!(settings.read(app).shown_provider(), "codex");
             assert_eq!(
                 owner.read(app).blocked_named_scope.as_deref(),
                 Some("codex@test-profile")
@@ -1927,6 +1961,65 @@ mod motion_tests {
                 !window.has_active_dialog(app),
                 "exit must not keep a dialog active"
             );
+        })
+        .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn panels_slide_for_the_time_in_settings_and_not_at_all_by_default(cx: &mut TestAppContext) {
+        let (ws, frame, _, _folders) =
+            super::super::shortcuts::tests::window_with_chats(cx, &["One"]);
+        cx.update_window(frame, |_, window, app| {
+            window.render_frame(app);
+            window.click("toggle-right-panel", app);
+            window.click("toggle-right-panel", app);
+            assert!(window.try_find("right-panel").is_none(), "at once");
+
+            ws.update(app, |this, _| this.settings.panel_animation_ms = 200);
+            window.click("toggle-right-panel", app);
+            let start = window.find("right-panel").bounds().left();
+            assert!(start >= px(1200.), "starts past the window's edge: {start}");
+        })
+        .unwrap();
+        let step = |cx: &mut TestAppContext, ms| {
+            cx.background_executor
+                .advance_clock(Duration::from_millis(ms));
+            cx.update_window(frame, |_, window, app| {
+                window.render_frame(app);
+                window
+                    .try_find("right-panel")
+                    .map(|panel| panel.bounds().left())
+            })
+            .unwrap()
+        };
+        let half = step(cx, 100).unwrap();
+        let there = step(cx, 100).unwrap();
+        assert!(there < half && half < px(1200.), "{there} {half}");
+
+        cx.update_window(frame, |_, window, app| {
+            window.click("toggle-right-panel", app)
+        })
+        .unwrap();
+        let leaving = step(cx, 100).unwrap();
+        assert!(leaving > there && leaving < px(1200.));
+        assert!(step(cx, 100).is_none(), "gone");
+
+        // A last tab that is closed leaves nothing that could slide out.
+        cx.update_window(frame, |_, window, app| {
+            ws.update(app, |this, cx| {
+                this.open_surface(Surface::Files, window, cx)
+            });
+            window.render_frame(app);
+        })
+        .unwrap();
+        assert!(step(cx, 200).is_some());
+        cx.update_window(frame, |_, window, app| {
+            ws.update(app, |this, cx| {
+                this.close_surface(Surface::Files, window, cx)
+            });
+            window.render_frame(app);
+            assert!(window.try_find("surface-launcher").is_none());
+            assert!(window.try_find("right-panel").is_none());
         })
         .unwrap();
     }

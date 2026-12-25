@@ -1,6 +1,7 @@
 //! Side panels: review, PRs, devices, preview, terminal, explorer, settings, memory.
 
 use super::*;
+use crate::writer::Writer;
 
 impl Workspace {
     pub(super) fn open_review(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -45,6 +46,7 @@ impl Workspace {
             review.set_repositories(repositories, cx);
             review.set_pending_comments(self.review_comments.clone(), self.diff_box.clone(), cx);
             review.set_git_actions(self.settings.show_git_actions, cx);
+            review.set_writer(Writer::new(&self.engine, &open.thread.id), window, cx);
         });
         let subscription = cx.subscribe_in(
             &review,
@@ -158,6 +160,7 @@ impl Workspace {
             view.set_auto_fix(auto_fix, cx);
             view.set_auto_send(auto_send, cx);
             view.set_ship(ship, cx);
+            view.set_writer(Writer::new(&self.engine, &open.thread.id), cx);
         });
         let subscription =
             cx.subscribe_in(&view, window, |this, _, event: &PrViewEvent, window, cx| {
@@ -582,7 +585,12 @@ impl Workspace {
     }
 
     pub(super) fn open_provider_setup(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // A blocked chat lands on its own provider.
+        let blocked = self.blocked_named_scope.clone();
         self.show_settings(true, window, cx);
+        if let (Some(scope), Some((view, _))) = (blocked, &self.settings_view) {
+            view.update(cx, |view, cx| view.show_provider(&scope, cx));
+        }
     }
 
     fn show_settings(&mut self, providers: bool, window: &mut Window, cx: &mut Context<Self>) {
@@ -981,10 +989,17 @@ impl Workspace {
                     PaletteEvent::Close => {}
                     PaletteEvent::OpenThread(id) => this.open_thread(id, window, cx),
                     PaletteEvent::NewChat => this.new_chat(window, cx),
+                    PaletteEvent::ChooseProject => this.open_project_picker(window, cx),
+                    PaletteEvent::NewChatIn(project) => this.new_thread(project, window, cx),
                     PaletteEvent::NewScratchChat => this.new_scratch_chat(window, cx),
                     PaletteEvent::MoveThread => {
                         if let Some(id) = this.open.as_ref().map(|open| open.thread.id.clone()) {
                             this.open_move_thread(&id, window, cx);
+                        }
+                    }
+                    PaletteEvent::RegenerateTitle => {
+                        if let Some(id) = this.open.as_ref().map(|open| open.thread.id.clone()) {
+                            this.regenerate_title(id, cx);
                         }
                     }
                     PaletteEvent::InitializeGit => {
@@ -999,7 +1014,7 @@ impl Workspace {
                     PaletteEvent::ToggleFileExplorer => this.toggle_file_explorer(window, cx),
                     PaletteEvent::ToggleBrowser => this.toggle_browser(window, cx),
                     PaletteEvent::ToggleSideChat => this.toggle_side_chat(window, cx),
-                    PaletteEvent::ToggleSidebar => this.toggle_sidebar(cx),
+                    PaletteEvent::ToggleSidebar => this.toggle_sidebar(window, cx),
                     PaletteEvent::OpenReview => this.open_review(window, cx),
                     PaletteEvent::OpenPrs => this.open_prs(window, cx),
                     PaletteEvent::OpenDevices => this.open_surface(Surface::Device(0), window, cx),

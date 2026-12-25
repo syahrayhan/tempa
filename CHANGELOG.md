@@ -10,6 +10,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 - Each chat keeps its own permission mode: Supervised, Auto-accept edits, Auto or Full access. The picker (`Cmd+Shift+A`, `Ctrl+Shift+A` elsewhere) changes only that chat, and a message goes out only when the agent confirms the mode.
 - "Always allow in this project" for Tempa's own tools, with a list in Settings → Tools to take each back.
+- Titles of new chats, names of new worktree branches, commit messages and pull request text are written for you, by the chat's own agent (Claude Code or Codex, run without tools), a model you pick, or an API you add under Settings → Providers → Text generators. Text goes only to the provider you chose, and the content of files that look like they hold secrets is left out.
+- "Generate" in the commit bar and in the pull request form. Commit with an empty box writes the message first, and takes the chat's title when none can be written in a minute. "Regenerate title" is in a chat's menu.
+- Settings for that text: the model and title instructions under Threads, branch names under Worktrees, and the style of commits and pull requests under Source control. Removing a text generator turns off the settings that used it.
+- Settings → Providers is now a list of providers beside the picked provider's settings: status, accounts, setup, environment, models and runtime. Add provider holds the local command form and the ACP Registry.
+- Providers settings keep each provider's unsaved text, and mark its row.
+- Settings → Appearance → Panel animations: let the sidebar, the right panel and the terminal slide in and out over up to 400 ms. The default is off: panels now open and close at once.
+- Drag the sidebar's edge far enough in to hide it, and bring it back with the handle at the window's edge. Its width and whether it is hidden are remembered.
+- Sidebar rows show running terminals and subagents. Settings → General → Sidebar thread rows → Customize arranges what a row shows on its three lines, with a live preview, by dragging or with the arrow keys.
+- The snooze button of a sidebar row opens the times in a menu, and "Discard draft" removes an unsent message from the row, with undo.
+- Project folders in the sidebar list their first six chats with "Show more", tell with a dot what is out of sight, and stay folded after a restart.
+- New chat asks which project to use when several are open. `Shift`-click, or `Cmd+Shift+N` (`Ctrl+Shift+N` elsewhere), starts in the current project.
 - Comments on lines show as chips in the sent message and open to show the text and the lines. Rewinding to a message brings its comments back too.
 - Devices: see and control iOS simulators and Android emulators live in the right panel, one tab per device, or float one over the chat. The first use asks before it downloads the device hub.
 - Settings → Devices: turn devices on, check installed tools and versions, and pair Android over Wi-Fi.
@@ -73,6 +84,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - "Approval required" is now called "Supervised". It and the other limited modes also hold for OpenCode, which asked for nothing before.
 - Edits to `.git`, `.claude`, `.codex`, editor settings and hooks always ask, also under look-alike names.
 - Side chats wait until the agent confirms its read-only mode, and your deny rules hold there too.
+- Sidebar rows look like T3 Code's: project and time on top, the title below with the agent's icon. The branch is hidden until you add it under "Customize", which replaces "Sidebar density".
+- The undo notice sits in the sidebar's footer, where it covers nothing.
+- A folded project folder no longer lists the chats that wait for you; its dot tells. The folder's menu opens with a right click or `Shift+F10`.
 - Settings opens over the page you were on as one window with a page for each topic, like in T3 Code. `/` searches every setting, "Restore defaults" on General puts the preferences of every page back after asking, choices are drop-down menus, and shortcuts are grouped with their key as the button that changes them.
 - The `/` and `@` lists sit on the composer like in T3 Code. Arrow keys move, Enter or Tab picks, and Escape puts the list away for that word. A pick replaces only the word at the caret, folders can be mentioned, and `/model` opens the model picker.
 - Without an open chat the window asks "What should we work on?" and offers to add a project or to start without one.
@@ -95,6 +109,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Agents can no longer write files through Tempa without asking.
 - Tempa no longer sends a message to an agent that is stuck in a looser mode than the chat's.
 - Permission rules now see commands that agents report late.
+- Saving a provider form no longer overwrites what another window saved, loses a row typed meanwhile or saves for a removed provider.
+- Search results and arrow keys scroll to the right place on the Providers page.
 - Rewind no longer restores files from another folder, and the diff lists only the checkpoints of its own folder.
 - Publishing pushes to the new repository also when the branch follows another remote or a tag has the branch's name.
 - Moving a chat and "Turn into project" no longer freeze the window, and closing the window stops running clones.

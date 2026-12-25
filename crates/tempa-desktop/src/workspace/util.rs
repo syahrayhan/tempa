@@ -609,7 +609,7 @@ pub(super) fn age(now: i64, then: i64) -> String {
 }
 
 /// The last two components of `path`, enough to tell worktrees apart.
-pub(super) fn short_path(path: &std::path::Path) -> String {
+pub(crate) fn short_path(path: &std::path::Path) -> String {
     let parts: Vec<_> = path
         .components()
         .rev()
