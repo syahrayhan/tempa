@@ -1003,6 +1003,7 @@ struct Worktrees {
 
 fn worktrees_of(roots: &[String]) -> Worktrees {
     let mut found = Worktrees::default();
+    let mut lists = Vec::new();
     for root in roots {
         let root = PathBuf::from(root);
         // A branch without the folder may be checked out: its repository is
@@ -1022,7 +1023,7 @@ fn worktrees_of(roots: &[String]) -> Worktrees {
                 continue;
             }
         };
-        for worktree in worktrees {
+        for worktree in &worktrees {
             if !worktree.is_main {
                 let path = canonical(&worktree.path);
                 if worktree.locked {
@@ -1031,6 +1032,19 @@ fn worktrees_of(roots: &[String]) -> Worktrees {
                 let shared = found.shared_by.entry(path.clone()).or_default();
                 shared.push(root.clone());
                 found.owners.insert(path, near.to_owned());
+            }
+        }
+        lists.push(worktrees);
+    }
+    // A project can be a worktree itself, on a disk that isn't there now. Git
+    // lists it until it is pruned.
+    for root in roots.iter().map(Path::new).filter(|root| !root.is_dir()) {
+        for worktrees in &lists {
+            if worktrees.iter().any(|one| root.starts_with(&one.path)) {
+                for linked in worktrees.iter().filter(|one| !one.is_main) {
+                    let shared = found.shared_by.entry(canonical(&linked.path));
+                    shared.or_default().push(root.to_owned());
+                }
             }
         }
     }

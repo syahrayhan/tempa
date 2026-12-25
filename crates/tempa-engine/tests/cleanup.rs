@@ -486,7 +486,18 @@ fn no_project_of_a_repository_weakens_what_another_one_keeps() {
     assert_eq!(unused().removed, 0);
     assert!(env.join(".env").exists());
     own(&inside.id, ProjectCleanup::Off);
-    assert_eq!(unused().removed, 1, "both keep what Settings keeps");
+    // Nor is the one that is a worktree on a disk that isn't there.
+    let disk = fx.project_dir.with_file_name("disk");
+    let tree = disk.join("tree");
+    let add = ["worktree", "add", "-q", "--detach", tree.to_str().unwrap()];
+    git(&fx.project_dir, &add);
+    let linked = fx.engine.add_project(&tree).unwrap();
+    own(&linked.id, ProjectCleanup::Custom(keep_all));
+    std::fs::rename(&disk, disk.with_file_name("away")).unwrap();
+    assert_eq!(unused().removed, 0);
+    assert!(env.join(".env").exists());
+    own(&linked.id, ProjectCleanup::Off);
+    assert_eq!(unused().removed, 1, "all keep what Settings keeps");
 }
 
 #[cfg(unix)]
