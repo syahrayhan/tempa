@@ -66,7 +66,7 @@ impl Workspace {
     /// Enter (or the shortcut the setting picks) in the composer: runs a
     /// complete slash command, otherwise sends the message.
     pub(super) fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.holding_send() || self.dictation_takes_send(cx) {
+        if self.holding_send() || self.dictation_takes_send(dictation::SendAs::Submit, cx) {
             return;
         }
         let text = self.composer.read(cx).value().trim().to_string();
@@ -124,19 +124,13 @@ impl Workspace {
 
     /// Sends or queues the composer's message. `false` when it stays unsent.
     pub(super) fn send(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        if self.dictation_takes_send(cx) {
+        if self.dictation_takes_send(dictation::SendAs::Submit, cx) {
             return false;
         }
         let mut draft = self.current_draft(cx);
         // A comment still being typed stays in its box.
         draft.boxes.clear();
-        // A recording is a message on its own.
-        if (draft.text.trim().is_empty()
-            && draft.comments.is_empty()
-            && !draft
-                .files
-                .iter()
-                .any(|file| util::is_wav(std::path::Path::new(file))))
+        if !draft.has_message()
             || self.preparing_open()
             || self.holding_send()
             || !self.check_reply_draft(&draft, cx)

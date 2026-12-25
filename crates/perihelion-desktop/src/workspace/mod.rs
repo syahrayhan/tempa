@@ -940,9 +940,11 @@ impl Workspace {
             }),
             cx.on_app_quit(|this, cx| {
                 this.awake.set(false);
-                this.end_all_dictation();
+                let busy = this.end_all_dictation();
                 this.flush_composer_draft(cx);
-                std::future::ready(())
+                // Time for a stopped request to remove its audio file.
+                let wait = Duration::from_millis(if busy { 90 } else { 0 });
+                cx.background_executor().timer(wait)
             }),
             // macOS can close its only window without quitting.
             cx.on_release(|this, cx| this.flush_composer_draft(cx)),

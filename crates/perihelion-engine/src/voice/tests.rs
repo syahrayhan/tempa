@@ -343,3 +343,18 @@ fn a_recognition_that_stopped_early_keeps_its_text_and_says_why() {
         ("the start".into(), Some("lost the recogniser".into()))
     );
 }
+
+#[test]
+fn a_long_reply_is_not_parsed() {
+    let long = "**bold** word. ".repeat(4_000);
+    let reply = format!("{long}\n\n```\nrm -rf x\n```\n\n[end](http://u)");
+    let read = speakable(&reply, false);
+    // Parsed, a link would lose its address.
+    assert!(
+        read.ends_with("end(http://u)"),
+        "{}",
+        &read[read.len() - 40..]
+    );
+    assert!(!read.contains("rm -rf") && !read.contains('*'));
+    assert!(speakable(&reply, true).contains("rm -rf x"));
+}

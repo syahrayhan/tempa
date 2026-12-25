@@ -17,6 +17,8 @@ const SPEEDS: [u16; 4] = [75, 100, 125, 150];
 #[derive(Default)]
 pub(super) struct ReadAloud {
     reading: Option<Reading>,
+    /// The reply still being parsed.
+    preparing: Option<ItemId>,
     count: u64,
 }
 
@@ -72,7 +74,8 @@ impl Workspace {
             return None;
         }
         let reading = self.read_aloud.reading.as_ref();
-        let on = reading.is_some_and(|r| r.item == item.id);
+        let on = reading.is_some_and(|r| r.item == item.id)
+            || self.read_aloud.preparing.as_ref() == Some(&item.id);
         let (icon, label) = if on {
             (IconName::CircleStop, "Stop reading")
         } else {
@@ -100,7 +103,8 @@ impl Workspace {
     pub(super) fn stop_reading(&mut self, cx: &mut Context<Self>) {
         // A reply still being parsed is not read either.
         self.read_aloud.count += 1;
-        if self.read_aloud.reading.take().is_some() {
+        let preparing = self.read_aloud.preparing.take().is_some();
+        if self.read_aloud.reading.take().is_some() || preparing {
             cx.notify();
         }
     }
@@ -110,16 +114,20 @@ impl Workspace {
         let asked = self.read_aloud.count;
         let (id, thread) = (item.id.clone(), item.thread_id.clone());
         let (markdown, code) = (item.text.clone(), self.settings.voice.read_code);
+        self.read_aloud.preparing = Some(id.clone());
         // A hostile reply takes seconds to parse.
         cx.spawn(async move |this, cx| {
             let text = cx
                 .background_spawn(async move { speakable(&markdown, code) })
                 .await;
             let _ = this.update(cx, |this, cx| {
-                // Stopped, or another chat, meanwhile.
-                if this.read_aloud.count != asked
-                    || this.open.as_ref().is_none_or(|o| o.thread.id != thread)
-                {
+                // Stopped meanwhile.
+                if this.read_aloud.count != asked {
+                    return;
+                }
+                this.read_aloud.preparing = None;
+                cx.notify();
+                if this.open.as_ref().is_none_or(|o| o.thread.id != thread) {
                     return;
                 }
                 if text.is_empty() {
@@ -305,7 +313,9 @@ mod tests {
                 view.open_thread(&ids[0], w, cx);
                 view.read_reply(&reply, cx);
                 assert!(fake.0.lock().unwrap().spoken.is_empty());
+                assert!(view.read_aloud.preparing.is_some(), "offers Stop");
                 view.stop_reading(cx);
+                assert!(view.read_aloud.preparing.is_none());
             });
         })
         .unwrap();

@@ -19,6 +19,8 @@ pub(crate) struct State {
     /// The device goes away after its next samples.
     pub unplug: bool,
     pub stops_early: bool,
+    /// The last recognition ran under a cancel that was already set.
+    pub cancelled: bool,
 }
 
 #[derive(Clone, Default)]
@@ -92,6 +94,14 @@ impl VoiceHost for Fake {
     ) -> Result<(String, Option<String>), String> {
         let mut state = self.0.lock().unwrap();
         state.recognized += 1;
+        // Refused before it starts, as a discarded request would be.
+        state.cancelled = perihelion_git::run_with_input(
+            &mut std::process::Command::new("true"),
+            None,
+            std::time::Duration::from_secs(5),
+            0,
+        )
+        .is_err_and(|e| e.kind() == std::io::ErrorKind::Interrupted);
         let early = state.stops_early.then(|| "lost the recogniser".to_owned());
         Ok(("ship the fix".to_owned(), early))
     }

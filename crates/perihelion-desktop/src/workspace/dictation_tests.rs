@@ -389,7 +389,181 @@ fn a_removed_recording_leaves_no_file(cx: &mut TestAppContext) {
 #[test]
 fn a_discarded_permission_wait_opens_no_microphone() {
     let fake = Fake::default();
-    let opened = open(&fake, Some(Destination::Mac), &[], &Weak::new());
+    let opened = open(&fake, Some(Destination::Mac), &[], &AtomicBool::new(true));
     assert!(matches!(opened, Opened::Failed(_)));
     assert!(fake.0.lock().unwrap().opened.is_empty());
+}
+
+/// A running turn with queueing on: what is sent can be read from the queue,
+/// and no agent is started.
+fn queueing(t: &Setup, cx: &mut TestAppContext) {
+    t.update(cx, |view, _, _| {
+        view.settings.queue_follow_ups = true;
+        view.open.as_mut().unwrap().running = Some("turn".into());
+    });
+}
+
+fn queued(t: &Setup, cx: &mut TestAppContext) -> Vec<String> {
+    t.update(cx, |view, _, _| {
+        view.queue.drafts().map(|(_, d)| d.text.clone()).collect()
+    })
+}
+
+#[gpui_kit::test]
+fn a_send_while_the_words_are_coming_waits_for_them(cx: &mut TestAppContext) {
+    for (cleanup, raw, stop) in [false, true].into_iter().flat_map(|cleanup| {
+        [
+            (false, "send"),
+            (false, "stop"),
+            (true, "send"),
+            (true, "stop"),
+        ]
+        .map(|(raw, stop)| (cleanup, raw, stop))
+    }) {
+        let t = setup(cx, Some(Destination::Mac));
+        t.update(cx, |view, w, cx| {
+            view.settings.voice.cleanup = cleanup;
+            if raw {
+                view.start_dictation(None, false, w, cx);
+            } else {
+                view.toggle_dictation(false, w, cx);
+            }
+        });
+        cx.run_until_parked();
+        queueing(&t, cx);
+        // Nothing runs in between: the answer is not in at the second press.
+        t.update(cx, |view, w, cx| {
+            if stop == "send" {
+                view.submit(w, cx);
+            } else {
+                let id = view.dictating().unwrap().id;
+                view.finish_dictation(id, cx);
+            }
+            view.submit(w, cx);
+            assert!(
+                view.queue.drafts().next().is_none(),
+                "{cleanup} {raw} {stop}"
+            );
+        });
+        cx.run_until_parked();
+        let sent = queued(&t, cx);
+        assert_eq!(sent.len(), 1, "{cleanup} {raw} {stop}: {sent:?}");
+        assert_eq!(sent[0], if raw { "Please" } else { "Please ship the fix" });
+        let files = t.update(cx, |view, _, _| {
+            view.queue.drafts().next().unwrap().1.files.clone()
+        });
+        assert_eq!(files.len(), usize::from(raw));
+        for file in files {
+            std::fs::remove_file(file).unwrap();
+        }
+    }
+}
+
+#[gpui_kit::test]
+fn the_send_chord_and_steer_keep_their_kind(cx: &mut TestAppContext) {
+    let t = setup(cx, Some(Destination::Mac));
+    t.click(cx, "dictate");
+    queueing(&t, cx);
+    t.update(cx, |view, w, cx| {
+        view.send_chord(w, cx);
+        assert_eq!(view.dictating().unwrap().send, Some(SendAs::Chord));
+        view.steer(w, cx);
+        assert_eq!(view.dictating().unwrap().send, Some(SendAs::Steer));
+    });
+}
+
+#[gpui_kit::test]
+fn a_recording_alone_can_steer(cx: &mut TestAppContext) {
+    let t = setup(cx, Some(Destination::Mac));
+    t.update(cx, |view, w, cx| {
+        view.composer
+            .update(cx, |input, cx| input.set_value("", w, cx));
+        view.start_dictation(None, false, w, cx);
+    });
+    cx.run_until_parked();
+    t.step(cx, |_, _| {});
+    t.click(cx, "dictation-stop");
+    queueing(&t, cx);
+    let file = t.update(cx, |view, w, cx| {
+        view.steer(w, cx);
+        let queued: Vec<_> = view.queue.drafts().map(|(_, d)| d.files.clone()).collect();
+        assert_eq!(queued.len(), 1, "{:?}", view.notice);
+        queued[0][0].clone()
+    });
+    std::fs::remove_file(file).unwrap();
+}
+
+#[gpui_kit::test]
+fn what_is_still_being_heard_follows_the_draft_to_its_new_chat(cx: &mut TestAppContext) {
+    for (raw, deferred) in [(false, false), (true, false), (false, true)] {
+        let t = setup(cx, Some(Destination::Mac));
+        t.update(cx, |view, w, cx| {
+            if raw {
+                view.start_dictation(None, false, w, cx);
+            } else {
+                view.toggle_dictation(false, w, cx);
+            }
+        });
+        cx.run_until_parked();
+        t.update(cx, |view, w, cx| {
+            let id = view.dictating().unwrap().id;
+            if deferred {
+                view.deliver_dictation(id, Heard::Words("ship the fix".into()), cx);
+            } else {
+                view.finish_dictation(id, cx);
+            }
+            view.moving_draft = Some(t.ids[0].clone());
+            view.open_thread(&t.ids[1], w, cx);
+            view.land_moving_draft(w, cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(t.parked(cx, 0).0, "", "{raw} {deferred}");
+        if raw {
+            assert_eq!(t.draft(cx), "Please");
+            let file = t.update(cx, |view, _, _| view.attached_files[0].clone());
+            std::fs::remove_file(file).unwrap();
+        } else {
+            assert_eq!(t.draft(cx), "Please ship the fix", "{deferred}");
+        }
+    }
+}
+
+#[gpui_kit::test]
+fn a_discarded_transcription_is_stopped(cx: &mut TestAppContext) {
+    let t = setup(cx, Some(Destination::Mac));
+    t.click(cx, "dictate");
+    t.update(cx, |view, _, cx| {
+        let id = view.dictating().unwrap().id;
+        view.finish_dictation(id, cx);
+        view.cancel_dictation(cx);
+    });
+    cx.run_until_parked();
+    assert!(t.fake.0.lock().unwrap().cancelled);
+    assert_eq!(t.draft(cx), "Please");
+}
+
+#[gpui_kit::test]
+fn the_start_of_what_was_said_is_not_sent_by_itself(cx: &mut TestAppContext) {
+    let t = setup(cx, Some(Destination::Mac));
+    t.fake.0.lock().unwrap().stops_early = true;
+    t.click(cx, "dictate");
+    queueing(&t, cx);
+    t.update(cx, |view, w, cx| view.submit(w, cx));
+    cx.run_until_parked();
+    assert!(queued(&t, cx).is_empty());
+    assert_eq!(t.draft(cx), "Please ship the fix");
+    assert!(t.notice(cx).contains("Not sent"), "{}", t.notice(cx));
+}
+
+#[gpui_kit::test]
+fn a_microphone_granted_with_settings_open_is_not_kept(cx: &mut TestAppContext) {
+    let t = setup(cx, Some(Destination::Mac));
+    t.update(cx, |view, w, cx| {
+        view.toggle_dictation(false, w, cx);
+        view.open_settings(w, cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(t.open_microphones(), 0);
+    assert_eq!(t.fake.0.lock().unwrap().recognized, 0);
+    cx.update(|app| assert!(t.owner.read(app).dictation.sessions.is_empty()));
 }

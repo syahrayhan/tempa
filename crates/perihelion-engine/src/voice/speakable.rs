@@ -7,16 +7,16 @@ use markdown::mdast::Node;
 /// The parser and the tree it builds recurse once per level, and overflow the
 /// stack of the thread they run on past a few thousand.
 const MAX_NESTING: usize = 1000;
+/// Parsing takes time with the square of the length for some inputs, so a
+/// longer reply is read as plain text.
+const MAX_PARSED: usize = 32 * 1024;
 
 /// The text of `markdown` to read aloud, a line per block. Code blocks are
 /// left out unless `code` asks for them. Not for the UI thread: a hostile
 /// reply takes seconds.
 pub fn speakable(markdown: &str, code: bool) -> String {
-    if nests_too_deep(markdown) {
-        return markdown
-            .replace(['>', '*', '_', '~', '[', ']', '<', '#', '`'], "")
-            .trim()
-            .to_owned();
+    if markdown.len() > MAX_PARSED || nests_too_deep(markdown) {
+        return plain(markdown, code);
     }
     let options = markdown::ParseOptions::gfm();
     // The parser panics on a few inputs; then the source is read as it is.
@@ -29,6 +29,26 @@ pub fn speakable(markdown: &str, code: bool) -> String {
         _ => out.push_str(markdown),
     }
     out.trim().to_owned()
+}
+
+/// `markdown` without parsing it: its marks dropped, and its fenced code too
+/// unless `code` asks for it.
+fn plain(markdown: &str, code: bool) -> String {
+    let mut fenced = false;
+    let lines: Vec<&str> = markdown
+        .lines()
+        .filter(|line| {
+            let line = line.trim_start();
+            let fence = line.starts_with("```") || line.starts_with("~~~");
+            fenced ^= fence;
+            !fence && (code || !fenced)
+        })
+        .collect();
+    lines
+        .join("\n")
+        .replace(['>', '*', '_', '~', '[', ']', '<', '#', '`'], "")
+        .trim()
+        .to_owned()
 }
 
 /// Whether the parser could have to nest more than [`MAX_NESTING`] levels: the

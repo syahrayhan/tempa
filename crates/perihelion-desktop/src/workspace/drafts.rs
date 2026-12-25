@@ -30,6 +30,16 @@ impl ComposerDraft {
             && self.boxes.is_empty()
     }
 
+    /// Whether there is something to send: a recording is a message on its own.
+    pub(super) fn has_message(&self) -> bool {
+        !self.text.trim().is_empty()
+            || !self.comments.is_empty()
+            || self
+                .files
+                .iter()
+                .any(|file| util::is_wav(std::path::Path::new(file)))
+    }
+
     pub(super) fn prompt(&self) -> String {
         let prompt = references::with_references(
             with_attachments(self.text.trim(), &self.files),

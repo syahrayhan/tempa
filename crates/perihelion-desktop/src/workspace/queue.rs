@@ -202,13 +202,16 @@ impl Workspace {
     /// The composer's Steer: stops the running turn and sends the composer's
     /// words as soon as it ends, ahead of anything already queued.
     pub(super) fn steer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.dictation_takes_send(dictation::SendAs::Steer, cx) {
+            return;
+        }
         let mut draft = self.current_draft(cx);
         draft.boxes.clear();
         if self.holding_send() || !self.check_reply_draft(&draft, cx) {
             return;
         }
         let Some(open) = &self.open else { return };
-        if (draft.text.trim().is_empty() && draft.comments.is_empty()) || open.running.is_none() {
+        if !draft.has_message() || open.running.is_none() {
             return;
         }
         if self.still_attaching(cx)

@@ -3,7 +3,8 @@
 //! sent unless they press Send.
 
 use std::path::Path;
-use std::sync::{Arc, Weak};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use gpui_kit::base::TestSupportExt as _;
@@ -40,15 +41,38 @@ struct Session {
     phase: Phase,
     /// When the shortcut that started it went down, while it is still down.
     pressed: Option<Instant>,
-    /// The user pressed Send while recording.
-    send: bool,
+    /// How the user asked to send it, to do once the words are in.
+    send: Option<SendAs>,
+    /// The words are only the start of what was said, so nothing sends them.
+    partial: bool,
     /// The recording is attached as it is, not transcribed.
     raw: bool,
-    /// The user went elsewhere, so nothing is sent by itself any more.
+    /// The user went elsewhere: back in the chat its cursor was reset, so the
+    /// words go to the end of the draft.
     left: bool,
-    /// Gone with the session, which tells the permission wait not to open.
-    _wanted: Arc<()>,
+    /// Send was pressed before the user went elsewhere: not sent by itself.
+    held: bool,
+    /// Set when the session goes: the permission wait opens no microphone,
+    /// and a transcription or clean-up still running is stopped.
+    stop: Arc<AtomicBool>,
     _escape: Subscription,
+}
+
+impl Drop for Session {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+    }
+}
+
+/// The kind of send that waits for the words.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum SendAs {
+    /// Enter or the Send button.
+    Submit,
+    /// The send chord.
+    Chord,
+    /// The Steer button.
+    Steer,
 }
 
 enum Phase {
@@ -102,7 +126,7 @@ fn open(
     host: &dyn VoiceHost,
     destination: Option<Destination>,
     priority: &[perihelion_engine::Microphone],
-    wanted: &Weak<()>,
+    stop: &AtomicBool,
 ) -> Opened {
     match host.microphone_access() {
         Access::Granted => {}
@@ -126,7 +150,7 @@ fn open(
         host.microphones()
     };
     // Discarded while macOS was asking: the microphone stays shut.
-    if wanted.strong_count() == 0 {
+    if stop.load(Ordering::Relaxed) {
         return Opened::Failed("Discarded.".to_owned());
     }
     match host.open(pick_microphone(priority, &connected)) {
@@ -245,18 +269,20 @@ impl Workspace {
                 });
             }
         });
-        let wanted = Arc::new(());
-        let still = Arc::downgrade(&wanted);
+        let stop = Arc::new(AtomicBool::new(false));
+        let stopped = stop.clone();
         self.dictation.sessions.push(Session {
             id,
             thread,
             project,
             phase: Phase::Starting,
             pressed: by_key.then(Instant::now),
-            send: false,
+            send: None,
+            partial: false,
             raw: destination.is_none(),
             left: false,
-            _wanted: wanted,
+            held: false,
+            stop,
             _escape: escape,
         });
         self.composer
@@ -266,7 +292,7 @@ impl Workspace {
         cx.spawn(async move |this, cx| {
             let opened = cx
                 .background_spawn(
-                    async move { open(host.as_ref(), destination, &priority, &still) },
+                    async move { open(host.as_ref(), destination, &priority, &stopped) },
                 )
                 .await;
             let started = this.update(cx, |this, cx| this.dictation_opened(id, opened, cx));
@@ -289,11 +315,14 @@ impl Workspace {
     /// releases the microphone.
     fn dictation_opened(&mut self, id: u64, opened: Opened, cx: &mut Context<Self>) -> bool {
         let since = cx.background_executor().now();
+        let shown = self.panel == Panel::Chat && self.dictating().is_some_and(|s| s.id == id);
         let Some(session) = self.session(id) else {
             return false;
         };
         cx.notify();
         match opened {
+            // Answered after the user went to Settings: not kept.
+            Opened::Recording(_) if !shown => {}
             Opened::Recording(capture) => {
                 session.phase = Phase::Recording {
                     capture,
@@ -356,6 +385,7 @@ impl Workspace {
         }
         if let Some(session) = self.session(id) {
             session.left = true;
+            session.held = session.send.is_some();
         }
         self.finish_dictation(id, cx);
     }
@@ -377,6 +407,7 @@ impl Workspace {
         // Dropping the capture here releases the microphone.
         session.phase = Phase::Transcribing;
         let (project, raw) = (session.project.clone(), session.raw);
+        let stop = session.stop.clone();
         cx.notify();
         if samples.is_empty() {
             self.take_session(id);
@@ -391,7 +422,9 @@ impl Workspace {
         cx.spawn(async move |this, cx| {
             let heard = cx
                 .background_spawn(async move {
-                    engine.transcribe(host.as_ref(), &samples, Some(&project.0))
+                    perihelion_git::cancellable(stop, || {
+                        engine.transcribe(host.as_ref(), &samples, Some(&project.0))
+                    })
                 })
                 .await;
             let _ = this.update(cx, |this, cx| {
@@ -403,6 +436,9 @@ impl Workspace {
                     Ok((text, early)) => {
                         if let Some(why) = &early {
                             this.fail("Speech recognition stopped early", why.clone());
+                            if let Some(session) = this.session(id) {
+                                session.partial = true;
+                            }
                         }
                         if !text.is_empty() {
                             return this.clean_up_dictation(id, text, cx);
@@ -448,15 +484,15 @@ impl Workspace {
 
     /// Ends the session and puts what it heard into the draft of its chat.
     fn deliver_dictation(&mut self, id: u64, heard: Heard, cx: &mut Context<Self>) {
-        let Some(session) = self.take_session(id) else {
-            return;
-        };
         let (window, owner) = (self.window_handle, cx.entity());
         // Writing into the composer takes the window.
         cx.defer(move |cx| {
             let _ = window.update(cx, |_, window, cx| {
                 owner.update(cx, |this, cx| {
-                    this.place_dictation(session, heard, window, cx)
+                    // Taken only now, so a draft that moved meanwhile is followed.
+                    if let Some(session) = this.take_session(id) {
+                        this.place_dictation(session, heard, window, cx);
+                    }
                 })
             });
         });
@@ -482,6 +518,15 @@ impl Workspace {
         };
         let on_screen = self.composer_holds(thread);
         match heard {
+            // The draft was reloaded since, so its cursor means nothing.
+            Heard::Words(text) if on_screen && session.left => {
+                let mut draft = self.composer.read(cx).value().to_string();
+                draft.push_str(&spaced(&draft, &text, ""));
+                self.composer.update(cx, |input, cx| {
+                    input.set_value("", window, cx);
+                    input.replace(draft, window, cx);
+                });
+            }
             Heard::Words(text) if on_screen => {
                 let around = self.draft_around(thread, cx);
                 let text = spaced(&around.before, &text, &around.after);
@@ -512,13 +557,32 @@ impl Workspace {
                 }
             }
         }
-        if !session.send {
-            return;
-        }
-        if on_screen && !session.left && self.panel == Panel::Chat {
-            self.submit(window, cx);
-        } else {
+        let Some(how) = session.send else { return };
+        if !on_screen || session.held || self.panel != Panel::Chat {
             self.notice = Some(format!("Not sent: your message waits in “{}”.", chat.title).into());
+        } else if session.partial {
+            self.notice =
+                Some("Not sent: speech recognition stopped early. Check the words first.".into());
+        } else {
+            match how {
+                SendAs::Chord => self.send_chord(window, cx),
+                // A turn that ended meanwhile leaves nothing to stop.
+                SendAs::Steer if self.turn_running() => self.steer(window, cx),
+                SendAs::Submit | SendAs::Steer => self.submit(window, cx),
+            }
+        }
+    }
+
+    /// The draft of `from` moved to `to`: what is still being heard goes too.
+    pub(super) fn move_dictation(&mut self, from: &ThreadId, to: &ThreadId) {
+        let Ok(Some(chat)) = self.engine.store().get_thread(to) else {
+            return;
+        };
+        for session in &mut self.dictation.sessions {
+            if session.thread == *from {
+                session.thread = to.clone();
+                session.project = chat.project_id.clone();
+            }
         }
     }
 
@@ -601,13 +665,14 @@ impl Workspace {
             return;
         };
         session.phase = Phase::Cleaning(text.clone());
-        let project = session.project.clone();
+        let (project, stop) = (session.project.clone(), session.stop.clone());
         let engine = self.engine.clone();
         cx.spawn(async move |this, cx| {
             let (cleaned, text) = cx
                 .background_spawn(async move {
-                    let cleaned =
-                        engine.clean_up_transcript(Some(&thread), Some(&project.0), &text, &draft);
+                    let cleaned = perihelion_git::cancellable(stop, || {
+                        engine.clean_up_transcript(Some(&thread), Some(&project.0), &text, &draft)
+                    });
                     (cleaned, text)
                 })
                 .await;
@@ -651,22 +716,34 @@ impl Workspace {
         }
     }
 
-    /// The app is quitting.
-    pub(super) fn end_all_dictation(&mut self) {
+    /// The app is quitting. `true` when a request has to be stopped first.
+    // shortcut: gpui waits at most 100 ms on quit; a `curl` that takes longer
+    // to die leaves its audio file for the sweep at the next start.
+    pub(super) fn end_all_dictation(&mut self) -> bool {
+        let busy = self
+            .dictation
+            .sessions
+            .iter()
+            .any(|s| matches!(s.phase, Phase::Transcribing | Phase::Cleaning(_)));
         self.dictation.sessions.clear();
+        busy
     }
 
-    /// Send pressed while recording: finishes, then submits.
-    pub(super) fn dictation_takes_send(&mut self, cx: &mut Context<Self>) -> bool {
-        if !self.recording() {
-            return false;
-        }
+    /// A send while dictating waits for the words: ends the recording, or
+    /// marks what is being worked on. `true` when the caller must not send.
+    pub(super) fn dictation_takes_send(&mut self, how: SendAs, cx: &mut Context<Self>) -> bool {
         let Some(id) = self.dictating().map(|s| s.id) else {
             return false;
         };
-        if let Some(session) = self.session(id) {
-            session.send = true;
+        let Some(session) = self.session(id) else {
+            return false;
+        };
+        if matches!(session.phase, Phase::Starting) {
+            return false;
         }
+        session.send = Some(how);
+        // The user is here and asks.
+        session.held = false;
         self.finish_dictation(id, cx);
         true
     }
