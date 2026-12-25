@@ -336,8 +336,13 @@ impl PrView {
             );
         }
         column = column
-            .child(Input::new(&form.title).id("new-issue-title"))
-            .child(Textarea::new(&form.body));
+            // Locked while it files: what is typed then would be gone on success.
+            .child(
+                Input::new(&form.title)
+                    .id("new-issue-title")
+                    .disabled(form.busy),
+            )
+            .child(Textarea::new(&form.body).disabled(form.busy));
         let mut pickers = h_flex().flex_wrap().gap_2();
         if !form.choices.labels.is_empty() {
             let (view, names, picked) = (
@@ -480,6 +485,40 @@ mod tests {
     use super::super::tests::open;
     use super::*;
     use gpui_kit::{TestAppContext, test::TestWindowExt as _};
+
+    #[gpui_kit::test]
+    fn the_title_and_text_are_locked_while_it_files(cx: &mut TestAppContext) {
+        let (view, window, _data) = open(cx);
+        cx.update_window(window.into(), |_, window, app| {
+            view.update(app, |view, cx| {
+                view.set_layout(PrLayout::Page, cx);
+                view.tab = super::super::list::ListTab::Issues;
+                view.open_new_issue(window, cx);
+            });
+        })
+        .unwrap();
+        cx.run_until_parked();
+        for (busy, wanted) in [(true, ""), (false, "x")] {
+            cx.update_window(window.into(), |_, window, app| {
+                view.update(app, |view, cx| {
+                    view.new_issue.as_mut().unwrap().busy = busy;
+                    cx.notify();
+                });
+                let form = view.read(app).new_issue.as_ref().unwrap();
+                let (title, body) = (form.title.clone(), form.body.clone());
+                window.render_frame(app);
+                title.update(app, |state, cx| state.focus(window, cx));
+                window.render_frame(app);
+                window.input("x", app);
+                body.update(app, |state, cx| state.focus(window, cx));
+                window.render_frame(app);
+                window.input("x", app);
+                assert_eq!(*title.read(app).value(), *wanted, "busy: {busy}");
+                assert_eq!(*body.read(app).value(), *wanted, "busy: {busy}");
+            })
+            .unwrap();
+        }
+    }
 
     #[gpui_kit::test]
     fn what_was_typed_survives_a_failure_and_another_issue(cx: &mut TestAppContext) {
