@@ -58,6 +58,8 @@ mod mcp_server;
 mod memory;
 mod merged;
 mod multitask;
+mod opencode_rules;
+mod permission_modes;
 mod permission_rules;
 mod pr_drafts;
 mod pr_prefs;
@@ -95,6 +97,7 @@ mod theme_file;
 mod theme_palettes;
 mod theme_vscode;
 mod threads;
+mod tool_approvals;
 mod tour;
 mod turn;
 mod usage;
@@ -147,12 +150,15 @@ pub use import::{ImportableSession, LIST_TIMEOUT};
 pub use interrupted::{InterruptedTurn, continue_prompt};
 pub use limits::{LimitHit, limit_hit};
 pub use linked::LinkedItem;
-pub use mcp_server::{MCP_SERVER_ARG, MCP_SERVER_NAME, serve_mcp};
+pub use mcp_server::{MCP_SERVER_ARG, MCP_SERVER_NAME, serve_mcp, serve_mcp_as};
 pub use memory::{ContextPreamble, UsedMemory};
 pub use merged::MergedCleanup;
 pub use multitask::{
     MAX_SUBTASKS, MIN_SUBTASKS, SUBTASKS_FENCE, Subtask, multitask_goal, multitask_prompt,
     parse_subtasks, subtask_prompt,
+};
+pub use permission_modes::{
+    ModeStanding, ToolChange, acp_mode_for, folder_check_applies, mode_permission, mode_standing,
 };
 pub use permission_rules::{
     PermissionRule, RequestSubject, RuleAction, RuleError, RuleMatch, decide_permission,
@@ -189,7 +195,10 @@ pub use settings::{
     is_settled, match_workflow, merge_settings, normalize_trigger, workflows_matching,
 };
 pub use ship::{MAX_CONFLICT_ROUNDS, MAX_FEEDBACK_ROUNDS, MAX_SHIP_FIXES, ShipState, ShipStep};
-pub use side_chat::{SIDE_CHAT_RULES, side_chat_allows, side_chat_mode, side_chat_permission};
+pub use side_chat::{
+    SIDE_CHAT_RULES, SideGate, side_chat_allows, side_chat_gate, side_chat_mode,
+    side_chat_permission,
+};
 pub use sidebar::{Placement, SidebarList, order_key};
 pub use snooze::{SnoozeMark, SnoozePreset, parse_snooze_until, snooze_presets, wake_label};
 pub use spec::{
@@ -216,6 +225,7 @@ pub use theme_palettes::{
     OCEAN_LIGHT, ORCHID_DARK, ORCHID_LIGHT, STANDARD_DARK, STANDARD_LIGHT, THEME_COLOR_ROLES,
 };
 pub use threads::{Isolation, ThreadReadChunk, ThreadView};
+pub use tool_approvals::{McpRequest, ToolApproval};
 pub use tour::tour_prompt;
 pub use turn::{TurnPlan, UserMessageContext};
 pub use watch::{WATCH_FAILURE_LIMIT, WATCH_WAKE_LIMIT, WatchWake};

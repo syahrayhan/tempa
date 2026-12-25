@@ -1759,12 +1759,12 @@ impl Render for Workspace {
     }
 }
 
-/// The icon beside the permission picker: the looser the mode, the more open the shield.
+/// The icon beside the permission picker.
 pub(super) fn permission_icon(mode: RuntimeMode) -> IconName {
     match mode {
-        RuntimeMode::ApprovalRequired => IconName::ShieldCheck,
-        RuntimeMode::AutoAcceptEdits => IconName::ShieldHalf,
-        RuntimeMode::Auto => IconName::Shield,
+        RuntimeMode::ApprovalRequired => IconName::Lock,
+        RuntimeMode::AutoAcceptEdits => IconName::PenLine,
+        RuntimeMode::Auto => IconName::ShieldCheck,
         RuntimeMode::FullAccess => IconName::ShieldOff,
     }
 }

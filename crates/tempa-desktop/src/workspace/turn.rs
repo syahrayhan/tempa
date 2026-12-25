@@ -1,6 +1,7 @@
 //! Turns: composer submit, slash commands, agent events, models and modes.
 
 use super::*;
+use tempa_engine::folder_check_applies;
 
 /// The `(id, label)` pairs a session config lists.
 fn listed_models(config: Option<SessionConfig>) -> Vec<(String, String)> {
@@ -24,6 +25,7 @@ fn listed_models(config: Option<SessionConfig>) -> Vec<(String, String)> {
 }
 
 mod plan_hold;
+pub(super) use plan_hold::{ModeState, PromptGate, is_mode_failure};
 use plan_hold::{mode_switch, request_mode};
 
 #[cfg(test)]
@@ -39,6 +41,8 @@ type TurnInput = (
     Vec<tempa_acp::McpServerSpec>,
     // A command that waits for the session to confirm plan mode.
     bool,
+    // The agent's provider.
+    String,
 );
 
 impl Workspace {
@@ -272,6 +276,16 @@ impl Workspace {
         } = target;
         let turn_choice = choice.with_model(model.clone().unwrap_or_else(|| choice.model.clone()));
         let key = live_key(&thread_id, &choice);
+        // OpenCode takes a stricter mode only by starting again.
+        let chat_mode = self.engine.chat_runtime_mode(&thread_id);
+        if self
+            .live
+            .get(&key)
+            .is_some_and(|live| plan_hold::acts_unasked(live, chat_mode))
+            && let Some(live) = self.live.remove(&key)
+        {
+            live.connection.shutdown();
+        }
         let existing = self.live.get(&key);
         let native_alive =
             existing.is_some_and(|live| live.native.is_some() && live.model == model);
@@ -295,14 +309,30 @@ impl Workspace {
             Vec::new()
         };
         let interaction_mode = self.interaction_mode;
-        // A running session that is not planning is asked again. A command also
-        // waits for the answer, see `plan_hold`.
+        // Before anything is sent: a planning turn that can't be noted could
+        // have another chat work outside plan mode.
+        if let Err(error) = self
+            .engine
+            .record_chat_interaction(&thread_id, interaction_mode, typed)
+        {
+            self.fail("Couldn't save the chat's mode", error);
+            cx.notify();
+            return false;
+        }
+        let provider = choice.provider.clone();
+        // A running session is put back in the chat's mode: the selectors may
+        // have changed while another agent was picked. A command also waits for
+        // plan mode's answer, see `plan_hold`.
         if native_alive
-            && interaction_mode == InteractionMode::Plan
             && let Some(live) = self.live.get_mut(&key)
             && let Some(native) = live.native.clone()
             && let Some(config) = &live.session_config
-            && let Some(mode) = mode_switch(self.runtime_mode, interaction_mode, config)
+            && let Some(mode) = mode_switch(
+                &live.provider,
+                self.engine.chat_runtime_mode(&live.thread_id),
+                interaction_mode,
+                config,
+            )
         {
             // A failure shows when the message is sent.
             let _ = request_mode(live, &native, mode);
@@ -397,21 +427,34 @@ impl Workspace {
                     let blocks = encode_images(&images);
                     // A new session takes the MCP servers. Reading their
                     // secrets happens here, off the UI thread.
-                    let mcp = if needs_connection || plan.needs_new_native_session || !native_alive
-                    {
-                        mcp.unwrap_or_else(|| engine.mcp_launch())
-                    } else {
-                        Default::default()
-                    };
+                    let mut mcp =
+                        if needs_connection || plan.needs_new_native_session || !native_alive {
+                            mcp.unwrap_or_else(|| engine.mcp_launch())
+                        } else {
+                            Default::default()
+                        };
+                    engine.name_caller_chat(&mut mcp.servers, &planned);
+                    // Set when this turn opens or restores a session.
+                    let own_server = (needs_connection
+                        || plan.needs_new_native_session
+                        || !native_alive)
+                        .then(|| engine.hands_own_server(&turn_choice, &agent_dir, &mcp.servers));
                     // A command that carries history goes as an ordinary message.
                     let held = guarded && plan.prompt_text.starts_with(['/', '$']);
-                    Ok::<_, tempa_engine::Error>((plan, connection, blocks, bound_quota, mcp, held))
+                    Ok::<_, tempa_engine::Error>((
+                        plan,
+                        connection,
+                        blocks,
+                        bound_quota,
+                        (mcp, own_server),
+                        held,
+                    ))
                 })
                 .await;
             let _ = this.update_in(cx, |this, window, cx| {
                 this.preparing.remove(&thread_id);
                 match outcome {
-                    Ok((plan, connection, blocks, bound_quota, mcp, held)) => {
+                    Ok((plan, connection, blocks, bound_quota, (mcp, own_server), held)) => {
                         // The engine forgot any cut-off turn when this one began.
                         this.interrupted.remove(&thread_id);
                         let started = this.turn_started(
@@ -419,7 +462,7 @@ impl Workspace {
                             plan,
                             connection,
                             workdir,
-                            (model, options, blocks, mcp.servers, held),
+                            (model, options, blocks, mcp.servers, held, provider),
                             cx,
                         );
                         if started && !mcp.problems.is_empty() {
@@ -430,6 +473,9 @@ impl Workspace {
                                 this.recover_draft(&thread_id, draft, window, cx);
                             }
                         } else if let Some(live) = this.live.get_mut(&key) {
+                            if let Some(own) = own_server {
+                                live.mcp.own_server = own;
+                            }
                             if let Some(bound) = bound_quota
                                 && this.quota_profile_revision == quota_revision
                             {
@@ -481,7 +527,7 @@ impl Workspace {
             tempa_engine::Result<(AgentConnection, async_channel::Receiver<AgentEvent>)>,
         >,
         workdir: PathBuf,
-        (model, options, images, mcp, held): TurnInput,
+        (model, options, images, mcp, held, provider): TurnInput,
         cx: &mut Context<Self>,
     ) -> bool {
         let mut recorder = self.engine.recorder(&plan);
@@ -540,10 +586,13 @@ impl Workspace {
                         submitted_draft: None,
                         pending_images: Vec::new(),
                         answered: HashSet::new(),
-                        tool_kinds: HashMap::new(),
+                        provider,
+                        mcp: Default::default(),
+                        tool_changes: HashMap::new(),
                         tool_subjects: HashMap::new(),
                         workdir: workdir.clone(),
                         session_config: None,
+                        mode: ModeState::default(),
                         model: None,
                         options: Vec::new(),
                     },
@@ -620,8 +669,17 @@ impl Workspace {
         };
         live.held_for_plan = held;
         let planning = live.session_config.as_ref().is_some_and(in_plan_mode);
+        // A running session must be in a mode no looser than the chat's.
+        let gate = match (&live.native, plan.needs_new_native_session) {
+            (Some(_), false) => self.gate_of(&key),
+            _ => PromptGate::Send,
+        };
+        let Some(live) = self.live.get_mut(&key) else {
+            return false;
+        };
+        let must_wait = matches!(gate, PromptGate::Wait | PromptGate::Refuse(_));
         let sent = match (&live.native, plan.needs_new_native_session) {
-            (Some(_), false) if held && !planning => {
+            (Some(_), false) if (held && !planning) || must_wait => {
                 live.pending_prompt = Some(plan.prompt_text.clone());
                 live.pending_images = images;
                 Ok(())
@@ -662,11 +720,18 @@ impl Workspace {
             && open.thread.id == plan.thread_id
         {
             open.transcript.changed(open.items.len().saturating_sub(1));
-            open.running = Some(key);
+            open.running = Some(key.clone());
             open.thread.status = ThreadStatus::Running;
             open.keep_reader_in_turn(&self.transcript_scroll);
         }
         self.reload_projects();
+        match gate {
+            PromptGate::Tell(said) if started => self.notice = Some(said.into()),
+            PromptGate::Refuse(reason) if started => {
+                self.withdraw_prompt(&key, Some(reason), cx);
+            }
+            _ => {}
+        }
         started
     }
 
@@ -714,10 +779,14 @@ impl Workspace {
                 }
                 _ => {}
             }
-            let switch = live
-                .session_config
-                .as_ref()
-                .and_then(|c| mode_switch(self.runtime_mode, self.interaction_mode, c));
+            let switch = live.session_config.as_ref().and_then(|c| {
+                mode_switch(
+                    &live.provider,
+                    self.engine.chat_runtime_mode(&live.thread_id),
+                    self.interaction_mode,
+                    c,
+                )
+            });
             if let Some(mode) = switch {
                 let _ = request_mode(live, session_id, mode);
             }
@@ -738,6 +807,7 @@ impl Workspace {
             cx.notify();
             return;
         }
+        live.mode.on_event(&event, live.session_config.as_mut());
         let in_turn = live.recorder.is_some();
         let mut changes = Vec::new();
         let mut finished = false;
@@ -750,6 +820,9 @@ impl Workspace {
         let mut unsent = None;
         let mut remembered = None;
         match &event {
+            AgentEvent::SessionStarted { .. } if live.connection.asks_first() => {
+                notice = Some(plan_hold::SUBAGENTS_REFUSED.into());
+            }
             // The session never started, so no result will follow this error.
             AgentEvent::Error { .. }
                 if live.native.is_none() && live.pending_prompt.take().is_some() =>
@@ -776,14 +849,37 @@ impl Workspace {
                         .set_config_option(session_id, "model", model);
                 }
                 live.session_config = Some(config.clone());
-                if let Some(mode) = mode_switch(self.runtime_mode, self.interaction_mode, config) {
+                if let Some(mode) = mode_switch(
+                    &live.provider,
+                    self.engine.chat_runtime_mode(&live.thread_id),
+                    self.interaction_mode,
+                    config,
+                ) {
                     let _ = request_mode(live, session_id, mode);
                 }
                 remembered = Some(config.clone());
             }
-            AgentEvent::ConfigOptionsUpdated { config_options, .. } => {
-                if let Some(config) = &mut live.session_config {
-                    config.config_options = config_options.clone();
+            AgentEvent::ConfigOptionsUpdated {
+                session_id,
+                config_options,
+            } if live
+                .native
+                .as_ref()
+                .is_none_or(|native| native == session_id) =>
+            {
+                let config = live.session_config.get_or_insert_default();
+                config.config_options = config_options.clone();
+                // Modes first offered now: the chat's is applied before the
+                // next prompt goes.
+                if config.adopt_mode_option()
+                    && let Some(mode) = mode_switch(
+                        &live.provider,
+                        self.engine.chat_runtime_mode(&live.thread_id),
+                        self.interaction_mode,
+                        config,
+                    )
+                {
+                    let _ = request_mode(live, session_id, mode);
                 }
             }
             AgentEvent::ModeUpdated {
@@ -798,18 +894,41 @@ impl Workspace {
                     config.current_mode_id = Some(mode_id.clone());
                 }
             }
-            AgentEvent::ToolCall {
+            AgentEvent::ToolPaths {
                 tool_call_id,
                 kind,
-                raw_input,
-                locations,
-                ..
+                paths,
+                commands,
+                named,
             } => {
-                live.tool_kinds.insert(tool_call_id.clone(), *kind);
-                live.tool_subjects.insert(
-                    tool_call_id.clone(),
-                    RequestSubject::new(Some(*kind), raw_input, locations, &live.workdir),
-                );
+                live.tool_changes
+                    .entry(tool_call_id.clone())
+                    .or_default()
+                    .add(*kind, paths.as_deref(), named);
+                live.tool_subjects
+                    .entry(tool_call_id.clone())
+                    .or_default()
+                    .add(*kind, commands, named, &live.workdir);
+            }
+            AgentEvent::McpCall {
+                tool_call_id,
+                server,
+                tool,
+            } => {
+                live.mcp
+                    .calls
+                    .insert(tool_call_id.clone(), (server.clone(), tool.clone()));
+            }
+            AgentEvent::McpUnavailable { server } => {
+                live.mcp.replaced |= server == tempa_engine::MCP_SERVER_NAME;
+            }
+            AgentEvent::McpApproval {
+                tool_call_id,
+                named,
+            } => {
+                live.mcp
+                    .approvals
+                    .insert(tool_call_id.clone(), named.clone());
             }
             AgentEvent::PermissionRequest {
                 request_id,
@@ -817,25 +936,74 @@ impl Workspace {
                 options,
                 ..
             } => {
-                let kind = live.tool_kinds.get(tool_call_id).copied();
+                // The mark holds for this one request.
+                let approval = live.mcp.approvals.remove(tool_call_id);
+                let own_tool = McpRequest {
+                    own_server: live.mcp.own_server && !live.mcp.replaced,
+                    approval: approval.as_ref(),
+                    call: live.mcp.calls.get(tool_call_id),
+                }
+                .own_tool(&live.provider);
+                let allow_once = options
+                    .iter()
+                    .find(|option| option.kind == PermissionKind::AllowOnce);
+                let kept = own_tool
+                    .as_deref()
+                    .filter(|tool| {
+                        self.engine
+                            .tool_is_approved(&live.thread_id, &live.provider, tool)
+                    })
+                    .and(allow_once)
+                    .map(|option| PermissionDecision::Selected(option.id.clone()));
+                live.mcp.offer = own_tool
+                    .filter(|_| allow_once.is_some())
+                    .map(|tool| (request_id.clone(), tool));
+                let change = live.tool_changes.get(tool_call_id);
+                // These files are asked about whatever the mode and the
+                // allow rules say.
+                let protected =
+                    change.is_some_and(|change| change.touches_protected(&live.workdir));
+                let edit_inside =
+                    folder_check_applies(&live.provider, live.session_config.as_ref())
+                        && change.is_some_and(|change| {
+                            change.is_edit_inside(&live.workdir, live.connection.extra_roots())
+                        });
                 let (rules, _) = parse_permission_rules(&self.settings.permission_rules);
                 let ruled = live
                     .tool_subjects
                     .get(tool_call_id)
                     .and_then(|subject| decide_permission(&rules, subject));
+                // Asked after Stop: nothing approves it, and no card waits.
+                let stopped = live.stop_requested;
                 let decision = match &ruled {
+                    _ if stopped => Some(PermissionDecision::Cancelled),
+                    Some(hit) if hit.action == RuleAction::Deny => {
+                        rule_decision(hit.action, options)
+                    }
+                    _ if protected => None,
                     Some(hit) => rule_decision(hit.action, options),
-                    None => auto_permission(self.runtime_mode, kind, options)
-                        .map(PermissionDecision::Selected),
+                    None => kept.or_else(|| {
+                        mode_permission(
+                            self.engine.chat_runtime_mode(&live.thread_id),
+                            self.engine.reviews_own_permissions(&live.provider),
+                            edit_inside,
+                            options,
+                        )
+                        .map(PermissionDecision::Selected)
+                    }),
                 };
                 if let Some(decision) = decision
-                    && live
+                    && (live
                         .connection
                         .respond_permission(request_id, decision)
                         .is_ok()
+                        // The connection may have cancelled it already.
+                        || stopped)
                 {
                     live.answered.insert(request_id.clone());
-                    if let Some(hit) = ruled.filter(|hit| hit.action == RuleAction::Deny) {
+                    if let Some(hit) =
+                        ruled.filter(|hit| !stopped && hit.action == RuleAction::Deny)
+                    {
                         notice = Some(format!(
                             "Refused \"{}\" because of your rule \"{}\".",
                             hit.subject, hit.rule
@@ -887,6 +1055,7 @@ impl Workspace {
         // The prompt goes once the session exists. A command sent in plan mode
         // also waits until the session says it is planning.
         let mut refused = None;
+        let mut send = None;
         if let Some(session_id) = live.native.clone()
             && live.pending_prompt.is_some()
         {
@@ -902,7 +1071,23 @@ impl Workspace {
             match gate {
                 None => {}
                 Some(Err(reason)) => refused = Some(reason),
-                Some(Ok(())) => {
+                Some(Ok(())) => send = Some(session_id),
+            }
+        }
+        // The mode is checked last, on what the session says now.
+        let mut blocked = None;
+        if let Some(session_id) = send {
+            let gate = self.gate_of(key);
+            let Some(live) = self.live.get_mut(key) else {
+                return;
+            };
+            match gate {
+                PromptGate::Wait => {}
+                PromptGate::Refuse(reason) => blocked = Some(reason),
+                gate => {
+                    if let PromptGate::Tell(said) = gate {
+                        notice = Some(said);
+                    }
                     live.held_for_plan = false;
                     let prompt = live.pending_prompt.take().unwrap_or_default();
                     let images = std::mem::take(&mut live.pending_images);
@@ -924,6 +1109,9 @@ impl Workspace {
                 }
             }
         }
+        let Some(live) = self.live.get_mut(key) else {
+            return;
+        };
         // Agent shutdown after the person's own Stop is not a failure alert.
         let notification = (!live.stop_requested)
             .then(|| live.recorder.as_ref().and_then(TurnRecorder::outcome))
@@ -935,7 +1123,10 @@ impl Workspace {
         if finished {
             live.submitted_draft = None;
             live.recorder = None;
-            live.tool_kinds.clear();
+            live.tool_changes.clear();
+            live.mcp.calls.clear();
+            live.mcp.approvals.clear();
+            live.mcp.offer = None;
             live.tool_subjects.clear();
         }
         let permission = live.permission();
@@ -959,7 +1150,9 @@ impl Workspace {
         if !in_turn {
             if let AgentEvent::Error { message } = &event {
                 // A second refusal must not hide why a command was not sent.
-                let told = self.notice.as_deref() == Some(plan_hold::NOT_SWITCHED);
+                let told = self.notice.as_deref().is_some_and(|notice| {
+                    notice == plan_hold::NOT_SWITCHED || notice.starts_with(plan_hold::NOT_SENT)
+                });
                 if told && plan_hold::is_mode_failure(message) {
                     return;
                 }
@@ -1049,6 +1242,9 @@ impl Workspace {
             self.reload_projects();
         }
         cx.notify();
+        if let Some(reason) = blocked {
+            self.withdraw_prompt(key, Some(reason), cx);
+        }
         if let Some(reason) = refused {
             self.drop_held_command(key, reason, cx);
         }
@@ -1114,6 +1310,7 @@ impl Workspace {
         };
         // Nothing was sent yet, so there is nothing to cancel.
         self.drop_held_command(&key, plan_hold::STOPPED, cx);
+        self.withdraw_prompt(&key, None, cx);
         let running = self.open.as_ref().is_some_and(|o| o.running.is_some());
         if running && let Some(live) = self.live.get_mut(&key) {
             match &live.native {
@@ -1140,6 +1337,33 @@ impl Workspace {
             return;
         };
         if let Some(live) = self.live.get_mut(key) {
+            let offered = live
+                .mcp
+                .offer
+                .take()
+                .filter(|(request, _)| *request == permission.request_id);
+            let option_id = match (option_id, offered) {
+                (Some(id), Some((_, tool))) if id == ALWAYS_ALLOW => {
+                    if let Err(error) =
+                        self.engine
+                            .approve_tool(&live.thread_id, &live.provider, &tool)
+                    {
+                        self.notice = Some(format!("Couldn't keep the approval: {error}").into());
+                    }
+                    // Runs this call once; the agent keeps nothing of its own.
+                    live.recorder
+                        .as_ref()
+                        .and_then(|recorder| recorder.pending_permission())
+                        .and_then(|pending| {
+                            pending
+                                .options
+                                .iter()
+                                .find(|option| option.kind == PermissionKind::AllowOnce)
+                        })
+                        .map(|option| option.id.clone())
+                }
+                (option_id, _) => option_id,
+            };
             let decision = match option_id {
                 Some(id) => PermissionDecision::Selected(id),
                 None => PermissionDecision::Cancelled,
@@ -1499,15 +1723,35 @@ impl Workspace {
         cx.notify();
     }
 
-    pub(super) fn set_runtime_mode(&mut self, mode: RuntimeMode, cx: &mut Context<Self>) {
+    pub(in crate::workspace) fn set_runtime_mode(
+        &mut self,
+        mode: RuntimeMode,
+        cx: &mut Context<Self>,
+    ) {
+        // Saved first: what runs answers from the saved mode, so the selector
+        // must not show another.
+        if let Some(open) = &self.open
+            && let Err(error) = self.engine.set_chat_runtime_mode(&open.thread.id, mode)
+        {
+            self.fail("Couldn't save the chat's permissions", error);
+            cx.notify();
+            return;
+        }
         self.runtime_mode = mode;
-        self.persist_modes();
         self.push_mode_to_live();
         cx.notify();
     }
 
     pub(super) fn set_interaction_mode(&mut self, mode: InteractionMode, cx: &mut Context<Self>) {
         self.interaction_mode = mode;
+        // The reply in progress moves with the switch, see `push_mode_to_live`.
+        if let Some(open) = self.open.as_ref().filter(|open| open.running.is_some())
+            && let Err(error) = self
+                .engine
+                .record_chat_interaction(&open.thread.id, mode, true)
+        {
+            self.fail("Couldn't save the chat's mode", error);
+        }
         if mode != InteractionMode::Plan
             && let Some(key) = self.open.as_ref().and_then(|o| o.running.clone())
         {
@@ -1519,11 +1763,9 @@ impl Workspace {
     }
 
     pub(super) fn persist_modes(&mut self) {
-        let (runtime, interaction) = (self.runtime_mode, self.interaction_mode);
-        self.settings.runtime_mode = runtime;
+        let interaction = self.interaction_mode;
         self.settings.interaction_mode = interaction;
         if let Err(error) = self.engine.update_settings(|settings| {
-            settings.runtime_mode = runtime;
             settings.interaction_mode = interaction;
         }) {
             self.fail("Couldn't save the setting", error);
@@ -1538,11 +1780,22 @@ impl Workspace {
         let Some(live) = self.live.get_mut(&live_key(&open.thread.id, choice)) else {
             return;
         };
+        if live.recorder.is_some() && plan_hold::acts_unasked(live, self.runtime_mode) {
+            self.notice = Some(
+                "This reply keeps Full access until it ends or you stop it. The new mode applies \
+                 from the next message."
+                    .into(),
+            );
+        }
         let (Some(native), Some(config)) = (live.native.clone(), &live.session_config) else {
             return;
         };
-        if let Some(mode) = mode_switch(self.runtime_mode, self.interaction_mode, config)
-            && let Err(error) = request_mode(live, &native, mode)
+        if let Some(mode) = mode_switch(
+            &live.provider,
+            self.runtime_mode,
+            self.interaction_mode,
+            config,
+        ) && let Err(error) = request_mode(live, &native, mode)
         {
             self.fail("The agent couldn't switch mode now", error);
         }

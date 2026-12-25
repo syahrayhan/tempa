@@ -33,6 +33,7 @@ use tempa_core::{Thread, ThreadId};
 
 use crate::engine::{AgentChoice, Engine};
 use crate::error::{Error, Result};
+use crate::settings::RuntimeMode;
 
 /// Name of the per-project configuration file at the project root.
 pub const PROJECT_CONFIG_FILE: &str = "tempa.json";
@@ -265,6 +266,8 @@ impl Engine {
         // requests too.
         let options = ClientOptions {
             assistant_images: true,
+            asks_first: choice.provider == "opencode"
+                && self.chat_runtime_mode(thread_id) != RuntimeMode::FullAccess,
             extra_roots: thread
                 .as_ref()
                 .ok()

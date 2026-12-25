@@ -20,6 +20,7 @@ mod providers;
 mod registry;
 mod row_layout;
 mod tabs;
+mod tool_approvals;
 mod unfinished;
 mod usage_access;
 mod writing;
