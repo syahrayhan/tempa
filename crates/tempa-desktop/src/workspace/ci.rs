@@ -3,7 +3,7 @@
 //! with auto-send on, and starts threads from issues picked in the pull
 //! request panel.
 
-use tempa_engine::{CiFix, CiWatch, FeedbackBatch, PowerProfile, WatchWake};
+use tempa_engine::{Background, CiFix, CiWatch, FeedbackBatch, WatchWake};
 use tempa_git::IssueInfo;
 
 use super::*;
@@ -14,13 +14,22 @@ const CI_WATCH_SECS: u64 = 120;
 /// Rounds of the watch between two looks for pull requests that ended.
 const PR_END_ROUNDS: u32 = 5;
 
+/// The look for ended pull requests, which nobody asked for, and the watched ones
+/// wait while the background activity settings pause. Auto-fix and review sends do
+/// not: the user turned them on.
+fn sweep(unsettled: Vec<ThreadId>, paused: bool) -> Vec<ThreadId> {
+    if paused { Vec::new() } else { unsettled }
+}
+
+pub(super) type PrOfThread =
+    fn(&Engine, &ThreadId) -> tempa_engine::Result<Option<tempa_git::PullRequestInfo>>;
+
 /// The provider and model of a thread's active session.
 pub(super) type SessionHint = Option<(String, String)>;
 
 impl Workspace {
     /// Starts the background loop that watches the CI of every thread with
-    /// auto-fix on. It runs while the window lives; a round is skipped on
-    /// the battery saver profile.
+    /// auto-fix on. It runs while the window lives.
     pub(super) fn start_ci_watch(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let engine = self.engine.clone();
         cx.spawn_in(window, async move |this, cx| {
@@ -36,11 +45,9 @@ impl Workspace {
                     } else {
                         Vec::new()
                     };
-                    (
-                        this.ci_watch_candidates(),
-                        unsettled,
-                        this.watch_candidates(),
-                    )
+                    let candidates = this.ci_watch_candidates();
+                    this.ci_waiting.retain(|id| candidates.contains(id));
+                    (candidates, unsettled, this.watch_candidates())
                 }) else {
                     break;
                 };
@@ -48,6 +55,21 @@ impl Workspace {
                     continue;
                 }
                 let engine = engine.clone();
+                let Ok((background, host_power, current_pr)) = this.update(cx, |this, _| {
+                    (
+                        Background::of(&this.settings),
+                        this.host_power,
+                        this.current_pr,
+                    )
+                }) else {
+                    break;
+                };
+                let paused = !(unsettled.is_empty() && watched.is_empty())
+                    && !cx
+                        .background_spawn(async move { background.allows(host_power()) })
+                        .await;
+                let unsettled = sweep(unsettled, paused);
+                let watched = sweep(watched, paused);
                 let found = cx
                     .background_spawn(async move {
                         let mut found: Vec<(ThreadId, Found, SessionHint)> = Vec::new();
@@ -58,17 +80,25 @@ impl Workspace {
                                 found.push((thread_id, Found::Watch(wake), hint));
                             }
                         }
+                        let mut checks: Vec<(ThreadId, bool)> = Vec::new();
                         for thread_id in candidates {
                             match engine.watch_ci(&thread_id) {
                                 Ok(CiWatch::Fix(fix)) => {
                                     let hint = session_hint(&engine, &thread_id);
+                                    checks.push((thread_id.clone(), false));
                                     found.push((thread_id, Found::Fix(fix), hint));
                                     // Failing checks first; the comments wait a round.
                                     continue;
                                 }
-                                Ok(_) => {}
+                                Ok(watch) => {
+                                    checks.push((thread_id.clone(), watch == CiWatch::Running))
+                                }
                                 // Offline, `gh` signed out: try again next round.
-                                Err(error) => log::debug!("CI watch of {thread_id}: {error}"),
+                                // Nothing is watched, so nothing stays awake.
+                                Err(error) => {
+                                    log::debug!("CI watch of {thread_id}: {error}");
+                                    checks.push((thread_id.clone(), false));
+                                }
                             }
                             match engine.watch_review(&thread_id) {
                                 Ok(Some(batch)) => {
@@ -81,7 +111,7 @@ impl Workspace {
                         }
                         // In the same task as the rest: one forge CLI at a time.
                         for thread_id in unsettled {
-                            match engine.current_pr(&thread_id) {
+                            match current_pr(&engine, &thread_id) {
                                 Ok(Some(pr))
                                     if matches!(pr.state.as_str(), "MERGED" | "CLOSED") =>
                                 {
@@ -92,10 +122,18 @@ impl Workspace {
                                 Err(error) => log::debug!("PR check of {thread_id}: {error}"),
                             }
                         }
-                        found
+                        (found, checks)
                     })
                     .await;
+                let (found, checks) = found;
                 let delivered = this.update_in(cx, |this, window, cx| {
+                    for (thread_id, running) in checks {
+                        if running {
+                            this.ci_waiting.insert(thread_id);
+                        } else {
+                            this.ci_waiting.remove(&thread_id);
+                        }
+                    }
                     for (thread_id, found, hint) in found {
                         match found {
                             Found::Fix(fix) => {
@@ -123,9 +161,6 @@ impl Workspace {
     /// Idle threads with a worktree of their own; the engine skips those
     /// with auto-fix off.
     fn ci_watch_candidates(&self) -> Vec<ThreadId> {
-        if self.settings.power_profile == PowerProfile::BatterySaver {
-            return Vec::new();
-        }
         self.projects
             .iter()
             .flat_map(|entry| entry.threads.iter())
@@ -415,6 +450,71 @@ pub(super) fn session_hint(engine: &Engine, thread_id: &ThreadId) -> SessionHint
 mod tests {
     use super::super::shortcuts::tests::window_with_chats;
     use gpui_kit::TestAppContext;
+
+    #[test]
+    fn a_pause_holds_back_the_sweep_alone() {
+        let ids = vec![tempa_core::ThreadId::generate()];
+        assert!(super::sweep(ids.clone(), true).is_empty());
+        assert_eq!(super::sweep(ids.clone(), false), ids);
+    }
+
+    #[gpui_kit::test]
+    fn a_locked_screen_holds_the_loop_s_sweep_and_not_its_auto_fix(cx: &mut TestAppContext) {
+        cx.executor().allow_parking();
+        let (owner, _window, ids, _dirs) = window_with_chats(cx, &["Open", "Fixing"]);
+        cx.run_until_parked();
+        cx.update(|app| {
+            owner.update(app, |view, _| {
+                let mut thread = view.engine.store().get_thread(&ids[1]).unwrap().unwrap();
+                let dir = view.engine.workdir(&thread).unwrap();
+                thread.worktree_path = Some(dir.display().to_string());
+                view.engine.store().update_thread(&thread).unwrap();
+                view.engine.set_ci_autofix(&ids[1], true).unwrap();
+                view.reload_projects();
+                view.ci_waiting.insert(ids[1].clone());
+                view.host_power = || tempa_engine::HostPower {
+                    locked: true,
+                    ..Default::default()
+                };
+                view.current_pr = |_, _| {
+                    Ok(Some(tempa_git::PullRequestInfo {
+                        host: tempa_git::PrHost::GitHub,
+                        number: 7,
+                        url: "https://example.invalid/pr/7".into(),
+                        title: "Done".into(),
+                        state: "MERGED".into(),
+                        is_draft: false,
+                        head_branch: "work".into(),
+                        base_branch: "main".into(),
+                        head_sha: "0123".into(),
+                    }))
+                };
+            });
+        });
+        let rounds = |cx: &mut TestAppContext| {
+            for _ in 0..super::PR_END_ROUNDS {
+                cx.executor()
+                    .advance_clock(std::time::Duration::from_secs(super::CI_WATCH_SECS));
+                cx.run_until_parked();
+            }
+        };
+        let settled = |cx: &mut TestAppContext| {
+            owner.read_with(cx, |view, _| {
+                view.settings.settle_marks.contains_key(ids[1].as_str())
+            })
+        };
+
+        rounds(cx);
+        // Auto-fix looked: nothing runs there, so it waits for nothing.
+        owner.read_with(cx, |view, _| assert!(view.ci_waiting.is_empty()));
+        assert!(!settled(cx), "the sweep waits");
+
+        cx.update(|app| {
+            owner.update(app, |view, _| view.host_power = Default::default);
+        });
+        rounds(cx);
+        assert!(settled(cx), "the sweep runs again");
+    }
 
     #[gpui_kit::test]
     fn ended_pull_requests_are_looked_for_off_screen_only(cx: &mut TestAppContext) {

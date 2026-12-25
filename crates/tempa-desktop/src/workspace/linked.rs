@@ -287,11 +287,8 @@ impl Workspace {
             .into_any_element()
     }
 
-    /// Watched chats that can be woken: idle, not settled, and not on the battery saver.
+    /// Watched chats that can be woken: idle and not settled.
     pub(super) fn watch_candidates(&self) -> Vec<ThreadId> {
-        if self.settings.power_profile == PowerProfile::BatterySaver {
-            return Vec::new();
-        }
         let mut ready = Vec::new();
         for id in self.engine.watched_threads() {
             let thread = self

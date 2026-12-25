@@ -733,17 +733,6 @@ pub(super) fn quit_notice() -> &'static str {
     }
 }
 
-/// How often to fetch origin: `secs` as set, limited by the power profile.
-/// Zero means never.
-pub(super) fn effective_auto_fetch_secs(secs: u32, profile: PowerProfile) -> u64 {
-    let secs = u64::from(secs);
-    match profile {
-        PowerProfile::BatterySaver => 0,
-        PowerProfile::Balanced if secs > 0 => secs.max(60),
-        PowerProfile::Balanced | PowerProfile::Performance => secs,
-    }
-}
-
 /// Largest image sent inline to an agent.
 pub(super) const MAX_IMAGE_BYTES: u64 = 5 * 1024 * 1024;
 
@@ -1421,17 +1410,6 @@ mod tests {
         assert_eq!(pick_by_name(&choices, "son").as_deref(), Some("sonnet-5"));
         assert_eq!(pick_by_name(&choices, "opus"), None);
         assert_eq!(pick_by_name(&choices, "haiku"), None);
-    }
-
-    #[test]
-    fn power_profile_limits_auto_fetch() {
-        use PowerProfile::*;
-        assert_eq!(effective_auto_fetch_secs(30, Performance), 30);
-        assert_eq!(effective_auto_fetch_secs(30, Balanced), 60);
-        assert_eq!(effective_auto_fetch_secs(300, Balanced), 300);
-        assert_eq!(effective_auto_fetch_secs(300, BatterySaver), 0);
-        assert_eq!(effective_auto_fetch_secs(0, Balanced), 0);
-        assert_eq!(effective_auto_fetch_secs(0, Performance), 0);
     }
 
     #[test]

@@ -51,6 +51,8 @@ pub(crate) struct Inner {
     pub(crate) watches: Mutex<crate::watch::Watches>,
     /// Made on first use: helper processes must not touch the device hub.
     pub(crate) devices: OnceLock<Arc<crate::Devices>>,
+    /// Folders a cleanup removes or a step works in right now.
+    pub(crate) folders: Mutex<crate::cleanup::Folders>,
     /// Throwaway homes `agy` reads its limits in.
     pub(crate) agy: crate::provider_usage::AgyHomes,
 }
@@ -75,6 +77,8 @@ impl std::fmt::Debug for Engine {
 pub struct StorageStats {
     /// Size of the database file plus its WAL and shared-memory files.
     pub db_bytes: u64,
+    pub screenshots_bytes: u64,
+    pub logs_bytes: u64,
     /// Total size of everything under `data_dir/worktrees`.
     pub worktrees_bytes: u64,
     /// Number of worktree directories (`worktrees/<project>/<leaf>`).
@@ -178,6 +182,7 @@ impl Engine {
                 ) {
                     continue;
                 }
+                let awaiting_approval = thread.status == ThreadStatus::NeedsApproval;
                 let now = now_ms();
                 let mut latest: Option<crate::InterruptedTurn> = None;
                 for run in store.list_runs(&thread.id)? {
@@ -208,6 +213,8 @@ impl Engine {
                                 model,
                                 // When the run began, to pick the latest; set below.
                                 interrupted_at: run.started_at,
+                                recoveries: 0,
+                                awaiting_approval,
                             });
                         }
                         // Items the dead run left streaming can never complete.
@@ -240,6 +247,7 @@ impl Engine {
                 }
                 if let Some(mut turn) = latest {
                     turn.interrupted_at = now;
+                    turn.recoveries = self.count_recovery(&thread.id)?;
                     self.remember_interrupted_turn(&turn)?;
                 }
                 store.modify_thread(&thread.id, |thread| {
@@ -310,6 +318,7 @@ impl Engine {
                 builtin_mcp: Mutex::new(None),
                 watches: Mutex::default(),
                 devices: OnceLock::new(),
+                folders: Mutex::default(),
                 agy: crate::provider_usage::AgyHomes::new(data_dir.join("agy-temp")),
             }),
         }
@@ -862,6 +871,7 @@ impl Engine {
     /// Checks out `branch` in the thread's work directory and updates the
     /// thread's stored branch name.
     pub fn checkout_branch(&self, thread_id: &tempa_core::ThreadId, branch: &str) -> Result<()> {
+        let _use = self.use_thread_folder(thread_id)?;
         let dir = self.workdir_of(thread_id)?;
         tempa_git::checkout_branch(&dir, branch)?;
         self.inner.store.modify_thread(thread_id, |thread| {
@@ -878,6 +888,7 @@ impl Engine {
         name: &str,
         start_point: Option<&str>,
     ) -> Result<()> {
+        let _use = self.use_thread_folder(thread_id)?;
         let dir = self.workdir_of(thread_id)?;
         tempa_git::create_branch(&dir, name, start_point)?;
         self.inner.store.modify_thread(thread_id, |thread| {
@@ -889,6 +900,7 @@ impl Engine {
 
     /// Stages and commits all working-tree changes with `message`.
     pub fn commit_all(&self, thread_id: &tempa_core::ThreadId, message: &str) -> Result<String> {
+        let _use = self.use_thread_folder(thread_id)?;
         let dir = self.workdir_of(thread_id)?;
         refuse_protected_branch(&dir)?;
         Ok(tempa_git::commit_all(&dir, message)?)
@@ -896,6 +908,7 @@ impl Engine {
 
     /// Pushes the current branch to its remote (never force-pushes).
     pub fn push_branch(&self, thread_id: &tempa_core::ThreadId) -> Result<String> {
+        let _use = self.use_thread_folder(thread_id)?;
         let dir = self.workdir_of(thread_id)?;
         Ok(tempa_git::push_branch(&dir)?)
     }
@@ -911,6 +924,7 @@ impl Engine {
         commit: Option<&str>,
         pr: Option<&str>,
     ) -> Result<Option<String>> {
+        let _use = self.use_thread_folder(thread_id)?;
         let dir = self.workdir_of(thread_id)?;
         if tempa_git::is_protected_branch(branch) {
             return Err(Error::Invalid(format!(
@@ -970,6 +984,7 @@ impl Engine {
         body: &str,
         draft: bool,
     ) -> Result<String> {
+        let _use = self.use_thread_folder(thread_id)?;
         let dir = self.workdir_of(thread_id)?;
         let url = tempa_git::create_pr(&dir, title, body, draft)?;
         self.auto_link(thread_id, &url, title);
@@ -978,21 +993,25 @@ impl Engine {
 
     /// Stages one file in the thread's work directory.
     pub fn stage_file(&self, thread_id: &tempa_core::ThreadId, path: &str) -> Result<()> {
+        let _use = self.use_thread_folder(thread_id)?;
         Ok(tempa_git::stage_file(&self.workdir_of(thread_id)?, path)?)
     }
 
     /// Removes one file from the index, keeping its work tree content.
     pub fn unstage_file(&self, thread_id: &tempa_core::ThreadId, path: &str) -> Result<()> {
+        let _use = self.use_thread_folder(thread_id)?;
         Ok(tempa_git::unstage_file(&self.workdir_of(thread_id)?, path)?)
     }
 
     /// Throws away the work tree changes of one file. This cannot be undone.
     pub fn discard_file(&self, thread_id: &tempa_core::ThreadId, path: &str) -> Result<()> {
+        let _use = self.use_thread_folder(thread_id)?;
         Ok(tempa_git::discard_file(&self.workdir_of(thread_id)?, path)?)
     }
 
     /// Commits only what is staged and returns the new commit's SHA.
     pub fn commit_staged(&self, thread_id: &tempa_core::ThreadId, message: &str) -> Result<String> {
+        let _use = self.use_thread_folder(thread_id)?;
         let dir = self.workdir_of(thread_id)?;
         refuse_protected_branch(&dir)?;
         Ok(tempa_git::commit_staged(&dir, message)?)
@@ -1076,59 +1095,19 @@ impl Engine {
             .sum();
         let root = dir.join("worktrees");
         let dirs = worktree_dirs(&root);
+        let logs_bytes = ["tempa.log", "tempa.log.1", "crash.log"]
+            .iter()
+            .filter_map(|name| std::fs::metadata(dir.join(name)).ok())
+            .map(|m| m.len())
+            .sum();
         Ok(StorageStats {
             db_bytes,
+            screenshots_bytes: dir_size(&dir.join("screenshots")),
+            logs_bytes,
             worktrees_bytes: dirs.iter().map(|d| dir_size(d)).sum(),
             worktree_count: dirs.len(),
             data_dir: dir.clone(),
         })
-    }
-
-    /// Removes engine-owned worktrees that no live (non-archived) thread uses
-    /// and that have no uncommitted changes. A directory whose state cannot be
-    /// checked is left alone. Returns how many were removed.
-    pub fn prune_unused_worktrees(&self) -> Result<usize> {
-        let store = &self.inner.store;
-        let projects = store.list_projects()?;
-        let mut in_use = Vec::new();
-        for project in &projects {
-            for thread in store.list_threads(&project.id)? {
-                if thread.status != ThreadStatus::Archived
-                    && let Some(path) = thread.worktree_path
-                {
-                    in_use.push(canonical(Path::new(&path)));
-                }
-            }
-        }
-        let repos: Vec<_> = projects
-            .iter()
-            .filter_map(|p| tempa_git::Repo::discover(&p.root_path).ok())
-            .collect();
-        let mut removed = 0;
-        for dir in worktree_dirs(&self.inner.data_dir.join("worktrees")) {
-            if in_use.contains(&canonical(&dir)) {
-                continue;
-            }
-            let wt_dir = canonical(&dir);
-            let owner = repos.iter().find(|repo| {
-                repo.list_worktrees().is_ok_and(|list| {
-                    list.iter()
-                        .any(|w| !w.is_main && canonical(&w.path) == wt_dir)
-                })
-            });
-            let clean = tempa_git::status(&dir).is_ok_and(|c| c.is_empty());
-            match owner {
-                // Non-force removal: git itself refuses dirty or locked trees.
-                Some(repo) if clean => match repo.remove_worktree(&dir, false) {
-                    Ok(()) => removed += 1,
-                    Err(error) => log::warn!("keeping worktree {}: {error}", dir.display()),
-                },
-                // Leftover empty directory, not known to git.
-                None if dir_is_empty(&dir) && std::fs::remove_dir(&dir).is_ok() => removed += 1,
-                _ => {}
-            }
-        }
-        Ok(removed)
     }
 
     // ---- workflows ---------------------------------------------------------
@@ -1164,7 +1143,7 @@ impl Engine {
     }
 }
 
-fn canonical(path: &Path) -> PathBuf {
+pub(crate) fn canonical(path: &Path) -> PathBuf {
     path.canonicalize().unwrap_or_else(|_| path.to_path_buf())
 }
 
@@ -1179,16 +1158,12 @@ fn subdirs(dir: &Path) -> Vec<PathBuf> {
 }
 
 /// Worktree directories under `root`, laid out as `<project>/<leaf>`.
-fn worktree_dirs(root: &Path) -> Vec<PathBuf> {
+pub(crate) fn worktree_dirs(root: &Path) -> Vec<PathBuf> {
     subdirs(root).iter().flat_map(|p| subdirs(p)).collect()
 }
 
-fn dir_is_empty(dir: &Path) -> bool {
-    std::fs::read_dir(dir).is_ok_and(|mut d| d.next().is_none())
-}
-
 /// Total file size below `dir`; symlinks are counted, never followed.
-fn dir_size(dir: &Path) -> u64 {
+pub(crate) fn dir_size(dir: &Path) -> u64 {
     std::fs::read_dir(dir)
         .into_iter()
         .flatten()

@@ -245,6 +245,9 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.held_by_cleanup(&cwd, cx) {
+            return;
+        }
         let mut env = self.shell_env_for(&cwd);
         let shell = match self.open.as_ref().filter(|open| open.workdir == cwd) {
             Some(open) => match self.engine.project_defaults(&open.project.id) {
@@ -572,6 +575,7 @@ impl Workspace {
                 view.resume(current_project, providers, window, cx);
                 view.focus_surface(window, cx);
             });
+            self.sync_archived(cx);
             cx.notify();
             return;
         }
@@ -621,12 +625,24 @@ impl Workspace {
                     SettingsEvent::ProvidersChanged => this.reload_agents(),
                     SettingsEvent::OpenOnboarding => this.open_onboarding(window, cx),
                     SettingsEvent::RunWorkflow(id) => this.run_workflow(id.clone(), window, cx),
+                    SettingsEvent::CleanUpNow => {
+                        this.run_cleanup(tempa_engine::CleanupScope::Rules, cx)
+                    }
+                    SettingsEvent::RemoveUnused => {
+                        this.run_cleanup(tempa_engine::CleanupScope::Unused, cx)
+                    }
+                    SettingsEvent::ReadProcesses => this.read_processes(cx),
+                    SettingsEvent::RestoreArchived(id) => this.restore_thread(id, cx),
+                    SettingsEvent::DeleteArchived(id) => {
+                        this.delete_archived(id.clone(), window, cx)
+                    }
                 }
                 cx.notify();
             },
         );
         view.update(cx, |view, cx| view.focus_surface(window, cx));
         self.settings_view = Some((view, subscription));
+        self.sync_archived(cx);
         cx.notify();
     }
 
@@ -652,6 +668,7 @@ impl Workspace {
             self.queue.clear();
         }
         self.transcript_scroll.remeasure();
+        let fetched_every = tempa_engine::Background::of(&self.settings).git_fetch_secs;
         // The caller's copy may predate an answer given on the Usage page.
         let usage = std::mem::take(&mut self.settings.usage);
         self.settings = settings;
@@ -661,6 +678,9 @@ impl Workspace {
             review.update(cx, |review, cx| review.set_git_actions(shown, cx));
         }
         self.provider_env_changed(cx);
+        if tempa_engine::Background::of(&self.settings).git_fetch_secs != fetched_every {
+            self.start_auto_fetch(true, cx);
+        }
         if recover_changed {
             self.flush_composer_draft(cx);
             // Enabling recovery includes text already parked in other chats.
@@ -690,6 +710,12 @@ impl Workspace {
             live.quota = None;
             live.connection.forget_account_quota();
         }
+        self.set_agents(self.engine.workspace_agents());
+    }
+
+    /// Takes `agents` as the list to pick from. Unlike [`Self::reload_agents`]
+    /// it keeps what is known about accounts and limits.
+    pub(super) fn set_agents(&mut self, agents: Vec<AgentChoice>) {
         let current = self.blocked_named_scope.clone().or_else(|| {
             self.agents
                 .get(self.agent_ix)
@@ -699,7 +725,7 @@ impl Workspace {
             .agents
             .get(self.agent_ix)
             .map(|agent| agent.provider.clone());
-        self.agents = self.engine.workspace_agents();
+        self.agents = agents;
         self.composer_scopes = composer_scopes(&self.engine, &self.agents);
         self.blocked_named_scope = current.clone().filter(|scope| {
             guarded_named_scope(scope)
