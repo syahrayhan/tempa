@@ -104,15 +104,15 @@ struct Place<'a> {
     layout: &'a RowLayout,
 }
 
-/// What removing a chat's worktree does to commits that are only there.
+/// What becomes of a chat's commits that are not pushed when the chat goes.
 pub(super) struct CommitsNote {
     pub(super) text: String,
-    /// They go with it, or nobody knows: asked even with the question off.
-    pub(super) lost: bool,
+    /// They are only there, or nobody knows: asked even with the question off.
+    pub(super) only_there: bool,
 }
 
-/// What to say about the commits that removing `id`'s worktree leaves only on
-/// a local branch, or loses. Blocking: it runs git.
+/// What to say about commits of the chat `id` that are only on a local branch,
+/// or only in its worktree. Blocking: it runs git.
 pub(super) fn local_only_note(engine: &Engine, id: &ThreadId) -> Option<CommitsNote> {
     let commits = match engine.local_only_commits(id) {
         Ok(commits) => commits?,
@@ -122,11 +122,11 @@ pub(super) fn local_only_note(engine: &Engine, id: &ThreadId) -> Option<CommitsN
                 text: "Tempa could not check whether the worktree holds commits that are \
                        nowhere else."
                     .to_owned(),
-                lost: true,
+                only_there: true,
             });
         }
     };
-    let lost = matches!(commits, LocalCommits::Lost { .. });
+    let only_there = matches!(commits, LocalCommits::Lost { .. });
     let text = match commits {
         LocalCommits::OnBranch(branch) => {
             format!("Some commits are not pushed: they stay only on the local branch {branch}.")
@@ -137,12 +137,10 @@ pub(super) fn local_only_note(engine: &Engine, id: &ThreadId) -> Option<CommitsN
             } else {
                 "commits are"
             };
-            format!(
-                "{count} {commits} on no branch (at {head}) and will be lost if the worktree goes."
-            )
+            format!("{count} {commits} on no branch (at {head}), so the worktree stays on disk.")
         }
     };
-    Some(CommitsNote { text, lost })
+    Some(CommitsNote { text, only_there })
 }
 
 /// How long a turn has been going: `41s`, `12m`, `1h 5m`.
@@ -1439,7 +1437,7 @@ impl Workspace {
                 .is_ok_and(|thread| thread.is_some_and(|t| t.worktree_path.is_some()))
         });
         let decide = move |note: Option<CommitsNote>, window: &mut Window, cx: &mut App| {
-            if confirm || note.as_ref().is_some_and(|note| note.lost) {
+            if confirm || note.as_ref().is_some_and(|note| note.only_there) {
                 let note = note.map(|note| note.text);
                 Self::confirm_remove(owner, id, delete, note, window, cx);
             } else {
@@ -1472,7 +1470,7 @@ impl Workspace {
             let id = id.clone();
             let alert = if delete {
                 let mut description = "This permanently deletes the thread history. A clean \
-                    worktree is removed; a worktree with uncommitted changes stays on disk."
+                    worktree is removed; one with uncommitted or unfinished work stays on disk."
                     .to_owned();
                 if let Some(note) = &note {
                     description = format!("{description} {note}");

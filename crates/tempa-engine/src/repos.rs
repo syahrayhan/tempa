@@ -200,7 +200,7 @@ impl Engine {
             if !dir.exists() {
                 continue;
             }
-            if !tempa_git::holds_nothing_alone(&dir).is_ok_and(|safe| safe) {
+            if !tempa_git::is_removable(&dir).is_ok_and(|safe| safe) {
                 log::info!("kept worktree {} (work only it holds)", dir.display());
                 continue;
             }

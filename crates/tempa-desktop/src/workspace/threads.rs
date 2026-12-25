@@ -687,6 +687,11 @@ impl Workspace {
             cx.notify();
             return;
         }
+        // Nothing works in the folders that go, nor starts there meanwhile.
+        let hold = match delete.then(|| self.hold_worktrees_of(&thread_id, cx)) {
+            Some(None) => return,
+            hold => hold.flatten(),
+        };
         let engine = self.engine.clone();
         let target = thread_id.clone();
         let was_open = self
@@ -709,6 +714,9 @@ impl Workspace {
                     (before, note, result)
                 })
                 .await;
+            if let Some(hold) = hold {
+                hold.release(cx);
+            }
             let _ = this.update_in(cx, |this, window, cx| {
                 match result {
                     Ok(()) => {

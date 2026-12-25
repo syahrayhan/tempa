@@ -134,6 +134,27 @@ impl Workspace {
         .detach();
     }
 
+    /// Takes the worktrees that go with the chat `id`, for its removal. `None`,
+    /// with a notice, while something else has one of them.
+    pub(super) fn hold_worktrees_of(
+        &mut self,
+        id: &ThreadId,
+        cx: &mut Context<Self>,
+    ) -> Option<Hold> {
+        let thread = self.engine.store().get_thread(id).ok().flatten();
+        let dirs = thread
+            .filter(|thread| !self.engine.shares_worktree(thread).unwrap_or(false))
+            .and_then(|thread| self.engine.thread_worktrees(&thread).ok())
+            .unwrap_or_default();
+        let hold = self.hold_for_removal(&dirs, cx);
+        if hold.is_none() {
+            self.notice =
+                Some("Tempa is working in this chat's folder. Try again in a moment.".into());
+            cx.notify();
+        }
+        hold
+    }
+
     /// Takes `dirs` for a removal; `None` when a git step or another cleanup
     /// has one of them.
     pub(super) fn hold_for_removal(
@@ -311,7 +332,7 @@ mod tests {
         })
         .unwrap();
 
-        // A commit no ref holds is named as lost, not as kept by the old branch.
+        // A commit no ref holds is named, not said to be kept by the old branch.
         let lost = PathBuf::from(checked.worktree_path.clone().unwrap());
         let git = |args: &[&str]| {
             let out = std::process::Command::new("git")
@@ -328,10 +349,10 @@ mod tests {
         git(&["commit", "-qm", "on no branch", "--allow-empty"]);
         let short = git(&["rev-parse", "--short", "HEAD"]);
         let note = super::super::sidebar::local_only_note(&engine, &checked.id).unwrap();
-        assert!(note.lost);
+        assert!(note.only_there);
         assert_eq!(
             note.text,
-            format!("1 commit is on no branch (at {short}) and will be lost if the worktree goes.")
+            format!("1 commit is on no branch (at {short}), so the worktree stays on disk.")
         );
 
         // So it is asked even with "Delete confirmation" off.

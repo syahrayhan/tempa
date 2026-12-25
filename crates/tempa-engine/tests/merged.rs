@@ -93,7 +93,14 @@ fn what_exists_only_in_the_worktree_keeps_the_chat() {
     fx.engine.link_repo(&fx.project.id, &api).unwrap();
 
     type Work = fn(&Path, &Path);
-    let cases: [(&str, Work, MergedCleanup); 5] = [
+    let cases: [(&str, Work, MergedCleanup); 6] = [
+        (
+            "Locked",
+            |dir, _| {
+                git(dir, &["worktree", "lock", "."]);
+            },
+            MergedCleanup::OnlyHere,
+        ),
         (
             "Detached",
             |dir, _| {
@@ -169,6 +176,18 @@ fn what_exists_only_in_the_worktree_keeps_the_chat() {
         );
     }
 
+    // A linked one that git cannot read counts as work.
+    let broken = fx.thread("Broken", Isolation::Worktree);
+    let dirs = fx.engine.thread_worktrees(&broken).unwrap();
+    std::fs::write(dirs[1].join(".git"), "gitdir: /no/such/folder\n").unwrap();
+    assert_eq!(
+        fx.engine
+            .archive_merged_thread(&broken.id, &pr("MERGED"))
+            .unwrap(),
+        MergedCleanup::OnlyHere
+    );
+    assert!(dirs.iter().all(|dir| dir.is_dir()));
+
     // With nothing of the kind both go.
     let clean = fx.thread("Clean", Isolation::Worktree);
     let dirs = fx.engine.thread_worktrees(&clean).unwrap();
@@ -190,4 +209,20 @@ fn deleting_keeps_a_worktree_with_commits_on_no_branch() {
     commit(&dir, "nowhere else");
     fx.engine.delete_thread(&thread.id, true).unwrap();
     assert!(dir.is_dir(), "the only copy of the commit is kept");
+}
+
+#[test]
+fn deleting_removes_the_clean_worktrees_beside_one_that_stays() {
+    let fx = Fixture::new();
+    let api = fx.project_dir.parent().unwrap().join("api");
+    std::fs::create_dir_all(&api).unwrap();
+    git(&api, &["init", "-q"]);
+    commit(&api, "init");
+    fx.engine.link_repo(&fx.project.id, &api).unwrap();
+    let thread = fx.thread("Locked", Isolation::Worktree);
+    let dirs = fx.engine.thread_worktrees(&thread).unwrap();
+    git(&dirs[0], &["worktree", "lock", "."]);
+    fx.engine.delete_thread(&thread.id, true).unwrap();
+    assert!(dirs[0].is_dir());
+    assert!(!dirs[1].exists());
 }

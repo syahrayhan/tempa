@@ -12,7 +12,7 @@ use super::*;
 pub(super) fn merged_notice(number: u64, title: &str, verdict: &MergedCleanup) -> Option<String> {
     match verdict {
         MergedCleanup::Ready => Some(format!(
-            "PR #{number} merged, so \"{title}\" is archived and its worktree removed. The branch is kept."
+            "PR #{number} merged, so \"{title}\" is archived. Its worktree is removed, unless another chat uses it. The branch is kept."
         )),
         MergedCleanup::Uncommitted(1) => Some(format!(
             "PR #{number} merged, but \"{title}\" has 1 uncommitted file, so it stays."
@@ -21,7 +21,7 @@ pub(super) fn merged_notice(number: u64, title: &str, verdict: &MergedCleanup) -
             "PR #{number} merged, but \"{title}\" has {n} uncommitted files, so it stays."
         )),
         MergedCleanup::OnlyHere => Some(format!(
-            "PR #{number} merged, but the worktree of \"{title}\" may hold work that is nowhere else, so it stays."
+            "PR #{number} merged, but the worktree of \"{title}\" is locked or may hold work that is nowhere else, so it stays."
         )),
         MergedCleanup::Busy => Some("Stop the agent before archiving this chat.".into()),
         MergedCleanup::NotMerged | MergedCleanup::NoWorktree => None,
@@ -48,7 +48,7 @@ pub(super) fn merged_archive_button(
         ),
         MergedCleanup::OnlyHere => (
             "PR merged",
-            "This worktree may hold work that is nowhere else, such as commits on no branch, an unfinished rebase or another repository. Move it out first.".to_owned(),
+            "This worktree is locked or may hold work that is nowhere else, such as commits on no branch, an unfinished rebase or another repository. Move it out first.".to_owned(),
             false,
         ),
         MergedCleanup::Busy => ("PR merged", "The agent is still working.".to_owned(), false),
@@ -92,20 +92,9 @@ impl Workspace {
         if !self.archiving_merged.insert(thread_id.clone()) {
             return;
         }
-        let dirs = self
-            .engine
-            .store()
-            .get_thread(&thread_id)
-            .ok()
-            .flatten()
-            .and_then(|thread| self.engine.thread_worktrees(&thread).ok())
-            .unwrap_or_default();
         // No agent, terminal or git step may start there meanwhile.
-        let Some(hold) = self.hold_for_removal(&dirs, cx) else {
+        let Some(hold) = self.hold_worktrees_of(&thread_id, cx) else {
             self.archiving_merged.remove(&thread_id);
-            self.notice =
-                Some("Tempa is working in this chat's folder. Try again in a moment.".into());
-            cx.notify();
             return;
         };
         let title = self
@@ -182,10 +171,14 @@ mod tests {
         let project = engine
             .create_demo_project(&code.path().join("demo"))
             .unwrap();
-        let chat = engine
-            .create_thread(&project.id, "Merged", Isolation::Worktree)
-            .unwrap();
+        let chat = |title| {
+            engine
+                .create_thread(&project.id, title, Isolation::Worktree)
+                .unwrap()
+        };
+        let (gone, chat) = (chat("Deleted"), chat("Merged"));
         let folder = PathBuf::from(chat.worktree_path.clone().unwrap());
+        let deleted = PathBuf::from(gone.worktree_path.clone().unwrap());
         let pr = PullRequestInfo {
             host: tempa_git::PrHost::GitHub,
             number: 7,
@@ -202,7 +195,7 @@ mod tests {
             super::super::init(app);
         });
         let mut owner = None;
-        cx.open_window(gpui_kit::size(px(1200.), px(780.)), |window, app| {
+        let window = cx.open_window(gpui_kit::size(px(1200.), px(780.)), |window, app| {
             let entity =
                 app.new(|cx| Workspace::new(engine.clone(), data.path().into(), window, cx));
             owner = Some(entity.clone());
@@ -236,5 +229,29 @@ mod tests {
             assert!(owner.git_busy.read(cx).is_empty());
             assert!(owner.notice.as_ref().unwrap().contains("is archived"));
         });
+
+        // Nor does a delete take a folder a script runs in.
+        let script = engine.use_folder(&deleted).unwrap();
+        let delete = |cx: &mut gpui_kit::TestAppContext| {
+            cx.update_window(window.into(), |_, window, app| {
+                owner.update(app, |owner, cx| {
+                    owner.notice = None;
+                    owner.remove_thread(gone.id.clone(), true, window, cx)
+                });
+            })
+            .unwrap();
+        };
+        delete(cx);
+        owner.update(cx, |owner, _| {
+            assert!(owner.notice.as_ref().unwrap().contains("Try again"));
+        });
+        cx.run_until_parked();
+        assert!(deleted.is_dir() && engine.store().get_thread(&gone.id).unwrap().is_some());
+        drop(script);
+        delete(cx);
+        assert!(engine.being_removed(&deleted));
+        cx.run_until_parked();
+        assert!(!deleted.exists() && !engine.being_removed(&deleted));
+        assert!(engine.store().get_thread(&gone.id).unwrap().is_none());
     }
 }

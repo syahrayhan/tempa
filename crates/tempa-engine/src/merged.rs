@@ -21,8 +21,8 @@ pub enum MergedCleanup {
     /// repositories, are uncommitted, so it stays.
     Uncommitted(usize),
     /// Nothing is uncommitted, but one of them has commits on no branch, an
-    /// unfinished rebase, another repository inside it or the like, or could
-    /// not be looked through.
+    /// unfinished rebase, another repository inside it or the like, is locked
+    /// or could not be looked through.
     OnlyHere,
     /// Safe to archive the chat and remove its worktree.
     Ready,
@@ -57,15 +57,16 @@ impl Engine {
             return Ok(MergedCleanup::Busy);
         }
         let dirs = self.thread_worktrees(&thread)?;
-        let mut uncommitted = 0;
-        for dir in &dirs {
-            uncommitted += tempa_git::status(dir)?.len();
-        }
+        let uncommitted: usize = dirs
+            .iter()
+            // What git cannot read is not removable either.
+            .filter_map(|dir| Some(tempa_git::status(dir).ok()?.len()))
+            .sum();
         Ok(if uncommitted > 0 {
             MergedCleanup::Uncommitted(uncommitted)
         } else if dirs
             .iter()
-            .all(|dir| tempa_git::holds_nothing_alone(dir).is_ok_and(|safe| safe))
+            .all(|dir| tempa_git::is_removable(dir).is_ok_and(|safe| safe))
         {
             MergedCleanup::Ready
         } else {
