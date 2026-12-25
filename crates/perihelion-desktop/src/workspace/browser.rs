@@ -28,10 +28,14 @@ impl Workspace {
         }
         let view = cx.new(|cx| BrowserView::new(window, cx));
         view.update(cx, |view, cx| view.apply_settings(&self.settings, cx));
+        #[cfg(target_os = "macos")]
+        view.update(cx, |view, _| {
+            view.set_recording_folder(self.data_dir.join("screenshots"))
+        });
         let subscription = cx.subscribe_in(
             &view,
             window,
-            |this, _, event: &BrowserEvent, window, cx| {
+            |this, view, event: &BrowserEvent, window, cx| {
                 match event {
                     BrowserEvent::Close => this.close_surface(Surface::Browser, window, cx),
                     BrowserEvent::Navigated(url) => {
@@ -86,6 +90,12 @@ impl Workspace {
                                 cx,
                             );
                         }
+                    }
+                    #[cfg(target_os = "macos")]
+                    BrowserEvent::RecordingStarted => this.recording_started(view.entity_id()),
+                    #[cfg(target_os = "macos")]
+                    BrowserEvent::Recorded(written) => {
+                        this.recording_ended(view.entity_id(), written, cx);
                     }
                     BrowserEvent::Home => {
                         let dir = this.terminal_dir();

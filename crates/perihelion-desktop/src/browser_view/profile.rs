@@ -79,6 +79,8 @@ impl BrowserView {
     fn use_profile(&mut self, id: String, cx: &mut Context<Self>) {
         self.reset_element_pick(cx);
         self.pause_visual_review();
+        #[cfg(target_os = "macos")]
+        self.stop_recording(cx);
         self.profiles.current = id;
         #[cfg(target_os = "macos")]
         {

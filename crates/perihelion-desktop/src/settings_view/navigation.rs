@@ -317,7 +317,7 @@ impl Group {
             Self::Browser => (
                 SettingsTab::Browser,
                 "Browsing",
-                "browser pane profiles cookies logins import chrome safari firefox incognito agent floating preview viewport device phone tablet preset page zoom appearance color scheme light dark system search engine address bar open links default browser in-app external",
+                "browser pane profiles cookies logins import chrome safari firefox incognito recording video keys mouse agent floating preview viewport device phone tablet preset page zoom appearance color scheme light dark system search engine address bar open links default browser in-app external",
             ),
             Self::Devices => (
                 SettingsTab::Devices,
@@ -515,6 +515,9 @@ impl Group {
                 "Default browser zoom",
                 "Default browser appearance",
                 "Search engine",
+                "Browser recording frame rate",
+                "Show key presses in recordings",
+                "Show mouse presses in recordings",
             ],
             Self::Providers => &["Status", "Display name", "Accent color", "Usage access"],
             Self::AgentUpdates => &["Update all providers", "Automatically update provider CLIs"],
@@ -866,6 +869,9 @@ impl Group {
                 browser_zoom => "Default browser zoom",
                 browser_appearance => "Default browser appearance",
                 browser_search_engine => "Search engine",
+                browser_recording_frame_rate => "Browser recording frame rate",
+                browser_recording_show_keys => "Show key presses in recordings",
+                browser_recording_show_mouse => "Show mouse presses in recordings",
             },
             Self::Activity => restore! {
                 power_profile => "Background activity",

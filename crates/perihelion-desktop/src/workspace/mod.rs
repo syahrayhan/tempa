@@ -492,6 +492,9 @@ pub struct Workspace {
     devices: devices::DeviceTabs,
     /// The browser tabs agents drive.
     agent_browsers: agent_browser::AgentBrowsers,
+    /// The thread each recording browser pane was started in.
+    #[cfg(target_os = "macos")]
+    recording_threads: std::collections::HashMap<gpui_kit::EntityId, ThreadId>,
     visuals: visuals::Visuals,
     /// The browser pane beside the chat, created when first opened.
     browser: Option<(Entity<BrowserView>, Subscription)>,
@@ -774,6 +777,8 @@ mod background_activity;
 pub(crate) use background_activity::background_work;
 mod board;
 mod browser;
+#[cfg(target_os = "macos")]
+mod browser_recording;
 mod checks;
 mod ci;
 mod clone_jobs;
@@ -1213,6 +1218,8 @@ impl Workspace {
             pull_requests: Vec::new(),
             devices: Default::default(),
             agent_browsers: Default::default(),
+            #[cfg(target_os = "macos")]
+            recording_threads: Default::default(),
             visuals: Default::default(),
             browser: None,
             right: right_panel::RightPanel::new(cx),

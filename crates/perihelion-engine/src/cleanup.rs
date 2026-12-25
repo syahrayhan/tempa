@@ -368,7 +368,8 @@ impl Engine {
         if let Some(days) = settings.cleanup.artifacts_after_days {
             let held = self.held_captures(in_use)?;
             let captures = old_files(&data.join("screenshots"), days, now, |name| {
-                name.ends_with(".png") && !held.iter().any(|text| text.contains(name))
+                (name.ends_with(".png") || name.ends_with(".mp4"))
+                    && !held.iter().any(|text| text.contains(name))
             });
             files.extend(captures.into_iter().map(|file| (file, days)));
         }

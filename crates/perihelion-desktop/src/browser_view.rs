@@ -26,7 +26,11 @@ pub(crate) mod keys;
 #[cfg(target_os = "macos")]
 mod native_js;
 mod profile;
+#[cfg(target_os = "macos")]
+mod record;
 pub(crate) mod size_fields;
+#[cfg(target_os = "macos")]
+mod video;
 mod viewport;
 #[cfg(target_os = "macos")]
 pub(crate) mod visual_page;
@@ -133,6 +137,11 @@ pub enum BrowserEvent {
         png: Vec<u8>,
         text: String,
     },
+    #[cfg(target_os = "macos")]
+    RecordingStarted,
+    /// The recording's file, or why there is none.
+    #[cfg(target_os = "macos")]
+    Recorded(Result<PathBuf, String>),
     /// Go back to the worktree's own app.
     Home,
     /// The user took or released an agent's tab.
@@ -236,6 +245,10 @@ pub struct BrowserView {
     annotating: Option<annotate::Annotating>,
     #[cfg(target_os = "macos")]
     annotation_task: Task<()>,
+    #[cfg(target_os = "macos")]
+    record_options: record::Options,
+    #[cfg(target_os = "macos")]
+    recording: Option<record::Recording>,
     /// The pane's own focus, so its shortcuts work after a toolbar click.
     focus_handle: FocusHandle,
     #[cfg(target_os = "macos")]
@@ -322,6 +335,10 @@ impl BrowserView {
             annotating: None,
             #[cfg(target_os = "macos")]
             annotation_task: Task::ready(()),
+            #[cfg(target_os = "macos")]
+            record_options: record::Options::default(),
+            #[cfg(target_os = "macos")]
+            recording: None,
             focus_handle: cx.focus_handle(),
             #[cfg(target_os = "macos")]
             find: None,
@@ -393,6 +410,8 @@ impl BrowserView {
     /// the default changes.
     pub fn apply_settings(&mut self, settings: &AppSettings, cx: &mut Context<Self>) {
         self.follow_profiles(settings, cx);
+        #[cfg(target_os = "macos")]
+        self.follow_recording_settings(settings);
         if self.default_zoom != settings.browser_zoom {
             self.default_zoom = settings.browser_zoom;
             self.set_zoom(settings.browser_zoom, cx);
@@ -513,6 +532,8 @@ impl BrowserView {
             PageMessage::Started => {
                 self.reset_element_pick(cx);
                 self.pause_visual_review();
+                #[cfg(target_os = "macos")]
+                self.recording_page_left();
                 self.loading = true;
                 self.errors.clear();
             }
@@ -520,6 +541,8 @@ impl BrowserView {
                 self.loading = false;
                 #[cfg(target_os = "macos")]
                 self.find_in_page("start", cx);
+                #[cfg(target_os = "macos")]
+                self.recording_page_loaded(cx);
                 if !url.is_empty()
                     && url != "about:blank"
                     && !self
@@ -701,6 +724,16 @@ impl BrowserView {
         None
     }
 
+    #[cfg(target_os = "macos")]
+    fn toolbar_record_button(&self, cx: &mut Context<Self>) -> Option<Button> {
+        Some(self.record_button(cx))
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    fn toolbar_record_button(&self, _: &mut Context<Self>) -> Option<Button> {
+        None
+    }
+
     fn render_toolbar(&self, cx: &mut Context<Self>) -> AnyElement {
         let has_page = self.phase == Phase::Showing && self.url.is_some();
         let embedded = cfg!(target_os = "macos");
@@ -784,6 +817,7 @@ impl BrowserView {
                 )
                 .children(self.annotate_button(cx))
             })
+            .children(self.toolbar_record_button(cx))
             .child(
                 Button::new("browser-home")
                     .ghost()

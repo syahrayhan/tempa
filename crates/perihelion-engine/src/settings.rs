@@ -685,6 +685,12 @@ pub struct AppSettings {
     pub browser_profiles: Vec<crate::BrowserProfile>,
     /// The profile new pages open in.
     pub browser_default_profile: String,
+    /// Most frames a second a browser recording takes: 30 or 60.
+    pub browser_recording_frame_rate: u16,
+    /// Draw pressed keys into new recordings.
+    pub browser_recording_show_keys: bool,
+    /// Draw mouse presses into new recordings.
+    pub browser_recording_show_mouse: bool,
     /// Whether agents may drive Perihelion's browser; a project can override it.
     pub agent_browser_access: bool,
     /// Float a browser an agent opens, and the panel's browser as it closes.
@@ -910,6 +916,9 @@ impl Default for AppSettings {
             browser_viewport: Default::default(),
             browser_profiles: Vec::new(),
             browser_default_profile: crate::DEFAULT_PROFILE.into(),
+            browser_recording_frame_rate: 30,
+            browser_recording_show_keys: false,
+            browser_recording_show_mouse: false,
             agent_browser_access: true,
             browser_auto_float: true,
             keybindings: BTreeMap::new(),

@@ -707,12 +707,20 @@ impl Workspace {
         view.update(cx, |view, cx| {
             view.for_agent();
             view.apply_settings(&self.settings, cx);
+            #[cfg(target_os = "macos")]
+            view.set_recording_folder(self.data_dir.join("screenshots"));
         });
         let subscription = cx.subscribe_in(
             &view,
             window,
-            |this, _, event: &BrowserEvent, window, cx| {
+            |this, view, event: &BrowserEvent, window, cx| {
                 match event {
+                    #[cfg(target_os = "macos")]
+                    BrowserEvent::RecordingStarted => this.recording_started(view.entity_id()),
+                    #[cfg(target_os = "macos")]
+                    BrowserEvent::Recorded(written) => {
+                        this.recording_ended(view.entity_id(), written, cx);
+                    }
                     BrowserEvent::SendToChat(text) => this.append_to_composer(text, window, cx),
                     BrowserEvent::Refused(reason) => this.notice = Some(reason.clone().into()),
                     _ => {}
