@@ -109,10 +109,10 @@ impl Engine {
         for file in new.iter().flat_map(|draft| &draft.files) {
             let Some(copy) = &file.copy else { continue };
             kept.insert(copy);
-            if file.path.is_file() {
-                if let Err(error) = keep(&file.path, &dir.join(copy)) {
-                    copied = Err(Error::io(format!("copying {}", file.path.display()), error));
-                }
+            if file.path.is_file()
+                && let Err(error) = keep(&file.path, &dir.join(copy))
+            {
+                copied = Err(Error::io(format!("copying {}", file.path.display()), error));
             }
         }
         // Sent, emptied or removed: what nothing names any more goes.
