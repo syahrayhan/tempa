@@ -62,8 +62,8 @@ impl Engine {
         }
     }
 
-    /// Counts an automatic install that ran to an end, well or not. `false`
-    /// when it could not be written, so that nothing is tried again and again.
+    /// Counts an automatic install as it starts. `false` when that could not be
+    /// written, so that the caller does not try again and again.
     pub fn auto_update_attempted(&self, provider: &str, now_ms: i64) -> bool {
         let mut releases = self.releases();
         let Some(waiting) = releases.get_mut(provider) else {

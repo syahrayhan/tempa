@@ -442,6 +442,11 @@ impl Updates {
         agent.cancel.cancel();
         if agent.run == Run::Queued {
             agent.run = Run::Idle;
+            // Called off by the user: it must not queue itself again at once.
+            if self.queue.contains(&(vendor, true)) {
+                self.engine
+                    .auto_update_attempted(provider_id(vendor), now_ms());
+            }
             self.queue.retain(|(v, _)| *v != vendor);
         }
         cx.notify();
@@ -459,8 +464,16 @@ impl Updates {
             loop {
                 let next = this.update(cx, |this, _| {
                     while let Some((vendor, auto)) = this.queue.pop_front() {
-                        // An agent may have started work while this one waited.
-                        let dropped = auto && !this.may_update_by_itself();
+                        // While this one waited an agent may have started work,
+                        // or its program been overridden. An automatic run
+                        // counts as it starts, so that a cancelled one waits a
+                        // day too, and one that cannot be counted never runs.
+                        let dropped = !Self::eligible(&this.engine, vendor)
+                            || (auto
+                                && !(this.may_update_by_itself()
+                                    && this
+                                        .engine
+                                        .auto_update_attempted(provider_id(vendor), now_ms())));
                         let Some(agent) = this.agents.get_mut(&vendor) else {
                             continue;
                         };
@@ -469,12 +482,12 @@ impl Updates {
                             agent.run = Run::Idle;
                             continue;
                         };
-                        return Some((vendor, auto, command, agent.cancel.clone()));
+                        return Some((vendor, command, agent.cancel.clone()));
                     }
                     this.worker = None;
                     None
                 });
-                let Ok(Some((vendor, auto, command, cancel))) = next else {
+                let Ok(Some((vendor, command, cancel))) = next else {
                     break;
                 };
                 let Ok(tools) = this.update(cx, |this, cx| {
@@ -499,10 +512,6 @@ impl Updates {
                 let inspect = tools.inspect.clone();
                 let after = cx.background_spawn(async move { inspect(vendor) }).await;
                 let finished = this.update(cx, |this, cx| {
-                    if auto && !cancel.cancelled() {
-                        this.engine
-                            .auto_update_attempted(provider_id(vendor), now_ms());
-                    }
                     this.finish(vendor, result, after, cancel.cancelled(), cx);
                 });
                 if finished.is_err() {
@@ -684,7 +693,21 @@ pub(crate) mod tests {
         updates.update(cx, |this, cx| this.update_by_itself(day - 1, cx));
         cx.run_until_parked();
         assert!(ran.lock().expect("ran").is_empty(), "too young");
+        updates.update(cx, |this, cx| {
+            this.update_by_itself(day, cx);
+            this.cancel(Vendor::Codex, cx);
+        });
+        cx.run_until_parked();
+        assert!(
+            ran.lock().expect("ran").is_empty(),
+            "cancelled while queued"
+        );
         updates.update(cx, |this, cx| this.update_by_itself(day, cx));
+        cx.run_until_parked();
+        assert!(ran.lock().expect("ran").is_empty(), "not again at once");
+        // Counted by the real clock, so a day from now is past it.
+        let later = now_ms() + day + 1;
+        updates.update(cx, |this, cx| this.update_by_itself(later, cx));
         cx.run_until_parked();
         assert_eq!(ran.lock().expect("ran").len(), 1);
     }
