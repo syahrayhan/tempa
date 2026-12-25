@@ -106,7 +106,7 @@ impl Group {
             Self::Type => (
                 SettingsTab::Appearance,
                 "Typography",
-                "interface prompt terminal font family size monospace mono code text word wrap chat column width pixels",
+                "interface prompt terminal font family size monospace mono code text word wrap chat column width pixels composer context branch worktree",
             ),
             Self::Background => (
                 SettingsTab::Appearance,
@@ -380,6 +380,7 @@ impl Group {
                 "Interface font size (px)",
                 "Monospace font size (px)",
                 "Chat column width (px)",
+                "Composer context",
             ],
             Self::Background => &["Background image"],
             Self::Composer => &[
@@ -652,6 +653,7 @@ impl Group {
                 font_size => "Interface font size",
                 mono_font_size => "Monospace font size",
                 chat_width => "Chat width",
+                composer_context => "Composer context",
             },
             Self::Composer => restore! {
                 send_shortcut => "Send shortcut",
