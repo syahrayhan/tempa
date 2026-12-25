@@ -9,6 +9,7 @@ use std::ffi::{OsStr, OsString};
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -250,6 +251,161 @@ fn kill_group(pgid: u32) {
         .status();
 }
 
+/// How long an installer gets to undo its work before it is killed.
+const UNDO_GRACE: Duration = Duration::from_secs(10);
+/// The same when the app quits, which cannot wait long.
+const QUIT_GRACE: Duration = Duration::from_secs(2);
+
+/// Stops a [`run_cancellable`] command and everything it started: asked
+/// first, killed after a grace period.
+#[derive(Debug, Default)]
+pub struct Cancel {
+    stop: AtomicBool,
+    running: AtomicU32,
+}
+
+impl Cancel {
+    /// Returns at once; the thread running the command ends it.
+    pub fn cancel(&self) {
+        self.stop.store(true, Ordering::SeqCst);
+    }
+
+    /// [`Self::cancel`], and ends the command before returning: for app quit,
+    /// which leaves that thread no time.
+    pub fn cancel_now(&self) {
+        self.cancel();
+        let pid = self.running.load(Ordering::SeqCst);
+        if pid != 0 {
+            end_tree(pid, QUIT_GRACE);
+        }
+    }
+
+    pub fn cancelled(&self) -> bool {
+        self.stop.load(Ordering::SeqCst)
+    }
+}
+
+/// Ends `pid`, a child of this process that was not collected yet, with all it
+/// started: Homebrew, for one, gives its commands process groups of their own.
+fn end_tree(pid: u32, grace: Duration) {
+    #[cfg(unix)]
+    {
+        let _ = crate::processes::stop_child(pid, grace);
+        // What had already left the tree but not the group.
+        kill_group(pid);
+    }
+    #[cfg(not(unix))]
+    let _ = (pid, grace);
+}
+
+/// How much output a long command keeps.
+const OUTPUT_TAIL: usize = 10_000;
+
+fn trim_to_tail(buf: &Mutex<Vec<u8>>) {
+    let mut buf = buf.lock().unwrap_or_else(PoisonError::into_inner);
+    let excess = buf.len().saturating_sub(OUTPUT_TAIL);
+    buf.drain(..excess);
+}
+
+/// `line` without control characters and terminal colour codes.
+fn plain(line: &str) -> impl Iterator<Item = char> {
+    let mut escape = false;
+    line.chars().filter(move |&c| {
+        if escape {
+            // `ESC [ … letter`; a shorter sequence loses only its `ESC`.
+            escape = c == '[' || !c.is_ascii_alphabetic();
+            return false;
+        }
+        escape = c == '\x1b';
+        !c.is_control()
+    })
+}
+
+/// The last printed line of `buf`, as [`plain`] text.
+fn last_line(buf: &Mutex<Vec<u8>>) -> Option<String> {
+    let buf = buf.lock().unwrap_or_else(PoisonError::into_inner);
+    String::from_utf8_lossy(&buf)
+        .split(['\n', '\r'])
+        .map(|line| plain(line).take(200).collect::<String>())
+        .rfind(|line| !line.trim().is_empty())
+}
+
+/// [`run_with_timeout`] for a command the user can watch and stop: `progress`
+/// gets the latest line of output, and only the last part of it is kept.
+pub(crate) fn run_cancellable(
+    cmd: &mut Command,
+    timeout: Duration,
+    cancel: &Cancel,
+    progress: &dyn Fn(String),
+) -> io::Result<Output> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        cmd.process_group(0);
+    }
+    if cancel.cancelled() {
+        return Err(io::ErrorKind::Interrupted.into());
+    }
+    let mut child = cmd.stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()?;
+    cancel.running.store(child.id(), Ordering::SeqCst);
+    let stdout = child.stdout.take().map(drain);
+    let stderr = child.stderr.take().map(drain);
+    let deadline = Instant::now() + timeout;
+    let mut shown = String::new();
+    let outcome = loop {
+        if let Some(status) = child.try_wait()? {
+            break Ok(status);
+        }
+        let stopped = cancel.cancelled();
+        if stopped || Instant::now() >= deadline {
+            end_tree(child.id(), UNDO_GRACE);
+            let _ = child.kill();
+            let _ = child.wait();
+            break Err(stopped);
+        }
+        for capture in [&stderr, &stdout].into_iter().flatten() {
+            trim_to_tail(&capture.buf);
+        }
+        if let Some(line) = [&stdout, &stderr]
+            .into_iter()
+            .flatten()
+            .find_map(|capture| last_line(&capture.buf))
+            && line != shown
+        {
+            shown.clone_from(&line);
+            progress(line);
+        }
+        thread::sleep(Duration::from_millis(50));
+    };
+    // The child is reaped: its id may be reused from here on.
+    cancel.running.store(0, Ordering::SeqCst);
+    // A killed child is reported as stopped, not as a failed command.
+    if cancel.cancelled() {
+        return Err(io::ErrorKind::Interrupted.into());
+    }
+    let status = match outcome {
+        Ok(status) => status,
+        Err(true) => return Err(io::ErrorKind::Interrupted.into()),
+        Err(false) => {
+            // What it said before the time was up goes with the error.
+            let grace = Instant::now() + PIPE_GRACE;
+            let said = [stdout, stderr]
+                .into_iter()
+                .flatten()
+                .map(|capture| String::from_utf8_lossy(&capture.collect(grace)).into_owned())
+                .collect::<String>();
+            return Err(io::Error::new(io::ErrorKind::TimedOut, said.trim()));
+        }
+    };
+    let grace = Instant::now() + PIPE_GRACE;
+    let collect = |capture: Option<Capture>| capture.map(|c| c.collect(grace)).unwrap_or_default();
+    Ok(Output {
+        status,
+        stdout: collect(stdout),
+        stderr: collect(stderr),
+    })
+}
+
 /// Run `cmd` to completion, capturing stdout and stderr. The child is killed
 /// and reaped after `timeout`, and the call then fails with
 /// [`io::ErrorKind::TimedOut`].
@@ -468,6 +624,102 @@ mod tests {
             assert!(Instant::now() < deadline, "background child survived");
             thread::sleep(Duration::from_millis(20));
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_cancelled_command_dies_with_what_it_started_and_reports_progress() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let marker = dir.path().join("survivor");
+        let script = format!(
+            "echo downloading; (sleep 1; touch '{}') & sleep 30",
+            marker.display()
+        );
+        let cancel = Arc::new(Cancel::default());
+        let seen = Mutex::new(Vec::new());
+        let stop = Arc::clone(&cancel);
+        let error = run_cancellable(
+            Command::new("sh").args(["-c", &script]),
+            Duration::from_secs(20),
+            &cancel,
+            &|line| {
+                seen.lock().expect("lines").push(line);
+                stop.cancel();
+            },
+        )
+        .expect_err("cancelled");
+        assert_eq!(error.kind(), io::ErrorKind::Interrupted);
+        assert_eq!(*seen.lock().expect("lines"), ["downloading"]);
+        thread::sleep(Duration::from_millis(1500));
+        assert!(!marker.exists(), "grandchild outlived the cancel");
+        // A cancelled handle starts nothing.
+        let again = run_cancellable(
+            Command::new("sh").args(["-c", "exit 0"]),
+            Duration::from_secs(5),
+            &cancel,
+            &|_| {},
+        );
+        assert!(again.is_err());
+    }
+
+    /// Homebrew starts its commands in process groups of their own.
+    #[cfg(unix)]
+    #[test]
+    fn a_cancelled_command_takes_what_left_its_group() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let marker = dir.path().join("survivor");
+        let script = format!(
+            "perl -e 'setpgrp(0, 0); sleep 2; open F, \">\", $ARGV[0]' '{}' & \
+             sleep 0.5; echo downloading; sleep 30",
+            marker.display()
+        );
+        let cancel = Cancel::default();
+        run_cancellable(
+            Command::new("sh").args(["-c", &script]),
+            Duration::from_secs(20),
+            &cancel,
+            &|_| cancel.cancel(),
+        )
+        .expect_err("cancelled");
+        thread::sleep(Duration::from_millis(2500));
+        assert!(!marker.exists(), "it outlived the cancel");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_stopped_command_is_asked_before_it_is_killed() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let marker = dir.path().join("rolled-back");
+        let script = format!(
+            "trap \"echo done >'{}'; exit 1\" TERM; echo downloading; \
+             while :; do sleep 0.1; done",
+            marker.display()
+        );
+        let cancel = Cancel::default();
+        run_cancellable(
+            Command::new("sh").args(["-c", &script]),
+            Duration::from_secs(20),
+            &cancel,
+            &|_| cancel.cancel(),
+        )
+        .expect_err("cancelled");
+        assert!(marker.exists(), "it had no chance to roll back");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn output_is_plain_and_kept_when_the_time_is_up() {
+        let seen = Mutex::new(Vec::new());
+        let error = run_cancellable(
+            Command::new("sh").args(["-c", "printf '\\033[32mfetched\\033[0m\\n'; sleep 30"]),
+            Duration::from_secs(1),
+            &Cancel::default(),
+            &|line| seen.lock().expect("lines").push(line),
+        )
+        .expect_err("time is up");
+        assert_eq!(error.kind(), io::ErrorKind::TimedOut);
+        assert_eq!(*seen.lock().expect("lines"), ["fetched"]);
+        assert!(error.to_string().contains("fetched"), "{error}");
     }
 
     #[test]

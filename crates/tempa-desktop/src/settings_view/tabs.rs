@@ -438,9 +438,11 @@ impl SettingsView {
             )
             .into_any_element();
 
+        let updates = self.section(&look, Group::AppUpdates, self.app_update_rows(&look, cx));
         let legal = self.license_rows(&look, cx);
         vec![
             (Group::About, about),
+            updates,
             self.section(&look, Group::Licenses, legal),
         ]
     }

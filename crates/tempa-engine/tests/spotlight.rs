@@ -66,7 +66,7 @@ fn archiving_the_spotlit_chat_ends_its_spotlight() {
     std::fs::write(dir.join("shown.txt"), "x\n").unwrap();
     fx.engine.start_spotlight(&a.id).unwrap();
     assert!(fx.project_dir.join("shown.txt").exists());
-    fx.engine.archive_thread(&a.id, true).unwrap();
+    fx.engine.archive_thread(&a.id, false).unwrap();
     assert!(!fx.project_dir.join("shown.txt").exists());
     assert_eq!(fx.engine.spotlight(&fx.project.id).unwrap(), None);
 }

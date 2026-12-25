@@ -25,12 +25,23 @@ impl Workspace {
     }
 
     /// A chat waiting for an approval or an answer counts: its turn is open.
-    fn has_active_work(&self) -> bool {
+    fn chats_at_work(&self) -> bool {
         !self.preparing.is_empty()
             || self.live.values().any(|live| live.recorder.is_some())
             || self.side_chats.values().any(side_chat::SideChat::busy)
-            || !self.ship_waiting.is_empty()
-            || !self.ci_waiting.is_empty()
+    }
+
+    /// An agent runs for this window, or a chat's check does.
+    pub(super) fn agents_at_work(&self) -> bool {
+        self.chats_at_work()
+            || self
+                .checks
+                .values()
+                .any(|check| matches!(check, checks::CheckView::Running))
+    }
+
+    fn has_active_work(&self) -> bool {
+        self.chats_at_work() || !self.ship_waiting.is_empty() || !self.ci_waiting.is_empty()
     }
 }
 

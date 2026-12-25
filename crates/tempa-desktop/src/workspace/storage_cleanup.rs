@@ -11,12 +11,21 @@ const EVERY: Duration = Duration::from_secs(60 * 60);
 const FIRST_AFTER: Duration = Duration::from_secs(60);
 
 /// Folders held for one removal, for git steps and for agents and terminals.
-struct Hold {
+pub(super) struct Hold {
     in_use: Vec<PathBuf>,
     /// The app's set, so that a window that closes meanwhile frees them too.
     busy: GitBusy,
-    taken: Vec<PathBuf>,
+    pub(super) taken: Vec<PathBuf>,
     claim: RemovalClaim,
+}
+
+impl Hold {
+    pub(super) fn release<C: gpui_kit::AppContext>(self, cx: &mut C) {
+        drop(self.claim);
+        for dir in &self.taken {
+            release_git(&self.busy, dir, cx);
+        }
+    }
 }
 
 impl Workspace {
@@ -125,9 +134,63 @@ impl Workspace {
         .detach();
     }
 
+    /// Takes the worktrees that go with the chat `id`, for its removal. `None`,
+    /// with a notice, while something else has one of them.
+    pub(super) fn hold_worktrees_of(
+        &mut self,
+        id: &ThreadId,
+        cx: &mut Context<Self>,
+    ) -> Option<Hold> {
+        let dirs = match self.worktrees_that_go(id) {
+            Ok(dirs) => dirs,
+            Err(error) => {
+                self.fail("Couldn't read the chat's folders", error);
+                cx.notify();
+                return None;
+            }
+        };
+        // It would lose the files under it, or put new ones back.
+        let runs = self.terminals.iter().any(|(at, tabs)| {
+            dirs.iter().any(|dir| at.starts_with(dir))
+                && tabs.iter().any(|tab| tab.read(cx).is_busy())
+        });
+        let hold = if runs {
+            None
+        } else {
+            self.hold_for_removal(&dirs, cx)
+        };
+        if hold.is_none() {
+            self.notice = Some(
+                if runs {
+                    "A terminal of this chat still runs something. Stop it, then try again."
+                } else {
+                    "Tempa is working in this chat's folder. Try again in a moment."
+                }
+                .into(),
+            );
+            cx.notify();
+        }
+        hold
+    }
+
+    /// The worktrees that go with the chat `id`; none while another chat works
+    /// in them.
+    fn worktrees_that_go(&self, id: &ThreadId) -> tempa_engine::Result<Vec<PathBuf>> {
+        match self.engine.store().get_thread(id)? {
+            Some(thread) if !self.engine.shares_worktree(&thread)? => {
+                self.engine.thread_worktrees(&thread)
+            }
+            _ => Ok(Vec::new()),
+        }
+    }
+
     /// Takes `dirs` for a removal; `None` when a git step or another cleanup
     /// has one of them.
-    fn hold_for_removal(&mut self, dirs: &[PathBuf], cx: &mut Context<Self>) -> Option<Hold> {
+    pub(super) fn hold_for_removal(
+        &mut self,
+        dirs: &[PathBuf],
+        cx: &mut Context<Self>,
+    ) -> Option<Hold> {
         let in_use = self.folders_in_use(cx);
         let claim = self.engine.claim_removal(dirs)?;
         let taken = dirs.to_vec();
@@ -298,7 +361,7 @@ mod tests {
         })
         .unwrap();
 
-        // A commit no ref holds is named as lost, not as kept by the old branch.
+        // A commit no ref holds is named, not said to be kept by the old branch.
         let lost = PathBuf::from(checked.worktree_path.clone().unwrap());
         let git = |args: &[&str]| {
             let out = std::process::Command::new("git")
@@ -315,10 +378,10 @@ mod tests {
         git(&["commit", "-qm", "on no branch", "--allow-empty"]);
         let short = git(&["rev-parse", "--short", "HEAD"]);
         let note = super::super::sidebar::local_only_note(&engine, &checked.id).unwrap();
-        assert!(note.lost);
+        assert!(note.only_there);
         assert_eq!(
             note.text,
-            format!("1 commit is on no branch (at {short}) and will be lost if the worktree goes.")
+            format!("1 commit is on no branch (at {short}), so the worktree stays on disk.")
         );
 
         // So it is asked even with "Delete confirmation" off.

@@ -1,6 +1,6 @@
 //! What removing a worktree would lose, asked before Tempa cleans one up.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use crate::error::{Error, Result};
 use crate::git::Git;
@@ -135,12 +135,16 @@ fn hidden(dir: &Path) -> Result<bool> {
     }))
 }
 
+/// The worktree's own git folder.
+fn git_dir(dir: &Path) -> Result<PathBuf> {
+    let out = Git::new(dir, ["rev-parse", "--absolute-git-dir"]).run()?;
+    Ok(PathBuf::from(out.text()))
+}
+
 fn unfinished(dir: &Path) -> Result<bool> {
-    let git_dir = Git::new(dir, ["rev-parse", "--absolute-git-dir"])
-        .run()?
-        .text();
+    let git_dir = git_dir(dir)?;
     for name in UNFINISHED {
-        if Path::new(&git_dir).join(name).try_exists()? {
+        if git_dir.join(name).try_exists()? {
             return Ok(true);
         }
     }
@@ -179,6 +183,14 @@ pub fn unreferenced_commits(dir: &Path) -> Result<usize> {
     count
         .parse()
         .map_err(|_| Error::Parse(format!("not a commit count: {count:?}")))
+}
+
+/// Whether the worktree at `dir` may go: nothing exists only there (see
+/// [`no_local_work`] and [`unreferenced_commits`]) and git has it not locked.
+pub fn is_removable(dir: &Path) -> Result<bool> {
+    Ok(!git_dir(dir)?.join("locked").try_exists()?
+        && unreferenced_commits(dir)? == 0
+        && no_local_work(dir)?)
 }
 
 /// A local branch that holds `HEAD`.

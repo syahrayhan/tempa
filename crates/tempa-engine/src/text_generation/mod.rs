@@ -15,7 +15,7 @@ mod run;
 mod tests;
 
 use std::path::{Path, PathBuf};
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
@@ -358,6 +358,15 @@ impl Engine {
             let now = self.writers(purpose)?;
             Ok(now.iter().any(|w| w.identity() == writer.identity()))
         };
+        // Seen by [`Engine::agents_busy`] until this returns.
+        struct Writing<'a>(&'a AtomicUsize);
+        impl Drop for Writing<'_> {
+            fn drop(&mut self) {
+                self.0.fetch_sub(1, Ordering::SeqCst);
+            }
+        }
+        self.inner.writing.fetch_add(1, Ordering::SeqCst);
+        let _writing = Writing(&self.inner.writing);
         let ends = Instant::now() + timeout;
         let mut failed = None;
         for writer in self.writers(purpose)? {

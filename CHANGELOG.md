@@ -8,6 +8,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- Keyboard shortcuts follow T3 Code's defaults and depend on what has the focus: `Cmd+N` opens a shell in the terminal and a chat elsewhere. "Toggle appearance" no longer has a key.
+- New shortcuts for the model picker, effort, queued messages, settle, pin, terminals, the browser and the favorite editor. Settings → Keybindings lists every one, also those that were fixed before.
+- Code is coloured by its language: in replies, in diffs and in the file editor, for about 200 languages. A theme you import brings its own code colours.
+- Update Codex, Claude Code and Antigravity from Settings → Providers, one at a time or all at once.
+- Optionally install provider CLI updates automatically, a day after release, when no agent is working or waiting for you.
+- Get told about new Tempa releases, on the Stable or Nightly track.
+- A sidebar button appears when an agent CLI or Tempa is behind.
+- Provider update checks are on by default.
 - "Go to file" (`Cmd+P`) opens a file of the chat's folder by name, and "Search project contents" (`Cmd+Shift+F`) searches the text of its files, with case, whole word and regular expression switches. Both leave out what git ignores.
 - The command palette ranks what you type over actions, chats, projects and settings, and opens its lists, such as projects and themes, inside it.
 - Recent-thread switcher: tap for the previous chat, or hold `Ctrl` to pick from the list. It has no shortcut by default; record `Ctrl+Tab` for it under Settings → Keybindings.
@@ -103,6 +111,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Release workflow that builds the DMG on version tags and publishes it to GitHub Releases.
 
 ### Changed
+- The permissions of a chat sit beside the model picker while they differ from your default, and open their own small menu. In a narrow composer only the icon shows.
 - The command palette has a new look, with groups, shortcuts at the right and a footer. Moving a chat from it asks first.
 - Deleting a chat keeps a worktree that holds another repository, and asks first when commits on no branch would be lost, also with "Delete confirmation" off.
 - New installs fetch from git every 30 seconds in the background; saved settings stay as they are.
@@ -131,6 +140,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - CI runs `cargo clippy` and `cargo test` with `--locked`.
 
 ### Fixed
+- Archiving a chat after its pull request merged, or deleting it, no longer removes a worktree that holds commits on no branch, an unfinished rebase, another repository or changes in a linked repository.
 - Agents can no longer use a looser chat to get around their own permission mode, or a chat outside plan mode while they plan.
 - Agents can no longer write files through Tempa without asking.
 - Tempa no longer sends a message to an agent that is stuck in a looser mode than the chat's.
