@@ -12,6 +12,7 @@ use tempa_core::{ProjectId, ThreadId};
 
 use crate::engine::Engine;
 use crate::error::Result;
+use crate::linked::same_server;
 use crate::settings::{InteractionMode, RuntimeMode};
 
 /// What one tool call and its permission requests said it changes.
@@ -305,6 +306,26 @@ impl Engine {
         })
     }
 
+    /// Why the agent of `caller` may not change anything on the host: it plans. Unlike
+    /// [`Self::plan_refusal`], the app planning too does not make that all right.
+    pub(crate) fn forge_write_refusal(&self, caller: Option<&ThreadId>) -> Option<String> {
+        let recorded = caller.map_or(Ok(None), |chat| {
+            self.store().get_setting(&chat_plan_key(chat))
+        });
+        let planning = match recorded {
+            Ok(Some(mode)) => mode == "plan",
+            Ok(None) => self
+                .settings()
+                .map_or(true, |s| s.interaction_mode == InteractionMode::Plan),
+            Err(_) => true,
+        };
+        planning.then(|| {
+            "This chat is planning, so Tempa did not change anything on the host. Leave plan \
+             mode and ask again."
+                .into()
+        })
+    }
+
     /// Why the agent of `caller` may not have `target` run a message: the
     /// caller is gone, or the target would be allowed more than the caller is.
     pub(crate) fn caller_refusal(
@@ -343,9 +364,19 @@ impl Engine {
 
     /// Names `chat` to Tempa's own MCP server among `servers`, so chats its
     /// agent starts are no looser than it is.
+    /// The first time, it also keeps the repository the chat's forge tools act on.
     pub fn name_caller_chat(&self, servers: &mut [McpServerSpec], chat: &ThreadId) {
-        let own = self.builtin_mcp();
-        for server in servers.iter_mut().filter(|s| Some(&**s) == own.as_ref()) {
+        if matches!(self.tool_repo(chat), Ok(None))
+            && let Ok(origin) = self.origin_of(chat)
+            && let Err(error) = self.pin_tool_repo(chat, &origin)
+        {
+            log::warn!("could not keep the repository of {chat}: {error}");
+        }
+        let Some(own) = self.builtin_mcp() else {
+            return;
+        };
+        for server in servers.iter_mut().filter(|s| same_server(s, &own)) {
+            server.env.retain(|(name, _)| name != CALLER_CHAT_ENV);
             server
                 .env
                 .push((CALLER_CHAT_ENV.to_owned(), chat.to_string()));

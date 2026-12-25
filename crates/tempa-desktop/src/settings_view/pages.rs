@@ -262,6 +262,15 @@ impl SettingsView {
                 |s, v| s.confirm_delete = v,
                 cx,
             ),
+            self.switch_row(
+                &look,
+                "confirm-terminal-close",
+                "Terminal close confirmation",
+                "Ask before closing terminals and stopping their running processes.",
+                s.confirm_terminal_close,
+                |s, v| s.confirm_terminal_close = v,
+                cx,
+            ),
             setting_row(
                 &look,
                 "Quit shortcut",
@@ -436,9 +445,18 @@ impl SettingsView {
                 &look,
                 "show-git-actions",
                 "Git actions",
-                "Show the commit row in the changes panel.",
+                "Show Git actions in thread details and the commit row in the changes panel.",
                 s.show_git_actions,
                 |s, v| s.show_git_actions = v,
+                cx,
+            ),
+            self.switch_row(
+                &look,
+                "pull-request-links-in-app",
+                "Open pull requests in Tempa",
+                "Clicking a pull request, issue or commit link opens it in Tempa. Turn off to open them like any other link.",
+                s.pull_request_links_open_in_app,
+                |s, v| s.pull_request_links_open_in_app = v,
                 cx,
             ),
         ];
@@ -702,13 +720,19 @@ impl SettingsView {
                 )
             })
             .collect();
+        let mut writing = self.source_control_writing_rows(&look, cx);
+        writing.push(self.switch_row(
+            &look,
+            "remove-agent-credits",
+            "Remove agent credits when merging",
+            "Leave agent credit lines out of merge and squash messages, keeping human co-authors. Includes auto-merge.",
+            self.settings.remove_agent_credits_on_merge,
+            |s, v| s.remove_agent_credits_on_merge = v,
+            cx,
+        ));
         vec![
             self.section(&look, Group::Git, tools),
-            self.section(
-                &look,
-                Group::Writing,
-                self.source_control_writing_rows(&look, cx),
-            ),
+            self.section(&look, Group::Writing, writing),
             (Group::Trackers, self.trackers_section(&look, cx)),
         ]
     }

@@ -17,7 +17,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::launch::AgentLaunch;
-use crate::shell_env::{login_path, run_with_timeout};
+use crate::shell_env::{Cancel, login_path, run_with_timeout};
 
 /// How long [`logout`] waits for the CLI.
 const LOGOUT_TIMEOUT: Duration = Duration::from_secs(30);
@@ -65,6 +65,16 @@ const CLAUDE_DENIED: [&str; 17] = [
     "AWS_BEARER_TOKEN_BEDROCK",
 ];
 const CODEX_DENIED: [&str; 2] = ["CODEX_ACCESS_TOKEN", "OPENAI_BASE_URL"];
+/// OpenCode reads another store or configuration from these.
+const OPENCODE_DENIED: [&str; 7] = [
+    "OPENCODE_DATA_DIR",
+    "OPENCODE_DB",
+    "OPENCODE_AUTH_CONTENT",
+    "OPENCODE_API_KEY",
+    "OPENCODE_CONFIG",
+    "OPENCODE_CONFIG_DIR",
+    "OPENCODE_CONFIG_CONTENT",
+];
 const GOOGLE_DENIED: [&str; 6] = [
     "GOOGLE_APPLICATION_CREDENTIALS",
     "GOOGLE_GENAI_USE_VERTEXAI",
@@ -81,6 +91,12 @@ pub fn named_account_denied(provider: &str) -> impl Iterator<Item = &'static str
         "claude-code" => &[&CLAUDE_DENIED],
         "codex" => &[&CODEX_DENIED],
         "gemini" | "antigravity" => &[&GOOGLE_DENIED],
+        "opencode" => &[
+            &CLAUDE_DENIED,
+            &CODEX_DENIED,
+            &GOOGLE_DENIED,
+            &OPENCODE_DENIED,
+        ],
         // These reach several vendors.
         _ => &[&CLAUDE_DENIED, &CODEX_DENIED, &GOOGLE_DENIED],
     };
@@ -212,6 +228,12 @@ fn isolation(provider: &str, dir: &Path) -> (Vec<(String, String)>, Vec<String>)
         ),
         _ => (Vec::new(), Vec::new()),
     }
+}
+
+/// The variables that point `provider` at a named account's own folder.
+pub fn isolation_vars(provider: &str) -> impl Iterator<Item = String> {
+    let (env, _) = isolation(provider, Path::new(""));
+    env.into_iter().map(|(name, _)| name)
 }
 
 fn set_env(env: &mut Vec<(String, String)>, key: String, value: String) {
@@ -361,19 +383,37 @@ pub fn login_command(provider: &str, cli: &Path, profile: &Profile<'_>) -> Optio
 /// Signs Codex in with an API key, written to the CLI's standard input so it
 /// is never an argument or a variable. The CLI's output is thrown away. Blocks.
 ///
+/// `vars` are what the user set for the account. `cancel` ends the CLI and all
+/// it started.
+///
 /// The error never holds the key.
-pub fn codex_api_key_login(cli: &Path, profile: &Profile<'_>, key: &str) -> Result<(), String> {
+pub fn codex_api_key_login(
+    cli: &Path,
+    profile: &Profile<'_>,
+    vars: &[(String, String)],
+    key: &str,
+    cancel: &Cancel,
+) -> Result<(), String> {
     use std::io::Write as _;
     use std::process::Stdio;
 
     let command = login_command("codex", cli, profile)
-        .ok_or_else(|| "No Codex sign-in command is available.".to_owned())?;
+        .ok_or_else(|| "No Codex sign-in command is available.".to_owned())?
+        .with_vars(vars);
     let mut process = to_process(&command);
     process
         .arg("--with-api-key")
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt as _;
+        process.process_group(0);
+    }
+    if cancel.cancelled() {
+        return Err(SIGN_IN_CANCELLED.to_owned());
+    }
     let mut child = process
         .spawn()
         .map_err(|error| format!("Couldn't start Codex: {error}"))?;
@@ -382,22 +422,15 @@ pub fn codex_api_key_login(cli: &Path, profile: &Profile<'_>, key: &str) -> Resu
     if let Some(mut stdin) = child.stdin.take() {
         let _ = writeln!(stdin, "{}", key.trim());
     }
-    let deadline = std::time::Instant::now() + Duration::from_secs(30);
-    loop {
-        match child.try_wait() {
-            Ok(Some(status)) if status.success() => return Ok(()),
-            Ok(Some(_)) => return Err("Codex didn't accept the API key.".to_owned()),
-            Ok(None) if std::time::Instant::now() < deadline => {
-                std::thread::sleep(Duration::from_millis(50));
-            }
-            _ => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return Err("Codex took too long to sign in.".to_owned());
-            }
-        }
+    match cancel.wait(&mut child, Duration::from_secs(30)) {
+        Ok(status) if status.success() => Ok(()),
+        Ok(_) => Err("Codex didn't accept the API key.".to_owned()),
+        Err(e) if e.kind() == std::io::ErrorKind::Interrupted => Err(SIGN_IN_CANCELLED.to_owned()),
+        Err(_) => Err("Codex took too long to sign in.".to_owned()),
     }
 }
+
+const SIGN_IN_CANCELLED: &str = "The sign-in was cancelled.";
 
 fn to_process(cmd: &CliCommand) -> Command {
     let mut process = Command::new(&cmd.program);
@@ -1132,12 +1165,44 @@ mod tests {
             dir.path(),
             "read -r key; [ \"$*\" = \"login --with-api-key\" ] && [ \"$key\" = sk-test ] && ! env | grep -q sk-test",
         );
-        assert_eq!(
-            codex_api_key_login(&script, &DEFAULT, " sk-test \n"),
-            Ok(())
-        );
-        let error = codex_api_key_login(&script, &DEFAULT, "sk-wrong").unwrap_err();
+        let login = |key| codex_api_key_login(&script, &DEFAULT, &[], key, &Cancel::default());
+        assert_eq!(login(" sk-test \n"), Ok(()));
+        let error = login("sk-wrong").unwrap_err();
         assert!(!error.contains("sk-wrong"), "{error}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_cancelled_api_key_sign_in_ends_the_cli_and_what_it_started() {
+        let dir = tempfile::tempdir().unwrap();
+        let started = dir.path().join("started");
+        // A helper of its own, which holds on after the CLI is gone.
+        let script = fake_cli(
+            dir.path(),
+            &format!("sleep 30 & echo $! > '{}'; wait", started.display()),
+        );
+        let cancel = std::sync::Arc::new(Cancel::default());
+        let stop = cancel.clone();
+        let pid_file = started.clone();
+        let canceller = std::thread::spawn(move || {
+            while std::fs::read_to_string(&pid_file).map_or(true, |pid| pid.trim().is_empty()) {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            stop.cancel();
+        });
+        let began = std::time::Instant::now();
+        let error = codex_api_key_login(&script, &DEFAULT, &[], "sk-test", &cancel).unwrap_err();
+        canceller.join().unwrap();
+        assert!(error.contains("cancelled"), "{error}");
+        assert!(began.elapsed() < Duration::from_secs(20));
+        let helper = std::fs::read_to_string(started).unwrap();
+        let alive = Command::new("/bin/kill")
+            .args(["-0", helper.trim()])
+            .stderr(std::process::Stdio::null())
+            .status()
+            .unwrap()
+            .success();
+        assert!(!alive, "the CLI's helper is still running");
     }
 
     #[cfg(unix)]

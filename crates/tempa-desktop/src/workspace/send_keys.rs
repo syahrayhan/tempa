@@ -40,6 +40,13 @@ impl Workspace {
         if self.holding_send() {
             return;
         }
+        // Off macOS this is also Ctrl+Enter, which sends the first queued one.
+        if cfg!(not(target_os = "macos"))
+            && self.current_draft(cx).is_empty()
+            && self.send_first_queued(window, cx)
+        {
+            return;
+        }
         let Some(open) = &self.open else { return };
         if open.running.is_some() {
             if self.settings.queue_follow_ups {

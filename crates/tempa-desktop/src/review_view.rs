@@ -1018,6 +1018,16 @@ impl ReviewView {
         });
     }
 
+    /// Shows what one commit changed.
+    pub(crate) fn show_commit(&mut self, id: String, subject: String, cx: &mut Context<Self>) {
+        self.set_scope(DiffScope::Commit { id, subject }, cx);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn scope_label(&self) -> String {
+        self.shown.scope.label()
+    }
+
     /// Shows or hides the commit and push row.
     pub(crate) fn set_git_actions(&mut self, shown: bool, cx: &mut Context<Self>) {
         self.git_actions = shown;

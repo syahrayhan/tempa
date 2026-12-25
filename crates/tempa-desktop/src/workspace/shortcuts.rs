@@ -90,6 +90,7 @@ impl Workspace {
             };
         }
         let root = self.on_recent_threads(root, cx);
+        let root = self.on_key_actions(root, cx);
         jumps!(root,
             JumpThread1 => 0, JumpThread2 => 1, JumpThread3 => 2,
             JumpThread4 => 3, JumpThread5 => 4, JumpThread6 => 5,

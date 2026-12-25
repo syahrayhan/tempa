@@ -131,6 +131,11 @@ pub(super) fn shared(key: &str, engine: &Engine, cx: &mut App) -> Entity<Shared>
 }
 
 impl Shared {
+    /// Whether these are the drafts kept under `key`.
+    pub(super) fn is_of(&self, key: &str) -> bool {
+        self.key == key
+    }
+
     fn text(&self, field: &Field) -> &str {
         match field {
             Field::Comment => &self.drafts.comment,

@@ -287,6 +287,7 @@ impl Engine {
             self.remove_main_worktree(&thread, main)?;
             self.remove_linked_worktrees(&thread.project_id, main);
         }
+        self.unwatch_all(thread_id);
         // Removing the worktree takes a while; the row may have changed.
         self.inner.store.modify_thread(thread_id, |thread| {
             thread.status = ThreadStatus::Archived;
@@ -342,6 +343,11 @@ impl Engine {
     ) -> Result<Vec<PathBuf>> {
         let thread = self.thread_of(thread_id)?;
         self.end_spotlight_of(&thread)?;
+        self.unwatch_all(thread_id);
+        self.inner
+            .store
+            .delete_setting(&crate::linked::link_key(thread_id))?;
+        self.forget_tool_repo(thread_id)?;
         // The chat's run checkpoints can't be rewound to any more.
         if self.is_repo(&thread)
             && let Ok(workdir) = self.workdir(&thread)

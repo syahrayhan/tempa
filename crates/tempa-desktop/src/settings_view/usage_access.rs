@@ -12,9 +12,41 @@ impl SettingsView {
             .engine
             .update_usage_settings(change)
             .and_then(|_| self.engine.settings());
+        self.adopt_usage(saved, false, cx);
+    }
+
+    /// The "Usage access" switch of one instance.
+    pub(super) fn set_usage_access(&mut self, scope: &str, on: bool, cx: &mut Context<Self>) {
+        let saved = self.engine.set_instance_usage_access(scope, on);
+        let saved_flags = saved.is_ok();
+        self.adopt_instances(cx);
+        self.adopt_usage(saved, saved_flags, cx);
+    }
+
+    /// The "Usage access" switch of a whole agent.
+    fn set_agent_usage_access(
+        &mut self,
+        provider: UsageProvider,
+        on: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let saved = self.engine.set_agent_usage_access(provider, on);
+        self.adopt_instances(cx);
+        self.adopt_usage(saved, true, cx);
+    }
+
+    /// Takes what a change stored. `instances` says that which instances are
+    /// read may have changed too.
+    fn adopt_usage(
+        &mut self,
+        saved: tempa_engine::Result<tempa_engine::AppSettings>,
+        instances: bool,
+        cx: &mut Context<Self>,
+    ) {
         match saved {
             Ok(current) => {
-                if self.settings.usage.access != current.usage.access {
+                let access = self.settings.usage.access != current.usage.access;
+                if access {
                     let engine = self.engine.clone();
                     cx.background_spawn(async move {
                         if let Err(error) = engine.purge_usage() {
@@ -23,6 +55,8 @@ impl SettingsView {
                         }
                     })
                     .detach();
+                }
+                if access || instances {
                     cx.emit(SettingsEvent::UsageAccessChanged);
                 }
                 self.settings.usage = current.usage.clone();
@@ -47,10 +81,7 @@ impl SettingsView {
                 .accessibility_label(format!("Usage access for {}", provider.label()))
                 .checked(usage.allowed(provider))
                 .on_click(cx.listener(move |this, on: &bool, _, cx| {
-                    let on = *on;
-                    this.change_usage(cx, |usage| {
-                        usage.access.insert(provider.id().into(), on);
-                    });
+                    this.set_agent_usage_access(provider, *on, cx)
                 }));
                 setting_row(
                     &look,
@@ -116,5 +147,24 @@ mod tests {
         let stored = engine.settings().unwrap().usage;
         assert!(stored.allowed(UsageProvider::Codex));
         assert_eq!(stored.retention_days, 30);
+    }
+
+    #[gpui_kit::test]
+    fn the_instance_switch_answers_for_its_agent(cx: &mut TestAppContext) {
+        let data = tempfile::tempdir().unwrap();
+        let engine = Engine::open(data.path()).unwrap();
+        cx.update(gpui_kit::init);
+        let window =
+            cx.add_window(|window, cx| SettingsView::new(engine.clone(), None, window, cx));
+        window
+            .update(cx, |view, _, cx| {
+                view.set_usage_access("codex", true, cx);
+                assert!(view.settings.reads_usage("codex"));
+                view.set_usage_access("codex", false, cx);
+                assert!(!view.settings.reads_usage("codex"));
+            })
+            .unwrap();
+        let stored = engine.settings().unwrap().usage;
+        assert!(!stored.allowed(UsageProvider::Codex));
     }
 }

@@ -22,6 +22,7 @@ mod panel_animations;
 mod portable;
 mod processes;
 mod provider_instance;
+mod provider_models;
 mod provider_updates;
 mod provider_usage;
 pub(crate) use provider_usage::VerifiedCodex;
@@ -39,6 +40,7 @@ mod worktrees;
 mod writing;
 
 use crate::motion::Button;
+use std::sync::Arc;
 use std::{
     cell::Cell,
     collections::{HashMap, HashSet},
@@ -420,6 +422,13 @@ pub(crate) fn format_bytes(bytes: u64) -> String {
     }
 }
 
+/// A `codex login --with-api-key` on its way, for one account.
+struct KeySignIn {
+    cancel: Arc<tempa_acp::Cancel>,
+    /// Closes once the CLI has ended.
+    ended: async_channel::Receiver<()>,
+}
+
 /// What the last status probe of a built-in provider found.
 struct AuthProbe {
     /// The vendor CLI, `None` when it is not installed.
@@ -492,6 +501,8 @@ pub struct SettingsView {
     _auth_code_enter: Subscription,
     /// Whether the raw terminal output is expanded inside the sign-in card (hidden by default).
     show_auth_terminal: bool,
+    /// The open "Add provider" dialog.
+    wizard: Option<providers::Wizard>,
     /// Latest status probe per built-in provider id. A new probe keeps the
     /// previous result (and its CLI path) until it finishes.
     auth: HashMap<String, AuthProbe>,
@@ -555,7 +566,9 @@ pub struct SettingsView {
     /// Auth keys currently signing out or being removed.
     signing_out: HashSet<String>,
     /// Codex accounts that an API key is being stored for.
-    key_sign_ins: HashSet<String>,
+    key_sign_ins: HashMap<String, KeySignIn>,
+    /// The instance whose sign-in is loading its variables before it starts.
+    auth_starting: Option<(String, Task<()>)>,
     /// Error text, shown in the error colour.
     notice: Option<SharedString>,
     /// Neutral confirmation text.
@@ -742,6 +755,18 @@ impl SettingsView {
         );
 
         let updates = crate::updates::shared(&engine, cx);
+        // The child of a sign-in does not outlive this view or the app.
+        cx.on_release(|this, _| {
+            this.key_sign_ins.values().for_each(|s| s.cancel.cancel());
+        })
+        .detach();
+        cx.on_app_quit(|this, _| {
+            this.key_sign_ins
+                .values()
+                .for_each(|s| s.cancel.cancel_now());
+            async {}
+        })
+        .detach();
         cx.observe(&updates, |this: &mut Self, updates, cx| {
             this.releases = updates.read(cx).checks();
             cx.notify();
@@ -782,6 +807,7 @@ impl SettingsView {
             auth_code_input,
             _auth_code_enter: auth_code_enter,
             show_auth_terminal: false,
+            wizard: None,
             usage: provider_usage::UsageAuthRevision::default(),
             updates,
             releases,
@@ -829,7 +855,8 @@ impl SettingsView {
             diagnostics: diagnostics::DiagnosticsPanel::default(),
             signout_tasks: HashMap::new(),
             signing_out: HashSet::new(),
-            key_sign_ins: HashSet::new(),
+            key_sign_ins: HashMap::new(),
+            auth_starting: None,
             notice: None,
             status: None,
             sign_in_only: false,
@@ -858,8 +885,8 @@ impl SettingsView {
 
     fn refresh_agents(&mut self) {
         self.usage.close();
-        let before = std::mem::replace(&mut self.agents, self.engine.agents());
-        self.keep_removed(before);
+        let agents = std::mem::replace(&mut self.agents, self.engine.agents());
+        let accounts = std::mem::take(&mut self.accounts);
         self.writing.refresh_agents(&self.engine);
         self.accounts = tempa_engine::MULTI_ACCOUNT_PROVIDERS
             .iter()
@@ -871,6 +898,7 @@ impl SettingsView {
                 (id.to_owned(), list)
             })
             .collect();
+        self.keep_removed(agents, accounts);
         self.clis = CLI_TOOLS
             .iter()
             .map(|&tool| {
@@ -912,6 +940,9 @@ impl SettingsView {
             {
                 self.show_background_advanced = true;
             }
+            // These are steps of the "Add provider" dialog.
+            Group::Registry => self.open_wizard(true, false, window, cx),
+            Group::Custom => self.open_wizard(false, true, window, cx),
             _ => self.reveal_provider(found),
         }
         cx.notify();

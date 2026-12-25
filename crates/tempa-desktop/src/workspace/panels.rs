@@ -81,7 +81,7 @@ impl Workspace {
                         this.pick_candidate(&comparison_id, &thread_id, window, cx);
                     }
                     &ReviewEvent::ShowGitActions(shown) => {
-                        this.edit_settings(|settings| settings.show_git_actions = shown, cx);
+                        this.show_git_actions(shown, cx);
                     }
                 }
                 cx.notify();
@@ -190,22 +190,25 @@ impl Workspace {
                     PrViewEvent::OpenPage if this.panel != Panel::Prs => this.open_prs(window, cx),
                     PrViewEvent::OpenPage => {}
                     PrViewEvent::Changed(_) => this.refresh_side_data(cx),
+                    PrViewEvent::LinkToThread { url, title } => {
+                        if let Some(id) = this.open.as_ref().map(|open| open.thread.id.clone()) {
+                            this.link_item(id, url.clone(), title.clone(), cx);
+                        }
+                    }
                 }
                 cx.notify();
             });
         self.pr_view = Some((view, subscription));
     }
 
-    /// Opens the rich file preview, on `file` when given. Without a file to
-    /// show, opens the files to pick one from.
     /// Quits at once, or on a second press within [`QUIT_CONFIRM`] when the
     /// preference asks for a double press.
-    pub(super) fn quit_pressed(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn quit_pressed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let confirmed = self
             .last_quit_press
             .is_some_and(|at| at.elapsed() <= QUIT_CONFIRM);
         if self.settings.quit_shortcut == QuitShortcut::Direct || confirmed {
-            self.quit_when_safe(cx);
+            self.quit_when_safe(window, cx);
             return;
         }
         self.last_quit_press = Some(std::time::Instant::now());
@@ -406,6 +409,57 @@ impl Workspace {
         self.select_terminal_tab(next, window, cx);
     }
 
+    /// Closes shell tab `ix`, asking first while its shell runs, when the settings say so.
+    pub(super) fn ask_close_terminal(
+        &mut self,
+        ix: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let dir = self.terminal_dir();
+        let Some(shell) = self.terminals.get(&dir).and_then(|tabs| tabs.get(ix)) else {
+            return;
+        };
+        if !self.settings.confirm_terminal_close || !shell.read(cx).is_alive() {
+            return self.close_terminal_tab(ix, window, cx);
+        }
+        let (label, shell) = (self.terminal_label(ix, shell, cx), shell.entity_id());
+        let owner = cx.entity().downgrade();
+        crate::motion::alert(window, cx, move |alert, _, _| {
+            let owner = owner.clone();
+            alert
+                .title(format!("Close terminal “{label}”?"))
+                .description("This stops the running process and clears its history.")
+                .confirm()
+                .ok_text("Close terminal")
+                .ok_variant(ButtonVariant::Danger)
+                .on_ok(move |_, window, cx| {
+                    let _ = owner.update(cx, |this, cx| {
+                        // The tabs and the chat may have changed under the question.
+                        let found = this.terminals.iter().find_map(|(dir, tabs)| {
+                            let ix = tabs.iter().position(|tab| tab.entity_id() == shell)?;
+                            Some((dir.clone(), ix))
+                        });
+                        if let Some((dir, ix)) = found {
+                            this.close_terminal_in(dir, ix, window, cx);
+                        }
+                    });
+                    true
+                })
+        });
+    }
+
+    /// What tab `ix` is called: what runs in it, or its number.
+    pub(super) fn terminal_label(
+        &self,
+        ix: usize,
+        shell: &Entity<TerminalView>,
+        cx: &App,
+    ) -> SharedString {
+        let label = shell.read(cx).label();
+        label.unwrap_or_else(|| format!("Shell {}", ix + 1).into())
+    }
+
     /// Closes shell tab `ix`; closing the last one hides the terminal.
     pub(super) fn close_terminal_tab(
         &mut self,
@@ -413,7 +467,19 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let cwd = self.terminal_dir();
+        self.close_terminal_in(self.terminal_dir(), ix, window, cx);
+    }
+
+    /// [`Self::close_terminal_tab`] in folder `cwd`. In another folder than the open chat's
+    /// the panels and the focus stay.
+    fn close_terminal_in(
+        &mut self,
+        cwd: PathBuf,
+        ix: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let shown = cwd == self.terminal_dir();
         let Some(tabs) = self.terminals.get_mut(&cwd) else {
             return;
         };
@@ -423,9 +489,11 @@ impl Workspace {
         if tabs.is_empty() {
             self.terminals.remove(&cwd);
             self.active_terminal.remove(&cwd);
-            self.terminal_open = false;
-            self.close_surface(Surface::Terminal, window, cx);
-            self.focus_content(window, cx);
+            if shown {
+                self.terminal_open = false;
+                self.close_surface(Surface::Terminal, window, cx);
+                self.focus_content(window, cx);
+            }
         } else {
             let last = tabs.len() - 1;
             let active = self.active_terminal.entry(cwd).or_insert(0);
@@ -433,6 +501,9 @@ impl Workspace {
                 *active -= 1;
             }
             *active = (*active).min(last);
+            if shown {
+                self.focus_terminal(window, cx);
+            }
         }
         cx.notify();
     }
@@ -535,6 +606,8 @@ impl Workspace {
 
     /// Goes back to what Settings was opened over.
     pub(super) fn close_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // What stays unsaved is kept with the view, so nothing is asked here.
+        self.commit_settings(window, cx);
         self.composer_scopes = composer_scopes(&self.engine, &self.agents);
         self.panel = self.page();
         self.focus_content(window, cx);
@@ -663,6 +736,10 @@ impl Workspace {
         let usage = std::mem::take(&mut self.settings.usage);
         self.settings = settings;
         self.settings.usage = usage;
+        if let Some((review, _)) = &self.review {
+            let shown = self.settings.show_git_actions;
+            review.update(cx, |review, cx| review.set_git_actions(shown, cx));
+        }
         self.provider_env_changed(cx);
         // An open chat keeps its own permissions; Settings only sets new chats'.
         self.show_chat_modes();
@@ -1342,6 +1419,7 @@ impl Workspace {
 #[cfg(all(test, unix))]
 mod terminal_tab_tests {
     use super::*;
+    use gpui_kit::component::WindowExt as _;
     use gpui_kit::test::TestWindowExt as _;
     use gpui_kit::{base::Root, px, size};
 
@@ -1385,6 +1463,73 @@ mod terminal_tab_tests {
             assert_eq!(active(app), 1);
         })
         .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn closing_a_shell_asks_and_moves_to_the_next(cx: &mut gpui_kit::TestAppContext) {
+        cx.executor().allow_parking();
+        let (owner, window, ids, _dirs) =
+            super::super::shortcuts::tests::window_with_chats(cx, &["One"]);
+        let close = if cfg!(target_os = "macos") {
+            "cmd-w"
+        } else {
+            "ctrl-w"
+        };
+        let mut step = |act: &dyn Fn(&mut Workspace, &mut Window, &mut Context<Workspace>),
+                        key: &str| {
+            cx.update_window(window, |_, window, app| {
+                owner.update(app, |view, cx| act(view, window, cx));
+                window.render_frame(app);
+                if !key.is_empty() {
+                    window.press(key, app);
+                }
+                window.render_frame(app);
+            })
+            .unwrap();
+            cx.run_until_parked();
+            cx.update_window(window, |_, window, app| {
+                window.render_frame(app);
+                let asks = window.has_active_dialog(app);
+                let view = owner.read(app);
+                let shells = view.terminals.get(&view.terminal_dir());
+                let shell = view.active_terminal_view();
+                (
+                    shells.map_or(0, Vec::len),
+                    asks,
+                    shell.is_some_and(|shell| shell.read(app).focus_handle().is_focused(window)),
+                )
+            })
+            .unwrap()
+        };
+        let open = |view: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>| {
+            view.open_thread(&ids[0], window, cx);
+            view.toggle_terminal(window, cx);
+            view.add_terminal_tab(window, cx);
+        };
+        assert_eq!(step(&open, ""), (2, false, true));
+        assert_eq!(step(&|_, _, _| {}, close), (2, true, false));
+        assert_eq!(step(&|_, _, _| {}, "escape"), (2, false, true));
+        assert_eq!(step(&|_, _, _| {}, close), (2, true, false));
+        assert_eq!(step(&|_, _, _| {}, "enter"), (1, false, true));
+        let unasked = |view: &mut Workspace, _: &mut Window, _: &mut Context<Workspace>| {
+            view.settings.confirm_terminal_close = false;
+        };
+        assert_eq!(step(&unasked, close), (0, false, false));
+        // With nothing left to close, the window stays.
+        assert_eq!(step(&|_, _, _| {}, close), (0, false, false));
+        // A chat with another folder came up under the question.
+        let again = |view: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>| {
+            view.settings.confirm_terminal_close = true;
+            view.toggle_terminal(window, cx);
+        };
+        step(&again, "");
+        assert_eq!(step(&|_, _, _| {}, close), (1, true, false));
+        let elsewhere = |view: &mut Workspace, _: &mut Window, _: &mut Context<Workspace>| {
+            let tabs = view.terminals.remove(&view.terminal_dir()).unwrap();
+            view.terminals.insert("/elsewhere".into(), tabs);
+        };
+        step(&elsewhere, "enter");
+        owner.read_with(cx, |view, _| assert!(view.terminals.is_empty()));
     }
 
     #[gpui_kit::test]

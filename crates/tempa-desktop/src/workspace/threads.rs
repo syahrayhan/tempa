@@ -435,6 +435,9 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let before = self.settings.placement(thread_id.as_str());
+        if settled {
+            self.engine.unwatch_all(thread_id);
+        }
         match self.engine.settle_threads(&[thread_id.as_str()], settled) {
             Ok(settings) => {
                 self.settings = settings;
