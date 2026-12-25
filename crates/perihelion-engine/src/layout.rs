@@ -1,0 +1,414 @@
+//! `worktreeLayout`: a project's own commands to make and remove a chat's
+//! worktrees, declared in `perihelion.json`:
+//!
+//! ```json
+//! { "worktreeLayout": { "create": "./new-workspace.sh", "remove": "./drop-workspace.sh" } }
+//! ```
+//!
+//! The chat gets an empty folder, `PERIHELION_WORKTREE_ROOT`. `create` runs in
+//! the project folder and makes linked worktrees on
+//! `PERIHELION_WORKTREE_BRANCH` in it: the project's at
+//! `PERIHELION_WORKTREE_PROJECT_PATH`, another repository's beside it at
+//! `$PERIHELION_WORKTREE_PROJECT_PATH+<name>`.
+//!
+//! The commands are untrusted text from the repository. They run only after
+//! the user allowed exactly these strings on this computer
+//! ([`Engine::trust_project_scripts`]), and what `create` made is taken only
+//! when it checks out.
+
+use std::collections::{BTreeSet, HashMap};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, LazyLock, Mutex};
+use std::time::Duration;
+
+use perihelion_core::{Project, ProjectId, ThreadId};
+use serde::{Deserialize, Serialize};
+
+use crate::check::run_shell;
+use crate::engine::Engine;
+use crate::error::{Error, Result};
+use crate::repos::linked_worktree_dir;
+use crate::settings::RuntimeMode;
+use crate::worktree_setup::ProjectConfig;
+
+/// How long one command may take, as in T3 Code.
+const TIMEOUT: Duration = Duration::from_secs(10 * 60);
+
+/// One command at a time per project: they share the project folder.
+static TURNS: LazyLock<Mutex<HashMap<ProjectId, Arc<Mutex<()>>>>> = LazyLock::new(Mutex::default);
+
+/// The commands of `worktreeLayout`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct WorktreeLayout {
+    pub create: Option<String>,
+    pub remove: Option<String>,
+}
+
+fn turn(project_id: &ProjectId) -> Arc<Mutex<()>> {
+    let mut turns = TURNS.lock().unwrap_or_else(|e| e.into_inner());
+    turns.entry(project_id.clone()).or_default().clone()
+}
+
+/// The chat's own folder, when `dir` is a checkout in one a layout filled:
+/// `<name>` or `<name>+<repository>` in a folder called `<name>`.
+pub(crate) fn layout_root(dir: &Path) -> Option<&Path> {
+    let name = dir.file_name()?.to_str()?;
+    let name = name.split_once('+').map_or(name, |(own, _)| own);
+    dir.parent()
+        .filter(|root| root.file_name().is_some_and(|folder| folder == name))
+}
+
+/// The git directory all worktrees of the repository `dir` is in share.
+fn common_dir(dir: &Path) -> Option<PathBuf> {
+    let own = perihelion_git::git_dir(dir).ok()?;
+    match std::fs::read_to_string(own.join("commondir")) {
+        Ok(common) => own.join(common.trim()).canonicalize().ok(),
+        Err(_) => own.canonicalize().ok(),
+    }
+}
+
+/// The paths git lists as worktrees of `repo`.
+fn listed(repo: &perihelion_git::Repo) -> Result<BTreeSet<PathBuf>> {
+    Ok(repo.list_worktrees()?.into_iter().map(|w| w.path).collect())
+}
+
+/// Why `dir` is not a checkout the chat can take: a real folder inside
+/// `root`, a linked worktree of the repository at `source`, on `branch`.
+fn refusal(dir: &Path, source: &Path, root: &Path, branch: &str) -> Option<String> {
+    let check = || {
+        if !std::fs::symlink_metadata(dir).ok()?.is_dir() {
+            return None;
+        }
+        let real = dir.canonicalize().ok()?;
+        if !real.starts_with(root.canonicalize().ok()?) {
+            return None;
+        }
+        let repo = perihelion_git::Repo::discover(source).ok()?;
+        let linked = repo.list_worktrees().ok()?.into_iter().any(|worktree| {
+            !worktree.is_main
+                && worktree.branch.as_deref() == Some(branch)
+                && worktree.path.canonicalize().is_ok_and(|path| path == real)
+        });
+        (linked && common_dir(&real)? == common_dir(source)?).then_some(())
+    };
+    check().is_none().then(|| {
+        format!(
+            "{} is not a Git worktree of {} on the branch {branch}",
+            dir.display(),
+            source.display()
+        )
+    })
+}
+
+/// Runs `command` of a layout in the project folder.
+fn run(command: &str, project_root: &Path, env: &[(String, String)]) -> Result<()> {
+    // Git variables this process inherited would point the command elsewhere.
+    let script = format!("unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR\n{command}");
+    let mut env = env.to_vec();
+    let path = perihelion_acp::login_path().to_string_lossy().into_owned();
+    env.push(("PATH".to_owned(), path));
+    let done = run_shell("/bin/sh", &["-c"], &script, project_root, &env, TIMEOUT);
+    if done.passed {
+        return Ok(());
+    }
+    let why = if done.timed_out {
+        "took longer than 10 minutes".to_owned()
+    } else {
+        format!(
+            "failed with exit code {}:\n{}",
+            done.exit_code.map_or("none".to_owned(), |c| c.to_string()),
+            done.tail(8)
+        )
+    };
+    Err(Error::Invalid(format!(
+        "The project's worktree layout command {why}"
+    )))
+}
+
+impl Engine {
+    /// The layout the project's `perihelion.json` declares.
+    pub(crate) fn project_layout(&self, project: &Project) -> Option<WorktreeLayout> {
+        ProjectConfig::load(Path::new(&project.root_path))
+            .ok()?
+            .layout()
+    }
+
+    /// The layout as the file holds it now, if the user allowed exactly this.
+    fn approved_layout(&self, project: &Project) -> Result<Option<WorktreeLayout>> {
+        let config = ProjectConfig::load(Path::new(&project.root_path))?;
+        let Some(layout) = config.layout() else {
+            return Ok(None);
+        };
+        if !self.scripts_allowed(&project.id, &config.fingerprint())? {
+            return Err(Error::Invalid(
+                "This project makes its worktrees with its own command (worktreeLayout in \
+                 perihelion.json), which nobody has allowed as it is written now. Allow it in \
+                 the card above the composer, then send again."
+                    .into(),
+            ));
+        }
+        Ok(Some(layout))
+    }
+
+    /// Where the project checkout of a new worktree goes: `dir` itself, or a
+    /// folder of the same name inside it when the project lays it out.
+    pub(crate) fn laid_out_dir(&self, project: &Project, dir: PathBuf) -> PathBuf {
+        match (self.project_layout(project), dir.file_name()) {
+            (Some(_), Some(leaf)) => dir.join(leaf),
+            _ => dir,
+        }
+    }
+
+    /// An agent gets a project's own layout command run only from a chat in
+    /// Full access.
+    pub(crate) fn refuse_agent_layout(
+        &self,
+        project_id: &ProjectId,
+        asker: Option<&ThreadId>,
+    ) -> Result<()> {
+        let project = self.project_of(project_id)?;
+        if self.project_layout(&project).is_some()
+            && self.caller_runtime_mode(asker) != RuntimeMode::FullAccess
+        {
+            return Err(Error::Invalid(
+                "This project makes its worktrees with its own command, which an agent can \
+                 only have run from a chat in Full access."
+                    .into(),
+            ));
+        }
+        Ok(())
+    }
+
+    /// Has the project's `create` command make the worktrees of chat `id` at
+    /// `dir`, on `branch`, and takes them when they check out. A failure takes
+    /// back the clean checkouts it made. Blocking.
+    pub(crate) fn lay_out(
+        &self,
+        project: &Project,
+        id: &ThreadId,
+        (dir, branch): (&Path, &str),
+        base: Option<&str>,
+    ) -> Result<()> {
+        let root = layout_root(dir)
+            .ok_or_else(|| Error::Invalid(format!("{} has no layout folder", dir.display())))?;
+        // Refused before anything is made or waited for.
+        self.approved_layout(project)?;
+        let turn = turn(&project.id);
+        let _turn = turn.lock().unwrap_or_else(|e| e.into_inner());
+        // The wait can be long: the file and the approval are read again, and
+        // only the text that passes now is run.
+        let command = self
+            .approved_layout(project)?
+            .and_then(|layout| layout.create)
+            .ok_or_else(|| Error::Invalid("worktreeLayout changed. Send again.".into()))?;
+
+        let left_out = self.repos_left_out(id)?;
+        let mut checkouts = vec![(PathBuf::from(&project.root_path), dir.to_path_buf())];
+        for repo in self.linked_repos(&project.id)? {
+            let source = PathBuf::from(&repo.root_path);
+            // One without a commit has nothing to branch from.
+            let born = perihelion_git::Repo::discover(&source)
+                .and_then(|git| git.head_commit())
+                .is_ok_and(|head| head.is_some());
+            if born && !left_out.contains(&repo.root_path) {
+                checkouts.push((source, linked_worktree_dir(dir, &repo.name)));
+            }
+        }
+        std::fs::create_dir_all(root)
+            .map_err(|e| Error::io(format!("creating {}", root.display()), e))?;
+        if root.is_symlink() {
+            return Err(Error::Invalid(format!("{} is a link.", root.display())));
+        }
+        let _use = self.use_folder(root)?;
+        let repos = checkouts
+            .iter()
+            .map(|(source, _)| perihelion_git::Repo::discover(source))
+            .collect::<perihelion_git::Result<Vec<_>>>()?;
+        let before = repos.iter().map(listed).collect::<Result<Vec<_>>>()?;
+
+        let text = |path: &Path| path.to_string_lossy().into_owned();
+        let base = base.map_or("", |base| {
+            base.strip_prefix("refs/heads/")
+                .or_else(|| base.strip_prefix("refs/remotes/"))
+                .unwrap_or(base)
+        });
+        let sources: Vec<String> = checkouts[1..].iter().map(|(s, _)| text(s)).collect();
+        let env: Vec<(String, String)> = [
+            ("PROJECT_ROOT", project.root_path.clone()),
+            ("WORKTREE_ROOT", text(root)),
+            ("WORKTREE_PROJECT_PATH", text(dir)),
+            ("WORKTREE_BRANCH", branch.to_owned()),
+            ("WORKTREE_BASE", base.to_owned()),
+            ("WORKTREE_REPOSITORIES", sources.join("\n")),
+        ]
+        .into_iter()
+        .map(|(name, value)| (format!("PERIHELION_{name}"), value))
+        .collect();
+
+        let made = run(&command, Path::new(&project.root_path), &env)
+            .and_then(|()| self.adopt(&checkouts, &repos, &before, root, branch));
+        if made.is_err() {
+            // Git must work also when the chat's work was stopped.
+            perihelion_git::cancellable(Arc::default(), || {
+                self.roll_back(&repos, &before, root);
+            });
+        }
+        made
+    }
+
+    /// Checks what `create` left. The project's checkout has to be there.
+    fn adopt(
+        &self,
+        checkouts: &[(PathBuf, PathBuf)],
+        repos: &[perihelion_git::Repo],
+        before: &[BTreeSet<PathBuf>],
+        root: &Path,
+        branch: &str,
+    ) -> Result<()> {
+        let real_root = root
+            .canonicalize()
+            .map_err(|e| Error::io(format!("opening {}", root.display()), e))?;
+        for (index, ((source, dir), repo)) in checkouts.iter().zip(repos).enumerate() {
+            let real = dir
+                .parent()
+                .and_then(|parent| parent.canonicalize().ok())
+                .zip(dir.file_name())
+                .map(|(parent, name)| parent.join(name));
+            // A checkout made elsewhere in the folder would be nobody's.
+            if let Some(stray) = listed(repo)?.difference(&before[index]).find(|path| {
+                path.starts_with(&real_root) && Some(path.as_path()) != real.as_deref()
+            }) {
+                return Err(Error::Invalid(format!(
+                    "The project's worktree layout command made {}, but the worktree of {} \
+                     belongs at {}.",
+                    stray.display(),
+                    source.display(),
+                    dir.display()
+                )));
+            }
+            if std::fs::symlink_metadata(dir).is_err() {
+                if index == 0 {
+                    return Err(Error::Invalid(format!(
+                        "The project's worktree layout command left no worktree at {}.",
+                        dir.display()
+                    )));
+                }
+                continue;
+            }
+            if let Some(why) = refusal(dir, source, root, branch) {
+                return Err(Error::Invalid(format!(
+                    "The project's worktree layout command must make each checkout with git \
+                     worktree add: {why}."
+                )));
+            }
+        }
+        for (_, dir) in checkouts {
+            if dir.is_dir() {
+                self.remember_worktree(dir);
+            }
+        }
+        Ok(())
+    }
+
+    /// Takes away the worktrees a failed command added inside `root`. One with
+    /// changes or commits of its own stays, and links are not followed: git
+    /// lists where a worktree really is.
+    fn roll_back(&self, repos: &[perihelion_git::Repo], before: &[BTreeSet<PathBuf>], root: &Path) {
+        let Ok(real_root) = root.canonicalize() else {
+            return;
+        };
+        for (repo, before) in repos.iter().zip(before) {
+            let Ok(now) = listed(repo) else { continue };
+            for path in now.difference(before) {
+                if !path.starts_with(&real_root)
+                    || !path.canonicalize().is_ok_and(|real| real == *path)
+                {
+                    continue;
+                }
+                let removed = perihelion_git::is_removable(path)
+                    .map_err(Error::from)
+                    .and_then(|clean| match clean {
+                        true => self.remove_worktree_at(repo, path, false),
+                        false => Err(Error::Invalid("it holds work".into())),
+                    });
+                if let Err(error) = removed {
+                    log::warn!("kept worktree {}: {error}", path.display());
+                    self.remember_worktree(path);
+                }
+            }
+        }
+        let _ = std::fs::remove_dir(root);
+    }
+
+    /// Runs the project's `remove` command before the worktrees of `main` are
+    /// taken away. Only when allowed, and only when every checkout may go: the
+    /// command can't be told which ones to keep. Returns whether it ran.
+    pub(crate) fn run_layout_remove(&self, main: &Path) -> bool {
+        let Some(root) = layout_root(main) else {
+            return false;
+        };
+        match self.layout_remove(root, main) {
+            Ok(ran) => ran,
+            Err(error) => {
+                log::warn!("worktree layout remove for {}: {error}", main.display());
+                false
+            }
+        }
+    }
+
+    fn layout_remove(&self, root: &Path, main: &Path) -> Result<bool> {
+        let Some(shared) = common_dir(main) else {
+            return Ok(false);
+        };
+        for project in self.projects()? {
+            if common_dir(Path::new(&project.root_path)).as_ref() != Some(&shared)
+                || self.project_layout(&project).is_none()
+            {
+                continue;
+            }
+            let turn = turn(&project.id);
+            let _turn = turn.lock().unwrap_or_else(|e| e.into_inner());
+            let Some(command) = self
+                .approved_layout(&project)?
+                .and_then(|layout| layout.remove)
+            else {
+                return Ok(false);
+            };
+            let mut dirs = vec![main.to_path_buf()];
+            let repos = self.linked_repos(&project.id)?;
+            dirs.extend(repos.iter().map(|r| linked_worktree_dir(main, &r.name)));
+            let all_go = dirs.iter().all(|dir| {
+                std::fs::symlink_metadata(dir).is_err()
+                    || (!dir.is_symlink() && perihelion_git::is_removable(dir).is_ok_and(|yes| yes))
+            });
+            if !all_go {
+                return Ok(false);
+            }
+            let text = |path: &Path| path.to_string_lossy().into_owned();
+            let sources: Vec<&str> = repos.iter().map(|r| r.root_path.as_str()).collect();
+            let branch = perihelion_git::Repo::discover(main)
+                .and_then(|git| git.current_branch())
+                .ok()
+                .flatten()
+                .unwrap_or_default();
+            let env: Vec<(String, String)> = [
+                ("PROJECT_ROOT", project.root_path.clone()),
+                ("WORKTREE_ROOT", text(root)),
+                ("WORKTREE_PROJECT_PATH", text(main)),
+                ("WORKTREE_BRANCH", branch),
+                ("WORKTREE_BASE", String::new()),
+                ("WORKTREE_REPOSITORIES", sources.join("\n")),
+            ]
+            .into_iter()
+            .map(|(name, value)| (format!("PERIHELION_{name}"), value))
+            .collect();
+            run(&command, Path::new(&project.root_path), &env)?;
+            return Ok(true);
+        }
+        Ok(false)
+    }
+}
+
+#[cfg(test)]
+mod tests;

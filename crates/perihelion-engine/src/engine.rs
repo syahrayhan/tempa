@@ -1239,7 +1239,28 @@ fn subdirs(dir: &Path) -> Vec<PathBuf> {
 
 /// Worktree directories under `root`, laid out as `<project>/<leaf>`.
 pub(crate) fn worktree_dirs(root: &Path) -> Vec<PathBuf> {
-    subdirs(root).iter().flat_map(|p| subdirs(p)).collect()
+    subdirs(root)
+        .iter()
+        .flat_map(|p| subdirs(p))
+        .flat_map(laid_out_checkouts)
+        .collect()
+}
+
+/// The checkouts a `worktreeLayout` made inside the chat folder `dir`, or
+/// `dir` itself.
+fn laid_out_checkouts(dir: PathBuf) -> Vec<PathBuf> {
+    if dir.join(".git").symlink_metadata().is_ok() {
+        return vec![dir];
+    }
+    let name = dir.file_name().unwrap_or_default().to_string_lossy();
+    let inside: Vec<PathBuf> = subdirs(&dir)
+        .into_iter()
+        .filter(|sub| {
+            let sub_name = sub.file_name().unwrap_or_default().to_string_lossy();
+            sub_name.split('+').next() == Some(&*name) && sub.join(".git").is_file()
+        })
+        .collect();
+    if inside.is_empty() { vec![dir] } else { inside }
 }
 
 /// Total file size below `dir`; symlinks are counted, never followed.

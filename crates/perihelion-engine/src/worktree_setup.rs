@@ -34,6 +34,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::engine::{AgentChoice, Engine};
 use crate::error::{Error, Result};
+use crate::layout::WorktreeLayout;
 use crate::settings::RuntimeMode;
 
 /// Name of the per-project configuration file at the project root.
@@ -87,6 +88,9 @@ pub struct ProjectConfig {
     /// A file of non-cone sparse-checkout patterns, relative to the project
     /// root and committed with it.
     pub worktree_sparse_patterns_path: Option<String>,
+    /// The project's own commands to make and remove a chat's worktrees.
+    #[serde(deserialize_with = "crate::settings::or_default")]
+    pub worktree_layout: Option<WorktreeLayout>,
 }
 
 /// Shell commands of a project.
@@ -115,6 +119,8 @@ pub struct WorktreeScripts {
     pub env: Vec<(String, String)>,
     /// `previewUrl` from `perihelion.json` with the variables filled in.
     pub preview_url: Option<String>,
+    /// The `worktreeLayout` commands, which run only once allowed.
+    pub layout: Option<WorktreeLayout>,
     /// Problem reading `perihelion.json`, shown to the user instead of failing.
     pub config_error: Option<String>,
     /// Whether the user allowed these scripts to run by themselves (the
@@ -131,16 +137,23 @@ pub struct WorktreeScripts {
 impl WorktreeScripts {
     /// Whether there is a script Perihelion would run without being asked.
     pub fn runs_by_itself(&self) -> bool {
-        self.setup.is_some() || self.check.is_some()
+        self.setup.is_some() || self.check.is_some() || self.layout.is_some()
     }
 }
 
-/// A fingerprint of the scripts a project runs, so a change asks again.
+/// A fingerprint of the scripts a project runs, so a change asks again. With
+/// layout commands it is their whole text: an approval is of exactly these
+/// strings, and a short hash can be made to collide.
 fn scripts_fingerprint(
     setup: &Option<String>,
     run: &Option<String>,
     check: &Option<String>,
+    layout: &Option<WorktreeLayout>,
 ) -> String {
+    if let Some(layout) = layout {
+        let all = [setup, run, check, &layout.create, &layout.remove];
+        return serde_json::to_string(&all).unwrap_or_default();
+    }
     let text = format!(
         "setup\0{}\0run\0{}\0check\0{}",
         setup.as_deref().unwrap_or_default(),
@@ -160,6 +173,26 @@ fn trust_key(project_id: &perihelion_core::ProjectId) -> String {
 }
 
 impl ProjectConfig {
+    /// The `worktreeLayout` it declares; without a `create` command there is
+    /// none.
+    pub(crate) fn layout(&self) -> Option<WorktreeLayout> {
+        let layout = self.worktree_layout.as_ref()?;
+        Some(WorktreeLayout {
+            create: Some(non_blank(&layout.create)?),
+            remove: non_blank(&layout.remove),
+        })
+    }
+
+    /// What the user allows, see [`WorktreeScripts::fingerprint`].
+    pub(crate) fn fingerprint(&self) -> String {
+        scripts_fingerprint(
+            &non_blank(&self.scripts.setup),
+            &non_blank(&self.scripts.run),
+            &non_blank(&self.scripts.check),
+            &self.layout(),
+        )
+    }
+
     /// Reads `perihelion.json` from `root`. A missing file is an empty config.
     /// The file comes from the repository, so only a regular file of a sane
     /// size is read: never through a link, which could name anything.
@@ -229,14 +262,15 @@ impl Engine {
                 let setup = non_blank(&config.scripts.setup);
                 let run = non_blank(&config.scripts.run);
                 let check = non_blank(&config.scripts.check);
-                let fingerprint = scripts_fingerprint(&setup, &run, &check);
-                let allowed = self.inner.store.get_setting(&trust_key(&project.id))?;
-                let trusted = (setup.is_none() && check.is_none())
-                    || allowed.as_deref() == Some(&fingerprint);
+                let layout = config.layout();
+                let fingerprint = config.fingerprint();
+                let trusted = (setup.is_none() && check.is_none() && layout.is_none())
+                    || self.scripts_allowed(&project.id, &fingerprint)?;
                 WorktreeScripts {
                     setup,
                     run,
                     check,
+                    layout,
                     preview_url: non_blank(&config.preview_url)
                         .map(|url| crate::preview::expand_vars(&url, &env)),
                     env,
@@ -254,6 +288,16 @@ impl Engine {
                 ..WorktreeScripts::default()
             },
         })
+    }
+
+    /// Whether the user allowed exactly the scripts `fingerprint` is of.
+    pub(crate) fn scripts_allowed(
+        &self,
+        project_id: &perihelion_core::ProjectId,
+        fingerprint: &str,
+    ) -> Result<bool> {
+        let allowed = self.inner.store.get_setting(&trust_key(project_id))?;
+        Ok(allowed.as_deref() == Some(fingerprint))
     }
 
     /// Lets the scripts with `fingerprint` (from

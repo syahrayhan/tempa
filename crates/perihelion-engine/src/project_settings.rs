@@ -408,6 +408,10 @@ impl Engine {
         }
         repo.remove_worktree(dir, force)?;
         self.forget_worktree(dir);
+        if let Some(root) = crate::layout::layout_root(dir) {
+            // Only when empty.
+            let _ = std::fs::remove_dir(root);
+        }
         Ok(())
     }
 }

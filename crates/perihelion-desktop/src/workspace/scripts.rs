@@ -172,10 +172,21 @@ impl Workspace {
             return None;
         }
         let palette = theme::palette(cx);
-        let listed: Vec<String> = [("setup", &scripts.setup), ("check", &scripts.check)]
-            .into_iter()
-            .filter_map(|(name, script)| Some(format!("{name}: {}", script.as_deref()?)))
-            .collect();
+        let listed = listed_scripts(scripts);
+        // Allowing a layout is allowing these exact strings, so they show whole.
+        let listed = if scripts.layout.is_some() {
+            div()
+                .id("scripts-listed")
+                .max_h(px(160.))
+                .overflow_y_scroll()
+                .child(v_flex().children(listed))
+                .into_any_element()
+        } else {
+            div()
+                .truncate()
+                .child(listed.join("  ·  "))
+                .into_any_element()
+        };
         let title = format!(
             "{} wants to run scripts by itself. Allow them?",
             scripts.file
@@ -200,12 +211,7 @@ impl Workspace {
                         .flex_1()
                         .min_w_0()
                         .child(div().truncate().child(title))
-                        .child(
-                            div()
-                                .truncate()
-                                .text_color(palette.text_secondary)
-                                .child(listed.join("  ·  ")),
-                        ),
+                        .child(div().text_color(palette.text_secondary).child(listed)),
                 )
                 .child(
                     Button::new("scripts-allow")
@@ -315,4 +321,24 @@ impl Workspace {
         self.show_terminal(window, cx);
         cx.notify();
     }
+}
+
+/// What the card asks to allow, one `name: command` each.
+fn listed_scripts(scripts: &WorktreeScripts) -> Vec<String> {
+    let layout = scripts.layout.as_ref();
+    [
+        ("setup", scripts.setup.as_deref()),
+        ("check", scripts.check.as_deref()),
+        (
+            "worktreeLayout create",
+            layout.and_then(|l| l.create.as_deref()),
+        ),
+        (
+            "worktreeLayout remove",
+            layout.and_then(|l| l.remove.as_deref()),
+        ),
+    ]
+    .into_iter()
+    .filter_map(|(name, script)| Some(format!("{name}: {}", script?)))
+    .collect()
 }
