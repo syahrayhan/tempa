@@ -1057,6 +1057,7 @@ impl Workspace {
                             .any(|other| other.parent_thread_id.as_ref() == Some(&thread.id))
                     })
             }),
+            unread: thread.and_then(|thread| self.unread(&thread.id)),
             browser: self.browser.is_some(),
             popout: self.settings.thread_popout_windows,
             settings: self.panel == Panel::Settings,
@@ -1126,6 +1127,7 @@ impl Workspace {
                     self.regenerate_title(id.clone(), cx);
                 }
             }
+            PaletteEvent::ToggleRead(id) => self.toggle_read(id, cx),
             PaletteEvent::InitializeGit(id) => {
                 if open.as_ref() == Some(id) {
                     self.initialize_git(id, window, cx);

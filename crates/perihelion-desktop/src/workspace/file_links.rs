@@ -14,7 +14,7 @@ use gpui_kit::{
 use super::Workspace;
 use crate::file_explorer::REVEAL_LABEL;
 
-/// The open menu of a file link, where it was clicked.
+/// The open menu of a file link or a project, where it was clicked.
 pub(super) struct LinkMenu {
     at: Point<Pixels>,
     menu: Entity<PopupMenu>,
@@ -109,6 +109,17 @@ impl Workspace {
                 cx.write_to_clipboard(ClipboardItem::new_string(named.display().to_string()));
             }))
         });
+        self.show_menu(menu, at, window, cx);
+    }
+
+    /// Opens a menu that belongs to no element on screen.
+    pub(super) fn show_menu(
+        &mut self,
+        menu: Entity<PopupMenu>,
+        at: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         menu.focus_handle(cx).focus(window, cx);
         let _dismissed = cx.subscribe(&menu, |this, _, _: &DismissEvent, cx| {
             this.link_menu = None;

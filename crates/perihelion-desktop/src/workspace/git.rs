@@ -123,6 +123,7 @@ impl Workspace {
         let Some(open) = &self.open else { return };
         let engine = self.engine.clone();
         let thread_id = open.thread.id.clone();
+        let named = self.main_repository_prefix();
         self.notice = Some("Pushing…".into());
         cx.notify();
         cx.spawn(async move |this, cx| {
@@ -133,13 +134,14 @@ impl Workspace {
                 match result {
                     Ok(output) => {
                         let line = output.lines().find(|line| !line.trim().is_empty());
-                        this.notice = Some(match line {
-                            Some(line) => format!("Pushed. {}", line.trim()).into(),
+                        let told = match line {
+                            Some(line) => format!("Pushed. {}", line.trim()),
                             None => "Pushed.".into(),
-                        });
+                        };
+                        this.notice = Some(format!("{named}{told}").into());
                         this.refresh_side_data(cx);
                     }
-                    Err(error) => this.fail("Couldn't push", error),
+                    Err(error) => this.fail(&format!("{named}Couldn't push"), error),
                 }
                 cx.notify();
             });
@@ -258,6 +260,7 @@ impl Workspace {
         let title = open.thread.title.clone();
         let open_workdir = open.workdir.clone();
         let revision = self.revision;
+        let repository = self.main_repository_prefix();
         self.publishing.insert(thread_id.clone());
         self.git_busy.update(cx, |busy, cx| {
             cx.notify();
@@ -289,13 +292,16 @@ impl Workspace {
                 this.publishing.remove(&thread_id);
                 match result {
                     Ok(Some(url)) => {
-                        this.notice = Some(format!("Pull request created: {url}").into());
+                        this.notice =
+                            Some(format!("{repository}Pull request created: {url}").into());
                         if this.settings.open_pr_in_browser {
                             let _ = crate::links::open_url(&url, cx);
                         }
                     }
-                    Ok(None) => this.notice = Some("Pushed.".into()),
-                    Err(error) => this.fail("Couldn't finish the git step", error),
+                    Ok(None) => this.notice = Some(format!("{repository}Pushed.").into()),
+                    Err(error) => {
+                        this.fail(&format!("{repository}Couldn't finish the git step"), error)
+                    }
                 }
                 // An earlier step may have worked even if a later one failed.
                 if this.revision == revision {

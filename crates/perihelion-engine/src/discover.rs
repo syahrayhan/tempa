@@ -13,14 +13,11 @@ use perihelion_core::ProjectId;
 
 use crate::engine::Engine;
 use crate::error::{Error, Result};
-use crate::repos::LinkedRepo;
+use crate::repos::{LinkedRepo, MAX_LINKED};
 use crate::worktree_setup::ProjectConfig;
 
 /// Folders looked at in one scan at most.
 const MAX_FOLDERS: usize = 2_000;
-/// With more repositories than this, none is linked by itself: each one costs
-/// a worktree for every chat.
-const MAX_DISCOVERED: usize = 8;
 
 /// The visible folders directly inside `dir`. Links are left alone.
 fn folders(dir: &Path, budget: &mut usize) -> Vec<PathBuf> {
@@ -167,23 +164,22 @@ impl Engine {
             .filter(|repo| !repo.discovered || found.contains(&repo.root_path))
             .cloned()
             .collect();
-        if found.len() <= MAX_DISCOVERED {
-            for root_path in found {
-                if hidden.contains(&root_path)
-                    || repos.iter().any(|repo| repo.root_path == root_path)
-                {
-                    continue;
-                }
-                let name = Path::new(&root_path)
-                    .file_name()
-                    .map(|name| name.to_string_lossy().into_owned())
-                    .unwrap_or_else(|| "repo".to_owned());
-                repos.push(LinkedRepo {
-                    name: crate::repos::unique_name(&name, &project.name, &repos),
-                    root_path,
-                    discovered: true,
-                });
+        for root_path in found {
+            if repos.len() >= MAX_LINKED {
+                break;
             }
+            if hidden.contains(&root_path) || repos.iter().any(|repo| repo.root_path == root_path) {
+                continue;
+            }
+            let name = Path::new(&root_path)
+                .file_name()
+                .map(|name| name.to_string_lossy().into_owned())
+                .unwrap_or_else(|| "repo".to_owned());
+            repos.push(LinkedRepo {
+                name: crate::repos::unique_name(&name, &project.name, &repos),
+                root_path,
+                discovered: true,
+            });
         }
         if repos == before {
             return Ok(false);
@@ -266,7 +262,7 @@ mod tests {
     }
 
     #[test]
-    fn folders_git_ignores_and_crowds_are_left_alone() {
+    fn folders_git_ignores_are_left_alone_and_crowds_are_not_copied_unasked() {
         let tmp = tempfile::tempdir().unwrap();
         let engine = Engine::open(&tmp.path().join("data")).unwrap();
         let root = tmp.path().join("app");
@@ -278,10 +274,16 @@ mod tests {
         refresh(&engine, &id);
         assert_eq!(names(&engine, &id), ["lib"]);
 
-        for n in 0..MAX_DISCOVERED {
+        for n in 0..8 {
             repo(&root.join(format!("many-{n}")));
         }
         refresh(&engine, &id);
-        assert_eq!(names(&engine, &id), ["lib"], "too many to link unasked");
+        assert_eq!(names(&engine, &id).len(), 9, "every one is listed");
+        // More than a new chat takes by itself: it starts with none of them.
+        git(&root, &["commit", "--allow-empty", "-qm", "one"]);
+        let thread = engine
+            .create_thread(&id, "t", crate::Isolation::Worktree)
+            .unwrap();
+        assert!(engine.thread_repos(&thread).unwrap().is_empty());
     }
 }

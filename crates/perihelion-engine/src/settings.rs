@@ -652,6 +652,13 @@ pub struct AppSettings {
     pub interaction_mode: InteractionMode,
     pub send_shortcut: SendShortcut,
     pub streaming_mode: StreamingMode,
+    /// "Tool calls in chat".
+    pub tool_calls: crate::ToolCallVisibility,
+    pub screen_reader_announcements: crate::ScreenReaderAnnouncements,
+    /// Start the window title with the open chat's status.
+    pub screen_reader_window_title: bool,
+    /// Open a chat with its last message at the top, not at its end.
+    pub open_threads_at_last_message: bool,
     pub quit_shortcut: QuitShortcut,
     /// Executable name or full path of the shell for new terminals, without
     /// arguments. Blank, or not found, uses the login shell. A project's own
@@ -884,6 +891,10 @@ impl Default for AppSettings {
             interaction_mode: InteractionMode::default(),
             send_shortcut: SendShortcut::default(),
             streaming_mode: StreamingMode::default(),
+            tool_calls: Default::default(),
+            screen_reader_announcements: Default::default(),
+            screen_reader_window_title: false,
+            open_threads_at_last_message: false,
             quit_shortcut: QuitShortcut::default(),
             terminal_shell: String::new(),
             use_devices: false,

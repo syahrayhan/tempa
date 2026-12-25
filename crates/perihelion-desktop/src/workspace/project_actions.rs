@@ -70,10 +70,6 @@ impl Workspace {
     ) {
         match self.engine.set_project_archived(project, archived) {
             Ok(()) => {
-                // A filter on a project that left the pickers would hide the rest.
-                if archived && self.project_scope.as_ref() == Some(project) {
-                    self.project_scope = None;
-                }
                 self.reload_projects();
             }
             Err(error) => self.fail("Couldn't archive the project", error),
@@ -96,14 +92,16 @@ mod tests {
             let first = owner.projects[0].project.id.clone();
             owner.set_project_pinned(&second, true, cx);
             assert_eq!(owner.projects[0].project.id, second);
-            owner.project_scope = Some(first.clone());
+            owner.set_project_scope(vec![first.clone()], cx);
+            assert_eq!(owner.scoped_projects().len(), 1);
             owner.set_project_archived(&first, true, cx);
             (first, second)
         });
         cx.update_window(window, |_, window, app| window.render_frame(app))
             .unwrap();
         owner.read_with(cx, |owner, _| {
-            assert_eq!(owner.project_scope, None);
+            // A filter on a project that left the menu would hide the rest.
+            assert!(owner.scoped_projects().is_empty());
             assert!(owner.visible_threads().contains(&chats[0]));
             let archived: Vec<_> = owner
                 .projects

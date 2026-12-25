@@ -28,6 +28,7 @@ gpui_kit::actions!(
         OpenFavoriteEditor,
         SettleThread,
         PinThread,
+        ToggleRead,
         RegenerateTitle,
         SendFirstQueued,
         EditLastQueued,
@@ -90,6 +91,11 @@ impl Workspace {
             PinThread => |this, _window, cx| {
                 if let Some(id) = this.open_thread_id() {
                     this.toggle_pin(&id, cx)
+                }
+            },
+            ToggleRead => |this, _window, cx| {
+                if let Some(id) = this.open_thread_id() {
+                    this.toggle_read(&id, cx)
                 }
             },
             RegenerateTitle => |this, _window, cx| {

@@ -22,6 +22,9 @@ pub(super) enum Group {
     Portable,
     Composer,
     FollowUps,
+    OpeningThreads,
+    ChatActivity,
+    ScreenReader,
     Diffs,
     PullRequests,
     Keybindings,
@@ -171,6 +174,21 @@ impl Group {
                 SettingsTab::Chat,
                 "Follow-ups",
                 "queue follow-ups steer busy",
+            ),
+            Self::OpeningThreads => (
+                SettingsTab::Chat,
+                "Opening threads",
+                "open chat scroll position last message end jump reading",
+            ),
+            Self::ChatActivity => (
+                SettingsTab::Chat,
+                "Activity",
+                "tool calls hide show commands edits searches zen quiet noise thinking successful",
+            ),
+            Self::ScreenReader => (
+                SettingsTab::Chat,
+                "Screen reader",
+                "accessibility voiceover announce announcements status messages window title",
             ),
             Self::Diffs => (
                 SettingsTab::Diffs,
@@ -466,6 +484,9 @@ impl Group {
                 "Recover unsent drafts",
             ],
             Self::FollowUps => &["Queue follow-ups"],
+            Self::OpeningThreads => &["Open threads at your last message"],
+            Self::ChatActivity => &["Tool calls in chat"],
+            Self::ScreenReader => &["Screen reader announcements", "Screen reader window title"],
             Self::Diffs => &[
                 "Diff colors",
                 "Hide whitespace changes",
@@ -648,6 +669,9 @@ impl Group {
         Self::Portable,
         Self::Composer,
         Self::FollowUps,
+        Self::OpeningThreads,
+        Self::ChatActivity,
+        Self::ScreenReader,
         Self::Diffs,
         Self::PullRequests,
         Self::Keybindings,
@@ -807,6 +831,14 @@ impl Group {
                 rich_text_composer => "Rich text composer",
             },
             Self::FollowUps => restore! { queue_follow_ups => "Queue follow-ups" },
+            Self::OpeningThreads => restore! {
+                open_threads_at_last_message => "Open threads at your last message",
+            },
+            Self::ChatActivity => restore! { tool_calls => "Tool calls in chat" },
+            Self::ScreenReader => restore! {
+                screen_reader_announcements => "Screen reader announcements",
+                screen_reader_window_title => "Screen reader window title",
+            },
             Self::Diffs => restore! {
                 diff_colors => "Diff colors",
                 diff_ignore_whitespace => "Hide whitespace changes",

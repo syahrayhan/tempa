@@ -307,6 +307,10 @@ impl Store {
                 "DELETE FROM kv WHERE key = ?1",
                 [format!("thread_moved.{id}")],
             )?;
+            tx.execute(
+                "DELETE FROM kv WHERE key = ?1",
+                [format!("thread_unread.{id}")],
+            )?;
             // The chat's permission and plan mode: nothing may run under them now.
             tx.execute(
                 "DELETE FROM kv WHERE key IN (?1, ?2, ?3)",

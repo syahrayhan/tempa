@@ -131,7 +131,9 @@ impl Workspace {
                 .child("Nothing in this chat yet.")
                 .into_any_element()
         } else {
-            let rows = items.iter().filter_map(|item| {
+            let hidden = perihelion_engine::hidden_items(items, self.settings.tool_calls, running);
+            let shown = items.iter().zip(hidden).filter(|(_, hidden)| !hidden);
+            let rows = shown.filter_map(|(item, _)| {
                 split_row(item, running, self.settings.streaming_mode, popped, cx)
             });
             div()

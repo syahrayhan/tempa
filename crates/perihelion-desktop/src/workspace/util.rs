@@ -137,11 +137,16 @@ fn is_trace(kind: ItemKind) -> bool {
 }
 
 /// Index ranges of runs of at least `min` consecutive trace items.
-pub(super) fn trace_runs(items: &[Item], min: usize) -> Vec<std::ops::Range<usize>> {
+pub(super) fn trace_runs<'a>(
+    items: impl IntoIterator<Item = &'a Item>,
+    min: usize,
+) -> Vec<std::ops::Range<usize>> {
     let mut runs = Vec::new();
     let mut start = None;
-    for ix in 0..=items.len() {
-        match (items.get(ix).is_some_and(|item| is_trace(item.kind)), start) {
+    let traces = items.into_iter().map(|item| is_trace(item.kind));
+    // The `false` at the end closes a run that reaches it.
+    for (ix, trace) in traces.chain([false]).enumerate() {
+        match (trace, start) {
             (true, None) => start = Some(ix),
             (false, Some(from)) => {
                 if ix - from >= min {
@@ -156,7 +161,8 @@ pub(super) fn trace_runs(items: &[Item], min: usize) -> Vec<std::ops::Range<usiz
 }
 
 /// "Ran 26 commands, used 3 tools, thought twice" for a folded run.
-pub(super) fn trace_summary(items: &[Item]) -> String {
+pub(super) fn trace_summary<'a>(items: impl IntoIterator<Item = &'a Item>) -> String {
+    let items: Vec<&Item> = items.into_iter().collect();
     let count = |kind| items.iter().filter(|item| item.kind == kind).count();
     let counted = |verb: &str, n: usize, noun: &str| match n {
         0 => None,
@@ -186,9 +192,9 @@ pub(super) fn trace_summary(items: &[Item]) -> String {
 }
 
 /// Number of failed steps in a run.
-pub(super) fn trace_failures(items: &[Item]) -> usize {
+pub(super) fn trace_failures<'a>(items: impl IntoIterator<Item = &'a Item>) -> usize {
     items
-        .iter()
+        .into_iter()
         .filter(|item| item.status == ItemStatus::Failed)
         .count()
 }
