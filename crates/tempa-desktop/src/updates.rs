@@ -10,13 +10,17 @@ use std::{
 };
 use tempa_acp::{
     Cancel,
+    app_release::{AppRelease, is_nightly},
     provider_release::{ReleaseCheck, UpdateCommand, UpdateFailure, Vendor},
 };
-use tempa_engine::Engine;
+use tempa_engine::{Engine, UpdateTrack};
 
 /// The first look waits out the app's start; later ones follow this pace.
 const FIRST_LOOK: Duration = Duration::from_secs(15);
 const LOOK_EVERY: Duration = Duration::from_secs(30 * 60);
+/// T3 Code's pace for its own app: hourly, and once more soon after a failure.
+const APP_EVERY: Duration = Duration::from_secs(60 * 60);
+const APP_RETRY: Duration = Duration::from_secs(2 * 60);
 /// How long a good answer and a failed check are reused.
 const TTL: Duration = Duration::from_secs(6 * 60 * 60);
 const RETRY: Duration = Duration::from_secs(5 * 60);
@@ -45,11 +49,29 @@ type Install = Arc<
     dyn Fn(&UpdateCommand, &Cancel, &dyn Fn(String)) -> Result<(), UpdateFailure> + Send + Sync,
 >;
 
+/// The releases of this build's own project, asked with its track.
+type AskApp = Arc<dyn Fn(bool) -> Result<Option<AppRelease>, ()> + Send + Sync>;
+
+/// The track followed when the user chose none: the running build's own.
+pub(crate) fn update_track(chosen: Option<UpdateTrack>) -> UpdateTrack {
+    chosen.unwrap_or_else(|| {
+        if env!("CARGO_PKG_VERSION")
+            .parse()
+            .is_ok_and(|version| is_nightly(&version))
+        {
+            UpdateTrack::Nightly
+        } else {
+            UpdateTrack::Stable
+        }
+    })
+}
+
 /// The programs and requests behind the checks; tests put fakes here.
 #[derive(Clone)]
 pub(crate) struct Tools {
     pub(crate) inspect: Inspect,
     pub(crate) install: Install,
+    pub(crate) app: AskApp,
 }
 
 impl Default for Tools {
@@ -60,6 +82,7 @@ impl Default for Tools {
         Self {
             inspect: Arc::new(|_| ReleaseCheck::default()),
             install: Arc::new(|_, _, _| panic!("a test installed without a fake")),
+            app: Arc::new(|_| Err(())),
         }
     }
 
@@ -68,6 +91,13 @@ impl Default for Tools {
         Self {
             inspect: Arc::new(tempa_acp::provider_release::check_installed),
             install: Arc::new(tempa_acp::provider_release::run_update),
+            app: Arc::new(|nightly| {
+                tempa_acp::app_release::check_app(
+                    env!("CARGO_PKG_REPOSITORY"),
+                    env!("CARGO_PKG_VERSION"),
+                    nightly,
+                )
+            }),
         }
     }
 }
@@ -141,6 +171,25 @@ fn verdict(result: Result<(), UpdateFailure>, after: &ReleaseCheck) -> Run {
     }
 }
 
+/// What is known of a newer Tempa.
+#[derive(Default)]
+pub(crate) struct AppState {
+    pub(crate) release: Option<AppRelease>,
+    /// When GitHub last answered, or was last asked in vain.
+    asked: Option<Instant>,
+    pub(crate) failed: bool,
+    task: Option<Task<()>>,
+}
+
+impl AppState {
+    pub(crate) fn checking(&self) -> bool {
+        self.task.is_some()
+    }
+    pub(crate) fn answered(&self) -> bool {
+        self.asked.is_some() && !self.failed
+    }
+}
+
 pub(crate) struct Updates {
     engine: Engine,
     pub(crate) tools: Tools,
@@ -149,6 +198,7 @@ pub(crate) struct Updates {
     queue: VecDeque<(Vendor, bool)>,
     worker: Option<Task<()>>,
     watcher: Option<Task<()>>,
+    pub(crate) app: AppState,
 }
 
 struct Shared(Entity<Updates>);
@@ -173,6 +223,7 @@ pub(crate) fn shared(engine: &Engine, cx: &mut App) -> Entity<Updates> {
             queue: VecDeque::new(),
             worker: None,
             watcher: None,
+            app: AppState::default(),
         }
     });
     cx.set_global(Shared(updates.clone()));
@@ -272,6 +323,56 @@ impl Updates {
         cx.notify();
     }
 
+    /// Asks whether a newer Tempa was published, unless the check is off.
+    pub(crate) fn check_app(&mut self, manual: bool, cx: &mut Context<Self>) {
+        let Ok(settings) = self.engine.settings() else {
+            return;
+        };
+        let recent = self
+            .app
+            .asked
+            .is_some_and(|at| at.elapsed() < APP_EVERY - Duration::from_secs(60));
+        if !settings.check_app_updates || self.app.checking() || (!manual && recent) {
+            return;
+        }
+        let nightly = update_track(settings.update_track) == UpdateTrack::Nightly;
+        let ask = self.tools.app.clone();
+        self.app.task = Some(cx.spawn(async move |this, cx| {
+            let mut answer = cx
+                .background_spawn({
+                    let ask = ask.clone();
+                    async move { ask(nightly) }
+                })
+                .await;
+            if answer.is_err() {
+                cx.background_executor().timer(APP_RETRY).await;
+                let still_on = this.update(cx, |this, _| {
+                    this.engine.settings().is_ok_and(|s| s.check_app_updates)
+                });
+                if still_on.unwrap_or(false) {
+                    answer = cx.background_spawn(async move { ask(nightly) }).await;
+                }
+            }
+            let _ = this.update(cx, |this, cx| {
+                this.app.task = None;
+                this.app.asked = Some(Instant::now());
+                this.app.failed = answer.is_err();
+                if let Ok(release) = answer {
+                    this.app.release = release;
+                }
+                cx.notify();
+            });
+        }));
+        cx.notify();
+    }
+
+    /// Forgets the answer of another track, or of a check now turned off.
+    pub(crate) fn reset_app(&mut self, cx: &mut Context<Self>) {
+        self.app = AppState::default();
+        self.check_app(true, cx);
+        cx.notify();
+    }
+
     /// Looks for updates by itself for as long as the app runs. Only the app
     /// starts this, so tests run no program and send no request of their own.
     pub(crate) fn watch(&mut self, cx: &mut Context<Self>) {
@@ -285,6 +386,7 @@ impl Updates {
 
     /// Checks what the settings allow, then updates by itself what may be.
     pub(crate) fn look(&mut self, cx: &mut Context<Self>) {
+        self.check_app(false, cx);
         let Ok(settings) = self.engine.settings() else {
             return;
         };
@@ -475,6 +577,7 @@ pub(crate) mod tests {
         let done = Arc::new(AtomicBool::new(false));
         let installed = done.clone();
         Tools {
+            app: Arc::new(|_| Err(())),
             inspect: Arc::new(move |_| {
                 let now = if installed.load(Ordering::SeqCst) {
                     "2.0.0"
@@ -594,6 +697,48 @@ pub(crate) mod tests {
         updates.update(cx, |this, cx| this.update_by_itself(day, cx));
         cx.run_until_parked();
         assert_eq!(ran.lock().expect("ran").len(), 1);
+    }
+
+    #[gpui_kit::test]
+    fn the_app_check_asks_nothing_while_off(cx: &mut TestAppContext) {
+        let data = tempfile::tempdir().expect("tempdir");
+        let engine = Engine::open(data.path()).expect("engine");
+        engine
+            .update_settings(|s| {
+                s.check_app_updates = false;
+                s.check_provider_releases = false;
+            })
+            .expect("save");
+        let asked = Arc::new(Mutex::new(Vec::new()));
+        let updates = cx.update(|cx| shared(&engine, cx));
+        let mut tools = fake(Arc::default(), Arc::default());
+        tools.app = Arc::new({
+            let asked = asked.clone();
+            move |nightly| {
+                asked.lock().expect("asked").push(nightly);
+                Ok(Some(AppRelease {
+                    version: "9.0.0".parse().map_err(|_| ())?,
+                    url: "https://github.com/o/r/releases/tag/v9.0.0".into(),
+                }))
+            }
+        });
+        updates.update(cx, |this, cx| {
+            this.tools = tools;
+            this.look(cx);
+            this.reset_app(cx);
+        });
+        cx.run_until_parked();
+        assert!(asked.lock().expect("asked").is_empty());
+        engine
+            .update_settings(|s| s.check_app_updates = true)
+            .expect("save");
+        updates.update(cx, |this, cx| this.look(cx));
+        cx.run_until_parked();
+        // A recent answer is kept.
+        updates.update(cx, |this, cx| this.look(cx));
+        cx.run_until_parked();
+        assert_eq!(*asked.lock().expect("asked"), [false]);
+        updates.read_with(cx, |this, _| assert!(this.app.release.is_some()));
     }
 
     #[test]

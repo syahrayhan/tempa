@@ -1,6 +1,7 @@
 //! Settings (`Cmd+,` / `Ctrl+,`): a list of pages beside the open page, laid
 //! out like T3 Code's. The workspace draws it over whatever was open.
 
+mod app_updates;
 mod appearance;
 mod browser;
 mod devices;

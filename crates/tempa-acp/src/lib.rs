@@ -30,6 +30,7 @@
 //! tests and as a demo agent; see [`mock_launch`].
 
 mod account_quota;
+pub mod app_release;
 pub use account_quota::{
     AccountQuotaError, AccountQuotaMeter, AccountQuotaPool, AccountQuotaSnapshot,
 };

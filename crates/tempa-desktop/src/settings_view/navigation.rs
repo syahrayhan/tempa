@@ -50,6 +50,7 @@ pub(super) enum Group {
     Storage,
     Diagnostics,
     About,
+    AppUpdates,
 }
 
 /// Where a search result leads.
@@ -289,6 +290,11 @@ impl Group {
                 "Diagnostics & Privacy",
                 "local diagnostics operations performance copy export privacy retention clear upload report clipboard",
             ),
+            Self::AppUpdates => (
+                SettingsTab::About,
+                "Updates",
+                "upgrade release download stable nightly channel new version",
+            ),
             Self::About => (
                 SettingsTab::About,
                 "App Information",
@@ -397,6 +403,7 @@ impl Group {
             ],
             Self::Storage => &["Device screenshots"],
             Self::Diagnostics => &["Collect local operation diagnostics"],
+            Self::AppUpdates => &["Version", "Check for Tempa updates", "Update track"],
             _ => &[],
         }
     }
@@ -486,6 +493,7 @@ impl Group {
         Self::Storage,
         Self::Diagnostics,
         Self::About,
+        Self::AppUpdates,
     ];
 
     /// Puts the interface preferences of this section back to their defaults

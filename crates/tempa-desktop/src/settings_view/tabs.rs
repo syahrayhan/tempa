@@ -461,7 +461,8 @@ impl SettingsView {
             )
             .into_any_element();
 
-        vec![(Group::About, about)]
+        let updates = self.section(&look, Group::AppUpdates, self.app_update_rows(&look, cx));
+        vec![(Group::About, about), updates]
     }
 
     pub(super) fn prune_worktrees_button(&self, cx: &mut Context<Self>) -> Button {

@@ -179,8 +179,9 @@ pub use settings::{
     AppSettings, BrowserAppearance, BrowserLinkTarget, BrowserSearchEngine, CustomProviderConfig,
     CustomThemeColors, DiffColors, DiffLayout, DiffView, DiffViewScope, FileViewSettings,
     InteractionMode, McpServerConfig, PowerProfile, ProjectOrder, ProviderOverride, QuitShortcut,
-    RuntimeMode, SendShortcut, SettleMark, StreamingMode, WORKFLOW_ARGS, WorkflowConfig,
-    is_settled, match_workflow, merge_settings, normalize_trigger, workflows_matching,
+    RuntimeMode, SendShortcut, SettleMark, StreamingMode, UpdateTrack, WORKFLOW_ARGS,
+    WorkflowConfig, is_settled, match_workflow, merge_settings, normalize_trigger,
+    workflows_matching,
 };
 pub use ship::{MAX_CONFLICT_ROUNDS, MAX_FEEDBACK_ROUNDS, MAX_SHIP_FIXES, ShipState, ShipStep};
 pub use side_chat::{SIDE_CHAT_RULES, side_chat_allows, side_chat_mode, side_chat_permission};

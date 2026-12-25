@@ -547,6 +547,14 @@ impl AppSettings {
     }
 }
 
+/// Which releases of Tempa to be told about.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum UpdateTrack {
+    Stable,
+    Nightly,
+}
+
 /// Application-wide user preferences persisted in SQLite `kv`. Every field
 /// falls back to its default, so older saved JSON still loads.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -704,6 +712,10 @@ pub struct AppSettings {
     pub check_provider_releases: bool,
     /// Install those releases too, when no agent is at work.
     pub auto_update_providers: bool,
+    /// Ask GitHub whether a newer Tempa was published.
+    pub check_app_updates: bool,
+    /// The releases to follow; `None` follows the running build.
+    pub update_track: Option<UpdateTrack>,
     pub provider_overrides: Vec<ProviderOverride>,
     /// Environment variables per provider id; see [`Engine::set_provider_env`].
     pub provider_env: BTreeMap<String, Vec<crate::EnvVar>>,
@@ -821,6 +833,8 @@ impl Default for AppSettings {
             power_profile: PowerProfile::default(),
             check_provider_releases: true,
             auto_update_providers: false,
+            check_app_updates: true,
+            update_track: None,
             provider_overrides: Vec::new(),
             provider_env: BTreeMap::new(),
             custom_models: BTreeMap::new(),
