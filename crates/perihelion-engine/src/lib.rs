@@ -36,6 +36,7 @@ mod agent_browser;
 mod agent_requests;
 mod announce;
 mod antigravity_sign_in;
+mod auto_pull;
 mod background;
 mod bridge;
 mod browser;
@@ -114,6 +115,7 @@ mod scheduled_tasks;
 mod scratch;
 mod secrets;
 mod settings;
+mod settle;
 mod sha256;
 mod ship;
 mod side_chat;
@@ -167,6 +169,7 @@ pub use provider_instance::{
 };
 pub use references::{ChatExcerpt, ChatReferencePreview, REFERENCE_DIVIDER};
 pub use secrets::EnvVar;
+pub use settle::PullNow;
 pub use skills::{Skill, skill_instructions};
 pub use text_generation::guide::{
     Attention, AttentionKind, Excerpt, GUIDES_OFF, GuideFile, GuideNote, GuideRun, GuideStop,
@@ -189,6 +192,7 @@ pub use accounts::{
 };
 pub use agent_requests::{AgentRequest, ChatProgress};
 pub use announce::{Activity, Announcer, Heard, ScreenReaderAnnouncements, TurnStatus};
+pub use auto_pull::Checkout;
 pub use background::{Background, HostPower, host_power};
 pub use browser::{
     BROWSER_ZOOM_LEVELS, BrowserViewport, RESPONSIVE_VIEWPORT, VIEWPORT_MIN_SIDE, VIEWPORT_PRESETS,

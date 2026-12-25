@@ -1180,6 +1180,7 @@ impl Workspace {
             PaletteEvent::OpenDevices => self.open_surface(Surface::Device(0), window, cx),
             PaletteEvent::OpenPreview => self.open_preview(None, window, cx),
             PaletteEvent::DelegateSubagent => self.toggle_delegate_bar(window, cx),
+            PaletteEvent::RestartAgentSession => self.restart_agent_session(cx),
             PaletteEvent::OpenMemory => {
                 self.panel = Panel::Memory;
                 self.refresh_side_data(cx);

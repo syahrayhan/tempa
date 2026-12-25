@@ -128,6 +128,8 @@ pub enum PaletteEvent {
     OpenDevices,
     OpenPreview,
     DelegateSubagent,
+    /// The open chat's agent starts again with the next message.
+    RestartAgentSession,
     OpenMemory,
     OpenSettings,
     ToggleAppearance,

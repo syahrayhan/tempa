@@ -5,6 +5,7 @@ use perihelion_core::{ThreadId, ThreadStatus};
 use crate::engine::Engine;
 use crate::error::Result;
 use crate::settings::{AppSettings, SettleMark};
+use crate::settle::{PullNow, ended, same_pull};
 use crate::snooze::SnoozeMark;
 
 /// A sidebar list that chats can be dragged into.
@@ -72,30 +73,52 @@ impl Engine {
         })
     }
 
-    /// Settles a chat once when its pull request merged or closed. Only a chat
-    /// with a worktree of its own: the others share the project's branch.
-    /// `None` when nothing changed.
-    pub fn settle_for_pr(
-        &self,
-        id: &ThreadId,
-        number: u64,
-        state: &str,
-    ) -> Result<Option<AppSettings>> {
-        if !matches!(state, "MERGED" | "CLOSED") {
+    /// Settles a chat once when its pull request merged or closed. Without a
+    /// worktree of its own the branch is the project's, so only a pull request
+    /// opened or linked there counts. Another linked one that is open holds it
+    /// back, and so does an end before the chat or the user's last word in it,
+    /// or one at an unknown time. `None` when nothing changed.
+    pub fn settle_for_pr(&self, id: &ThreadId, pull: &PullNow) -> Result<Option<AppSettings>> {
+        let (number, state) = (pull.number, pull.state.as_str());
+        if !ended(state) {
             return Ok(None);
         }
         let thread = self.thread_of(id)?;
-        if thread.worktree_path.is_none()
-            || matches!(
-                thread.status,
-                ThreadStatus::Running | ThreadStatus::NeedsApproval
-            )
-        {
+        if matches!(
+            thread.status,
+            ThreadStatus::Running | ThreadStatus::NeedsApproval
+        ) {
             return Ok(None);
         }
         let key = id.to_string();
         let settings = self.settings()?;
-        if settings.keep_active.contains(&key) || settings.settled_prs.get(&key) == Some(&number) {
+        if (state == "MERGED" && !settings.auto_settle_merged)
+            || settings.keep_active.contains(&key)
+            || settings.pinned_threads.contains(&key)
+            || settings.settled_prs.get(&key) == Some(&number)
+            || self.watches_any(id)
+        {
+            return Ok(None);
+        }
+        let links = self.pull_links(id)?;
+        let owned = thread.worktree_path.is_some()
+            || links
+                .iter()
+                .any(|(item, link)| same_pull(&item.url, &pull.url) && link.opened_here());
+        let open_beside = links
+            .iter()
+            .any(|(item, link)| !same_pull(&item.url, &pull.url) && !ended(&link.state));
+        if !owned || open_beside {
+            return Ok(None);
+        }
+        // A chat brought back after a snooze counts from that snooze, as T3.
+        let brought_back = settings.settle_marks.get(&key).is_some_and(|m| !m.settled);
+        let snoozed_at = settings
+            .snooze_marks
+            .get(&key)
+            .filter(|_| brought_back)
+            .map_or(0, |snooze| snooze.at);
+        if pull.ended_at == 0 || pull.ended_at < self.spoken_at(&thread)?.max(snoozed_at) {
             return Ok(None);
         }
         let mark = SettleMark {
@@ -106,6 +129,8 @@ impl Engine {
             s.settled_prs.insert(key.clone(), number);
             s.settle_marks.insert(key.clone(), mark);
             s.thread_keys.remove(&key);
+            s.snoozed_threads.retain(|other| *other != key);
+            s.snooze_marks.remove(&key);
         })
         .map(Some)
     }
@@ -212,8 +237,17 @@ mod tests {
         let mut thread = engine
             .create_thread(&project.id, "PR", crate::Isolation::ProjectRoot)
             .unwrap();
+        let settle_at = |engine: &Engine, id: &ThreadId, number, state: &str, ended_at| {
+            let pull = PullNow {
+                url: format!("https://github.com/o/r/pull/{number}"),
+                number,
+                state: state.into(),
+                ended_at,
+            };
+            engine.settle_for_pr(id, &pull).unwrap().is_some()
+        };
         let settle = |engine: &Engine, id: &ThreadId, number, state| {
-            engine.settle_for_pr(id, number, state).unwrap().is_some()
+            settle_at(engine, id, number, state, perihelion_core::now_ms() + 1000)
         };
         // Without a worktree the pull request is the project's, not the chat's.
         assert!(!settle(&engine, &thread.id, 7, "MERGED"));
@@ -228,6 +262,42 @@ mod tests {
         engine.settle_threads(&[thread.id.as_str()], false).unwrap();
         assert!(!settle(&engine, &thread.id, 7, "MERGED"));
         assert!(settle(&engine, &thread.id, 8, "CLOSED"));
+
+        // One that ended before the chat was made, or at an unknown time, is
+        // not the chat's.
+        engine.settle_threads(&[thread.id.as_str()], false).unwrap();
+        assert!(!settle_at(
+            &engine,
+            &thread.id,
+            9,
+            "MERGED",
+            thread.created_at - 1
+        ));
+        assert!(!settle_at(&engine, &thread.id, 9, "MERGED", 0));
+        // Nor one from before the snooze the chat was brought back from.
+        engine
+            .update_settings(|s| {
+                let snooze = SnoozeMark {
+                    at: thread.created_at + 5000,
+                    until: None,
+                };
+                s.snooze_marks.insert(thread.id.to_string(), snooze);
+            })
+            .unwrap();
+        assert!(!settle_at(
+            &engine,
+            &thread.id,
+            9,
+            "MERGED",
+            thread.created_at + 4000
+        ));
+        assert!(settle_at(
+            &engine,
+            &thread.id,
+            9,
+            "MERGED",
+            thread.created_at + 5000
+        ));
     }
 
     #[test]

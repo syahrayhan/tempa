@@ -8,6 +8,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- Auto-settle for merged, closed and inactive threads, with "Keep threads with a PR".
+- Choose where clones go, optionally in host folders.
+- Automatically pull a project's clean default branch.
+- Default merge method, for all projects or per project.
+- "Restart agent session" in the command palette, and `mod+shift+l` uses the previous worktree.
 - Usage: count only, or leave out, chosen models.
 - Settings: add an HTTP usage source or a CLIProxyAPI hub.
 - Usage limits: see banked Codex and Claude reset credits and use one.
@@ -187,6 +192,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `/side`, "Ask in side chat" for text selected in a reply, "Add to chat" on a side chat answer, and "Fork from this response".
 
 ### Changed
+- Approvals for a push name the repository's `pre-push` hook.
 - Usage: shortening history retention asks before deleting.
 - "Auto-compact window" is now "Auto-compact after".
 - A message waits or comes back, with the reason, when the chosen backend is gone, plan mode is refused, or the agent refuses or does not answer a model or option change.
