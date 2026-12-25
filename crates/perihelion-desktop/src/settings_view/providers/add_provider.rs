@@ -10,7 +10,7 @@ use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::{Entity, Subscription};
 use perihelion_engine::supported_named_provider;
 
-use super::supported_accounts::CLAUDE_SETUP_URL;
+use super::supported_accounts::{CLAUDE_SETUP_URL, DEVICE_AUTH};
 use super::*;
 use crate::settings_view::labeled_field;
 
@@ -264,7 +264,7 @@ impl SettingsView {
             return;
         };
         if supported_named_provider(provider) {
-            self.start_supported_login(provider, Some(account), false, window, cx);
+            self.start_supported_login(provider, Some(account), None, window, cx);
         } else {
             self.wizard_sign_in(&account, window, cx);
         }
@@ -281,7 +281,7 @@ impl SettingsView {
         if supported_named_provider(&account.provider_id) {
             let account = account.clone();
             let provider = account.provider_id.clone();
-            return self.start_supported_login(&provider, Some(account), false, window, cx);
+            return self.start_supported_login(&provider, Some(account), None, window, cx);
         }
         let (Some(target), Some(cli)) = (
             self.account_target(account),
@@ -315,7 +315,10 @@ impl SettingsView {
         };
         match key {
             Some(key) => self.sign_in_codex_with_key(Some(account), key, cx),
-            None => self.start_supported_login("codex", Some(account), device, window, cx),
+            None => {
+                let method = device.then_some(DEVICE_AUTH);
+                self.start_supported_login("codex", Some(account), method, window, cx)
+            }
         }
     }
 

@@ -194,6 +194,38 @@ pub struct ModelFilter {
 }
 
 impl ModelFilter {
+    /// Adds `model`, of one agent or of any, to the list of counted or left-out
+    /// models. A blank or listed one changes nothing.
+    pub fn add(&mut self, include: bool, provider: Option<UsageProvider>, model: &str) {
+        let selector = ModelSelector {
+            provider: provider.map(|p| p.id().into()),
+            model: model.trim().into(),
+        };
+        if selector.model.is_empty() {
+            return;
+        }
+        let list = if include {
+            self.include.get_or_insert_default()
+        } else {
+            &mut self.exclude
+        };
+        if !list.contains(&selector) {
+            list.push(selector);
+        }
+    }
+
+    pub fn remove(&mut self, include: bool, selector: &ModelSelector) {
+        if !include {
+            self.exclude.retain(|held| held != selector);
+        } else if let Some(list) = &mut self.include {
+            list.retain(|held| held != selector);
+            // An empty list of counted models would count nothing.
+            if list.is_empty() {
+                self.include = None;
+            }
+        }
+    }
+
     /// Excludes every name of a model row.
     pub fn hide(&mut self, provider: UsageProvider, models: &[String]) {
         for model in models {
@@ -224,6 +256,8 @@ pub struct UsageSettings {
     /// "Map to": model → the model its usage counts as.
     pub aliases: BTreeMap<String, String>,
     pub model_filter: ModelFilter,
+    /// Usage providers the user added.
+    pub limit_sources: Vec<crate::LimitSource>,
 }
 
 // Prices come from JSON or a validated form, neither of which holds a NaN.
@@ -237,6 +271,7 @@ impl Default for UsageSettings {
             prices: BTreeMap::new(),
             aliases: BTreeMap::new(),
             model_filter: ModelFilter::default(),
+            limit_sources: Vec::new(),
         }
     }
 }
@@ -381,6 +416,16 @@ impl Engine {
         })
     }
 
+    /// Whether keeping `days` days (0: everything) would delete stored history.
+    /// Blocking: call it off the UI thread.
+    pub fn usage_history_past(&self, days: u32) -> Result<bool> {
+        if days == 0 {
+            return Ok(false);
+        }
+        let cutoff = jiff::Timestamp::now().as_millisecond() - i64::from(days) * 86_400_000;
+        scan::holds_older(&self.data_dir().join(HISTORY_FILE), cutoff)
+    }
+
     /// The only way the app changes usage settings; a settings page saving its
     /// older copy keeps what is stored.
     pub fn update_usage_settings(&self, change: impl FnOnce(&mut UsageSettings)) -> Result<()> {
@@ -399,6 +444,20 @@ mod tests {
         assert_eq!(settings.retention_days, 92);
         assert_eq!(settings.unasked(), UsageProvider::ALL);
         assert!(!settings.allowed(UsageProvider::Claude));
+    }
+
+    #[test]
+    fn a_model_is_counted_or_left_out_once_and_an_emptied_list_counts_all() {
+        let mut filter = ModelFilter::default();
+        filter.add(true, Some(UsageProvider::Codex), " gpt-5 ");
+        filter.add(true, Some(UsageProvider::Codex), "gpt-5");
+        filter.add(false, None, "   ");
+        assert!(filter.exclude.is_empty());
+        let counted = filter.include.clone().unwrap();
+        assert_eq!(counted.len(), 1);
+        assert_eq!(counted[0].provider.as_deref(), Some("codex"));
+        filter.remove(true, &counted[0]);
+        assert_eq!(filter.include, None);
     }
 
     #[test]
@@ -448,6 +507,16 @@ mod tests {
         std::fs::read_to_string(engine.data_dir().join(HISTORY_FILE))
             .unwrap()
             .contains("kept-id")
+    }
+
+    #[test]
+    fn only_a_retention_shorter_than_the_history_would_delete_it() {
+        let dir = tempfile::tempdir().unwrap();
+        // Its one request is from January 2026, long past any short retention.
+        let engine = engine_with_history(dir.path());
+        assert!(engine.usage_history_past(30).unwrap());
+        assert!(!engine.usage_history_past(36_500).unwrap());
+        assert!(!engine.usage_history_past(0).unwrap());
     }
 
     #[test]

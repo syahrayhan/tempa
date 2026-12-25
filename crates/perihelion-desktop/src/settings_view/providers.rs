@@ -6,8 +6,10 @@
 
 mod add_provider;
 mod page;
+mod sign_in_methods;
 mod supported_accounts;
 mod welcome;
+pub(super) use page::EnvWrite;
 
 pub(crate) use welcome::{WelcomeAgent, WelcomeState};
 
@@ -152,6 +154,11 @@ fn sign_out_job(
     };
     if settings.env_of(&target.scope()).1 != shown {
         return SignOut::OtherLogin;
+    }
+    if let (Some(account), "antigravity") = (&target.account, target.provider.as_str())
+        && let Err(error) = engine.forget_antigravity_key(account)
+    {
+        return SignOut::Failed(error.to_string());
     }
     match logout(&target.provider, cli, &target.profile(), &vars) {
         Ok(()) => SignOut::Done,
@@ -776,7 +783,7 @@ impl SettingsView {
             if id == "codex" {
                 self.choose_codex_method(None, window, cx);
             } else {
-                self.start_supported_login(id, None, false, window, cx);
+                self.start_supported_login(id, None, None, window, cx);
             }
             return;
         }
@@ -819,6 +826,9 @@ impl SettingsView {
     ) {
         self.confirm_signout = None;
         self.confirm_remove = None;
+        if let ("antigravity", Some(account)) = (target.provider.as_str(), &target.account) {
+            return self.choose_antigravity_method(account.clone(), window, cx);
+        }
         match login_command(&target.provider, cli, &target.profile()) {
             Some(command) => self.open_cli_terminal(target, command, window, cx),
             None => self.notice = Some("This provider has no CLI sign-in.".into()),
@@ -1193,6 +1203,15 @@ impl SettingsView {
         cx.notify();
     }
 
+    /// Takes over the variables the engine saved behind this page's back: a
+    /// probe and a sign-out compare against them.
+    fn adopt_saved_env(&mut self, cx: &mut Context<Self>) {
+        if let Ok(saved) = self.engine.settings() {
+            let vars = saved.provider_env;
+            self.adopt_saved(|s| s.provider_env.clone_from(&vars), cx);
+        }
+    }
+
     /// Signs `target`'s account out through its CLI (off the UI thread). A
     /// CLI that needs interaction runs in the auth terminal instead.
     fn sign_out(&mut self, target: AuthTarget, window: &mut Window, cx: &mut Context<Self>) {
@@ -1217,6 +1236,7 @@ impl SettingsView {
             let _ = this.update_in(cx, |this, window, cx| {
                 this.signing_out.remove(&remove_key);
                 this.signout_tasks.remove(&remove_key);
+                this.adopt_saved_env(cx);
                 match result {
                     SignOut::Done => {
                         this.status = Some("Signed out.".into());
@@ -1241,10 +1261,6 @@ impl SettingsView {
                              may use another login. Check the status, then sign out again."
                                 .into(),
                         );
-                        if let Ok(saved) = this.engine.settings() {
-                            let vars = saved.provider_env;
-                            this.adopt_saved(|s| s.provider_env.clone_from(&vars), cx);
-                        }
                         this.probe_target(target.clone(), cx);
                     }
                     SignOut::Failed(e) => {

@@ -728,6 +728,7 @@ impl Workspace {
         }
         if self.details_item("usage") {
             rows.extend(self.render_live_quota(cx));
+            rows.extend(self.render_source_limits(cx));
         }
         rows
     }

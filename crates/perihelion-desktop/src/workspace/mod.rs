@@ -21,7 +21,6 @@ use gpui_kit::component::{
     diff::DiffMode,
     h_flex,
     input::{Input, InputEvent, InputState, Textarea, TextareaState},
-    list::ListItem,
     menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenu, PopupMenuItem},
     popover::Popover,
     resizable::{ResizableState, h_resizable, resizable_panel, v_resizable},
@@ -124,7 +123,21 @@ const REVEAL_LABEL: &str = "Reveal in file manager";
 /// Prepended to a prompt sent in plan mode.
 const PLAN_PREFIX: &str = perihelion_core::COMPOSER_PLAN_PREFIX;
 /// Config option ids or categories shown as the effort / thinking selector.
-const TUNING_OPTIONS: [&str; 4] = ["thought_level", "effort", "variant", "agent"];
+/// Ids and categories of the agent's options the model picker offers.
+const TUNING_OPTIONS: [&str; 10] = [
+    "thought_level",
+    "effort",
+    "variant",
+    "agent",
+    // Speed: Codex and Claude by category, Fx by id.
+    "speed",
+    "fast",
+    "ultrafast",
+    // Claude's Ultracode, Kiro's reasoning level and Fx's backend.
+    "model_config",
+    "effortLevel",
+    "provider",
+];
 
 /// A second quit press within this long confirms [`QuitShortcut::DoublePress`].
 const QUIT_CONFIRM: Duration = Duration::from_secs(2);
@@ -138,11 +151,12 @@ pub fn init(cx: &mut App) {
 pub fn init_with_settings(settings: &AppSettings, cx: &mut App) {
     crate::command_palette::init(cx);
     thread_find::init(cx);
-    edit_from_here::init(cx);
+    crate::motion::init(cx);
     render::permission_menu::init(cx);
     clone_jobs::init(cx);
     usage_page::init(cx);
     crate::review_view::init(cx);
+    app_menu::init(cx);
     cx.bind_keys([KeyBinding::new(
         crate::keybindings::quit_key(),
         QuitApp,
@@ -219,6 +233,8 @@ struct Live {
     model: Option<String>,
     /// Option values to apply as soon as the session starts.
     options: Vec<(String, String)>,
+    /// What the prompt waits for before the picks are in, see `turn/picks.rs`.
+    picking: Option<turn::Picking>,
 }
 
 impl Live {
@@ -597,6 +613,11 @@ pub struct Workspace {
     strip: render::context_strip::Strip,
     /// Threads whose turn is being planned or whose agent is starting.
     preparing: HashSet<ThreadId>,
+    /// Picks made while a turn was being planned, by live session key.
+    late_picks: HashMap<String, turn::LatePicks>,
+    /// Picks a session refused or does not report, by live session key: the
+    /// next message waits for them, see `turn/picks.rs`.
+    unconfirmed: HashMap<String, Vec<(String, String)>>,
     /// Those of `preparing` whose files are being put back.
     rewinding: HashSet<ThreadId>,
     awake: perihelion_engine::KeepAwake,
@@ -794,6 +815,7 @@ mod linked;
 mod markers;
 mod mentions;
 pub(crate) use mentions::rank_paths_by_words;
+mod app_menu;
 mod merged;
 mod missing_folder;
 mod move_project;
@@ -803,9 +825,16 @@ mod needs_you;
 mod next_prompt;
 mod onward;
 pub(crate) mod open_in;
+mod opened_pages;
 mod panels;
 mod plan;
 mod proactive;
+pub(crate) use app_menu::{
+    About, BringAllToFront, CheckForUpdates, Hide, HideOthers, ShowAll, ToggleFullScreen,
+};
+pub use opened_pages::{
+    opened_page, opening_failed, opening_window, show_opened_page, take_opened_pages,
+};
 mod processes;
 mod project_actions;
 mod project_defaults;
@@ -1257,6 +1286,8 @@ impl Workspace {
             usage_overview: usage_overview::UsageOverview::new(&settings),
             strip: render::context_strip::Strip::new(window, cx),
             preparing: HashSet::new(),
+            late_picks: HashMap::new(),
+            unconfirmed: HashMap::new(),
             rewinding: HashSet::new(),
             awake: Default::default(),
             ship_waiting: HashSet::new(),
@@ -1721,6 +1752,7 @@ impl Workspace {
             }
         }
         self.ensure_surface(window, cx);
+        self.right.note(thread_id);
         self.sync_browser(cx);
         self.apply_composer_draft(draft, true, window, cx);
         self.refresh_side_data(cx);
@@ -1833,6 +1865,7 @@ impl Workspace {
                         this.notice = notice;
                     }
                 }
+                this.offer_pull_requests(cx);
                 cx.notify();
             });
         })
