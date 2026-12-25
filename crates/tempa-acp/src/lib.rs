@@ -61,4 +61,4 @@ pub use launch::{
     AgentLaunch, AgentPreset, PresetModel, PresetOption, is_available, is_preset_available,
     mock_launch, presets,
 };
-pub use shell_env::{login_path, login_vars, resolve_program, resolve_program_nowait};
+pub use shell_env::{Cancel, login_path, login_vars, resolve_program, resolve_program_nowait};

@@ -1,10 +1,12 @@
-//! Read-only vendor CLI checks. Neither adapter versions nor ChatGPT subscription
-//! versions are vendor CLI releases. No commands/URLs from manifests are run.
-use crate::shell_env::{login_path, resolve_program, run_with_timeout};
+//! Vendor CLI version checks and updates. Neither adapter versions nor ChatGPT
+//! subscription versions are vendor CLI releases. No commands or URLs from a
+//! network answer are ever run: programs, arguments and package names come from
+//! the tables below, and only the path of the installed CLI picks between them.
+use crate::shell_env::{Cancel, login_path, resolve_program, run_cancellable, run_with_timeout};
 use semver::Version;
 use std::{
     cmp::Ordering,
-    path::Path,
+    path::{Path, PathBuf},
     process::{Command, Stdio},
     time::Duration,
 };
@@ -65,37 +67,327 @@ impl Vendor {
     }
 }
 
-/// No custom argument or path is accepted. A guide is still offered for
-/// unknown/pinned installs; never guess which package manager owns an executable.
-fn upgrade_hint(vendor: Vendor, canonical: &Path, home: Option<&Path>) -> Option<&'static str> {
-    let parts: Vec<_> = canonical.iter().filter_map(|s| s.to_str()).collect();
-    let cask = |name: &str| {
-        ["/opt/homebrew/Caskroom", "/usr/local/Caskroom"]
-            .iter()
-            .any(|root| canonical.starts_with(Path::new(root).join(name)))
+/// A command that installs the newest release: a program and its arguments,
+/// never a shell line and never `sudo`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UpdateCommand {
+    pub program: PathBuf,
+    pub args: Vec<String>,
+    /// Variables added to the inherited environment.
+    pub env: Vec<(&'static str, PathBuf)>,
+}
+
+impl Vendor {
+    fn npm_package(self) -> Option<&'static str> {
+        match self {
+            Self::Codex => Some("@openai/codex"),
+            Self::Claude => Some("@anthropic-ai/claude-code"),
+            Self::Antigravity => None,
+        }
+    }
+    /// The Homebrew package of this name, if it is one of the vendor's.
+    fn brew_name(self, cask: bool, name: &str) -> Option<&'static str> {
+        match (self, cask) {
+            (Self::Codex, _) => (name == "codex").then_some("codex"),
+            (Self::Claude, true) => ["claude-code", "claude-code@latest"]
+                .into_iter()
+                .find(|known| *known == name),
+            _ => None,
+        }
+    }
+}
+
+/// What installed a CLI, told by the path it was found at.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Source {
+    Npm {
+        prefix: String,
+    },
+    Pnpm,
+    Bun {
+        root: PathBuf,
+    },
+    Brew {
+        cask: bool,
+        name: &'static str,
+        prefix: PathBuf,
+    },
+    /// The vendor's own installer, updated by the CLI itself.
+    Native {
+        codex_home: Option<PathBuf>,
+    },
+    /// An installer Tempa does not run; the command to copy, when known.
+    Manual(Option<String>),
+    Unknown,
+}
+
+fn text(path: &Path) -> String {
+    path.to_string_lossy().replace('\\', "/")
+}
+
+/// The `<prefix>` of `<prefix>/lib/node_modules/<package>/…`.
+fn npm_prefix(canonical: &str, package: &str) -> Option<String> {
+    let at = canonical.rfind(&format!("/lib/node_modules/{package}/"))?;
+    let prefix = &canonical[..at];
+    (!prefix.contains("/node_modules/")).then(|| {
+        if prefix.is_empty() {
+            "/".to_owned()
+        } else {
+            prefix.to_owned()
+        }
+    })
+}
+
+/// The Homebrew keg a path lies in: prefix, whether a cask, and its name.
+fn keg(canonical: &str) -> Option<(&str, bool, &str)> {
+    [("/Caskroom/", true), ("/Cellar/", false)]
+        .into_iter()
+        .find_map(|(marker, cask)| {
+            let (prefix, rest) = canonical.split_once(marker)?;
+            let mut parts = rest.split('/');
+            let name = parts.next()?;
+            parts.next()?;
+            parts.next()?;
+            Some((prefix, cask, name))
+        })
+}
+
+/// T3 Code's ownership rules, in its order. `found` is the path on `PATH`,
+/// `canonical` what it links to.
+fn source(vendor: Vendor, found: &Path, canonical: &Path, home: Option<&Path>) -> Source {
+    let (found_text, real) = (text(found), text(canonical));
+    let paths = [&found_text, &real];
+    let any = |needle: &str| paths.iter().any(|path| path.contains(needle));
+    let package = vendor.npm_package();
+    let manual = |command: String| Source::Manual(Some(command));
+    let mise_node = real.contains("/mise/installs/node/");
+    if (any("/mise/installs/") && !mise_node) || any("/mise/shims/") {
+        return manual(format!("mise upgrade {}", vendor.cli()));
+    }
+    if any("/nix/store/") {
+        return Source::Manual(None);
+    }
+    let npm = package.and_then(|package| npm_prefix(&real, package));
+    // The vendor's own installer, unless an npm install hides behind the path.
+    let native = match vendor {
+        Vendor::Codex => real
+            .split_once("/packages/standalone/")
+            .map(|(root, _)| Source::Native {
+                codex_home: Some(PathBuf::from(root)),
+            }),
+        Vendor::Claude => (any("/.local/share/claude/") || any("/claude/versions/"))
+            .then_some(Source::Native { codex_home: None }),
+        Vendor::Antigravity => home
+            .is_some_and(|h| canonical == h.join(".local/bin/agy"))
+            .then_some(Source::Native { codex_home: None }),
     };
-    match vendor {
-        Vendor::Codex if cask("codex") => Some("brew upgrade --cask codex"),
-        Vendor::Codex
-            if parts.ends_with(&["lib", "node_modules", "@openai", "codex", "bin", "codex.js"]) =>
-        {
-            Some("npm install -g @openai/codex@latest")
+    if let Some(native) = native.filter(|_| npm.is_none()) {
+        return native;
+    }
+    let Some(package) = package else {
+        return Source::Unknown;
+    };
+    let latest = format!("{package}@latest");
+    if paths.iter().any(|p| {
+        let p = p.to_lowercase();
+        p.contains("/.vite-plus/bin/") || p.contains("/vite-plus/bin/")
+    }) {
+        return manual(format!("vp i -g {package}"));
+    }
+    if let Some(bin) = [found, canonical]
+        .into_iter()
+        .find(|p| p.parent().is_some_and(|d| d.ends_with(".bun/bin")))
+        && let Some(root) = bin.parent().and_then(Path::parent)
+    {
+        return Source::Bun {
+            root: root.to_owned(),
+        };
+    }
+    if paths.iter().any(|p| {
+        let p = p.to_lowercase();
+        [
+            "/.local/share/pnpm/",
+            "/library/pnpm/",
+            "/local/share/pnpm/",
+            "/pnpm/global/",
+        ]
+        .iter()
+        .any(|marker| p.contains(marker))
+    }) {
+        return Source::Pnpm;
+    }
+    if any("/yarn/global/node_modules/") || any("/yarn/data/global/node_modules/") {
+        return manual(format!("yarn global add {latest}"));
+    }
+    if any("/.volta/") {
+        return manual(format!("volta install {latest}"));
+    }
+    // npm before Homebrew: a global of Homebrew's Node still belongs to npm.
+    if let Some(prefix) = npm {
+        return Source::Npm { prefix };
+    }
+    if let Some((prefix, cask, name)) = keg(&real)
+        && let Some(name) = vendor.brew_name(cask, name)
+    {
+        return Source::Brew {
+            cask,
+            name,
+            prefix: PathBuf::from(prefix),
+        };
+    }
+    Source::Unknown
+}
+
+/// pnpm 10 skips unapproved install scripts; the approval flag needs 10.4.
+fn pnpm_allows_builds(version: &[u8]) -> bool {
+    installed_version(version).is_some_and(|v| v >= Version::new(10, 4, 0))
+}
+
+/// The program's name and arguments for `source`; `None` when Tempa runs
+/// nothing for it.
+fn invocation(
+    vendor: Vendor,
+    source: &Source,
+    allow_builds: bool,
+) -> Option<(&'static str, Vec<String>)> {
+    let package = vendor.npm_package().unwrap_or_default();
+    let latest = format!("{package}@latest");
+    let args = |list: &[&str]| list.iter().map(|a| (*a).to_owned()).collect::<Vec<_>>();
+    Some(match source {
+        Source::Npm { prefix } => (
+            "npm",
+            args(&[
+                "install",
+                "-g",
+                "--prefix",
+                prefix,
+                &format!("--allow-scripts={package}"),
+                &latest,
+            ]),
+        ),
+        Source::Pnpm => {
+            let allow = format!("--allow-build={package}");
+            let mut list = vec!["add", "-g"];
+            if allow_builds {
+                list.push(&allow);
+            }
+            list.push(&latest);
+            ("pnpm", args(&list))
         }
-        Vendor::Claude if cask("claude-code") => Some("brew upgrade --cask claude-code"),
-        Vendor::Claude if cask("claude-code@latest") => {
-            Some("brew upgrade --cask claude-code@latest")
+        Source::Bun { .. } => ("bun", args(&["i", "-g", &latest])),
+        Source::Brew {
+            cask: true, name, ..
+        } => ("brew", args(&["upgrade", "--cask", name])),
+        Source::Brew { name, .. } => ("brew", args(&["upgrade", name])),
+        Source::Native { .. } => (vendor.cli(), args(&["update"])),
+        Source::Manual(_) | Source::Unknown => return None,
+    })
+}
+
+/// The line the user can copy into a terminal.
+fn shown(program: &str, args: &[String]) -> String {
+    std::iter::once(program)
+        .chain(args.iter().map(String::as_str))
+        .map(|word| {
+            if word.contains(|c: char| c.is_whitespace() || c == '\'') {
+                format!("'{}'", word.replace('\'', r"'\''"))
+            } else {
+                word.to_owned()
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// The command to copy, and the one Tempa may run itself when its program is
+/// found and, for Homebrew, owns the keg.
+fn plan(vendor: Vendor, cli: &Path, source: &Source) -> (Option<String>, Option<UpdateCommand>) {
+    if let Source::Manual(command) = source {
+        return (command.clone(), None);
+    }
+    let allow_builds = *source == Source::Pnpm
+        && probe(resolve_program("pnpm").as_deref(), "--version")
+            .is_some_and(|out| pnpm_allows_builds(&out));
+    let Some((name, args)) = invocation(vendor, source, allow_builds) else {
+        return (None, None);
+    };
+    let command = shown(name, &args);
+    let program = match source {
+        Source::Native { .. } => Some(cli.to_owned()),
+        Source::Brew { prefix, .. } => [resolve_program(name), Some(prefix.join("bin/brew"))]
+            .into_iter()
+            .flatten()
+            .find(|brew| {
+                probe(Some(brew), "--prefix").is_some_and(|out| {
+                    Path::new(String::from_utf8_lossy(&out).trim()) == prefix.as_path()
+                })
+            }),
+        _ => resolve_program(name),
+    };
+    let env = match source {
+        Source::Bun { root } => vec![("BUN_INSTALL", root.clone())],
+        Source::Native {
+            codex_home: Some(home),
+        } => vec![("CODEX_HOME", home.clone())],
+        _ => Vec::new(),
+    };
+    let update = program.map(|program| UpdateCommand { program, args, env });
+    (Some(command), update)
+}
+
+/// The output of a harmless question to an installer.
+fn probe(program: Option<&Path>, arg: &str) -> Option<Vec<u8>> {
+    let mut cmd = Command::new(program?);
+    cmd.arg(arg)
+        .env("PATH", login_path())
+        .current_dir(std::env::temp_dir())
+        .stdin(Stdio::null());
+    let out = run_with_timeout(&mut cmd, Duration::from_secs(10)).ok()?;
+    out.status.success().then_some(out.stdout)
+}
+
+/// Why an update command did not succeed, and what it printed last.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UpdateFailure {
+    pub message: String,
+    pub output: String,
+}
+
+/// shortcut: one limit for every installer; raise it when a slow link needs it.
+const UPDATE_TIMEOUT: Duration = Duration::from_secs(10 * 60);
+
+/// Runs an update command to its end, away from the UI thread. `Ok` means the
+/// command exited cleanly; the caller reads the version again to know more.
+pub fn run_update(
+    update: &UpdateCommand,
+    cancel: &Cancel,
+    progress: &dyn Fn(String),
+) -> Result<(), UpdateFailure> {
+    let failed = |message: String, output: String| Err(UpdateFailure { message, output });
+    let mut cmd = Command::new(&update.program);
+    cmd.args(&update.args)
+        .envs(update.env.iter().map(|(k, v)| (k, v)))
+        .env("PATH", login_path())
+        .current_dir(std::env::temp_dir())
+        .stdin(Stdio::null());
+    match run_cancellable(&mut cmd, UPDATE_TIMEOUT, cancel, progress) {
+        Ok(out) if out.status.success() => Ok(()),
+        Ok(out) => failed(
+            format!("The update command failed ({}).", out.status),
+            [out.stdout, out.stderr]
+                .iter()
+                .map(|bytes| String::from_utf8_lossy(bytes).trim().to_owned())
+                .filter(|part| !part.is_empty())
+                .collect::<Vec<_>>()
+                .join("\n"),
+        ),
+        Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {
+            failed("Update cancelled.".into(), String::new())
         }
-        Vendor::Claude
-            if home.is_some_and(|h| {
-                canonical.parent() == Some(h.join(".local/share/claude/versions").as_path())
-            }) =>
-        {
-            Some("claude update")
-        }
-        Vendor::Antigravity if home.is_some_and(|h| canonical == h.join(".local/bin/agy")) => {
-            Some("agy update")
-        }
-        _ => None,
+        Err(error) => failed(
+            format!("Could not run the update command: {error}."),
+            String::new(),
+        ),
     }
 }
 
@@ -104,7 +396,10 @@ pub struct ReleaseCheck {
     pub latest_channel: bool,
     pub installed: Option<Version>,
     pub release: Option<Version>,
-    pub manual_command: Option<&'static str>,
+    /// The update command, to copy.
+    pub command: Option<String>,
+    /// The same command, when Tempa can run it.
+    pub update: Option<UpdateCommand>,
 }
 impl ReleaseCheck {
     pub fn is_newer(&self) -> bool {
@@ -165,8 +460,54 @@ fn parse_release(vendor: Vendor, bytes: &[u8]) -> Option<Version> {
     }?;
     ver.pre.is_empty().then_some(ver)
 }
-fn latest(vendor: Vendor, latest_channel: bool) -> Option<Version> {
-    let endpoint = vendor.endpoint(latest_channel)?;
+fn parse_npm(package: &str, bytes: &[u8]) -> Option<Version> {
+    let val: serde_json::Value = serde_json::from_slice(bytes).ok()?;
+    (val.get("name")?.as_str()? == package).then_some(())?;
+    version(val.get("version")?.as_str()?).filter(|v| v.pre.is_empty())
+}
+/// A cask's version may carry a build after a comma; a formula's is nested.
+fn parse_brew(cask: bool, bytes: &[u8]) -> Option<Version> {
+    let val: serde_json::Value = serde_json::from_slice(bytes).ok()?;
+    let found = if cask {
+        val.get("version")?.as_str()?
+    } else {
+        val.get("versions")?.get("stable")?.as_str()?
+    };
+    version(found.split(',').next()?).filter(|v| v.pre.is_empty())
+}
+
+/// The newest release of the channel this install follows.
+fn latest(vendor: Vendor, source: &Source, latest_channel: bool) -> Option<Version> {
+    if let Source::Brew { cask, name, .. } = source {
+        let kind = if *cask { "cask" } else { "formula" };
+        let url = format!("https://formulae.brew.sh/api/{kind}/{name}.json");
+        return parse_brew(*cask, &fetch_https(&url, 512 * 1024)?);
+    }
+    let own_releases = vendor != Vendor::Claude || matches!(source, Source::Native { .. });
+    if !own_releases {
+        let package = vendor.npm_package()?;
+        let url = format!(
+            "https://registry.npmjs.org/{}/latest",
+            package.replace('/', "%2f")
+        );
+        return parse_npm(package, &fetch_https(&url, 65536)?);
+    }
+    parse_release(
+        vendor,
+        &fetch_https(vendor.endpoint(latest_channel)?, 65536)?,
+    )
+}
+
+/// Claude Code's own installer follows the channel its settings name.
+fn claude_channel_is_latest(settings: Option<&[u8]>) -> bool {
+    settings
+        .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(bytes).ok())
+        .and_then(|val| val.get("autoUpdatesChannel")?.as_str().map(str::to_owned))
+        .is_none_or(|channel| channel != "stable")
+}
+
+/// A public file over HTTPS. The request names no user, path or project.
+pub(crate) fn fetch_https(url: &str, limit: usize) -> Option<Vec<u8>> {
     // System curl, no user curlrc, auth headers, redirects, shell, or downloaded assets.
     #[cfg(unix)]
     let curl = "/usr/bin/curl";
@@ -185,13 +526,19 @@ fn latest(vendor: Vendor, latest_channel: bool) -> Option<Version> {
         "--max-time",
         "7",
         "--max-filesize",
-        "65536",
-        endpoint,
+        &limit.to_string(),
+        url,
     ])
     .stdin(Stdio::null());
     let out = run_with_timeout(&mut cmd, Duration::from_secs(8)).ok()?;
-    out.status.success().then_some(())?;
-    parse_release(vendor, &out.stdout)
+    (out.status.success() && out.stdout.len() <= limit).then_some(out.stdout)
+}
+
+/// [`check`] of the CLI Tempa would run: the first of its name on `PATH`.
+pub fn check_installed(vendor: Vendor) -> ReleaseCheck {
+    resolve_program(vendor.cli())
+        .map(|cli| check(vendor, &cli))
+        .unwrap_or_default()
 }
 
 /// Only for the already-discovered, non-overridden vendor CLI, away from the
@@ -225,18 +572,27 @@ pub fn check(vendor: Vendor, cli: &Path) -> ReleaseCheck {
         .ok()
         .filter(|o| o.status.success())
         .and_then(|o| installed_version(&o.stdout));
-    let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
-    let manual_command = trusted
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    let found = trusted
         .canonicalize()
-        .ok()
-        .and_then(|path| upgrade_hint(vendor, &path, home.as_deref()));
-    let latest_channel = vendor == Vendor::Claude
-        && manual_command == Some("brew upgrade --cask claude-code@latest");
+        .map(|real| source(vendor, &trusted, &real, home.as_deref()))
+        .unwrap_or(Source::Unknown);
+    let latest_channel = match (&found, vendor) {
+        (Source::Brew { name, .. }, Vendor::Claude) => *name == "claude-code@latest",
+        (Source::Native { .. }, Vendor::Claude) => claude_channel_is_latest(
+            home.as_deref()
+                .and_then(|h| std::fs::read(h.join(".claude/settings.json")).ok())
+                .as_deref(),
+        ),
+        _ => true,
+    };
+    let (command, update) = plan(vendor, &trusted, &found);
     ReleaseCheck {
         latest_channel,
         installed,
-        release: latest(vendor, latest_channel),
-        manual_command,
+        release: latest(vendor, &found, latest_channel),
+        command,
+        update,
     }
 }
 
@@ -275,7 +631,7 @@ mod tests {
             latest_channel: false,
             installed: installed_version(b"codex-cli 0.9.1\n"),
             release: version("0.10.0"),
-            manual_command: None,
+            ..Default::default()
         };
         assert!(s.is_newer());
         s.installed = installed_version(b"0.10.0+brew (Claude Code)");
@@ -284,44 +640,193 @@ mod tests {
         assert!(!s.is_newer());
         assert!(installed_version(b"error\n1.2.3").is_none());
     }
+    fn found(vendor: Vendor, on_path: &str, real: &str) -> Source {
+        source(
+            vendor,
+            Path::new(on_path),
+            Path::new(real),
+            Some(Path::new("/Users/example")),
+        )
+    }
+    fn command(vendor: Vendor, on_path: &str, real: &str) -> Option<String> {
+        match found(vendor, on_path, real) {
+            Source::Manual(command) => command,
+            source => invocation(vendor, &source, true).map(|(p, a)| shown(p, &a)),
+        }
+    }
+
     #[test]
     fn owner_specific_manual_commands() {
-        let home = Some(Path::new("/Users/example"));
+        let same = |vendor, path: &str| command(vendor, path, path);
         assert_eq!(
-            upgrade_hint(
+            same(
                 Vendor::Claude,
-                Path::new("/Users/example/.local/share/claude/versions/2.1.2"),
-                home
-            ),
+                "/Users/example/.local/share/claude/versions/2.1.2"
+            )
+            .as_deref(),
             Some("claude update")
         );
+        assert_eq!(same(Vendor::Codex, "/tmp/project/codex"), None);
         assert_eq!(
-            upgrade_hint(Vendor::Codex, Path::new("/tmp/project/codex"), home),
+            same(Vendor::Antigravity, "/tmp/someone/.local/bin/agy"),
             None
         );
         assert_eq!(
-            upgrade_hint(
-                Vendor::Antigravity,
-                Path::new("/tmp/someone/.local/bin/agy"),
-                home
-            ),
-            None
+            same(Vendor::Antigravity, "/Users/example/.local/bin/agy").as_deref(),
+            Some("agy update")
         );
         assert_eq!(
-            upgrade_hint(
-                Vendor::Codex,
-                Path::new("/opt/homebrew/Caskroom/codex/0.120.0/codex"),
-                home
-            ),
+            same(Vendor::Codex, "/opt/homebrew/Caskroom/codex/0.120.0/codex").as_deref(),
             Some("brew upgrade --cask codex")
         );
         assert_eq!(
-            upgrade_hint(
+            same(
                 Vendor::Codex,
-                Path::new("/opt/homebrew/Caskroom/codex-fork/0.120.0/codex"),
-                home
+                "/opt/homebrew/Caskroom/codex-fork/0.120.0/codex"
             ),
             None
+        );
+    }
+
+    #[test]
+    fn each_installer_gets_its_own_command() {
+        let npm = "/opt/homebrew/lib/node_modules/@openai/codex/bin/codex.js";
+        assert_eq!(
+            command(Vendor::Codex, "/opt/homebrew/bin/codex", npm).as_deref(),
+            Some(
+                "npm install -g --prefix /opt/homebrew --allow-scripts=@openai/codex @openai/codex@latest"
+            )
+        );
+        assert_eq!(
+            command(
+                Vendor::Codex,
+                "/Users/example/.bun/bin/codex",
+                "/Users/example/.bun/install/global/node_modules/@openai/codex/bin/codex.js"
+            )
+            .as_deref(),
+            Some("bun i -g @openai/codex@latest")
+        );
+        assert_eq!(
+            found(
+                Vendor::Codex,
+                "/Users/example/.bun/bin/codex",
+                "/Users/example/.bun/install/x"
+            ),
+            Source::Bun {
+                root: "/Users/example/.bun".into()
+            }
+        );
+        assert_eq!(
+            command(
+                Vendor::Claude,
+                "/Users/example/Library/pnpm/claude",
+                "/Users/example/Library/pnpm/global/5/x/cli.js"
+            )
+            .as_deref(),
+            Some(
+                "pnpm add -g --allow-build=@anthropic-ai/claude-code @anthropic-ai/claude-code@latest"
+            )
+        );
+        assert!(!pnpm_allows_builds(b"10.3.9"));
+        assert!(pnpm_allows_builds(b"10.4.0"));
+        let standalone = "/Users/example/.codex/packages/standalone/releases/1/bin/codex";
+        assert_eq!(
+            found(Vendor::Codex, "/Users/example/.local/bin/codex", standalone),
+            Source::Native {
+                codex_home: Some("/Users/example/.codex".into())
+            }
+        );
+        assert_eq!(
+            command(Vendor::Codex, "/x/codex", standalone).as_deref(),
+            Some("codex update")
+        );
+        // An npm install behind a native-looking launcher stays npm's.
+        assert!(matches!(
+            found(
+                Vendor::Claude,
+                "/Users/example/.local/share/claude/x",
+                "/opt/n/lib/node_modules/@anthropic-ai/claude-code/cli.js"
+            ),
+            Source::Npm { .. }
+        ));
+        // A project's own node_modules is nobody's global install.
+        assert_eq!(
+            found(
+                Vendor::Codex,
+                "/p/node_modules/.bin/codex",
+                "/p/node_modules/@openai/codex/bin/codex.js"
+            ),
+            Source::Unknown
+        );
+        for (path, manual) in [
+            (
+                "/Users/example/.volta/bin/claude",
+                Some("volta install @anthropic-ai/claude-code@latest"),
+            ),
+            (
+                "/Users/example/.local/share/mise/shims/claude",
+                Some("mise upgrade claude"),
+            ),
+            ("/nix/store/abc/bin/claude", None),
+        ] {
+            assert_eq!(command(Vendor::Claude, path, path).as_deref(), manual);
+            assert!(
+                plan(
+                    Vendor::Claude,
+                    Path::new(path),
+                    &found(Vendor::Claude, path, path)
+                )
+                .1
+                .is_none()
+            );
+        }
+        assert_eq!(
+            shown("npm", &["--prefix".into(), "/a b".into()]),
+            "npm --prefix '/a b'"
+        );
+    }
+
+    #[test]
+    fn release_answers_are_checked_against_what_was_asked() {
+        assert_eq!(
+            parse_brew(true, br#"{"version":"1.2.3,45"}"#),
+            version("1.2.3")
+        );
+        assert_eq!(
+            parse_brew(false, br#"{"versions":{"stable":"0.9.0"}}"#),
+            version("0.9.0")
+        );
+        assert!(parse_npm("@openai/codex", br#"{"name":"evil","version":"9.0.0"}"#).is_none());
+        assert!(claude_channel_is_latest(None));
+        assert!(!claude_channel_is_latest(Some(
+            br#"{"autoUpdatesChannel":"stable"}"#
+        )));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_failed_update_keeps_its_output_and_runs_no_shell() {
+        let update = |program: &str, args: &[&str]| UpdateCommand {
+            program: program.into(),
+            args: args.iter().map(|a| (*a).to_owned()).collect(),
+            env: vec![("FAKE_HOME", "/nowhere".into())],
+        };
+        let cancel = Cancel::default();
+        let failure = run_update(
+            &update("/bin/sh", &["-c", "echo $FAKE_HOME; echo no >&2; exit 3"]),
+            &cancel,
+            &|_| {},
+        )
+        .expect_err("exit 3");
+        assert!(failure.message.contains("failed"), "{failure:?}");
+        assert_eq!(failure.output, "/nowhere\nno");
+        assert!(run_update(&update("/bin/echo", &["a;", "false"]), &cancel, &|_| {}).is_ok());
+        cancel.cancel();
+        assert_eq!(
+            run_update(&update("/bin/echo", &[]), &cancel, &|_| {})
+                .expect_err("cancelled")
+                .message,
+            "Update cancelled."
         );
     }
 }

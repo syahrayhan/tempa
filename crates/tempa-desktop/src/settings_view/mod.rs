@@ -450,7 +450,10 @@ pub struct SettingsView {
     clis: Vec<(&'static str, bool)>,
     // Providers
     usage: provider_usage::UsageAuthRevision,
-    release_checks: provider_updates::ReleaseChecks,
+    updates: gpui_kit::Entity<crate::updates::Updates>,
+    /// What `updates` last found, for rows drawn without the app at hand.
+    releases:
+        HashMap<tempa_acp::provider_release::Vendor, tempa_acp::provider_release::ReleaseCheck>,
     new_label: Entity<InputState>,
     new_program: Entity<InputState>,
     new_args: Entity<TextareaState>,
@@ -707,6 +710,14 @@ impl SettingsView {
             &settings.jira_site,
         );
 
+        let updates = crate::updates::shared(&engine, cx);
+        cx.observe(&updates, |this: &mut Self, updates, cx| {
+            this.releases = updates.read(cx).checks();
+            cx.notify();
+        })
+        .detach();
+        let releases = updates.read(cx).checks();
+
         Self {
             engine,
             tab: SettingsTab::General,
@@ -738,7 +749,8 @@ impl SettingsView {
             _auth_code_enter: auth_code_enter,
             show_auth_terminal: false,
             usage: provider_usage::UsageAuthRevision::default(),
-            release_checks: Default::default(),
+            updates,
+            releases,
             auth: HashMap::new(),
             auth_tasks: HashMap::new(),
             probing: HashSet::new(),

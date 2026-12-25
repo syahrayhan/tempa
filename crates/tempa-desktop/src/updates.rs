@@ -1,0 +1,475 @@
+//! What is behind and what is being updated, shared by every window. The
+//! checks and the commands run on the background executor; an update's process
+//! group is killed when it is cancelled and when the app quits.
+
+use gpui_kit::{App, AppContext as _, Context, Entity, Global, Task};
+use std::{
+    collections::{HashMap, VecDeque},
+    sync::Arc,
+    time::{Duration, Instant},
+};
+use tempa_acp::{
+    Cancel,
+    provider_release::{ReleaseCheck, UpdateCommand, UpdateFailure, Vendor},
+};
+use tempa_engine::Engine;
+
+/// How long a good answer and a failed check are reused.
+const TTL: Duration = Duration::from_secs(6 * 60 * 60);
+const RETRY: Duration = Duration::from_secs(5 * 60);
+
+/// The agent CLIs Tempa knows how to check, in the order they are updated.
+pub(crate) const VENDORS: [Vendor; 3] = [Vendor::Codex, Vendor::Claude, Vendor::Antigravity];
+
+pub(crate) fn provider_id(vendor: Vendor) -> &'static str {
+    match vendor {
+        Vendor::Codex => "codex",
+        Vendor::Claude => "claude-code",
+        Vendor::Antigravity => "antigravity",
+    }
+}
+
+pub(crate) fn provider_name(vendor: Vendor) -> &'static str {
+    match vendor {
+        Vendor::Codex => "Codex",
+        Vendor::Claude => "Claude Code",
+        Vendor::Antigravity => "Antigravity",
+    }
+}
+
+type Inspect = Arc<dyn Fn(Vendor) -> ReleaseCheck + Send + Sync>;
+type Install = Arc<
+    dyn Fn(&UpdateCommand, &Cancel, &dyn Fn(String)) -> Result<(), UpdateFailure> + Send + Sync,
+>;
+
+/// The programs and requests behind the checks; tests put fakes here.
+#[derive(Clone)]
+pub(crate) struct Tools {
+    pub(crate) inspect: Inspect,
+    pub(crate) install: Install,
+}
+
+impl Default for Tools {
+    fn default() -> Self {
+        Self {
+            inspect: Arc::new(tempa_acp::provider_release::check_installed),
+            install: Arc::new(tempa_acp::provider_release::run_update),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) enum Run {
+    #[default]
+    Idle,
+    Queued,
+    Running(String),
+    Updated,
+    Failed(UpdateFailure),
+}
+
+#[derive(Default)]
+pub(crate) struct Agent {
+    pub(crate) check: Option<(Instant, ReleaseCheck)>,
+    checking: Option<Task<()>>,
+    pub(crate) run: Run,
+    cancel: Arc<Cancel>,
+}
+
+impl Agent {
+    pub(crate) fn checking(&self) -> bool {
+        self.checking.is_some()
+    }
+    pub(crate) fn busy(&self) -> bool {
+        matches!(self.run, Run::Queued | Run::Running(_))
+    }
+    /// A newer release exists, or the last update did not take.
+    pub(crate) fn behind(&self) -> bool {
+        self.check.as_ref().is_some_and(|(_, c)| c.is_newer()) || matches!(self.run, Run::Failed(_))
+    }
+    /// Behind, and Tempa knows a command it may run.
+    pub(crate) fn updatable(&self) -> bool {
+        self.behind()
+            && !self.busy()
+            && self.check.as_ref().is_some_and(|(_, c)| c.update.is_some())
+    }
+}
+
+fn fresh(at: Instant, check: &ReleaseCheck, now: Instant) -> bool {
+    let complete = check.release.is_some() && check.installed.is_some();
+    now.saturating_duration_since(at) < if complete { TTL } else { RETRY }
+}
+
+/// What the version read after a command says about it. Only a version that
+/// was read again and is not behind counts as updated.
+fn verdict(result: Result<(), UpdateFailure>, after: &ReleaseCheck) -> Run {
+    let failed = |message: &str| {
+        Run::Failed(UpdateFailure {
+            message: message.to_owned(),
+            output: String::new(),
+        })
+    };
+    match result {
+        Err(failure) => Run::Failed(failure),
+        Ok(()) if after.installed.is_none() || after.release.is_none() => {
+            failed("Update command completed, but Tempa could not verify the version.")
+        }
+        Ok(()) if after.is_newer() => {
+            failed("Update command completed, but Tempa still detects an outdated version.")
+        }
+        Ok(()) => Run::Updated,
+    }
+}
+
+pub(crate) struct Updates {
+    engine: Engine,
+    pub(crate) tools: Tools,
+    agents: HashMap<Vendor, Agent>,
+    /// Waiting updates, and whether each was started by itself.
+    queue: VecDeque<(Vendor, bool)>,
+    worker: Option<Task<()>>,
+}
+
+struct Shared(Entity<Updates>);
+impl Global for Shared {}
+
+/// The app's one record of updates.
+pub(crate) fn shared(engine: &Engine, cx: &mut App) -> Entity<Updates> {
+    if let Some(shared) = cx.try_global::<Shared>() {
+        return shared.0.clone();
+    }
+    let engine = engine.clone();
+    let updates = cx.new(|cx: &mut Context<Updates>| {
+        cx.on_app_quit(|this, _| {
+            this.cancel_all();
+            std::future::ready(())
+        })
+        .detach();
+        Updates {
+            engine,
+            tools: Tools::default(),
+            agents: HashMap::new(),
+            queue: VecDeque::new(),
+            worker: None,
+        }
+    });
+    cx.set_global(Shared(updates.clone()));
+    updates
+}
+
+impl Updates {
+    /// A custom agent or an overridden program is never checked or updated.
+    pub(crate) fn eligible(engine: &Engine, vendor: Vendor) -> bool {
+        engine.settings().is_ok_and(|settings| {
+            !settings.provider_overrides.iter().any(|o| {
+                o.provider_id == provider_id(vendor)
+                    && o.binary_path
+                        .as_deref()
+                        .is_some_and(|p| !p.trim().is_empty())
+            })
+        })
+    }
+
+    pub(crate) fn agent(&self, vendor: Vendor) -> Option<&Agent> {
+        self.agents.get(&vendor)
+    }
+
+    /// What the last checks found.
+    pub(crate) fn checks(&self) -> HashMap<Vendor, ReleaseCheck> {
+        self.agents
+            .iter()
+            .filter_map(|(v, a)| Some((*v, a.check.as_ref()?.1.clone())))
+            .collect()
+    }
+
+    /// Agents that are behind, updating or failed, in a fixed order.
+    pub(crate) fn pending(&self) -> Vec<(Vendor, &Agent)> {
+        VENDORS
+            .into_iter()
+            .filter_map(|v| Some((v, self.agents.get(&v)?)))
+            .filter(|(v, a)| (a.behind() || a.busy()) && Self::eligible(&self.engine, *v))
+            .collect()
+    }
+
+    /// Asks again what is installed and released. A recent answer is kept,
+    /// unless the user asked (`manual`).
+    pub(crate) fn check(&mut self, vendor: Vendor, manual: bool, cx: &mut Context<Self>) {
+        if !Self::eligible(&self.engine, vendor) {
+            return;
+        }
+        let agent = self.agents.entry(vendor).or_default();
+        if agent.checking.is_some() || agent.busy() {
+            return;
+        }
+        if !manual
+            && agent
+                .check
+                .as_ref()
+                .is_some_and(|(at, check)| fresh(*at, check, Instant::now()))
+        {
+            return;
+        }
+        let inspect = self.tools.inspect.clone();
+        agent.checking = Some(cx.spawn(async move |this, cx| {
+            let check = cx.background_spawn(async move { inspect(vendor) }).await;
+            let _ = this.update(cx, |this, cx| {
+                let agent = this.agents.entry(vendor).or_default();
+                agent.checking = None;
+                // Updated outside Tempa since the failure.
+                if check.installed.is_some() && check.release.is_some() && !check.is_newer() {
+                    agent.run = Run::Idle;
+                }
+                agent.check = Some((Instant::now(), check));
+                cx.notify();
+            });
+        }));
+        cx.notify();
+    }
+
+    /// Queues the update of one agent that is behind. Updates run one at a
+    /// time: two installers of one kind must not write together.
+    pub(crate) fn update(&mut self, vendor: Vendor, auto: bool, cx: &mut Context<Self>) {
+        if !Self::eligible(&self.engine, vendor) {
+            return;
+        }
+        let Some(agent) = self.agents.get_mut(&vendor).filter(|a| a.updatable()) else {
+            return;
+        };
+        agent.run = Run::Queued;
+        agent.checking = None;
+        agent.cancel = Arc::default();
+        self.queue.push_back((vendor, auto));
+        if self.worker.is_none() {
+            self.worker = Some(self.work(cx));
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn update_all(&mut self, cx: &mut Context<Self>) {
+        for vendor in VENDORS {
+            self.update(vendor, false, cx);
+        }
+    }
+
+    pub(crate) fn cancel(&mut self, vendor: Vendor, cx: &mut Context<Self>) {
+        let Some(agent) = self.agents.get_mut(&vendor) else {
+            return;
+        };
+        agent.cancel.cancel();
+        if agent.run == Run::Queued {
+            agent.run = Run::Idle;
+            self.queue.retain(|(v, _)| *v != vendor);
+        }
+        cx.notify();
+    }
+
+    fn cancel_all(&mut self) {
+        self.queue.clear();
+        for agent in self.agents.values() {
+            agent.cancel.cancel();
+        }
+    }
+
+    fn work(&self, cx: &mut Context<Self>) -> Task<()> {
+        cx.spawn(async move |this, cx| {
+            loop {
+                let next = this.update(cx, |this, _| {
+                    let next = this.queue.pop_front();
+                    if next.is_none() {
+                        this.worker = None;
+                    }
+                    let (vendor, auto) = next?;
+                    let agent = this.agents.get(&vendor)?;
+                    let command = agent.check.as_ref()?.1.update.clone()?;
+                    Some((vendor, auto, command, agent.cancel.clone()))
+                });
+                let Ok(Some((vendor, _auto, command, cancel))) = next else {
+                    break;
+                };
+                let Ok(tools) = this.update(cx, |this, cx| {
+                    this.set_run(vendor, Run::Running(String::new()), cx);
+                    this.tools.clone()
+                }) else {
+                    break;
+                };
+                let (lines, progress) = async_channel::unbounded();
+                let (install, stop) = (tools.install.clone(), cancel.clone());
+                let running = cx.background_spawn(async move {
+                    install(&command, &stop, &|line| {
+                        let _ = lines.try_send(line);
+                    })
+                });
+                while let Ok(line) = progress.recv().await {
+                    let _ = this.update(cx, |this, cx| {
+                        this.set_run(vendor, Run::Running(line), cx);
+                    });
+                }
+                let result = running.await;
+                let inspect = tools.inspect.clone();
+                let after = cx.background_spawn(async move { inspect(vendor) }).await;
+                let finished = this.update(cx, |this, cx| {
+                    this.finish(vendor, result, after, cancel.cancelled(), cx);
+                });
+                if finished.is_err() {
+                    break;
+                }
+            }
+        })
+    }
+
+    fn set_run(&mut self, vendor: Vendor, run: Run, cx: &mut Context<Self>) {
+        self.agents.entry(vendor).or_default().run = run;
+        cx.notify();
+    }
+
+    fn finish(
+        &mut self,
+        vendor: Vendor,
+        result: Result<(), UpdateFailure>,
+        mut after: ReleaseCheck,
+        cancelled: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let agent = self.agents.entry(vendor).or_default();
+        // A release that cannot be fetched now was known a moment ago.
+        if after.release.is_none() {
+            after.release = agent.check.as_ref().and_then(|(_, c)| c.release.clone());
+        }
+        // A cancelled command leaves the agent behind, unless it had finished
+        // the install already; that is for the version to say.
+        agent.run = if cancelled && after.installed.is_some() {
+            Run::Idle
+        } else {
+            verdict(result, &after)
+        };
+        agent.check = Some((Instant::now(), after));
+        cx.notify();
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+    use gpui_kit::TestAppContext;
+    use std::sync::{Mutex, atomic::AtomicBool, atomic::Ordering};
+
+    pub(crate) fn release(installed: &str, release: &str) -> ReleaseCheck {
+        ReleaseCheck {
+            latest_channel: false,
+            installed: installed.parse().ok(),
+            release: release.parse().ok(),
+            command: Some("brew upgrade --cask codex".into()),
+            update: Some(UpdateCommand {
+                program: "/fake/brew".into(),
+                args: vec!["upgrade".into()],
+                env: vec![],
+            }),
+        }
+    }
+
+    /// Fake tools: the installed version moves only when `works` is set.
+    pub(crate) fn fake(works: Arc<AtomicBool>, ran: Arc<Mutex<Vec<Vec<String>>>>) -> Tools {
+        let done = Arc::new(AtomicBool::new(false));
+        let installed = done.clone();
+        Tools {
+            inspect: Arc::new(move |_| {
+                let now = if installed.load(Ordering::SeqCst) {
+                    "2.0.0"
+                } else {
+                    "1.0.0"
+                };
+                release(now, "2.0.0")
+            }),
+            install: Arc::new(move |command, _, progress| {
+                ran.lock().expect("ran").push(command.args.clone());
+                progress("Downloading".into());
+                if works.load(Ordering::SeqCst) {
+                    done.store(true, Ordering::SeqCst);
+                    Ok(())
+                } else {
+                    Err(UpdateFailure {
+                        message: "The update command failed.".into(),
+                        output: "EACCES".into(),
+                    })
+                }
+            }),
+        }
+    }
+
+    #[gpui_kit::test]
+    fn a_failed_update_stays_behind_until_a_retry_takes(cx: &mut TestAppContext) {
+        let data = tempfile::tempdir().expect("tempdir");
+        let engine = Engine::open(data.path()).expect("engine");
+        let works = Arc::new(AtomicBool::new(false));
+        let ran = Arc::new(Mutex::new(Vec::new()));
+        let updates = cx.update(|cx| shared(&engine, cx));
+        let tools = fake(works.clone(), ran.clone());
+        updates.update(cx, |this, cx| {
+            this.tools = tools;
+            // Nothing is updated before a check says it is behind.
+            this.update_all(cx);
+            this.check(Vendor::Codex, false, cx);
+        });
+        cx.run_until_parked();
+        assert!(ran.lock().expect("ran").is_empty());
+        updates.update(cx, |this, cx| this.update_all(cx));
+        cx.run_until_parked();
+        updates.read_with(cx, |this, _| {
+            let agent = this.agent(Vendor::Codex).expect("codex");
+            assert!(matches!(&agent.run, Run::Failed(f) if f.output == "EACCES"));
+            assert!(agent.behind() && agent.updatable());
+        });
+        works.store(true, Ordering::SeqCst);
+        updates.update(cx, |this, cx| this.update(Vendor::Codex, false, cx));
+        cx.run_until_parked();
+        updates.read_with(cx, |this, _| {
+            assert_eq!(this.agent(Vendor::Codex).expect("codex").run, Run::Updated);
+            assert!(this.pending().is_empty());
+        });
+        assert_eq!(ran.lock().expect("ran").len(), 2);
+    }
+
+    #[gpui_kit::test]
+    fn a_queued_update_can_be_cancelled_and_an_override_is_never_updated(cx: &mut TestAppContext) {
+        let data = tempfile::tempdir().expect("tempdir");
+        let engine = Engine::open(data.path()).expect("engine");
+        let ran = Arc::new(Mutex::new(Vec::new()));
+        let updates = cx.update(|cx| shared(&engine, cx));
+        let tools = fake(Arc::new(AtomicBool::new(true)), ran.clone());
+        updates.update(cx, |this, cx| {
+            this.tools = tools;
+            this.check(Vendor::Codex, true, cx);
+        });
+        cx.run_until_parked();
+        updates.update(cx, |this, cx| {
+            this.update(Vendor::Codex, false, cx);
+            this.cancel(Vendor::Codex, cx);
+        });
+        cx.run_until_parked();
+        assert!(ran.lock().expect("ran").is_empty());
+        let mut settings = engine.settings().expect("settings");
+        settings.provider_overrides = vec![tempa_engine::ProviderOverride {
+            provider_id: "codex".into(),
+            binary_path: Some("/own/codex".into()),
+            extra_args: vec![],
+        }];
+        engine.save_settings(&settings).expect("save");
+        updates.update(cx, |this, cx| {
+            this.update(Vendor::Codex, false, cx);
+            assert!(this.pending().is_empty());
+        });
+        cx.run_until_parked();
+        assert!(ran.lock().expect("ran").is_empty());
+    }
+
+    #[test]
+    fn only_a_version_read_again_counts_as_updated() {
+        let failed = |run| matches!(run, Run::Failed(_));
+        assert!(failed(verdict(Ok(()), &release("1.0.0", "2.0.0"))));
+        assert!(failed(verdict(Ok(()), &release("?", "2.0.0"))));
+        assert_eq!(verdict(Ok(()), &release("2.0.0", "2.0.0")), Run::Updated);
+        let at = Instant::now();
+        assert!(fresh(at, &release("1.0.0", "2.0.0"), at + RETRY));
+        assert!(!fresh(at, &ReleaseCheck::default(), at + RETRY));
+    }
+}
