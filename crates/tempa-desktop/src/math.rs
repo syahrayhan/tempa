@@ -267,6 +267,8 @@ struct Store {
     closed: HashMap<WindowId, u64>,
     stamp: u64,
     over: bool,
+    /// The frame that is being drawn shows all there is.
+    full: bool,
     max_entries: usize,
     max_bytes: usize,
     #[cfg(test)]
@@ -285,6 +287,7 @@ impl Default for Store {
             closed: HashMap::new(),
             stamp: 0,
             over: false,
+            full: false,
             max_entries: ENTRIES,
             max_bytes: BUDGET,
             #[cfg(test)]
@@ -325,20 +328,36 @@ impl Store {
         (self.formulas.get_mut(key)?.iter_mut()).find(|v| v.px == px && v.color == color)
     }
 
-    /// Takes out the entry used longest ago that no window shows and that
-    /// `which` accepts.
-    fn evict(
-        &mut self,
-        live: &HashSet<WindowId>,
-        which: impl Fn(&State) -> bool,
-    ) -> Option<Variant> {
-        let closed = &self.closed;
-        let (key, px, color) = (self.formulas.iter())
+    /// The entries that no window shows.
+    fn unused(&self, live: &HashSet<WindowId>) -> impl Iterator<Item = (&Key, &Variant)> {
+        (self.formulas.iter())
             .flat_map(|(key, variants)| variants.iter().map(move |v| (key, v)))
-            .filter(|(_, v)| which(&v.state) && !pinned(&v.used, closed, live))
+            .filter(|(_, v)| !pinned(&v.used, &self.closed, live))
+    }
+
+    /// Takes out the picture used longest ago that no window shows.
+    fn evict(&mut self, live: &HashSet<WindowId>) -> Option<Arc<RenderImage>> {
+        let (key, px, color) = (self.unused(live))
+            .filter(|(_, v)| matches!(v.state, State::Ready(_)))
             .min_by_key(|(_, v)| v.stamp)
             .map(|(key, v)| (key.clone(), v.px, v.color))?;
-        self.remove(&key, px, color)
+        match self.remove(&key, px, color)?.state {
+            State::Ready(image) => Some(image),
+            _ => None,
+        }
+    }
+
+    /// Takes out some entries that no window shows, those used longest ago
+    /// first. Several at once, as each look goes through them all.
+    fn make_room(&mut self, live: &HashSet<WindowId>) -> Vec<Variant> {
+        let mut old: Vec<_> = (self.unused(live))
+            .map(|(key, v)| (v.stamp, key.clone(), v.px, v.color))
+            .collect();
+        old.sort_unstable_by_key(|(stamp, ..)| *stamp);
+        old.truncate((self.max_entries / 8).max(1));
+        (old.into_iter())
+            .filter_map(|(_, key, px, color)| self.remove(&key, px, color))
+            .collect()
     }
 
     fn remove(&mut self, key: &Key, px: u32, color: u32) -> Option<Variant> {
@@ -367,6 +386,12 @@ fn close_frame(cx: &mut App) {
     for window in std::mem::take(&mut store.drawing) {
         store.closed.insert(window, store.frame);
     }
+    // What the frame before showed may have to go for what this one shows.
+    let again = std::mem::take(&mut store.full) && store.unused(&live).next().is_some();
+    if again {
+        cx.refresh_windows();
+    }
+    let store = cx.global_mut::<Store>();
     if !std::mem::take(&mut store.over) {
         return;
     }
@@ -438,19 +463,18 @@ fn picture(
             return Some((image.clone(), v.dims));
         }
     } else {
-        let mut room = store.entries < store.max_entries;
-        if !room {
+        if store.entries >= store.max_entries && !store.full {
             let live = live(cx);
-            let store = cx.global_mut::<Store>();
-            if let Some(old) = store.evict(&live, |_| true) {
-                if let State::Ready(image) = old.state {
+            let old = cx.global_mut::<Store>().make_room(&live);
+            cx.global_mut::<Store>().full = old.is_empty();
+            for v in old {
+                if let State::Ready(image) = v.state {
                     let _ = window.drop_image(image);
                 }
-                room = true;
             }
         }
         let store = cx.global_mut::<Store>();
-        if room {
+        if store.entries < store.max_entries {
             let mut v = Variant {
                 px,
                 color,
@@ -466,22 +490,22 @@ fn picture(
             work(cx);
         }
     }
-    stand_in(&key, cx)
-}
-
-/// The picture of the formula in another size or colour that was shown last.
-fn stand_in(key: &Key, cx: &App) -> Option<(Arc<RenderImage>, Dims)> {
-    (cx.try_global::<Store>()?.formulas.get(key)?.iter())
-        .filter_map(|v| match &v.state {
-            State::Ready(image) => Some((v.stamp, image.clone(), v.dims)),
-            _ => None,
-        })
-        .max_by_key(|(stamp, ..)| *stamp)
-        .map(|(_, image, dims)| (image, dims))
+    // The one in another size or colour that was shown last. It goes after all
+    // that nobody shows, but does go: it must not keep the right one out.
+    let old = (cx.global_mut::<Store>().formulas.get_mut(&key)?.iter_mut())
+        .filter(|v| matches!(v.state, State::Ready(_)))
+        .max_by_key(|v| v.stamp)?;
+    old.stamp = stamp;
+    match &old.state {
+        State::Ready(image) => Some((image.clone(), old.dims)),
+        _ => None,
+    }
 }
 
 fn has_picture(formula: &Formula, cx: &App) -> bool {
-    stand_in(&key(formula), cx).is_some()
+    (cx.try_global::<Store>())
+        .and_then(|store| store.formulas.get(&key(formula)))
+        .is_some_and(|variants| variants.iter().any(|v| matches!(v.state, State::Ready(_))))
 }
 
 /// Makes the queued pictures, a batch at a time, if nobody does.
@@ -584,13 +608,11 @@ fn keep((key, px, color): Job, made: Made, cx: &mut App) {
             let size = bytes(&image);
             let mut total = store.total();
             while total + size > store.max_bytes {
-                let Some(old) = store.evict(&live, |state| matches!(state, State::Ready(_))) else {
+                let Some(old) = store.evict(&live) else {
                     break;
                 };
-                if let State::Ready(image) = old.state {
-                    total -= bytes(&image);
-                    dropped.push(image);
-                }
+                total -= bytes(&old);
+                dropped.push(old);
             }
             if total + size > store.max_bytes {
                 store.over = true;
@@ -974,6 +996,57 @@ mod tests {
                 .collect();
             kept.sort();
             assert_eq!(kept, ["d", "e", "f"]);
+        });
+    }
+
+    #[gpui_kit::test]
+    fn what_the_last_frame_showed_makes_room_too(cx: &mut gpui_kit::TestAppContext) {
+        enabled(cx);
+        cx.update(|cx| cx.default_global::<Store>().max_entries = 20);
+        let (state, view) = draw(&many(20), 3, cx);
+        view.update(|window, app| {
+            let other: String = (0..30).map(|n| format!("$y_{{{n}}}$\n\n")).collect();
+            let text = shown(&other, app).into_owned();
+            state.update(app, |state, cx| state.set_text(&text, cx));
+            // All places are taken, which is found out once a frame.
+            window.render_frame(app);
+            let store = app.global::<Store>();
+            assert!(store.full && store.entries == 20);
+        });
+        // The window asks for the next frames itself.
+        view.run_until_parked();
+        view.update(|_, app| {
+            let store = app.global::<Store>();
+            assert!(!store.full && store.entries == 20);
+            assert!(store.formulas.keys().all(|(_, tex)| tex.starts_with('y')));
+        });
+    }
+
+    #[gpui_kit::test]
+    fn the_size_shown_last_stands_in_until_the_new_one_is_made(cx: &mut gpui_kit::TestAppContext) {
+        enabled(cx);
+        let (_, view) = draw("$a$ $b$", 3, cx);
+        view.update(|window, app| {
+            let formula = formula(hide("$a$").trim_matches('$')).unwrap();
+            let before = app.global::<Store>().stamp;
+            assert!(picture(&formula, px(40.), Hsla::black(), window, app).is_some());
+            let live = live(app);
+            let store = app.global_mut::<Store>();
+            store.closed.clear();
+            store.max_bytes = 0;
+            let old = store.formulas[&key(&formula)]
+                .iter()
+                .find(|v| matches!(v.state, State::Ready(_)))
+                .unwrap();
+            assert!(old.stamp > before);
+            // Shown by no frame since, it goes, after the other.
+            store.frame += 1;
+            let window = window.window_handle().window_id();
+            store.closed.insert(window, store.frame);
+            assert!(store.evict(&live).is_some());
+            assert!(has_picture(&formula, app));
+            assert!(app.global_mut::<Store>().evict(&live).is_some());
+            assert!(!has_picture(&formula, app));
         });
     }
 

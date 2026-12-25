@@ -495,7 +495,7 @@ impl<'a> Scan<'a> {
                 && rest.len() - closing.len() <= 3
                 && closing.bytes().all(|b| b == mark);
         }
-        if closed && body.len() <= MAX_FORMULA {
+        if closed && body.len() <= MAX_FORMULA && !Formula::new(body.clone()).tex.is_empty() {
             self.block(at + prefix..last, head, &body);
         }
         last
@@ -580,11 +580,8 @@ impl<'a> Scan<'a> {
                     .tex_end(at, range.end)
                     .filter(|&end| !self.blocked(&(at..end)))
                 {
-                    Some(end) => {
-                        self.formula(at..end);
-                        at = end;
-                    }
-                    None => at += 2,
+                    Some(end) if self.formula(at..end) => at = end,
+                    _ => at += 2,
                 },
                 b'\\' => at += 2,
                 // A code span was jumped over; these backticks are text.
@@ -610,11 +607,8 @@ impl<'a> Scan<'a> {
                     .dollar_end(at, range.end)
                     .filter(|&end| !self.blocked(&(at..end)))
                 {
-                    Some(end) => {
-                        self.formula(at..end);
-                        at = end;
-                    }
-                    None => {
+                    Some(end) if self.formula(at..end) => at = end,
+                    _ => {
                         let run = self.run(at, b'$');
                         self.escape_all(at..at + run);
                         at += run;
@@ -663,7 +657,8 @@ impl<'a> Scan<'a> {
         }
     }
 
-    fn formula(&mut self, range: Range<usize>) {
+    /// Hides the formula at `range`. Not when it is empty: that is text.
+    fn formula(&mut self, range: Range<usize>) -> bool {
         let line = self.line_start(range.start);
         if self.head.0 != line {
             let head = &self.text[line..self.line_end(line)];
@@ -684,7 +679,10 @@ impl<'a> Scan<'a> {
                 part
             });
         }
-        let display = Formula::new(source.clone()).display;
+        let Formula { tex, display, .. } = Formula::new(source.clone());
+        if tex.is_empty() {
+            return false;
+        }
         let alone = head.len() <= prefix
             && self.text[range.end..self.line_end(range.end)]
                 .trim_start()
@@ -693,7 +691,7 @@ impl<'a> Scan<'a> {
             let head = head.to_owned();
             self.displayed.push(range.clone());
             self.block(range, &head, &source);
-            return;
+            return true;
         }
         // Two formulas must not run into one `$$`. An empty comment keeps
         // them apart and puts nothing into the text.
@@ -702,6 +700,7 @@ impl<'a> Scan<'a> {
         let apart = if touching { "<!---->" } else { "" };
         let with = format!("{apart}${}$", token(&source));
         self.edits.push((range, with));
+        true
     }
 
     /// The end of the `\(…\)` or `\[…\]` at `at`.
@@ -1272,6 +1271,28 @@ mod tests {
         );
     }
 
+    #[test]
+    fn an_empty_formula_is_text() {
+        for text in [
+            "a \\(\\) b",
+            "\\( \\)",
+            "\\[ \\]",
+            "\\[\n\\]",
+            "a $$ $$ b",
+            "$$ \n $$",
+            "$$\n\n$$",
+            "> $$\n>\n> $$",
+            "> a \\(\n> \\) b",
+            "```math\n```",
+            "```math\n\n```",
+            "- ~~~math\n  ~~~",
+        ] {
+            assert!(!hide(text).contains(MARK), "{text:?}");
+            keeps_nodes(text);
+        }
+        is("\\( \\) and \\(x\\)", &[(INLINE, "x")]);
+    }
+
     /// The bytes of each code, HTML and image node, in order.
     fn nodes(text: &str, math: bool) -> Vec<String> {
         let mut options = markdown::ParseOptions::gfm();
@@ -1343,6 +1364,27 @@ mod tests {
         // Unchanged text shows as it does with the setting off.
         if hidden == text {
             return;
+        }
+        // No token shows: all that has one is a formula to the views.
+        let options = markdown::ParseOptions {
+            constructs: markdown::Constructs {
+                math_text: true,
+                math_flow: true,
+                ..markdown::Constructs::gfm()
+            },
+            ..markdown::ParseOptions::gfm()
+        };
+        let tree = markdown::to_mdast(&hidden, &options).unwrap();
+        let mut stack = vec![&tree];
+        while let Some(node) = stack.pop() {
+            let shown = match node {
+                Node::InlineMath(n) => formula(&n.value).is_some(),
+                Node::Math(n) => formula(&n.value).is_some(),
+                Node::Text(n) => !n.value.contains(MARK),
+                _ => true,
+            };
+            assert!(shown, "{what}: {node:?}");
+            stack.extend(node.children().into_iter().flatten());
         }
         // What the views read, against CommonMark's reading of the text.
         let letters = |nodes: Vec<String>| {
