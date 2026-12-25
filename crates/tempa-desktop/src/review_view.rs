@@ -19,7 +19,7 @@ use gpui_kit::component::{
     button::{ButtonVariant, ButtonVariants as _},
     diff::{Diff, DiffEvent, DiffFile, DiffMode, DiffState},
     h_flex,
-    input::{Input, InputEvent, InputState},
+    input::{Input, InputEvent, InputState, Textarea, TextareaState},
     menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenu, PopupMenuItem},
     resizable::{h_resizable, resizable_panel},
     spinner::Spinner,
@@ -34,12 +34,15 @@ use gpui_kit::{
 };
 use tempa_core::{ThreadId, ThreadStatus};
 use tempa_engine::{DiffView, DiffViewScope};
-use tempa_git::{ChangeKind, DiffLineKind, DiffRange, FileChange, Hunk};
+use tempa_git::{
+    ChangeKind, DiffLineKind, DiffRange, FileChange, Hunk, changes_from_patch, is_test_path,
+};
 
 use crate::change_tree::diff_stat;
 use crate::review_comment::{CommentBox, PendingComments};
 use crate::theme;
 use crate::working_copy::save_pending;
+use crate::writer::{Writer, confirm_replace};
 
 mod comments;
 mod edit;
@@ -47,6 +50,7 @@ mod files;
 mod find;
 mod panel;
 mod scope;
+mod writing;
 
 use scope::{DiffScope, RepoFacts, ScopeChanges, Shown};
 
@@ -142,20 +146,27 @@ enum GitAction {
     Push,
 }
 
+const MOVED_BRANCH: &str = "The folder moved to another branch while the text was written.";
+
+fn current_branch(worktree: &Path) -> Option<String> {
+    let repo = tempa_git::Repo::discover(worktree).ok()?;
+    repo.current_branch().ok().flatten()
+}
+
 /// Runs `action` and says whether it left a new commit behind; `None` when a commit is there
 /// that may not be this one.
 fn run_git_action(
     worktree: &Path,
     action: GitAction,
-    message: &str,
+    message: impl FnOnce() -> Result<String, String>,
 ) -> (Option<bool>, Result<String, String>) {
     let text = |error: tempa_git::Error| error.to_string();
     if action == GitAction::Push {
         return (Some(false), tempa_git::push_branch(worktree).map_err(text));
     }
-    if let Ok(repo) = tempa_git::Repo::discover(worktree)
-        && let Ok(Some(branch)) = repo.current_branch()
-        && tempa_git::is_protected_branch(&branch)
+    let started = current_branch(worktree);
+    if let Some(branch) = &started
+        && tempa_git::is_protected_branch(branch)
     {
         return (
             Some(false),
@@ -164,10 +175,21 @@ fn run_git_action(
             )),
         );
     }
+    let message = match message() {
+        Ok(message) => message,
+        Err(error) => return (Some(false), Err(error)),
+    };
+    // Writing the message can take a minute.
+    if current_branch(worktree) != started {
+        return (
+            Some(false),
+            Err(format!("{MOVED_BRANCH} Nothing was committed.")),
+        );
+    }
     let commit = if action == GitAction::CommitStaged {
-        tempa_git::commit_staged(worktree, message)
+        tempa_git::commit_staged(worktree, &message)
     } else {
-        tempa_git::commit_all(worktree, message)
+        tempa_git::commit_all(worktree, &message)
     };
     match commit {
         Ok(_) if action == GitAction::CommitAndPush => {
@@ -243,7 +265,11 @@ pub struct ReviewView {
     refreshing: bool,
     reverting: bool,
     /// Commit message typed in the commit bar.
-    pub(crate) commit_message: Entity<InputState>,
+    pub(crate) commit_message: Entity<TextareaState>,
+    /// Writes commit and pull request text; `None` while that is off.
+    writer: Option<Writer>,
+    /// Stops the message "Generate" is writing.
+    generating: Option<Arc<AtomicBool>>,
     /// A commit or push is running in the background.
     committing: bool,
     /// Whether the commit and push row shows.
@@ -311,7 +337,11 @@ impl ReviewView {
     /// Creates the view and starts reading the changes of `worktree` in the background.
     pub fn new(worktree: PathBuf, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let diff = cx.new(|cx| DiffState::new([], cx).with_mode(DiffMode::Unified));
-        let commit_message = cx.new(|cx| InputState::new(window, cx).placeholder("Commit message"));
+        let commit_message = cx.new(|cx| {
+            TextareaState::new(window, cx)
+                .auto_grow(1, 6)
+                .placeholder("Commit message")
+        });
         let comments: PendingComments = cx.new(|_| Vec::new());
         let comments_observer = cx.observe(&comments, |_, _, cx| cx.notify());
         let comment_box = CommentBox::new(comments.clone(), window, cx);
@@ -372,6 +402,8 @@ impl ReviewView {
             reverting: false,
             repositories: Vec::new(),
             commit_message,
+            writer: None,
+            generating: None,
             committing: false,
             git_actions: false,
             git_cancel: Arc::default(),
@@ -429,6 +461,7 @@ impl ReviewView {
         self.committing = false;
         self.commit_status = None;
         self.push_failed = false;
+        self.stop_generating();
         self.reset_editor();
         self.load_changes(cx);
     }
@@ -460,7 +493,7 @@ impl ReviewView {
     }
 
     #[cfg(test)]
-    pub(crate) fn commit_message(&self) -> &Entity<InputState> {
+    pub(crate) fn commit_message(&self) -> &Entity<TextareaState> {
         &self.commit_message
     }
 
@@ -485,6 +518,7 @@ impl ReviewView {
     /// Whether dropping this view would lose something the user typed or has not seen.
     pub(crate) fn holds_state(&self, cx: &App) -> bool {
         self.committing
+            || self.generating.is_some()
             || self.commit_status.is_some()
             || !self.commit_message.read(cx).value().is_empty()
             || self.unsaved_path(cx).is_some()
@@ -1010,9 +1044,12 @@ impl ReviewView {
         if self.committing {
             return;
         }
+        // A press goes on: the message still being written is given up.
+        self.stop_generating();
         let push = action == GitAction::Push;
         let message = self.commit_message.read(cx).value().trim().to_string();
-        if !push && message.is_empty() {
+        let writer = self.writer.clone();
+        if !push && message.is_empty() && writer.is_none() {
             self.commit_status = Some((true, "Write a commit message first.".into()));
             cx.notify();
             return;
@@ -1023,7 +1060,8 @@ impl ReviewView {
             return;
         }
         self.committing = true;
-        self.commit_status = None;
+        self.commit_status = (!push && message.is_empty())
+            .then(|| (false, "Writing the commit message\u{2026}".into()));
         self.push_failed = false;
         self.git_cancel = Arc::default();
         let cancel = self.git_cancel.clone();
@@ -1039,12 +1077,25 @@ impl ReviewView {
                 None => Ok(()),
             };
             let submitted = message.clone();
-            let (committed, result) = match saved {
-                Err(error) => (Some(false), Err(error)),
+            let (committed, result, subject) = match saved {
+                Err(error) => (Some(false), Err(error), None),
                 Ok(()) => {
                     cx.background_spawn(async move {
                         tempa_git::cancellable(cancel, || {
-                            run_git_action(&worktree, action, &message)
+                            // The subject of a message written here, to show it.
+                            let mut subject = None;
+                            let write = || match writer {
+                                Some(writer) if message.is_empty() => {
+                                    let staged = action == GitAction::CommitStaged;
+                                    let written =
+                                        writer.commit_message_or_title(&worktree, staged)?;
+                                    subject = written.lines().next().map(str::to_owned);
+                                    Ok(written)
+                                }
+                                _ => Ok(message),
+                            };
+                            let (committed, result) = run_git_action(&worktree, action, write);
+                            (committed, result, subject)
                         })
                     })
                     .await
@@ -1084,9 +1135,13 @@ impl ReviewView {
                             GitAction::CommitAndPush => "Committed and pushed.",
                             _ => "Committed.",
                         };
+                        let text = match &subject {
+                            Some(subject) => format!("{text} {subject}"),
+                            None => text.to_string(),
+                        };
                         let text = match output.trim().lines().next() {
                             Some(line) if !line.is_empty() && push => format!("{text} {line}"),
-                            _ => text.to_string(),
+                            _ => text,
                         };
                         (false, text.into())
                     }
@@ -1150,12 +1205,13 @@ impl ReviewView {
     }
 
     /// Opens a pull request for the pushed branch, titled with the commit message in the
-    /// bar or else the branch name.
+    /// bar, else with a written title, else with the branch name.
     fn run_create_pr(&mut self, cx: &mut Context<Self>) {
         if self.committing {
             return;
         }
         let message = self.commit_message.read(cx).value().trim().to_string();
+        let writer = self.writer.clone();
         if !self.claim_git(cx) {
             self.commit_status = Some((true, ANOTHER_GIT_STEP.into()));
             cx.notify();
@@ -1172,15 +1228,37 @@ impl ReviewView {
             let result = cx
                 .background_spawn(async move {
                     let open = || {
-                        let title = if message.is_empty() {
-                            tempa_git::Repo::discover(&worktree)
+                        let (mut title, mut body) = match message.split_once('\n') {
+                            Some((title, body)) => {
+                                (title.trim().to_string(), body.trim().to_string())
+                            }
+                            None => (message, String::new()),
+                        };
+                        let started = current_branch(&worktree);
+                        // A failed or slow writer leaves the pull request as it was before.
+                        if body.is_empty()
+                            && let Some(writer) = writer
+                        {
+                            match writer.pull_request(&worktree, tempa_engine::FALLBACK_TIMEOUT) {
+                                Ok((written, text)) => {
+                                    if title.is_empty() {
+                                        title = written;
+                                    }
+                                    body = text;
+                                }
+                                Err(error) => log::warn!("{error}"),
+                            }
+                        }
+                        if title.is_empty() {
+                            title = tempa_git::Repo::discover(&worktree)
                                 .and_then(|repo| repo.current_branch())
                                 .map_err(|error| error.to_string())?
-                                .ok_or_else(|| "Detached HEAD: write a title first.".to_string())?
-                        } else {
-                            message
-                        };
-                        tempa_git::create_pr(&worktree, &title, "", false)
+                                .ok_or_else(|| "Detached HEAD: write a title first.".to_string())?;
+                        }
+                        if current_branch(&worktree) != started {
+                            return Err(format!("{MOVED_BRANCH} No pull request was opened."));
+                        }
+                        tempa_git::create_pr(&worktree, &title, &body, false)
                             .map_err(|error| error.to_string())
                     };
                     tempa_git::cancellable(cancel, open)
@@ -1210,25 +1288,18 @@ impl ReviewView {
     fn render_commit_bar(&self, cx: &mut Context<Self>) -> AnyElement {
         let palette = theme::palette(cx);
         let busy = self.is_busy(cx);
-        h_flex()
+        // The message has its own row: beside the buttons a narrow panel leaves it none.
+        v_flex()
             .flex_none()
-            .items_center()
             .px_4()
             .py_3()
-            .gap_2p5()
+            .gap_2()
             .border_t_1()
             .border_color(cx.theme().border)
-            .child(
-                div().flex_1().min_w_0().child(
-                    Input::new(&self.commit_message)
-                        .px_3()
-                        .h(theme::layout::input_h()),
-                ),
-            )
+            .child(Textarea::new(&self.commit_message))
             .when_some(self.commit_status.clone(), |this, (is_error, text)| {
                 this.child(
                     div()
-                        .max_w(px(320.))
                         .truncate()
                         .text_xs()
                         .text_color(if is_error {
@@ -1240,74 +1311,97 @@ impl ReviewView {
                 )
             })
             .child(
-                Button::new("review-commit")
-                    .primary()
-                    .small()
-                    .label("Commit all")
-                    .loading(self.committing)
-                    .disabled(busy)
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.run_git(GitAction::CommitAll, window, cx)
-                    })),
-            )
-            .child(
-                Button::new("review-commit-staged")
-                    .outline()
-                    .small()
-                    .label("Commit staged")
-                    .tooltip("Commit only the files you staged")
-                    .disabled(busy)
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.run_git(GitAction::CommitStaged, window, cx)
-                    })),
-            )
-            .child(
-                Button::new("review-commit-push")
-                    .outline()
-                    .small()
-                    .label("Commit & push")
-                    .disabled(busy)
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.run_git(GitAction::CommitAndPush, window, cx)
-                    })),
-            )
-            .child(
-                Button::new("review-push")
-                    .outline()
-                    .small()
-                    .label(if self.push_failed {
-                        "Push again"
-                    } else {
-                        "Push"
+                h_flex()
+                    .flex_wrap()
+                    .justify_end()
+                    .gap_2()
+                    .when(self.writer.is_some(), |this| {
+                        let writing = self.generating.is_some();
+                        this.child(
+                            Button::new("review-write-message")
+                                .ghost()
+                                .small()
+                                .label(if writing { "Cancel" } else { "Generate" })
+                                .accessibility_label(if writing {
+                                    "Cancel writing the commit message"
+                                } else {
+                                    "Generate a commit message"
+                                })
+                                .tooltip("Write the commit message from the changes")
+                                .disabled(!writing && busy)
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.generate_message(window, cx)
+                                })),
+                        )
                     })
-                    .disabled(busy)
-                    .on_click(
-                        cx.listener(|this, _, window, cx| {
-                            this.run_git(GitAction::Push, window, cx)
-                        }),
-                    ),
+                    .child(
+                        Button::new("review-commit")
+                            .primary()
+                            .small()
+                            .label("Commit all")
+                            .loading(self.committing)
+                            .disabled(busy)
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.run_git(GitAction::CommitAll, window, cx)
+                            })),
+                    )
+                    .child(
+                        Button::new("review-commit-staged")
+                            .outline()
+                            .small()
+                            .label("Commit staged")
+                            .tooltip("Commit only the files you staged")
+                            .disabled(busy)
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.run_git(GitAction::CommitStaged, window, cx)
+                            })),
+                    )
+                    .child(
+                        Button::new("review-commit-push")
+                            .outline()
+                            .small()
+                            .label("Commit & push")
+                            .disabled(busy)
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.run_git(GitAction::CommitAndPush, window, cx)
+                            })),
+                    )
+                    .child(
+                        Button::new("review-push")
+                            .outline()
+                            .small()
+                            .label(if self.push_failed {
+                                "Push again"
+                            } else {
+                                "Push"
+                            })
+                            .disabled(busy)
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.run_git(GitAction::Push, window, cx)
+                            })),
+                    )
+                    .child(
+                        Button::new("review-create-pr")
+                            .outline()
+                            .small()
+                            .label("Create PR")
+                            .tooltip("Open a pull request for the pushed branch")
+                            .disabled(busy)
+                            .on_click(cx.listener(|this, _, _, cx| this.run_create_pr(cx))),
+                    )
+                    .when(self.committing, |this| {
+                        this.child(
+                            Button::new("review-git-cancel")
+                                .ghost()
+                                .small()
+                                .label("Cancel")
+                                .tooltip("Stop the running action; finished commits are kept")
+                                .on_click(cx.listener(|this, _, _, _| {
+                                    this.git_cancel.store(true, Ordering::Relaxed);
+                                })),
+                        )
+                    }),
             )
-            .child(
-                Button::new("review-create-pr")
-                    .outline()
-                    .small()
-                    .label("Create PR")
-                    .tooltip("Open a pull request for the pushed branch")
-                    .disabled(busy)
-                    .on_click(cx.listener(|this, _, _, cx| this.run_create_pr(cx))),
-            )
-            .when(self.committing, |this| {
-                this.child(
-                    Button::new("review-git-cancel")
-                        .ghost()
-                        .small()
-                        .label("Cancel")
-                        .tooltip("Stop the running action; finished commits are kept")
-                        .on_click(cx.listener(|this, _, _, _| {
-                            this.git_cancel.store(true, Ordering::Relaxed);
-                        })),
-                )
-            })
             .into_any_element()
     }
 
@@ -1550,27 +1644,6 @@ fn checkpoint_label(checkpoint: &tempa_git::Checkpoint, now_ms: u64) -> String {
 /// Whether `path` looks like a test or spec file: a `test`/`tests`/`spec`/`specs`/`__tests__`
 /// directory, a `_test.`, `.test.`, `_spec.` or `.spec.` file name, a `test_` prefix, or a
 /// `Test`/`Tests` class-file suffix. Matches whole segments, so `latest.rs` stays visible.
-fn is_test_path(path: &str) -> bool {
-    let mut segments = path.split('/');
-    let name = segments.next_back().unwrap_or("");
-    if segments.any(|dir| {
-        matches!(
-            dir.to_lowercase().as_str(),
-            "test" | "tests" | "spec" | "specs" | "__tests__"
-        )
-    }) {
-        return true;
-    }
-    let lower = name.to_lowercase();
-    let stem = name.split('.').next().unwrap_or(name);
-    ["_test.", ".test.", "_spec.", ".spec."]
-        .iter()
-        .any(|marker| lower.contains(marker))
-        || lower.starts_with("test_")
-        || stem.ends_with("Test")
-        || stem.ends_with("Tests")
-}
-
 fn split_path(path: &str) -> (&str, &str) {
     path.rsplit_once('/').unwrap_or(("", path))
 }
@@ -1588,58 +1661,6 @@ fn kind_name(kind: ChangeKind) -> &'static str {
 /// New files have no committed version to restore, so reverting them deletes them.
 fn deletes_on_revert(kind: ChangeKind) -> bool {
     matches!(kind, ChangeKind::Added | ChangeKind::Untracked)
-}
-
-/// Cuts a multi-file patch into one text per `diff --git` section. Hunk lines start with a
-/// space, `+`, `-` or `\`, so a line starting with `diff --git ` is always a file header.
-fn split_patch_sections(patch: &str) -> Vec<String> {
-    let mut sections: Vec<String> = Vec::new();
-    for line in patch.split_inclusive('\n') {
-        match sections.last_mut() {
-            Some(last) if !line.starts_with("diff --git ") => last.push_str(line),
-            _ if line.starts_with("diff --git ") => sections.push(line.to_string()),
-            _ => {}
-        }
-    }
-    sections
-}
-
-/// The file list of a patch.
-fn changes_from_patch(patch: &str) -> Vec<FileChange> {
-    let mut changes = Vec::new();
-    for section in split_patch_sections(patch) {
-        let Some(file) = tempa_git::parse_patch(&section).into_iter().next() else {
-            continue;
-        };
-        let (mut additions, mut deletions) = (0, 0);
-        for line in file.hunks.iter().flat_map(|hunk| &hunk.lines) {
-            match line.kind {
-                DiffLineKind::Add => additions += 1,
-                DiffLineKind::Remove => deletions += 1,
-                _ => {}
-            }
-        }
-        let binary = file.hunks.is_empty()
-            && (section.contains("\nBinary files ") || section.contains("\nGIT binary patch"));
-        let kind = if section.contains("\nnew file mode") {
-            ChangeKind::Added
-        } else if section.contains("\ndeleted file mode") {
-            ChangeKind::Deleted
-        } else if file.old_path.is_some() {
-            ChangeKind::Renamed
-        } else {
-            ChangeKind::Modified
-        };
-        changes.push(FileChange {
-            path: file.path.clone(),
-            old_path: file.old_path.clone(),
-            kind,
-            additions,
-            deletions,
-            binary,
-        });
-    }
-    changes
 }
 
 /// Parses a patch into diff lines and hunk summaries.
@@ -2285,82 +2306,11 @@ mod tests {
     }
 
     #[test]
-    fn detects_test_paths() {
-        for path in [
-            "tests/a.rs",
-            "crates/x/tests/it.rs",
-            "src/foo_test.go",
-            "src/foo.test.ts",
-            "src/foo.spec.ts",
-            "spec/models/user_spec.rb",
-            "test_utils.py",
-            "app/FooTest.java",
-            "src/__tests__/a.js",
-        ] {
-            assert!(is_test_path(path), "{path}");
-        }
-        for path in [
-            "src/latest.rs",
-            "src/inspector.rs",
-            "crates/tempa-desktop/src/review_view.rs",
-            "README.md",
-            "src/contest/mod.rs",
-        ] {
-            assert!(!is_test_path(path), "{path}");
-        }
-    }
-
-    const SINCE_PATCH: &str = "diff --git a/a.txt b/a.txt
-index 111..222 100644
---- a/a.txt
-+++ b/a.txt
-@@ -1,2 +1,2 @@
- keep
--old
-+new
-diff --git a/b.txt b/b.txt
-new file mode 100644
-index 0000000..333
---- /dev/null
-+++ b/b.txt
-@@ -0,0 +1,2 @@
-+hello
-+world
-diff --git a/c.txt b/c.txt
-deleted file mode 100644
-index 444..0000000
---- a/c.txt
-+++ /dev/null
-@@ -1 +0,0 @@
--bye
-";
-
-    #[test]
-    fn splits_a_checkpoint_patch_per_file() {
-        let sections = split_patch_sections(SINCE_PATCH);
-        assert_eq!(sections.len(), 3);
-        assert!(sections[1].starts_with("diff --git a/b.txt"));
-        assert_eq!(sections.concat(), SINCE_PATCH);
-        assert!(split_patch_sections("").is_empty());
-    }
-
-    #[test]
-    fn lists_changes_since_a_checkpoint() {
-        let changes = changes_from_patch(SINCE_PATCH);
-        let summary: Vec<_> = changes
-            .iter()
-            .map(|c| (c.path.as_str(), c.kind, c.additions, c.deletions))
-            .collect();
-        assert_eq!(
-            summary,
-            [
-                ("a.txt", ChangeKind::Modified, 1, 1),
-                ("b.txt", ChangeKind::Added, 2, 0),
-                ("c.txt", ChangeKind::Deleted, 0, 1),
-            ]
-        );
-        let parsed = file_diff_from_patch(SINCE_PATCH).unwrap();
-        assert_eq!(parsed.files.len(), 3);
+    fn a_checkpoint_patch_gives_each_file_its_hunks() {
+        let patch = "diff --git a/b.txt b/b.txt\nnew file mode 100644\n--- /dev/null\n\
+                     +++ b/b.txt\n@@ -0,0 +1 @@\n+hello\n";
+        let parsed = file_diff_from_patch(patch).unwrap();
+        assert_eq!(parsed.files.len(), 1);
         assert_eq!(parsed.hunks["b.txt"].len(), 1);
         assert!(file_diff_from_patch("").is_ok_and(|diff| diff.files.is_empty()));
     }
@@ -2446,6 +2396,20 @@ index 444..0000000
     }
 
     #[gpui_kit::test]
+    fn a_commit_stops_the_message_being_written(cx: &mut gpui_kit::TestAppContext) {
+        let (repo, window, view) = editing_review(cx);
+        let cancel: Arc<AtomicBool> = Arc::default();
+        view.update(cx, |review, _| review.generating = Some(cancel.clone()));
+        commit_all_from_the_bar(window, &view, cx);
+        assert!(cancel.load(Ordering::Relaxed));
+        view.read_with(cx, |review, _| assert!(review.generating.is_none()));
+        assert_eq!(
+            git_out(repo.path(), &["show", "HEAD:a.txt"]),
+            "typed changed\n"
+        );
+    }
+
+    #[gpui_kit::test]
     fn a_commit_stops_at_a_conflicted_edit(cx: &mut gpui_kit::TestAppContext) {
         let (repo, window, view) = editing_review(cx);
         std::fs::write(repo.path().join("a.txt"), "theirs\n").unwrap();
@@ -2501,6 +2465,24 @@ index 444..0000000
             std::fs::read_to_string(repo.path().join("a.txt")).unwrap(),
             "theirs\n"
         );
+    }
+
+    #[test]
+    fn a_branch_that_changes_while_the_message_is_written_stops_the_commit() {
+        let repo = feature_repo();
+        std::fs::write(repo.path().join("a.txt"), "changed\n").unwrap();
+        let (committed, result) = run_git_action(repo.path(), GitAction::CommitAll, || {
+            let moved = std::process::Command::new("git")
+                .arg("-C")
+                .arg(repo.path())
+                .args(["checkout", "-qb", "other"])
+                .status();
+            assert!(moved.unwrap().success());
+            Ok("change".to_owned())
+        });
+        assert_eq!(committed, Some(false));
+        assert!(result.unwrap_err().contains("another branch"));
+        assert!(!tempa_git::status(repo.path()).unwrap().is_empty());
     }
 
     #[gpui_kit::test]

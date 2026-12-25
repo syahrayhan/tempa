@@ -17,7 +17,7 @@ use gpui_kit::{
     prelude::FluentBuilder as _, px,
 };
 
-use super::{Load, PrLayout, PrTarget, PrView, PrViewEvent, error_text, host_supported, timed_out};
+use super::{Load, PrLayout, PrTarget, PrView, PrViewEvent, error_text, host_supported};
 use crate::motion::Button;
 use crate::review_view::{ANOTHER_GIT_STEP, git_busy, release_git};
 use crate::theme;
@@ -181,13 +181,32 @@ impl PrView {
                     )
                     .child(div().text_sm().child("Draft"))
                     .child(div().flex_1())
+                    .when(self.writer.is_some(), |this| {
+                        let writing = self.generating.is_some();
+                        this.child(
+                            Button::new("pr-write")
+                                .ghost()
+                                .small()
+                                .label(if writing { "Cancel" } else { "Generate" })
+                                .accessibility_label(if writing {
+                                    "Cancel writing the pull request"
+                                } else {
+                                    "Generate a title and description"
+                                })
+                                .tooltip("Write the title and description from the branch")
+                                .disabled(creating)
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.generate_text(window, cx)
+                                })),
+                        )
+                    })
                     .child(
                         Button::new("pr-create")
                             .primary()
                             .small()
                             .label("Create")
                             .loading(creating)
-                            .disabled(self.busy())
+                            .disabled(self.busy(cx))
                             .on_click(cx.listener(|this, _, window, cx| this.create(window, cx))),
                     ),
             )
@@ -195,7 +214,7 @@ impl PrView {
     }
 
     fn create(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.busy() {
+        if self.busy(cx) {
             return;
         }
         let title = self.title_input.read(cx).value().trim().to_string();
@@ -218,6 +237,8 @@ impl PrView {
             cx.notify();
             return;
         }
+        // What "Generate" still writes is not what goes out.
+        self.stop_generating();
         self.creating = true;
         self.status = None;
         // Detached: the folder is freed even when this view is gone.
@@ -270,12 +291,12 @@ impl PrView {
                 }
                 self.refresh_all(cx);
             }
-            Err(error) if timed_out(&error) => {
+            Err(error) if error.unsure() => {
                 self.status = Some((
                     None,
                     true,
-                    "The request timed out, so the pull request may have been created. Check \
-                     the repository before you create it again."
+                    "The host gave no clear answer, so the pull request may have been created. \
+                     Check the repository before you create it again."
                         .into(),
                 ));
                 self.refresh_all(cx);

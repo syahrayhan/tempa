@@ -6,6 +6,9 @@ use serde::{Deserialize, Serialize};
 use tempa_core::{ReplyContext, ThreadId};
 
 pub(crate) const DRAFT_PREFIX: &str = "composer_draft:v1:";
+/// Drafts waiting behind a chat's unsent one. Under [`DRAFT_PREFIX`], so
+/// turning recovery off clears these too.
+pub(crate) const SPARES_PREFIX: &str = "composer_draft:v1:spares:";
 const APP_SETTINGS_KEY: &str = "app_settings";
 
 /// Only the editable text, a same-thread reply and review comments may cross a process
@@ -42,7 +45,32 @@ impl Store {
             return Ok(());
         }
 
-        let value = serde_json::to_string(draft)?;
+        self.keep_draft(thread, &key, &serde_json::to_string(draft)?)
+    }
+
+    pub fn spare_composer_drafts(&self, thread: &ThreadId) -> Result<Vec<SavedComposerDraft>> {
+        let raw = self.get_setting(&format!("{SPARES_PREFIX}{thread}"))?;
+        Ok(raw
+            .as_deref()
+            .map(serde_json::from_str)
+            .transpose()?
+            .unwrap_or_default())
+    }
+
+    pub fn save_spare_composer_drafts(
+        &self,
+        thread: &ThreadId,
+        drafts: &[SavedComposerDraft],
+    ) -> Result<()> {
+        let key = format!("{SPARES_PREFIX}{thread}");
+        if drafts.is_empty() {
+            self.delete_setting(&key)?;
+            return Ok(());
+        }
+        self.keep_draft(thread, &key, &serde_json::to_string(drafts)?)
+    }
+
+    fn keep_draft(&self, thread: &ThreadId, key: &str, value: &str) -> Result<()> {
         self.with_conn(|conn| {
             // A window can finish handling an event after the thread was removed.
             // It must not recreate a draft with no owner.

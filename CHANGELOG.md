@@ -8,8 +8,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- Each chat keeps its own permission mode: Supervised, Auto-accept edits, Auto or Full access. The picker (`Cmd+Shift+A`, `Ctrl+Shift+A` elsewhere) changes only that chat, and a message goes out only when the agent confirms the mode.
+- "Always allow in this project" for Tempa's own tools, with a list in Settings → Tools to take each back.
+- Titles of new chats, names of new worktree branches, commit messages and pull request text are written for you, by the chat's own agent (Claude Code or Codex, run without tools), a model you pick, or an API you add under Settings → Providers → Text generators. Text goes only to the provider you chose, and the content of files that look like they hold secrets is left out.
+- "Generate" in the commit bar and in the pull request form. Commit with an empty box writes the message first, and takes the chat's title when none can be written in a minute. "Regenerate title" is in a chat's menu.
+- Settings for that text: the model and title instructions under Threads, branch names under Worktrees, and the style of commits and pull requests under Source control. Removing a text generator turns off the settings that used it.
+- Settings → Providers is now a list of providers beside the picked provider's settings: status, accounts, setup, environment, models and runtime. Add provider holds the local command form and the ACP Registry.
+- Providers settings keep each provider's unsaved text, and mark its row.
 - Settings → Appearance → Panel animations: let the sidebar, the right panel and the terminal slide in and out over up to 400 ms. The default is off: panels now open and close at once.
 - Drag the sidebar's edge far enough in to hide it, and bring it back with the handle at the window's edge. Its width and whether it is hidden are remembered.
+- Sidebar rows show running terminals and subagents. Settings → General → Sidebar thread rows → Customize arranges what a row shows on its three lines, with a live preview, by dragging or with the arrow keys.
+- The snooze button of a sidebar row opens the times in a menu, and "Discard draft" removes an unsent message from the row, with undo.
+- Project folders in the sidebar list their first six chats with "Show more", tell with a dot what is out of sight, and stay folded after a restart.
 - New chat asks which project to use when several are open. `Shift`-click, or `Cmd+Shift+N` (`Ctrl+Shift+N` elsewhere), starts in the current project.
 - Comments on lines show as chips in the sent message and open to show the text and the lines. Rewinding to a message brings its comments back too.
 - Devices: see and control iOS simulators and Android emulators live in the right panel, one tab per device, or float one over the chat. The first use asks before it downloads the device hub.
@@ -17,6 +27,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A Usage page (`Cmd+U`, `Ctrl+U` elsewhere) with cost, tokens and limits of Claude Code, Codex, OpenCode and Antigravity, by hour or day and by model. Tempa reads an agent's history or limits only after you allow that agent, and removes what it kept when you refuse.
 - Your own model prices, "Map to" for models without a price, hidden models, and how long usage history is kept.
 - Limits for Claude Code, Antigravity and OpenCode beside Codex, and the `/usage-limits` command. They follow the account and the variables set for the agent, and are dropped when the sign-in changes.
+- Pull requests have a Code tab with the diff, its conversations, line comments and reviews.
+- Pull requests have a Timeline tab.
+- Reviewers and labels can be changed from the pull request.
+- Typed comments, replies and reviews on a pull request are saved until they are sent.
+- Line comments waiting for their review follow their code to newer commits when their place is certain, and say when they moved. A review that quitting cut off asks before it is sent again.
 - Pull request panel: one column with one main action and a `⋯` menu. Edit the title and description, resolve review threads, comment, approve, change the draft state, revert, and add findings to the chat.
 - Merging, approving, marking ready, closing, reverting and updating a branch ask for a second press. Merging and approving apply only to the commit that is shown. A branch is deleted only if it still ends at the commit that was checked.
 - Text typed in the pull request panel is kept while it is sent and after a failure, and closing the window warns about it.
@@ -29,6 +44,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The agent's own slash commands in the composer, a `$` skill picker, Claude's auto-compact window, and Codex sign-in with an API key.
 - Diff: compare the whole branch with a base you pick, only what is not committed, the latest or any earlier turn, or one commit. Every file is stacked under a header that folds, with a file tree beside it, find in diff, and buttons for layout, line wrapping, whitespace and test files. The scope, layout, tree and test choice are remembered.
 - Comment on diff or file lines and send all comments in one message.
+- Files show as one surface with a tree, breadcrumbs and a tab per file.
+- CSV, ZIP folders, fonts, large text and password-protected PDFs preview in place.
+- File links in replies open the file at its line; a right click offers Copy file.
+- Files outside the workspace open read only.
+- The file tree works from the keyboard, with its row menu on `Shift+F10`, and renamed files keep their tabs and unsent comments.
 - File edits save automatically; if the file changed on disk, you choose which version to keep. Kept copies can be copied or deleted under "Recovered edits".
 - One "Add project" dialog: open a folder, clone a repository from a URL in the background, or start a new project from a name, with a private GitHub repository if you want one.
 - Publish a local repository to GitHub, and find and link the repositories inside a project folder.
@@ -71,6 +91,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Release workflow that builds the DMG on version tags and publishes it to GitHub Releases.
 
 ### Changed
+- "Approval required" is now called "Supervised". It and the other limited modes also hold for OpenCode, which asked for nothing before.
+- Edits to `.git`, `.claude`, `.codex`, editor settings and hooks always ask, also under look-alike names.
+- Side chats wait until the agent confirms its read-only mode, and your deny rules hold there too.
+- Sidebar rows look like T3 Code's: project and time on top, the title below with the agent's icon. The branch is hidden until you add it under "Customize", which replaces "Sidebar density".
+- The undo notice sits in the sidebar's footer, where it covers nothing.
+- A folded project folder no longer lists the chats that wait for you; its dot tells. The folder's menu opens with a right click or `Shift+F10`.
 - Settings opens over the page you were on as one window with a page for each topic, like in T3 Code. `/` searches every setting, "Restore defaults" on General puts the preferences of every page back after asking, choices are drop-down menus, and shortcuts are grouped with their key as the button that changes them.
 - The `/` and `@` lists sit on the composer like in T3 Code. Arrow keys move, Enter or Tab picks, and Escape puts the list away for that word. A pick replaces only the word at the caret, folders can be mentioned, and `/model` opens the model picker.
 - Without an open chat the window asks "What should we work on?" and offers to add a project or to start without one.
@@ -89,6 +115,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - CI runs `cargo clippy` and `cargo test` with `--locked`.
 
 ### Fixed
+- Agents can no longer use a looser chat to get around their own permission mode, or a chat outside plan mode while they plan.
+- Agents can no longer write files through Tempa without asking.
+- Tempa no longer sends a message to an agent that is stuck in a looser mode than the chat's.
+- Permission rules now see commands that agents report late.
+- Holding `Cmd+Enter` (`Ctrl+Enter` elsewhere) no longer approves or posts a second time on a pull request.
+- A pull request whose creation, comment or reading failed or stayed unclear is no longer reported as done or as empty.
+- Large GitHub pull requests show their diff.
+- Only web and mail links open outside Tempa.
+- Downloading a file onto itself no longer empties it, and a replaced file keeps its permissions.
+- Saving a provider form no longer overwrites what another window saved, loses a row typed meanwhile or saves for a removed provider.
+- Search results and arrow keys scroll to the right place on the Providers page.
 - Rewind no longer restores files from another folder, and the diff lists only the checkpoints of its own folder.
 - Publishing pushes to the new repository also when the branch follows another remote or a tag has the branch's name.
 - Moving a chat and "Turn into project" no longer freeze the window, and closing the window stops running clones.

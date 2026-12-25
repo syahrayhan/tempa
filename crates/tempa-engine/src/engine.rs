@@ -2,6 +2,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex, OnceLock};
 
 use async_channel::Receiver;
@@ -40,6 +41,10 @@ pub(crate) struct Inner {
     preamble_owed: Mutex<HashSet<ProviderSessionId>>,
     /// Where sensitive environment values are kept.
     pub(crate) secrets: crate::secrets::Secrets,
+    /// Stand-ins for the CLIs that write text, in tests.
+    pub(crate) writer_clis: Mutex<HashMap<&'static str, PathBuf>>,
+    /// Whether the installed agent CLIs may write text.
+    pub(crate) agent_writers: AtomicBool,
     /// How to start Tempa's own MCP server, when the host app can run it.
     pub(crate) builtin_mcp: Mutex<Option<tempa_acp::McpServerSpec>>,
     /// Made on first use: helper processes must not touch the device hub.
@@ -150,6 +155,8 @@ impl Engine {
         let store = Store::open(data_dir.join("tempa.db"))?;
         let engine = Engine::with_store(store, data_dir, Secrets::Keychain);
         engine.recover_interrupted_runs()?;
+        engine.write_chat_modes()?;
+        crate::text_generation::sweep_runs(data_dir);
         Ok(engine)
     }
 
@@ -166,7 +173,7 @@ impl Engine {
         let store = &self.inner.store;
         let mut settled = 0;
         for project in store.list_projects()? {
-            for mut thread in store.list_threads(&project.id)? {
+            for thread in store.list_threads(&project.id)? {
                 if !matches!(
                     thread.status,
                     ThreadStatus::Running | ThreadStatus::NeedsApproval
@@ -241,9 +248,10 @@ impl Engine {
                     turn.recoveries = self.count_recovery(&thread.id)?;
                     self.remember_interrupted_turn(&turn)?;
                 }
-                thread.status = ThreadStatus::Idle;
-                thread.updated_at = now;
-                store.update_thread(&thread)?;
+                store.modify_thread(&thread.id, |thread| {
+                    thread.status = ThreadStatus::Idle;
+                    thread.updated_at = now;
+                })?;
                 settled += 1;
             }
         }
@@ -303,6 +311,8 @@ impl Engine {
                 scratch_available: OnceLock::new(),
                 preamble_owed: Mutex::default(),
                 secrets,
+                writer_clis: Mutex::default(),
+                agent_writers: AtomicBool::new(false),
                 builtin_mcp: Mutex::new(None),
                 devices: OnceLock::new(),
                 folders: Mutex::default(),
@@ -761,6 +771,9 @@ impl Engine {
             let mut launch = self.validated_account_launch(choice)?;
             // Added here so secret values never sit in an `AgentChoice`.
             self.apply_provider_env(choice, &mut launch)?;
+            if options.asks_first {
+                crate::opencode_rules::make_opencode_ask(&mut launch, workdir)?;
+            }
             let result = AgentConnection::spawn(launch, workdir.to_path_buf(), options)?;
             if let Some(lease) = use_profile {
                 lease.track_process(result.0.weak_process());
@@ -858,10 +871,10 @@ impl Engine {
         let _use = self.use_thread_folder(thread_id)?;
         let dir = self.workdir_of(thread_id)?;
         tempa_git::checkout_branch(&dir, branch)?;
-        let mut thread = self.thread_of(thread_id)?;
-        thread.branch = Some(branch.strip_prefix("origin/").unwrap_or(branch).to_owned());
-        thread.updated_at = now_ms();
-        self.inner.store.update_thread(&thread)?;
+        self.inner.store.modify_thread(thread_id, |thread| {
+            thread.branch = Some(branch.strip_prefix("origin/").unwrap_or(branch).to_owned());
+            thread.updated_at = now_ms();
+        })?;
         Ok(())
     }
 
@@ -875,10 +888,10 @@ impl Engine {
         let _use = self.use_thread_folder(thread_id)?;
         let dir = self.workdir_of(thread_id)?;
         tempa_git::create_branch(&dir, name, start_point)?;
-        let mut thread = self.thread_of(thread_id)?;
-        thread.branch = Some(name.to_owned());
-        thread.updated_at = now_ms();
-        self.inner.store.update_thread(&thread)?;
+        self.inner.store.modify_thread(thread_id, |thread| {
+            thread.branch = Some(name.to_owned());
+            thread.updated_at = now_ms();
+        })?;
         Ok(())
     }
 
@@ -927,15 +940,19 @@ impl Engine {
         if let Some(message) = commit
             && !tempa_git::status(&dir)?.is_empty()
         {
-            tempa_git::commit_all(&dir, message)?;
+            let message = self.commit_message_or(thread_id, &dir, message);
+            // Writing it can take a minute.
+            still_here()?;
+            tempa_git::commit_all(&dir, &message)?;
             still_here()?;
         }
         tempa_git::push_branch(&dir)?;
         let Some(title) = pr else {
             return Ok(None);
         };
+        let (title, body) = self.pull_request_or(thread_id, &dir, title, "");
         still_here()?;
-        Ok(Some(tempa_git::create_pr(&dir, title, "", false)?))
+        Ok(Some(tempa_git::create_pr(&dir, &title, &body, false)?))
     }
 
     /// Returns the open PR/MR for the thread's current branch, if any.

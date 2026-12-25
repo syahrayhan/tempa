@@ -140,6 +140,24 @@ fn interactive_shell_receives_input() {
     term.kill();
 }
 
+#[cfg(unix)]
+#[test]
+fn a_shell_runs_a_program_until_its_prompt_is_back() {
+    let (term, _rx) = Terminal::spawn(TerminalConfig {
+        program: Some("/bin/sh".into()),
+        args: vec!["-i".into()],
+        ..TerminalConfig::default()
+    })
+    .expect("spawn");
+    term.write_str("echo re''ady\n").unwrap();
+    wait_for_line(&term, "ready");
+    wait_until("the prompt", || !term.runs_program());
+    term.write_str("sleep 30\n").unwrap();
+    wait_until("sleep to start", || term.runs_program());
+    term.write(b"\x03").unwrap();
+    wait_until("the prompt again", || !term.runs_program());
+}
+
 #[test]
 fn resize_updates_pty_and_screen() {
     let (term, _rx) = Terminal::spawn(TerminalConfig {

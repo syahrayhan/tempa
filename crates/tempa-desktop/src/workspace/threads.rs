@@ -549,17 +549,6 @@ impl Workspace {
         cx.notify();
     }
 
-    pub(super) fn toggle_project_collapsed(
-        &mut self,
-        project_id: &ProjectId,
-        cx: &mut Context<Self>,
-    ) {
-        if !self.collapsed_projects.remove(project_id) {
-            self.collapsed_projects.insert(project_id.clone());
-        }
-        cx.notify();
-    }
-
     /// Starts a chat in `project_id` with an explicit isolation choice.
     pub(super) fn new_chat_isolated(
         &mut self,

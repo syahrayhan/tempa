@@ -157,7 +157,7 @@ impl PrView {
     }
 
     /// The commit a merge or an approval applies to: the one the reader was shown.
-    fn head(&self, detail: &PrDetail) -> String {
+    pub(super) fn head(&self, detail: &PrDetail) -> String {
         match &self.seen_head {
             Some((number, head)) if *number == detail.info.number => head.clone(),
             _ => detail.info.head_sha.clone(),
@@ -205,7 +205,7 @@ impl PrView {
                 .accessibility_label("Check out this pull request")
                 .tooltip("Check out this pull request in the worktree")
                 .loading(self.checking_out == Some(number))
-                .disabled(self.busy())
+                .disabled(self.busy(cx))
                 .when(!self.compact(), |this| this.label("Check out"))
                 .on_click(cx.listener(move |this, _, _, cx| this.checkout(number, cx)))
                 .into_any_element(),
@@ -237,6 +237,30 @@ impl PrView {
                 .into_any_element(),
             );
         }
+        let number = detail.info.number;
+        let drafted = self
+            .shared
+            .get(&number)
+            .is_some_and(|(shared, _)| !shared.read(cx).drafts.comments.is_empty());
+        if drafted {
+            // Approving alone would leave the line comments behind.
+            let button = Button::new("pr-finish-review")
+                .xsmall()
+                .primary()
+                .icon(IconName::MessageSquare)
+                .label("Finish review")
+                .accessibility_label("Finish review")
+                .on_click(cx.listener(|this, _, _, cx| {
+                    if this.reading.settling {
+                        return;
+                    }
+                    this.reading.composer_open = true;
+                    this.reading.review_mode = true;
+                    this.confirm.disarm();
+                    cx.notify();
+                }));
+            return Some(button.into_any_element());
+        }
         let action = PrAction::Approve {
             head: self.head(detail),
         };
@@ -261,7 +285,7 @@ impl PrView {
             .accessibility_label(label)
             .tooltip(label)
             .loading(pending)
-            .disabled(self.busy())
+            .disabled(self.busy(cx))
             .when(show_label, |this| this.label(label))
             .map(|this| {
                 if merges {
@@ -383,7 +407,7 @@ impl PrView {
             .accessibility_label(label)
             .tooltip(label)
             .loading(matches!(self.pending, Some((_, PrAction::Ready))))
-            .disabled(self.busy())
+            .disabled(self.busy(cx))
             .when(!self.compact() || armed, |this| this.label(label))
             .on_click(cx.listener(move |this, _, _, cx| {
                 if this.press(key.clone(), cx) {
@@ -427,7 +451,7 @@ impl PrView {
             .accessibility_label(label.clone())
             .tooltip(if armed || pending { label.clone() } else { tip })
             .loading(pending)
-            .disabled(self.busy())
+            .disabled(self.busy(cx))
             .when(!self.compact(), |this| this.label(label))
             .on_click(cx.listener(move |this, _, _, cx| {
                 if this.press(key.clone(), cx) {
@@ -530,7 +554,7 @@ impl PrView {
         } else {
             row
         };
-        row.disabled(self.busy()).render(cx, move |this, _, cx| {
+        row.disabled(self.busy(cx)).render(cx, move |this, _, cx| {
             if this.press(key.clone(), cx) {
                 this.close_menu(cx);
                 this.run(action.clone(), cx);
@@ -778,7 +802,7 @@ impl PrView {
                 Row::new("pr-menu-delete-branch", "Delete branch", IconName::Trash)
                     .note(branch.clone())
                     .danger()
-                    .disabled(self.busy())
+                    .disabled(self.busy(cx))
                     .render(cx, move |this, window, cx| {
                         this.close_menu(cx);
                         this.confirm_delete(number, branch.clone(), window, cx);

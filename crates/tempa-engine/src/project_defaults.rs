@@ -8,6 +8,7 @@ use tempa_core::{ProjectId, Thread, ThreadId};
 
 use crate::engine::Engine;
 use crate::error::{Error, Result};
+use crate::settings::RuntimeMode;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -17,6 +18,8 @@ pub struct ProjectDefaults {
     /// None inherits the OS login shell. Only Tempa's interactive terminal
     /// uses this option; commands, setup and check scripts are unaffected.
     pub shell: Option<ProjectShell>,
+    /// Permission mode of new chats; None inherits the one from Settings.
+    pub runtime_mode: Option<RuntimeMode>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -204,6 +207,7 @@ mod tests {
                 .unwrap();
         }
         let choose = |account: &crate::ProviderAccount, model: &str| ProjectDefaults {
+            runtime_mode: None,
             chat: Some(ProjectChatDefault {
                 provider: "codex".into(),
                 account_id: account.id.clone(),
@@ -274,6 +278,7 @@ mod tests {
         let engine = Engine::open(&dir.path().join("data")).unwrap();
         let project = engine.add_project(dir.path()).unwrap();
         let defaults = ProjectDefaults {
+            runtime_mode: None,
             chat: Some(ProjectChatDefault {
                 provider: "codex".into(),
                 account_id: "missing-id".into(),
@@ -293,6 +298,7 @@ mod tests {
             .record_supported_account_status("antigravity", &agy.id, true)
             .unwrap();
         let unsupported = ProjectDefaults {
+            runtime_mode: None,
             chat: Some(ProjectChatDefault {
                 provider: "antigravity".into(),
                 account_id: agy.id,

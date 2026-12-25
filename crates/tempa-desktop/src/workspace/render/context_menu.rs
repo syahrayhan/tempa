@@ -171,10 +171,15 @@ mod tests {
                     .visible()
             );
             app.set_reduce_motion(true);
-            w.click(
-                SharedString::from(format!("project-menu-{}", project.id)),
+            w.right_click(
+                SharedString::from(format!("project-toggle-{}", project.id)),
                 app,
             );
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(frame.into(), |_, w, app| {
+            w.render_frame(app);
             assert!(
                 w.within("popup-menu")
                     .find_by_label("New chat (Worktree)")

@@ -18,10 +18,12 @@ use serde_json::{Value, json};
 
 use crate::account_quota::{AccountQuotaError, AccountQuotaSnapshot};
 use crate::error::{AcpError, Result};
-use crate::event::{AgentEvent, AuthMethod, McpServerSpec, PermissionDecision, PromptBlock};
+use crate::event::{
+    AgentEvent, AuthMethod, ConfigOption, McpServerSpec, PermissionDecision, PromptBlock,
+};
 use crate::fsops::{self, FsError};
 use crate::launch::AgentLaunch;
-use crate::shell_env::{login_path, resolve_program};
+use crate::shell_env::{login_path, resolve_program, run_with_timeout};
 use crate::wire::{self, PROTOCOL_VERSION};
 
 /// How long [`AgentConnection::spawn`] waits for the `initialize` answer.
@@ -71,12 +73,13 @@ impl SessionRestore {
 type RestoreDone = mpsc::Sender<std::result::Result<(), String>>;
 
 /// Options for the client side of the connection.
+///
+/// Tempa never writes files for an agent: `fs/write_text_file` would change a
+/// file with no permission asked for it, so it is neither offered nor served.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ClientOptions {
     /// Advertise and serve `fs/read_text_file` (confined to the session cwd).
     pub allow_fs_read: bool,
-    /// Advertise and serve `fs/write_text_file` (confined to the session cwd).
-    pub allow_fs_write: bool,
     /// Client name sent in `clientInfo`.
     pub client_name: String,
     /// Client version sent in `clientInfo`.
@@ -86,18 +89,21 @@ pub struct ClientOptions {
     pub extra_roots: Vec<PathBuf>,
     /// Permit bounded typed assistant images in the primary recorded chat.
     pub assistant_images: bool,
+    /// The agent is to be started with its own rules for asking first. The
+    /// engine adds them; the connection only remembers it.
+    pub asks_first: bool,
 }
 
 impl Default for ClientOptions {
-    /// Both file capabilities on, client name `tempa`, this crate's version.
+    /// File reading on, client name `tempa`, this crate's version.
     fn default() -> Self {
         Self {
             allow_fs_read: true,
-            allow_fs_write: true,
             client_name: "tempa".to_owned(),
             client_version: env!("CARGO_PKG_VERSION").to_owned(),
             extra_roots: Vec::new(),
             assistant_images: false,
+            asks_first: false,
         }
     }
 }
@@ -164,7 +170,16 @@ struct State {
     pending: HashMap<u64, Pending>,
     permissions: HashMap<String, PendingPermission>,
     session_roots: HashMap<String, PathBuf>,
+    /// Sessions whose modes are a config option, with that option's id.
+    mode_options: HashMap<String, String>,
+    /// Sessions that have not offered any mode yet.
+    modeless: HashSet<String>,
+    /// Config options an agent sent for a session before it answered with it.
+    early_options: HashMap<String, Vec<ConfigOption>>,
     next_permission: u64,
+    /// The turn was cancelled and no prompt has gone since: whatever the agent
+    /// still asks for is cancelled too.
+    stopped: bool,
     // Connection-local only. An auth boundary also invalidates in-flight responses.
     quota_epoch: u64,
     quota_enabled: bool,
@@ -263,6 +278,49 @@ impl Core {
         let _ = self.events.try_send(event);
     }
 
+    /// New config options of a session, followed by its mode when that is one
+    /// of them.
+    fn emit_config_options(&self, session_id: String, config_options: Vec<ConfigOption>) {
+        let option = {
+            let mut state = lock(&self.state);
+            // Kept for the answer that starts the session, which may hold
+            // none of them.
+            let starting = state.pending.values().any(|pending| match pending {
+                Pending::Restore { session_id: id, .. } => *id == session_id,
+                Pending::NewSession { .. } => !state.session_roots.contains_key(&session_id),
+                _ => false,
+            });
+            if starting {
+                state.early_options.insert(session_id, config_options);
+                return;
+            }
+            // Modes first offered after the session started.
+            if let Some(option) = wire::mode_option(&config_options)
+                && state.modeless.remove(&session_id)
+            {
+                state
+                    .mode_options
+                    .insert(session_id.clone(), option.id.clone());
+            }
+            state.mode_options.get(&session_id).cloned()
+        };
+        let mode_id = option.and_then(|id| {
+            let option = config_options.iter().find(|option| option.id == id)?;
+            Some(option.current_value.clone())
+        });
+        let session = session_id.clone();
+        self.emit(AgentEvent::ConfigOptionsUpdated {
+            session_id,
+            config_options,
+        });
+        if let Some(mode_id) = mode_id {
+            self.emit(AgentEvent::ModeUpdated {
+                session_id: session,
+                mode_id,
+            });
+        }
+    }
+
     fn send_json(&self, value: &Value) -> Result<()> {
         self.outgoing
             .try_send(value.to_string())
@@ -346,7 +404,9 @@ impl Core {
             Err(mpsc::RecvTimeoutError::Timeout) => {
                 // A late answer must not start the session behind the caller's
                 // back. A late `session/load` replay stays filtered.
-                lock(&self.state).pending.remove(&id);
+                let mut state = lock(&self.state);
+                state.pending.remove(&id);
+                state.early_options.remove(session_id);
                 Err(format!(
                     "{} got no answer within {} seconds",
                     how.method(),
@@ -488,7 +548,13 @@ impl Core {
                 return;
             }
             for event in params.map(wire::session_update_events).unwrap_or_default() {
-                self.emit(event);
+                match event {
+                    AgentEvent::ConfigOptionsUpdated {
+                        session_id,
+                        config_options,
+                    } => self.emit_config_options(session_id, config_options),
+                    event => self.emit(event),
+                }
             }
         } else {
             log::debug!("ignoring notification `{method}`");
@@ -571,10 +637,26 @@ impl Core {
     }
 
     fn handle_request(&self, method: &str, id: Value, params: Option<&Value>) {
+        if lock(&self.state).stopped {
+            match method {
+                "session/request_permission" => self.respond(
+                    id,
+                    Core::permission_response(&PermissionDecision::Cancelled),
+                ),
+                _ => self.respond_error(id, -32800, "the user stopped this turn"),
+            }
+            return;
+        }
         match method {
             "session/request_permission" => self.handle_permission_request(id, params),
             "fs/read_text_file" => self.handle_read(id, params),
-            "fs/write_text_file" => self.handle_write(id, params),
+            // Some agents call this without being offered it, as OpenCode does
+            // after an allowed edit, and then write the file themselves.
+            "fs/write_text_file" => self.respond_error(
+                id,
+                -32601,
+                "Tempa does not write files for an agent; use your own edit tool, which asks",
+            ),
             other => self.respond_error(
                 id,
                 -32601,
@@ -601,6 +683,12 @@ impl Core {
             );
             request_id
         };
+        if let Some(paths) = params.and_then(wire::permission_tool_paths) {
+            self.emit(paths);
+        }
+        if let Some(approval) = params.and_then(wire::mcp_approval) {
+            self.emit(approval);
+        }
         self.emit(request.into_event(request_id));
     }
 
@@ -626,34 +714,6 @@ impl Core {
                         message: format!("refused file read: {}", e.message()),
                     });
                 }
-                self.respond_error(id, e.code(), &e.message());
-            }
-        }
-    }
-
-    fn handle_write(&self, id: Value, params: Option<&Value>) {
-        if !self.options.allow_fs_write {
-            self.respond_error(
-                id,
-                -32601,
-                "fs/write_text_file is not enabled by this client",
-            );
-            return;
-        }
-        let Some(p) = parse_params::<wire::WriteParams>(params) else {
-            self.respond_error(id, -32602, "invalid fs/write_text_file params");
-            return;
-        };
-        let root = self.fs_root(&p.session_id, Path::new(&p.path));
-        match fsops::write_text(&root, Path::new(&p.path), &p.content) {
-            Ok(path) => {
-                self.respond(id, json!({}));
-                self.emit(AgentEvent::FileWritten { path });
-            }
-            Err(e) => {
-                self.emit(AgentEvent::Error {
-                    message: format!("refused file write: {}", e.message()),
-                });
                 self.respond_error(id, e.code(), &e.message());
             }
         }
@@ -748,10 +808,9 @@ impl Core {
                 session_id,
                 model_id,
             } => match result.get("configOptions") {
-                Some(options) => self.emit(AgentEvent::ConfigOptionsUpdated {
-                    session_id,
-                    config_options: wire::parse_config_options(options),
-                }),
+                Some(options) => {
+                    self.emit_config_options(session_id, wire::parse_config_options(options));
+                }
                 None => log::debug!("model of {session_id} set to {model_id}; no configOptions"),
             },
             // Not every agent sends `current_mode_update`, so the response
@@ -759,16 +818,40 @@ impl Core {
             Pending::SetMode {
                 session_id,
                 mode_id,
-            } => self.emit(AgentEvent::ModeUpdated {
-                session_id,
-                mode_id,
-            }),
+            } => {
+                let option = lock(&self.state).mode_options.get(&session_id).cloned();
+                let mut current = None;
+                if let Some(options) = result.get("configOptions") {
+                    let config_options = wire::parse_config_options(options);
+                    current = option.as_ref().and_then(|id| {
+                        let option = config_options.iter().find(|option| option.id == *id)?;
+                        Some(option.current_value.clone())
+                    });
+                    self.emit(AgentEvent::ConfigOptionsUpdated {
+                        session_id: session_id.clone(),
+                        config_options,
+                    });
+                }
+                // Where the mode is a config option the answer holds it, and
+                // says which mode the agent is in now: success is not enough.
+                let stayed = option.is_some() && current.as_ref() != Some(&mode_id);
+                if let Some(mode_id) = current.or_else(|| option.is_none().then_some(mode_id)) {
+                    self.emit(AgentEvent::ModeUpdated {
+                        session_id,
+                        mode_id,
+                    });
+                }
+                if stayed {
+                    self.emit(AgentEvent::Error {
+                        message: "session/set_mode failed: the agent did not say it is in the \
+                                  mode asked for"
+                            .to_owned(),
+                    });
+                }
+            }
             Pending::SetConfigOption { session_id } => {
                 if let Some(options) = result.get("configOptions") {
-                    self.emit(AgentEvent::ConfigOptionsUpdated {
-                        session_id,
-                        config_options: wire::parse_config_options(options),
-                    });
+                    self.emit_config_options(session_id, wire::parse_config_options(options));
                 }
             }
             Pending::Authenticate { method_id } => {
@@ -793,7 +876,29 @@ impl Core {
     /// `SessionConfig` when the result has any, then `SessionStarted`, so the
     /// GUI knows the models and modes before it sends the first prompt.
     fn emit_session_started(&self, session_id: String, result: &Value) {
-        let config = wire::parse_session_config(result);
+        let mut config = wire::parse_session_config(result);
+        // What the answer says is newer; the rest still holds.
+        let early = lock(&self.state).early_options.remove(&session_id);
+        for option in early.into_iter().flatten() {
+            if !config.config_options.iter().any(|o| o.id == option.id) {
+                config.config_options.push(option);
+            }
+        }
+        config.adopt_mode_option();
+        let real = result.pointer("/modes/availableModes");
+        if real.and_then(Value::as_array).is_none_or(Vec::is_empty) {
+            let mut state = lock(&self.state);
+            match wire::mode_option(&config.config_options) {
+                Some(option) => {
+                    state
+                        .mode_options
+                        .insert(session_id.clone(), option.id.clone());
+                }
+                None => {
+                    state.modeless.insert(session_id.clone());
+                }
+            }
+        }
         if !config.is_empty() {
             self.emit(AgentEvent::SessionConfig {
                 session_id: session_id.clone(),
@@ -822,7 +927,12 @@ impl Core {
             Pending::Restore {
                 session_id, done, ..
             } => {
-                lock(&self.state).replaying.remove(&session_id);
+                {
+                    let mut state = lock(&self.state);
+                    state.replaying.remove(&session_id);
+                    // What came before a refusal says nothing about the next try.
+                    state.early_options.remove(&session_id);
+                }
                 match done {
                     Some(done) => {
                         let _ = done.send(Err(message));
@@ -966,10 +1076,48 @@ impl std::fmt::Debug for AgentConnection {
     }
 }
 
+/// The agent's program with `args`, in the environment the agent gets.
+fn launch_command(launch: &AgentLaunch, args: &[String], cwd: &Path) -> Command {
+    let program = resolve_program(&launch.program)
+        .map_or_else(|| launch.program.clone().into(), PathBuf::into_os_string);
+    let mut command = Command::new(program);
+    command.args(args);
+    // A GUI app inherits a bare PATH; use the login shell's unless the
+    // launch sets its own.
+    if !launch.env.iter().any(|(k, _)| k == "PATH") {
+        command.env("PATH", login_path());
+    }
+    for key in &launch.env_remove {
+        command.env_remove(key);
+    }
+    command
+        .envs(launch.env.iter().map(|(k, v)| (k, v)))
+        .current_dir(cwd);
+    command
+}
+
+/// Runs the agent's program with other arguments, as it would be started, and
+/// returns what it printed. Blocks up to `timeout`.
+pub fn launch_output(
+    launch: &AgentLaunch,
+    args: &[String],
+    cwd: &Path,
+    timeout: Duration,
+) -> std::io::Result<std::process::Output> {
+    let mut command = launch_command(launch, args, cwd);
+    command.stdin(Stdio::null());
+    run_with_timeout(&mut command, timeout)
+}
+
 impl AgentConnection {
     /// The agent process, to tell its children apart from other chats'.
     pub fn pid(&self) -> u32 {
         lock(&self.core.child).id()
+    }
+
+    /// Whether it was started with [`ClientOptions::asks_first`].
+    pub fn asks_first(&self) -> bool {
+        self.core.options.asks_first
     }
 
     /// Start the agent in `cwd`, run the `initialize` handshake and return the
@@ -996,21 +1144,7 @@ impl AgentConnection {
             source,
         };
 
-        let program = resolve_program(&launch.program)
-            .map_or_else(|| launch.program.clone().into(), PathBuf::into_os_string);
-        let mut command = Command::new(program);
-        command.args(&launch.args);
-        // A GUI app inherits a bare PATH; use the login shell's unless the
-        // launch sets its own.
-        if !launch.env.iter().any(|(k, _)| k == "PATH") {
-            command.env("PATH", login_path());
-        }
-        for key in &launch.env_remove {
-            command.env_remove(key);
-        }
-        let mut child = command
-            .envs(launch.env.iter().map(|(k, v)| (k, v)))
-            .current_dir(&root)
+        let mut child = launch_command(&launch, &launch.args, &root)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -1061,7 +1195,7 @@ impl AgentConnection {
             "clientCapabilities": {
                 "fs": {
                     "readTextFile": options.allow_fs_read,
-                    "writeTextFile": options.allow_fs_write,
+                    "writeTextFile": false,
                 },
                 "terminal": false,
                 // Terminal sign-in methods: Tempa runs the agent's own
@@ -1427,6 +1561,7 @@ impl AgentConnection {
             })
             .collect();
         let params = json!({"sessionId": session_id, "prompt": prompt});
+        lock(&self.core.state).stopped = false;
         if blocks
             .iter()
             .any(|block| matches!(block, PromptBlock::Image { .. }))
@@ -1464,7 +1599,8 @@ impl AgentConnection {
         self.core.send_request("session/set_model", params, pending)
     }
 
-    /// Switch the mode of a session (`session/set_mode`). Success arrives as
+    /// Switch the mode of a session (`session/set_mode`, or its config option
+    /// when the agent offers modes only that way). Success arrives as
     /// [`AgentEvent::ModeUpdated`] (a second one may follow if the agent also
     /// notifies). Failures arrive as [`AgentEvent::Error`].
     pub fn set_mode(
@@ -1473,12 +1609,25 @@ impl AgentConnection {
         mode_id: impl Into<String>,
     ) -> Result<()> {
         let (session_id, mode_id) = (session_id.into(), mode_id.into());
-        let params = json!({"sessionId": &session_id, "modeId": &mode_id});
+        let option = lock(&self.core.state)
+            .mode_options
+            .get(&session_id)
+            .cloned();
+        let (method, params) = match option {
+            Some(config_id) => (
+                "session/set_config_option",
+                json!({"sessionId": &session_id, "configId": config_id, "value": &mode_id}),
+            ),
+            None => (
+                "session/set_mode",
+                json!({"sessionId": &session_id, "modeId": &mode_id}),
+            ),
+        };
         let pending = Pending::SetMode {
             session_id,
             mode_id,
         };
-        self.core.send_request("session/set_mode", params, pending)
+        self.core.send_request(method, params, pending)
     }
 
     /// Set a config option of a session (`session/set_config_option`). When
@@ -1512,6 +1661,7 @@ impl AgentConnection {
             // Drop any in-flight previews as soon as cancellation starts.
             // Future prompts on this stopped native session stay text-only.
             state.image_sessions.remove(session_id);
+            state.stopped = true;
             let ids: Vec<String> = state
                 .permissions
                 .iter()
@@ -1531,6 +1681,11 @@ impl AgentConnection {
         }
         self.core
             .send_notification("session/cancel", json!({"sessionId": session_id}))
+    }
+
+    /// The folders opened to the agent besides its session's own.
+    pub fn extra_roots(&self) -> &[PathBuf] {
+        &self.core.options.extra_roots
     }
 
     /// Answer a [`AgentEvent::PermissionRequest`].

@@ -15,7 +15,7 @@
 use std::path::Path;
 
 use serde::{Deserialize, Serialize};
-use tempa_core::{ThreadId, TimestampMs, now_ms};
+use tempa_core::{Thread, ThreadId, TimestampMs, now_ms};
 use tempa_git::{CiStatus, CiVerdict, MergeMethod, PrAction, PrCheck, PrHost, RepoId};
 
 use crate::ci_fix::{build_fix, failure_signature};
@@ -443,7 +443,14 @@ impl Engine {
             }
         }
         if !tempa_git::status(&dir)?.is_empty() {
-            let message = commit_message(thread.title.trim(), record.pr_number.is_some());
+            let fallback = commit_message(thread.title.trim(), record.pr_number.is_some());
+            let message = self.commit_message_or(thread_id, &dir, &fallback);
+            // Writing it can take a minute.
+            if tempa_git::Repo::discover(&dir)?.current_branch()?.as_ref() != Some(&branch) {
+                return Ok(ShipStep::Stopped(format!(
+                    "The worktree left {branch} before the commit. Switch back, then ship again."
+                )));
+            }
             match tempa_git::commit_all(&dir, &message) {
                 Ok(_) => done.push("committed the agent's changes".to_owned()),
                 Err(tempa_git::Error::NothingToCommit) => {}
@@ -464,7 +471,7 @@ impl Engine {
         }
 
         let Some(status) = tempa_git::ci_status(&dir)? else {
-            return self.open_ship_pr(&dir, &thread.title, record, done);
+            return self.open_ship_pr(&thread, &dir, &branch, record, done);
         };
         let number = status.pr.number;
         record.pr_number = Some(number);
@@ -563,8 +570,9 @@ impl Engine {
     /// Opens the pull request for a pushed branch that has none yet.
     fn open_ship_pr(
         &self,
+        thread: &Thread,
         dir: &Path,
-        title: &str,
+        branch: &str,
         record: &mut ShipRecord,
         done: Vec<String>,
     ) -> Result<ShipStep> {
@@ -578,11 +586,18 @@ impl Engine {
                 "Nothing to ship yet: the branch has no commits of its own.".to_owned(),
             ));
         }
-        let title = match title.trim() {
+        let title = match thread.title.trim() {
             "" => subjects.last().cloned().unwrap_or_default(),
             title => title.to_owned(),
         };
-        let url = match tempa_git::create_pr(dir, &title, &pr_body(&subjects), false) {
+        let (title, body) = self.pull_request_or(&thread.id, dir, &title, &pr_body(&subjects));
+        // Pushing and writing the text can take minutes.
+        if tempa_git::Repo::discover(dir)?.current_branch()?.as_deref() != Some(branch) {
+            return Ok(ShipStep::Stopped(format!(
+                "The worktree left {branch} before the pull request was opened. Switch back, then ship again."
+            )));
+        }
+        let url = match tempa_git::create_pr(dir, &title, &body, false) {
             Ok(url) => url,
             Err(error) => {
                 return Ok(ShipStep::Stopped(format!(

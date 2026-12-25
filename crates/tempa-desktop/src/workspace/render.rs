@@ -1397,6 +1397,7 @@ impl Render for Workspace {
         self.sync_browser_visibility(cx);
         self.sync_attachment_previews(window, cx);
         self.sync_project_picker(window, cx);
+        self.sync_snoozing_row();
         self.areas.note_focused_row(window, cx);
         let browser = self.surface() == Some(Surface::Browser);
         let split_frame = self.motion.split.frame(
@@ -1752,17 +1753,18 @@ impl Render for Workspace {
                     .children(self.render_undo(cx))
                     .children(self.render_settings_overlay(window, cx))
                     .children(self.render_clone_jobs(cx))
+                    .children(self.render_link_menu())
                     .children(self.render_palette_overlay(palette_frame, cx)),
             )
     }
 }
 
-/// The icon beside the permission picker: the looser the mode, the more open the shield.
+/// The icon beside the permission picker.
 pub(super) fn permission_icon(mode: RuntimeMode) -> IconName {
     match mode {
-        RuntimeMode::ApprovalRequired => IconName::ShieldCheck,
-        RuntimeMode::AutoAcceptEdits => IconName::ShieldHalf,
-        RuntimeMode::Auto => IconName::Shield,
+        RuntimeMode::ApprovalRequired => IconName::Lock,
+        RuntimeMode::AutoAcceptEdits => IconName::PenLine,
+        RuntimeMode::Auto => IconName::ShieldCheck,
         RuntimeMode::FullAccess => IconName::ShieldOff,
     }
 }
@@ -1808,6 +1810,8 @@ mod motion_tests {
             window.render_frame(app);
             assert!(owner.read(app).panel == Panel::Settings);
             assert!(window.try_find("guided-add-account").is_some());
+            let (settings, _) = owner.read(app).settings_view.as_ref().unwrap();
+            assert_eq!(settings.read(app).shown_provider(), "codex");
             assert_eq!(
                 owner.read(app).blocked_named_scope.as_deref(),
                 Some("codex@test-profile")

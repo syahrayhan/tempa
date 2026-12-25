@@ -50,7 +50,7 @@ fn page_renders_distinct_rasters_and_invalid_pages_fail() {
         count: 2,
         image: a,
         ..
-    } = mac::page(doc.clone(), 1).unwrap()
+    } = mac::page(doc.clone(), 1, &Password::default()).unwrap()
     else {
         panic!("not first page")
     };
@@ -59,15 +59,32 @@ fn page_renders_distinct_rasters_and_invalid_pages_fail() {
         count: 2,
         image: b,
         ..
-    } = mac::page(doc.clone(), 2).unwrap()
+    } = mac::page(doc.clone(), 2, &Password::default()).unwrap()
     else {
         panic!("not second page")
     };
     assert_ne!(a.bytes, b.bytes);
     assert_eq!(&a.bytes[..8], b"\x89PNG\r\n\x1a\n");
-    assert!(mac::page(doc.clone(), 0).is_err());
-    assert!(mac::page(doc, 3).is_err());
-    assert!(mac::page(Arc::new(b"bad PDF".to_vec()), 1).is_err());
+    assert!(mac::page(doc.clone(), 0, &Password::default()).is_err());
+    assert!(mac::page(doc, 3, &Password::default()).is_err());
+    assert!(mac::page(Arc::new(b"bad PDF".to_vec()), 1, &Password::default()).is_err());
+}
+
+#[test]
+fn a_locked_pdf_opens_only_with_its_password() {
+    let doc = Arc::new(include_bytes!("tests/fixtures/locked.pdf").to_vec());
+    let open = |typed: &Password| mac::page(doc.clone(), 1, typed).unwrap();
+    assert!(matches!(
+        open(&Password::default()),
+        Content::Locked { wrong: false, .. }
+    ));
+    assert!(matches!(
+        open(&Password::new("nope")),
+        Content::Locked { wrong: true, .. }
+    ));
+    let page = open(&Password::new("sesame"));
+    assert!(matches!(page, Content::Pdf { count: 1, .. }));
+    assert!(!format!("{page:?}").contains("sesame"));
 }
 
 #[test]

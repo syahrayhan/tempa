@@ -19,13 +19,18 @@ pub(super) enum Group {
     PullRequests,
     Keybindings,
     Providers,
+    Accounts,
     UsageAccess,
+    Generators,
     Custom,
     Registry,
     Overrides,
     Environment,
+    Models,
+    Runtime,
     Login,
     OwnTools,
+    ToolApprovals,
     Mcp,
     Threads,
     Rules,
@@ -37,6 +42,7 @@ pub(super) enum Group {
     Wifi,
     Workflows,
     Git,
+    Writing,
     Trackers,
     NewWorktrees,
     Cleanup,
@@ -70,7 +76,7 @@ impl Group {
             Self::Sidebar => (
                 SettingsTab::General,
                 "Sidebar",
-                "density compact comfortable project order recent sort working section group folder",
+                "density compact thread rows layout customize branch provider title wrap height project order recent sort working section group folder",
             ),
             Self::Confirmations => (
                 SettingsTab::General,
@@ -134,13 +140,23 @@ impl Group {
             ),
             Self::Providers => (
                 SettingsTab::Providers,
-                "Agents & Accounts",
+                "Providers",
                 "built-in installed available missing demo agent provider check for provider updates CLI login sign in out accounts ChatGPT Codex OpenAI usage quota limits resets remaining subscription",
+            ),
+            Self::Accounts => (
+                SettingsTab::Providers,
+                "Accounts",
+                "named profiles switch default rename remove",
             ),
             Self::UsageAccess => (
                 SettingsTab::Providers,
                 "Usage access",
                 "usage page cost tokens history read allow refuse retention keep days",
+            ),
+            Self::Generators => (
+                SettingsTab::Providers,
+                "Text generators",
+                "model api openai anthropic openrouter custom compatible key titles commit messages",
             ),
             Self::Custom => (
                 SettingsTab::Providers,
@@ -154,13 +170,23 @@ impl Group {
             ),
             Self::Overrides => (
                 SettingsTab::Providers,
-                "Binary Path Overrides",
-                "CLI executable program binary path extra arguments reset",
+                "Setup",
+                "binary path overrides CLI executable program extra launch arguments reset",
             ),
             Self::Environment => (
                 SettingsTab::Providers,
-                "Environment & models",
-                "environment variables API keys endpoint secret sensitive router custom model id per agent auto-compact window hidden skills",
+                "Environment",
+                "environment variables API keys endpoint secret sensitive router per agent",
+            ),
+            Self::Models => (
+                SettingsTab::Providers,
+                "Models",
+                "custom model id per agent",
+            ),
+            Self::Runtime => (
+                SettingsTab::Providers,
+                "Runtime",
+                "auto-compact window hidden skills",
             ),
             Self::Login => (
                 SettingsTab::Providers,
@@ -171,6 +197,11 @@ impl Group {
                 SettingsTab::Tools,
                 "Tempa tools",
                 "share history search manage chats threads agents start message",
+            ),
+            Self::ToolApprovals => (
+                SettingsTab::Tools,
+                "Always allowed tools",
+                "always allow in this project approval revoke reset chats tool",
             ),
             Self::Mcp => (
                 SettingsTab::Tools,
@@ -199,8 +230,8 @@ impl Group {
             ),
             Self::Titles => (
                 SettingsTab::Threads,
-                "Thread title instructions",
-                "generated chat thread title prompt custom",
+                "Text generation",
+                "generated chat thread titles branch names source control content default provider model prompt custom",
             ),
             Self::Browser => (
                 SettingsTab::Browser,
@@ -226,6 +257,11 @@ impl Group {
                 SettingsTab::SourceControl,
                 "Command line tools",
                 "CLI git gh glab github gitlab installed missing",
+            ),
+            Self::Writing => (
+                SettingsTab::SourceControl,
+                "Commits & pull requests",
+                "repository conventions conventional commits custom instructions commit messages change merge request titles descriptions body style prompt writer model templates",
             ),
             Self::Trackers => (
                 SettingsTab::SourceControl,
@@ -300,7 +336,7 @@ impl Group {
                 "Group threads by project",
                 "Project order",
                 "Working section",
-                "Sidebar density",
+                "Sidebar thread rows",
             ],
             Self::Confirmations => &[
                 "Archive confirmation",
@@ -349,6 +385,10 @@ impl Group {
                 "Default browser appearance",
                 "Search engine",
             ],
+            Self::Providers => &["Status"],
+            Self::Accounts => &["Terminal account"],
+            Self::Overrides => &["Binary path", "Launch arguments", "Command"],
+            Self::Runtime => &["Auto-compact window", "Hidden skills"],
             Self::UsageAccess => &[
                 "Claude Code",
                 "Codex",
@@ -364,7 +404,13 @@ impl Group {
                 "Android",
             ],
             Self::Wifi => &["Pair", "Connect"],
-            Self::NewWorktrees => &["Start from remote"],
+            Self::Titles => &["Text generation model", "Thread title instructions"],
+            Self::Writing => &[
+                "Source control writer model",
+                "Commit and pull request writing",
+                "Follow pull request templates",
+            ],
+            Self::NewWorktrees => &["Start from remote", "Worktree branch naming"],
             Self::Cleanup => &[
                 "Unused worktrees",
                 "Delete worktrees with deleted threads",
@@ -426,6 +472,13 @@ impl Group {
             "Start from remote" => "start worktrees from remote",
             "Delete now" => "storage cleanup run now results report removed kept failed",
             "Delete inactive worktrees" => "worktree cleanup retention days disk",
+            "Thread title instructions" => "rename regenerate style prompt",
+            "Worktree branch naming" => {
+                "branch prefix static semantic branch naming instructions custom"
+            }
+            "Commit and pull request writing" => {
+                "custom commit and pull request instructions style"
+            }
             _ => "",
         }
     }
@@ -453,13 +506,18 @@ impl Group {
         Self::PullRequests,
         Self::Keybindings,
         Self::Providers,
-        Self::UsageAccess,
-        Self::Custom,
-        Self::Registry,
+        Self::Accounts,
         Self::Overrides,
         Self::Environment,
+        Self::Models,
+        Self::Runtime,
+        Self::Custom,
+        Self::Registry,
+        Self::UsageAccess,
+        Self::Generators,
         Self::Login,
         Self::OwnTools,
+        Self::ToolApprovals,
         Self::Mcp,
         Self::Threads,
         Self::Rules,
@@ -471,6 +529,7 @@ impl Group {
         Self::Wifi,
         Self::Workflows,
         Self::Git,
+        Self::Writing,
         Self::Trackers,
         Self::NewWorktrees,
         Self::Cleanup,
@@ -510,7 +569,7 @@ impl Group {
                 project_folders => "Group threads by project",
                 project_order => "Project order",
                 working_section => "Working section",
-                sidebar_density => "Sidebar density",
+                sidebar_row_layout => "Sidebar thread rows",
             },
             Self::Confirmations => restore! {
                 confirm_archive => "Archive confirmation",
@@ -556,6 +615,19 @@ impl Group {
                 open_pr_in_browser => "Open new pull requests in the browser",
             },
             Self::Threads => restore! { streaming_mode => "Response streaming" },
+            Self::Titles => {
+                // The user's own instructions stay, as every prompt does.
+                let own = &current.text_generation;
+                let restored = tempa_engine::TextGenerationSettings {
+                    branch_instructions: own.branch_instructions.clone(),
+                    custom_instructions: own.custom_instructions.clone(),
+                    ..default.text_generation.clone()
+                };
+                if *own != restored {
+                    current.text_generation = restored;
+                    labels.push("Text generation");
+                }
+            }
             Self::Settle => restore! { auto_settle_days => "Auto-settle inactive threads" },
             Self::Browser => restore! {
                 browser_link_target => "Open links in",
@@ -659,7 +731,7 @@ mod tests {
             "OpenAI login",
             "quota",
         ] {
-            assert_eq!(titles(query), ["Agents & Accounts"]);
+            assert_eq!(titles(query), ["Providers"]);
         }
         assert_eq!(titles("copy diagnostics"), ["Diagnostics & Privacy"]);
         for (query, first) in [
@@ -671,7 +743,7 @@ mod tests {
                 "Continue threads after restarts",
             ),
             ("Settle quiet chats", "Auto-settle inactive threads"),
-            ("Hidden skills", "Environment & models"),
+            ("Hidden skills", "Runtime"),
             ("Copy build info", "App Information"),
         ] {
             assert!(titles(query).contains(&first), "{query}");

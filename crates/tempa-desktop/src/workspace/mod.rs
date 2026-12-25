@@ -7,7 +7,7 @@
 //! the engine's [`TurnRecorder`].
 
 use crate::motion::{self, Button};
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -44,9 +44,9 @@ use tempa_core::{
     ProjectId, ProviderSession, Thread, ThreadId, ThreadStatus, now_ms,
 };
 use tempa_engine::{
-    AgentChoice, AppSettings, DiffLayout, Engine, InteractionMode, Isolation, ProjectOrder,
-    QuitShortcut, RequestSubject, RuleAction, RuntimeMode, SendShortcut, SidebarDensity,
-    StreamingMode, TurnPlan, TurnRecorder, WorkflowScheduler, decide_permission,
+    AgentChoice, AppSettings, DiffLayout, Engine, InteractionMode, Isolation, McpRequest,
+    ProjectOrder, QuitShortcut, RuleAction, RuntimeMode, SendShortcut, StreamingMode, TurnPlan,
+    TurnRecorder, WorkflowScheduler, acp_mode_for, decide_permission, mode_permission,
     parse_permission_rules,
 };
 use tempa_git::{BranchInfo, FileChange, PullRequestInfo};
@@ -58,7 +58,6 @@ use crate::file_explorer::{FileExplorerEvent, FileExplorerView};
 use crate::notifications::NoticeKind;
 use crate::onboarding::{OnboardingEvent, OnboardingView};
 use crate::pr_view::{PrLayout, PrView, PrViewEvent};
-use crate::preview_view::{PreviewEvent, PreviewView};
 use crate::review_comment::{CommentBox, PendingComments};
 use crate::review_view::{
     ANOTHER_GIT_STEP, GitBusy, ReviewEvent, ReviewView, ViewChange, git_busy, release_git,
@@ -70,10 +69,10 @@ use crate::working_copy::{Recovery, init_recovery, save_pending};
 
 use right_panel::Surface;
 pub(crate) use shortcuts::{
-    ChangeTheme, CopyPullRequest, CopyPullRequestNumber, CycleAppearance, FocusNextArea,
-    FocusPreviousArea, JumpThread1, JumpThread2, JumpThread3, JumpThread4, JumpThread5,
-    JumpThread6, JumpThread7, JumpThread8, JumpThread9, NavigateBack, NavigateForward, NextThread,
-    OpenUsage, PreviousThread, ReopenClosedPanel, StopTurn, UndoThreadAction,
+    ChangeTheme, ComposerMode, CopyPullRequest, CopyPullRequestNumber, CycleAppearance,
+    FocusNextArea, FocusPreviousArea, JumpThread1, JumpThread2, JumpThread3, JumpThread4,
+    JumpThread5, JumpThread6, JumpThread7, JumpThread8, JumpThread9, NavigateBack, NavigateForward,
+    NextThread, OpenUsage, PreviousThread, ReopenClosedPanel, StopTurn, UndoThreadAction,
 };
 pub(crate) use util::{local_clock, short_path};
 
@@ -184,14 +183,21 @@ struct Live {
     pending_images: Vec<PromptBlock>,
     /// Permission requests the user has already answered this turn.
     answered: HashSet<String>,
-    /// Tool call kinds seen this turn, keyed by `tool_call_id`.
-    tool_kinds: HashMap<String, ToolKind>,
+    /// The agent's provider, which decides what a permission mode means.
+    provider: String,
+    /// What each tool call this turn says it changes, for Auto-accept edits.
+    tool_changes: HashMap<String, tempa_engine::ToolChange>,
     /// What each tool call this turn is about, for permission rules.
     tool_subjects: HashMap<String, tempa_engine::RequestSubject>,
     /// The directory the agent works in.
     workdir: PathBuf,
+    /// What the adapter stated about MCP calls and approvals this turn, keyed
+    /// by `tool_call_id`.
+    mcp: McpSeen,
     /// Models, modes and options the agent reported for its latest session.
     session_config: Option<SessionConfig>,
+    /// A mode switch in flight, see `plan_hold`.
+    mode: turn::ModeState,
     /// Model the latest session was requested with (`None`: the agent's own).
     model: Option<String>,
     /// Option values to apply as soon as the session starts.
@@ -205,16 +211,41 @@ impl Live {
         if self.answered.contains(&pending.request_id) {
             return None;
         }
+        let mut options: Vec<(String, SharedString)> = pending
+            .options
+            .iter()
+            .map(|option| (option.id.clone(), option.label.clone().into()))
+            .collect();
+        if self
+            .mcp
+            .offer
+            .as_ref()
+            .is_some_and(|(request, _)| *request == pending.request_id)
+        {
+            options.push((ALWAYS_ALLOW.into(), "Always allow in this project".into()));
+        }
         Some(Permission {
             request_id: pending.request_id.clone(),
             title: pending.title.clone().into(),
-            options: pending
-                .options
-                .iter()
-                .map(|option| (option.id.clone(), option.label.clone().into()))
-                .collect(),
+            options,
         })
     }
+}
+
+/// The card's own answer, beside the agent's: keep this tool approval.
+const ALWAYS_ALLOW: &str = "tempa:always-allow-project";
+
+/// See [`Live::mcp`].
+#[derive(Default)]
+struct McpSeen {
+    /// The session was handed Tempa's own MCP server.
+    own_server: bool,
+    /// The agent said it runs something else under that name.
+    replaced: bool,
+    calls: HashMap<String, (String, String)>,
+    approvals: HashMap<String, Option<(String, String)>>,
+    /// The waiting request that may be kept, and the Tempa tool it is for.
+    offer: Option<(String, String)>,
 }
 
 /// A permission decision the agent is waiting for.
@@ -418,7 +449,6 @@ pub struct Workspace {
     /// Pull request views, kept as `reviews` are.
     pull_requests: Vec<(PathBuf, Entity<PrView>)>,
     devices: devices::DeviceTabs,
-    preview_view: Option<(Entity<PreviewView>, Subscription)>,
     /// The browser pane beside the chat, created when first opened.
     browser: Option<(Entity<BrowserView>, Subscription)>,
     right: right_panel::RightPanel,
@@ -452,6 +482,8 @@ pub struct Workspace {
     project_scope: Option<ProjectId>,
     /// Projects whose thread list is folded in the sidebar.
     collapsed_projects: HashSet<ProjectId>,
+    /// Folders that list all their chats, not only the first few.
+    whole_folders: HashSet<ProjectId>,
     /// Archived threads with their project, for the sidebar drawer.
     archived: Vec<(Project, Thread)>,
     /// Which sections of the sidebar are unfolded.
@@ -528,6 +560,7 @@ pub struct Workspace {
     /// A chat is being created.
     creating: bool,
     notice: Option<SharedString>,
+    link_menu: Option<file_links::LinkMenu>,
     /// Bumped when the open thread changes, so late background results are dropped.
     revision: usize,
     /// The saved preferences, kept current by the settings view and toggles.
@@ -582,10 +615,18 @@ pub struct Workspace {
     queue: queue::FollowUpQueue,
     /// The sidebar thread whose title is being edited in place.
     renaming_thread: Option<ThreadId>,
+    /// Chats whose title is being written again.
+    regenerating_titles: HashSet<ThreadId>,
     /// The title is edited in the header instead of its sidebar row.
     renaming_in_header: bool,
     /// The sidebar row under the pointer (`row-{section}-{id}`), which shows its actions.
     hovered_row: Option<SharedString>,
+    /// The sidebar row whose snooze menu is open, by its element id.
+    snoozing_row: Option<SharedString>,
+    /// That row still drew its snooze button in the last frame.
+    snoozing_row_drawn: Cell<bool>,
+    /// Terminals at work per folder, as the sidebar's rows last showed them.
+    busy_terminals: RefCell<HashMap<PathBuf, usize>>,
     /// Width of the chat's area at its last layout.
     chat_area: Rc<Cell<Pixels>>,
     /// The details card is open over a chat too narrow to sit beside.
@@ -654,10 +695,14 @@ pub use devices::stop_devices_on_quit;
 mod discover;
 mod drafts;
 mod drag;
+mod file_links;
+mod file_tabs;
 mod focus;
+mod folders;
 mod git;
 mod header;
 mod identity;
+pub(crate) use identity::provider_mark;
 mod import;
 mod inline_media;
 pub(crate) use inline_media::assistant_markdown;
@@ -670,7 +715,7 @@ mod missing_folder;
 mod move_project;
 mod multitask;
 mod needs_you;
-mod open_in;
+pub(crate) mod open_in;
 mod panels;
 mod plan;
 mod proactive;
@@ -707,6 +752,7 @@ mod spotlight;
 mod storage_cleanup;
 mod suggestions;
 mod thread_find;
+pub(crate) mod thread_row;
 mod threads;
 mod transcript;
 mod turn;
@@ -718,6 +764,7 @@ mod usage_page;
 mod usage_prices;
 mod util;
 mod view_position;
+mod written_text;
 
 use drafts::{ComposerDraft, TurnMessage};
 use git::has_open_pr;
@@ -968,6 +1015,7 @@ impl Workspace {
             .detach();
         }
         let sidebar = sidebar_edge::SavedSidebar::load(&engine);
+        let collapsed_projects = Self::load_collapsed(&engine);
         let mut this = Self {
             engine,
             data_dir,
@@ -1009,7 +1057,6 @@ impl Workspace {
             pr_view: None,
             pull_requests: Vec::new(),
             devices: Default::default(),
-            preview_view: None,
             browser: None,
             right: right_panel::RightPanel::new(cx),
             columns: sidebar.columns(cx),
@@ -1027,7 +1074,8 @@ impl Workspace {
             columns_shown: (sidebar.open, false),
             sidebar_drag: false,
             project_scope: None,
-            collapsed_projects: HashSet::new(),
+            collapsed_projects,
+            whole_folders: HashSet::new(),
             archived: Vec::new(),
             archived_open: false,
             snoozed_open: false,
@@ -1076,6 +1124,7 @@ impl Workspace {
             archiving_merged: HashSet::new(),
             creating: false,
             notice: startup_notice,
+            link_menu: None,
             revision: 0,
             window_handle: window.window_handle(),
             attached_files: Vec::new(),
@@ -1104,8 +1153,12 @@ impl Workspace {
             unseen: HashSet::new(),
             queue: queue::FollowUpQueue::default(),
             renaming_thread: None,
+            regenerating_titles: HashSet::new(),
             renaming_in_header: false,
             hovered_row: None,
+            snoozing_row: None,
+            snoozing_row_drawn: Cell::default(),
+            busy_terminals: RefCell::default(),
             chat_area: Rc::default(),
             details_over_chat: false,
             card_inset: Cell::new(px(0.)),
@@ -1411,6 +1464,7 @@ impl Workspace {
             .drafts
             .remove(&view.thread.id)
             .unwrap_or_else(|| self.restore_composer_draft(&view.thread.id, &view.items));
+        self.load_spare_drafts(&view.thread.id, &view.items);
         self.revision += 1;
         if let Some(previous) = self.open.as_ref().map(|open| &open.thread.id)
             && previous != thread_id
@@ -1418,6 +1472,7 @@ impl Workspace {
             self.visited_before.push(previous.clone());
             self.visited_after.clear();
         }
+        self.runtime_mode = self.engine.chat_runtime_mode(&view.thread.id);
         self.open = Some(OpenThread {
             thread: view.thread,
             project: view.project,
@@ -1450,7 +1505,6 @@ impl Workspace {
         self.panel = Panel::Chat;
         self.review = None;
         self.pr_view = None;
-        self.preview_view = None;
         self.memories.clear();
         self.editing_memory = None;
         self.renaming_thread = None;

@@ -420,6 +420,13 @@ impl TerminalView {
             .and_then(Terminal::pid)
     }
 
+    /// Whether it works on something: a script, or a program the user started.
+    pub fn is_busy(&self) -> bool {
+        let own_program = self.command.is_some() || !self.shell_args.is_empty();
+        self.is_alive()
+            && (own_program || self.terminal.as_ref().is_some_and(Terminal::runs_program))
+    }
+
     /// Why the child process could not be started; no exit event follows.
     pub fn start_error(&self) -> Option<&SharedString> {
         match &self.status {

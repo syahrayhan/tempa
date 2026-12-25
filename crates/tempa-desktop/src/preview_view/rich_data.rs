@@ -7,9 +7,9 @@ use std::{fs::File, path::Path};
 
 use serde_json::Value;
 
-const TABLE_BYTES: usize = 128 * 1024;
-const TABLE_ROWS: usize = 64;
-const TABLE_COLUMNS: usize = 12;
+const TABLE_BYTES: usize = 1024 * 1024;
+const TABLE_ROWS: usize = 5_000;
+const TABLE_COLUMNS: usize = 32;
 const FIELD_CHARS: usize = 256;
 const NOTEBOOK_BYTES: usize = 1024 * 1024;
 const NOTEBOOK_CELLS: usize = 32;
@@ -277,24 +277,50 @@ fn excerpt(input: &Value) -> String {
 }
 
 use gpui_kit::{
-    AnyElement, App, InteractiveElement as _, IntoElement, ParentElement as _, SharedString,
-    Styled as _,
+    AnyElement, App, Context, InteractiveElement as _, IntoElement, ParentElement as _,
+    SharedString, StatefulInteractiveElement as _, Styled as _,
     base::TestSupportExt as _,
     component::{ActiveTheme as _, StyledExt as _, h_flex, v_flex},
     div,
     prelude::FluentBuilder as _,
-    px,
+    px, uniform_list,
 };
 
-use super::{Palette, centered};
+use super::{Content, Palette, PreviewView, centered};
 
+const NUMBER_W: f32 = 48.;
+const CELL_W: f32 = 176.;
+
+fn number(text: String, palette: Palette) -> gpui_kit::Div {
+    div()
+        .w(px(NUMBER_W))
+        .flex_none()
+        .px_2()
+        .text_right()
+        .text_color(palette.text_faint)
+        .child(text)
+}
+
+fn cell(text: String, border: gpui_kit::Hsla) -> gpui_kit::Div {
+    div()
+        .w(px(CELL_W))
+        .flex_none()
+        .px_2()
+        .py_1()
+        .border_l_1()
+        .border_color(border)
+        .truncate()
+        .child(text)
+}
+
+/// The first row heads the columns; only the rows on screen are drawn.
 pub(super) fn render_table(
     table: &Table,
     palette: Palette,
     mono: SharedString,
-    cx: &App,
+    cx: &mut Context<PreviewView>,
 ) -> AnyElement {
-    if table.rows.is_empty() {
+    let Some(head) = table.rows.first() else {
         return centered(
             if table.limited {
                 "No complete row within the preview limit."
@@ -303,69 +329,68 @@ pub(super) fn render_table(
             },
             palette,
         );
-    }
+    };
     let border = cx.theme().border;
-    let number = |text: String| {
-        div()
-            .w(px(42.))
-            .flex_none()
-            .px_2()
-            .text_right()
-            .text_color(palette.text_faint)
-            .child(text)
-    };
-    let cell = |text: String| {
-        div()
-            .w(px(192.))
-            .flex_none()
-            .px_2()
-            .py_1()
-            .border_l_1()
-            .border_color(border)
-            .whitespace_normal()
-            .overflow_hidden()
-            .child(text)
-    };
-    let table_header = h_flex()
+    let columns = table.columns;
+    let header = h_flex()
+        .flex_none()
         .border_b_1()
         .border_color(border)
         .bg(palette.surface)
-        .child(number("#".into()))
-        .children((1..=table.columns).map(|col| cell(format!("Column {col}"))));
+        .font_medium()
+        .child(number(String::new(), palette))
+        .children((0..columns).map(|col| cell(head.get(col).cloned().unwrap_or_default(), border)));
+    let rows =
+        uniform_list(
+            "preview-table-rows",
+            table.rows.len() - 1,
+            cx.processor(
+                move |this: &mut PreviewView, range: std::ops::Range<usize>, _, _| {
+                    let Content::Table(table) = &this.content else {
+                        return Vec::new();
+                    };
+                    range
+                        .filter_map(|ix| Some((ix, table.rows.get(ix + 1)?)))
+                        .map(|(ix, row)| {
+                            h_flex()
+                                .border_b_1()
+                                .border_color(border)
+                                .when(ix % 2 == 1, |row| row.bg(palette.surface))
+                                .child(number((ix + 1).to_string(), palette))
+                                .children((0..table.columns).map(|col| {
+                                    cell(row.get(col).cloned().unwrap_or_default(), border)
+                                }))
+                        })
+                        .collect()
+                },
+            ),
+        )
+        .flex_1()
+        .min_h_0();
     v_flex()
         .id("preview-data-table")
         .test_support()
-        .p_4()
-        .gap_2()
+        .size_full()
         .text_xs()
         .font_family(mono)
-        .child(
-            div()
-                .text_color(palette.text_secondary)
-                .child("Read-only table · formulas are shown as text"),
-        )
         .when(table.limited, |this| {
-            this.child(div().text_color(palette.warning).child(
+            this.child(div().flex_none().px_3().py_1().text_color(palette.warning).child(
                 "Preview limited: only part of the file, rows, columns, or cell text is shown.",
             ))
         })
         .child(
-            v_flex()
-                .min_w(px(42. + 192. * table.columns as f32))
-                .border_1()
-                .border_color(border)
-                .child(table_header)
-                .children(table.rows.iter().enumerate().map(|(ix, row)| {
-                    h_flex()
-                        .border_b_1()
-                        .border_color(border)
-                        .when(ix % 2 == 1, |row| row.bg(palette.surface))
-                        .child(number((ix + 1).to_string()))
-                        .children(
-                            (0..table.columns)
-                                .map(|col| cell(row.get(col).cloned().unwrap_or_default())),
-                        )
-                })),
+            div()
+                .id("preview-table-scroll")
+                .flex_1()
+                .min_h_0()
+                .overflow_x_scroll()
+                .child(
+                    v_flex()
+                        .h_full()
+                        .min_w(px(NUMBER_W + CELL_W * columns as f32))
+                        .child(header)
+                        .child(rows),
+                ),
         )
         .into_any_element()
 }

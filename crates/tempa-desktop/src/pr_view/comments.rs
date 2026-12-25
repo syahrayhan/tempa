@@ -427,7 +427,7 @@ impl PrView {
             .into_any_element()
     }
 
-    fn render_conversation(
+    pub(super) fn render_conversation(
         &mut self,
         detail: &PrDetail,
         conversation: Conversation<'_>,
@@ -501,6 +501,10 @@ impl PrView {
                     .child(div().text_sm().child(body)),
             );
         }
+        let reply = match conversation {
+            Conversation::Thread(thread) => self.render_reply(detail.info.number, &thread.id, cx),
+            _ => None,
+        };
         let collapse = settled.map(|word| self.settled_line(id, word.to_string(), true, cx));
         v_flex()
             .w_full()
@@ -542,7 +546,8 @@ impl PrView {
                         )
                     })
                     .when_some(body, |this, body| this.child(div().text_sm().child(body)))
-                    .children(reply_rows),
+                    .children(reply_rows)
+                    .children(reply),
             )
             .into_any_element()
     }
@@ -619,7 +624,7 @@ impl PrView {
             })
     }
 
-    fn conversation_actions(
+    pub(super) fn conversation_actions(
         &self,
         detail: &PrDetail,
         conversation: Conversation<'_>,
@@ -678,7 +683,7 @@ impl PrView {
                 let label = if resolved { "Unresolve" } else { "Resolve" };
                 this.child(
                     button("resolve", label)
-                        .disabled(self.busy())
+                        .disabled(self.busy(cx))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             // Another conversation may just have moved here.
                             if !this.reading.settling {

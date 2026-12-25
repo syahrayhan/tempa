@@ -2,8 +2,7 @@
 //! made of plain preferences. Names, order and wording follow T3 Code's.
 
 use super::{
-    Group, Look, Sections, SettingsView, card, disclosure, read_text, section_with_action,
-    setting_row,
+    Group, Look, Sections, SettingsView, card, disclosure, section_with_action, setting_row,
 };
 use crate::motion::Button;
 use crate::theme;
@@ -20,7 +19,7 @@ use gpui_kit::{
 };
 use tempa_engine::{
     DiffColors, DiffLayout, InteractionMode, ProjectOrder, QuitShortcut, RuleAction, RuntimeMode,
-    SendShortcut, SidebarDensity, StreamingMode, parse_permission_rules,
+    SendShortcut, StreamingMode, parse_permission_rules,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -204,17 +203,6 @@ impl SettingsView {
             |this, v, _, cx| this.set(cx, |s| s.project_order = v),
             cx,
         );
-        let density = self.segmented(
-            "density",
-            "Sidebar density",
-            &[
-                ("Comfortable", SidebarDensity::Comfortable),
-                ("Compact", SidebarDensity::Compact),
-            ],
-            s.sidebar_density,
-            |this, v, _, cx| this.set(cx, |s| s.sidebar_density = v),
-            cx,
-        );
         let sidebar = vec![
             self.switch_row(
                 &look,
@@ -240,7 +228,7 @@ impl SettingsView {
                 |s, v| s.working_section = v,
                 cx,
             ),
-            setting_row(&look, "Sidebar density", None, density),
+            self.render_row_layout(&look, cx),
         ];
 
         let quit = self.segmented(
@@ -493,6 +481,7 @@ impl SettingsView {
         ];
         vec![
             self.section(&look, Group::OwnTools, own),
+            (Group::ToolApprovals, self.render_tool_approvals(&look, cx)),
             (Group::Mcp, self.render_mcp_section(&look, cx)),
         ]
     }
@@ -607,40 +596,6 @@ impl SettingsView {
             ),
         ];
 
-        let title_badge = (!s.custom_title_instructions.trim().is_empty())
-            .then(|| SharedString::from("Configured"));
-        let titles = disclosure(
-            "toggle-title-instructions",
-            Group::Titles.title(),
-            title_badge,
-            self.show_title_instructions,
-            |this, _| this.show_title_instructions = !this.show_title_instructions,
-            |cx| {
-                h_flex()
-                    .gap_2p5()
-                    .child(
-                        div().flex_1().child(
-                            Input::new(&self.title_instructions)
-                                .aria_label(Group::Titles.title())
-                                .px_3()
-                                .h(theme::layout::input_h()),
-                        ),
-                    )
-                    .child(
-                        Button::new("save-title-instructions")
-                            .primary()
-                            .small()
-                            .label("Save")
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                let text = read_text(&this.title_instructions, cx);
-                                this.set(cx, |s| s.custom_title_instructions = text);
-                            })),
-                    )
-                    .into_any_element()
-            },
-            &look,
-            cx,
-        );
         let (parsed_rules, _) = parse_permission_rules(&s.permission_rules);
         let rules_badge = (!parsed_rules.is_empty())
             .then(|| SharedString::from(format!("{} rule(s)", parsed_rules.len())));
@@ -659,7 +614,7 @@ impl SettingsView {
             (Group::Rules, rules),
             self.section(&look, Group::UsageLimits, usage_limits),
             self.section(&look, Group::Settle, settle),
-            (Group::Titles, titles),
+            self.section(&look, Group::Titles, self.text_generation_rows(&look, cx)),
         ]
     }
 
@@ -732,13 +687,18 @@ impl SettingsView {
             .collect();
         vec![
             self.section(&look, Group::Git, tools),
+            self.section(
+                &look,
+                Group::Writing,
+                self.source_control_writing_rows(&look, cx),
+            ),
             (Group::Trackers, self.trackers_section(&look, cx)),
         ]
     }
 
     fn worktrees_page(&self, cx: &mut Context<Self>) -> Sections {
         let look = self.look(cx);
-        let branches = vec![self.switch_row(
+        let mut branches = vec![self.switch_row(
             &look,
             "from-remote",
             "Start from remote",
@@ -747,6 +707,7 @@ impl SettingsView {
             |s, v| s.start_worktree_from_remote = v,
             cx,
         )];
+        branches.extend(self.branch_naming_rows(&look, cx));
         let mut clean = vec![setting_row(
             &look,
             "Unused worktrees",
