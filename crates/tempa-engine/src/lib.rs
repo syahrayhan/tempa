@@ -44,6 +44,8 @@ pub mod diagnostics;
 mod discover;
 mod engine;
 mod error;
+mod file_copy;
+mod file_link;
 pub mod file_log;
 mod fork;
 mod history_swipe;
@@ -57,8 +59,10 @@ mod memory;
 mod merged;
 mod multitask;
 mod permission_rules;
+mod pr_drafts;
 mod pr_prefs;
 mod pr_prompts;
+mod pr_timeline;
 mod preview;
 mod project_defaults;
 mod project_meta;
@@ -86,6 +90,7 @@ mod skills;
 mod snooze;
 mod spec;
 mod spotlight;
+mod text_generation;
 mod theme_color;
 mod theme_file;
 mod theme_palettes;
@@ -99,12 +104,14 @@ mod worktree_setup;
 
 pub use mcp_config::{McpLaunch, replaced_by};
 pub use mcp_import::FoundMcpServer;
+pub use pr_drafts::PrDrafts;
 pub use pr_prefs::choose_merge_method;
 pub use pr_prompts::{
-    PrRef, ReviewComments, ask_prompt, chat_note_prompt, chat_thread_prompt, explain_prompt,
-    fix_check_prompt, fix_findings_prompt, fix_note_prompt, fix_thread_prompt, has_findings,
-    resolve_conflicts_prompt,
+    PrRef, ReviewComments, ask_prompt, chat_lines_prompt, chat_note_prompt, chat_thread_prompt,
+    explain_prompt, fix_check_prompt, fix_findings_prompt, fix_note_prompt, fix_thread_prompt,
+    has_findings, resolve_conflicts_prompt,
 };
+pub use pr_timeline::{TimelineEvent, timeline};
 pub use provider_instance::{EnvMerge, literal_args, merge_env_rows};
 pub use references::{ChatExcerpt, ChatReferencePreview, REFERENCE_DIVIDER};
 pub use secrets::EnvVar;
@@ -133,6 +140,8 @@ pub use devices::{
 };
 pub use engine::{AgentChoice, Engine, StorageStats};
 pub use error::{Error, Result};
+pub use file_copy::copy_file_over;
+pub use file_link::{FileLink, is_web_link, parse_file_link};
 pub use fork::MergeBack;
 pub use history_swipe::{
     HistorySwipe, SwipeDirection, SwipePhase, SwipeProgress, is_momentum_tail,
@@ -179,10 +188,10 @@ pub use schedule::{WorkflowSchedule, WorkflowScheduler};
 pub use scratch::SCRATCH_PROJECT_NAME;
 pub use settings::{
     AppSettings, BrowserAppearance, BrowserLinkTarget, BrowserSearchEngine, CustomProviderConfig,
-    CustomThemeColors, DiffColors, DiffLayout, DiffView, DiffViewScope, InteractionMode,
-    McpServerConfig, PowerProfile, ProjectOrder, ProviderOverride, QuitShortcut, RuntimeMode,
-    SendShortcut, SettleMark, StreamingMode, WORKFLOW_ARGS, WorkflowConfig, is_settled,
-    match_workflow, merge_settings, normalize_trigger, workflows_matching,
+    CustomThemeColors, DiffColors, DiffLayout, DiffView, DiffViewScope, FileViewSettings,
+    InteractionMode, McpServerConfig, PowerProfile, ProjectOrder, ProviderOverride, QuitShortcut,
+    RuntimeMode, SendShortcut, SettleMark, StreamingMode, WORKFLOW_ARGS, WorkflowConfig,
+    is_settled, match_workflow, merge_settings, normalize_trigger, workflows_matching,
 };
 pub use ship::{MAX_CONFLICT_ROUNDS, MAX_FEEDBACK_ROUNDS, MAX_SHIP_FIXES, ShipState, ShipStep};
 pub use side_chat::{SIDE_CHAT_RULES, side_chat_allows, side_chat_mode, side_chat_permission};
@@ -199,6 +208,10 @@ pub use spec::{
 };
 pub use spotlight::Spotlight;
 pub use tempa_store::{SavedComposerDraft, SearchHit};
+pub use text_generation::{
+    BranchNaming, FALLBACK_TIMEOUT, GeneratorKind, TextGenerationSettings, TextGenerator,
+    TextModel, WRITE_TIMEOUT, WritingStyle, WrittenBranch,
+};
 pub use theme_color::{
     ThemeColors, default_theme_colors, normalize_color, readable_color, update_theme_color,
     vivid_theme_colors,

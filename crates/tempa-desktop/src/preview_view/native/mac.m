@@ -11,7 +11,7 @@
 // Rasterize exactly one page. A memory data provider means no document URL,
 // PDFKit annotations, actions, document scripts, or external links to execute.
 int tempa_pdf_page(const unsigned char *bytes, size_t length, size_t page,
-                   size_t *count, void **output, size_t *outLength) {
+                   const char *password, size_t *count, void **output, size_t *outLength) {
     @autoreleasepool {
         NSData *data = [NSData dataWithBytesNoCopy:(void *)bytes length:length freeWhenDone:NO];
         CGDataProviderRef provider = CGDataProviderCreateWithCFData((__bridge CFDataRef)data);
@@ -24,7 +24,11 @@ int tempa_pdf_page(const unsigned char *bytes, size_t length, size_t page,
         CGImageRef image = NULL;
         CGImageDestinationRef dest = NULL;
         do {
-            if (!CGPDFDocumentIsUnlocked(doc)) { result = 2; break; }
+            if (!CGPDFDocumentIsUnlocked(doc) &&
+                !(password && CGPDFDocumentUnlockWithPassword(doc, password))) {
+                result = 2;
+                break;
+            }
             *count = CGPDFDocumentGetNumberOfPages(doc);
             if (page == 0 || page > *count) break;
             CGPDFPageRef p = CGPDFDocumentGetPage(doc, page);

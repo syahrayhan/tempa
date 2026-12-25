@@ -7,7 +7,8 @@ pub mod browser_view;
 mod change_tree;
 pub mod command_palette;
 pub mod device_view;
-pub mod file_explorer;
+pub mod file_clipboard;
+mod file_explorer;
 mod keybindings;
 mod links;
 mod mermaid;
@@ -24,6 +25,7 @@ pub mod terminal_view;
 pub mod theme;
 mod working_copy;
 pub mod workspace;
+mod writer;
 
 /// Posts from Tempa itself on macOS so Notification Center can use the app
 /// bundle's `CFBundleIconFile` as the sender icon; never route through a helper.

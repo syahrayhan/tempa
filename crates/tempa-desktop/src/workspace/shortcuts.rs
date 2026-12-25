@@ -434,8 +434,8 @@ impl Workspace {
             if self.surface() == Some(tab) {
                 continue;
             }
-            if tab == Surface::Preview {
-                self.open_preview(file, window, cx);
+            if let Some(file) = file {
+                self.open_file_tab(&file, true, window, cx);
             } else if self.offer_surface(tab, cx) {
                 self.open_surface(tab, window, cx);
             }

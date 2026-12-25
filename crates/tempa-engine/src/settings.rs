@@ -189,6 +189,32 @@ pub struct DiffView {
     pub hide_tests: bool,
 }
 
+/// How the file surface was left, for the next file that opens.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct FileViewSettings {
+    /// The file tree shows beside an open file.
+    pub explorer_open: bool,
+    pub explorer_width: u32,
+    pub render_markdown: bool,
+    pub render_html: bool,
+    pub render_table: bool,
+    pub render_mermaid: bool,
+}
+
+impl Default for FileViewSettings {
+    fn default() -> Self {
+        Self {
+            explorer_open: true,
+            explorer_width: 256,
+            render_markdown: false,
+            render_html: true,
+            render_table: true,
+            render_mermaid: true,
+        }
+    }
+}
+
 settings_enum! {
     /// Colours of added and removed lines.
     DiffColors {
@@ -477,7 +503,7 @@ pub fn merge_settings(
     for (key, value) in our_map {
         // Only the engine's own methods write these, together with their
         // secrets: a whole copy would bring back what was removed meanwhile.
-        if key == "mcp_servers" || key == "provider_env" {
+        if key == "mcp_servers" || key == "provider_env" || key == "text_generators" {
             continue;
         }
         if base_map.get(&key) != Some(&value) {
@@ -557,6 +583,7 @@ pub struct AppSettings {
     pub chat_width: u16,
     pub default_diff_layout: DiffLayout,
     pub diff_view: DiffView,
+    pub file_view: FileViewSettings,
     pub diff_colors: DiffColors,
     /// Leave whitespace-only edits out of the diff pane until its toggle says otherwise.
     pub diff_ignore_whitespace: bool,
@@ -630,6 +657,10 @@ pub struct AppSettings {
     /// Optional sidebar links the user turned off: `pullRequests`, `usage`.
     #[serde(deserialize_with = "or_default")]
     pub hidden_navigation: Vec<String>,
+    /// Who writes titles, branch names, commits and pull requests, and how.
+    pub text_generation: crate::TextGenerationSettings,
+    /// Model APIs added for that; see [`Engine::add_text_generator`].
+    pub text_generators: Vec<crate::TextGenerator>,
     /// What the sidebar's rows show; read it with [`crate::RowLayout::resolve`].
     #[serde(deserialize_with = "or_default")]
     pub sidebar_row_layout: crate::StoredRowLayout,
@@ -730,6 +761,7 @@ impl Default for AppSettings {
             chat_width: 736,
             default_diff_layout: DiffLayout::default(),
             diff_view: DiffView::default(),
+            file_view: FileViewSettings::default(),
             diff_colors: DiffColors::default(),
             diff_ignore_whitespace: true,
             diff_files_collapsed: true,
@@ -770,6 +802,8 @@ impl Default for AppSettings {
             custom_title_instructions: String::new(),
             account_colors: BTreeMap::new(),
             hidden_navigation: Vec::new(),
+            text_generation: Default::default(),
+            text_generators: Vec::new(),
             sidebar_row_layout: Default::default(),
             project_order: ProjectOrder::default(),
             pinned_threads: Vec::new(),
@@ -1844,6 +1878,11 @@ mod tests {
             mono_font_size: 13,
             chat_width: 900,
             default_diff_layout: DiffLayout::Split,
+            file_view: FileViewSettings {
+                explorer_width: 320,
+                render_markdown: true,
+                ..Default::default()
+            },
             diff_view: DiffView {
                 scope: DiffViewScope::LatestTurn,
                 file_tree: true,

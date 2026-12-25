@@ -297,6 +297,9 @@ fn main() {
             ],
         );
     }
+    if let Some(state) = &pr {
+        pr_fixture::seed(&engine, state);
+    }
     let mut settings = engine.settings().unwrap_or_default();
     settings.onboarding_completed = true;
     let mode = match std::env::var("TEMPA_THEME").as_deref() {

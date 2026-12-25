@@ -46,6 +46,7 @@ impl Workspace {
                         }
                     }
                     BrowserEvent::SendToChat(text) => this.append_to_composer(text, window, cx),
+                    BrowserEvent::Refused(reason) => this.notice = Some(reason.clone().into()),
                     #[cfg(target_os = "macos")]
                     BrowserEvent::Failed(message) => this.notice = Some((*message).into()),
                     #[cfg(target_os = "macos")]
@@ -103,6 +104,9 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.open_file_link(url, window, cx) {
+            return;
+        }
         // The embedded browser exists on macOS only, and belongs to a thread.
         if cfg!(target_os = "macos")
             && self.open.is_some()
@@ -116,8 +120,9 @@ impl Workspace {
                 .insert(self.terminal_dir(), url.to_owned());
             self.show_browser(window, cx);
             self.sync_browser(cx);
-        } else {
-            cx.open_url(url);
+        } else if let Err(reason) = crate::links::open_url(url, cx) {
+            self.notice = Some(reason.into());
+            cx.notify();
         }
     }
 
@@ -129,7 +134,8 @@ impl Workspace {
                 this.open_link(url, default_browser, window, cx);
             });
             if opened.is_err() {
-                cx.open_url(url);
+                // No window left to say why.
+                let _ = crate::links::open_url(url, cx);
             }
         })
     }
@@ -318,6 +324,36 @@ impl Workspace {
 mod tests {
     use super::*;
     use gpui_kit::{TestAppContext, base::Root, size};
+
+    #[gpui_kit::test]
+    fn a_link_hands_only_web_and_mail_addresses_to_the_system(cx: &mut TestAppContext) {
+        use super::super::shortcuts::tests::window_with_chats;
+        let (owner, window, _ids, _dirs) = window_with_chats(cx, &["One"]);
+        for url in [
+            "file:///Applications/Calculator.app/",
+            "FILE:///tmp/evil.command",
+            "file://LOCALHOST/tmp/evil.command",
+            "file:/tmp/evil.command",
+            "/tmp/evil.app/",
+        ] {
+            cx.update_window(window, |_, window, app| {
+                owner.update(app, |view, cx| {
+                    view.notice = None;
+                    view.open_link(url, true, window, cx);
+                    assert!(view.notice.is_some(), "{url} says why");
+                });
+            })
+            .unwrap();
+            assert_eq!(cx.opened_url(), None, "{url}");
+        }
+        cx.update_window(window, |_, window, app| {
+            owner.update(app, |view, cx| {
+                view.open_link("HTTPS://example.com", true, window, cx)
+            });
+        })
+        .unwrap();
+        assert_eq!(cx.opened_url().as_deref(), Some("HTTPS://example.com"));
+    }
 
     #[gpui_kit::test]
     fn element_context_inserts_only_into_the_reviewed_thread_without_sending(

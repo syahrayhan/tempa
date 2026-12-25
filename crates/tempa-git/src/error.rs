@@ -28,6 +28,10 @@ pub enum Error {
     #[error("invalid input: {0}")]
     InvalidInput(String),
 
+    /// A change was sent to the host and no clear answer came back, so it may have been made.
+    #[error("{0}")]
+    Unsure(String),
+
     /// Git produced output that could not be parsed.
     #[error("unexpected git output: {0}")]
     Parse(String),
@@ -77,3 +81,12 @@ pub enum Error {
 
 /// Convenience alias used throughout the crate.
 pub type Result<T> = std::result::Result<T, Error>;
+
+impl Error {
+    /// Whether a change that failed with this may have reached the host all the same.
+    #[must_use]
+    pub fn unsure(&self) -> bool {
+        matches!(self, Self::Unsure(_))
+            || matches!(self, Self::Io(io) if io.kind() == std::io::ErrorKind::TimedOut)
+    }
+}

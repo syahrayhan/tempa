@@ -907,15 +907,10 @@ impl TurnRecorder {
 
     fn set_thread_status(&self, status: ThreadStatus) {
         let store = &self.engine.inner.store;
-        let result = store
-            .get_thread(&self.thread_id)
-            .map_err(|e| e.to_string())
-            .and_then(|thread| {
-                let mut thread = thread.ok_or_else(|| "thread not found".to_owned())?;
-                thread.status = status;
-                thread.updated_at = now_ms();
-                store.update_thread(&thread).map_err(|e| e.to_string())
-            });
+        let result = store.modify_thread(&self.thread_id, |thread| {
+            thread.status = status;
+            thread.updated_at = now_ms();
+        });
         if let Err(error) = result {
             log::warn!("could not set thread status: {error}");
         }

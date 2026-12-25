@@ -21,6 +21,7 @@ pub(super) enum Group {
     Providers,
     Accounts,
     UsageAccess,
+    Generators,
     Custom,
     Registry,
     Overrides,
@@ -41,6 +42,7 @@ pub(super) enum Group {
     Wifi,
     Workflows,
     Git,
+    Writing,
     Trackers,
     NewWorktrees,
     Cleanup,
@@ -147,6 +149,11 @@ impl Group {
                 "Usage access",
                 "usage page cost tokens history read allow refuse retention keep days",
             ),
+            Self::Generators => (
+                SettingsTab::Providers,
+                "Text generators",
+                "model api openai anthropic openrouter custom compatible key titles commit messages",
+            ),
             Self::Custom => (
                 SettingsTab::Providers,
                 "Custom ACP Providers",
@@ -219,8 +226,8 @@ impl Group {
             ),
             Self::Titles => (
                 SettingsTab::Threads,
-                "Thread title instructions",
-                "generated chat thread title prompt custom",
+                "Text generation",
+                "generated chat thread titles branch names source control content default provider model prompt custom",
             ),
             Self::Browser => (
                 SettingsTab::Browser,
@@ -246,6 +253,11 @@ impl Group {
                 SettingsTab::SourceControl,
                 "Command line tools",
                 "CLI git gh glab github gitlab installed missing",
+            ),
+            Self::Writing => (
+                SettingsTab::SourceControl,
+                "Commits & pull requests",
+                "repository conventions conventional commits custom instructions commit messages change merge request titles descriptions body style prompt writer model templates",
             ),
             Self::Trackers => (
                 SettingsTab::SourceControl,
@@ -370,7 +382,13 @@ impl Group {
                 "Android",
             ],
             Self::Wifi => &["Pair", "Connect"],
-            Self::NewWorktrees => &["Start from remote"],
+            Self::Titles => &["Text generation model", "Thread title instructions"],
+            Self::Writing => &[
+                "Source control writer model",
+                "Commit and pull request writing",
+                "Follow pull request templates",
+            ],
+            Self::NewWorktrees => &["Start from remote", "Worktree branch naming"],
             Self::Cleanup => &["Unused worktrees"],
             Self::Activity => &[
                 "Continue threads after restarts",
@@ -403,6 +421,13 @@ impl Group {
             "Archive merged threads" => "archive chats when a pull request merges",
             "Git fetch interval" => "auto-fetch interval",
             "Start from remote" => "start worktrees from remote",
+            "Thread title instructions" => "rename regenerate style prompt",
+            "Worktree branch naming" => {
+                "branch prefix static semantic branch naming instructions custom"
+            }
+            "Commit and pull request writing" => {
+                "custom commit and pull request instructions style"
+            }
             _ => "",
         }
     }
@@ -438,6 +463,7 @@ impl Group {
         Self::Custom,
         Self::Registry,
         Self::UsageAccess,
+        Self::Generators,
         Self::Login,
         Self::OwnTools,
         Self::Mcp,
@@ -452,6 +478,7 @@ impl Group {
         Self::Wifi,
         Self::Workflows,
         Self::Git,
+        Self::Writing,
         Self::Trackers,
         Self::NewWorktrees,
         Self::Cleanup,
@@ -535,6 +562,19 @@ impl Group {
             },
             Self::Threads => restore! { streaming_mode => "Response streaming" },
             Self::Snooze => restore! { snooze_presets => "Snooze options" },
+            Self::Titles => {
+                // The user's own instructions stay, as every prompt does.
+                let own = &current.text_generation;
+                let restored = tempa_engine::TextGenerationSettings {
+                    branch_instructions: own.branch_instructions.clone(),
+                    custom_instructions: own.custom_instructions.clone(),
+                    ..default.text_generation.clone()
+                };
+                if *own != restored {
+                    current.text_generation = restored;
+                    labels.push("Text generation");
+                }
+            }
             Self::Settle => restore! { auto_settle_days => "Auto-settle inactive threads" },
             Self::Browser => restore! {
                 browser_link_target => "Open links in",

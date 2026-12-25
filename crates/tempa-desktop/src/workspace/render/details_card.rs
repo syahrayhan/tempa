@@ -202,7 +202,9 @@ impl Workspace {
                 )
                 .w_full()
                 .tooltip(pr.title.clone())
-                .on_click(move |_, _, cx| cx.open_url(&pr.url))
+                .on_click(move |_, _, cx| {
+                    let _ = crate::links::open_url(&pr.url, cx);
+                })
                 .into_any_element()
             }));
         }

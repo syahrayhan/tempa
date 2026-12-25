@@ -25,6 +25,7 @@ mod snooze_options;
 mod tabs;
 mod unfinished;
 mod usage_access;
+mod writing;
 
 use crate::motion::Button;
 use std::{
@@ -494,9 +495,10 @@ pub struct SettingsView {
     _registry_search_changed: Subscription,
     // Appearance
     appearance: appearance::AppearancePanel,
+    // Text generation
+    writing: writing::WritingPanel,
     panel_animations: panel_animations::PanelAnimations,
     // Threads
-    title_instructions: Entity<InputState>,
     /// "Terminal shell", saved as it is typed.
     terminal_shell: Entity<InputState>,
     _terminal_shell_changed: Subscription,
@@ -540,7 +542,6 @@ pub struct SettingsView {
     /// terminal), for the onboarding's sign-in step.
     sign_in_only: bool,
     // Progressive disclosure toggles (collapsed by default to keep settings calm).
-    show_title_instructions: bool,
     show_permission_rules: bool,
     show_quick_auth: bool,
     /// A new provider being saved.
@@ -671,12 +672,6 @@ impl SettingsView {
                 }
             },
         );
-        let title_instructions = new_input(
-            window,
-            cx,
-            "e.g. Keep titles under 6 words",
-            &settings.custom_title_instructions,
-        );
         let permission_rules = cx.new(|cx| {
             TextareaState::new(window, cx)
                 .auto_grow(4, 12)
@@ -688,6 +683,7 @@ impl SettingsView {
             });
         }
         let appearance = appearance::AppearancePanel::new(&engine, &settings, window, cx);
+        let writing = writing::WritingPanel::new(&settings, window, cx);
         let panel_animations = panel_animations::PanelAnimations::new(&settings, window, cx);
         let wf_name = new_input(window, cx, "Name", "");
         let wf_trigger = new_input(
@@ -763,8 +759,8 @@ impl SettingsView {
             registry_search,
             _registry_search_changed: registry_search_changed,
             appearance,
+            writing,
             panel_animations,
-            title_instructions,
             terminal_shell,
             _terminal_shell_changed: terminal_shell_changed,
             browser_search_url,
@@ -798,7 +794,6 @@ impl SettingsView {
             notice: None,
             status: None,
             sign_in_only: false,
-            show_title_instructions: false,
             show_permission_rules: false,
             show_quick_auth: false,
             adding_provider: None,
@@ -820,6 +815,7 @@ impl SettingsView {
         self.usage.close();
         let before = std::mem::replace(&mut self.agents, self.engine.agents());
         self.keep_removed(before);
+        self.writing.refresh_agents(&self.engine);
         self.accounts = tempa_engine::MULTI_ACCOUNT_PROVIDERS
             .iter()
             .map(|&id| {
@@ -860,7 +856,6 @@ impl SettingsView {
             reached: Rc::default(),
         });
         match found.group {
-            Group::Titles => self.show_title_instructions = true,
             Group::Rules => self.show_permission_rules = true,
             Group::Login => self.show_quick_auth = true,
             _ => self.reveal_provider(found),
@@ -956,6 +951,7 @@ impl SettingsView {
         }
         clear_input(&self.terminal_shell.clone(), window, cx);
         self.appearance.show_fonts(&self.settings, window, cx);
+        self.writing.show(&self.settings, window, cx);
         self.panel_animations
             .show(self.settings.panel_animation_ms, window, cx);
         theme::apply_fonts(&self.settings, cx);
