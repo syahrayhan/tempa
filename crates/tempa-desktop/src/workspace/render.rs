@@ -1755,6 +1755,7 @@ impl Render for Workspace {
                     .children(self.render_undo(cx))
                     .children(self.render_settings_overlay(window, cx))
                     .children(self.render_clone_jobs(cx))
+                    // An overlay added here also goes in `native_views_covered`.
                     .children(self.render_recent_switcher(cx))
                     .children(self.render_link_menu())
                     .children(self.render_palette_overlay(palette_frame, cx)),

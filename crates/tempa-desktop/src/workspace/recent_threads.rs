@@ -39,6 +39,12 @@ impl RecentThreads {
     pub(super) fn is_open(&self) -> bool {
         self.open.is_some()
     }
+
+    /// Whether the list is drawn. A tap draws nothing, so it must not blink
+    /// the native views.
+    pub(super) fn lists(&self) -> bool {
+        self.open.as_ref().is_some_and(|open| open.switcher.shown)
+    }
 }
 
 impl Workspace {

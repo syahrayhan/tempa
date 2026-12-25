@@ -156,8 +156,7 @@ impl Workspace {
         {
             self.dock_device(cx);
         }
-        let uncovered =
-            self.panel == Panel::Chat && self.palette.is_none() && !self.right.covers_browser();
+        let uncovered = !self.native_views_covered();
         for ((thread, slot), (view, _)) in &self.devices.views {
             let shown = uncovered
                 && open.as_ref() == Some(thread)
@@ -326,5 +325,42 @@ mod tests {
             assert!(owner.read(app).device_view(1).is_none());
         })
         .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn the_recent_threads_list_hides_the_device_screen(cx: &mut TestAppContext) {
+        use gpui_kit::{Modifiers, VisualTestContext};
+        let (owner, window, ids, _dirs) = window_with_chats(cx, &["One", "Two"]);
+        let screen_shown = |cx: &mut TestAppContext| {
+            cx.run_until_parked();
+            cx.update_window(window, |_, window, app| {
+                window.render_frame(app);
+                let view = owner.read(app).device_view(1).unwrap();
+                view.read(app).is_shown()
+            })
+            .unwrap()
+        };
+        cx.update_window(window, |_, window, app| {
+            owner.update(app, |this, cx| {
+                this.open_thread(&ids[0], window, cx);
+                this.open_thread(&ids[1], window, cx);
+                this.open_surface(Surface::Device(0), window, cx);
+            });
+        })
+        .unwrap();
+        assert!(screen_shown(cx));
+        VisualTestContext::from_window(window, cx).simulate_modifiers_change(Modifiers {
+            control: true,
+            ..Default::default()
+        });
+        cx.update_window(window, |_, window, app| {
+            window.dispatch_action(Box::new(super::super::RecentThreadNext), app);
+        })
+        .unwrap();
+        cx.background_executor.advance_clock(Duration::from_millis(250));
+        assert!(!screen_shown(cx));
+        cx.update_window(window, |_, window, app| window.press("escape", app))
+            .unwrap();
+        assert!(screen_shown(cx));
     }
 }
