@@ -1895,3 +1895,36 @@ fn a_replaced_value_is_gone_from_the_database_files() {
         );
     }
 }
+
+#[test]
+fn an_import_that_fails_leaves_neither_the_chat_nor_its_mode() {
+    let store = store();
+    let project = project(&store);
+    let mut thread = thread_in(&store, &project, "Kept", 1_000);
+    thread.id = ThreadId::from("import-codex-a");
+    let item = Item {
+        id: ItemId::generate(),
+        thread_id: thread.id.clone(),
+        run_id: None,
+        run_ordinal: 1,
+        session_id: None,
+        kind: ItemKind::UserMessage,
+        text: "Fix the login".into(),
+        detail: None,
+        status: ItemStatus::Completed,
+        run_status: None,
+        created_at: 1_000,
+    };
+    // The same item twice fails after the chat and its mode are written.
+    let items = [item.clone(), item];
+    store
+        .insert_imported_thread(&thread, None, &items, ("chat_mode:import-codex-a", "full"))
+        .unwrap_err();
+    assert!(store.get_thread(&thread.id).unwrap().is_none());
+    assert!(
+        store
+            .get_setting("chat_mode:import-codex-a")
+            .unwrap()
+            .is_none()
+    );
+}

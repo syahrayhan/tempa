@@ -841,7 +841,28 @@ impl Workspace {
         }
     }
 
+    /// Leaves the Welcome page. A page with work on it is kept, so that the
+    /// work goes on and can be seen again.
+    fn close_onboarding(&mut self, cx: &mut Context<Self>) {
+        self.panel = Panel::Chat;
+        if self
+            .onboarding
+            .as_ref()
+            .is_some_and(|(view, _)| !view.read(cx).has_work())
+        {
+            self.onboarding = None;
+        }
+    }
+
     pub(super) fn open_onboarding(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some((view, _)) = &self.onboarding
+            && view.read(cx).has_work()
+        {
+            view.clone().update(cx, |view, cx| view.reopened(cx));
+            self.panel = Panel::Onboarding;
+            cx.notify();
+            return;
+        }
         let view = cx.new(|cx| OnboardingView::new(self.engine.clone(), window, cx));
         let subscription = cx.subscribe_in(
             &view,
@@ -857,19 +878,17 @@ impl Workspace {
                         }
                     }
                     OnboardingEvent::OpenFolder => {
-                        this.panel = Panel::Chat;
-                        this.onboarding = None;
+                        this.close_onboarding(cx);
                         this.open_folder(window, cx);
                     }
                     OnboardingEvent::OpenDemo => {
-                        this.panel = Panel::Chat;
-                        this.onboarding = None;
+                        this.close_onboarding(cx);
                         this.open_demo(window, cx);
                     }
                     OnboardingEvent::Finish => {
-                        this.panel = Panel::Chat;
-                        this.onboarding = None;
+                        this.close_onboarding(cx);
                     }
+                    OnboardingEvent::ProjectsImported => this.reload_projects(),
                     OnboardingEvent::ProvidersChanged => {
                         this.reload_agents();
                         cx.notify();

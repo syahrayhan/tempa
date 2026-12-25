@@ -7,6 +7,9 @@
 mod add_provider;
 mod page;
 mod supported_accounts;
+mod welcome;
+
+pub(crate) use welcome::{WelcomeAgent, WelcomeState};
 
 pub(super) use add_provider::Wizard;
 

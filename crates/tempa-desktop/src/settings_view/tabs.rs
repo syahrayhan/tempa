@@ -398,13 +398,12 @@ impl SettingsView {
                             })),
                     )
                     .child(
-                        Button::new("setup-wizard")
+                        Button::new("welcome-page")
                             .outline()
                             .small()
                             .icon(IconName::Rocket)
-                            .label("Open setup wizard")
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                let _ = this.engine.reset_onboarding();
+                            .label("Welcome page")
+                            .on_click(cx.listener(|_, _, _, cx| {
                                 cx.emit(SettingsEvent::OpenOnboarding);
                             })),
                     ),
