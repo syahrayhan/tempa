@@ -877,7 +877,7 @@ impl Engine {
         }
         self.make_worktree(&repo, &path, &branch, None)?;
         self.prepare_new_worktree(Path::new(&project.root_path), &path);
-        self.create_linked_worktrees(&project, &path, &branch);
+        self.create_linked_worktrees(&project, thread_id, &path, &branch);
         self.init_worktree_submodules(&project.id, &path);
         Ok(())
     }

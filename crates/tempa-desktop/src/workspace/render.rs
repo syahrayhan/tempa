@@ -479,6 +479,10 @@ impl Workspace {
         let palette = theme::palette(cx);
         let mut out: Vec<AnyElement> = Vec::new();
 
+        if let Some(repos) = self.render_thread_repos(open, cx) {
+            out.push(repos);
+        }
+
         if let Some(recovery) = self.render_spare_draft(&open.thread.id, cx) {
             out.push(recovery);
         }

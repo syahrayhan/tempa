@@ -764,6 +764,7 @@ mod spotlight;
 mod storage_cleanup;
 mod suggestions;
 mod thread_find;
+mod thread_repos;
 pub(crate) mod thread_row;
 mod threads;
 mod transcript;

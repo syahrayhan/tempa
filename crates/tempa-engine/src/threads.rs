@@ -209,7 +209,8 @@ impl Engine {
             0
         };
         self.prepare_new_worktree(root, &worktree.path);
-        self.create_linked_worktrees(project, &worktree.path, &branch);
+        self.leave_out_many_repos(project, id)?;
+        self.create_linked_worktrees(project, id, &worktree.path, &branch);
         self.init_worktree_submodules(&project.id, &worktree.path);
         Ok((Some(worktree.path), Some(branch), carried))
     }
