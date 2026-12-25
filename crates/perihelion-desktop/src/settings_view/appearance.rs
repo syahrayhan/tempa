@@ -416,7 +416,8 @@ fn listed_themes(custom: &[CustomTheme]) -> Vec<Listed> {
 const CARD_W: gpui_kit::Pixels = px(240.);
 
 /// A small drawing of the app in a theme's colours.
-fn wireframe(p: Preview) -> AnyElement {
+/// `status` colours two of the right panel's three rows.
+fn wireframe(p: Preview, status: [Hsla; 2]) -> AnyElement {
     let line = gpui_kit::hsla(0., 0., 0.5, 0.25);
     let block = |x: f32, y: f32, w: f32, h: f32, color: Hsla| {
         div()
@@ -445,7 +446,7 @@ fn wireframe(p: Preview) -> AnyElement {
         .child(block(0.03, 0.22, 0.16, 0.07, p.accent_surface))
         .child(block(0.03, 0.32, 0.16, 0.07, p.message.opacity(0.7)))
         .child(block(0.03, 0.42, 0.16, 0.07, p.message.opacity(0.5)))
-        .child(block(0.46, 0.11, 0.24, 0.09, p.message))
+        .child(block(0.48, 0.11, 0.24, 0.09, p.message))
         .child(block(0.27, 0.28, 0.34, 0.05, line))
         .child(block(0.27, 0.38, 0.26, 0.05, line))
         .child(
@@ -453,17 +454,29 @@ fn wireframe(p: Preview) -> AnyElement {
                 .border_1()
                 .border_color(line),
         )
+        .child(block(0.27, 0.825, 0.23, 0.04, line).rounded_full())
         .child(block(0.86, 0.81, 0.04, 0.07, p.action).rounded_full())
         .child(
             block(0.75, 0.08, 0.20, 0.46, p.surface)
                 .border_1()
                 .border_color(line),
         )
+        .children(
+            [status[0], p.action, status[1]]
+                .into_iter()
+                .zip([0.14, 0.278, 0.416])
+                .flat_map(|(color, y)| {
+                    [
+                        block(0.772, y + 0.01, 0.015, 0.024, color.opacity(0.55)).rounded_full(),
+                        block(0.797, y + 0.008, 0.09, 0.028, line),
+                    ]
+                }),
+        )
         .into_any_element()
 }
 
 /// The wireframe in a frame; two panes split it light and dark.
-fn framed(panes: &[Preview], height: f32, border: Hsla) -> AnyElement {
+fn framed(panes: &[Preview], height: f32, border: Hsla, status: [Hsla; 2]) -> AnyElement {
     let frame = div()
         .relative()
         .w_full()
@@ -485,7 +498,7 @@ fn framed(panes: &[Preview], height: f32, border: Hsla) -> AnyElement {
                             .absolute()
                             .h_full()
                             .w(relative(2.))
-                            .child(wireframe(*light)),
+                            .child(wireframe(*light, status)),
                     ),
             )
             .child(
@@ -501,12 +514,12 @@ fn framed(panes: &[Preview], height: f32, border: Hsla) -> AnyElement {
                             .h_full()
                             .left(relative(-1.))
                             .w(relative(2.))
-                            .child(wireframe(*dark)),
+                            .child(wireframe(*dark, status)),
                     ),
             )
             .into_any_element(),
         _ => frame
-            .children(panes.first().map(|&pane| wireframe(pane)))
+            .children(panes.first().map(|&pane| wireframe(pane, status)))
             .into_any_element(),
     }
 }
@@ -1057,6 +1070,7 @@ impl SettingsView {
             true => None,
             false => Some(cx.theme().is_dark()),
         };
+        let status = [look.added, cx.theme().warning];
         let tiles = [
             (
                 None,
@@ -1089,7 +1103,7 @@ impl SettingsView {
                                     .w_full()
                                     .gap_1p5()
                                     .items_center()
-                                    .child(framed(&panes, 140., look.border))
+                                    .child(framed(&panes, 140., look.border, status))
                                     .child(
                                         div()
                                             .text_xs()
@@ -1172,6 +1186,7 @@ impl SettingsView {
                 }),
         );
 
+        let status = [look.added, cx.theme().warning];
         let use_it =
             {
                 let id = id.clone();
@@ -1181,7 +1196,7 @@ impl SettingsView {
                     .toggled(selected)
                     .h_auto()
                     .p_0()
-                    .child(framed(&panes, 128., look.border))
+                    .child(framed(&panes, 128., look.border, status))
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.choose_theme(&id, None, window, cx)
                     }))
