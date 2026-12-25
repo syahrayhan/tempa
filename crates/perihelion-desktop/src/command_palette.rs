@@ -171,7 +171,7 @@ struct KnownChats(Arc<Vec<catalog::Chat>>);
 impl Global for KnownChats {}
 
 /// A message match with the words marked, on one line.
-fn marked(snippet: &str) -> (String, Vec<std::ops::Range<usize>>) {
+pub(crate) fn marked(snippet: &str) -> (String, Vec<std::ops::Range<usize>>) {
     let mut text = String::new();
     let mut marks = Vec::new();
     let mut start = None;
