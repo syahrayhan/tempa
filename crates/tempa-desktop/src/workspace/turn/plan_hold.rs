@@ -16,7 +16,8 @@ pub(super) const ENDED: &str =
 
 /// Said as an OpenCode that asks starts: what its rules refuse, and why.
 pub(super) const SUBAGENTS_REFUSED: &str = "Below Full access, Tempa can't show questions from \
-    OpenCode's subagents, so what they would ask about is refused.";
+    OpenCode's subagents, so what they would ask about is refused, and agents of mode `all` can't \
+    be started as subagents. If a command such as /review waits without an end, press Stop.";
 
 /// How the reason starts when a prompt is kept from an agent's looser mode.
 pub(super) const NOT_SENT: &str = "Not sent:";

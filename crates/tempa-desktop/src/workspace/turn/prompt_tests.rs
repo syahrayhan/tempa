@@ -419,3 +419,16 @@ fn a_request_that_arrives_after_stop_waits_for_nobody(cx: &mut gpui_kit::TestApp
     }));
     fake.end_session(cx);
 }
+
+#[test]
+fn the_subagent_notice_says_what_else_does_not_run_and_how_to_end_a_wait() {
+    let notice = plan_hold::SUBAGENTS_REFUSED;
+    for part in [
+        "mode `all`",
+        "started as subagents",
+        "/review",
+        "press Stop",
+    ] {
+        assert!(notice.contains(part), "{part}: {notice}");
+    }
+}
