@@ -25,6 +25,7 @@ mod git;
 mod issues;
 mod items;
 mod log;
+mod merge_message;
 mod patch;
 mod pr;
 mod pr_actions;
@@ -81,7 +82,7 @@ pub use pr::{
     detect_pr_host, list_open_prs, parse_github_pr, parse_github_pr_checks, parse_github_pr_list,
     parse_gitlab_mr, pr_checks, pr_comment, pr_host_from_url, pr_number_from_url, search_prs,
 };
-pub use pr_actions::{PrAction, run_pr_change};
+pub use pr_actions::{PrAction, run_pr_change, run_pr_change_with};
 pub use pr_activity::{PrActivity, PrNote, PrReview, PrThread, pr_activity};
 pub use pr_detail::{
     CheckStatus, ChecksState, DetailCheck, MergeMethod, Mergeability, PrCommit, PrDetail, PrLabel,

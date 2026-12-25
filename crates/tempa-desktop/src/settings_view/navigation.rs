@@ -386,6 +386,7 @@ impl Group {
                 "Source control writer model",
                 "Commit and pull request writing",
                 "Follow pull request templates",
+                "Remove agent credits when merging",
             ],
             Self::NewWorktrees => &["Start from remote", "Worktree branch naming"],
             Self::Cleanup => &["Unused worktrees"],
@@ -560,6 +561,9 @@ impl Group {
                 open_pr_in_browser => "Open new pull requests in the browser",
             },
             Self::Threads => restore! { streaming_mode => "Response streaming" },
+            Self::Writing => restore! {
+                remove_agent_credits_on_merge => "Remove agent credits when merging",
+            },
             Self::Titles => {
                 // The user's own instructions stay, as every prompt does.
                 let own = &current.text_generation;

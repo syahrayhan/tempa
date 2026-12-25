@@ -362,7 +362,12 @@ pub(super) fn call(
         }
         "pull_request_create" => create(engine, caller, &dir, &repo, &args),
         "pull_request_list" => list(&dir, &repo, &args),
-        _ => on_pull_request(&dir, &repo, name, &args),
+        _ => {
+            let remove_credits = engine
+                .settings()
+                .is_ok_and(|settings| settings.remove_agent_credits_on_merge);
+            on_pull_request(&dir, &repo, name, &args, remove_credits)
+        }
     }
 }
 
@@ -431,6 +436,7 @@ fn on_pull_request(
     repo: &RepoId,
     name: &str,
     args: &Args<'_>,
+    remove_credits: bool,
 ) -> Result<String, String> {
     let number = match args.0.get("number").and_then(Value::as_u64) {
         Some(number) => number,
@@ -442,8 +448,9 @@ fn on_pull_request(
         }
     };
     let detail = tempa_git::pr_detail_in(dir, Some(repo), number).map_err(shown)?;
-    let change =
-        |action: PrAction| tempa_git::run_pr_change(dir, repo, number, &action).map_err(shown);
+    let change = |action: PrAction| {
+        tempa_git::run_pr_change_with(dir, repo, number, &action, remove_credits).map_err(shown)
+    };
     let done = || Ok(format!("Done on pull request #{number} of {}.", repo.path));
     match name {
         "pull_request_read" => read(dir, repo, &detail, args),

@@ -690,13 +690,19 @@ impl SettingsView {
                 )
             })
             .collect();
+        let mut writing = self.source_control_writing_rows(&look, cx);
+        writing.push(self.switch_row(
+            &look,
+            "remove-agent-credits",
+            "Remove agent credits when merging",
+            "Leave agent credit lines out of merge and squash messages, keeping human co-authors. Includes auto-merge.",
+            self.settings.remove_agent_credits_on_merge,
+            |s, v| s.remove_agent_credits_on_merge = v,
+            cx,
+        ));
         vec![
             self.section(&look, Group::Git, tools),
-            self.section(
-                &look,
-                Group::Writing,
-                self.source_control_writing_rows(&look, cx),
-            ),
+            self.section(&look, Group::Writing, writing),
             (Group::Trackers, self.trackers_section(&look, cx)),
         ]
     }

@@ -489,7 +489,7 @@ impl Engine {
             }),
             Decision::Stop(why) => Ok(ShipStep::Stopped(why)),
             Decision::Wait(why) => Ok(ShipStep::Waiting(why)),
-            Decision::MarkReady => match change_pr(&dir, &status, &PrAction::Ready) {
+            Decision::MarkReady => match change_pr(&dir, &status, &PrAction::Ready, false) {
                 Ok(()) => Ok(ShipStep::Progress(format!(
                     "Marked PR #{number} ready for review."
                 ))),
@@ -548,6 +548,7 @@ impl Engine {
                     method: MergeMethod::Squash,
                     head: status.head_sha.clone(),
                 },
+                self.settings()?.remove_agent_credits_on_merge,
             ) {
                 Ok(()) => Ok(ShipStep::Merged {
                     pr_number: number,
@@ -614,11 +615,22 @@ impl Engine {
 }
 
 /// Runs `action` on the pull request `status` describes.
-fn change_pr(dir: &Path, status: &CiStatus, action: &PrAction) -> tempa_git::Result<()> {
+fn change_pr(
+    dir: &Path,
+    status: &CiStatus,
+    action: &PrAction,
+    remove_agent_credits: bool,
+) -> tempa_git::Result<()> {
     let repository = RepoId::from_pr_url(&status.pr.url).ok_or_else(|| {
         tempa_git::Error::Parse(format!("unexpected pull request url: {}", status.pr.url))
     })?;
-    tempa_git::run_pr_change(dir, &repository, status.pr.number, action)
+    tempa_git::run_pr_change_with(
+        dir,
+        &repository,
+        status.pr.number,
+        action,
+        remove_agent_credits,
+    )
 }
 
 fn capitalize(text: &str) -> String {

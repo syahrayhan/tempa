@@ -890,12 +890,22 @@ impl PrView {
         }
         let comment = typed.is_some();
         let dir = self.worktree.clone();
+        let engine = self.engine.clone();
         let task = cx.spawn(async move |this, cx| {
             let (done, failed) = cx
                 .background_spawn(async move {
+                    let remove_credits = engine
+                        .settings()
+                        .is_ok_and(|settings| settings.remove_agent_credits_on_merge);
                     let mut done = Vec::new();
                     for action in actions {
-                        match tempa_git::run_pr_change(&dir, &repository, number, &action) {
+                        match tempa_git::run_pr_change_with(
+                            &dir,
+                            &repository,
+                            number,
+                            &action,
+                            remove_credits,
+                        ) {
                             Ok(()) => done.push(action),
                             Err(error) => return (done, Some((action, error))),
                         }
