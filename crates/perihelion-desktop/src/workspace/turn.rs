@@ -2174,9 +2174,12 @@ impl Workspace {
                             .update(cx, |state, cx| state.focus(window, cx));
                     }
                 } else {
+                    // The memory outlives the chips.
+                    let written = cite::written_out(note, &self.attached_references);
+                    let cites = self.take_cites(note);
                     self.save_memory(
-                        note.to_string(),
-                        Some(format!("/remember {note}")),
+                        written,
+                        Some((format!("/remember {note}"), cites)),
                         false,
                         window,
                         cx,

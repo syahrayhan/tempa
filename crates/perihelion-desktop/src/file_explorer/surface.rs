@@ -137,6 +137,15 @@ impl FileExplorerView {
     /// drawn view of this file.
     pub(super) fn prepare(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let auto = std::mem::take(&mut self.chrome.auto_edit);
+        if let Some((key, file, text)) = self.fresh.take()
+            && let Some((editor, _)) = self.editors.get(&key)
+            && self.unwritten_editor(&key, cx).is_none()
+            && !editor.read(cx).is(&text)
+        {
+            editor
+                .clone()
+                .update(cx, |editor, cx| editor.take(file, text, window, cx));
+        }
         let Some(rel) = self.selected.clone() else {
             self.chrome.rendered = None;
             return;

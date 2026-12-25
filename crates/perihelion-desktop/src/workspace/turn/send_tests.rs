@@ -1437,6 +1437,16 @@ fn a_quote_is_written_out_for_a_box_without_chips(cx: &mut TestAppContext) {
         let text = restored_cite(ws, w, cx);
         ws.slash_btw(text, w, cx);
         assert!(ws.attached_references.is_empty());
+        let text = restored_cite(ws, w, cx);
+        ws.run_slash(SlashCommand::Remember, text, w, cx);
+        assert!(ws.attached_references.is_empty());
+    });
+    cx.run_until_parked();
+    fake.act(cx, |ws, _, _| {
+        let open = ws.open.as_ref().unwrap();
+        let kept = ws.engine.memories(&open.project.id, &open.workdir).unwrap();
+        let kept: Vec<_> = kept.iter().map(|memory| memory.text.as_str()).collect();
+        assert_eq!(kept, ["drop use a cache"]);
     });
     fake.wait(cx, |_| !fake.prompts().is_empty());
     let prompts = fake.prompts();

@@ -199,10 +199,10 @@ impl Workspace {
             if let Some(rel) = view.blocked_file(cx)
                 && dialog.leaving.take().is_some()
             {
-                dialog.view.clone().update(cx, |view, cx| {
-                    view.show(&rel, window, cx);
-                    view.take_focus(window, cx);
-                });
+                dialog
+                    .view
+                    .clone()
+                    .update(cx, |view, cx| view.show_edits(&rel, window, cx));
             }
             return;
         }
@@ -426,6 +426,121 @@ mod tests {
             let files = view(app).read(app);
             assert_eq!(files.editor_text("a.txt", app).unwrap(), "two\n");
             assert_eq!(files.comment_text(app), "see this");
+        });
+    }
+
+    #[gpui_kit::test]
+    fn the_find_field_keeps_the_keyboard_when_the_file_is_read_again(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        let (owner, window, _ids, _dirs) = two_folders(cx);
+        let dir = cx.read(|app| owner.read(app).open.as_ref().unwrap().workdir.clone());
+        std::fs::write(dir.join("a.txt"), "one\n").unwrap();
+        cx.executor().allow_parking();
+        let mut step = |act: &mut dyn FnMut(&mut Window, &mut App)| {
+            cx.update_window(window, |_, window, app| {
+                window.render_frame(app);
+                act(window, app);
+            })
+            .unwrap();
+            cx.run_until_parked();
+        };
+        step(&mut |window, app| {
+            owner.update(app, |this, cx| {
+                assert!(this.open_chat_file("a.txt", window, cx));
+            });
+        });
+        step(&mut |_, _| {});
+        step(&mut |window, app| window.press("cmd-f", app));
+        step(&mut |window, app| window.input("on", app));
+        std::fs::write(dir.join("a.txt"), "two\n").unwrap();
+        step(&mut |_, app| owner.update(app, |this, cx| this.refresh_side_data(cx)));
+        step(&mut |_, _| {});
+        step(&mut |window, app| window.input("XY", app));
+        step(&mut |window, app| {
+            let files = owner.read(app).file_dialog.as_ref().unwrap().view.read(app);
+            assert_eq!(files.editor_text("a.txt", app).unwrap(), "two\n");
+            assert!(!files.has_unwritten(app));
+            assert!(
+                window.focused(app).is_some(),
+                "the find field is still there"
+            );
+        });
+    }
+
+    #[gpui_kit::test]
+    fn typing_in_the_side_panel_goes_on_after_the_file_is_read_again(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        let (owner, window, _ids, _dirs) = two_folders(cx);
+        let dir = cx.read(|app| owner.read(app).open.as_ref().unwrap().workdir.clone());
+        std::fs::write(dir.join("a.txt"), "one\n").unwrap();
+        cx.executor().allow_parking();
+        let mut step = |act: &mut dyn FnMut(&mut Window, &mut App)| {
+            cx.update_window(window, |_, window, app| {
+                window.render_frame(app);
+                act(window, app);
+            })
+            .unwrap();
+            cx.run_until_parked();
+        };
+        step(&mut |window, app| {
+            owner.update(app, |this, cx| {
+                this.settings.open_file_links_in_panel = true;
+                assert!(this.open_chat_file("a.txt", window, cx));
+                this.focus_file(window, cx);
+            });
+        });
+        step(&mut |_, _| {});
+        std::fs::write(dir.join("a.txt"), "two\n").unwrap();
+        step(&mut |window, app| owner.update(app, |this, cx| this.ensure_explorer(window, cx)));
+        step(&mut |_, _| {});
+        step(&mut |window, app| window.input("XY", app));
+        step(&mut |_, app| {
+            let (files, _) = owner.read(app).file_explorer.as_ref().unwrap();
+            let text = files.read(app).editor_text("a.txt", app).unwrap();
+            assert_eq!(text, "XYtwo\n");
+        });
+    }
+
+    #[gpui_kit::test]
+    fn a_blocked_file_shown_rendered_comes_back_with_its_text(cx: &mut gpui_kit::TestAppContext) {
+        let (owner, window, _ids, _dirs) = two_folders(cx);
+        let dir = cx.read(|app| owner.read(app).open.as_ref().unwrap().workdir.clone());
+        std::fs::write(dir.join("a.md"), "one\n").unwrap();
+        cx.executor().allow_parking();
+        let mut step = |act: &mut dyn FnMut(&mut Window, &mut App)| {
+            cx.update_window(window, |_, window, app| {
+                window.render_frame(app);
+                act(window, app);
+            })
+            .unwrap();
+            cx.run_until_parked();
+        };
+        step(&mut |window, app| {
+            owner.update(app, |this, cx| {
+                this.settings.file_view.render_markdown = false;
+                assert!(this.open_chat_file("a.md", window, cx));
+            });
+        });
+        step(&mut |_, _| {});
+        step(&mut |window, app| window.input("!", app));
+        std::fs::write(dir.join("a.md"), "three\n").unwrap();
+        step(&mut |window, app| window.press("escape", app));
+        step(&mut |_, _| {});
+        step(&mut |window, app| {
+            assert!(window.try_find("file-conflict-load").is_some());
+            window.click("file-rendered", app);
+        });
+        step(&mut |_, _| {});
+        step(&mut |window, app| {
+            assert!(window.try_find("file-conflict-load").is_none());
+            window.press("escape", app);
+        });
+        step(&mut |_, _| {});
+        step(&mut |window, app| {
+            assert!(window.has_active_dialog(app));
+            assert!(window.try_find("file-conflict-load").is_some());
         });
     }
 

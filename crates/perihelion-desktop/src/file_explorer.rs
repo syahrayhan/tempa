@@ -28,7 +28,7 @@ use perihelion_engine::FileViewSettings;
 use perihelion_git::{ChangeKind, FileChange};
 
 use crate::theme::{self, Palette};
-use crate::working_copy::{EditEvent, FileKey, WorkingCopy, unsaved_below};
+use crate::working_copy::{Document, EditEvent, FileKey, WorkingCopy, unsaved_below};
 
 mod comments;
 mod surface;
@@ -122,8 +122,8 @@ pub struct FileExplorerView {
     selected: Option<String>,
     preview: Option<Preview>,
     focus: FocusHandle,
-    /// The keyboard place of an editor closed because its file changed on disk.
-    stale_focus: Option<FocusHandle>,
+    /// The new text of an open editor's file, for the next frame to put there.
+    fresh: Option<(FileKey, Document, String)>,
     chrome: surface::Chrome,
     // Keep drafts and in-flight saves across file/thread switches. Clean inactive editors
     // are released; reopening then reads fresh bytes from disk.
@@ -215,7 +215,7 @@ impl FileExplorerView {
             selected: None,
             preview: None,
             focus: cx.focus_handle(),
-            stale_focus: None,
+            fresh: None,
             chrome: surface::Chrome::default(),
             editors: HashMap::new(),
             edit_error: None,
@@ -286,15 +286,15 @@ impl FileExplorerView {
             if self.whole_lines(&rel).is_some() {
                 self.load_whole(rel.clone(), cx);
             }
-            self.close_stale_editor(self.key(&rel), cx);
+            self.renew_editor(self.key(&rel), cx);
             self.load_preview(rel, cx);
         }
         cx.notify();
     }
 
-    /// Closes an editor without edits whose file is another one on disk by now, so the
-    /// preview shows the new text.
-    fn close_stale_editor(&self, key: FileKey, cx: &mut Context<Self>) {
+    /// Gives an editor without edits the text its file has on disk by now. A file that is
+    /// no text any more loses its editor, so the preview says what it is.
+    fn renew_editor(&self, key: FileKey, cx: &mut Context<Self>) {
         if !self.editors.contains_key(&key) {
             return;
         }
@@ -302,13 +302,13 @@ impl FileExplorerView {
             let request = key.clone();
             let read = cx.background_spawn(async move { request.read() }).await;
             let _ = this.update(cx, |this, cx| {
-                let stale = this.editors.get(&key).is_some_and(|(editor, _)| {
-                    let copy = editor.read(cx);
-                    !copy.dirty && !copy.saving && !matches!(&read, Ok((_, text)) if copy.is(text))
-                });
-                if stale {
-                    this.stale_focus = (this.editors.remove(&key))
-                        .map(|(editor, _)| editor.read(cx).input.focus_handle(cx));
+                if this.unwritten_editor(&key, cx).is_some() {
+                    return;
+                }
+                if let Ok((file, text)) = read {
+                    this.fresh = Some((key, file, text));
+                    cx.notify();
+                } else if this.editors.remove(&key).is_some() {
                     if this.root == key.root && this.selected.as_ref() == Some(&key.path) {
                         this.load_preview(key.path.clone(), cx);
                     }
@@ -371,6 +371,14 @@ impl FileExplorerView {
                 }
             });
         });
+    }
+
+    /// Shows the text that cannot go into `rel`, with the bar that says so, also where the
+    /// file is on show without it.
+    pub(crate) fn show_edits(&mut self, rel: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.show(rel, window, cx);
+        self.preview_over_edits = false;
+        self.take_focus(window, cx);
     }
 
     /// Picks `rel`, with the folders above it open.
@@ -678,16 +686,9 @@ impl FileExplorerView {
                         // A new editor and the jump to a line both take the keyboard:
                         // give it back unless the user is still waiting for this file.
                         let before = window.focused(cx);
-                        let stale = this.stale_focus.take();
                         let asked = std::mem::take(&mut this.chrome.want_focus)
                             && this.focus.is_focused(window)
-                            || this.text_focused(&key, window, cx)
-                            // An editor read again in a dialog keeps the keyboard of who
-                            // had it: a comment or a search box keeps its words.
-                            || this.chrome.dialog
-                                && (before.is_none()
-                                    || before == stale
-                                    || this.focus.is_focused(window));
+                            || this.text_focused(&key, window, cx);
                         // Typed while the file was read: that text wins. An editor that
                         // has the file as it is keeps its undo history.
                         let open = this.unwritten_editor(&key, cx).or_else(|| {
@@ -721,6 +722,8 @@ impl FileExplorerView {
                         if !asked {
                             match before {
                                 Some(before) => before.focus(window, cx),
+                                // Escape closes a dialog only from inside it.
+                                None if this.chrome.dialog => this.focus.focus(window, cx),
                                 None => window.blur(cx),
                             }
                         }

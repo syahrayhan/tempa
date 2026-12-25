@@ -389,6 +389,29 @@ impl WorkingCopy {
         self._autosave = Task::ready(());
     }
 
+    /// Holds `text` of `file` from here on. The input stays the same one, so what has the
+    /// keyboard keeps it, its find field too.
+    pub fn take(
+        &mut self,
+        file: Document,
+        text: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.file = file;
+        self.disk = text.clone();
+        self.input
+            .update(cx, |input, cx| input.set_value(text, window, cx));
+        self.clean = self.input.read(cx).text().to_string();
+        self.dirty = false;
+        self.conflict = false;
+        self.seen = None;
+        self.changed_again = false;
+        self.error = None;
+        cx.emit(EditEvent::Changed);
+        cx.notify();
+    }
+
     /// Takes the text on disk and drops the user's own.
     fn reload(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let key = self.file.key.clone();
@@ -398,18 +421,8 @@ impl WorkingCopy {
             let _ = this.update_in(cx, |this, window, cx| {
                 match result {
                     Ok((file, text)) => {
-                        this.file = file;
-                        this.disk = text.clone();
-                        this.input
-                            .update(cx, |input, cx| input.set_value(text, window, cx));
-                        this.clean = this.input.read(cx).text().to_string();
-                        this.dirty = false;
-                        this.conflict = false;
-                        this.seen = None;
-                        this.changed_again = false;
-                        this.error = None;
+                        this.take(file, text, window, cx);
                         this.saved_to_disk();
-                        cx.emit(EditEvent::Changed);
                         cx.emit(EditEvent::Saved);
                     }
                     Err(e) => this.error = Some(e.into()),

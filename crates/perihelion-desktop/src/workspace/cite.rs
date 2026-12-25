@@ -439,6 +439,9 @@ mod tests {
             held.take_quotes_of(cite(comment));
         }
         assert_eq!(held.quote.unwrap().comment, "why?\nwhen?");
+        let mut shorter = cite("why?");
+        shorter.take_quotes_of(cite("why?\nwhen?"));
+        assert_eq!(shorter.quote.unwrap().comment, "why?\nwhen?");
     }
 
     #[test]

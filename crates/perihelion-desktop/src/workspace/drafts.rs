@@ -625,8 +625,8 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let next = self.spare_drafts.get(id)?.front()?;
-        let preview = next
-            .text
+        let text = cite::written_out(&next.text, &next.references);
+        let preview = text
             .lines()
             .find(|s| !s.trim().is_empty())
             .map(str::trim)

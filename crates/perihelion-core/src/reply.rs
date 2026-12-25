@@ -167,7 +167,11 @@ pub fn without_cut_citations(excerpt: &str) -> &str {
         .match_indices(CITATIONS_OPEN)
         .find(|(at, open)| {
             let rest = &excerpt[at + open.len()..];
-            (*at == 0 || excerpt[..*at].ends_with("\n\n"))
+            // One that ends within the user's words, as in a code fence, is theirs.
+            let ends = rest.split_once(CITATIONS_CLOSE);
+            let pasted = ends.is_some_and(|(_, after)| !after.starts_with("\n\n"));
+            !pasted
+                && (*at == 0 || excerpt[..*at].ends_with("\n\n"))
                 && [CITATIONS_PLAIN, CITATIONS_COMMENTED]
                     .iter()
                     .any(|line| rest.starts_with(line) || line.starts_with(rest))
@@ -252,6 +256,16 @@ mod tests {
             run_status: None,
             created_at,
         }
+    }
+
+    #[test]
+    fn a_cut_excerpt_loses_the_block_and_not_a_pasted_one() {
+        let block = format!("{CITATIONS_OPEN}{CITATIONS_PLAIN}\n[]");
+        assert_eq!(without_cut_citations(&format!("Why?\n\n{block}")), "Why?");
+        let pasted = format!("```\n\n{block}{CITATIONS_CLOSE}\n```\nWhy?");
+        assert_eq!(without_cut_citations(&pasted), pasted);
+        let behind = format!("Why?\n\n{block}{CITATIONS_CLOSE}\n\n<review_com");
+        assert_eq!(without_cut_citations(&behind), "Why?");
     }
 
     #[test]
