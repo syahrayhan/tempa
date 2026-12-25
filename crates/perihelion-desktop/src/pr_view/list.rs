@@ -686,8 +686,18 @@ mod tests {
                 labels: Vec::new(),
                 body: String::new(),
             }];
+            view.tracked.issues = vec![perihelion_engine::TrackerIssue {
+                kind: perihelion_engine::TrackerKind::Linear,
+                account: "a".into(),
+                key: "ENG-1".into(),
+                title: "Old".into(),
+                url: String::new(),
+                labels: Vec::new(),
+                state: "Todo".into(),
+                closed: false,
+            }];
             view.narrow_issues(cx, |view| view.issue_state = IssueState::Closed);
-            assert!(view.issues.is_empty());
+            assert!(view.issues.is_empty() && view.tracked.issues.is_empty());
         });
     }
 
