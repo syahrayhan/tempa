@@ -1,5 +1,5 @@
 //! The pull request list's filters, its saved views, and closing several at once: with Shift
-//! held each row offers "Close", and a press dragged across rows closes them all.
+//! held each row offers "Close", and a press dragged across rows closes them all, after asking.
 
 use std::ops::RangeInclusive;
 
@@ -37,14 +37,17 @@ const SORTS: [(&str, PrListSort); 3] = [
 
 /// Rows being dragged over to close them.
 struct Sweep {
-    from: usize,
-    to: usize,
+    /// The address of the row pressed.
+    anchor: String,
+    /// What closes on release, as number and address: the list may be read again meanwhile.
+    rows: Vec<(u64, String)>,
     _escape: Subscription,
 }
 
 /// The name being typed for a new view, or for the one at `rename`.
 struct Naming {
-    rename: Option<usize>,
+    /// The view's name: another window may change the list, so a place in it does not last.
+    rename: Option<String>,
 }
 
 pub(super) struct Views {
@@ -53,7 +56,7 @@ pub(super) struct Views {
     name: Entity<InputState>,
     saved: Vec<SavedPrView>,
     /// The saved view last picked, which "Update", "Rename" and "Delete" act on.
-    selected: Option<usize>,
+    selected: Option<String>,
     naming: Option<Naming>,
     /// Shift is held over the list, so rows offer "Close".
     pub(super) speed: bool,
@@ -89,27 +92,22 @@ impl Views {
         }
     }
 
-    /// Whether the row at `ix` is under the drag.
-    pub(super) fn swept(&self, ix: usize) -> bool {
+    /// Whether the row of the pull request at `url` is under the drag.
+    pub(super) fn swept(&self, url: &str) -> bool {
         self.sweep
             .as_ref()
-            .is_some_and(|sweep| span(sweep).contains(&ix))
+            .is_some_and(|sweep| sweep.rows.iter().any(|row| row.1 == url))
     }
 }
 
-fn span(sweep: &Sweep) -> RangeInclusive<usize> {
-    sweep.from.min(sweep.to)..=sweep.from.max(sweep.to)
-}
-
 /// Why `name` cannot name a view, where `rename` is the view that may keep its own.
-fn name_error(name: &str, saved: &[SavedPrView], rename: Option<usize>) -> Option<&'static str> {
+fn name_error(name: &str, saved: &[SavedPrView], rename: Option<&str>) -> Option<&'static str> {
     if name.is_empty() {
         return Some("Name the view.");
     }
     let taken = saved
         .iter()
-        .enumerate()
-        .any(|(ix, view)| Some(ix) != rename && view.name.eq_ignore_ascii_case(name));
+        .any(|view| Some(view.name.as_str()) != rename && view.name.eq_ignore_ascii_case(name));
     taken.then_some("Another view has this name.")
 }
 
@@ -144,12 +142,13 @@ impl PrView {
         if let Ok(settings) = self.engine.settings() {
             self.views.saved = settings.pull_request_views;
         }
-        if self
-            .views
+        let views = &mut self.views;
+        if views
             .selected
-            .is_some_and(|ix| ix >= self.views.saved.len())
+            .as_ref()
+            .is_some_and(|name| !views.saved.iter().any(|view| view.name == *name))
         {
-            self.views.selected = None;
+            views.selected = None;
         }
     }
 
@@ -178,18 +177,17 @@ impl PrView {
         self.load_list(cx);
     }
 
-    fn apply_view(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(view) = self.views.saved.get(ix) else {
+    fn apply_view(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(view) = self.views.saved.iter().find(|view| view.name == name) else {
             return;
         };
         let filter = view.filter.clone();
-        self.views.selected = Some(ix);
+        self.views.selected = Some(view.name.clone());
         self.set_filter(filter, window, cx);
     }
 
-    fn name_view(&mut self, rename: Option<usize>, window: &mut Window, cx: &mut Context<Self>) {
-        let name = rename.and_then(|ix| self.views.saved.get(ix));
-        let name = name.map(|view| view.name.clone()).unwrap_or_default();
+    fn name_view(&mut self, rename: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
+        let name = rename.clone().unwrap_or_default();
         self.views.name.update(cx, |input, cx| {
             input.set_value(name, window, cx);
             input.focus(window, cx);
@@ -199,25 +197,31 @@ impl PrView {
     }
 
     fn save_name(&mut self, cx: &mut Context<Self>) {
-        let Some(Naming { rename }) = self.views.naming else {
+        let Some(Naming { rename }) = &self.views.naming else {
             return;
         };
+        let rename = rename.clone();
         let name = self.views.name.read(cx).value().trim().to_string();
-        if let Some(error) = name_error(&name, &self.views.saved, rename) {
+        if let Some(error) = name_error(&name, &self.views.saved, rename.as_deref()) {
             self.views.notice = Some(error.into());
             cx.notify();
             return;
         }
         let filter = self.views.filter.clone();
+        let new = name.clone();
         self.save_views(
-            |saved| match rename.and_then(|ix| saved.get_mut(ix)) {
-                Some(view) => view.name = name,
-                None => saved.push(SavedPrView { name, filter }),
+            |saved| match saved
+                .iter_mut()
+                .find(|view| Some(&view.name) == rename.as_ref())
+            {
+                Some(view) => view.name = new,
+                // Removed meanwhile, it is saved again.
+                None => saved.push(SavedPrView { name: new, filter }),
             },
             cx,
         );
         if self.views.notice.is_none() {
-            self.views.selected = rename.or(self.views.saved.len().checked_sub(1));
+            self.views.selected = Some(name);
             self.views.naming = None;
         }
     }
@@ -226,14 +230,15 @@ impl PrView {
         let views = &self.views;
         let selected = views
             .selected
-            .and_then(|ix| Some((ix, views.saved.get(ix)?)));
-        let modified = selected.is_some_and(|(_, view)| view.filter != views.filter);
+            .as_ref()
+            .and_then(|name| views.saved.iter().find(|view| view.name == *name));
+        let modified = selected.is_some_and(|view| view.filter != views.filter);
         let label = match selected {
-            Some((_, view)) if modified => format!("{} *", view.name),
-            Some((_, view)) => view.name.clone(),
+            Some(view) if modified => format!("{} *", view.name),
+            Some(view) => view.name.clone(),
             None => "Views".to_string(),
         };
-        let selected = selected.map(|(ix, _)| ix);
+        let selected = selected.map(|view| view.name.clone());
         let sort = views.filter.sort;
         let sort_label = SORTS
             .iter()
@@ -292,20 +297,20 @@ impl PrView {
                             .label(label)
                             .accessibility_label("Saved pull request views")
                             .dropdown_menu(move |menu, _, _| {
-                                let menu =
-                                    names.iter().enumerate().fold(menu, |menu, (ix, name)| {
-                                        let owner = owner.clone();
-                                        let checked = selected == Some(ix) && !modified;
-                                        menu.item(
-                                            PopupMenuItem::new(name.clone())
-                                                .checked(checked)
-                                                .on_click(move |_, window, cx| {
-                                                    let _ = owner.update(cx, |this, cx| {
-                                                        this.apply_view(ix, window, cx)
-                                                    });
-                                                }),
-                                        )
-                                    });
+                                let menu = names.iter().fold(menu, |menu, name| {
+                                    let owner = owner.clone();
+                                    let checked = selected.as_ref() == Some(name) && !modified;
+                                    let named = name.clone();
+                                    menu.item(
+                                        PopupMenuItem::new(name.clone()).checked(checked).on_click(
+                                            move |_, window, cx| {
+                                                let _ = owner.update(cx, |this, cx| {
+                                                    this.apply_view(&named, window, cx)
+                                                });
+                                            },
+                                        ),
+                                    )
+                                });
                                 let save = owner.clone();
                                 let menu = menu.when(!names.is_empty(), |menu| menu.separator());
                                 let menu = menu.item(
@@ -317,9 +322,12 @@ impl PrView {
                                         },
                                     ),
                                 );
-                                let Some(ix) = selected else { return menu };
+                                let Some(name) = selected.clone() else {
+                                    return menu;
+                                };
                                 let (update, rename, delete) =
                                     (owner.clone(), owner.clone(), owner.clone());
+                                let (updated, renamed) = (name.clone(), name.clone());
                                 menu.when(modified, |menu| {
                                     menu.item(PopupMenuItem::new("Update saved view").on_click(
                                         move |_, _, cx| {
@@ -327,7 +335,10 @@ impl PrView {
                                                 let filter = this.views.filter.clone();
                                                 this.save_views(
                                                     |saved| {
-                                                        if let Some(view) = saved.get_mut(ix) {
+                                                        if let Some(view) = saved
+                                                            .iter_mut()
+                                                            .find(|view| view.name == updated)
+                                                        {
                                                             view.filter = filter;
                                                         }
                                                     },
@@ -340,7 +351,7 @@ impl PrView {
                                 .item(PopupMenuItem::new("Rename view\u{2026}").on_click(
                                     move |_, window, cx| {
                                         let _ = rename.update(cx, |this, cx| {
-                                            this.name_view(Some(ix), window, cx)
+                                            this.name_view(Some(renamed.clone()), window, cx)
                                         });
                                     },
                                 ))
@@ -349,11 +360,7 @@ impl PrView {
                                         let _ = delete.update(cx, |this, cx| {
                                             this.views.selected = None;
                                             this.save_views(
-                                                |saved| {
-                                                    if ix < saved.len() {
-                                                        saved.remove(ix);
-                                                    }
-                                                },
+                                                |saved| saved.retain(|view| view.name != name),
                                                 cx,
                                             );
                                         });
@@ -406,14 +413,16 @@ impl PrView {
         &self,
         ix: usize,
         number: u64,
+        url: String,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let pressed = (number, url.clone());
         div()
             .flex_none()
             .pr_2()
             .on_mouse_down(
                 gpui_kit::MouseButton::Left,
-                cx.listener(move |this, _, _, cx| this.start_sweep(ix, cx)),
+                cx.listener(move |this, _, _, cx| this.start_sweep(pressed.clone(), cx)),
             )
             .child(
                 Button::new(("pr-close", ix))
@@ -422,19 +431,19 @@ impl PrView {
                     .xsmall()
                     .label("Close")
                     .accessibility_label(format!("Close #{number}"))
-                    .tooltip("Close immediately, or drag across rows to close several")
+                    .tooltip("Close, or drag across rows to close several")
                     .disabled(self.views.closing)
                     // A pointer press is the drag's; this is the keyboard.
-                    .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
+                    .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
                         if matches!(event, ClickEvent::Keyboard(_)) {
-                            this.close_rows(ix..=ix, cx);
+                            this.ask_to_close(vec![(number, url.clone())], window, cx);
                         }
                     })),
             )
             .into_any_element()
     }
 
-    fn start_sweep(&mut self, ix: usize, cx: &mut Context<Self>) {
+    fn start_sweep(&mut self, pressed: (u64, String), cx: &mut Context<Self>) {
         if self.views.closing {
             return;
         }
@@ -449,25 +458,32 @@ impl PrView {
             }
         });
         self.views.sweep = Some(Sweep {
-            from: ix,
-            to: ix,
+            anchor: pressed.1.clone(),
+            rows: vec![pressed],
             _escape: escape,
         });
         cx.notify();
     }
 
+    /// The pointer is on the row at `ix` of the list as it is drawn now.
     pub(super) fn drag_sweep(&mut self, ix: usize, cx: &mut Context<Self>) {
+        let Some(sweep) = self.views.sweep.as_ref() else {
+            return;
+        };
+        let anchor = self.prs.iter().position(|pr| pr.url == sweep.anchor);
+        let Some(anchor) = anchor else { return };
+        let rows = self.open_rows(anchor.min(ix)..=anchor.max(ix));
         if let Some(sweep) = self.views.sweep.as_mut()
-            && sweep.to != ix
+            && sweep.rows != rows
         {
-            sweep.to = ix;
+            sweep.rows = rows;
             cx.notify();
         }
     }
 
-    pub(super) fn finish_sweep(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn finish_sweep(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(sweep) = self.views.sweep.take() {
-            self.close_rows(span(&sweep), cx);
+            self.ask_to_close(sweep.rows, window, cx);
             cx.notify();
         }
     }
@@ -482,9 +498,40 @@ impl PrView {
             .collect()
     }
 
-    fn close_rows(&mut self, rows: RangeInclusive<usize>, cx: &mut Context<Self>) {
-        let targets = self.open_rows(rows);
+    /// Asks once, naming the numbers, before anything is closed.
+    fn ask_to_close(
+        &mut self,
+        targets: Vec<(u64, String)>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if targets.is_empty() || self.views.closing {
+            return;
+        }
+        let owner = cx.entity().downgrade();
+        let numbers: Vec<String> = targets.iter().map(|(n, _)| format!("#{n}")).collect();
+        let title = if targets.len() == 1 {
+            "Close this pull request?"
+        } else {
+            "Close these pull requests?"
+        };
+        let description = format!("{} will be closed without merging.", numbers.join(", "));
+        crate::motion::alert(window, cx, move |alert, _, _| {
+            let (owner, targets) = (owner.clone(), targets.clone());
+            alert
+                .title(title)
+                .description(description.clone())
+                .confirm()
+                .ok_text("Close")
+                .on_ok(move |_, _, cx| {
+                    let _ = owner.update(cx, |this, cx| this.close_prs(targets.clone(), cx));
+                    true
+                })
+        });
+    }
+
+    fn close_prs(&mut self, targets: Vec<(u64, String)>, cx: &mut Context<Self>) {
+        if self.views.closing {
             return;
         }
         self.views.closing = true;
@@ -524,6 +571,7 @@ mod tests {
     use super::super::tests::{info, open};
     use super::*;
     use gpui_kit::TestAppContext;
+    use gpui_kit::component::WindowExt as _;
 
     #[test]
     fn a_view_needs_a_name_of_its_own() {
@@ -533,7 +581,7 @@ mod tests {
         }];
         assert_eq!(name_error("", &saved, None), Some("Name the view."));
         assert!(name_error("mine", &saved, None).is_some());
-        assert_eq!(name_error("Mine", &saved, Some(0)), None);
+        assert_eq!(name_error("Mine", &saved, Some("Mine")), None);
         assert_eq!(name_error("Theirs", &saved, None), None);
     }
 
@@ -548,9 +596,9 @@ mod tests {
                     .name
                     .update(cx, |input, cx| input.set_value("Mine", window, cx));
                 view.save_name(cx);
-                assert_eq!(view.views.selected, Some(0));
+                assert_eq!(view.views.selected.as_deref(), Some("Mine"));
                 view.set_filter(PrListFilter::default(), window, cx);
-                view.apply_view(0, window, cx);
+                view.apply_view("Mine", window, cx);
                 assert_eq!(view.views.filter.query, "sync");
                 assert_eq!(view.engine.settings().unwrap().pull_request_views.len(), 1);
             });
@@ -566,9 +614,10 @@ mod tests {
             let mut merged = info(2, "b");
             merged.state = "MERGED".into();
             view.prs = vec![info(1, "a"), merged, info(3, "c")];
-            view.start_sweep(2, cx);
+            view.start_sweep((3, info(3, "c").url), cx);
             view.drag_sweep(0, cx);
-            assert!(view.views.swept(1));
+            assert!(view.views.swept(&info(1, "a").url));
+            assert!(!view.views.swept(&info(2, "b").url));
             let numbers: Vec<u64> = view.open_rows(0..=2).iter().map(|row| row.0).collect();
             assert_eq!(numbers, [1, 3]);
         });
@@ -577,6 +626,63 @@ mod tests {
             window.dispatch_keystroke(escape, app);
         })
         .unwrap();
-        view.update(cx, |view, _| assert!(!view.views.swept(1)));
+        view.update(cx, |view, _| {
+            assert!(!view.views.swept(&info(1, "a").url));
+        });
+    }
+
+    #[gpui_kit::test]
+    fn a_reload_during_a_press_changes_nothing_that_was_pressed(cx: &mut TestAppContext) {
+        let (view, window, _data) = open(cx);
+        cx.run_until_parked();
+        cx.update_window(window.into(), |_, window, app| {
+            view.update(app, |view, cx| {
+                view.prs = vec![info(1, "a"), info(3, "c")];
+                view.start_sweep((3, info(3, "c").url), cx);
+                view.prs = vec![info(9, "d"), info(1, "a"), info(3, "c")];
+                let pressed = view.views.sweep.as_ref().unwrap().rows.clone();
+                assert_eq!(pressed, [(3, info(3, "c").url)]);
+                view.finish_sweep(window, cx);
+                // Asked first; nothing is closed yet.
+                assert!(!view.views.closing);
+            });
+            assert!(window.has_active_dialog(app));
+        })
+        .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn a_saved_view_is_changed_by_its_name_not_its_place(cx: &mut TestAppContext) {
+        let (view, window, _data) = open(cx);
+        cx.update_window(window.into(), |_, window, app| {
+            view.update(app, |view, cx| {
+                let named = |name: &str| SavedPrView {
+                    name: name.into(),
+                    ..SavedPrView::default()
+                };
+                view.save_views(|saved| saved.extend(["a", "b", "c"].map(named)), cx);
+                view.name_view(Some("b".into()), window, cx);
+                view.views
+                    .name
+                    .update(cx, |input, cx| input.set_value("mine", window, cx));
+                // Another window removes the first one meanwhile.
+                view.engine
+                    .update_settings(|settings| {
+                        settings.pull_request_views.remove(0);
+                    })
+                    .unwrap();
+                view.save_name(cx);
+                let names: Vec<String> = view
+                    .engine
+                    .settings()
+                    .unwrap()
+                    .pull_request_views
+                    .into_iter()
+                    .map(|view| view.name)
+                    .collect();
+                assert_eq!(names, ["mine", "c"]);
+            });
+        })
+        .unwrap();
     }
 }

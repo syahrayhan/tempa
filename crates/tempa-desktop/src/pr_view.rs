@@ -241,7 +241,8 @@ pub struct PrView {
     /// The issue shown beside the list.
     issue: Option<issue::Pane>,
     /// A comment was posted, so its box is cleared at the next draw.
-    posted_comment: bool,
+    /// Issues left with something typed in them, by number.
+    parked_issues: HashMap<u64, issue::Pane>,
     _issue_search: Subscription,
 
     /// The list's filter, saved views and closing several.
@@ -439,7 +440,7 @@ impl PrView {
             issue_state: IssueState::Open,
             issue_search,
             issue: None,
-            posted_comment: false,
+            parked_issues: HashMap::new(),
             _issue_search,
             views: views::Views::new(window, cx),
             checking_out: None,
@@ -510,6 +511,10 @@ impl PrView {
         cx.notify();
     }
 
+    fn issue_panes(&self) -> impl Iterator<Item = &issue::Pane> {
+        self.issue.iter().chain(self.parked_issues.values())
+    }
+
     /// Whether dropping this view would lose something the user typed or a step it runs.
     pub(crate) fn holds_state(&self, cx: &App) -> bool {
         self.creating
@@ -530,9 +535,7 @@ impl PrView {
                 .any(|input| !input.read(cx).value().is_empty())
             || !self.title_input.read(cx).value().is_empty()
             || !self.body_input.read(cx).value().is_empty()
-            || self.issue.as_ref().is_some_and(|pane| {
-                !pane.comment.read(cx).value().is_empty() || pane.editing.is_some()
-            })
+            || self.issue_panes().any(|pane| pane.holds_state(cx))
     }
 
     /// Whether something the user typed would be lost with the window. Saved drafts stay.
@@ -548,15 +551,7 @@ impl PrView {
                 .values()
                 .any(|(shared, _)| shared.read(cx).has_unsaved_text())
             || typed(&self.body_input)
-            || self.issue.as_ref().is_some_and(|pane| {
-                typed(&pane.comment)
-                    || pane.editing.as_ref().is_some_and(|(title, body)| {
-                        pane.detail.as_ref().is_some_and(|detail| {
-                            *title.read(cx).value() != detail.info.title
-                                || *body.read(cx).value() != detail.info.body
-                        })
-                    })
-            })
+            || self.issue_panes().any(|pane| pane.has_unsaved_text(cx))
             || !self.title_input.read(cx).value().trim().is_empty()
             || self
                 .editors

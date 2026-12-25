@@ -470,10 +470,11 @@ impl PrView {
         let rows = self.prs.iter().enumerate().map(|(ix, pr)| {
             let number = pr.number;
             let open = pr.state == "OPEN";
-            let close = (open && (self.views.speed || self.views.swept(ix)))
-                .then(|| self.close_button(ix, number, cx));
+            let swept = self.views.swept(&pr.url);
+            let close = (open && (self.views.speed || swept))
+                .then(|| self.close_button(ix, number, pr.url.clone(), cx));
             let item = ListItem::new(SharedString::from(format!("pr-row:{number}")))
-                .selected(shown == Some(number) || self.views.swept(ix))
+                .selected(shown == Some(number) || swept)
                 .px_3p5()
                 .py_2p5()
                 .w_full()
@@ -564,11 +565,11 @@ impl PrView {
             }))
             .on_mouse_up(
                 MouseButton::Left,
-                cx.listener(|this, _, _, cx| this.finish_sweep(cx)),
+                cx.listener(|this, _, window, cx| this.finish_sweep(window, cx)),
             )
             .on_mouse_up_out(
                 MouseButton::Left,
-                cx.listener(|this, _, _, cx| this.finish_sweep(cx)),
+                cx.listener(|this, _, window, cx| this.finish_sweep(window, cx)),
             )
             .children(rows)
             .into_any_element()

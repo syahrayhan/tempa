@@ -9,7 +9,7 @@ use gpui_kit::component::{
     v_flex,
 };
 use gpui_kit::{
-    AnyElement, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement,
+    AnyElement, App, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement,
     ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _, Task, Window,
     div, prelude::FluentBuilder as _,
 };
@@ -27,7 +27,28 @@ pub(super) struct Pane {
     /// The title and body boxes while the issue is edited.
     pub(super) editing: Option<(Entity<InputState>, Entity<TextareaState>)>,
     busy: bool,
+    /// The comment in the box was posted; it is emptied when next drawn.
+    posted: bool,
     _task: Task<()>,
+}
+
+impl Pane {
+    /// Whether dropping the pane would lose something typed or a step it runs.
+    pub(super) fn holds_state(&self, cx: &App) -> bool {
+        let typed = !self.posted && !self.comment.read(cx).value().is_empty();
+        typed || self.editing.is_some() || self.busy
+    }
+
+    pub(super) fn has_unsaved_text(&self, cx: &App) -> bool {
+        let typed = !self.posted && !self.comment.read(cx).value().trim().is_empty();
+        typed
+            || self.editing.as_ref().is_some_and(|(title, body)| {
+                self.detail.as_ref().is_some_and(|detail| {
+                    *title.read(cx).value() != detail.info.title
+                        || *body.read(cx).value() != detail.info.body
+                })
+            })
+    }
 }
 
 impl PrView {
@@ -44,6 +65,16 @@ impl PrView {
         {
             return cx.notify();
         }
+        // What was typed stays with its issue, as on a pull request.
+        if let Some(pane) = self.issue.take()
+            && pane.holds_state(cx)
+        {
+            self.parked_issues.insert(pane.number, pane);
+        }
+        if let Some(pane) = self.parked_issues.remove(&number) {
+            self.issue = Some(pane);
+            return self.change_issue(None, cx);
+        }
         let comment = cx.new(|cx| {
             TextareaState::new(window, cx)
                 .auto_grow(2, 8)
@@ -56,6 +87,7 @@ impl PrView {
             comment,
             editing: None,
             busy: false,
+            posted: false,
             _task: Task::ready(()),
         });
         self.change_issue(None, cx);
@@ -66,7 +98,7 @@ impl PrView {
         let dir = self.worktree.clone();
         let Some(pane) = &mut self.issue else { return };
         if pane.busy {
-            return;
+            return cx.notify();
         }
         pane.busy = true;
         pane.error = None;
@@ -89,7 +121,8 @@ impl PrView {
             let _ = this.update(cx, move |this, cx| {
                 let done = changed.is_ok() && action.is_some();
                 // Another issue may be shown by now.
-                let Some(pane) = this.issue.as_mut().filter(|pane| pane.number == number) else {
+                let shown = this.issue.as_mut().filter(|pane| pane.number == number);
+                let Some(pane) = shown.or_else(|| this.parked_issues.get_mut(&number)) else {
                     return;
                 };
                 pane.busy = false;
@@ -106,7 +139,7 @@ impl PrView {
                         pane.editing = None;
                     }
                     if matches!(action, Some(IssueAction::Comment(_))) {
-                        this.posted_comment = true;
+                        pane.posted = true;
                     }
                     // The list may show the old title or state.
                     this.load_issues(cx);
@@ -123,8 +156,8 @@ impl PrView {
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         // Clearing the box needs the window, which the answer does not have.
-        if std::mem::take(&mut self.posted_comment)
-            && let Some(pane) = &self.issue
+        if let Some(pane) = &mut self.issue
+            && std::mem::take(&mut pane.posted)
         {
             pane.comment
                 .update(cx, |state, cx| state.set_value("", window, cx));
@@ -316,5 +349,29 @@ impl PrView {
                 })
                 .into_any_element(),
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::tests::open;
+    use gpui_kit::{AppContext as _, TestAppContext};
+
+    #[gpui_kit::test]
+    fn what_was_typed_stays_with_its_issue(cx: &mut TestAppContext) {
+        let (view, window, _data) = open(cx);
+        cx.update_window(window.into(), |_, window, app| {
+            view.update(app, |view, cx| {
+                view.show_issue(1, window, cx);
+                let comment = view.issue.as_ref().unwrap().comment.clone();
+                comment.update(cx, |state, cx| state.set_value("half", window, cx));
+                view.show_issue(2, window, cx);
+                assert!(view.holds_state(cx) && view.has_unsaved_text(cx));
+                view.show_issue(1, window, cx);
+                let comment = &view.issue.as_ref().unwrap().comment;
+                assert_eq!(*comment.read(cx).value(), *"half");
+            });
+        })
+        .unwrap();
     }
 }
