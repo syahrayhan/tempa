@@ -1019,6 +1019,8 @@ fn reserved_reason(chord: &str, cx: &App) -> Option<String> {
         .bindings()
         .find(|binding| {
             !owned(binding)
+                // The window's zoom sits at the root: a key the user chose wins over it.
+                && !binding.action().name().starts_with("perihelion_zoom::")
                 && binding
                     .match_keystrokes(std::slice::from_ref(&key))
                     .is_some()
@@ -1313,6 +1315,32 @@ mod tests {
             .iter()
             .find(|item| item.action.name() == name)
             .map(|item| item.id)
+    }
+
+    #[cfg(target_os = "macos")]
+    #[gpui_kit::test]
+    fn a_key_the_user_chose_wins_over_the_zooms(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let engine = perihelion_engine::Engine::in_memory(dir.path()).unwrap();
+        cx.update(|app| {
+            gpui_kit::init(app);
+            crate::zoom::install(&engine, app);
+            let overrides: Overrides = [
+                ("chat.new", "mod-0"),
+                ("diff.toggle", "mod-="),
+                ("chat.find", "mod--"),
+            ]
+            .map(|(id, chord)| (id.to_owned(), Some(chord.to_owned())))
+            .into();
+            let keys = effective(&overrides, app);
+            install(&overrides, app);
+            for (id, chord) in &overrides {
+                assert_eq!(keys[id.as_str()], chord.as_deref(), "{id}");
+                let chord = chord.as_deref().unwrap();
+                let contexts = ["Root", KEY_CONTEXT];
+                assert_eq!(resolved(chord, &contexts, app), Some(id.as_str()), "{id}");
+            }
+        });
     }
 
     #[gpui_kit::test]

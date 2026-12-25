@@ -5,18 +5,25 @@ use gpui_kit::{AnyWindowHandle, Global, WeakEntity};
 
 use super::*;
 
-/// The window pages go to, and the pages that arrived before there was one.
+/// The window pages go to, and the page that arrived before there was one.
 #[derive(Default)]
 struct OpenedPages {
-    pending: Vec<String>,
+    /// One: the browser shows one page, so a later one takes an earlier one's place.
+    pending: Option<String>,
+    /// A window is on its way, so no page asks for another.
+    opening: bool,
     window: Option<(AnyWindowHandle, WeakEntity<Workspace>)>,
 }
 
 impl Global for OpenedPages {}
 
-/// The address to show for what the system asked the app to open: a web page on this machine,
-/// never anything of another kind or scheme.
-pub fn opened_page(url: &str) -> Option<String> {
+/// The address to show for what the system asked the app to open: the last web page on this
+/// machine among `urls`, never anything of another kind or scheme. One drop opens one page.
+pub fn opened_page(urls: &[String]) -> Option<String> {
+    urls.iter().rev().find_map(|url| local_page(url))
+}
+
+fn local_page(url: &str) -> Option<String> {
     let path = url::Url::parse(url)
         .ok()
         .filter(|url| url.scheme() == "file")?
@@ -29,21 +36,33 @@ pub fn opened_page(url: &str) -> Option<String> {
     url::Url::from_file_path(path).ok().map(String::from)
 }
 
-/// Shows the page in the app's window, or keeps it until there is one.
-pub fn show_opened_page(page: String, cx: &mut App) {
-    cx.default_global::<OpenedPages>().pending.push(page);
+/// Called when the app starts to open its window.
+pub fn opening_window(cx: &mut App) {
+    cx.default_global::<OpenedPages>().opening = true;
+}
+
+/// Shows the page in the app's window, or keeps it until there is one. True when there is
+/// none, neither here nor on its way: the caller opens one.
+pub fn show_opened_page(page: String, cx: &mut App) -> bool {
+    let none = cx.windows().is_empty();
+    let state = cx.default_global::<OpenedPages>();
+    state.pending = Some(page);
+    let wanted = none && !state.opening;
     flush(cx);
+    wanted
 }
 
 /// `view`'s window takes the pages from now on.
 pub fn take_opened_pages(window: AnyWindowHandle, view: &Entity<Workspace>, cx: &mut App) {
-    cx.default_global::<OpenedPages>().window = Some((window, view.downgrade()));
+    let state = cx.default_global::<OpenedPages>();
+    state.opening = false;
+    state.window = Some((window, view.downgrade()));
     flush(cx);
 }
 
 fn flush(cx: &mut App) {
     let state = cx.default_global::<OpenedPages>();
-    if state.pending.is_empty() {
+    if state.pending.is_none() {
         return;
     }
     let Some((window, view)) = state.window.clone() else {
@@ -52,14 +71,12 @@ fn flush(cx: &mut App) {
     let Some(view) = view.upgrade() else {
         return;
     };
-    // A window that is closing keeps the pages for the next one.
+    // A window that is closing keeps the page for the next one.
     let _ = window.update(cx, |_, window, cx| {
-        let pages = std::mem::take(&mut cx.default_global::<OpenedPages>().pending);
-        view.update(cx, |view, cx| {
-            for page in pages {
-                view.show_page(page, window, cx);
-            }
-        });
+        let Some(page) = cx.default_global::<OpenedPages>().pending.take() else {
+            return;
+        };
+        view.update(cx, |view, cx| view.show_page(page, window, cx));
         window.activate_window();
         cx.activate(true);
     });
@@ -95,10 +112,10 @@ mod tests {
         };
         for name in ["a.html", "B.HTM", "c d.xhtml"] {
             let page = url(name);
-            assert_eq!(opened_page(&page), Some(page.clone()), "{name}");
+            assert_eq!(local_page(&page), Some(page.clone()), "{name}");
         }
         for name in ["run.command", "notes.txt", "html", "a.html.app"] {
-            assert_eq!(opened_page(&url(name)), None, "{name}");
+            assert_eq!(local_page(&url(name)), None, "{name}");
         }
         let page = url("a.html");
         for other in [
@@ -110,7 +127,33 @@ mod tests {
             "javascript:alert(1)".to_owned(),
             "perihelion://a.html".to_owned(),
         ] {
-            assert_eq!(opened_page(&other), None, "{other}");
+            assert_eq!(local_page(&other), None, "{other}");
         }
+    }
+
+    #[test]
+    fn one_drop_opens_one_page() {
+        let folder = tempfile::tempdir().unwrap();
+        let urls: Vec<String> = ["a.html", "b.html", "c.txt"]
+            .iter()
+            .map(|name| {
+                let path = folder.path().join(name);
+                std::fs::write(&path, "<p>hi</p>").unwrap();
+                url::Url::from_file_path(path).unwrap().to_string()
+            })
+            .collect();
+        assert_eq!(opened_page(&urls), Some(urls[1].clone()));
+    }
+
+    #[gpui_kit::test]
+    fn pages_arriving_without_a_window_ask_for_one(cx: &mut gpui_kit::TestAppContext) {
+        cx.update(|cx| {
+            assert!(show_opened_page("file:///a.html".into(), cx));
+            opening_window(cx);
+            assert!(!show_opened_page("file:///b.html".into(), cx));
+            assert!(!show_opened_page("file:///c.html".into(), cx));
+            let pending = &cx.global::<OpenedPages>().pending;
+            assert_eq!(pending.as_deref(), Some("file:///c.html"));
+        });
     }
 }

@@ -871,6 +871,7 @@ impl Workspace {
             open.thread.status = ThreadStatus::Running;
             open.keep_reader_in_turn(&self.transcript_scroll);
         }
+        self.right.note(&plan.thread_id);
         self.reload_projects();
         match gate {
             PromptGate::Tell(said) if started => self.notice = Some(said.into()),

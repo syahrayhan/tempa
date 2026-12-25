@@ -120,9 +120,16 @@ pub(super) struct Tabs {
     /// The file of each [`Surface::File`] tab.
     pub(super) files: HashMap<u32, file_tabs::FileTab>,
     pub(super) next_file: u32,
+    /// What was on show when the chat was opened or its turn began.
+    seen: (bool, Option<Surface>),
 }
 
 impl Tabs {
+    /// Whether another tab is on show, or the panel was opened or closed, since [`Self::seen`].
+    pub(super) fn moved(&self) -> bool {
+        self.seen != (self.open, self.active)
+    }
+
     /// Brings `surface` forward, adding its tab, and says which tab that is.
     fn show(&mut self, surface: Surface) -> Surface {
         let surface = match surface {
@@ -206,6 +213,15 @@ pub(super) struct RightPanel {
     tab_focus: HashMap<Surface, FocusHandle>,
     /// A dialog is open, as of the last frame.
     dialog: bool,
+}
+
+impl RightPanel {
+    /// Takes the panel of `thread` as it is, to tell later whether the user changed it.
+    pub(super) fn note(&mut self, thread: &ThreadId) {
+        if let Some(tabs) = self.tabs.get_mut(thread) {
+            tabs.seen = (tabs.open, tabs.active);
+        }
+    }
 }
 
 impl RightPanel {
@@ -1474,6 +1490,7 @@ mod tests {
             maximized: true,
             files: HashMap::new(),
             next_file: 0,
+            seen: Default::default(),
         }
     }
 

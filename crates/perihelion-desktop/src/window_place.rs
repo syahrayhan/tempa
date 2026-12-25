@@ -1,10 +1,12 @@
 //! The window comes back where it was: kept as it moves, and restored only if it still lies
 //! wholly on its screen, so that it is never out of sight.
 
-use std::{cell::RefCell, rc::Rc, time::Duration};
+use std::{cell::RefCell, rc::Rc};
 
 use gpui_kit::{App, Bounds, Context, DisplayId, Task, Window, WindowBounds, point, px, size};
 use perihelion_engine::{Engine, SavedWindow};
+
+use crate::later::Later;
 
 /// The window's smallest size.
 pub const SMALLEST: (f32, f32) = (820., 520.);
@@ -71,63 +73,59 @@ fn place(window: &Window, cx: &App, last: Option<&SavedWindow>) -> Option<SavedW
 
 #[derive(Default)]
 struct Kept {
-    place: Option<SavedWindow>,
-    unsaved: bool,
-    save: Option<Task<()>>,
-}
-
-fn flush(engine: &Engine, kept: &RefCell<Kept>) {
-    let mut kept = kept.borrow_mut();
-    if std::mem::take(&mut kept.unsaved)
-        && let Some(place) = &kept.place
-        && let Err(error) = engine.save_window(place)
-    {
-        log::warn!("saving the window's place failed: {error}");
-    }
+    /// The last place a window that was neither maximised nor full screen came to rest. The
+    /// steps of the animation into either are no such place.
+    normal: Option<SavedWindow>,
+    settle: Option<Task<()>>,
 }
 
 /// Saves the window's place shortly after it changes, and when it closes or the app quits.
 pub fn keep<V: 'static>(engine: Engine, window: &mut Window, cx: &mut Context<V>) {
+    let saved = engine.saved_window();
     let kept = Rc::new(RefCell::new(Kept {
-        place: engine.saved_window(),
-        ..Kept::default()
+        normal: place(window, cx, saved.as_ref()).or(saved),
+        settle: None,
     }));
+    let later = Later::new(move |place: SavedWindow| {
+        if let Err(error) = engine.save_window(&place) {
+            log::warn!("saving the window's place failed: {error}");
+        }
+    });
     cx.observe_window_bounds(window, {
-        let (engine, kept) = (engine.clone(), kept.clone());
+        let later = later.clone();
         move |_, window, cx| {
-            let last = kept.borrow().place.clone();
-            let Some(place) = place(window, cx, last.as_ref()) else {
+            let normal = kept.borrow().normal.clone();
+            let Some(place) = place(window, cx, normal.as_ref()) else {
                 return;
             };
-            let (engine, later) = (engine.clone(), kept.clone());
-            let save = cx.spawn(async move |_, cx| {
-                cx.background_executor()
-                    .timer(Duration::from_millis(500))
-                    .await;
-                flush(&engine, &later);
+            let write = later.set(place.clone(), cx);
+            let settled = kept.clone();
+            let settle = cx.spawn(async move |_, _| {
+                write.await;
+                if !place.maximized && !place.fullscreen {
+                    settled.borrow_mut().normal = Some(place);
+                }
             });
-            let mut kept = kept.borrow_mut();
-            kept.place = Some(place);
-            kept.unsaved = true;
-            kept.save = Some(save);
+            kept.borrow_mut().settle = Some(settle);
         }
     })
     .detach();
     cx.on_app_quit({
-        let (engine, kept) = (engine.clone(), kept.clone());
+        let later = later.clone();
         move |_, _| {
-            flush(&engine, &kept);
+            later.flush();
             std::future::ready(())
         }
     })
     .detach();
-    cx.on_release(move |_, _| flush(&engine, &kept)).detach();
+    cx.on_release(move |_, _| later.flush()).detach();
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gpui_kit::TestAppContext;
+    use gpui_kit::{AppContext as _, TestAppContext};
+    use std::time::Duration;
 
     fn saved(display: String) -> SavedWindow {
         SavedWindow {
@@ -184,33 +182,63 @@ mod tests {
         centred(open(cx));
     }
 
+    struct Blank;
+    impl gpui_kit::Render for Blank {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl gpui_kit::IntoElement {
+            gpui_kit::Empty
+        }
+    }
+
+    fn kept_window(cx: &mut TestAppContext, engine: &Engine) -> gpui_kit::AnyWindowHandle {
+        let engine = engine.clone();
+        let window = cx.add_window(move |window, cx| {
+            keep(engine, window, cx);
+            Blank
+        });
+        window.into()
+    }
+
     #[gpui_kit::test]
     fn a_moved_window_is_saved_shortly_after(cx: &mut TestAppContext) {
         let folder = tempfile::tempdir().unwrap();
         let engine = Engine::in_memory(folder.path()).unwrap();
-        struct Blank;
-        impl gpui_kit::Render for Blank {
-            fn render(
-                &mut self,
-                _: &mut Window,
-                _: &mut Context<Self>,
-            ) -> impl gpui_kit::IntoElement {
-                gpui_kit::Empty
-            }
-        }
-        let window = cx.add_window({
-            let engine = engine.clone();
-            move |window, cx| {
-                keep(engine, window, cx);
-                Blank
-            }
-        });
-        cx.simulate_window_resize(window.into(), size(px(930.), px(610.)));
+        let window = kept_window(cx, &engine);
+        cx.simulate_window_resize(window, size(px(930.), px(610.)));
         cx.run_until_parked();
         assert_eq!(engine.saved_window(), None, "not on every step of a drag");
         cx.executor().advance_clock(Duration::from_millis(600));
         cx.run_until_parked();
         let kept = engine.saved_window().unwrap();
         assert_eq!((kept.width, kept.height), (930., 610.));
+    }
+
+    #[gpui_kit::test]
+    fn the_way_into_full_screen_is_not_the_size_to_go_back_to(cx: &mut TestAppContext) {
+        let folder = tempfile::tempdir().unwrap();
+        let engine = Engine::in_memory(folder.path()).unwrap();
+        let window = kept_window(cx, &engine);
+        let resize = |cx: &mut TestAppContext, width: f32, wait: u64| {
+            cx.simulate_window_resize(window, size(px(width), px(610.)));
+            cx.executor().advance_clock(Duration::from_millis(wait));
+            cx.run_until_parked();
+        };
+        let kept = |engine: &Engine| {
+            let kept = engine.saved_window().unwrap();
+            (kept.width, kept.fullscreen)
+        };
+        resize(cx, 930., 600);
+        for width in [1000., 1300., 1600.] {
+            resize(cx, width, 16);
+        }
+        cx.update_window(window, |_, window, _| window.toggle_fullscreen())
+            .unwrap();
+        resize(cx, 1800., 600);
+        assert_eq!(kept(&engine), (930., true));
+        // And back: what it comes to rest at is the size from then on.
+        cx.update_window(window, |_, window, _| window.toggle_fullscreen())
+            .unwrap();
+        resize(cx, 1500., 16);
+        resize(cx, 940., 600);
+        assert_eq!(kept(&engine), (940., false));
     }
 }

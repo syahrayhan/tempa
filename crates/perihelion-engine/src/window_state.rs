@@ -43,10 +43,14 @@ impl SavedWindow {
     }
 }
 
+/// `steps` within the limits.
+pub fn clamp_zoom_steps(steps: i8) -> i8 {
+    steps.clamp(*ZOOM_STEPS.start(), *ZOOM_STEPS.end())
+}
+
 /// `steps` within the limits, as a factor.
 pub fn zoom_factor(steps: i8) -> f32 {
-    let steps = steps.clamp(*ZOOM_STEPS.start(), *ZOOM_STEPS.end());
-    1.2f32.powf(f32::from(steps) / 2.)
+    1.2f32.powf(f32::from(clamp_zoom_steps(steps)) / 2.)
 }
 
 impl Engine {
@@ -65,15 +69,12 @@ impl Engine {
     /// The zoom, in steps from 100%.
     pub fn zoom_steps(&self) -> i8 {
         let saved = self.inner.store.get_setting(ZOOM_KEY).ok().flatten();
-        saved
-            .and_then(|steps| steps.parse().ok())
-            .unwrap_or(0)
-            .clamp(*ZOOM_STEPS.start(), *ZOOM_STEPS.end())
+        clamp_zoom_steps(saved.and_then(|steps| steps.parse().ok()).unwrap_or(0))
     }
 
     /// Saves the zoom and returns it within the limits.
     pub fn set_zoom_steps(&self, steps: i8) -> Result<i8> {
-        let steps = steps.clamp(*ZOOM_STEPS.start(), *ZOOM_STEPS.end());
+        let steps = clamp_zoom_steps(steps);
         self.inner.store.set_setting(ZOOM_KEY, &steps.to_string())?;
         Ok(steps)
     }

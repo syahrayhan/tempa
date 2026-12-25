@@ -196,7 +196,7 @@ fn main() {
     // there is a window, so they wait in a channel.
     let (opened, pages) = async_channel::unbounded();
     app.on_open_urls(move |urls| {
-        for page in urls.iter().filter_map(|url| workspace::opened_page(url)) {
+        if let Some(page) = workspace::opened_page(&urls) {
             let _ = opened.try_send(page);
         }
     });
@@ -247,10 +247,9 @@ fn main() {
         cx.spawn(async move |cx| {
             while let Ok(page) = pages.recv().await {
                 cx.update(|cx| {
-                    if cx.windows().is_empty() {
+                    if workspace::show_opened_page(page, cx) {
                         open_main_window(engine.clone(), data_dir.clone(), cx);
                     }
-                    workspace::show_opened_page(page, cx);
                 });
             }
         })
@@ -260,6 +259,7 @@ fn main() {
 
 /// Opens Perihelion's window and brings the app to the front.
 fn open_main_window(engine: Engine, data_dir: PathBuf, cx: &mut App) {
+    workspace::opening_window(cx);
     let (display_id, window_bounds) = window_place::restore(&engine, cx);
     let (width, height) = window_place::SMALLEST;
     let options = WindowOptions {

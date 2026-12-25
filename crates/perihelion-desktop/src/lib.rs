@@ -12,6 +12,7 @@ mod dock_badge;
 pub mod file_clipboard;
 mod file_explorer;
 mod keybindings;
+mod later;
 mod links;
 mod math;
 mod mermaid;

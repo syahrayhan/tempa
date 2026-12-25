@@ -1,27 +1,29 @@
 //! Opening a panel on its own when a turn leaves something to look at.
 
 use super::*;
-use perihelion_engine::LinkedItem;
 use perihelion_git::ItemRef;
 
 impl Workspace {
-    /// With the setting on, opens the pull request panel when the open chat has pull requests it
-    /// was not offered yet, so a tab the user closed stays closed.
-    pub(super) fn offer_pull_requests(&mut self, linked: &[LinkedItem], cx: &mut Context<Self>) {
-        let pulls: Vec<_> = linked.iter().filter(|item| !item.issue).collect();
+    /// With the setting on, opens the pull request panel when a pull request was newly linked to
+    /// the open chat, unless the user changed the panel since the chat was opened or its turn
+    /// began.
+    pub(super) fn offer_pull_requests(&mut self, cx: &mut Context<Self>) {
         let Some(id) = self.open.as_ref().map(|open| open.thread.id.clone()) else {
             return;
         };
-        let offered: Vec<_> = pulls.iter().map(|item| item.url.clone()).collect();
-        if offered.is_empty() || self.offered_pulls.get(&id) == Some(&offered) {
-            return;
-        }
-        self.offered_pulls.insert(id.clone(), offered);
-        if !self.settings.open_changes_proactively {
+        // Taken with the setting off too: turning it on later opens nothing old.
+        let pulls = match self.engine.take_new_pulls(&id) {
+            Ok(pulls) => pulls,
+            Err(error) => {
+                log::warn!("couldn't read the links of {id}: {error}");
+                return;
+            }
+        };
+        if pulls.is_empty() || !self.settings.open_changes_proactively {
             return;
         }
         // One pull request opens itself, more open their list.
-        let only = match pulls[..] {
+        let only = match &pulls[..] {
             [one] => ItemRef::parse(&one.url),
             _ => None,
         };
@@ -33,9 +35,9 @@ impl Workspace {
                     let open = this.open.as_ref().map(|open| &open.thread.id);
                     let elsewhere = open != Some(&id) || this.panel != Panel::Chat;
                     if elsewhere
-                        || this
-                            .tabs_mut()
-                            .is_some_and(|tabs| tabs.all.contains(&Surface::PullRequest))
+                        || this.tabs_mut().is_some_and(|tabs| {
+                            tabs.moved() || tabs.all.contains(&Surface::PullRequest)
+                        })
                     {
                         return;
                     }
@@ -43,6 +45,8 @@ impl Workspace {
                         Some(item) => this.show_pr(item, window, cx),
                         None => this.open_surface(Surface::PullRequest, window, cx),
                     }
+                    // Its own opening is not the user's.
+                    this.right.note(&id);
                     cx.notify();
                 })
             });
@@ -83,6 +87,7 @@ impl Workspace {
                     let open = this.open.as_ref().map(|open| &open.thread.id);
                     if open == Some(&thread_id) && this.panel == Panel::Chat {
                         this.open_review(window, cx);
+                        this.right.note(&thread_id);
                         cx.notify();
                     }
                 })
@@ -119,10 +124,7 @@ mod tests {
             })
         };
         let offer = |cx: &mut TestAppContext| {
-            owner.update(cx, |view, cx| {
-                let linked = view.engine.linked_items(&ids[0]).unwrap();
-                view.offer_pull_requests(&linked, cx);
-            });
+            owner.update(cx, |view, cx| view.offer_pull_requests(cx));
             cx.run_until_parked();
         };
         cx.update_window(window, |_, window, app| {
@@ -149,5 +151,37 @@ mod tests {
         .unwrap();
         offer(cx);
         assert!(!has_tab(cx));
+        // Unlinking one brings nothing new.
+        owner.update(cx, |view, _| {
+            view.engine
+                .unlink_item(&ids[0], "https://github.com/o/r/pull/8")
+                .unwrap();
+        });
+        let reopen = |cx: &mut TestAppContext| {
+            cx.update_window(window, |_, window, app| {
+                owner.update(app, |view, cx| view.open_thread(&ids[0], window, cx));
+            })
+            .unwrap();
+        };
+        reopen(cx);
+        offer(cx);
+        assert!(!has_tab(cx));
+        // A new one while the user is on another tab is left alone.
+        cx.update_window(window, |_, window, app| {
+            owner.update(app, |view, cx| {
+                view.open_surface(Surface::Files, window, cx);
+                view.engine.link_item(&ids[0], "#9", "More").unwrap();
+            });
+        })
+        .unwrap();
+        offer(cx);
+        assert!(!has_tab(cx));
+        // Seen again, the next new one opens.
+        reopen(cx);
+        owner.update(cx, |view, _| {
+            view.engine.link_item(&ids[0], "#10", "Last").unwrap();
+        });
+        offer(cx);
+        assert!(has_tab(cx));
     }
 }
