@@ -26,11 +26,16 @@ const keep = (name, value, view = globalThis) =>
 // and hiding it would tear holes in the page's text.
 const isToken = (value) => value.length >= 20 || (value.length >= 8 && /\d/.test(value));
 const secrets = () => {
+  // A page can reveal a password by putting another field in its place.
+  if (!kept("tempaValues")) keep("tempaValues", new Set());
+  const values = kept("tempaValues");
   const found = [];
   for (const field of everything().filter(isSecret)) {
     const chosen = dom(field, "tagName") === "SELECT" ? [...field.selectedOptions].map((o) => o.label) : [];
     for (const value of [field.value, ...chosen]) if (value) found.push(value);
+    if (!chosen.length && field.value.length >= 6) values.add(field.value);
   }
+  found.push(...values);
   for (const pair of dom(document, "cookie").split(";")) {
     const at = pair.indexOf("=");
     const value = pair.slice(at + 1).trim();
@@ -43,7 +48,8 @@ const secrets = () => {
 // field draws dots, and a list of months or years says little.
 const showsSecret = () =>
   everything().some((e) =>
-    isSecret(e) && dom(e, "tagName") !== "SELECT" && e.type !== "password" && e.value && visible(e));
+    ["INPUT", "TEXTAREA"].includes(dom(e, "tagName")) && e.type !== "password" && e.value &&
+    (isSecret(e) || kept("tempaValues")?.has(e.value)) && visible(e));
 
 // Every element, through open shadow roots and frames of the same origin.
 function everything(root = document, out = []) {
@@ -72,7 +78,8 @@ function isSecret(element) {
   const tokens = (element.getAttribute("autocomplete") || "").toLowerCase().split(/\s+/);
   const secret =
     element.type === "password" ||
-    tokens.some((token) => /password|^cc-|^one-time-code$/.test(token));
+    // Not "new-password": pages put it on plain fields to keep autofill away.
+    tokens.some((token) => /^current-password$|^cc-|^one-time-code$/.test(token));
   if (secret) known.add(element);
   return secret || known.has(element);
 }
@@ -385,6 +392,8 @@ function select(element) {
 
 function act() {
   const { action } = request;
+  // Remembers the secret fields before the action can reveal one.
+  secrets();
   let element = find();
   let point;
   if (request.x !== undefined) {

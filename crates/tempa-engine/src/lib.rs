@@ -120,7 +120,7 @@ mod worktree_setup;
 
 pub use agent_browser::{
     BrowserCommand, BrowserRequest, EVALUATE_BYTES, HIDDEN, MAX_AGENT_TABS, SCREENSHOT_WIDTH,
-    SNAPSHOT_TEXT, agent_url, cut, mask, mask_value, page_block, page_url_allowed,
+    SNAPSHOT_TEXT, agent_url, cut, mask, mask_value, page_block, page_json, page_url_allowed,
     parse_browser_request,
 };
 pub use bridge::{Bridge, BridgeCall, BridgeCalls, BridgeReply, BridgeSession};

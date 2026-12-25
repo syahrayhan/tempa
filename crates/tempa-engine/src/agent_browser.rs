@@ -411,6 +411,30 @@ pub fn mask_value(value: &Value, secrets: &[String]) -> Value {
     }
 }
 
+/// Reads JSON as a page writes it: `JSON.stringify` leaves half an emoji, such
+/// as one a cut went through, as an escape that serde refuses.
+pub fn page_json(text: &str) -> serde_json::Result<Value> {
+    let mut whole = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(at) = rest.find('\\') {
+        let (before, escape) = rest.split_at(at);
+        whole.push_str(before);
+        let half = matches!(
+            escape.as_bytes(),
+            [_, b'u', b'd', b'8'..=b'9' | b'a'..=b'f', ..]
+        );
+        let len = if half { 6 } else { 2 };
+        let end = escape
+            .char_indices()
+            .nth(len)
+            .map_or(escape.len(), |(at, _)| at);
+        whole.push_str(if half { "\u{fffd}" } else { &escape[..end] });
+        rest = &escape[end..];
+    }
+    whole.push_str(rest);
+    serde_json::from_str(&whole)
+}
+
 /// Text that comes from a web page, marked as data for the agent.
 pub fn page_block(text: &str) -> String {
     format!(
@@ -625,6 +649,15 @@ mod tests {
                 .command
                 .changes_page()
         );
+    }
+
+    #[test]
+    fn half_an_emoji_does_not_spoil_a_pages_answer() {
+        let text = r#"{"a":"x\ud83d…","b\udc00":"\\ud83d \u0001 😀 \"","n":1}"#;
+        let read = page_json(text).unwrap();
+        let expected = json!({"a": "x\u{fffd}…", "b\u{fffd}": "\\ud83d \u{1} 😀 \"", "n": 1});
+        assert_eq!(read, expected);
+        assert!(page_json(r#"{"a":"\"#).is_err());
     }
 
     #[test]

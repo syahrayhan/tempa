@@ -11,7 +11,8 @@ use gpui_kit::{AsyncWindowContext, Task};
 use serde_json::{Value, json};
 use tempa_engine::{
     BridgeCall, BridgeReply, BrowserCommand, BrowserRequest, EVALUATE_BYTES, MAX_AGENT_TABS,
-    SCREENSHOT_WIDTH, SNAPSHOT_TEXT, cut, mask, mask_value, page_block, parse_browser_request,
+    SCREENSHOT_WIDTH, SNAPSHOT_TEXT, cut, mask, mask_value, page_block, page_json,
+    parse_browser_request,
 };
 
 use super::right_panel::Surface;
@@ -280,7 +281,7 @@ impl Run {
         reply: async_channel::Receiver<Option<String>>,
     ) -> Result<Value, String> {
         let text = self.answer(cx, slot, reply).await?;
-        serde_json::from_str(&text).map_err(|_| "The page's answer could not be read.".into())
+        page_json(&text).map_err(|_| "The page's answer could not be read.".into())
     }
 
     /// Waits until the tab is done loading.
@@ -477,7 +478,7 @@ impl Run {
                 let text = self.answer(cx, slot, reply).await?;
                 let after = self.page(cx, slot, "secrets", &json!({})).await?;
                 secrets.extend(secrets_of(&after).ok_or(UNCHECKED)?);
-                let answer: Value = serde_json::from_str(&text)
+                let answer: Value = page_json(&text)
                     .map_err(|_| "The value could not be read; it may be too large.".to_owned())?;
                 if let Some(error) = answer["error"].as_str() {
                     return Err(page_block(&cut(&mask(error, &secrets), 4_000)));
