@@ -366,20 +366,23 @@ impl Engine {
     /// Names `chat` to Perihelion's own MCP server among `servers`, so chats its
     /// agent starts are no looser than it is.
     /// The first time, it also keeps the repository the chat's forge tools act on, or that it
-    /// had none: such a chat takes none later, so "Always allow" never comes to cover one.
+    /// had none when it got them: such a chat takes none later, so "Always allow" never comes
+    /// to cover one.
     pub fn name_caller_chat(&self, servers: &mut [McpServerSpec], chat: &ThreadId) {
+        let own = self.builtin_mcp();
+        let is_own = |server: &McpServerSpec| own.as_ref().is_some_and(|o| same_server(server, o));
         if matches!(self.tool_repo(chat), Ok(None)) {
-            let slug = self
-                .origin_of(chat)
-                .map_or_else(|_| String::new(), |repo| repo.slug());
-            if let Err(error) = self.pin_tool_repo(chat, &slug) {
+            let slug = match self.origin_of(chat) {
+                Ok(repo) => Some(repo.slug()),
+                Err(_) => servers.iter().any(is_own).then(String::new),
+            };
+            if let Some(slug) = slug
+                && let Err(error) = self.pin_tool_repo(chat, &slug)
+            {
                 log::warn!("could not keep the repository of {chat}: {error}");
             }
         }
-        let Some(own) = self.builtin_mcp() else {
-            return;
-        };
-        for server in servers.iter_mut().filter(|s| same_server(s, &own)) {
+        for server in servers.iter_mut().filter(|s| is_own(s)) {
             server.env.retain(|(name, _)| name != CALLER_CHAT_ENV);
             server
                 .env

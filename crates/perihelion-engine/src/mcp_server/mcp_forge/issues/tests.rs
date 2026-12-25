@@ -123,7 +123,9 @@ fn a_new_issue_is_filed_once_and_an_unknown_outcome_is_said() {
 fn an_approval_given_without_a_repository_never_covers_one() {
     let (chat, _requests) = chat(Vec::new());
     // The tools are handed out while the folder has no remote.
-    chat.engine.name_caller_chat(&mut [], &chat.chat);
+    let own = perihelion_acp::McpServerSpec::default();
+    chat.engine.set_builtin_mcp(Some(own.clone()));
+    chat.engine.name_caller_chat(&mut [own], &chat.chat);
     chat.engine
         .approve_tool(&chat.chat, "codex", "create_issue")
         .unwrap();

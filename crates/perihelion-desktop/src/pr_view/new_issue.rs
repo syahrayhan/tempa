@@ -54,7 +54,8 @@ pub(super) struct Form {
     pub(super) shown: bool,
     /// `None` while they are read.
     pub(super) targets: Option<Vec<Target>>,
-    pub(super) target: usize,
+    /// `None` when the place it was going to is gone: the reader picks the next one.
+    pub(super) target: Option<usize>,
     pub(super) title: Entity<InputState>,
     pub(super) body: Entity<TextareaState>,
     labels: Vec<String>,
@@ -67,6 +68,10 @@ pub(super) struct Form {
 }
 
 impl Form {
+    fn picked(&self) -> Option<&Target> {
+        self.targets.as_ref()?.get(self.target?)
+    }
+
     pub(super) fn has_unsaved_text(&self, cx: &App) -> bool {
         !self.title.read(cx).value().trim().is_empty()
             || !self.body.read(cx).value().trim().is_empty()
@@ -133,7 +138,7 @@ impl PrView {
         self.new_issue = Some(Form {
             shown: true,
             targets: None,
-            target: 0,
+            target: None,
             title,
             body,
             labels: Vec::new(),
@@ -158,23 +163,21 @@ impl PrView {
                 let Some(form) = &mut this.new_issue else {
                     return;
                 };
-                let picked = form
-                    .targets
-                    .as_ref()
-                    .and_then(|all| all.get(form.target))
-                    .cloned();
-                let kept = picked.and_then(|picked| found.iter().position(|each| *each == picked));
-                form.targets = Some(found);
-                if let Some(error) = error {
+                let kept = match form.picked() {
+                    Some(picked) => found.iter().position(|each| each == picked),
+                    None => None,
+                };
+                let first = form.targets.replace(found).is_none();
+                // What became of the filing matters more than this read.
+                if let (None, Some(error)) = (&form.error, error) {
                     form.error = Some(error.into());
                 }
                 // The same place keeps its labels and person.
-                match kept {
-                    Some(at) => {
-                        form.target = at;
-                        cx.notify();
-                    }
-                    None => this.pick_new_issue_target(0, cx),
+                if kept.is_some() {
+                    form.target = kept;
+                    cx.notify();
+                } else {
+                    this.pick_new_issue_target(first.then_some(0), cx);
                 }
             });
         })
@@ -182,7 +185,7 @@ impl PrView {
     }
 
     /// Chooses where the issue goes and reads what that place offers.
-    fn pick_new_issue_target(&mut self, index: usize, cx: &mut Context<Self>) {
+    fn pick_new_issue_target(&mut self, index: Option<usize>, cx: &mut Context<Self>) {
         let (engine, dir) = (self.engine.clone(), self.worktree.clone());
         let Some(form) = &mut self.new_issue else {
             return;
@@ -194,11 +197,7 @@ impl PrView {
         form.choices = IssueChoices::default();
         form.revision += 1;
         let revision = form.revision;
-        let target = form
-            .targets
-            .as_ref()
-            .and_then(|all| all.get(index).cloned());
-        if let Some(target) = target {
+        if let Some(target) = form.picked().cloned() {
             cx.spawn(async move |this, cx| {
                 let choices = cx
                     .background_spawn(async move {
@@ -238,8 +237,7 @@ impl PrView {
         let Some(form) = &mut self.new_issue else {
             return;
         };
-        let target = form.targets.as_ref().and_then(|all| all.get(form.target));
-        let (Some(target), false) = (target.cloned(), form.busy) else {
+        let (Some(target), false) = (form.picked().cloned(), form.busy) else {
             return;
         };
         let issue = NewIssue {
@@ -332,10 +330,12 @@ impl PrView {
             Some(_) => {}
         }
         let all = targets.unwrap_or_default();
-        if let Some(target) = all.get(form.target) {
+        if !all.is_empty() {
             let (view, at) = (view.clone(), form.target);
             let names: Vec<String> = all.iter().map(Target::label).collect();
-            let label = target.label();
+            let label = form
+                .picked()
+                .map_or_else(|| "Choose a place".to_owned(), Target::label);
             column = column.child(
                 h_flex().child(
                     Button::new("new-issue-target")
@@ -351,10 +351,10 @@ impl PrView {
                                     let view = view.clone();
                                     menu.item(
                                         PopupMenuItem::new(name.clone())
-                                            .checked(ix == at)
+                                            .checked(Some(ix) == at)
                                             .on_click(move |_, _, cx| {
                                                 let _ = view.update(cx, |this, cx| {
-                                                    this.pick_new_issue_target(ix, cx)
+                                                    this.pick_new_issue_target(Some(ix), cx)
                                                 });
                                             }),
                                     )
@@ -460,7 +460,7 @@ impl PrView {
         }
         let error = form.error.clone();
         let busy = form.busy;
-        let nowhere = all.is_empty();
+        let nowhere = form.picked().is_none();
         Some(
             column
                 .child(pickers)
@@ -569,6 +569,10 @@ mod tests {
                 let title = form.title.clone();
                 title.update(cx, |state, cx| state.set_value("Crash", window, cx));
                 assert!(view.holds_state(cx) && view.has_unsaved_text(cx));
+                // Reading the places again fails too.
+                view.tracked.project = Some(ProjectId::from("p".to_owned()));
+                let store = view.engine.store();
+                store.set_setting("issue_trackers", "{").unwrap();
                 view.file_new_issue(window, cx);
                 assert!(view.new_issue.as_ref().unwrap().busy);
             });
@@ -579,7 +583,10 @@ mod tests {
         cx.update_window(window.into(), |_, window, app| {
             view.update(app, |view, cx| {
                 let form = view.new_issue.as_ref().unwrap();
-                assert!(!form.busy && form.error.is_some());
+                let error = form.error.as_ref().unwrap();
+                assert!(!form.busy && !error.contains("issue tracker accounts"));
+                // The place is gone too: none is picked in its stead.
+                assert_eq!(form.target, None);
                 view.show_issue(None, 3, window, cx);
                 assert!(!view.new_issue.as_ref().unwrap().shown);
                 view.open_new_issue(window, cx);

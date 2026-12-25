@@ -252,6 +252,9 @@ mod tests {
         let mut servers = Vec::new();
         engine.offer_forge_tools(&mut servers, &chat.id);
         assert!(servers.is_empty());
+        // A turn without them settles nothing: a remote added later is served.
+        engine.name_caller_chat(&mut servers, &chat.id);
+        assert_eq!(engine.tool_repo(&chat.id).unwrap(), None);
         for args in [
             vec!["init", "-q"],
             vec!["remote", "add", "origin", "git@github.com:o/r.git"],
@@ -279,6 +282,10 @@ mod tests {
             .find(|choice| choice.provider == "claude-code")
             .unwrap();
         assert!(engine.hands_own_server(&claude, folder.path(), &servers));
+        assert!(engine.tool_repo(&chat.id).unwrap().is_some());
+        // A chat that is moved gets its tools anew, for the folder it is in then.
+        engine.move_thread(&chat.id, None).unwrap();
+        assert_eq!(engine.tool_repo(&chat.id).unwrap(), None);
     }
 
     #[test]

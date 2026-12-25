@@ -108,7 +108,11 @@ impl SettingsView {
 fn tracked(tracker: &ApprovedTracker, accounts: &[TrackerAccount]) -> String {
     let account = accounts.iter().find(|a| a.id == tracker.account);
     let service = account.map_or("Removed tracker", |a| a.kind.name());
-    format!(" · {service} {}", tracker.scopes.join(", "))
+    format!(
+        " · {service} {} ({})",
+        tracker.scopes.join(", "),
+        tracker.site
+    )
 }
 
 #[cfg(test)]
@@ -123,7 +127,7 @@ mod ui_tests {
             site: "acme".into(),
             scopes: vec!["ENG".into(), "OPS".into()],
         };
-        assert_eq!(tracked(&tracker, &[]), " · Removed tracker ENG, OPS");
+        assert_eq!(tracked(&tracker, &[]), " · Removed tracker ENG, OPS (acme)");
     }
 
     #[gpui_kit::test]
