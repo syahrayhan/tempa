@@ -77,7 +77,7 @@ pub(super) fn swatch(ix: usize, dark: bool) -> Hsla {
 
 /// The rounded tile that stands for a project: its chosen icon, else a
 /// monogram of its name.
-pub(super) fn project_tile(
+pub(crate) fn project_tile(
     name: &str,
     icon: Option<&ProjectIcon>,
     size: f32,

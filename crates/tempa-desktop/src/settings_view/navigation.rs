@@ -533,6 +533,25 @@ impl Group {
             .collect()
     }
 
+    /// Every section and row, with its page and search words.
+    pub(super) fn entries() -> Vec<(Found, &'static str, String)> {
+        let mut entries: Vec<(Found, &'static str, String)> = Vec::new();
+        for &group in Self::ALL {
+            let (tab, title, terms) = group.info();
+            let page = tab.label();
+            let rows = group
+                .rows()
+                .iter()
+                .map(|&row| (row, Self::row_words(row).to_owned()));
+            for (title, words) in std::iter::once((title, terms.to_owned())).chain(rows) {
+                if !entries.iter().any(|(found, _, _)| found.title == title) {
+                    entries.push((Found { group, title }, page, words));
+                }
+            }
+        }
+        entries
+    }
+
     /// Settings and sections whose words match every term, titles first.
     pub(super) fn search(query: &str) -> Vec<Found> {
         let query = query.trim().to_lowercase();

@@ -52,7 +52,7 @@ use tempa_engine::{
 use tempa_git::{BranchInfo, FileChange, PullRequestInfo};
 
 use crate::browser_view::BrowserView;
-use crate::command_palette::{CommandPaletteView, PaletteEvent};
+use crate::command_palette::{CommandPaletteView, PaletteContext, PaletteEvent};
 use crate::device_view::{DeviceEvent, DeviceView};
 use crate::file_explorer::{FileExplorerEvent, FileExplorerView};
 use crate::notifications::NoticeKind;
@@ -75,7 +75,7 @@ pub(crate) use shortcuts::{
     JumpThread6, JumpThread7, JumpThread8, JumpThread9, NavigateBack, NavigateForward, NextThread,
     OpenUsage, PreviousThread, ReopenClosedPanel, StopTurn, UndoThreadAction,
 };
-pub(crate) use util::{local_clock, short_path};
+pub(crate) use util::{age, local_clock, short_path};
 
 gpui_kit::actions!(
     tempa,
@@ -657,6 +657,7 @@ mod header;
 mod identity;
 mod import;
 mod inline_media;
+pub(crate) use identity::project_tile;
 pub(crate) use inline_media::assistant_markdown;
 mod interrupted;
 mod markers;

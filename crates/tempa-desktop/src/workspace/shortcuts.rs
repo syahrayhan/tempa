@@ -280,7 +280,12 @@ impl Workspace {
 
     /// Copies the pull request's link or `#number`; without a pull request the
     /// link shortcut copies the thread ID, which pastes as a thread chip.
-    fn copy_pull_request(&mut self, number: bool, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn copy_pull_request(
+        &mut self,
+        number: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.covered(cx) {
             return;
         }
@@ -323,16 +328,6 @@ impl Workspace {
         }
         if let Some((palette, _, _)) = &self.palette {
             palette.update(cx, |palette, cx| palette.show_projects(window, cx));
-        }
-    }
-
-    /// The command palette, listing System, Light and Dark.
-    pub(super) fn open_appearance_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.palette.is_none() {
-            self.open_command_palette(window, cx);
-        }
-        if let Some((palette, _, _)) = &self.palette {
-            palette.update(cx, |palette, cx| palette.show_appearance(window, cx));
         }
     }
 

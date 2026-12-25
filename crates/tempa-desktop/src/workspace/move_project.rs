@@ -162,7 +162,7 @@ impl Workspace {
         });
     }
 
-    fn move_chat(
+    pub(super) fn move_chat(
         &mut self,
         thread_id: &ThreadId,
         target: Destination,

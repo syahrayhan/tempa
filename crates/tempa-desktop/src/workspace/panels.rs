@@ -945,79 +945,156 @@ impl Workspace {
             return;
         }
         let previous_focus = window.focused(cx).map(|handle| handle.downgrade());
-        let project_id = self.open.as_ref().map(|open| open.project.id.clone());
+        let context = self.palette_context();
         let view =
-            cx.new(|cx| CommandPaletteView::new(self.engine.clone(), project_id, window, cx));
-        let subscription = cx.subscribe_in(
-            &view,
-            window,
-            |this, _, event: &PaletteEvent, window, cx| {
-                // The palette floats over the current page; only a command that
-                // navigates leaves that page.
-                if matches!(
-                    event,
-                    PaletteEvent::Close
-                        | PaletteEvent::ToggleAppearance
-                        | PaletteEvent::ChooseAppearance
-                        | PaletteEvent::SetAppearance(_)
-                        | PaletteEvent::ChooseTheme
-                        | PaletteEvent::SetTheme(_)
-                        | PaletteEvent::ToggleSidebar
-                ) {
-                    this.close_palette(window, cx);
-                } else {
-                    this.palette = None;
-                    this.panel = Panel::Chat;
-                    this.focus_content(window, cx);
-                }
-                match event {
-                    PaletteEvent::Close => {}
-                    PaletteEvent::OpenThread(id) => this.open_thread(id, window, cx),
-                    PaletteEvent::NewChat => this.new_chat(window, cx),
-                    PaletteEvent::ChooseProject => this.open_project_picker(window, cx),
-                    PaletteEvent::NewChatIn(project) => this.new_thread(project, window, cx),
-                    PaletteEvent::NewScratchChat => this.new_scratch_chat(window, cx),
-                    PaletteEvent::MoveThread => {
-                        if let Some(id) = this.open.as_ref().map(|open| open.thread.id.clone()) {
-                            this.open_move_thread(&id, window, cx);
-                        }
-                    }
-                    PaletteEvent::InitializeGit => {
-                        if let Some(id) = this.open.as_ref().map(|open| open.thread.id.clone()) {
-                            this.initialize_git(&id, window, cx);
-                        }
-                    }
-                    PaletteEvent::AddProject => this.open_add_project(None, window, cx),
-                    PaletteEvent::NewProject => this.open_new_project(window, cx),
-                    PaletteEvent::PublishRepository => this.publish_open_project(window, cx),
-                    PaletteEvent::ToggleTerminal => this.toggle_terminal(window, cx),
-                    PaletteEvent::ToggleFileExplorer => this.toggle_file_explorer(window, cx),
-                    PaletteEvent::ToggleBrowser => this.toggle_browser(window, cx),
-                    PaletteEvent::ToggleSideChat => this.toggle_side_chat(window, cx),
-                    PaletteEvent::ToggleSidebar => this.toggle_sidebar(window, cx),
-                    PaletteEvent::OpenReview => this.open_review(window, cx),
-                    PaletteEvent::OpenPrs => this.open_prs(window, cx),
-                    PaletteEvent::OpenDevices => this.open_surface(Surface::Device(0), window, cx),
-                    PaletteEvent::OpenPreview => this.open_preview(None, window, cx),
-                    PaletteEvent::DelegateSubagent => this.toggle_delegate_bar(window, cx),
-                    PaletteEvent::OpenMemory => {
-                        this.panel = Panel::Memory;
-                        this.refresh_side_data(cx);
-                    }
-                    PaletteEvent::OpenSettings => this.open_settings(window, cx),
-                    PaletteEvent::ToggleAppearance => this.toggle_appearance(window, cx),
-                    PaletteEvent::ChooseAppearance => this.open_appearance_picker(window, cx),
-                    PaletteEvent::SetAppearance(mode) => this.set_appearance(*mode, window, cx),
-                    PaletteEvent::ChooseTheme => this.open_theme_picker(window, cx),
-                    PaletteEvent::SetTheme(id) => this.set_theme(id, window, cx),
-                    PaletteEvent::OpenOnboarding => this.open_onboarding(window, cx),
-                    PaletteEvent::RunWorkflow(id) => this.run_workflow(id.clone(), window, cx),
-                }
-                cx.notify();
-            },
-        );
+            cx.new(|cx| CommandPaletteView::with_context(self.engine.clone(), context, window, cx));
+        let subscription = cx.subscribe_in(&view, window, Self::palette_event);
         self.palette = Some((view, subscription, previous_focus));
         cx.notify();
+    }
+
+    fn palette_context(&self) -> PaletteContext {
+        let thread = self.open.as_ref().map(|open| &open.thread);
+        PaletteContext {
+            project: self.open.as_ref().map(|open| open.project.id.clone()),
+            thread: thread.map(|thread| thread.id.clone()),
+            subagents: thread.is_some_and(|thread| {
+                thread.parent_thread_id.is_some()
+                    || self.projects.iter().any(|entry| {
+                        entry
+                            .threads
+                            .iter()
+                            .any(|other| other.parent_thread_id.as_ref() == Some(&thread.id))
+                    })
+            }),
+            browser: self.browser.is_some(),
+        }
+    }
+
+    fn palette_event(
+        &mut self,
+        view: &Entity<CommandPaletteView>,
+        event: &PaletteEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let PaletteEvent::PinProject(project, pinned) = event {
+            self.set_project_pinned(project, *pinned, cx);
+            let context = self.palette_context();
+            view.update(cx, |palette, cx| palette.pinned(context, cx));
+            return;
+        }
+        // The palette floats over the current page; only a command that
+        // navigates leaves that page.
+        if matches!(
+            event,
+            PaletteEvent::Close
+                | PaletteEvent::ToggleAppearance
+                | PaletteEvent::SetAppearance(_)
+                | PaletteEvent::SetTheme(_)
+                | PaletteEvent::ToggleSidebar
+                | PaletteEvent::CopyChatLink
+                | PaletteEvent::FocusArea(_)
+        ) {
+            self.close_palette(window, cx);
+        } else {
+            self.palette = None;
+            self.panel = Panel::Chat;
+            self.focus_content(window, cx);
+        }
+        match event {
+            PaletteEvent::Close | PaletteEvent::PinProject(..) => {}
+            PaletteEvent::OpenThread(id) => self.open_thread(id, window, cx),
+            PaletteEvent::OpenThreadAt { thread, item, term } => {
+                self.open_thread(thread, window, cx);
+                self.find_in_thread(item, term, window, cx);
+            }
+            PaletteEvent::OpenProject(project) => self.open_project(project, window, cx),
+            PaletteEvent::OpenSetting(key) => {
+                self.show_settings(false, window, cx);
+                if let Some((settings, _)) = &self.settings_view {
+                    settings.update(cx, |view, cx| view.show_setting(*key, window, cx));
+                }
+            }
+            PaletteEvent::NewChat => self.new_chat(window, cx),
+            PaletteEvent::NewChatIn(project) => self.new_thread(project, window, cx),
+            PaletteEvent::NewScratchChat => self.new_scratch_chat(window, cx),
+            PaletteEvent::MoveTo(thread, target) => {
+                self.move_chat(thread, target.clone(), window, cx)
+            }
+            PaletteEvent::InitializeGit => {
+                if let Some(id) = self.open.as_ref().map(|open| open.thread.id.clone()) {
+                    self.initialize_git(&id, window, cx);
+                }
+            }
+            PaletteEvent::AddProjectFrom(source) => self.add_project_from(*source, window, cx),
+            PaletteEvent::PublishRepository => self.publish_open_project(window, cx),
+            PaletteEvent::ProjectSettings(project) => {
+                let project = self
+                    .projects
+                    .iter()
+                    .find(|entry| entry.project.id == *project)
+                    .map(|entry| entry.project.clone());
+                if let Some(project) = project {
+                    self.open_project_defaults(&project, window, cx);
+                }
+            }
+            PaletteEvent::FindInThread => self.open_thread_find(window, cx),
+            PaletteEvent::FindOnPage => {
+                self.open_surface(Surface::Browser, window, cx);
+                if let Some((browser, _)) = &self.browser {
+                    browser.update(cx, |browser, cx| browser.request_find(cx));
+                }
+            }
+            PaletteEvent::CopyChatLink => self.copy_pull_request(false, window, cx),
+            PaletteEvent::ShowSubagents => self.open_surface(Surface::Subagents, window, cx),
+            PaletteEvent::GoToFile | PaletteEvent::SearchContents => {}
+            PaletteEvent::OpenUsage => self.open_usage(window, cx),
+            PaletteEvent::FocusArea(forward) => {
+                self.cycle_area(*forward, window, cx);
+            }
+            PaletteEvent::ToggleTerminal => self.toggle_terminal(window, cx),
+            PaletteEvent::ToggleFileExplorer => self.toggle_file_explorer(window, cx),
+            PaletteEvent::ToggleBrowser => self.toggle_browser(window, cx),
+            PaletteEvent::ToggleSideChat => self.toggle_side_chat(window, cx),
+            PaletteEvent::ToggleSidebar => self.toggle_sidebar(window, cx),
+            PaletteEvent::OpenReview => self.open_review(window, cx),
+            PaletteEvent::OpenPrs => self.open_prs(window, cx),
+            PaletteEvent::OpenDevices => self.open_surface(Surface::Device(0), window, cx),
+            PaletteEvent::OpenPreview => self.open_preview(None, window, cx),
+            PaletteEvent::DelegateSubagent => self.toggle_delegate_bar(window, cx),
+            PaletteEvent::OpenMemory => {
+                self.panel = Panel::Memory;
+                self.refresh_side_data(cx);
+            }
+            PaletteEvent::OpenSettings => self.open_settings(window, cx),
+            PaletteEvent::ToggleAppearance => self.toggle_appearance(window, cx),
+            PaletteEvent::SetAppearance(mode) => self.set_appearance(*mode, window, cx),
+            PaletteEvent::SetTheme(id) => self.set_theme(id, window, cx),
+            PaletteEvent::OpenOnboarding => self.open_onboarding(window, cx),
+            PaletteEvent::RunWorkflow(id) => self.run_workflow(id.clone(), window, cx),
+        }
+        cx.notify();
+    }
+
+    /// The project's latest chat, or a new one when it has none.
+    fn open_project(&mut self, project: &ProjectId, window: &mut Window, cx: &mut Context<Self>) {
+        let latest = self
+            .projects
+            .iter()
+            .find(|entry| entry.project.id == *project)
+            .and_then(|entry| {
+                entry
+                    .threads
+                    .iter()
+                    .filter(|thread| thread.status != tempa_core::ThreadStatus::Archived)
+                    .max_by_key(|thread| thread.updated_at)
+            })
+            .map(|thread| thread.id.clone());
+        match latest {
+            Some(thread) => self.open_thread(&thread, window, cx),
+            None => self.new_thread(project, window, cx),
+        }
     }
 
     /// Restore the previous control when dismissing without navigation.
