@@ -129,14 +129,9 @@ impl Workspace {
                                 this.notice = Some(warning.into());
                             }
                             if !made.kept.is_empty() {
-                                this.notice = Some(
-                                    format!(
-                                        "Kept {}: an interrupted attempt left work there. This \
-                                         chat has a new worktree.",
-                                        made.kept.join(", ")
-                                    )
-                                    .into(),
-                                );
+                                let kept = kept_notice(&made.kept);
+                                this.notice =
+                                    Some(format!("{kept} This chat has a new worktree.").into());
                             }
                             after = Some((scripts, workdir, shown));
                         }
@@ -257,7 +252,7 @@ impl Workspace {
     pub(super) fn change_workspace(
         &mut self,
         failure: &'static str,
-        step: impl FnOnce(&Engine, &ThreadId) -> tempa_engine::Result<()> + Send + 'static,
+        step: impl FnOnce(&Engine, &ThreadId) -> tempa_engine::Result<Vec<String>> + Send + 'static,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -273,8 +268,10 @@ impl Workspace {
             let result = cx.background_spawn(async move { step(&engine, &id) }).await;
             let _ = this.update_in(cx, |this, window, cx| {
                 release_git(&this.git_busy.clone(), &workdir, cx);
-                if let Err(error) = result {
-                    this.fail(failure, error);
+                match result {
+                    Ok(kept) if !kept.is_empty() => this.notice = Some(kept_notice(&kept).into()),
+                    Ok(_) => {}
+                    Err(error) => this.fail(failure, error),
                 }
                 this.reload_projects();
                 if this
@@ -289,6 +286,14 @@ impl Workspace {
         })
         .detach();
     }
+}
+
+/// Tells what interrupted attempts left on disk.
+fn kept_notice(kept: &[String]) -> String {
+    format!(
+        "Kept {}: an interrupted attempt left work there.",
+        kept.join(", ")
+    )
 }
 
 fn task_of(message: &TurnMessage) -> Option<Box<tempa_engine::TaskDispatch>> {

@@ -10,7 +10,7 @@ use tempa_core::{Project, ProjectId, Thread, ThreadId, now_ms};
 
 use crate::engine::{Engine, canonical};
 use crate::error::{Error, Result};
-use crate::threads::Isolation;
+use crate::threads::{BRANCH_ID_CHARS, Isolation};
 
 /// What a thread that has not started will work in.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -42,6 +42,9 @@ struct Pending {
     /// Written before git is asked, so a crash leaves nothing unknown.
     #[serde(default)]
     making: Option<Making>,
+    /// What interrupted attempts left and the user has not been told of.
+    #[serde(default)]
+    kept: Vec<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -89,10 +92,15 @@ impl Engine {
         carry: bool,
         from: Option<&ThreadId>,
     ) -> Result<Thread> {
-        let thread = self.create_thread_from(project_id, title, Isolation::ProjectRoot, from)?;
         let project = self.project_of(project_id)?;
-        if isolation == Isolation::Worktree && self.can_have_worktree(&project)? {
-            self.wait_for_worktree(&thread.id, &project, carry)?;
+        // Asked before anything is made: a chat must not land in the checkout
+        // because this failed.
+        let waits = isolation == Isolation::Worktree && self.can_have_worktree(&project)?;
+        let thread = self.create_thread_from(project_id, title, Isolation::ProjectRoot, from)?;
+        if waits && let Err(error) = self.wait_for_worktree(&thread.id, &project, carry, Vec::new())
+        {
+            let _ = self.delete_thread(&thread.id, true);
+            return Err(error);
         }
         Ok(thread)
     }
@@ -103,6 +111,7 @@ impl Engine {
         thread_id: &ThreadId,
         project: &Project,
         carry: bool,
+        kept: Vec<String>,
     ) -> Result<()> {
         let from_origin = !carry && self.start_from_remote(&project.id)?;
         let pending = Pending {
@@ -110,6 +119,7 @@ impl Engine {
             from_origin,
             carry,
             making: None,
+            kept,
         };
         self.save_pending(thread_id, &pending)
     }
@@ -130,7 +140,8 @@ impl Engine {
             return self.create_thread_from(project_id, title, Isolation::Worktree, from);
         };
         let thread = self.create_thread_from(project_id, title, Isolation::ProjectRoot, from)?;
-        pending.making = None;
+        // What the chat they come from has to be told is not this one's.
+        (pending.making, pending.kept) = (None, Vec::new());
         let made = self
             .save_pending(&thread.id, &pending)
             .and_then(|()| self.make_workspace(&thread.id, &Arc::default()));
@@ -228,12 +239,15 @@ impl Engine {
     /// # Errors
     /// When the thread has started, the base is no branch of the project, or
     /// the folder is no worktree of it.
+    ///
+    /// Returns what interrupted attempts left, when the user has to be told
+    /// now: a new worktree's note tells it after the send instead.
     pub fn set_workspace_choice(
         &self,
         thread_id: &ThreadId,
         choice: WorkspaceChoice,
         in_use: &[PathBuf],
-    ) -> Result<()> {
+    ) -> Result<Vec<String>> {
         let thread = self.thread_of(thread_id)?;
         if self.workspace_locked(thread_id)? {
             return Err(Error::Invalid(
@@ -263,12 +277,16 @@ impl Engine {
                     }
                     None => self.default_base(root, false),
                 };
+                let (making, kept) = self
+                    .pending(thread_id)?
+                    .map_or_else(Default::default, |old| (old.making, old.kept));
                 pending = Some(Pending {
                     base,
                     from_origin,
                     carry: false,
                     // The next send clears it and says what it kept.
-                    making: self.pending(thread_id)?.and_then(|old| old.making),
+                    making,
+                    kept,
                 });
             }
             WorkspaceChoice::Existing { path: wanted, .. } => {
@@ -290,20 +308,24 @@ impl Engine {
         {
             self.drop_own_worktree(&thread, old, in_use)?;
         }
-        match pending {
-            Some(pending) => self.save_pending(thread_id, &pending)?,
+        let told = match pending {
+            Some(pending) => {
+                self.save_pending(thread_id, &pending)?;
+                Vec::new()
+            }
             None => {
                 // What an interrupted attempt left goes before the note of it.
-                self.discard_half_made(&thread)?;
+                let kept = self.discard_half_made(&thread)?;
                 self.inner.store.delete_setting(&key(thread_id))?;
+                kept
             }
-        }
+        };
         self.inner.store.modify_thread(thread_id, |thread| {
             thread.worktree_path = path.clone();
             thread.branch = branch.clone();
             thread.updated_at = now_ms();
         })?;
-        Ok(())
+        Ok(told)
     }
 
     /// Removes the worktree `dir` that `thread` is leaving when it was made
@@ -333,8 +355,16 @@ impl Engine {
     /// What the branch menu's pick does. A thread that has not started moves
     /// to the checkout that already has the branch; otherwise the branch is
     /// checked out where the thread works. Blocking: it runs git.
-    pub fn pick_branch(&self, thread_id: &ThreadId, name: &str, in_use: &[PathBuf]) -> Result<()> {
+    ///
+    /// Returns the same as [`Engine::set_workspace_choice`].
+    pub fn pick_branch(
+        &self,
+        thread_id: &ThreadId,
+        name: &str,
+        in_use: &[PathBuf],
+    ) -> Result<Vec<String>> {
         let thread = self.thread_of(thread_id)?;
+        let mut told = Vec::new();
         if !self.workspace_locked(thread_id)? {
             let project = self.project_of(&thread.project_id)?;
             let repo = tempa_git::Repo::discover(&project.root_path)?;
@@ -359,12 +389,14 @@ impl Engine {
                 None if thread.worktree_path.is_some()
                     && repo.default_branch().is_ok_and(|default| default == name) =>
                 {
-                    self.set_workspace_choice(thread_id, WorkspaceChoice::Current, in_use)?;
+                    told =
+                        self.set_workspace_choice(thread_id, WorkspaceChoice::Current, in_use)?;
                 }
                 _ => {}
             }
         }
-        self.checkout_branch(thread_id, name)
+        self.checkout_branch(thread_id, name)?;
+        Ok(told)
     }
 
     /// The marks the branch menu puts on branches: the default one, and those
@@ -404,59 +436,64 @@ impl Engine {
     }
 
     /// Takes away what an attempt that never finished left on disk, and
-    /// returns what stays because it holds something.
+    /// returns everything the thread's note says stays.
     fn discard_half_made(&self, thread: &Thread) -> Result<Vec<String>> {
         let Some(mut pending) = self.pending(&thread.id)? else {
             return Ok(Vec::new());
         };
         let Some(making) = pending.making.take() else {
-            return Ok(Vec::new());
+            return Ok(pending.kept);
         };
         // Finished but for the note: the folder is the thread's now. Git names
         // it without links in its path.
         let own = thread.worktree_path.as_deref().map(Path::new);
         if own.map(canonical) == Some(canonical(&making.dir)) {
             self.inner.store.delete_setting(&key(&thread.id))?;
-            return Ok(Vec::new());
+            return Ok(pending.kept);
         }
-        let kept = self.discard(&making)?;
+        pending.kept.extend(self.discard(&making));
         self.save_pending(&thread.id, &pending)?;
-        Ok(kept)
+        Ok(pending.kept)
     }
 
     /// Removes the folders and branches an attempt made. After a restart the
-    /// user may have worked in them: whatever holds anything stays.
-    fn discard(&self, making: &Making) -> Result<Vec<String>> {
+    /// user may have worked in them: whatever holds anything stays, as does
+    /// whatever cannot be taken away. Returns what stays.
+    fn discard(&self, making: &Making) -> Vec<String> {
         let earlier = making.run != *RUN;
+        let branch = &making.branch;
         let mut kept = Vec::new();
         for (root, dir) in &making.folders {
-            let repo = tempa_git::Repo::discover(root);
-            if earlier {
-                let held = dir.symlink_metadata().is_ok() && !holds_nothing(dir);
-                // Unknown counts as work.
-                let commits = repo.as_ref().is_ok_and(|_| {
-                    tempa_git::branch_exists(Path::new(root), &making.branch).unwrap_or(true)
-                        && tempa_git::only_on_branch(Path::new(root), &making.branch)
-                            .map_or(true, |count| count > 0)
-                });
-                if held || commits {
-                    kept.push(if dir.exists() {
-                        dir.display().to_string()
-                    } else {
-                        format!("the branch {} of {root}", making.branch)
-                    });
-                    continue;
+            let root_path = Path::new(root);
+            let cleared = tempa_git::Repo::discover(root).and_then(|repo| {
+                if earlier && holds_work(root_path, dir, branch) {
+                    return Ok(false);
                 }
-            }
-            match repo {
-                Ok(repo) => repo.discard_worktree(dir, Some(&making.branch))?,
+                repo.discard_worktree(dir, Some(branch))?;
+                Ok(true)
+            });
+            match cleared {
+                Ok(true) => continue,
+                Ok(false) => {}
                 Err(error) => log::warn!("couldn't clear {}: {error}", dir.display()),
+            }
+            if std::fs::read_dir(dir).is_ok_and(|mut entries| entries.next().is_some()) {
+                // Listed with the other worktrees, to be removed from there.
+                if dir.join(".git").is_file() {
+                    if let Err(error) = tempa_git::unlock_initializing(dir) {
+                        log::warn!("couldn't unlock {}: {error}", dir.display());
+                    }
+                    self.remember_worktree(dir);
+                }
+                kept.push(dir.display().to_string());
+            } else if tempa_git::branch_exists(root_path, branch).unwrap_or(true) {
+                kept.push(format!("the branch {branch} of {root}"));
             }
         }
         if !kept.is_empty() {
             log::info!("kept after an interrupted attempt: {}", kept.join(", "));
         }
-        Ok(kept)
+        kept
     }
 
     /// Drops the note of a thread that goes or moves, and what it half made.
@@ -538,7 +575,7 @@ impl Engine {
         if self.pending(thread_id)?.is_none() {
             return Ok(None);
         }
-        let kept = self.discard_half_made(&thread)?;
+        self.discard_half_made(&thread)?;
         let Some(mut pending) = self.pending(thread_id)? else {
             return Ok(None);
         };
@@ -585,7 +622,7 @@ impl Engine {
             Ok(MadeWorkspace {
                 thread,
                 carried: pending.carry.then_some(carried),
-                kept,
+                kept: pending.kept.clone(),
             })
         });
         match done {
@@ -594,12 +631,9 @@ impl Engine {
                 Ok(Some(made))
             }
             Err(error) => {
-                if let Err(error) = self.discard(&making) {
-                    log::warn!("couldn't clear {}: {error}", making.dir.display());
-                } else {
-                    pending.making = None;
-                    self.save_pending(thread_id, &pending)?;
-                }
+                pending.kept.extend(self.discard(&making));
+                pending.making = None;
+                self.save_pending(thread_id, &pending)?;
                 Err(error)
             }
         }
@@ -643,13 +677,14 @@ impl Engine {
     }
 }
 
-/// Whether the worktree at `dir` holds nothing anyone would miss.
-fn holds_nothing(dir: &Path) -> bool {
-    let ignored = tempa_git::Repo::discover(dir)
-        .and_then(|repo| repo.default_branch())
-        .and_then(|default| tempa_git::worktree_safety(dir, &default))
-        .map(|safety| safety.ignored);
-    tempa_git::is_removable(dir).is_ok_and(|yes| yes) && ignored.is_ok_and(|any| !any)
+/// Whether what an attempt of an earlier run left holds anything that would
+/// be missed. Unknown counts as work.
+fn holds_work(root: &Path, dir: &Path, branch: &str) -> bool {
+    let folder =
+        dir.symlink_metadata().is_ok() && !tempa_git::holds_only_checkout(dir).is_ok_and(|yes| yes);
+    let commits = tempa_git::branch_exists(root, branch).unwrap_or(true)
+        && tempa_git::only_on_branch(root, branch).map_or(true, |count| count > 0);
+    folder || commits
 }
 
 /// Whether `dir` was made for the thread `id`: its name ends in the thread's
@@ -659,17 +694,33 @@ pub(crate) fn made_for(id: &ThreadId, dir: &Path) -> bool {
     ends_like(&leaf, id)
 }
 
-/// Whether `name` ends in `-<id chars>` or `-<id chars>-<number>`.
+/// Whether the last part of `name` is one Tempa gives the thread `id`.
 pub(crate) fn ends_like(name: &str, id: &ThreadId) -> bool {
     let compact = id.as_str().replace('-', "");
-    let suffix = &compact[compact
-        .len()
-        .saturating_sub(crate::threads::BRANCH_ID_CHARS)..];
-    let numbered = name
-        .rsplit_once('-')
-        .filter(|(_, n)| !n.is_empty() && n.len() < 3 && n.bytes().all(|b| b.is_ascii_digit()));
-    let ends = |name: &str| name.ends_with(&format!("-{suffix}"));
-    ends(name) || numbered.is_some_and(|(head, _)| ends(head))
+    let suffix = &compact[compact.len().saturating_sub(BRANCH_ID_CHARS)..];
+    name.rsplit('/').next().and_then(made_suffix) == Some(suffix)
+}
+
+/// The thread id characters in the name of a folder or branch Tempa makes:
+/// `<slug>-<6 hex>`, with `-2` to `-99` behind it for a later one and
+/// `+<repository>` for a linked one. `None` for a name of any other form.
+pub(crate) fn made_suffix(name: &str) -> Option<&str> {
+    let name = name.split_once('+').map_or(name, |(own, _)| own);
+    let name = match name.rsplit_once('-') {
+        Some((head, n))
+            if n.len() <= 2 && !n.starts_with('0') && n.parse::<u8>().is_ok_and(|n| n >= 2) =>
+        {
+            head
+        }
+        _ => name,
+    };
+    let (slug, id) = name.rsplit_once('-')?;
+    let slug_like = |b: u8| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-';
+    (!slug.is_empty()
+        && slug.bytes().all(slug_like)
+        && id.len() == BRANCH_ID_CHARS
+        && id.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')))
+    .then_some(id)
 }
 
 #[cfg(test)]

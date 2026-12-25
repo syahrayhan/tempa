@@ -231,6 +231,7 @@ fn what_a_crash_left_half_made_goes_at_the_next_step() {
             folders: vec![(project.root_path.clone(), dir.clone())],
             run: RUN.clone(),
         }),
+        kept: Vec::new(),
     };
     engine.save_pending(&thread.id, &pending).unwrap();
     assert_eq!(make(&engine, &thread).unwrap(), None);
@@ -713,4 +714,314 @@ fn a_chat_with_an_agent_s_session_stays_where_it_is() {
             .set_workspace_choice(&thread.id, new_worktree(None), &[])
             .is_err()
     );
+}
+
+/// Notes on a waiting thread that an attempt of the run `run` made `dir` and
+/// `branch` and never finished.
+fn noted(
+    engine: &Engine,
+    project: &Project,
+    thread: &Thread,
+    (dir, branch): (&Path, &str),
+    run: &str,
+) {
+    let mut pending = engine.pending(&thread.id).unwrap().unwrap();
+    pending.making = Some(Making {
+        dir: dir.to_path_buf(),
+        branch: branch.to_owned(),
+        folders: vec![(project.root_path.clone(), dir.to_path_buf())],
+        run: run.to_owned(),
+    });
+    engine.save_pending(&thread.id, &pending).unwrap();
+}
+
+const EARLIER: &str = "an earlier start";
+
+#[test]
+fn only_a_name_tempa_gives_has_its_form() {
+    for name in [
+        "new-chat-0a1b2c",
+        "fix-it-000002",
+        "new-chat-0a1b2c-2",
+        "new-chat-0a1b2c-99",
+        "new-chat-0a1b2c+api",
+        "new-chat-0a1b2c-3+api-2",
+    ] {
+        assert!(made_suffix(name).is_some(), "{name}");
+    }
+    for name in [
+        "hotfix",
+        "hot-fix",
+        "0a1b2c",
+        "-0a1b2c",
+        "release-2026",
+        "Fix-0a1b2c",
+        "fix_it-0a1b2c",
+        "new-chat-0a1b2c-1",
+        "new-chat-0a1b2c-100",
+        "new-chat-0a1b2c-02",
+    ] {
+        assert_eq!(made_suffix(name), None, "{name}");
+    }
+}
+
+#[test]
+fn a_worktree_put_among_tempa_s_own_is_not_tempa_s() {
+    let (_tmp, engine, project) = demo();
+    let ours = engine
+        .create_thread(&project.id, "New chat", Isolation::Worktree)
+        .unwrap();
+    let ours = folder_of(&ours);
+    git(
+        &ours,
+        &["worktree", "add", "-q", "-b", "hotfix", "../hotfix"],
+    );
+    let hotfix = ours.with_file_name("hotfix");
+    let chat = waiting(&engine, &project);
+    let choice = WorkspaceChoice::Existing {
+        path: hotfix.to_string_lossy().into_owned(),
+        branch: None,
+    };
+    engine.set_workspace_choice(&chat.id, choice, &[]).unwrap();
+    assert!(engine.users_worktree(&chat.id).unwrap().is_some());
+    assert!(
+        !engine
+            .made_worktrees()
+            .iter()
+            .any(|dir| dir.ends_with("hotfix"))
+    );
+    engine.archive_thread(&chat.id, true).unwrap();
+    assert!(hotfix.is_dir(), "archive");
+    engine.unarchive_thread(&chat.id).unwrap();
+    engine.delete_thread(&chat.id, true).unwrap();
+    assert!(hotfix.is_dir(), "delete");
+}
+
+/// `git worktree add` killed while it checks out: a filter stops it, so there
+/// is nothing to race.
+#[cfg(unix)]
+fn killed_add(root: &Path, dir: &Path, branch: &str) {
+    let script = root.join(".git/stop.sh");
+    std::fs::write(
+        &script,
+        r#"p=$PPID
+victims=
+while :; do
+  case "$(ps -o comm= -p $p)" in
+    *git) victims="$victims $p" ;;
+    *sh) ;;
+    *) break ;;
+  esac
+  p=$(ps -o ppid= -p $p | tr -d ' ')
+done
+kill -9 $victims
+"#,
+    )
+    .unwrap();
+    let smudge = format!("sh '{}'", script.display());
+    git(root, &["config", "filter.stop.smudge", &smudge]);
+    let added = std::process::Command::new("git")
+        .arg("-C")
+        .arg(root)
+        .args(["worktree", "add", "-q", "-b", branch])
+        .arg(dir)
+        .status()
+        .unwrap();
+    assert!(!added.success());
+    git(root, &["config", "--unset", "filter.stop.smudge"]);
+}
+
+/// The demo project with a file, the last one checked out, that the filter of
+/// [`killed_add`] is set on.
+#[cfg(unix)]
+fn demo_that_can_stop() -> (tempfile::TempDir, Engine, Project) {
+    let (tmp, engine, project) = demo();
+    let root = PathBuf::from(&project.root_path);
+    std::fs::write(root.join(".gitattributes"), "zz filter=stop\n").unwrap();
+    git(&root, &["add", ".gitattributes"]);
+    commit_file(&root, "zz");
+    (tmp, engine, project)
+}
+
+#[cfg(unix)]
+fn half_made(engine: &Engine, project: &Project) -> (Thread, PathBuf, String) {
+    let thread = waiting(engine, project);
+    let (dir, branch) = engine
+        .worktree_place(project, &thread.id, &thread.title)
+        .unwrap();
+    killed_add(Path::new(&project.root_path), &dir, &branch);
+    assert!(!dir.join("zz").exists());
+    let lock = tempa_git::git_dir(&dir).unwrap().join("locked");
+    assert_eq!(
+        std::fs::read_to_string(lock).unwrap().trim(),
+        "initializing"
+    );
+    noted(engine, project, &thread, (&dir, &branch), EARLIER);
+    (thread, dir, branch)
+}
+
+#[cfg(unix)]
+#[test]
+fn a_checkout_killed_half_way_holds_nothing() {
+    let (_tmp, engine, project) = demo_that_can_stop();
+    let (thread, _, branch) = half_made(&engine, &project);
+    let made = make(&engine, &thread).unwrap().unwrap();
+    assert!(made.kept.is_empty(), "{:?}", made.kept);
+    assert_eq!(made.thread.branch, Some(branch));
+    assert!(folder_of(&made.thread).join("zz").exists());
+
+    // Left by `--no-checkout`: no index, some files already written.
+    let thread = waiting(&engine, &project);
+    let (dir, branch) = engine
+        .worktree_place(&project, &thread.id, &thread.title)
+        .unwrap();
+    let root = PathBuf::from(&project.root_path);
+    let path = dir.to_str().unwrap();
+    git(
+        &root,
+        &[
+            "worktree",
+            "add",
+            "-q",
+            "--no-checkout",
+            "-b",
+            &branch,
+            path,
+        ],
+    );
+    std::fs::write(dir.join("zz"), "zz").unwrap();
+    noted(&engine, &project, &thread, (&dir, &branch), EARLIER);
+    let made = make(&engine, &thread).unwrap().unwrap();
+    assert!(made.kept.is_empty(), "{:?}", made.kept);
+    assert_eq!(made.thread.branch, Some(branch));
+}
+
+#[cfg(unix)]
+#[test]
+fn what_was_put_into_a_half_made_checkout_stays_and_can_be_removed() {
+    let (tmp, engine, project) = demo_that_can_stop();
+    let chosen = tmp.path().join("chosen");
+    std::fs::create_dir(&chosen).unwrap();
+    let mut settings = engine.settings().unwrap();
+    settings.worktrees_dir = chosen.to_string_lossy().into_owned();
+    engine.save_settings(&settings).unwrap();
+    let added = |dir: &Path| std::fs::write(dir.join("mine"), "mine").unwrap();
+    let changed = |dir: &Path| std::fs::write(dir.join(".gitattributes"), "x").unwrap();
+    let ignored = |dir: &Path| {
+        let exclude = Path::new(&project.root_path).join(".git/info/exclude");
+        std::fs::write(exclude, ".env\n").unwrap();
+        std::fs::write(dir.join(".env"), "KEY=1").unwrap();
+    };
+    let works: [&dyn Fn(&Path); 3] = [&added, &changed, &ignored];
+    for work in works {
+        let (thread, dir, _) = half_made(&engine, &project);
+        work(&dir);
+        let made = make(&engine, &thread).unwrap().unwrap();
+        assert_eq!(made.kept, [dir.display().to_string()]);
+        assert!(dir.is_dir());
+        assert!(
+            !tempa_git::git_dir(&dir).unwrap().join("locked").exists(),
+            "git's own lock stayed"
+        );
+        assert!(
+            engine
+                .made_worktrees()
+                .iter()
+                .any(|made| canonical(made) == canonical(&dir))
+        );
+    }
+
+    // The user's own lock is theirs.
+    let (thread, dir, _) = half_made(&engine, &project);
+    let root = PathBuf::from(&project.root_path);
+    let path = dir.to_str().unwrap();
+    git(&root, &["worktree", "unlock", path]);
+    git(&root, &["worktree", "lock", "--reason", "mine", path]);
+    let made = make(&engine, &thread).unwrap().unwrap();
+    assert_eq!(made.kept.len(), 1);
+    assert!(tempa_git::git_dir(&dir).unwrap().join("locked").exists());
+}
+
+#[test]
+fn a_half_made_branch_checked_out_elsewhere_does_not_hold_the_chat() {
+    let (tmp, engine, project) = demo();
+    let root = PathBuf::from(&project.root_path);
+    for run in [EARLIER, RUN.as_str()] {
+        for moved in [true, false] {
+            let thread = waiting(&engine, &project);
+            let (dir, branch) = engine
+                .worktree_place(&project, &thread.id, &thread.title)
+                .unwrap();
+            let path = dir.to_str().unwrap();
+            git(&root, &["worktree", "add", "-q", "-b", &branch, path]);
+            noted(&engine, &project, &thread, (&dir, &branch), run);
+            if moved {
+                let elsewhere = tmp.path().join(format!("moved-{}", thread.id));
+                let elsewhere = elsewhere.to_str().unwrap();
+                git(&root, &["worktree", "move", path, elsewhere]);
+            } else {
+                git(&dir, &["checkout", "-q", "--detach"]);
+                git(&root, &["checkout", "-q", &branch]);
+            }
+            let made = make(&engine, &thread).unwrap().unwrap();
+            assert_eq!(
+                made.kept,
+                [format!("the branch {branch} of {}", root.display())]
+            );
+            assert_eq!(made.thread.branch, Some(format!("{branch}-2")));
+            git(&root, &["checkout", "-q", "main"]);
+        }
+    }
+}
+
+#[test]
+fn what_was_kept_is_told_even_when_the_send_or_the_choice_changes() {
+    let (_tmp, engine, project) = demo();
+    let root = PathBuf::from(&project.root_path);
+    let leave = || {
+        let thread = waiting(&engine, &project);
+        let (dir, branch) = engine
+            .worktree_place(&project, &thread.id, &thread.title)
+            .unwrap();
+        let path = dir.to_str().unwrap();
+        git(&root, &["worktree", "add", "-q", "-b", &branch, path]);
+        std::fs::write(dir.join("mine"), "mine").unwrap();
+        noted(&engine, &project, &thread, (&dir, &branch), EARLIER);
+        (thread, dir.display().to_string())
+    };
+    let (thread, dir) = leave();
+    let told = engine
+        .set_workspace_choice(&thread.id, WorkspaceChoice::Current, &[])
+        .unwrap();
+    assert_eq!(told, [dir]);
+
+    // The attempt after the clearing fails; the next one tells it.
+    let (thread, dir) = leave();
+    git(&root, &["branch", "gone"]);
+    let gone = new_worktree(Some("gone"));
+    assert!(
+        engine
+            .set_workspace_choice(&thread.id, gone, &[])
+            .unwrap()
+            .is_empty()
+    );
+    git(&root, &["branch", "-D", "gone"]);
+    assert!(make(&engine, &thread).is_err());
+    let again = new_worktree(Some("main"));
+    engine.set_workspace_choice(&thread.id, again, &[]).unwrap();
+    let made = make(&engine, &thread).unwrap().unwrap();
+    assert_eq!(made.kept, [dir]);
+}
+
+#[test]
+fn a_new_chat_that_cannot_be_made_leaves_none() {
+    let (_tmp, engine, project) = demo();
+    let config = Path::new(&project.root_path).join(".git/config");
+    std::fs::write(&config, "[broken").unwrap();
+    let chats = || engine.threads(&project.id).unwrap().len();
+    let before = chats();
+    let made =
+        engine.create_unstarted_thread(&project.id, "New chat", Isolation::Worktree, false, None);
+    assert!(made.is_err());
+    assert_eq!(chats(), before);
 }

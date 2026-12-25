@@ -401,3 +401,23 @@ fn a_chat_with_a_session_or_the_user_s_worktree_says_so(cx: &mut TestAppContext)
     })
     .unwrap();
 }
+
+#[gpui_kit::test]
+fn changing_the_workspace_tells_what_was_kept(cx: &mut TestAppContext) {
+    let (view, frame, id, _dirs) = waiting_chat(cx);
+    cx.update_window(frame, |_, window, app| {
+        view.update(app, |ws, cx| {
+            let note = r#"{"base":null,"from_origin":false,"carry":false,"kept":["/left"]}"#;
+            let store = ws.engine.store();
+            store.set_setting(&format!("workspace:{id}"), note).unwrap();
+            ws.choose_workspace(WorkspaceChoice::Current, window, cx);
+        });
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.read(|app| {
+        let notice = view.read(app).notice.as_ref();
+        let notice = notice.map(ToString::to_string).unwrap_or_default();
+        assert!(notice.starts_with("Kept /left"), "{notice}");
+    });
+}

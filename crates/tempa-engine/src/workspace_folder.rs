@@ -228,13 +228,13 @@ impl Engine {
         self.end_spotlight_of(&thread)?;
         self.forget_checkpoints(&thread)?;
         // What the old project's choice half made goes with it.
-        self.forget_workspace_choice(&thread)?;
+        let told = self.forget_workspace_choice(&thread)?;
         let store = &self.inner.store;
         store.move_thread(thread_id, &project.id)?;
         self.set_thread_folder(thread_id, folder.as_deref())?;
         self.restart_sessions(thread_id)?;
         if waits {
-            self.wait_for_worktree(thread_id, &project, false)?;
+            self.wait_for_worktree(thread_id, &project, false, told)?;
         }
         Ok(project)
     }

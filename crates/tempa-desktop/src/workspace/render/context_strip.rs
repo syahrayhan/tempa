@@ -306,7 +306,7 @@ impl Workspace {
             },
             Row::Create(name) => self.change_workspace(
                 "Couldn't create the branch",
-                move |engine, id| engine.create_branch(id, &name, None),
+                move |engine, id| engine.create_branch(id, &name, None).map(|_| Vec::new()),
                 window,
                 cx,
             ),
