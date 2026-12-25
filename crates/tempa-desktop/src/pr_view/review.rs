@@ -23,6 +23,7 @@ use super::drafts::{Check, Field, Sending};
 use super::{Load, PrView, PrViewEvent};
 use crate::motion::Button;
 use crate::theme;
+use crate::workspace::scrolls_sideways;
 
 /// The verdicts the reader can give. Their own pull request, or a finished one, takes comments
 /// only; GitLab has no request for changes.
@@ -150,23 +151,25 @@ impl PrView {
             .gap_2()
             .when(offered.len() > 1, |this| {
                 this.child(
-                    TabBar::new("pr-verdict")
-                        .segmented()
-                        .xsmall()
-                        .selected_index(selected)
-                        .children(offered.iter().map(|(_, label)| *label))
-                        .on_click(cx.listener(move |this, ix: &usize, _, cx| {
-                            if let (Some((verdict, _)), Some((shared, _))) =
-                                (picks.get(*ix), this.shared.get(&number))
-                            {
-                                let verdict = *verdict;
-                                shared.update(cx, |shared, cx| {
-                                    shared.verdict = verdict;
-                                    cx.notify();
-                                });
-                            }
-                            this.confirm.disarm();
-                        })),
+                    div().on_scroll(scrolls_sideways).child(
+                        TabBar::new("pr-verdict")
+                            .segmented()
+                            .xsmall()
+                            .selected_index(selected)
+                            .children(offered.iter().map(|(_, label)| *label))
+                            .on_click(cx.listener(move |this, ix: &usize, _, cx| {
+                                if let (Some((verdict, _)), Some((shared, _))) =
+                                    (picks.get(*ix), this.shared.get(&number))
+                                {
+                                    let verdict = *verdict;
+                                    shared.update(cx, |shared, cx| {
+                                        shared.verdict = verdict;
+                                        cx.notify();
+                                    });
+                                }
+                                this.confirm.disarm();
+                            })),
+                    ),
                 )
             })
             // Locked while it is sent.

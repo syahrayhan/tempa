@@ -139,6 +139,12 @@ impl BrowserView {
         }
     }
 
+    /// Opens find on the page, as its shortcut does.
+    pub(crate) fn request_find(&mut self, cx: &mut Context<Self>) {
+        self.pending_find = true;
+        cx.notify();
+    }
+
     pub(super) fn pane_actions(
         &self,
         pane: Stateful<Div>,

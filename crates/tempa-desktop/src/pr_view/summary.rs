@@ -16,6 +16,7 @@ use super::pickers::Kind;
 use super::{DetailTab, PrView, Reading};
 use crate::motion::Button;
 use crate::theme;
+use crate::workspace::scrolls_sideways;
 
 /// The initial of `login` in a circle. GitHub pictures are not fetched.
 pub(super) fn avatar(login: &str, size: Pixels, ring: Option<Hsla>, cx: &App) -> AnyElement {
@@ -88,7 +89,7 @@ impl PrView {
             .border_b_1()
             .border_color(cx.theme().border)
             .child(
-                div().flex_none().child(
+                div().flex_none().on_scroll(scrolls_sideways).child(
                     TabBar::new("pr-tabs")
                         .segmented()
                         .xsmall()

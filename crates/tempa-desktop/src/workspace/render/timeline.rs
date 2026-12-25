@@ -385,10 +385,11 @@ impl Workspace {
                 });
                 state.update(cx, |state, cx| state.set_text(&text, cx));
                 open.transcript.note_markdown(row, &state, cx);
-                this.child(
-                    inline_media::assistant_markdown(&state, cx)
-                        .on_link_click(Workspace::link_click(cx)),
-                )
+                let view = inline_media::assistant_markdown(&state, cx)
+                    .on_link_click(Workspace::link_click(cx));
+                let run = (!streaming)
+                    .then(|| (text.clone(), Workspace::command_runner(&open.thread.id, cx)));
+                this.child(code_block::with_bar(view, run))
             })
             .when(!streaming && !text.is_empty(), |this| {
                 this.child(

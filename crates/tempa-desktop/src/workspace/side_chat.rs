@@ -75,6 +75,14 @@ impl SideChat {
         }
     }
 
+    /// One whose question is being answered.
+    #[cfg(test)]
+    pub(super) fn asking() -> SideChat {
+        let mut chat = SideChat::new(String::new());
+        chat.busy = true;
+        chat
+    }
+
     pub(super) fn pid(&self) -> Option<u32> {
         self.connection.as_ref().map(AgentConnection::pid)
     }
@@ -682,11 +690,13 @@ impl Workspace {
                                     .min_w_0()
                                     .text_sm()
                                     .child(
-                                        TextView::markdown(
-                                            SharedString::from(format!("side-answer-{ix}")),
-                                            text.clone(),
+                                        inline_media::reply_style(
+                                            TextView::markdown(
+                                                SharedString::from(format!("side-answer-{ix}")),
+                                                text.clone(),
+                                            ),
+                                            cx,
                                         )
-                                        .selectable(true)
                                         .on_link_click(Workspace::link_click(cx)),
                                     )
                                     .into_any_element(),

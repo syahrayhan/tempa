@@ -8,6 +8,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- Code is coloured by its language: in replies, in diffs and in the file editor, for about 200 languages. A theme you import brings its own code colours.
+- Code blocks in replies show their language or file name, copy with one click, and run a one-line shell command in the chat's terminal.
+- Update Codex, Claude Code and Antigravity from Settings → Providers, one at a time or all at once.
+- Optionally install provider CLI updates automatically, a day after release, when no agent is working or waiting for you.
+- Get told about new Tempa releases, on the Stable or Nightly track.
+- A sidebar button appears when an agent CLI or Tempa is behind.
+- Provider update checks are on by default.
+- "Go to file" (`Cmd+P`) opens a file of the chat's folder by name, and "Search project contents" (`Cmd+Shift+F`) searches the text of its files, with case, whole word and regular expression switches. Both leave out what git ignores.
+- The command palette ranks what you type over actions, chats, projects and settings, and opens its lists, such as projects and themes, inside it.
+- Recent-thread switcher: tap for the previous chat, or hold `Ctrl` to pick from the list. It has no shortcut by default; record `Ctrl+Tab` for it under Settings → Keybindings.
+- Settings → Threads → Snooze options: change what every snooze menu offers.
+- Settings → General → Navigation entries hides sidebar links. "Open Usage" is in the command palette.
+- Swipe two fingers sideways to go back and forward (macOS).
+- Each provider account can have an accent color, shown as a dot on its icon.
 - Settings → Maintenance: keep the computer awake while agents work, and background activity profiles that pause Tempa's own checks when the screen is locked, in low power mode or on battery.
 - Storage cleanup removes worktrees by your rules (with deleted chats, merged, inactive, settled or unchanged) and old browser files and logs, or at once with "Delete now", and reports what it removed, kept and why. It keeps anything git would lose: uncommitted or hidden edits, unfinished git steps, commits on no branch, nested repositories, submodules and locked worktrees, and never touches a folder in use.
 - The next message in a chat whose worktree was cleaned up makes the worktree again.
@@ -96,6 +110,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Release workflow that builds the DMG on version tags and publishes it to GitHub Releases.
 
 ### Changed
+- The permissions of a chat sit beside the model picker while they differ from your default, and open their own small menu. In a narrow composer only the icon shows.
+- The command palette has a new look, with groups, shortcuts at the right and a footer. Moving a chat from it asks first.
 - Deleting a chat keeps a worktree that holds another repository, and asks first when commits on no branch would be lost, also with "Delete confirmation" off.
 - New installs fetch from git every 30 seconds in the background; saved settings stay as they are.
 - Tempa stops continuing a chat by itself after three restarts in a row.
@@ -123,6 +139,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - CI runs `cargo clippy` and `cargo test` with `--locked`.
 
 ### Fixed
+- Archiving a chat after its pull request merged, or deleting it, no longer removes a worktree that holds commits on no branch, an unfinished rebase, another repository or changes in a linked repository.
 - Agents can no longer use a looser chat to get around their own permission mode, or a chat outside plan mode while they plan.
 - Agents can no longer write files through Tempa without asking.
 - Tempa no longer sends a message to an agent that is stuck in a looser mode than the chat's.

@@ -1,6 +1,8 @@
 //! Settings (`Cmd+,` / `Ctrl+,`): a list of pages beside the open page, laid
 //! out like T3 Code's. The workspace draws it over whatever was open.
 
+mod accent;
+mod app_updates;
 mod appearance;
 mod archive;
 mod browser;
@@ -11,7 +13,11 @@ mod licenses;
 mod maintenance;
 mod mcp;
 mod navigation;
+mod navigation_entries;
 mod pages;
+mod palette;
+pub use palette::SettingKey;
+pub(crate) use palette::setting_entries;
 mod panel_animations;
 mod portable;
 mod processes;
@@ -24,6 +30,7 @@ pub(crate) use providers::extract_email;
 mod providers;
 mod registry;
 mod row_layout;
+mod snooze_options;
 mod storage;
 mod tabs;
 mod tool_approvals;
@@ -454,6 +461,8 @@ pub struct SettingsView {
     keyboard: keyboard::KeyboardEditor,
     portable: portable::PortablePanel,
     devices: devices::DevicePage,
+    snooze: snooze_options::SnoozeEditor,
+    accents: accent::AccentPickers,
     settings: AppSettings,
     /// The settings as last loaded or saved here, to tell which fields this
     /// view changed from those another part of the app saved meanwhile.
@@ -465,7 +474,10 @@ pub struct SettingsView {
     clis: Vec<(&'static str, bool)>,
     // Providers
     usage: provider_usage::UsageAuthRevision,
-    release_checks: provider_updates::ReleaseChecks,
+    updates: gpui_kit::Entity<crate::updates::Updates>,
+    /// What `updates` last found, for rows drawn without the app at hand.
+    releases:
+        HashMap<tempa_acp::provider_release::Vendor, tempa_acp::provider_release::ReleaseCheck>,
     new_label: Entity<InputState>,
     new_program: Entity<InputState>,
     new_args: Entity<TextareaState>,
@@ -731,6 +743,14 @@ impl SettingsView {
             &settings.jira_site,
         );
 
+        let updates = crate::updates::shared(&engine, cx);
+        cx.observe(&updates, |this: &mut Self, updates, cx| {
+            this.releases = updates.read(cx).checks();
+            cx.notify();
+        })
+        .detach();
+        let releases = updates.read(cx).checks();
+
         let last_cleanup = engine.last_cleanup().unwrap_or_default();
         Self {
             engine,
@@ -746,6 +766,8 @@ impl SettingsView {
             keyboard: keyboard::KeyboardEditor::new(window, cx),
             portable: portable::PortablePanel::new(window, cx),
             devices: devices::DevicePage::new(window, cx),
+            snooze: Default::default(),
+            accents: Default::default(),
             saved_settings,
             settings,
             custom_providers,
@@ -764,7 +786,8 @@ impl SettingsView {
             show_auth_terminal: false,
             wizard: None,
             usage: provider_usage::UsageAuthRevision::default(),
-            release_checks: Default::default(),
+            updates,
+            releases,
             auth: HashMap::new(),
             auth_tasks: HashMap::new(),
             probing: HashSet::new(),
@@ -1448,7 +1471,9 @@ impl Render for SettingsView {
         }
         if self.tab == SettingsTab::Providers {
             self.sync_provider_page(window, cx);
+            self.sync_accent_pickers(window, cx);
         }
+        self.sync_snooze_editor(window, cx);
         let look = self.look(cx);
         let body = self
             .render_page(self.tab, cx)

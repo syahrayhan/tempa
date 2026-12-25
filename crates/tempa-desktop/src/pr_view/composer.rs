@@ -19,6 +19,8 @@ use tempa_git::{PrAction, PrDetail, PrState};
 use super::drafts::{Field, Sending};
 use super::{Load, PrView};
 use crate::motion::Button;
+use crate::workspace::scrolls_sideways;
+use gpui_kit::InteractiveElement as _;
 
 impl PrView {
     /// The comment box of pull request `number`. Each has its own, so that typed text can never
@@ -186,7 +188,7 @@ impl PrView {
                     ),
             )
             .child(
-                h_flex().child(
+                h_flex().on_scroll(scrolls_sideways).child(
                     TabBar::new("pr-composer-mode")
                         .segmented()
                         .xsmall()

@@ -90,17 +90,23 @@ pub(crate) fn editor_state<T: 'static>(
     window: &mut Window,
     cx: &mut Context<T>,
 ) -> Entity<EditorState> {
-    let language = Path::new(path)
-        .extension()
-        .and_then(|ext| ext.to_str())
-        .map(str::to_lowercase)
-        .unwrap_or_else(|| "text".into());
+    // A file without an extension, like `Makefile`, is known by its name.
+    let path = Path::new(path);
+    let language = match path.extension().and_then(|ext| ext.to_str()) {
+        Some(ext) => ext.to_lowercase(),
+        None => path
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "text".into()),
+    };
     cx.new(|cx| {
-        EditorState::new(window, cx)
+        let mut editor = EditorState::new(window, cx)
             .language(language)
             .soft_wrap(crate::theme::code_wrap())
             .line_number(true)
-            .default_value(text)
+            .default_value(text);
+        editor.set_highlighter_factory(crate::code_colors::editor_factory(), cx);
+        editor
     })
 }
 

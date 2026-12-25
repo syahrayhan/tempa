@@ -876,6 +876,9 @@ impl SettingsView {
                 ),
             )
         });
+        let accent_row = row
+            .account
+            .and_then(|account| self.accent_row(account, look, cx));
         let usage_row = tempa_engine::UsageProvider::from_id(&agent.id)
             .filter(|_| !self.page.removed.contains(&row.id()))
             .map(|provider| {
@@ -921,6 +924,7 @@ impl SettingsView {
                     .border_color(look.border)
                     .child(setting_row(look, "Status", Some(status.into()), check))
                     .children(name_row)
+                    .children(accent_row)
                     .children(usage_row)
                     .children(self.release_controls(&agent.id, look, cx))
                     .children(
@@ -1271,6 +1275,11 @@ impl SettingsView {
             (
                 Group::Providers,
                 section_with_action(&look, Group::Providers.title(), Some(actions), body),
+            ),
+            self.section(
+                &look,
+                Group::AgentUpdates,
+                self.agent_update_rows(&look, cx),
             ),
             (Group::UsageAccess, self.render_usage_access(cx)),
             self.section(

@@ -52,7 +52,7 @@ use tempa_engine::{
 use tempa_git::{BranchInfo, FileChange, PullRequestInfo};
 
 use crate::browser_view::BrowserView;
-use crate::command_palette::{CommandPaletteView, PaletteEvent};
+use crate::command_palette::{CommandPaletteView, PaletteContext, PaletteEvent, SearchMode};
 use crate::device_view::{DeviceEvent, DeviceView};
 use crate::file_explorer::{FileExplorerEvent, FileExplorerView};
 use crate::notifications::NoticeKind;
@@ -75,7 +75,7 @@ pub(crate) use shortcuts::{
     NextThread, OpenUsage, PreviousThread, ReopenClosedPanel, StopTurn, UndoThreadAction,
 };
 pub(crate) use turn::kept_models;
-pub(crate) use util::{favorite_key, local_clock, short_path};
+pub(crate) use util::{age, favorite_key, local_clock, short_path};
 
 gpui_kit::actions!(
     tempa,
@@ -87,6 +87,8 @@ gpui_kit::actions!(
         ToggleAppearance,
         ToggleFileExplorer,
         OpenCommandPalette,
+        OpenFilePicker,
+        OpenProjectSearch,
         OpenThreadFind,
         OpenRootThreadFind,
         OpenSettings,
@@ -134,6 +136,7 @@ pub fn init(cx: &mut App) {
 pub fn init_with_settings(settings: &AppSettings, cx: &mut App) {
     crate::command_palette::init(cx);
     thread_find::init(cx);
+    render::permission_menu::init(cx);
     clone_jobs::init(cx);
     usage_page::init(cx);
     crate::review_view::init(cx);
@@ -501,6 +504,8 @@ pub struct Workspace {
     /// Chats visited before and after the one on screen, latest last.
     visited_before: Vec<ThreadId>,
     visited_after: Vec<ThreadId>,
+    recent: recent_threads::RecentThreads,
+    swipe: history_swipe::SwipeState,
     /// Lower-cased text of `sidebar_filter`.
     sidebar_query: String,
     selected_model: Option<String>,
@@ -530,6 +535,10 @@ pub struct Workspace {
     clones: Vec<clone_jobs::CloneJob>,
     model_query: String,
     model_menu_open: bool,
+    permission_menu_open: bool,
+    /// The mode the permission menu describes before it is picked.
+    permission_preview: Option<RuntimeMode>,
+    permission_focus: gpui_kit::FocusHandle,
     /// What the picker's rail shows instead of the picked agent's models:
     /// another agent's scope, or the favorites.
     model_rail: Option<String>,
@@ -681,12 +690,14 @@ mod agent_requests;
 mod archive;
 mod background;
 mod background_activity;
+pub(crate) use background_activity::background_work;
 mod board;
 mod browser;
 mod checks;
 mod ci;
 mod clone_jobs;
 mod close_guard;
+mod code_block;
 mod compare;
 mod composer_attachments;
 mod conflicts;
@@ -702,15 +713,19 @@ mod focus;
 mod folders;
 mod git;
 mod header;
+mod history_swipe;
+pub(crate) use history_swipe::scrolls_sideways;
 mod identity;
-pub(crate) use identity::provider_mark;
+pub(crate) use identity::{account_accent, provider_mark};
 mod import;
 mod inline_media;
+pub(crate) use identity::project_tile;
 pub(crate) use inline_media::assistant_markdown;
 mod interrupted;
 mod keep_awake;
 mod markers;
 mod mentions;
+pub(crate) use mentions::rank_paths_by_words;
 mod merged;
 mod missing_folder;
 mod move_project;
@@ -727,6 +742,8 @@ mod project_icon;
 mod prompt_history;
 mod publish_repository;
 mod queue;
+mod recent_threads;
+pub(crate) use recent_threads::{RecentThreadNext, RecentThreadPrevious};
 mod references;
 mod render;
 mod reply;
@@ -760,6 +777,7 @@ mod turn;
 mod undo;
 #[cfg(test)]
 mod unsaved_tests;
+mod update_button;
 mod usage_overview;
 mod usage_page;
 mod usage_prices;
@@ -1087,6 +1105,8 @@ impl Workspace {
             working_since: HashMap::new(),
             visited_before: Vec::new(),
             visited_after: Vec::new(),
+            recent: Default::default(),
+            swipe: Default::default(),
             sidebar_query: String::new(),
             selected_model: settings.default_model_id.clone(),
             selected_options: HashMap::new(),
@@ -1104,6 +1124,9 @@ impl Workspace {
             clones: Vec::new(),
             model_query: String::new(),
             model_menu_open: false,
+            permission_menu_open: false,
+            permission_preview: None,
+            permission_focus: cx.focus_handle(),
             model_rail: None,
             runtime_mode: settings.runtime_mode,
             interaction_mode: settings.interaction_mode,
@@ -1214,6 +1237,7 @@ impl Workspace {
         this.start_provider_health(cx);
         this.start_cleanup(cx);
         this.ensure_model_list(cx);
+        this.watch_updates(cx);
         cx.spawn(async move |this, cx| {
             cx.background_spawn(async {
                 read_local_offset();
@@ -1288,11 +1312,9 @@ impl Workspace {
                 .map(|choice| choice.agent_id);
             let provider = picked.or_else(|| {
                 let id = thread.active_session_id.as_ref()?;
-                Some(store.get_session(id).ok()??.provider)
+                Some(store.get_session(id).ok()??.provider_scope())
             });
             if let Some(provider) = provider {
-                // A named account is `provider@profile`.
-                let provider = provider.split('@').next().unwrap_or_default().to_owned();
                 providers.insert(thread.id.clone(), provider);
             }
             if thread.status == ThreadStatus::Running
@@ -1319,6 +1341,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         self.unseen.remove(thread_id);
+        self.recent.visit(thread_id);
         // A chat is never shown in both halves of the split.
         self.drop_split(|split| split == thread_id);
         let view = match self.engine.thread_view(thread_id) {
@@ -1472,8 +1495,14 @@ impl Workspace {
         {
             self.visited_before.push(previous.clone());
             self.visited_after.clear();
+            self.close_composer_menus(window, cx);
         }
         self.runtime_mode = self.engine.chat_runtime_mode(&view.thread.id);
+        // Or the same one in another folder.
+        let other_chat = self
+            .open
+            .as_ref()
+            .is_none_or(|open| open.thread.id != view.thread.id || open.workdir != workdir);
         self.open = Some(OpenThread {
             thread: view.thread,
             project: view.project,
@@ -1506,6 +1535,11 @@ impl Workspace {
         self.panel = Panel::Chat;
         self.review = None;
         self.pr_view = None;
+        // The palette lists the chat and the folder it was opened over, so it
+        // goes with them.
+        if other_chat && self.palette.take().is_some() {
+            self.focus_content(window, cx);
+        }
         self.memories.clear();
         self.editing_memory = None;
         self.renaming_thread = None;
@@ -1630,7 +1664,12 @@ impl Workspace {
                     }
                 }
                 if let Some((thread_id, pr)) = archive {
-                    this.archive_merged(thread_id, pr, cx);
+                    // Tried again with each refresh, so it waits in silence.
+                    let notice = this.notice.clone();
+                    this.archive_merged(thread_id.clone(), pr, cx);
+                    if !this.archiving_merged.contains(&thread_id) {
+                        this.notice = notice;
+                    }
                 }
                 cx.notify();
             });

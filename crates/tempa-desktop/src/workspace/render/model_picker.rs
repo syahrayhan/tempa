@@ -293,6 +293,7 @@ impl Workspace {
                 cx.notify();
             }))
             .track_focus(&self.model_search.focus_handle(cx))
+            .trigger_style(gpui_kit::StyleRefinement::default().min_w_0())
             .trigger(
                 Button::new("model-picker-button")
                     .custom(timeline::quiet(cx))
@@ -300,6 +301,7 @@ impl Workspace {
                     .h(px(28.))
                     .px_2()
                     .min_w_0()
+                    .flex_shrink(1.)
                     .accessibility_label(format!("Choose model: {name}"))
                     .tooltip(name)
                     .child(
@@ -307,11 +309,14 @@ impl Workspace {
                             .min_w_0()
                             .gap_1p5()
                             .font_medium()
-                            .children(
-                                agent.map(|agent| {
-                                    identity::provider_mark(&agent.provider, 16., muted)
-                                }),
-                            )
+                            .children(agent.map(|agent| {
+                                let mark = identity::provider_mark(&agent.provider, 16., muted);
+                                let accent = identity::account_accent(
+                                    &self.settings,
+                                    &agent.provider_scope(),
+                                );
+                                identity::with_accent(mark, accent, cx.theme().background)
+                            }))
                             .child(
                                 div()
                                     .max_w(px(224.))
@@ -320,9 +325,9 @@ impl Workspace {
                                     .text_color(cx.theme().foreground.opacity(0.8))
                                     .child(model),
                             )
-                            .children(
-                                effort.map(|effort| div().max_w(px(96.)).truncate().child(effort)),
-                            ),
+                            .children(effort.map(|effort| {
+                                div().max_w(px(96.)).min_w_0().truncate().child(effort)
+                            })),
                     ),
             )
             .appearance(false)
@@ -388,8 +393,11 @@ impl Workspace {
             .child(div().h(px(1.)).flex_none().bg(cx.theme().border))
             .children(agents.iter().map(|&ix| {
                 let agent = &self.agents[ix];
-                rail_button(agent.provider_scope(), agent.label.clone(), cx)
-                    .child(identity::provider_mark(&agent.provider, 20., ink))
+                let scope = agent.provider_scope();
+                let accent = identity::account_accent(&self.settings, &scope);
+                let mark = identity::provider_mark(&agent.provider, 20., ink);
+                let mark = identity::with_accent(mark, accent, cx.theme().popover);
+                rail_button(scope, agent.label.clone(), cx).child(mark)
             }))
             .into_any_element()
     }
@@ -752,7 +760,7 @@ mod tests {
     }
 
     #[gpui_kit::test]
-    fn each_chat_keeps_its_mode_and_a_shortcut_opens_the_picker(cx: &mut gpui_kit::TestAppContext) {
+    fn each_chat_keeps_its_mode_and_a_shortcut_opens_the_menu(cx: &mut gpui_kit::TestAppContext) {
         use gpui_kit::{base::Root, test::TestWindowExt as _};
         let data = tempfile::tempdir().unwrap();
         let folder = tempfile::tempdir().unwrap();
@@ -794,7 +802,7 @@ mod tests {
                 "ctrl"
             };
             w.press(&format!("{main}-shift-a"), app);
-            assert!(workspace.read(app).model_menu_open);
+            assert!(workspace.read(app).composer_menu_open(w));
         })
         .unwrap();
     }

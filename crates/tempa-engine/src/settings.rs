@@ -1,7 +1,7 @@
 //! Persistent application settings, runtime/interaction modes and custom ACP
 //! provider configurations stored in the SQLite `kv` table.
 
-use crate::snooze::SnoozeMark;
+use crate::snooze::{SnoozeMark, SnoozePresetSetting};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -472,6 +472,18 @@ where
     Ok(serde_json::from_value(value).unwrap_or_default())
 }
 
+/// An entry that is no text is dropped alone, and the rest of the map stays.
+fn text_entries<'de, D>(deserializer: D) -> Result<BTreeMap<String, String>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let map: BTreeMap<String, serde_json::Value> = or_default(deserializer)?;
+    Ok(map
+        .into_iter()
+        .filter_map(|(key, value)| Some((key, value.as_str()?.to_owned())))
+        .collect())
+}
+
 fn default_true() -> bool {
     true
 }
@@ -566,6 +578,14 @@ impl AppSettings {
             .flatten()
             .filter(|path| path.is_absolute())
     }
+}
+
+/// Which releases of Tempa to be told about.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum UpdateTrack {
+    Stable,
+    Nightly,
 }
 
 /// Application-wide user preferences persisted in SQLite `kv`. Every field
@@ -672,6 +692,12 @@ pub struct AppSettings {
     pub confirm_archive: bool,
     pub confirm_delete: bool,
     pub custom_title_instructions: String,
+    /// The accent colour of each account, `#rrggbb` by `provider@account`.
+    #[serde(deserialize_with = "text_entries")]
+    pub account_colors: BTreeMap<String, String>,
+    /// Optional sidebar links the user turned off: `pullRequests`, `usage`.
+    #[serde(deserialize_with = "or_default")]
+    pub hidden_navigation: Vec<String>,
     /// Who writes titles, branch names, commits and pull requests, and how.
     pub text_generation: crate::TextGenerationSettings,
     /// Model APIs added for that; see [`Engine::add_text_generator`].
@@ -687,6 +713,9 @@ pub struct AppSettings {
     pub thread_keys: BTreeMap<String, i64>,
     /// When each snoozed chat wakes.
     pub snooze_marks: BTreeMap<String, SnoozeMark>,
+    /// The timed choices of the snooze menu.
+    #[serde(deserialize_with = "crate::snooze::stored_snooze_presets")]
+    pub snooze_presets: Vec<SnoozePresetSetting>,
     /// The last time each chat was settled or un-settled by hand; see
     /// [`is_settled`].
     pub settle_marks: BTreeMap<String, SettleMark>,
@@ -730,8 +759,14 @@ pub struct AppSettings {
     /// Hold the system's sleep inhibitor while agents work.
     pub keep_awake: bool,
     // Integrations
-    /// Check vendor CLI release metadata when visiting Providers. Never installs updates.
+    /// Ask which agent CLIs have a newer release. Never installs by itself.
     pub check_provider_releases: bool,
+    /// Install those releases too, when no agent is at work.
+    pub auto_update_providers: bool,
+    /// Ask GitHub whether a newer Tempa was published.
+    pub check_app_updates: bool,
+    /// The releases to follow; `None` follows the running build.
+    pub update_track: Option<UpdateTrack>,
     /// Rules that free disk space; all off unless turned on.
     pub cleanup: crate::CleanupRules,
     pub provider_overrides: Vec<ProviderOverride>,
@@ -825,6 +860,8 @@ impl Default for AppSettings {
             confirm_archive: false,
             confirm_delete: true,
             custom_title_instructions: String::new(),
+            account_colors: BTreeMap::new(),
+            hidden_navigation: Vec::new(),
             text_generation: Default::default(),
             text_generators: Vec::new(),
             sidebar_row_layout: Default::default(),
@@ -833,6 +870,7 @@ impl Default for AppSettings {
             snoozed_threads: Vec::new(),
             thread_keys: BTreeMap::new(),
             snooze_marks: BTreeMap::new(),
+            snooze_presets: crate::snooze::default_snooze_presets(),
             settle_marks: BTreeMap::new(),
             keep_active: Vec::new(),
             settled_prs: BTreeMap::new(),
@@ -851,12 +889,15 @@ impl Default for AppSettings {
             notify_only_in_background: false,
             notification_sound: true,
             power_profile: PowerProfile::default(),
+            check_provider_releases: true,
+            auto_update_providers: false,
+            check_app_updates: true,
+            update_track: None,
             provider_health_secs: None,
             pause_when_locked: None,
             pause_when_low_power: None,
             pause_when_on_battery: None,
             keep_awake: true,
-            check_provider_releases: false,
             cleanup: Default::default(),
             provider_overrides: Vec::new(),
             provider_env: BTreeMap::new(),
@@ -1922,6 +1963,17 @@ mod tests {
         let settings = engine.settle_threads(&[thread.id.as_str()], true).unwrap();
         assert!(settings.pinned_threads.is_empty());
         assert!(settings.settle_marks[thread.id.as_str()].settled);
+    }
+
+    #[test]
+    fn one_bad_account_colour_drops_alone() {
+        let settings: AppSettings =
+            serde_json::from_str(r##"{"account_colors":{"codex@a":"#2563eb","codex@b":7}}"##)
+                .unwrap();
+        assert_eq!(
+            settings.account_colors,
+            BTreeMap::from([("codex@a".to_owned(), "#2563eb".to_owned())])
+        );
     }
 
     #[test]

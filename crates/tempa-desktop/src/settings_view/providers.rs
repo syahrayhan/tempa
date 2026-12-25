@@ -1407,9 +1407,9 @@ impl SettingsView {
         let hint = if facts.unavailable && facts.cli.is_some() {
             "Codex is installed. To start chats, make sure Node.js (npx) or your configured adapter is on PATH, then choose Refresh."
         } else if facts.unavailable {
-            "Install the Codex CLI and Node.js (npx), then choose Refresh. You can add a separate ChatGPT login for each account."
+            "Install the Codex CLI and Node.js (npx), then choose Refresh. You can then add each ChatGPT login with Add provider."
         } else {
-            "Choose Add account for each ChatGPT login, then pick that account in a new chat. Plain Codex uses your terminal login."
+            "Choose Add provider for each ChatGPT login, then pick that account in a new chat. Plain Codex uses your terminal login."
         };
         Some(
             v_flex()

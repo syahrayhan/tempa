@@ -1,67 +1,31 @@
-//! Release checking is opt-in and independent of account/adapter discovery.
-use super::{Look, SettingsTab, SettingsView};
+//! An agent row's CLI version, and the buttons that update it. Independent of
+//! account and adapter discovery.
+use super::{Look, SettingsTab, SettingsView, setting_row};
 use crate::motion::Button;
+use crate::updates::{Run, VENDORS, provider_id};
 use gpui_kit::component::{
     Disableable as _, Sizable as _, button::ButtonVariants as _, h_flex, v_flex,
 };
 use gpui_kit::{
-    AnyElement, AppContext as _, ClipboardItem, Context, IntoElement as _, ParentElement as _,
-    SharedString, Styled as _, Task, div, px,
-};
-use std::{
-    collections::HashMap,
-    path::{Path, PathBuf},
-    sync::{LazyLock, Mutex},
-    time::{Duration, Instant},
+    AnyElement, ClipboardItem, Context, IntoElement as _, ParentElement as _, SharedString,
+    Styled as _, div, px,
 };
 use tempa_acp::provider_release::{ReleaseCheck, Vendor};
 
-const TTL: Duration = Duration::from_secs(6 * 60 * 60);
-const RETRY: Duration = Duration::from_secs(5 * 60);
-#[derive(Clone)]
-struct Entry {
-    path: PathBuf,
-    at: Instant,
-    result: ReleaseCheck,
-}
-fn reusable(e: &Entry, path: &Path, now: Instant) -> bool {
-    e.path == path
-        && now.saturating_duration_since(e.at)
-            < if e.result.release.is_some() && e.result.installed.is_some() {
-                TTL
-            } else {
-                RETRY
-            }
-}
-// Only three entries per process. No provider accounts, credentials or projects
-// enter this cache. A manual click bypasses it (including cached failures).
-static CACHE: LazyLock<Mutex<HashMap<Vendor, Entry>>> = LazyLock::new(Default::default);
-pub(super) struct ReleaseChecks {
-    inspect: fn(Vendor, &Path) -> ReleaseCheck,
-    rows: HashMap<Vendor, Entry>,
-    tasks: HashMap<Vendor, Task<()>>,
-}
-
-impl Default for ReleaseChecks {
-    fn default() -> Self {
-        Self {
-            inspect: tempa_acp::provider_release::check,
-            rows: Default::default(),
-            tasks: Default::default(),
-        }
-    }
-}
-
 impl SettingsView {
-    fn release_path(&self, id: &str) -> Option<PathBuf> {
-        if self.sign_in_only
-            || self.settings.is_off(id)
-            || self.binary_override(id).is_some()
-            || self.custom_providers.iter().any(|p| p.id == id)
-        {
-            return None;
-        }
-        self.auth.get(id)?.cli.clone()
+    /// Whether this row is a vendor CLI Tempa found itself: a custom agent or
+    /// an overridden program is never checked or updated.
+    fn release_shown(&self, id: &str) -> bool {
+        !self.sign_in_only
+            && self.binary_override(id).is_none()
+            && !self.custom_providers.iter().any(|p| p.id == id)
+            && self.auth.get(id).is_some_and(|probe| probe.cli.is_some())
+    }
+    /// What the last release check found for the CLI in use now.
+    pub(super) fn release(&self, id: &str) -> Option<&ReleaseCheck> {
+        self.releases
+            .get(&Vendor::from_id(id)?)
+            .filter(|_| self.release_shown(id))
     }
     pub(super) fn maybe_check_release(&mut self, id: &str, cx: &mut Context<Self>) {
         if self.tab == SettingsTab::Providers && self.settings.check_provider_releases {
@@ -69,60 +33,10 @@ impl SettingsView {
         }
     }
     fn check_release(&mut self, id: &str, manual: bool, cx: &mut Context<Self>) {
-        let (Some(vendor), Some(path)) = (Vendor::from_id(id), self.release_path(id)) else {
-            return;
-        };
-        if self.release_checks.tasks.contains_key(&vendor) {
-            return;
+        if let Some(vendor) = Vendor::from_id(id).filter(|_| self.release_shown(id)) {
+            self.updates
+                .update(cx, |updates, cx| updates.check(vendor, manual, cx));
         }
-        if !manual
-            && let Some(entry) = CACHE.lock().ok().and_then(|cache| {
-                cache
-                    .get(&vendor)
-                    .filter(|e| reusable(e, &path, Instant::now()))
-                    .cloned()
-            })
-        {
-            self.release_checks.rows.insert(vendor, entry);
-            cx.notify();
-            return;
-        }
-        let id = id.to_owned();
-        let checked_path = path.clone();
-        let inspect = self.release_checks.inspect;
-        self.release_checks.tasks.insert(
-            vendor,
-            cx.spawn(async move |this, cx| {
-                let result = cx
-                    .background_spawn(async move { inspect(vendor, &checked_path) })
-                    .await;
-                let _ = this.update(cx, |this, cx| {
-                    this.release_checks.tasks.remove(&vendor);
-                    if this.release_path(&id).as_ref() == Some(&path) {
-                        let entry = Entry {
-                            path,
-                            at: Instant::now(),
-                            result,
-                        };
-                        if let Ok(mut cache) = CACHE.lock() {
-                            cache.insert(vendor, entry.clone());
-                        }
-                        this.release_checks.rows.insert(vendor, entry);
-                    }
-                    cx.notify();
-                });
-            }),
-        );
-        cx.notify();
-    }
-    /// What the last release check found for the CLI in use now.
-    pub(super) fn release(&self, id: &str) -> Option<&ReleaseCheck> {
-        let path = self.release_path(id)?;
-        self.release_checks
-            .rows
-            .get(&Vendor::from_id(id)?)
-            .filter(|entry| entry.path == path)
-            .map(|entry| &entry.result)
     }
     pub(super) fn auto_release_control(&self, cx: &mut Context<Self>) -> AnyElement {
         let enabled = self.settings.check_provider_releases;
@@ -134,13 +48,13 @@ impl SettingsView {
             } else {
                 "Auto-check: off"
             })
-            .accessibility_label("Check for provider updates when opening Providers")
-            .tooltip("Checks vendor releases when you open Providers. No updates are installed.")
+            .accessibility_label("Check for provider updates")
+            .tooltip("Checks the newest releases of the installed agent CLIs.")
             .on_click(cx.listener(move |this, _, _, cx| {
                 this.set(cx, |s| s.check_provider_releases = !enabled);
                 if this.settings.check_provider_releases {
-                    for id in ["codex", "claude-code", "antigravity"] {
-                        this.check_release(id, false, cx);
+                    for vendor in VENDORS {
+                        this.check_release(provider_id(vendor), false, cx);
                     }
                 }
             }))
@@ -157,46 +71,78 @@ impl SettingsView {
             return None;
         }
         let overridden = self.binary_override(id).is_some();
-        let path = self.release_path(id);
-        if path.is_none() && !overridden {
+        if !overridden && !self.release_shown(id) {
             return None;
         }
-        let entry = self.release(id);
-        let busy = self.release_checks.tasks.contains_key(&vendor);
+        let agent = self.updates.read(cx).agent(vendor).filter(|_| !overridden);
+        let check = agent.and_then(|a| a.check.as_ref()).map(|(_, c)| c.clone());
+        let run = agent.map(|a| a.run.clone()).unwrap_or_default();
+        let checking = agent.is_some_and(|a| a.checking());
+        let updatable = agent.is_some_and(|a| a.updatable());
+        let behind = agent.is_some_and(|a| a.behind());
+        let busy = matches!(run, Run::Queued | Run::Running(_));
         let label = if overridden {
             "Custom executable: check its version with its distributor.".to_string()
-        } else if busy {
+        } else if checking {
             "Checking CLI version and vendor release…".to_string()
-        } else if let Some(e) = entry {
-            e.label(vendor)
+        } else if let Some(check) = &check {
+            check.label(vendor)
         } else {
             "Vendor CLI update status not checked".to_string()
         };
-        let id_owned = id.to_owned();
+        let progress = match &run {
+            Run::Queued => Some("Waiting for another update to finish…".to_string()),
+            Run::Running(line) if line.is_empty() => Some("Updating…".to_string()),
+            Run::Running(line) => Some(format!("Updating… {line}")),
+            Run::Updated => Some("Updated. New chats use the new version.".to_string()),
+            _ => None,
+        };
+        let button = |action: &str, text: &'static str| {
+            Button::new(SharedString::from(format!("{action}-{id}")))
+                .small()
+                .outline()
+                .label(text)
+        };
         let mut actions = h_flex().gap_2().items_center().flex_wrap();
-        if !overridden {
+        if !overridden && !busy {
             actions = actions.child(
-                Button::new(SharedString::from(format!("check-release-{id}")))
-                    .small()
-                    .outline()
-                    .label("Check for update")
-                    .disabled(busy)
-                    .on_click(
-                        cx.listener(move |this, _, _, cx| this.check_release(&id_owned, true, cx)),
-                    ),
+                button("check-release", "Check for update")
+                    .disabled(checking)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.check_release(provider_id(vendor), true, cx)
+                    })),
             );
         }
-        if let Some(command) =
-            entry.and_then(|e| e.is_newer().then_some(e.manual_command).flatten())
-        {
+        if updatable {
+            let text = if matches!(run, Run::Failed(_)) {
+                "Retry"
+            } else {
+                "Update now"
+            };
+            let command = check.as_ref().and_then(|c| c.command.clone());
             actions = actions.child(
-                Button::new(SharedString::from(format!("copy-upgrade-{id}")))
-                    .small()
-                    .outline()
-                    .label("Copy upgrade command")
-                    .tooltip(format!("Run after closing provider sessions: {command}"))
+                button("update-agent", text)
+                    .tooltip(format!("Runs: {}", command.unwrap_or_default()))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.updates
+                            .update(cx, |updates, cx| updates.update(vendor, false, cx))
+                    })),
+            );
+        }
+        if busy {
+            actions = actions.child(button("cancel-update", "Cancel").on_click(cx.listener(
+                move |this, _, _, cx| {
+                    this.updates
+                        .update(cx, |updates, cx| updates.cancel(vendor, cx))
+                },
+            )));
+        }
+        if let Some(command) = check.filter(|_| behind).and_then(|c| c.command) {
+            actions = actions.child(
+                button("copy-upgrade", "Copy command")
+                    .tooltip(command.clone())
                     .on_click(move |_, _, cx| {
-                        cx.write_to_clipboard(ClipboardItem::new_string(command.to_owned()))
+                        cx.write_to_clipboard(ClipboardItem::new_string(command.clone()))
                     }),
             );
         }
@@ -207,7 +153,10 @@ impl SettingsView {
                 .label("Upgrade guide")
                 .on_click(move |_, _, cx| cx.open_url(vendor.guide())),
         );
-        let newer = entry.is_some_and(ReleaseCheck::is_newer);
+        let failure = match run {
+            Run::Failed(failure) => Some(failure),
+            _ => None,
+        };
         Some(
             v_flex()
                 .px_4()
@@ -217,18 +166,80 @@ impl SettingsView {
                 .child(
                     div()
                         .text_xs()
-                        .text_color(if newer { look.accent } else { look.muted })
+                        .text_color(if behind { look.accent } else { look.muted })
                         .child(label),
                 )
+                .children(progress.map(|p| div().text_xs().text_color(look.muted).child(p)))
+                .children(failure.map(|failure| {
+                    // The end of the output names the cause.
+                    let tail: Vec<&str> = failure.output.lines().rev().take(8).collect();
+                    let tail = tail.into_iter().rev().collect::<Vec<_>>().join("\n");
+                    v_flex()
+                        .gap_1()
+                        .text_xs()
+                        .child(div().text_color(look.accent).child(failure.message))
+                        .children(
+                            (!tail.is_empty()).then(|| div().text_color(look.muted).child(tail)),
+                        )
+                }))
                 .child(actions)
                 .into_any_element(),
         )
+    }
+    pub(super) fn agent_update_rows(&self, look: &Look, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let automatic = self.toggle(
+            "auto-update-providers",
+            "Automatically update provider CLIs",
+            self.settings.auto_update_providers,
+            |s, on| s.auto_update_providers = on,
+            cx,
+        );
+        vec![
+            setting_row(
+                look,
+                "Update all providers",
+                Some("Running chats keep the version they started with.".into()),
+                self.update_all_button(cx),
+            ),
+            setting_row(
+                look,
+                "Automatically update provider CLIs",
+                Some(
+                    "Install newer provider CLIs a day after their release, when no agent is \
+                     working or waiting for you. Needs provider update checks; pinned or manually installed CLIs \
+                     are left alone."
+                        .into(),
+                ),
+                automatic,
+            ),
+        ]
+    }
+    /// "Update all", ready while some agent can be updated.
+    fn update_all_button(&self, cx: &mut Context<Self>) -> AnyElement {
+        let any = self
+            .updates
+            .read(cx)
+            .pending(&self.settings)
+            .iter()
+            .any(|(_, agent)| agent.updatable());
+        Button::new("update-all-agents")
+            .small()
+            .outline()
+            .label("Update all")
+            .disabled(!any)
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.updates
+                    .update(cx, |updates, cx| updates.update_all(cx))
+            }))
+            .into_any_element()
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::updates::tests::release;
+    use std::sync::Arc;
     #[gpui_kit::test]
     fn provider_row_shows_checked_upgrade_and_never_executes_it(cx: &mut gpui_kit::TestAppContext) {
         use super::super::AuthProbe;
@@ -257,17 +268,15 @@ mod tests {
                         status: tempa_acp::AuthStatus::SignedOut,
                     },
                 );
-                assert!(!view.settings.check_provider_releases);
-                view.release_checks.inspect = |vendor, path| {
-                    assert_eq!(vendor, Vendor::Codex);
-                    assert!(path.ends_with("does-not-exist"));
-                    ReleaseCheck {
-                        latest_channel: false,
-                        installed: Some("0.9.0".parse().unwrap()),
-                        release: Some("0.11.0".parse().unwrap()),
-                        manual_command: Some("brew upgrade --cask codex"),
-                    }
-                };
+                view.settings.check_provider_releases = false;
+                view.updates.update(cx, |updates, _| {
+                    updates.tools.inspect = Arc::new(|vendor| {
+                        assert_eq!(vendor, Vendor::Codex);
+                        release("0.9.0", "0.11.0")
+                    });
+                    updates.tools.install =
+                        Arc::new(|_, _, _, _| panic!("no update without a click"));
+                });
                 view
             });
             entity = Some(view.clone());
@@ -286,6 +295,7 @@ mod tests {
         cx.run_until_parked();
         cx.update_window(handle.into(), |_, window, app| {
             window.render_frame(app);
+            assert!(window.try_find("update-agent-codex").is_some());
             window.click("copy-upgrade-codex", app);
             assert_eq!(
                 app.read_from_clipboard().and_then(|i| i.text()).as_deref(),
@@ -303,31 +313,8 @@ mod tests {
             assert!(window.try_find("release-guide-codex").is_some());
             assert!(window.try_find("copy-upgrade-codex").is_none());
             assert!(window.try_find("check-release-codex").is_none());
+            assert!(window.try_find("update-agent-codex").is_none());
         })
         .unwrap();
-    }
-    #[test]
-    fn cache_scoped_to_cli_and_failed_checks_expire_early() {
-        let now = Instant::now();
-        let path = PathBuf::from("/opt/bin/codex");
-        let e = Entry {
-            path: path.clone(),
-            at: now,
-            result: ReleaseCheck::default(),
-        };
-        assert!(reusable(&e, &path, now));
-        assert!(!reusable(&e, Path::new("/other/bin"), now));
-        assert!(!reusable(&e, &path, now + RETRY));
-        let ok = Entry {
-            result: ReleaseCheck {
-                latest_channel: false,
-                installed: Some("1.0.0".parse().unwrap()),
-                release: Some("1.1.0".parse().unwrap()),
-                manual_command: None,
-            },
-            ..e
-        };
-        assert!(reusable(&ok, &path, now + RETRY));
-        assert!(!reusable(&ok, &path, now + TTL));
     }
 }

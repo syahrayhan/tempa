@@ -50,6 +50,7 @@ mod file_copy;
 mod file_link;
 pub mod file_log;
 mod fork;
+mod history_swipe;
 mod import;
 mod interrupted;
 mod keep_awake;
@@ -62,6 +63,7 @@ mod memory;
 mod merged;
 mod multitask;
 mod opencode_rules;
+pub mod palette_search;
 mod permission_modes;
 mod permission_rules;
 mod pr_drafts;
@@ -73,8 +75,10 @@ mod processes;
 mod project_defaults;
 mod project_meta;
 mod projects;
+mod provider_auto_update;
 mod provider_instance;
 mod provider_usage;
+mod recent_threads;
 mod recorder;
 mod references;
 mod registry;
@@ -154,6 +158,9 @@ pub use error::{Error, Result};
 pub use file_copy::copy_file_over;
 pub use file_link::{FileLink, is_web_link, parse_file_link};
 pub use fork::MergeBack;
+pub use history_swipe::{
+    HistorySwipe, SwipeDirection, SwipePhase, SwipeProgress, is_momentum_tail,
+};
 pub use import::{ImportableSession, LIST_TIMEOUT};
 pub use interrupted::{InterruptedTurn, continue_prompt};
 pub use keep_awake::KeepAwake;
@@ -176,11 +183,14 @@ pub use permission_rules::{
 pub use preview::{
     default_preview_url, expand_vars, find_local_url, local_endpoint, normalize_address, same_page,
 };
-pub use processes::{Process, ProcessOwner, child_processes, stop_process};
+pub use processes::ProcessOwner;
 pub use project_defaults::{ProjectChatDefault, ProjectDefaults, ProjectShell};
 pub use project_meta::{ProjectIcon, ProjectMeta};
 pub use projects::{NewProject, default_clone_destination, expand_home, project_folder_name};
 pub use provider_usage::{ProviderUsage, UsageAmount, UsageWindow, limits_cli};
+pub use recent_threads::{
+    Switcher, SwitcherEvent, SwitcherResult, recent_thread_list, record_visit, switcher_key,
+};
 pub use recorder::{ItemChange, PendingPermission, TurnRecorder};
 pub use registry::{
     ACP_REGISTRY_URL, AGENT_SIGN_IN_TIMEOUT, AcpRegistry, BinaryTarget, Distribution,
@@ -202,8 +212,8 @@ pub use settings::{
     CustomThemeColors, DiffColors, DiffLayout, DiffView, DiffViewScope, FileViewSettings,
     InstanceSettings, InteractionMode, McpServerConfig, PowerProfile, ProjectOrder,
     ProviderOverride, QuitShortcut, RuntimeMode, SendShortcut, SettleMark, StreamingMode,
-    WORKFLOW_ARGS, WorkflowConfig, is_settled, match_workflow, merge_settings, normalize_trigger,
-    workflows_matching,
+    UpdateTrack, WORKFLOW_ARGS, WorkflowConfig, is_settled, match_workflow, merge_settings,
+    normalize_trigger, workflows_matching,
 };
 pub use ship::{
     MAX_CONFLICT_ROUNDS, MAX_FEEDBACK_ROUNDS, MAX_SHIP_FIXES, ShipState, ShipStep, waits_on_checks,
@@ -213,12 +223,18 @@ pub use side_chat::{
     side_chat_permission,
 };
 pub use sidebar::{Placement, SidebarList, order_key};
-pub use snooze::{SnoozeMark, SnoozePreset, parse_snooze_until, snooze_presets, wake_label};
+pub use snooze::{
+    MAX_SNOOZE_PRESET_MINUTES, MAX_SNOOZE_PRESETS, SnoozeDay, SnoozeMark, SnoozePreset,
+    SnoozePresetSetting, clock_time, default_snooze_presets, next_snooze_preset,
+    parse_snooze_until, preview_snooze_presets, same_snooze_presets, snooze_presets,
+    sort_snooze_presets, wake_label,
+};
 pub use spec::{
     SPEC_DIR, SpecInfo, list_specs, parse_tasks, spec_path, spec_prompt, spec_slug,
     spec_task_prompt,
 };
 pub use spotlight::Spotlight;
+pub use tempa_acp::processes::{Process, child_processes, stop_process};
 pub use tempa_store::{SavedComposerDraft, SearchHit};
 pub use text_generation::{
     BranchNaming, FALLBACK_TIMEOUT, GeneratorKind, TextGenerationSettings, TextGenerator,

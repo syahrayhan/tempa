@@ -19,6 +19,7 @@ pub(super) enum Group {
     PullRequests,
     Keybindings,
     Providers,
+    AgentUpdates,
     Accounts,
     UsageAccess,
     Generators,
@@ -34,6 +35,7 @@ pub(super) enum Group {
     Mcp,
     Threads,
     Rules,
+    Snooze,
     UsageLimits,
     Settle,
     Titles,
@@ -54,6 +56,7 @@ pub(super) enum Group {
     About,
     Licenses,
     Archived,
+    AppUpdates,
 }
 
 /// Where a search result leads.
@@ -76,7 +79,7 @@ impl Group {
             Self::Sidebar => (
                 SettingsTab::General,
                 "Sidebar",
-                "density compact thread rows layout customize branch provider title wrap height project order recent sort working section group folder",
+                "density compact thread rows layout customize branch provider title wrap height project order recent sort working section group folder navigation entries hide show links pull requests issues usage",
             ),
             Self::Confirmations => (
                 SettingsTab::General,
@@ -142,6 +145,11 @@ impl Group {
                 SettingsTab::Providers,
                 "Providers",
                 "built-in installed available missing demo agent provider check for provider updates CLI login sign in out accounts ChatGPT Codex OpenAI usage quota limits resets remaining subscription",
+            ),
+            Self::AgentUpdates => (
+                SettingsTab::Providers,
+                "Agent updates",
+                "cli version release upgrade update all npm pnpm bun homebrew automatic",
             ),
             Self::Accounts => (
                 SettingsTab::Providers,
@@ -217,6 +225,11 @@ impl Group {
                 SettingsTab::Threads,
                 "Permission Rules",
                 "allow deny execute edit delete command pattern",
+            ),
+            Self::Snooze => (
+                SettingsTab::Threads,
+                "Snooze",
+                "snooze options presets menu later tonight tomorrow next week",
             ),
             Self::UsageLimits => (
                 SettingsTab::Threads,
@@ -313,6 +326,11 @@ impl Group {
                 "Archived threads",
                 "archive restore unarchive reopen deleted history projects chats",
             ),
+            Self::AppUpdates => (
+                SettingsTab::About,
+                "Updates",
+                "upgrade release download stable nightly channel new version",
+            ),
             Self::About => (
                 SettingsTab::About,
                 "App Information",
@@ -333,6 +351,7 @@ impl Group {
                 "Notification sound",
             ],
             Self::Sidebar => &[
+                "Navigation entries",
                 "Group threads by project",
                 "Project order",
                 "Working section",
@@ -376,6 +395,7 @@ impl Group {
                 "Response streaming",
                 "Check after each turn",
             ],
+            Self::Snooze => &["Snooze options"],
             Self::UsageLimits => &["Resume after usage limits"],
             Self::Settle => &["Auto-settle inactive threads", "Archive merged threads"],
             Self::Browser => &[
@@ -385,7 +405,8 @@ impl Group {
                 "Default browser appearance",
                 "Search engine",
             ],
-            Self::Providers => &["Status", "Display name", "Usage access"],
+            Self::Providers => &["Status", "Display name", "Accent color", "Usage access"],
+            Self::AgentUpdates => &["Update all providers", "Automatically update provider CLIs"],
             Self::Accounts => &["Terminal account"],
             Self::Overrides => &["Binary path", "Launch arguments", "Command"],
             Self::Runtime => &["Auto-compact window", "Hidden skills"],
@@ -441,6 +462,7 @@ impl Group {
             Self::Licenses => &["Open source licenses"],
             Self::Processes => &["Running processes"],
             Self::Diagnostics => &["Collect local operation diagnostics"],
+            Self::AppUpdates => &["Version", "Check for Tempa updates", "Update track"],
             _ => &[],
         }
     }
@@ -506,6 +528,7 @@ impl Group {
         Self::PullRequests,
         Self::Keybindings,
         Self::Providers,
+        Self::AgentUpdates,
         Self::Accounts,
         Self::Overrides,
         Self::Environment,
@@ -521,6 +544,7 @@ impl Group {
         Self::Mcp,
         Self::Threads,
         Self::Rules,
+        Self::Snooze,
         Self::UsageLimits,
         Self::Settle,
         Self::Titles,
@@ -541,6 +565,7 @@ impl Group {
         Self::About,
         Self::Licenses,
         Self::Archived,
+        Self::AppUpdates,
     ];
 
     /// Puts the interface preferences of this section back to their defaults
@@ -566,6 +591,7 @@ impl Group {
                 notification_sound => "Notification sound",
             },
             Self::Sidebar => restore! {
+                hidden_navigation => "Navigation entries",
                 project_folders => "Group threads by project",
                 project_order => "Project order",
                 working_section => "Working section",
@@ -615,6 +641,7 @@ impl Group {
                 open_pr_in_browser => "Open new pull requests in the browser",
             },
             Self::Threads => restore! { streaming_mode => "Response streaming" },
+            Self::Snooze => restore! { snooze_presets => "Snooze options" },
             Self::Titles => {
                 // The user's own instructions stay, as every prompt does.
                 let own = &current.text_generation;
@@ -650,7 +677,7 @@ impl Group {
                 // Explicitly saving the default chord is not a real change.
                 labels.extend(crate::keybindings::SHORTCUTS.iter().filter_map(|shortcut| {
                     current.keybindings.get(shortcut.id).and_then(|stored| {
-                        (stored.as_deref() != Some(shortcut.default)).then_some(shortcut.label)
+                        (stored.as_deref() != shortcut.default_chord()).then_some(shortcut.label)
                     })
                 }));
                 if !labels.is_empty() {
@@ -669,6 +696,25 @@ impl Group {
             .iter()
             .flat_map(|group| group.restore(settings, &default))
             .collect()
+    }
+
+    /// Every section and row, with its page and search words.
+    pub(super) fn entries() -> Vec<(Found, &'static str, String)> {
+        let mut entries: Vec<(Found, &'static str, String)> = Vec::new();
+        for &group in Self::ALL {
+            let (tab, title, terms) = group.info();
+            let page = tab.label();
+            let rows = group
+                .rows()
+                .iter()
+                .map(|&row| (row, Self::row_words(row).to_owned()));
+            for (title, words) in std::iter::once((title, terms.to_owned())).chain(rows) {
+                if !entries.iter().any(|(found, _, _)| found.title == title) {
+                    entries.push((Found { group, title }, page, words));
+                }
+            }
+        }
+        entries
     }
 
     /// Settings and sections whose words match every term, titles first.
