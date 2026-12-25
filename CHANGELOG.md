@@ -8,6 +8,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- A project lists every repository in its folder, up to 128.
+- Add the folders of a `.code-workspace` file, after seeing each path.
+- `worktreeLayout` in `perihelion.json` makes and removes worktrees with your own commands, after you allow them. `remove` also takes what `create` left beside the checkouts, and names anything else that keeps the folder.
 - Agents can list, read, file, comment on and move issues of the Linear teams and Jira projects bound to their project.
 - New issue on the Issues page for GitHub, GitLab, Linear and Jira.
 - The issue list filters by assignee and label, and sorts by last update or newest.
@@ -164,6 +167,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `/side`, "Ask in side chat" for text selected in a reply, "Add to chat" on a side chat answer, and "Fork from this response".
 
 ### Changed
+- Git results and dialogs name the repository in a multi-repo project.
+- Rewinding files runs in the background, restores every repository with an earlier snapshot, and names any it could not restore.
+- The card that allows project scripts shows each command in full, hidden characters included, and scrolls from the keyboard.
 - "Always allow" for an issue tool asks again when the teams or projects bound to the project change, and once for approvals saved earlier in a project with a tracker.
 - A chat started in a folder without a GitHub or GitLab remote needs a new chat, or a move to another folder, before its agent can use a remote added later.
 - Tempa is now called **Perihelion** and has a new logo. Your chats, settings and saved keys stay: the old data folder, `tempa.json`, `.tempa/rules`, `.tempa/specs`, checkpoints and the `TEMPA_…` variables in your scripts still work. Quit Tempa before you open Perihelion, as both use the same chats. macOS asks again for the permissions it gave Tempa, and websites in the in-app browser ask you to sign in again. If you ever saved your settings, new branches still start with `tempa/`: change the prefix under Settings → Source control.
