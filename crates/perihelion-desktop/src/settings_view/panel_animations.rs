@@ -108,12 +108,7 @@ impl SettingsView {
             .border_1()
             .border_color(theme.border)
             .bg(theme.background)
-            .child(
-                div()
-                    .w(px(16. * shown))
-                    .rounded_md()
-                    .bg(theme.sidebar_accent),
-            )
+            .child(div().w(px(16. * shown)).rounded_md().bg(theme.list_active))
             .child(
                 v_flex()
                     .flex_1()

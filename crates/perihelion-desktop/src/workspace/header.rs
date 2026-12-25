@@ -341,18 +341,22 @@ impl Workspace {
                     .id("header-title")
                     .group("header-title")
                     .min_w(px(40.))
-                    .on_click(
-                        cx.listener(move |this, event: &gpui_kit::ClickEvent, window, cx| {
-                            if event.click_count() == 2 {
+                    // Before the button takes the press for its menu.
+                    .capture_any_mouse_down(cx.listener(
+                        move |this, event: &gpui_kit::MouseDownEvent, window, cx| {
+                            if event.button == MouseButton::Left && event.click_count == 2 {
+                                cx.stop_propagation();
+                                window.prevent_default();
                                 this.start_rename(rename_id.clone(), true, window, cx);
                             }
-                        }),
-                    )
+                        },
+                    ))
                     .child(
                         Button::new("thread-actions-menu")
                             .text()
                             .small()
                             .gap_1()
+                            .h(px(28.))
                             .max_w_full()
                             .label(open.thread.title.clone())
                             .child(
@@ -431,5 +435,32 @@ impl Workspace {
                 }
             },
         ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::workspace::shortcuts::tests::window_with_chats;
+    use gpui_kit::{AppContext as _, TestAppContext, test::TestWindowExt as _};
+
+    #[gpui_kit::test]
+    fn a_double_click_on_the_title_renames_the_chat(cx: &mut TestAppContext) {
+        let (owner, window, ids, _dirs) = window_with_chats(cx, &["One"]);
+        let mut on = |act: &dyn Fn(&mut gpui_kit::Window, &mut gpui_kit::App)| {
+            cx.update_window(window, |_, window, app| {
+                window.render_frame(app);
+                act(window, app);
+                window.render_frame(app);
+            })
+            .unwrap();
+            cx.run_until_parked();
+        };
+        on(&|window, app| owner.update(app, |view, cx| view.open_thread(&ids[0], window, cx)));
+        on(&|window, app| window.double_click("thread-actions-menu", app));
+        on(&|_, app| {
+            let view = owner.read(app);
+            assert_eq!(view.renaming_thread.as_ref(), Some(&ids[0]));
+            assert!(view.renaming_in_header);
+        });
     }
 }

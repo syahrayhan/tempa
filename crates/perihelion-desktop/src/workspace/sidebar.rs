@@ -729,6 +729,7 @@ impl Workspace {
             .border_1()
             .border_color(gpui_kit::transparent_black())
             .focus_visible(move |style| style.border_color(ring))
+            .flex_none()
             .h(px(36.))
             .px(px(9.))
             .rounded(cx.theme().radius)
