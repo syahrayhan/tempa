@@ -11,7 +11,7 @@
 
 pub(crate) mod guide;
 mod prompts;
-mod run;
+pub(crate) mod run;
 pub(crate) use run::{brief, quoted, run};
 #[cfg(test)]
 mod tests;
@@ -29,7 +29,6 @@ use crate::engine::{AgentChoice, Engine};
 use crate::error::{Error, Result};
 use crate::secrets::VarKind;
 use crate::settings::AppSettings;
-use crate::threads::BRANCH_ID_CHARS;
 
 use prompts::Prompt;
 
@@ -412,6 +411,26 @@ impl Engine {
         }
     }
 
+    /// A dictated transcript as the model that writes text tidied it.
+    pub(crate) fn rewrite_transcript(
+        &self,
+        thread: Option<&ThreadId>,
+        prompt: String,
+    ) -> Result<Option<String>> {
+        let prompt = Prompt {
+            text: prompt,
+            fields: &[("transcription", "string")],
+        };
+        let purpose = Purpose {
+            source_control: false,
+            thread,
+        };
+        Ok(self
+            .write(purpose, &prompt, FALLBACK_TIMEOUT)?
+            .and_then(|v| v["transcription"].as_str().map(|t| t.trim().to_owned()))
+            .filter(|t| !t.is_empty()))
+    }
+
     fn title_from_model(
         &self,
         thread_id: &ThreadId,
@@ -492,9 +511,11 @@ impl Engine {
         let (Some(branch), Some(worktree)) = (&thread.branch, &thread.worktree_path) else {
             return Ok(None);
         };
-        let compact = thread_id.as_str().replace('-', "");
-        let suffix = &compact[compact.len().saturating_sub(BRANCH_ID_CHARS)..];
-        if *branch != format!("perihelion/new-chat-{suffix}") {
+        // Also the `-2` of a second worktree. Never in the user's own.
+        if !branch.starts_with("perihelion/new-chat-")
+            || !crate::workspace_choice::ends_like(branch, thread_id)
+            || !self.is_made_worktree(Path::new(worktree))
+        {
             return Ok(None);
         }
         let shared = self

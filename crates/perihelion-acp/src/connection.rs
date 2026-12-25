@@ -213,6 +213,7 @@ struct Core {
     advertises_quota: AtomicBool,
     quota_read_gate: Mutex<()>,
     supports_images: AtomicBool,
+    supports_audio: AtomicBool,
     mcp_http: AtomicBool,
     mcp_sse: AtomicBool,
     closing: AtomicBool,
@@ -1010,6 +1011,8 @@ impl Core {
             .store(init.can_list_sessions(), Ordering::SeqCst);
         self.supports_images
             .store(init.supports_images(), Ordering::SeqCst);
+        self.supports_audio
+            .store(init.supports_audio(), Ordering::SeqCst);
         let (http, sse) = init.mcp_transports();
         self.mcp_http.store(http, Ordering::SeqCst);
         self.mcp_sse.store(sse, Ordering::SeqCst);
@@ -1220,6 +1223,7 @@ impl AgentConnection {
             advertises_quota: AtomicBool::new(false),
             quota_read_gate: Mutex::new(()),
             supports_images: AtomicBool::new(false),
+            supports_audio: AtomicBool::new(false),
             mcp_http: AtomicBool::new(false),
             mcp_sse: AtomicBool::new(false),
             closing: AtomicBool::new(false),
@@ -1392,6 +1396,11 @@ impl AgentConnection {
     /// Whether the agent advertised `agentCapabilities.promptCapabilities.image`.
     pub fn supports_images(&self) -> bool {
         self.core.supports_images.load(Ordering::SeqCst)
+    }
+
+    /// Whether the agent advertised `agentCapabilities.promptCapabilities.audio`.
+    pub fn supports_audio(&self) -> bool {
+        self.core.supports_audio.load(Ordering::SeqCst)
     }
 
     /// Ask the agent for a new session in `cwd` (must exist). The answer
@@ -1605,6 +1614,10 @@ impl AgentConnection {
                     mime_type,
                     data_base64,
                 } => json!({"type": "image", "mimeType": mime_type, "data": data_base64}),
+                PromptBlock::Audio {
+                    mime_type,
+                    data_base64,
+                } => json!({"type": "audio", "mimeType": mime_type, "data": data_base64}),
             })
             .collect();
         let params = json!({"sessionId": session_id, "prompt": prompt});

@@ -38,3 +38,6 @@ security-framework = "3"
 
 [dev-dependencies]
 tempfile.workspace = true
+
+[target.'cfg(unix)'.dev-dependencies]
+rustix = { version = "1", features = ["time"] }

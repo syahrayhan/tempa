@@ -37,7 +37,7 @@ impl Workspace {
             self.submit(window, cx);
             return;
         }
-        if self.holding_send() {
+        if self.holding_send() || self.dictation_takes_send(dictation::SendAs::Chord, cx) {
             return;
         }
         // Off macOS this is also Ctrl+Enter, which sends the first queued one.
@@ -75,10 +75,10 @@ impl Workspace {
         }
         let source = open.thread.id.clone();
         let project = open.project.id.clone();
-        let isolation = if open.thread.worktree_path.is_some() {
-            Isolation::Worktree
-        } else {
+        let isolation = if open.workspace == WorkspaceChoice::Current {
             Isolation::ProjectRoot
+        } else {
+            Isolation::Worktree
         };
         let pick = self.composer_pick();
         if self.send(window, cx) {

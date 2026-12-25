@@ -102,11 +102,19 @@ impl Workspace {
     }
 
     /// What `leaving` now would do to a message still on its way.
-    fn unsent_warning(&self, leaving: &str) -> Option<String> {
-        (!self.sending_draft.is_empty()).then(|| {
+    pub(super) fn unsent_warning(&self, leaving: &str) -> Option<String> {
+        if self.sending_draft.is_empty() {
+            return None;
+        }
+        Some(if self.strip.making.is_empty() {
             format!(
                 "A message is still being sent to several models. If you {leaving} now, some \
                  chats may not start and the message may be lost."
+            )
+        } else {
+            format!(
+                "A message is still being sent. If you {leaving} now, it may not be sent and \
+                 may be lost."
             )
         })
     }

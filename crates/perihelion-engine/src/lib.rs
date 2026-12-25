@@ -57,10 +57,12 @@ pub mod file_log;
 mod fork;
 mod history_import;
 mod history_swipe;
+mod html_render;
 mod import;
 mod interrupted;
 mod keep_awake;
 mod kept_files;
+pub use kept_files::remove_recording;
 mod licenses;
 mod limits;
 mod linked;
@@ -128,7 +130,9 @@ mod trackers;
 mod turn;
 mod untrusted;
 mod usage;
+mod voice;
 mod watch;
+mod workspace_choice;
 mod workspace_folder;
 mod worktree_setup;
 
@@ -160,8 +164,14 @@ pub use text_generation::guide::{
     GuideTarget, ReviewGuide,
 };
 pub use trackers::{
-    TrackerAccount, TrackerAction, TrackerBinding, TrackerCredential, TrackerIssue,
+    CreatedIssue, TrackerAccount, TrackerAction, TrackerBinding, TrackerCredential, TrackerIssue,
     TrackerIssueDetail, TrackerKind, TrackerScope, TrackerState, jira_host, tracker_url_key,
+};
+pub use voice::{
+    Access, Capture, CloudKind, CustomWord, Destination, DraftAround, MAX_RECORDING_SAMPLES,
+    MAX_WORDS, Microphone, SAMPLE_RATE, ShortcutMode, SpeechService, VoiceHost, VoiceSettings,
+    apply_words, base64_encode, merge_words, pick_microphone, remove_fillers, spaced, speakable,
+    speech_only, wav,
 };
 
 pub use accounts::{
@@ -205,6 +215,11 @@ pub use history_import::{
 };
 pub use history_swipe::{
     HistorySwipe, SwipeDirection, SwipePhase, SwipeProgress, is_momentum_tail,
+};
+pub use html_render::{
+    HTML_RENDER_MAX_HEIGHT, HTML_RENDER_MIN_HEIGHT, HTML_RENDER_TOOL, HtmlRender, PageEvent,
+    browser_document, content_rules, html_render_of, page_event, public_proxy_port,
+    visual_document,
 };
 pub use import::{ImportableSession, LIST_TIMEOUT};
 pub use interrupted::{InterruptedTurn, continue_prompt};
@@ -310,10 +325,11 @@ pub use theme_palettes::{
     OCEAN_LIGHT, ORCHID_DARK, ORCHID_LIGHT, STANDARD_DARK, STANDARD_LIGHT, THEME_COLOR_ROLES,
 };
 pub use threads::{Isolation, ThreadReadChunk, ThreadView};
-pub use tool_approvals::{McpRequest, ToolApproval};
+pub use tool_approvals::{ApprovedTracker, McpRequest, ToolApproval};
 pub use tour::tour_prompt;
 pub use turn::{TurnPlan, UserMessageContext};
 pub use watch::{WATCH_FAILURE_LIMIT, WATCH_WAKE_LIMIT, WatchWake};
+pub use workspace_choice::{MadeWorkspace, WorkspaceChoice};
 pub use worktree_setup::{
     PORT_BLOCK, PROJECT_CONFIG_FILE, ProjectConfig, ProjectScripts, WorktreeScripts,
     copy_into_worktree,

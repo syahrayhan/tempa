@@ -13,15 +13,24 @@ impl Workspace {
             self.settings.queue_follow_ups,
             self.composer.read(cx).text().chars(),
         );
+        // A worktree being made can be stopped, unlike a turn being planned.
+        let making = self.making_open();
+        if making {
+            controls.primary = Primary::Stop;
+            controls.show_follow_ups = false;
+        }
         // Comments or attached references alone are a message.
         controls.has_draft |=
             !self.review_comments.read(cx).is_empty() || !self.attached_references.is_empty();
         let busy = controls.primary != Primary::Send;
-        let hint = controls.hint(
+        let mut hint = controls.hint(
             !self.attached_files.is_empty(),
             self.settings.send_shortcut == SendShortcut::Enter,
             cfg!(target_os = "macos"),
         );
+        if making {
+            hint = "Preparing worktree…";
+        }
         let planning = self.interaction_mode == InteractionMode::Plan;
 
         let left = h_flex()
@@ -80,6 +89,7 @@ impl Workspace {
                         })),
                 )
             })
+            .children(self.render_dictation(cx))
             .child(self.render_primary_action(open, &controls, hint, cx));
 
         let drop_line = cx.theme().primary;
@@ -95,6 +105,9 @@ impl Workspace {
                 style.border_color(drop_line)
             })
             .drag_over::<drag::DraggedThread>(move |style, _, _, _| style.border_color(drop_line))
+            .when_some(self.render_read_aloud(cx), |this, player| {
+                this.child(div().px_3().pt_3().child(player))
+            })
             .when_some(self.render_pending_attachments(cx), |this, attachments| {
                 this.child(div().px_3().pt_3().child(attachments))
             })
@@ -115,37 +128,44 @@ impl Workspace {
                     .pt_2()
                     .min_h(px(64.))
                     .font_family(theme::prompt_font(cx))
-                    .child(Textarea::new(&self.composer).appearance(false).on_paste({
-                        let workspace = cx.entity().downgrade();
-                        move |item, _, cx| {
-                            let mut images = Vec::new();
-                            let mut paths = Vec::new();
-                            for entry in item.entries() {
-                                match entry {
-                                    gpui_kit::ClipboardEntry::Image(image) => {
-                                        images.push((image.format.extension(), image.bytes.clone()))
+                    .child(
+                        Textarea::new(&self.composer)
+                            .appearance(false)
+                            .readonly(self.dictation_sends())
+                            .on_paste({
+                                let workspace = cx.entity().downgrade();
+                                move |item, _, cx| {
+                                    let mut images = Vec::new();
+                                    let mut paths = Vec::new();
+                                    for entry in item.entries() {
+                                        match entry {
+                                            gpui_kit::ClipboardEntry::Image(image) => images.push(
+                                                (image.format.extension(), image.bytes.clone()),
+                                            ),
+                                            gpui_kit::ClipboardEntry::ExternalPaths(external) => {
+                                                paths.extend(external.paths().iter().cloned())
+                                            }
+                                            _ => {}
+                                        }
                                     }
-                                    gpui_kit::ClipboardEntry::ExternalPaths(external) => {
-                                        paths.extend(external.paths().iter().cloned())
+                                    if images.is_empty() && paths.is_empty() {
+                                        return item.text().is_some_and(|text| {
+                                            workspace
+                                                .update(cx, |this, cx| {
+                                                    this.paste_chat_reference(&text, cx)
+                                                        || this.paste_large_text(&text, cx)
+                                                })
+                                                .unwrap_or(false)
+                                        });
                                     }
-                                    _ => {}
-                                }
-                            }
-                            if images.is_empty() && paths.is_empty() {
-                                return item.text().is_some_and(|text| {
                                     workspace
                                         .update(cx, |this, cx| {
-                                            this.paste_chat_reference(&text, cx)
-                                                || this.paste_large_text(&text, cx)
+                                            this.paste_attachments(images, paths, cx)
                                         })
                                         .unwrap_or(false)
-                                });
-                            }
-                            workspace
-                                .update(cx, |this, cx| this.paste_attachments(images, paths, cx))
-                                .unwrap_or(false)
-                        }
-                    })),
+                                }
+                            }),
+                    ),
             )
             .child(
                 h_flex()
@@ -220,7 +240,14 @@ impl Workspace {
                     .primary()
                     .icon(Icon::new(IconName::ArrowUp).size(px(16.)))
                     .accessibility_label("Send")
-                    .disabled(!controls.has_draft)
+                    .disabled(
+                        !controls.has_draft
+                            && !self.recording()
+                            && !self
+                                .attached_files
+                                .iter()
+                                .any(|file| util::is_wav(std::path::Path::new(file))),
+                    )
                     .tooltip(hint)
                     .on_click(cx.listener(|this, _, window, cx| this.submit(window, cx))),
             },

@@ -8,6 +8,7 @@ use perihelion_core::{
     ThreadStatus, TimestampMs,
 };
 use rusqlite::{Connection, OptionalExtension, Row, params};
+use std::collections::HashSet;
 
 const THREAD_COLS: &str = "id, project_id, title, worktree_path, branch, parent_thread_id, \
      forked_from_item_id, active_session_id, status, created_at, updated_at";
@@ -257,6 +258,21 @@ impl Store {
             ))?;
             let rows = stmt.query_map([project_id.as_str()], thread_from_row)?;
             Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+        })
+    }
+
+    /// The chats nothing was sent in, which still have the title `untitled`.
+    /// One with a worktree of its own, or made from another chat, is not empty.
+    pub fn unsent_threads(&self, untitled: &str) -> Result<HashSet<ThreadId>> {
+        self.with_conn(|conn| {
+            let mut stmt = conn.prepare(
+                "SELECT id FROM threads
+                 WHERE title = ?1 AND worktree_path IS NULL AND parent_thread_id IS NULL
+                   AND NOT EXISTS (SELECT 1 FROM items WHERE thread_id = threads.id)
+                   AND NOT EXISTS (SELECT 1 FROM runs WHERE thread_id = threads.id)",
+            )?;
+            let ids = stmt.query_map([untitled], |row| Ok(row.get::<_, String>(0)?.into()))?;
+            Ok(ids.collect::<rusqlite::Result<_>>()?)
         })
     }
 

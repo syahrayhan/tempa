@@ -57,43 +57,27 @@ impl Workspace {
                     let project_id = prepare(&engine)?;
                     let isolation =
                         isolation.unwrap_or_else(|| engine.default_isolation(&project_id));
-                    let (thread, carried) = if carry {
-                        let (thread, carried) = engine.create_thread_with_changes(
-                            &project_id,
-                            UNTITLED,
-                            shown_chat
-                                .as_ref()
-                                .filter(|(_, shown)| *shown == project_id)
-                                .map(|(chat, _)| chat),
-                        )?;
-                        (thread, Some(carried))
-                    } else {
-                        (
-                            engine.create_thread(&project_id, UNTITLED, isolation)?,
-                            None,
-                        )
-                    };
-                    // A new worktree runs the project's setup script.
-                    let scripts = match thread.worktree_path {
-                        Some(_) => engine.worktree_scripts(&thread).ok(),
-                        None => None,
-                    };
+                    // A worktree is only noted: the first message makes it.
+                    let from = shown_chat
+                        .as_ref()
+                        .filter(|(_, shown)| carry && *shown == project_id)
+                        .map(|(chat, _)| chat);
+                    let thread = engine.create_unstarted_thread(
+                        &project_id,
+                        UNTITLED,
+                        isolation,
+                        carry,
+                        from,
+                    )?;
                     let defaults_error = engine.snapshot_new_chat_project_default(&thread).err();
-                    let warning = engine.take_worktree_warnings(&thread.id);
-                    Ok::<_, perihelion_engine::Error>((
-                        thread,
-                        scripts,
-                        carried,
-                        defaults_error,
-                        warning,
-                    ))
+                    Ok::<_, perihelion_engine::Error>((thread, defaults_error))
                 })
                 .await;
             let _ = this.update_in(cx, |this, window, cx| {
                 this.creating = false;
                 this.reload_projects();
                 match result {
-                    Ok((thread, scripts, carried, defaults_error, warning)) => {
+                    Ok((thread, defaults_error)) => {
                         if defaults_error.is_some() {
                             this.thread_models.insert(
                                 thread.id.clone(),
@@ -117,14 +101,8 @@ impl Workspace {
                         if let Some(error) = defaults_error {
                             this.fail("Couldn't apply chat defaults", error);
                         }
-                        if let Some(carried) = carried {
-                            this.notice = Some(carried_notice(carried, &thread).into());
-                        }
-                        if let Some(warning) = warning {
-                            this.notice = Some(warning.into());
-                        }
-                        if let Some(scripts) = &scripts {
-                            this.start_setup(scripts, window, cx);
+                        if carry {
+                            this.notice = Some(carry_note(&this.engine, &thread.id).into());
                         }
                         this.composer
                             .update(cx, |state, cx| state.focus(window, cx));
@@ -163,15 +141,19 @@ impl Workspace {
     ) {
         // Already looking at an empty chat of this project: just refocus it.
         if self.open.as_ref().is_some_and(|open| {
-            open.project.id == *project_id && open.items.is_empty() && open.running.is_none()
-        }) {
+            open.project.id == *project_id
+                && open.items.is_empty()
+                && open.running.is_none()
+                && self.draft_beside(&open.thread.id).is_none()
+        }) && self.current_draft(cx).label().is_none()
+        {
             self.panel = Panel::Chat;
             self.composer
                 .update(cx, |state, cx| state.focus(window, cx));
             cx.notify();
             return;
         }
-        // Reuse an idle chat with no messages instead of piling up empty ones.
+        // Reuse a chat nothing was written in instead of piling up empty ones.
         if let Some(existing) = self.empty_idle_thread(project_id) {
             self.open_thread(&existing, window, cx);
             self.composer
@@ -187,26 +169,21 @@ impl Workspace {
         );
     }
 
-    /// The most recent idle thread of `project_id` that has no messages.
+    /// The most recent chat of `project_id` with nothing in it, not even a draft.
     pub(super) fn empty_idle_thread(&self, project_id: &ProjectId) -> Option<ThreadId> {
-        let entry = self
-            .projects
+        let open = self.open.as_ref().map(|open| &open.thread.id);
+        self.projects
             .iter()
-            .find(|entry| entry.project.id == *project_id)?;
-        let mut threads: Vec<&Thread> = entry.threads.iter().collect();
-        threads.sort_by_key(|thread| std::cmp::Reverse(thread.updated_at));
-        threads
-            .into_iter()
-            .find(|thread| {
-                thread.status == ThreadStatus::Idle
-                    // A message on its way is not stored yet.
-                    && !self.preparing.contains(&thread.id)
-                    && self
-                        .engine
-                        .store()
-                        .list_items(&thread.id)
-                        .is_ok_and(|items| items.is_empty())
+            .find(|entry| entry.project.id == *project_id)?
+            .threads
+            .iter()
+            .filter(|thread| {
+                self.is_unsent(thread)
+                    && Some(&thread.id) != open
+                    && self.waiting_draft(&thread.id).is_none()
+                    && !self.dictates_in(&thread.id)
             })
+            .max_by_key(|thread| thread.updated_at)
             .map(|thread| thread.id.clone())
     }
 
@@ -865,8 +842,18 @@ impl Workspace {
     }
 }
 
-/// What a new worktree chat brought along from the project checkout.
-fn carried_notice(carried: usize, thread: &Thread) -> String {
+/// What a chat asked to bring the checkout's changes along is told.
+fn carry_note(engine: &Engine, thread_id: &ThreadId) -> &'static str {
+    match engine.workspace_choice(thread_id) {
+        Ok(WorkspaceChoice::NewWorktree { .. }) => {
+            "Your uncommitted changes go into the new worktree when you send."
+        }
+        _ => "This project can't have a worktree, so the chat works in the project folder.",
+    }
+}
+
+/// What a new worktree chat brought along, or why it brought nothing.
+pub(super) fn carried_notice(carried: usize, thread: &Thread) -> String {
     match (carried, thread.worktree_path.is_some()) {
         (_, false) => {
             "This project can't have a worktree, so the chat works in the project folder.".into()

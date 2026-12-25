@@ -8,6 +8,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- Dictate into the composer with the microphone button or Mod+Shift+D, using Apple Speech or your own cloud speech service (macOS).
+- A Voice page in Settings: language, dictionaries, clean-up, microphone priority and test.
+- Read replies aloud with the system voice, long ones as plain text (macOS).
+- Send recordings and WAV files to agents that accept audio. Recordings you remove are deleted from disk.
+- Agents can list, read, file, comment on and move issues of the Linear teams and Jira projects bound to their project.
+- New issue on the Issues page for GitHub, GitLab, Linear and Jira.
+- The issue list filters by assignee and label, and sorts by last update or newest.
+- Reactions on issues and comments of GitHub, GitLab and Linear.
+- A line under the composer shows where a new chat works: the project folder, a new worktree or one that is there, and the branch it starts from. `Cmd+Shift+X` and `Cmd+Shift+G` open its menus. Settings → Appearance → "Composer context" keeps the line after the chat has started.
+- Agents can show charts, tables and mockups above their reply with `html_render` (macOS). A page runs apart from Perihelion, your files and your sign-ins, and reaches public addresses only.
+- Visuals open full screen or in the browser, can be copied, and are found by "Find in thread".
 - Type `@` in the composer to add another chat by its title, a project's folder or a model. A chat can also be dragged there from the sidebar.
 - Type `#` to pick a pull request of the repository. Its chip opens the pull request.
 - Type `:skill-name` to write a skill's instructions into the message.
@@ -157,7 +168,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `/side`, "Ask in side chat" for text selected in a reply, "Add to chat" on a side chat answer, and "Fork from this response".
 
 ### Changed
+- Send and Steer wait for a dictation to finish, and send its words along.
+- "Always allow" for an issue tool asks again when the teams or projects bound to the project change, and once for approvals saved earlier in a project with a tracker.
+- A chat started in a folder without a GitHub or GitLab remote needs a new chat, or a move to another folder, before its agent can use a remote added later.
 - Tempa is now called **Perihelion** and has a new logo. Your chats, settings and saved keys stay: the old data folder, `tempa.json`, `.tempa/rules`, `.tempa/specs`, checkpoints and the `TEMPA_…` variables in your scripts still work. Quit Tempa before you open Perihelion, as both use the same chats. macOS asks again for the permissions it gave Tempa, and websites in the in-app browser ask you to sign in again. If you ever saved your settings, new branches still start with `tempa/`: change the prefix under Settings → Source control.
+- A new chat's worktree is made when you send its first message, so a chat you leave empty leaves nothing on disk.
+- A chat you have not sent yet is no longer listed as "New chat". What you wrote in it stands above the other chats, newest first, until you send or discard it. "New chat" opens an empty one and leaves your draft alone.
+- The empty chat offers "or start without a project" below its heading. Its project menu no longer has "No project".
 - "Recover unsent drafts" brings the attachments of a draft back too.
 - Stopping a turn pauses its goal instead of removing it.
 - `perihelion.json` can now send new chats to the project folder instead of a new worktree, also when "New worktree" was chosen in Settings before this version. Choose it again in Settings to keep it.
@@ -196,6 +213,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - CI runs `cargo clippy` and `cargo test` with `--locked`.
 
 ### Fixed
+- An edit of a Linear or Jira issue whose answer was lost counts as saved when it was.
+- Cancelling a new connection to Linear or Jira keeps the key that was there before.
+- Label filters on GitHub handle quotes and commas.
+- Deleting or archiving a chat no longer removes a worktree you made yourself.
+- An interrupted or failed worktree setup no longer removes your work, and the message is kept.
 - Archiving a chat after its pull request merged, or deleting it, no longer removes a worktree that holds commits on no branch, an unfinished rebase, another repository or changes in a linked repository.
 - Agents can no longer use a looser chat to get around their own permission mode, or a chat outside plan mode while they plan.
 - Agents can no longer write files through Perihelion without asking.

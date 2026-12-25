@@ -38,6 +38,7 @@ mod tool_approvals;
 mod trackers;
 mod unfinished;
 mod usage_access;
+mod voice;
 mod worktrees;
 mod writing;
 
@@ -540,6 +541,7 @@ pub struct SettingsView {
     appearance: appearance::AppearancePanel,
     // Text generation
     writing: writing::WritingPanel,
+    voice: voice::VoicePanel,
     panel_animations: panel_animations::PanelAnimations,
     // Threads
     /// "Terminal shell", saved as it is typed.
@@ -736,6 +738,7 @@ impl SettingsView {
         }
         let appearance = appearance::AppearancePanel::new(&engine, &settings, window, cx);
         let writing = writing::WritingPanel::new(&settings, window, cx);
+        let voice_panel = voice::VoicePanel::new(&settings, window, cx);
         let panel_animations = panel_animations::PanelAnimations::new(&settings, window, cx);
         let wf_name = new_input(window, cx, "Name", "");
         let wf_trigger = new_input(
@@ -831,6 +834,7 @@ impl SettingsView {
             _registry_search_changed: registry_search_changed,
             appearance,
             writing,
+            voice: voice_panel,
             panel_animations,
             terminal_shell,
             _terminal_shell_changed: terminal_shell_changed,
@@ -984,6 +988,7 @@ impl SettingsView {
             }
             SettingsTab::Appearance => self.restore_theme_editor(window, cx),
             SettingsTab::Devices => self.check_devices(cx),
+            SettingsTab::Voice => self.refresh_microphones(cx),
             SettingsTab::Maintenance => {
                 self.refresh_stats(cx);
                 self.diagnostic_request(

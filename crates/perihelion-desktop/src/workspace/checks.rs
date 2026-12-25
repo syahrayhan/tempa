@@ -286,6 +286,9 @@ impl Workspace {
 
     /// Sends the open thread's failed check to its agent.
     pub(super) fn send_check_failure(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.dictation_refuses_prompt(cx) {
+            return;
+        }
         let Some(open) = &self.open else { return };
         let Some(CheckView::Done(outcome)) = self.checks.get(&open.thread.id) else {
             return;

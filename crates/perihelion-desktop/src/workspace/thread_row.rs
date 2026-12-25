@@ -19,6 +19,8 @@ pub(crate) enum RowKind {
     Slim,
     /// The title, and what the layout adds, below its project's folder.
     Folder,
+    /// A new chat that was not sent: its project over the start of its draft.
+    Draft,
 }
 
 /// What a chat is up to, in place of its age.
@@ -73,6 +75,7 @@ impl ChatRow {
             RowKind::Card => self.card(id, layout, corner, cx),
             RowKind::Slim => self.slim(id, layout, corner, cx),
             RowKind::Folder => self.in_folder(id, layout, corner, cx),
+            RowKind::Draft => self.unsent(id, layout, corner, cx),
         }
     }
 
@@ -166,6 +169,45 @@ impl ChatRow {
                     .mt_0p5()
                     .children(items(&tokens))
             }))
+            .into_any_element()
+    }
+
+    fn unsent(
+        &self,
+        id: &SharedString,
+        layout: &RowLayout,
+        corner: Option<AnyElement>,
+        cx: &App,
+    ) -> AnyElement {
+        // As tall as a chat with something on every line.
+        let [_, middle, bottom] = layout.shown(|_| true);
+        let height = 20. + middle.map_or(0., |_| 24.) + bottom.map_or(0., |_| 18.);
+        v_flex()
+            .w_full()
+            .min_w_0()
+            .min_h(px(height))
+            .child(
+                h_flex()
+                    .w_full()
+                    .min_w_0()
+                    .h(px(20.))
+                    .gap(GAP)
+                    .items_center()
+                    .children(self.draft_mark(id, cx))
+                    .child(self.project_icon(cx))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_xs()
+                            .font_medium()
+                            .text_color(theme::palette(cx).text_secondary)
+                            .child(self.project.clone()),
+                    )
+                    .children(corner),
+            )
+            .child(self.title(false, false, cx).w_full().mt_0p5())
             .into_any_element()
     }
 

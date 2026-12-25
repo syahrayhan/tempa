@@ -89,6 +89,10 @@ cat > "$CONTENTS/Info.plist" << EOF
     <string>13.0</string>
     <key>NSHighResolutionCapable</key>
     <true/>
+    <key>NSMicrophoneUsageDescription</key>
+    <string>Perihelion records your voice only while you dictate or test a microphone.</string>
+    <key>NSSpeechRecognitionUsageDescription</key>
+    <string>Perihelion turns your dictation into text on this Mac.</string>
 </dict>
 </plist>
 EOF
@@ -96,7 +100,9 @@ EOF
 plutil -lint "$CONTENTS/Info.plist"
 
 if [[ -n "${CODESIGN_IDENTITY:-}" ]]; then
-  codesign --force --deep --options runtime --sign "$CODESIGN_IDENTITY" "$APP_DIR"
+  # Hardened runtime refuses the microphone without this entitlement.
+  codesign --force --deep --options runtime --entitlements "$ROOT/scripts/entitlements.plist" \
+    --sign "$CODESIGN_IDENTITY" "$APP_DIR"
   echo "Signed $APP_DIR"
 fi
 

@@ -26,6 +26,8 @@ pub(super) fn pending_plan(items: &[Item]) -> Option<(ItemId, String)> {
         after
             .iter()
             .filter(|item| item.kind == ItemKind::AssistantMessage)
+            // The words of a published page are not a plan.
+            .filter(|item| perihelion_engine::html_render_of(item).is_none())
             .map(|item| item.text.trim())
             .filter(|text| !text.is_empty())
             .collect::<Vec<_>>()
@@ -77,6 +79,9 @@ impl Workspace {
 
     /// Leaves Plan mode and asks the same agent to build the plan.
     pub(super) fn approve_plan(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.dictation_refuses_prompt(cx) {
+            return;
+        }
         let notes = self.take_plan_notes(window, cx);
         self.set_interaction_mode(InteractionMode::Default, cx);
         self.composer.update(cx, |state, cx| {
@@ -92,6 +97,9 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.dictation_refuses_prompt(cx) {
+            return;
+        }
         let Some(open) = &self.open else { return };
         let title = format!("{} (build)", open.thread.title);
         let parent = open.thread.id.clone();
@@ -114,6 +122,9 @@ impl Workspace {
     /// Opens the compare bar with the plan as the task, so several agents
     /// build it side by side.
     pub(super) fn compare_plan(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.dictation_refuses_prompt(cx) {
+            return;
+        }
         let Some(open) = &self.open else { return };
         let Some((_, plan)) = pending_plan(&open.items) else {
             return;
@@ -285,5 +296,13 @@ mod tests {
         let standalone = standalone_prompt(" 1. Step ", "");
         assert_eq!(standalone, "Implement this plan:\n\n1. Step");
         assert!(standalone_prompt("1. Step", "use sqlite").ends_with("use sqlite"));
+    }
+
+    #[test]
+    fn a_published_page_is_not_the_plan() {
+        let mut page = item(ItemKind::AssistantMessage, "Visual: Chart\n1. Step");
+        page.detail = Some(serde_json::json!({"html_render": {"title": "Chart", "height": 200}}));
+        let asked = item(ItemKind::UserMessage, &format!("{PLAN_PREFIX}plan it"));
+        assert_eq!(pending_plan(&[asked, page]), None);
     }
 }

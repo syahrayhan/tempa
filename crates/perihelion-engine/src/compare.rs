@@ -12,7 +12,6 @@ use serde::{Deserialize, Serialize};
 
 use crate::engine::{AgentChoice, Engine};
 use crate::error::{Error, Result};
-use crate::threads::Isolation;
 
 /// Fewest agents a comparison runs.
 pub const MIN_COMPARE_AGENTS: usize = 2;
@@ -161,7 +160,7 @@ impl Engine {
         title: &str,
         from: Option<&ThreadId>,
     ) -> Result<Thread> {
-        let thread = self.create_thread_from(project_id, title, Isolation::Worktree, from)?;
+        let thread = self.create_thread_like(project_id, title, from)?;
         if thread.worktree_path.is_some() {
             return Ok(thread);
         }

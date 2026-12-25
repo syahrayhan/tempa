@@ -44,6 +44,13 @@ pub enum PromptBlock {
         /// Base64-encoded image bytes.
         data_base64: String,
     },
+    /// An inline recording.
+    Audio {
+        /// MIME type, for example `audio/wav`.
+        mime_type: String,
+        /// Base64-encoded audio bytes.
+        data_base64: String,
+    },
 }
 
 /// Kind of a tool call, as reported by the agent (`toolCall.kind`).

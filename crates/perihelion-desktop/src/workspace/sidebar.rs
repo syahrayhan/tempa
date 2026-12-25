@@ -114,6 +114,15 @@ pub(super) struct CommitsNote {
 /// What to say about commits of the chat `id` that are only on a local branch,
 /// or only in its worktree. Blocking: it runs git.
 pub(super) fn local_only_note(engine: &Engine, id: &ThreadId) -> Option<CommitsNote> {
+    if let Ok(Some(dir)) = engine.users_worktree(id) {
+        return Some(CommitsNote {
+            text: format!(
+                "Perihelion did not make the worktree at {}, so it stays on disk.",
+                dir.display()
+            ),
+            only_there: false,
+        });
+    }
     let commits = match engine.local_only_commits(id) {
         Ok(commits) => commits?,
         Err(error) => {
@@ -222,6 +231,8 @@ pub(super) enum Entry<'a> {
     /// How many more settled chats a click shows.
     ShowMore(usize),
     Archived(&'a Project, &'a Thread),
+    /// Parts the drafts from the chats.
+    Line,
 }
 
 impl Workspace {
@@ -258,6 +269,39 @@ impl Workspace {
                 .projects
                 .iter()
                 .any(|entry| entry.scratch && entry.project.id == thread.project_id),
+        }
+    }
+
+    /// A new chat nothing was sent in. It is in no list of chats: what is
+    /// written in it stands above them.
+    pub(super) fn is_unsent(&self, thread: &Thread) -> bool {
+        let listed = |ids: &[String]| ids.iter().any(|id| id == thread.id.as_str());
+        self.unsent.contains(&thread.id)
+            && thread.status == ThreadStatus::Idle
+            // A message on its way is not stored yet.
+            && !self.preparing.contains(&thread.id)
+            && !listed(&self.settings.pinned_threads)
+            && !listed(&self.settings.snoozed_threads)
+    }
+
+    /// What the draft of a chat that is not on screen is called.
+    pub(super) fn waiting_draft(&self, id: &ThreadId) -> Option<SharedString> {
+        let main = self.drafts.get(id).and_then(ComposerDraft::label);
+        main.or_else(|| self.draft_beside(id))
+    }
+
+    /// What the first of the drafts kept beside a chat's main one is called.
+    pub(super) fn draft_beside(&self, id: &ThreadId) -> Option<SharedString> {
+        self.spare_drafts.get(id)?.front()?.label()
+    }
+
+    /// What the row of an unsent chat says, if it has one. The open chat keeps
+    /// the row it had when it was opened, so typing moves nothing.
+    fn draft_row(&self, id: &ThreadId) -> Option<SharedString> {
+        if self.open.as_ref().is_some_and(|open| open.thread.id == *id) {
+            self.opened_draft.clone()
+        } else {
+            self.waiting_draft(id)
         }
     }
 
@@ -319,7 +363,7 @@ impl Workspace {
         let mut sections: [Vec<Listed>; 5] = Default::default();
         for entry in &self.projects {
             for thread in &entry.threads {
-                if keep(&entry.project, thread) {
+                if keep(&entry.project, thread) && !self.is_unsent(thread) {
                     let section = section_of(
                         thread.status,
                         self.thread_flags(thread),
@@ -385,13 +429,22 @@ impl Workspace {
         });
         let nothing_found = searching && sections.iter().all(Vec::is_empty);
         let [pinned, active, working, snoozed, settled] = sections;
-        let mut list: Vec<Entry> = pinned
-            .into_iter()
-            .map(|chat| Entry::Row(chat, PINNED_SECTION, RowKind::Card))
+        let mut drafts: Vec<Listed> = self
+            .projects
+            .iter()
+            .filter(|entry| !searching && in_scope(&entry.project.id))
+            .flat_map(|entry| entry.threads.iter().map(|thread| (thread, &entry.project)))
+            .filter(|(thread, _)| self.is_unsent(thread) && self.draft_row(&thread.id).is_some())
             .collect();
-        if list.is_empty() && !searching {
+        drafts.sort_by_key(|(thread, _)| Reverse(thread.created_at));
+        let mut list: Vec<Entry> = rows(drafts, "draft", RowKind::Draft).collect();
+        if !list.is_empty() {
+            list.push(Entry::Line);
+        }
+        if pinned.is_empty() && !searching {
             list.push(Entry::Zone(SidebarList::Pinned, "Drop here to pin"));
         }
+        list.extend(rows(pinned, PINNED_SECTION, RowKind::Card));
         if nothing_found {
             list.push(Entry::Empty("No chats match."));
         }
@@ -546,7 +599,10 @@ impl Workspace {
                 }
             }
             "f2" => match focused {
-                Some(Target::Thread(_, id)) => self.start_rename(id.clone(), false, window, cx),
+                // A draft is called by what it says.
+                Some(Target::Thread(key, id)) if *key != thread_key("draft", id) => {
+                    self.start_rename(id.clone(), false, window, cx)
+                }
                 _ => return,
             },
             _ => return,
@@ -612,6 +668,12 @@ impl Workspace {
                     })
                 }
                 Entry::Archived(project, thread) => self.render_archived_row(project, thread, cx),
+                Entry::Line => div()
+                    .mx_2p5()
+                    .my_1p5()
+                    .h_px()
+                    .bg(cx.theme().sidebar_border.opacity(0.6))
+                    .into_any_element(),
             });
         }
     }
@@ -1122,6 +1184,11 @@ impl Workspace {
         let hover_key = row_id("row");
         let snoozing = flags.offers_snooze() && self.snoozing_row.as_ref() == Some(&key);
         let mut row = self.chat_row((thread, project), flags, cx);
+        if kind == RowKind::Draft {
+            row.title = self.draft_row(&thread.id).unwrap_or_default();
+            row.draft = true;
+            row.recedes = false;
+        }
         row.hovered = self.hovered_row.as_ref() == Some(&hover_key)
             || snoozing
             || self.areas.keyboard_row.as_ref() == Some(&key);
@@ -1154,11 +1221,11 @@ impl Workspace {
             row.hovered
                 .then(|| self.render_row_actions(thread, &key, kind, flags, cx))
         };
-        let label = [
-            Some(row.title.clone()),
-            row.status.as_ref().map(|status| status.label.clone()),
-            Some(row.project.clone()),
-        ];
+        let status = match kind {
+            RowKind::Draft => Some("Unsent draft".into()),
+            _ => row.status.as_ref().map(|status| status.label.clone()),
+        };
+        let label = [Some(row.title.clone()), status, Some(row.project.clone())];
         let label = label.into_iter().flatten().collect::<Vec<_>>().join(", ");
         let selected = row.selected;
         let draft = (row.draft && !selected).then(|| {
@@ -1170,45 +1237,50 @@ impl Workspace {
         let body = row.render(&key, kind, layout, corner, cx);
         let thread_id = thread.id.clone();
         let (menu_owner, menu_id) = (cx.entity().downgrade(), thread.id.clone());
+        let menu_project = project.clone();
         let focus = self.areas.row(&key, at, cx);
         let ring = cx.theme().ring;
-        let row =
-            div().id(row_id("drag")).child(
-                ListItem::new(key)
-                    .track_focus(&focus)
-                    .border_1()
-                    .border_color(gpui_kit::transparent_black())
-                    .focus_visible(move |style| style.border_color(ring))
-                    .py_2()
-                    .px_2p5()
-                    .when(kind == RowKind::Folder, |this| this.pl(px(36.)))
-                    .rounded(cx.theme().radius)
-                    .when_some(draft, |this, color| this.bg(color))
-                    .when(steps_back, |this| this.opacity(0.7))
-                    .selected(selected)
-                    .accessibility_label(label)
-                    .on_click(cx.listener(move |this, _, window, cx| {
+        let row = div().id(row_id("drag")).child(
+            ListItem::new(key)
+                .track_focus(&focus)
+                .border_1()
+                .border_color(gpui_kit::transparent_black())
+                .focus_visible(move |style| style.border_color(ring))
+                .py_2()
+                .px_2p5()
+                .when(kind == RowKind::Folder, |this| this.pl(px(36.)))
+                .rounded(cx.theme().radius)
+                .when_some(draft, |this, color| this.bg(color))
+                .when(steps_back, |this| this.opacity(0.7))
+                .selected(selected)
+                .accessibility_label(label)
+                .on_click(
+                    cx.listener(move |this, _, window, cx| {
                         this.open_thread(&thread_id, window, cx)
-                    }))
-                    // Hover is tracked in state, not toggled with `group_hover` on
-                    // `display`: a child that is hidden in prepaint but shown in paint
-                    // was never prepainted, and gpui aborts with "must call prepaint
-                    // before paint".
-                    .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
-                        if *hovered {
-                            this.hovered_row = Some(hover_key.clone());
-                        } else if this.hovered_row.as_ref() == Some(&hover_key) {
-                            this.hovered_row = None;
-                        } else {
-                            return;
-                        }
-                        cx.notify();
-                    }))
-                    .child(body)
-                    .context_menu(move |menu, window, cx| {
-                        Self::thread_menu(menu, &menu_owner, &menu_id, flags, false, window, cx)
                     }),
-            );
+                )
+                // Hover is tracked in state, not toggled with `group_hover` on
+                // `display`: a child that is hidden in prepaint but shown in paint
+                // was never prepainted, and gpui aborts with "must call prepaint
+                // before paint".
+                .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
+                    if *hovered {
+                        this.hovered_row = Some(hover_key.clone());
+                    } else if this.hovered_row.as_ref() == Some(&hover_key) {
+                        this.hovered_row = None;
+                    } else {
+                        return;
+                    }
+                    cx.notify();
+                }))
+                .child(body)
+                .context_menu(move |menu, window, cx| match kind {
+                    RowKind::Draft => {
+                        Self::draft_menu(menu, &menu_owner, &menu_id, &menu_project, flags)
+                    }
+                    _ => Self::thread_menu(menu, &menu_owner, &menu_id, flags, false, window, cx),
+                }),
+        );
         self.draggable_row(row, thread, cx).into_any_element()
     }
 
@@ -1242,18 +1314,23 @@ impl Workspace {
             .is_some_and(|draft| !draft.is_empty());
         let (menu_owner, menu_id) = (cx.entity().downgrade(), thread.id.clone());
         let (open_owner, open_key) = (menu_owner.clone(), key.clone());
-        h_flex()
+        let discards = kind == RowKind::Draft || (has_draft && kind == RowKind::Card);
+        let actions = h_flex()
             .flex_none()
             .gap_px()
             // Clicking an action must never fall through to the row's own click.
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .when(has_draft && kind == RowKind::Card, |this| {
+            .when(discards, |this| {
                 this.child(
-                    button("discard", IconName::X, "Discard draft").on_click(
-                        cx.listener(move |this, _, _, cx| this.discard_draft(&draft_id, cx)),
-                    ),
+                    button("discard", IconName::X, "Discard draft").on_click(cx.listener(
+                        move |this, _, window, cx| this.discard_draft(&draft_id, window, cx),
+                    )),
                 )
-            })
+            });
+        if kind == RowKind::Draft {
+            return actions.into_any_element();
+        }
+        actions
             .when(flags.snoozed, |this| {
                 this.child(
                     button("snooze", IconName::AlarmClockOff, "Wake").on_click(
@@ -1558,6 +1635,40 @@ impl Workspace {
         });
     }
 
+    /// The menu of a chat that was not sent.
+    fn draft_menu(
+        menu: PopupMenu,
+        owner: &WeakEntity<Self>,
+        thread_id: &ThreadId,
+        project: &Project,
+        flags: ThreadFlags,
+    ) -> PopupMenu {
+        let path = project.root_path.clone();
+        let (defaults_owner, defaults_project) = (owner.clone(), project.clone());
+        let (discard_owner, discard_id) = (owner.clone(), thread_id.clone());
+        menu.item(
+            context_menu::command("Copy path").on_click(move |_, _, cx| {
+                cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(path.clone()));
+            }),
+        )
+        .when(!flags.scratch, |menu| {
+            menu.item(
+                context_menu::command("Project defaults…").on_click(move |_, window, cx| {
+                    let _ = defaults_owner.update(cx, |this, cx| {
+                        this.open_project_defaults(&defaults_project, window, cx)
+                    });
+                }),
+            )
+        })
+        .separator()
+        .item(
+            context_menu::command("Discard draft").on_click(move |_, window, cx| {
+                let _ = discard_owner
+                    .update(cx, |this, cx| this.discard_draft(&discard_id, window, cx));
+            }),
+        )
+    }
+
     /// The pin / rename / fork / archive / delete menu of a thread row, used by
     /// the right-click menu and the header's title menu.
     pub(super) fn thread_menu(
@@ -1753,6 +1864,181 @@ mod tests {
         assert_eq!(section_of(Idle, settled, true), Section::Settled);
         assert_eq!(section_of(Idle, snoozed, true), Section::Snoozed);
         assert_eq!(section_of(NeedsApproval, snoozed, true), Section::Active);
+    }
+
+    #[gpui_kit::test]
+    fn a_new_chat_is_listed_by_its_draft_and_keeps_its_row_while_open(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        use super::super::shortcuts::tests::window_with_chats;
+        use gpui_kit::test::TestWindowExt as _;
+
+        let (owner, window, ids, _dirs) = window_with_chats(cx, &["One", UNTITLED]);
+        let blank = ids[1].clone();
+        let new_chat = |cx: &mut gpui_kit::TestAppContext| {
+            cx.update_window(window, |_, window, app| {
+                owner.update(app, |this, cx| {
+                    let project = this.projects[0].project.id.clone();
+                    this.new_thread(&project, window, cx);
+                })
+            })
+            .unwrap();
+            cx.run_until_parked();
+            cx.update(|app| owner.read(app).open.as_ref().unwrap().thread.id.clone())
+        };
+        let write = |text: &'static str, window: &mut Window, app: &mut App| {
+            owner.update(app, |this, cx| {
+                (this.composer).update(cx, |input, cx| input.set_value(text, window, cx));
+            })
+        };
+        let open = |id: &ThreadId, window: &mut Window, app: &mut App| {
+            owner.update(app, |this, cx| this.open_thread(id, window, cx))
+        };
+        let row = thread_key("draft", &blank);
+        cx.update_window(window, |_, window, app| {
+            let listed = |app: &App| owner.read(app).visible_threads();
+            open(&blank, window, app);
+            write("\n Fix the login\nand the logout", window, app);
+            assert_eq!(listed(app), [ids[0].clone()], "typing lists nothing");
+            open(&ids[0], window, app);
+            assert_eq!(listed(app), [blank.clone(), ids[0].clone()]);
+            window.render_frame(app);
+            assert!(window.try_find(row.clone()).is_some());
+            assert_eq!(owner.read(app).draft_row(&blank).unwrap(), "Fix the login");
+            // Back in it, the row stays as it was.
+            open(&blank, window, app);
+            write("", window, app);
+            assert_eq!(listed(app).len(), 2);
+            write("Something else", window, app);
+            assert_eq!(owner.read(app).draft_row(&blank).unwrap(), "Fix the login");
+        })
+        .unwrap();
+        // What was written stays where it is: another new chat opens beside it.
+        let second = new_chat(cx);
+        assert_ne!(second, blank);
+        cx.update_window(window, |_, window, app| {
+            let listed = |app: &App| owner.read(app).visible_threads();
+            assert_eq!(listed(app), [blank.clone(), ids[0].clone()]);
+            assert_eq!(owner.read(app).draft_row(&blank).unwrap(), "Something else");
+            window.render_frame(app);
+            window.hover(row.clone(), app);
+            window.render_frame(app);
+            window.click(SharedString::from(format!("discard-{row}")), app);
+            assert_eq!(listed(app), [ids[0].clone()]);
+            owner.update(app, |this, cx| this.undo_last(window, cx));
+            assert_eq!(listed(app), [blank.clone(), ids[0].clone()]);
+            // The open one goes from its row too.
+            open(&blank, window, app);
+            window.render_frame(app);
+            window.hover(row.clone(), app);
+            window.render_frame(app);
+            window.click(SharedString::from(format!("discard-{row}")), app);
+            assert_eq!(listed(app), [ids[0].clone()]);
+            assert!(owner.read(app).composer.read(app).value().is_empty());
+        })
+        .unwrap();
+        // The empty one is used again.
+        assert_eq!(new_chat(cx), blank);
+    }
+
+    #[gpui_kit::test]
+    fn a_draft_of_an_earlier_run_is_listed_at_once(cx: &mut gpui_kit::TestAppContext) {
+        use super::super::shortcuts::tests::window_with_chats;
+
+        let (owner, _, ids, _dirs) = window_with_chats(cx, &["One", UNTITLED]);
+        cx.update(|app| {
+            owner.update(app, |this, _| {
+                this.settings.recover_composer_drafts = true;
+                this.engine.save_settings(&this.settings).unwrap();
+                assert_eq!(this.visible_threads(), [ids[0].clone()]);
+                for id in &ids {
+                    let draft = ComposerDraft {
+                        text: "Kept".into(),
+                        ..Default::default()
+                    };
+                    assert!(this.persist_composer_draft(id, &draft));
+                }
+                this.load_saved_drafts();
+                assert_eq!(this.visible_threads(), [ids[1].clone(), ids[0].clone()]);
+                assert_eq!(this.drafts[&ids[0]].text, "Kept");
+            })
+        });
+    }
+
+    #[gpui_kit::test]
+    fn drafts_kept_beside_the_first_are_listed_and_discarded_too(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        use super::super::shortcuts::tests::window_with_chats;
+        use gpui_kit::test::TestWindowExt as _;
+
+        let (owner, window, ids, _dirs) = window_with_chats(cx, &["One", UNTITLED]);
+        let row = |this: &Workspace| this.draft_row(&ids[1]).map(|name| name.to_string());
+        cx.update_window(window, |_, window, app| {
+            owner.update(app, |this, cx| {
+                this.settings.recover_composer_drafts = true;
+                this.engine.save_settings(&this.settings).unwrap();
+                for text in ["First", "Second", "Third"] {
+                    let draft = ComposerDraft {
+                        text: text.into(),
+                        ..Default::default()
+                    };
+                    this.recover_draft(&ids[1], draft, window, cx);
+                }
+                assert_eq!(row(this).as_deref(), Some("First"));
+                this.discard_draft(&ids[1], window, cx);
+                assert_eq!(row(this).as_deref(), Some("Second"));
+
+                // As the next run finds them: none of them is the main one.
+                this.drafts.clear();
+                this.spare_drafts.clear();
+                this.load_saved_drafts();
+                assert_eq!(row(this).as_deref(), Some("Second"));
+                assert_eq!(this.visible_threads(), [ids[1].clone(), ids[0].clone()]);
+
+                // Nor does it lose its row to a stray space, or by being opened.
+                let blank = ComposerDraft {
+                    text: " ".into(),
+                    ..Default::default()
+                };
+                this.drafts.insert(ids[1].clone(), blank);
+                assert_eq!(row(this).as_deref(), Some("Second"));
+                this.open_thread(&ids[1], window, cx);
+                assert_eq!(row(this).as_deref(), Some("Second"));
+                let project = this.open.as_ref().unwrap().project.id.clone();
+                this.new_thread(&project, window, cx);
+            });
+        })
+        .unwrap();
+        // "New chat" there makes another one.
+        cx.executor().allow_parking();
+        cx.run_until_parked();
+        cx.update_window(window, |_, window, app| {
+            owner.update(app, |this, cx| {
+                let open = this.open.as_ref().unwrap().thread.id.clone();
+                assert!(!ids.contains(&open));
+                this.open_thread(&ids[0], window, cx);
+                assert_eq!(row(this).as_deref(), Some("Second"));
+            });
+            // A draft is called by what it says, so F2 does not rename it.
+            window.render_frame(app);
+            owner.update(app, |this, cx| {
+                this.areas
+                    .focus_row(&thread_key("draft", &ids[1]), window, cx)
+            });
+            window.render_frame(app);
+            window.press("f2", app);
+            owner.update(app, |this, cx| {
+                assert_eq!(this.renaming_thread, None);
+                for left in [Some("Third"), None, None] {
+                    this.discard_draft(&ids[1], window, cx);
+                    assert_eq!(row(this).as_deref(), left);
+                }
+                this.load_saved_drafts();
+                assert_eq!(row(this), None);
+            });
+        })
+        .unwrap();
     }
 
     #[gpui_kit::test]

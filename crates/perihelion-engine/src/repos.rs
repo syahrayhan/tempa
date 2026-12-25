@@ -227,8 +227,9 @@ impl Engine {
                         .into(),
                 ));
             }
+            // A folder Perihelion did not make is only left out, never removed.
             if let Some(dir) = main.map(|main| linked_worktree_dir(main, &repo.name))
-                && dir.exists()
+                && self.is_made_worktree(&dir)
             {
                 if !perihelion_git::is_removable(&dir)? {
                     return Err(Error::Invalid(format!(
@@ -344,7 +345,8 @@ impl Engine {
         };
         for repo in repos {
             let dir = linked_worktree_dir(main, &repo.name);
-            if !dir.exists() {
+            // One the user put there is not Perihelion's to remove.
+            if !self.is_made_worktree(&dir) {
                 continue;
             }
             if !perihelion_git::is_removable(&dir).is_ok_and(|safe| safe) {

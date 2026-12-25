@@ -98,8 +98,13 @@ pub(crate) fn clear_submodules(dir: &Path) -> Result<()> {
 
 /// Where `dir`'s index expects submodules.
 fn gitlinks(dir: &Path) -> Result<Vec<PathBuf>> {
-    let out = Git::new(dir, ["ls-files", "-s", "-z"]).run()?.stdout;
-    out.split(|byte| *byte == 0)
+    gitlinks_in(dir, &Git::new(dir, ["ls-files", "-s", "-z"]).run()?.stdout)
+}
+
+/// The submodule folders in the output of `ls-files -s -z`.
+pub(crate) fn gitlinks_in(dir: &Path, listed: &[u8]) -> Result<Vec<PathBuf>> {
+    listed
+        .split(|byte| *byte == 0)
         // `160000 <oid> <stage>\t<path>` is a submodule.
         .filter(|entry| entry.starts_with(b"160000 "))
         .map(|entry| {
