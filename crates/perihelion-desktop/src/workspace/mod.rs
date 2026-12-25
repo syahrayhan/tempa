@@ -665,6 +665,8 @@ pub struct Workspace {
     importer: Option<import::ImportPicker>,
     /// Threads whose latest turn finished while another was on screen.
     unseen: HashSet<ThreadId>,
+    /// The linked pull requests each chat was last offered; see [`proactive`].
+    offered_pulls: HashMap<ThreadId, Vec<String>>,
     /// A follow-up typed while the agent was busy, sent when its turn ends.
     queue: queue::FollowUpQueue,
     /// The sidebar thread whose title is being edited in place.
@@ -1262,6 +1264,7 @@ impl Workspace {
             setup_waiting: HashSet::new(),
             importer: None,
             unseen: HashSet::new(),
+            offered_pulls: HashMap::new(),
             queue: queue::FollowUpQueue::default(),
             renaming_thread: None,
             regenerating_titles: HashSet::new(),
@@ -1737,7 +1740,7 @@ impl Workspace {
         let project_id = open.project.id.clone();
         let workdir = open.workdir.clone();
         cx.spawn(async move |this, cx| {
-            let (branches, pr, checks, merged, spotlight) = cx
+            let (branches, pr, checks, merged, spotlight, linked) = cx
                 .background_spawn(async move {
                     let pr = engine.current_pr(&thread_id).unwrap_or_default();
                     let checks = if pr.is_some() {
@@ -1750,7 +1753,9 @@ impl Workspace {
                         .and_then(|pr| engine.merged_cleanup(&thread_id, pr).ok());
                     let branches = engine.branches(&thread_id).unwrap_or_default();
                     let spotlight = engine.spotlight(&project_id).unwrap_or_default();
-                    (branches, pr, checks, merged, spotlight)
+                    // After `current_pr`, which links the branch's own.
+                    let linked = engine.linked_items(&thread_id).unwrap_or_default();
+                    (branches, pr, checks, merged, spotlight, linked)
                 })
                 .await;
             let _ = this.update(cx, |this, cx| {
@@ -1783,6 +1788,7 @@ impl Workspace {
                         this.notice = notice;
                     }
                 }
+                this.offer_pull_requests(&linked, cx);
                 cx.notify();
             });
         })
