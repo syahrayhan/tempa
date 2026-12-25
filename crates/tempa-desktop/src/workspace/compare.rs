@@ -107,10 +107,14 @@ impl Workspace {
         let agents = picks.clone();
         // Every compared chat runs in the composer's mode.
         let mode = self.runtime_mode;
+        let from = (self.open.as_ref())
+            .filter(|open| open.project.id == project_id)
+            .map(|open| open.thread.id.clone());
         cx.spawn_in(window, async move |this, cx| {
             let result = cx
                 .background_spawn(async move {
-                    let comparison = engine.start_comparison(&project_id, &prompt, &agents)?;
+                    let comparison =
+                        engine.start_comparison(&project_id, &prompt, &agents, from.as_ref())?;
                     for candidate in &comparison.candidates {
                         engine.set_chat_runtime_mode(&candidate.thread_id, mode)?;
                     }

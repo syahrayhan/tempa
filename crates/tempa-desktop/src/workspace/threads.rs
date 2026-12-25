@@ -45,6 +45,10 @@ impl Workspace {
         self.creating = true;
         cx.notify();
         let shown_pick = self.composer_pick();
+        let shown_chat = self
+            .open
+            .as_ref()
+            .map(|open| (open.thread.id.clone(), open.project.id.clone()));
         let engine = self.engine.clone();
         cx.spawn_in(window, async move |this, cx| {
             let result = cx
@@ -53,8 +57,14 @@ impl Workspace {
                     let isolation =
                         isolation.unwrap_or_else(|| engine.default_isolation(&project_id));
                     let (thread, carried) = if carry {
-                        let (thread, carried) =
-                            engine.create_thread_with_changes(&project_id, UNTITLED)?;
+                        let (thread, carried) = engine.create_thread_with_changes(
+                            &project_id,
+                            UNTITLED,
+                            shown_chat
+                                .as_ref()
+                                .filter(|(_, shown)| *shown == project_id)
+                                .map(|(chat, _)| chat),
+                        )?;
                         (thread, Some(carried))
                     } else {
                         (

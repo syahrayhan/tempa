@@ -582,7 +582,7 @@ fn create_chat(
         Isolation::ProjectRoot
     };
     let thread = engine
-        .create_thread(&project.id, title, isolation)
+        .create_thread_from(&project.id, title, isolation, caller)
         .map_err(|e| format!("Couldn't start the chat: {e}"))?;
     engine
         .set_chat_runtime_mode(&thread.id, engine.caller_runtime_mode(caller))

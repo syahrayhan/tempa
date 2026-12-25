@@ -66,7 +66,7 @@ impl Engine {
         title: &str,
         isolation: Isolation,
     ) -> Result<Thread> {
-        self.create_thread_inner(project_id, title, isolation, false, None)
+        self.create_thread_inner(project_id, title, isolation, false, None, None)
             .map(|(thread, _)| thread)
     }
 
@@ -81,8 +81,21 @@ impl Engine {
         &self,
         project_id: &ProjectId,
         title: &str,
+        from: Option<&ThreadId>,
     ) -> Result<(Thread, usize)> {
-        self.create_thread_inner(project_id, title, Isolation::Worktree, true, None)
+        self.create_thread_inner(project_id, title, Isolation::Worktree, true, None, from)
+    }
+
+    /// Like [`Engine::create_thread`], for a chat made from the chat `from`.
+    pub(crate) fn create_thread_from(
+        &self,
+        project_id: &ProjectId,
+        title: &str,
+        isolation: Isolation,
+        from: Option<&ThreadId>,
+    ) -> Result<Thread> {
+        self.create_thread_inner(project_id, title, isolation, false, None, from)
+            .map(|(thread, _)| thread)
     }
 
     /// A new thread under `parent`, in its project, with `isolation`. The
@@ -99,6 +112,7 @@ impl Engine {
             isolation,
             false,
             Some(parent.id.clone()),
+            Some(&parent.id),
         )
         .map(|(thread, _)| thread)
     }
@@ -110,9 +124,13 @@ impl Engine {
         isolation: Isolation,
         carry: bool,
         parent: Option<ThreadId>,
+        from: Option<&ThreadId>,
     ) -> Result<(Thread, usize)> {
         let project = self.project_of(project_id)?;
         let id = ThreadId::generate();
+        if let Some(from) = from {
+            self.leave_out_like(&id, from)?;
+        }
         let (worktree_path, branch, carried) = match isolation {
             Isolation::ProjectRoot => (None, None, 0),
             Isolation::Worktree => self.try_create_worktree(&project, &id, title, carry)?,
@@ -596,7 +614,7 @@ mod tests {
         std::fs::write(root.join("new-note.txt"), "untracked\n").unwrap();
 
         let (thread, carried) = engine
-            .create_thread_with_changes(&project.id, "carry")
+            .create_thread_with_changes(&project.id, "carry", None)
             .unwrap();
         assert_eq!(carried, 2);
         let wt = PathBuf::from(thread.worktree_path.as_deref().unwrap());
@@ -615,7 +633,7 @@ mod tests {
 
         // Carrying again copies the same changes into another worktree.
         let (plain, carried) = engine
-            .create_thread_with_changes(&project.id, "nothing")
+            .create_thread_with_changes(&project.id, "nothing", None)
             .unwrap();
         assert!(plain.worktree_path.is_some());
         assert_eq!(carried, 2);

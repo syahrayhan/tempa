@@ -163,6 +163,17 @@ impl Engine {
             .unwrap_or_default())
     }
 
+    /// Leaves out of the new chat `thread_id` what `from` left out: a chat
+    /// made from a chat gets no repository that one dropped. Call before its
+    /// worktrees are made.
+    pub(crate) fn leave_out_like(&self, thread_id: &ThreadId, from: &ThreadId) -> Result<()> {
+        let left_out = self.repos_left_out(from)?;
+        if left_out.is_empty() {
+            return Ok(());
+        }
+        self.save_left_out(thread_id, &left_out)
+    }
+
     fn save_left_out(&self, thread_id: &ThreadId, left_out: &BTreeSet<String>) -> Result<()> {
         let json = serde_json::to_string(left_out)
             .map_err(|e| Error::Invalid(format!("repositories of {thread_id}: {e}")))?;
@@ -504,5 +515,43 @@ mod thread_tests {
             .unwrap();
         assert!(dir.is_dir());
         assert_eq!(engine.thread_repos(&thread).unwrap()[0].path, dir);
+    }
+
+    #[test]
+    fn a_chat_made_from_a_chat_gets_no_repository_that_one_dropped() {
+        let tmp = tempfile::tempdir().unwrap();
+        repo(&tmp.path().join("app"));
+        repo(&tmp.path().join("api"));
+        let engine = Engine::in_memory(&tmp.path().join("data")).unwrap();
+        let project = engine.add_project(&tmp.path().join("app")).unwrap();
+        let api = engine
+            .link_repo(&project.id, &tmp.path().join("api"))
+            .unwrap();
+        let thread = engine
+            .create_thread(&project.id, "t", Isolation::Worktree)
+            .unwrap();
+        engine
+            .set_thread_repo(&thread.id, &api.root_path, false, &[])
+            .unwrap();
+
+        let fork = engine.fork_thread(&thread.id, None, "fork").unwrap();
+        let child = engine
+            .create_child_thread(&thread, "part", Isolation::Worktree)
+            .unwrap();
+        let beside = engine
+            .create_worktree_thread(&project.id, "model", Some(&thread.id))
+            .unwrap();
+        let (carried, _) = engine
+            .create_thread_with_changes(&project.id, "changes", Some(&thread.id))
+            .unwrap();
+        for made in [fork, child, beside, carried] {
+            assert!(
+                engine.thread_repos(&made).unwrap().is_empty(),
+                "{}",
+                made.title
+            );
+            let main = PathBuf::from(made.worktree_path.unwrap());
+            assert!(!linked_worktree_dir(&main, "api").exists());
+        }
     }
 }
