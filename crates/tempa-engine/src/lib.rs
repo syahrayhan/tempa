@@ -38,6 +38,7 @@ mod browser;
 mod check;
 mod ci_fix;
 mod cleanup;
+mod cli_path;
 mod compare;
 mod conflicts;
 mod demo;
@@ -156,6 +157,7 @@ pub use cleanup::{
     CleanupCandidate, CleanupEntry, CleanupOutcome, CleanupPlan, CleanupReport, CleanupRules,
     CleanupScope, FolderUse, KeepWhen, LocalCommits, PrOf, RemovalClaim,
 };
+pub use cli_path::CliPath;
 pub use compare::{
     CandidateStatus, CompareCandidate, Comparison, ComparisonPick, MAX_COMPARE_AGENTS,
     MIN_COMPARE_AGENTS,

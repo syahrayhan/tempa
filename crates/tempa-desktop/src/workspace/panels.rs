@@ -864,6 +864,7 @@ impl Workspace {
                         this.panel = Panel::Chat;
                         this.onboarding = None;
                     }
+                    OnboardingEvent::ProjectsImported => this.reload_projects(),
                     OnboardingEvent::ProvidersChanged => {
                         this.reload_agents();
                         cx.notify();
