@@ -39,6 +39,7 @@ impl Workspace {
     pub(in crate::workspace) fn composer_menu_open(&self) -> bool {
         self.panel == Panel::Chat
             && self.open.is_some()
+            && !self.right_panel_maximized()
             && (self.model_menu_open || (self.permission_menu_open && self.shows_permission_chip()))
     }
 
@@ -58,7 +59,16 @@ impl Workspace {
     }
 
     /// Opens the permissions where they show.
-    pub(in crate::workspace) fn open_permissions(&mut self, cx: &mut Context<Self>) {
+    pub(in crate::workspace) fn open_permissions(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.panel != Panel::Chat || self.open.is_none() {
+            return;
+        }
+        self.uncover_chat(window, cx);
+        self.close_composer_menus(window, cx);
         if self.shows_permission_chip() {
             self.permission_menu_open = true;
             self.permission_preview = None;
@@ -139,6 +149,8 @@ impl Workspace {
             .id("permission-modes")
             .test_support()
             .key_context(KEY_CONTEXT)
+            .role(gpui_kit::Role::ListBox)
+            .aria_label("Permissions")
             .track_focus(&self.permission_focus)
             .w(px(288.))
             .px_2()
@@ -171,12 +183,22 @@ impl Workspace {
                     .bg(input.opacity(0.4))
                     .children(RuntimeMode::ALL.iter().map(|&mode| {
                         let checked = mode == current;
-                        div()
-                            .id(SharedString::from(format!(
-                                "permission-{}-hover",
-                                mode.id()
-                            )))
+                        h_flex()
+                            .id(SharedString::from(format!("permission-{}", mode.id())))
+                            .test_support()
+                            .role(gpui_kit::Role::ListBoxOption)
+                            .aria_label(format!("{}. {}", mode.label(), mode.description()))
+                            .aria_selected(checked)
+                            .when(mode == shown, |row| row.aria_active_descendant())
                             .flex_1()
+                            .h(px(24.))
+                            .justify_center()
+                            .rounded(cx.theme().radius)
+                            .text_color(muted)
+                            .when(checked || mode == shown, |row| {
+                                row.bg(if checked { input.opacity(0.72) } else { accent })
+                                    .text_color(foreground)
+                            })
                             .on_hover(cx.listener(move |this, over: &bool, _, cx| {
                                 if *over {
                                     this.permission_preview = Some(mode);
@@ -185,35 +207,10 @@ impl Workspace {
                                 }
                                 cx.notify();
                             }))
-                            .child(
-                                Button::new(SharedString::from(format!(
-                                    "permission-{}",
-                                    mode.id()
-                                )))
-                                .custom(timeline::quiet(cx))
-                                .small()
-                                .w_full()
-                                .h(px(24.))
-                                .icon(Icon::new(permission_icon(mode)).size(px(14.)))
-                                // The menu has the keys and shows where they are.
-                                .tab_stop(false)
-                                .toggled(checked)
-                                .when(checked || mode == shown, |button| {
-                                    button
-                                        .bg(if checked { input.opacity(0.72) } else { accent })
-                                        .text_color(foreground)
-                                })
-                                .accessibility_label(format!(
-                                    "{}. {}",
-                                    mode.label(),
-                                    mode.description()
-                                ))
-                                .on_click(cx.listener(
-                                    move |this, _, window, cx| {
-                                        this.pick_permission(mode, window, cx)
-                                    },
-                                )),
-                            )
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.pick_permission(mode, window, cx)
+                            }))
+                            .child(Icon::new(permission_icon(mode)).size(px(14.)))
                     })),
             )
             .child(
@@ -492,7 +489,7 @@ mod tests {
                     ws.open_thread(&ids[0], w, cx);
                     sign_in(ws, cx);
                     ws.set_runtime_mode(RuntimeMode::Auto, cx);
-                    ws.open_permissions(cx);
+                    ws.open_permissions(w, cx);
                     ws.permission_preview = Some(RuntimeMode::FullAccess);
                     assert!(ws.composer_menu_open());
                     if leave {
@@ -513,6 +510,37 @@ mod tests {
             })
             .unwrap();
         }
+    }
+
+    #[gpui_kit::test]
+    fn the_shortcut_shows_the_chat_and_leaves_one_menu_open(cx: &mut TestAppContext) {
+        let (view, frame, _, _dirs) =
+            crate::workspace::shortcuts::tests::window_with_chats(cx, &["One"]);
+        cx.update_window(frame, |_, w, app| {
+            view.update(app, |ws, cx| {
+                sign_in(ws, cx);
+                ws.set_runtime_mode(RuntimeMode::Auto, cx);
+                ws.open_model_menu(cx);
+                ws.open_permissions(w, cx);
+                assert!(ws.permission_menu_open && !ws.model_menu_open);
+                ws.close_composer_menus(w, cx);
+                ws.open_surface(Surface::Files, w, cx);
+                ws.toggle_panel_size(w, cx);
+                assert!(ws.right_panel_maximized());
+            });
+            w.render_frame(app);
+            view.update(app, |ws, cx| ws.open_permissions(w, cx));
+            // The menu hangs on the chip, which was not there before.
+            w.render_frame(app);
+            w.render_frame(app);
+            assert!(!view.read(app).right_panel_maximized());
+            assert!(w.try_find("permission-modes").is_some());
+            // Covered again, it does not keep the keys.
+            view.update(app, |ws, cx| ws.toggle_panel_size(w, cx));
+            w.render_frame(app);
+            assert!(!view.read(app).permission_menu_open);
+        })
+        .unwrap();
     }
 
     #[gpui_kit::test]

@@ -124,7 +124,9 @@ impl Workspace {
         .on_action(
             cx.listener(|this, _: &CycleAppearance, window, cx| this.cycle_appearance(window, cx)),
         )
-        .on_action(cx.listener(|this, _: &ComposerMode, _, cx| this.open_permissions(cx)))
+        .on_action(
+            cx.listener(|this, _: &ComposerMode, window, cx| this.open_permissions(window, cx)),
+        )
         .on_action(cx.listener(|this, _: &OpenUsage, window, cx| this.toggle_usage(window, cx)))
         .on_action(cx.listener(|this, _: &ReopenClosedPanel, window, cx| {
             this.reopen_closed_panel(window, cx)
