@@ -11,6 +11,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Keyboard shortcuts depend on what has the focus: `Cmd+N` opens a shell in the terminal and a chat elsewhere. "Toggle appearance" no longer has a key.
 - New shortcuts for the model picker, effort, queued messages, settle, pin, terminals, the browser and the favorite editor. Settings → Keybindings lists every one, also those that were fixed before.
 - Code is coloured by its language: in replies, in diffs and in the file editor, for about 200 languages. A theme you import brings its own code colours.
+- Code blocks in replies show their language or file name, copy with one click, and run a one-line shell command in the chat's terminal.
 - Update Codex, Claude Code and Antigravity from Settings → Providers, one at a time or all at once.
 - Optionally install provider CLI updates automatically, a day after release, when no agent is working or waiting for you.
 - Get told about new Tempa releases, on the Stable or Nightly track.

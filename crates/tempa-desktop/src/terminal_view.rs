@@ -151,6 +151,8 @@ pub struct TerminalView {
     /// Inherited variables removed from the child's environment.
     env_remove: Vec<String>,
     terminal: Option<Terminal>,
+    /// Whether anything was typed or pasted into the running child.
+    typed: bool,
     status: Status,
     screen: Screen,
     title: Option<SharedString>,
@@ -285,6 +287,7 @@ impl TerminalView {
             env,
             env_remove,
             terminal: None,
+            typed: false,
             status: Status::Running,
             screen: Screen::default(),
             title: None,
@@ -419,6 +422,18 @@ impl TerminalView {
         self.is_alive() && (script || self.terminal.as_ref().is_some_and(Terminal::runs_program))
     }
 
+    /// Whether the shell still waits for its very first command. Later nobody
+    /// can tell an empty prompt from a half-typed line, an open quote or a
+    /// program that is about to start.
+    pub fn is_fresh(&self) -> bool {
+        self.is_alive() && !self.typed && !self.is_busy()
+    }
+
+    /// Types `command` and Enter.
+    pub fn run_line(&mut self, command: &str) {
+        self.write_bytes(format!("{command}\n").as_bytes());
+    }
+
     /// Why the child process could not be started; no exit event follows.
     pub fn start_error(&self) -> Option<&SharedString> {
         match &self.status {
@@ -454,6 +469,7 @@ impl TerminalView {
         self.clear_selection();
         // Dropping the previous session kills its child and ends its task.
         self.terminal = None;
+        self.typed = false;
         self._events = Task::ready(());
         self.status = Status::Running;
         self.screen = Screen::default();
@@ -605,7 +621,8 @@ impl TerminalView {
         }
     }
 
-    fn write_bytes(&self, bytes: &[u8]) {
+    fn write_bytes(&mut self, bytes: &[u8]) {
+        self.typed = true;
         if let Some(terminal) = &self.terminal
             && let Err(err) = terminal.write(bytes)
         {
@@ -827,6 +844,7 @@ impl TerminalView {
         }
         self.clear_selection();
         self.scroll_to_bottom();
+        self.typed = true;
         if let Some(terminal) = &self.terminal {
             if let Err(err) = terminal.paste(&text) {
                 log::debug!("terminal paste failed: {err}");

@@ -273,6 +273,12 @@ impl Terminal {
     /// [`TerminalEvent`]s. Dropping the receiver is fine; events are then
     /// discarded.
     pub fn spawn(config: TerminalConfig) -> Result<(Terminal, Receiver<TerminalEvent>)> {
+        // The pty library would start the child in the home folder instead.
+        anyhow::ensure!(
+            config.cwd.is_dir(),
+            "the folder {} is missing",
+            config.cwd.display()
+        );
         let rows = config.rows.max(1);
         let cols = config.cols.max(1);
 
