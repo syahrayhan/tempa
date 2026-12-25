@@ -107,14 +107,17 @@ impl Workspace {
             context_menu::command("Move to project…")
                 .disabled(busy)
                 .on_click(move |_, window, cx| {
-                    let _ = owner.update(cx, |this, cx| this.open_move_thread(&id, window, cx));
+                    let _ =
+                        owner.update(cx, |this, cx| this.open_move_thread(&id, None, window, cx));
                 }),
         )
     }
 
+    /// Asks before moving, with `chosen` already picked.
     pub(super) fn open_move_thread(
         &mut self,
         thread_id: &ThreadId,
+        chosen: Option<Destination>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -150,8 +153,8 @@ impl Workspace {
             thread: thread_id.clone(),
             folder: folder.into(),
             worktree: thread.worktree_path.is_some(),
+            target: chosen.filter(|chosen| choices.iter().any(|(id, _)| id == chosen)),
             choices,
-            target: None,
         };
         let form = cx.new(|_| form);
         window.open_dialog(cx, move |dialog, window, _| {
@@ -178,6 +181,7 @@ impl Workspace {
 #[cfg(test)]
 mod tests {
     use super::super::shortcuts::tests::window_with_chats;
+    use crate::command_palette::PaletteEvent;
     use gpui_kit::component::WindowExt as _;
     use gpui_kit::{AppContext as _, TestAppContext, test::TestWindowExt as _};
 
@@ -192,7 +196,7 @@ mod tests {
         });
         cx.update_window(window, |_, window, app| {
             owner.update(app, |owner, cx| {
-                owner.open_move_thread(&chats[0], window, cx)
+                owner.open_move_thread(&chats[0], None, window, cx)
             });
             window.render_frame(app);
             window.click(("move-to", 0usize), app);
@@ -214,5 +218,89 @@ mod tests {
                 .unwrap();
             assert!(entry.threads.iter().any(|thread| thread.id == chats[0]));
         });
+    }
+
+    #[gpui_kit::test]
+    fn the_palette_moves_a_chat_only_after_it_is_confirmed(cx: &mut TestAppContext) {
+        let (owner, window, chats, _dirs) = window_with_chats(cx, &["One"]);
+        let folder = tempfile::tempdir().unwrap();
+        let other = owner.update(cx, |owner, _| {
+            let other = owner.engine.add_project(folder.path()).unwrap().id;
+            owner.reload_projects();
+            other
+        });
+        cx.update_window(window, |_, window, app| {
+            owner.update(app, |owner, cx| owner.open_command_palette(window, cx));
+            let (palette, ..) = owner.read(app).palette.as_ref().unwrap();
+            palette.clone().update(app, |_, cx| {
+                cx.emit(PaletteEvent::MoveTo(chats[0].clone(), Some(other.clone())))
+            });
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, window, app| {
+            window.render_frame(app);
+            assert!(window.has_active_dialog(app));
+            assert!(owner.read(app).preparing.is_empty());
+            // The project picked in the palette is already chosen.
+            window.click("move-thread", app);
+            window.render_frame(app);
+            assert!(!window.has_active_dialog(app));
+        })
+        .unwrap();
+        cx.run_until_parked();
+        owner.read_with(cx, |owner, _| {
+            let entry = owner
+                .projects
+                .iter()
+                .find(|entry| entry.project.id == other)
+                .unwrap();
+            assert!(entry.threads.iter().any(|thread| thread.id == chats[0]));
+        });
+    }
+
+    #[gpui_kit::test]
+    fn the_palette_copies_the_chat_over_settings_and_offers_no_areas(cx: &mut TestAppContext) {
+        let (owner, window, chats, _dirs) = window_with_chats(cx, &["One"]);
+        // Whether the palette offers to focus the next area.
+        let open = |cx: &mut TestAppContext, settings: bool| {
+            cx.update_window(window, |_, window, app| {
+                if settings {
+                    owner.update(app, |owner, cx| owner.open_settings(window, cx));
+                    window.render_frame(app);
+                }
+                owner.update(app, |owner, cx| owner.open_command_palette(window, cx));
+                window.render_frame(app);
+                window.input(">focus next", app);
+            })
+            .unwrap();
+            // The palette ranks once the input has told it.
+            cx.run_until_parked();
+            cx.update_window(window, |_, window, app| {
+                window.render_frame(app);
+                (0..5usize).any(|row| {
+                    window
+                        .try_find(("palette-row", row))
+                        .is_some_and(|row| row.label() == Some("Focus next workspace area"))
+                })
+            })
+            .unwrap()
+        };
+        assert!(open(cx, false));
+        cx.update_window(window, |_, window, app| {
+            owner.update(app, |owner, cx| owner.close_palette(window, cx));
+        })
+        .unwrap();
+        assert!(!open(cx, true));
+        cx.update_window(window, |_, _, app| {
+            let (palette, ..) = owner.read(app).palette.as_ref().unwrap();
+            palette
+                .clone()
+                .update(app, |_, cx| cx.emit(PaletteEvent::CopyChatLink));
+        })
+        .unwrap();
+        cx.run_until_parked();
+        let copied = cx.read_from_clipboard().and_then(|item| item.text());
+        assert_eq!(copied.as_deref(), Some(chats[0].as_str()));
     }
 }

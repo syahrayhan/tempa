@@ -29,27 +29,44 @@ pub(super) fn mention_query(text: &str) -> Option<(usize, &str)> {
 /// shorter path wins a tie. An empty query lists the shortest paths.
 pub(crate) fn rank_paths(paths: &[String], query: &str, limit: usize) -> Vec<String> {
     let needle = query.to_lowercase();
-    let mut scored: Vec<(u8, usize, &String)> = paths
+    ranked(paths, limit, |lower| {
+        path_tier(&needle, lower).map(u32::from)
+    })
+}
+
+/// [`rank_paths`] for "Go to file", as T3 Code matches it: every word must match,
+/// each on its own.
+pub(crate) fn rank_paths_by_words(paths: &[String], query: &str, limit: usize) -> Vec<String> {
+    let words: Vec<String> = query.split_whitespace().map(str::to_lowercase).collect();
+    ranked(paths, limit, |lower| {
+        words
+            .iter()
+            .map(|word| path_tier(word, lower).map(u32::from))
+            .sum()
+    })
+}
+
+/// How a lowercased `needle` matches a lowercased path; less is better.
+fn path_tier(needle: &str, lower: &str) -> Option<u8> {
+    let name_start = lower
+        .trim_end_matches('/')
+        .rfind('/')
+        .map_or(0, |slash| slash + 1);
+    if needle.is_empty() {
+        Some(0)
+    } else if let Some(at) = lower[name_start..].find(needle) {
+        Some(u8::from(at != 0))
+    } else if lower.contains(needle) {
+        Some(2)
+    } else {
+        is_subsequence(needle, lower).then_some(3)
+    }
+}
+
+fn ranked(paths: &[String], limit: usize, score: impl Fn(&str) -> Option<u32>) -> Vec<String> {
+    let mut scored: Vec<(u32, usize, &String)> = paths
         .iter()
-        .filter_map(|path| {
-            let lower = path.to_lowercase();
-            let name_start = lower
-                .trim_end_matches('/')
-                .rfind('/')
-                .map_or(0, |slash| slash + 1);
-            let tier = if needle.is_empty() {
-                0
-            } else if let Some(at) = lower[name_start..].find(&needle) {
-                if at == 0 { 0 } else { 1 }
-            } else if lower.contains(&needle) {
-                2
-            } else if is_subsequence(&needle, &lower) {
-                3
-            } else {
-                return None;
-            };
-            Some((tier, path.len(), path))
-        })
+        .filter_map(|path| Some((score(&path.to_lowercase())?, path.len(), path)))
         .collect();
     scored.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.cmp(&b.1)).then(a.2.cmp(b.2)));
     scored

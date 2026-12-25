@@ -988,6 +988,7 @@ impl Workspace {
                     })
             }),
             browser: self.browser.is_some(),
+            settings: self.panel == Panel::Settings,
             folder: self
                 .open
                 .as_ref()
@@ -1044,7 +1045,7 @@ impl Workspace {
             PaletteEvent::NewChatIn(project) => self.new_thread(project, window, cx),
             PaletteEvent::NewScratchChat => self.new_scratch_chat(window, cx),
             PaletteEvent::MoveTo(thread, target) => {
-                self.move_chat(thread, target.clone(), window, cx)
+                self.open_move_thread(thread, Some(target.clone()), window, cx)
             }
             PaletteEvent::InitializeGit => {
                 if let Some(id) = self.open.as_ref().map(|open| open.thread.id.clone()) {
@@ -1070,7 +1071,9 @@ impl Workspace {
                     browser.update(cx, |browser, cx| browser.request_find(cx));
                 }
             }
-            PaletteEvent::CopyChatLink => self.copy_pull_request(false, window, cx),
+            PaletteEvent::CopyChatLink => {
+                self.copy_reference(false, cx);
+            }
             PaletteEvent::ShowSubagents => self.open_surface(Surface::Subagents, window, cx),
             PaletteEvent::OpenFile { path, line } => {
                 self.open_surface(Surface::Files, window, cx);

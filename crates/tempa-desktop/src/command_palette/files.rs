@@ -3,6 +3,7 @@
 //! `ProjectContentSearchDialog.tsx`. Git and the disk are only read off the UI
 //! thread.
 
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -10,11 +11,11 @@ use std::time::Duration;
 
 use gpui_kit::assets::IconName;
 use gpui_kit::{AppContext as _, Context, SharedString, Task, Window};
-use tempa_git::{ContentMatches, ContentQuery};
+use tempa_git::{ContentMatches, ContentQuery, PatternError};
 
 use super::catalog::{Row, Run};
 use super::{CommandPaletteView, Group, PaletteEvent};
-use crate::workspace::rank_paths;
+use crate::workspace::rank_paths_by_words;
 
 /// Files listed at most, as T3 Code's picker.
 const FILE_ROWS: usize = 200;
@@ -54,15 +55,6 @@ impl Toggle {
             Self::Regex => "Use regular expression",
         }
     }
-
-    /// Pressed with Alt, as the field keeps the focus.
-    pub(super) fn key(self) -> &'static str {
-        match self {
-            Self::Case => "c",
-            Self::Word => "w",
-            Self::Regex => "r",
-        }
-    }
 }
 
 pub(super) struct FileSearch {
@@ -70,6 +62,10 @@ pub(super) struct FileSearch {
     on: [bool; 3],
     /// Listed once, when the mode opens.
     files: Option<Arc<Vec<String>>>,
+    /// The listing stopped at its limit.
+    left_out: bool,
+    /// The matches on screen answer a former query: they can't be opened.
+    pub(super) stale: bool,
     /// What is happening, or why nothing is listed.
     pub(super) status: SharedString,
     /// Stops the git command in flight.
@@ -102,12 +98,58 @@ fn open_file(path: &str, line: Option<u32>) -> Run {
     })
 }
 
-fn file_rows(paths: &[String]) -> Vec<Row> {
+/// The bytes of `path` that the words matched: each where it stands whole, in the name
+/// first, or else its letters in order.
+pub(super) fn word_marks(path: &str, typed: &str) -> Vec<Range<usize>> {
+    // ASCII folding keeps every byte where it is.
+    let lower = path.to_ascii_lowercase();
+    let name = lower.rfind('/').map_or(0, |slash| slash + 1);
+    let mut marks = Vec::new();
+    for word in typed.split_whitespace().map(str::to_ascii_lowercase) {
+        let whole = lower[name..]
+            .find(&word)
+            .map(|at| name + at)
+            .or_else(|| lower.find(&word));
+        if let Some(at) = whole {
+            marks.push(at..at + word.len());
+            continue;
+        }
+        let mut letters = lower.char_indices();
+        for wanted in word.chars() {
+            if let Some((at, c)) = letters.find(|(_, c)| *c == wanted) {
+                marks.push(at..at + c.len_utf8());
+            }
+        }
+    }
+    marks.sort_by_key(|mark| mark.start);
+    let mut merged: Vec<Range<usize>> = Vec::new();
+    for mark in marks {
+        match merged.last_mut() {
+            Some(last) if mark.start <= last.end => last.end = last.end.max(mark.end),
+            _ => merged.push(mark),
+        }
+    }
+    merged
+}
+
+/// The marks that fall in `part` of the path, counted from its start.
+fn within(marks: &[Range<usize>], part: Range<usize>) -> Vec<Range<usize>> {
+    marks
+        .iter()
+        .filter(|mark| mark.start < part.end && mark.end > part.start)
+        .map(|mark| mark.start.max(part.start) - part.start..mark.end.min(part.end) - part.start)
+        .collect()
+}
+
+fn file_rows(paths: &[String], typed: &str) -> Vec<Row> {
     paths
         .iter()
         .map(|path| {
             let (name, folder) = split_path(path);
-            let row = Row::new(name.to_string(), IconName::File, open_file(path, None));
+            let marks = word_marks(path, typed);
+            let mut row = Row::new(name.to_string(), IconName::File, open_file(path, None));
+            row.title_marks = within(&marks, path.len() - name.len()..path.len());
+            row.marks = within(&marks, 0..folder.len());
             if folder.is_empty() {
                 row
             } else {
@@ -140,7 +182,7 @@ fn match_groups(found: ContentMatches) -> (Vec<Group>, String) {
                 IconName::File,
                 open_file(&hit.path, Some(hit.line)),
             );
-            row.marks = hit.marks.clone();
+            row.title_marks = hit.marks.clone();
             row.line = Some(hit.line);
             row
         });
@@ -149,7 +191,9 @@ fn match_groups(found: ContentMatches) -> (Vec<Group>, String) {
             rows: rows.collect(),
         });
     }
-    let status = if total == 0 {
+    let status = if total == 0 && found.truncated {
+        "The search took too long. Try a narrower one.".to_string()
+    } else if total == 0 {
         "No results found.".to_string()
     } else {
         format!(
@@ -162,6 +206,11 @@ fn match_groups(found: ContentMatches) -> (Vec<Group>, String) {
 }
 
 impl CommandPaletteView {
+    /// Matches of a former query wait on screen for the new ones.
+    pub(super) fn stale(&self) -> bool {
+        self.search.as_ref().is_some_and(|search| search.stale)
+    }
+
     pub(crate) fn search_mode(&self) -> Option<SearchMode> {
         self.search.as_ref().map(|search| search.mode)
     }
@@ -188,6 +237,7 @@ impl CommandPaletteView {
             self.former = self.query.read(cx).value().to_string();
         }
         self.list = None;
+        self.groups.clear();
         let cancel = Arc::new(AtomicBool::new(false));
         let listing = match (mode, self.folder()) {
             (SearchMode::Files, Some(folder)) => Self::list_folder(folder, cancel.clone(), cx),
@@ -197,6 +247,8 @@ impl CommandPaletteView {
             mode,
             on: [false; 3],
             files: None,
+            left_out: false,
+            stale: false,
             status: SharedString::default(),
             cancel,
             _listing: listing,
@@ -220,7 +272,10 @@ impl CommandPaletteView {
                     return;
                 };
                 match files {
-                    Ok((files, _)) => search.files = Some(Arc::new(files)),
+                    Ok((files, more)) => {
+                        search.left_out = more;
+                        search.files = Some(Arc::new(files));
+                    }
                     Err(_) => search.files = Some(Arc::default()),
                 }
                 // Nothing was listed until now, so no highlighted row moves.
@@ -237,9 +292,14 @@ impl CommandPaletteView {
         let Some(search) = &mut self.search else {
             return;
         };
-        self.groups.clear();
+        // A content search keeps its matches until the next ones arrive.
+        search.stale = search.mode == SearchMode::Contents && !typed.trim().is_empty();
+        if !search.stale {
+            self.groups.clear();
+        }
         if !has_folder {
             search.status = NO_FOLDER.into();
+            search.stale = false;
             return;
         }
         if search.mode != SearchMode::Files {
@@ -253,17 +313,24 @@ impl CommandPaletteView {
         let paths = if typed.is_empty() {
             files.iter().take(FILE_ROWS).cloned().collect()
         } else {
-            rank_paths(files, typed, FILE_ROWS)
+            rank_paths_by_words(files, typed, FILE_ROWS)
         };
-        search.status = match (paths.is_empty(), files.is_empty()) {
-            (false, _) => SharedString::default(),
-            (true, false) => "No matching files.".into(),
-            (true, true) => "No files found.".into(),
+        let left_out = if search.left_out {
+            let listed = tempa_git::MAX_FILES / 1000;
+            format!("Only {listed},000 files are listed; the rest are left out.")
+        } else {
+            String::new()
         };
+        let none = match (paths.is_empty(), files.is_empty()) {
+            (false, _) => "",
+            (true, false) => "No matching files.",
+            (true, true) => "No files found.",
+        };
+        search.status = format!("{none} {left_out}").trim().to_string().into();
         if !paths.is_empty() {
             self.groups.push(Group {
                 heading,
-                rows: file_rows(&paths),
+                rows: file_rows(&paths, typed),
             });
         }
     }
@@ -272,7 +339,8 @@ impl CommandPaletteView {
     pub(super) fn search_contents(&mut self, cx: &mut Context<Self>) {
         self._search_task = Task::ready(());
         let folder = self.folder();
-        let text = self.query.read(cx).value().trim().to_string();
+        // Spaces are part of what is searched; a blank query is none.
+        let text = self.query.read(cx).value().to_string();
         let revision = self.search_revision;
         let (Some(search), Some(folder)) = (&mut self.search, folder) else {
             return;
@@ -282,7 +350,7 @@ impl CommandPaletteView {
         }
         search.cancel.store(true, Ordering::Relaxed);
         search.cancel = Arc::new(AtomicBool::new(false));
-        if text.is_empty() {
+        if text.trim().is_empty() {
             search.status = "Type to search across your project.".into();
             return;
         }
@@ -309,6 +377,7 @@ impl CommandPaletteView {
                 let Some(search) = &mut this.search else {
                     return;
                 };
+                search.stale = false;
                 match found {
                     Ok(found) => {
                         let (groups, status) = match_groups(found);
@@ -316,11 +385,19 @@ impl CommandPaletteView {
                         this.groups = groups;
                     }
                     Err(error) => {
-                        search.status = if regex && tempa_git::pattern_error(&error).is_some() {
-                            "Invalid regular expression".into()
-                        } else {
-                            "Couldn't search this folder. Try again.".into()
-                        };
+                        let pattern = tempa_git::pattern_error(&error).filter(|_| regex);
+                        search.status = match pattern {
+                            Some(PatternError::Invalid) => "Invalid regular expression",
+                            Some(PatternError::TooCostly) => {
+                                "This regular expression takes too long to match."
+                            }
+                            Some(PatternError::Unsupported) => {
+                                "This Git can't search with regular expressions."
+                            }
+                            None => "Couldn't search this folder. Try again.",
+                        }
+                        .into();
+                        this.groups.clear();
                     }
                 }
                 cx.notify();

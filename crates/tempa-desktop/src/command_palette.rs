@@ -9,11 +9,13 @@ mod files;
 mod view;
 
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::{
-    App, AppContext as _, Context, Entity, EventEmitter, Focusable as _, KeyBinding, NoAction,
-    ScrollHandle, SharedString, Subscription, Task, Window,
+    App, AppContext as _, BorrowAppContext as _, Context, Entity, EventEmitter, FocusHandle,
+    Focusable as _, Global, KeyBinding, NoAction, ScrollHandle, SharedString, Subscription, Task,
+    Window,
 };
 use tempa_core::{ItemId, Memory, ProjectId, ThreadId, now_ms};
 use tempa_engine::Engine;
@@ -59,6 +61,8 @@ pub enum AddSource {
 pub struct PaletteContext {
     pub project: Option<ProjectId>,
     pub thread: Option<ThreadId>,
+    /// Settings lies over the chat.
+    pub settings: bool,
     /// The open chat has subagents, or is one.
     pub subagents: bool,
     pub browser: bool,
@@ -148,6 +152,16 @@ struct Group {
     rows: Vec<Row>,
 }
 
+/// The groups that arrive after the others.
+const IN_MESSAGES: &str = "In messages";
+const MEMORY: &str = "Memory";
+
+/// The chats as the palette last read them, to show at once when it opens again.
+#[derive(Default)]
+struct KnownChats(Arc<Vec<catalog::Chat>>);
+
+impl Global for KnownChats {}
+
 /// A message match with the words marked, on one line.
 fn marked(snippet: &str) -> (String, Vec<std::ops::Range<usize>>) {
     let mut text = String::new();
@@ -196,6 +210,9 @@ pub struct CommandPaletteView {
     /// Bumped by every search; older answers are dropped.
     search_revision: u64,
     _search_task: Task<()>,
+    _chats_task: Task<()>,
+    /// The search field with its buttons: Tab stays inside.
+    field: FocusHandle,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -232,7 +249,8 @@ impl CommandPaletteView {
             }
         });
 
-        let catalog = Catalog::load(&engine, &context, cx);
+        let known = cx.default_global::<KnownChats>().0.clone();
+        let catalog = Catalog::load(&engine, &context, known, cx);
         let mut this = Self {
             engine,
             context,
@@ -250,10 +268,52 @@ impl CommandPaletteView {
             memory_count: 0,
             search_revision: 0,
             _search_task: Task::ready(()),
+            _chats_task: Task::ready(()),
+            field: cx.focus_handle(),
             _subscriptions: vec![sub],
         };
         this.rebuild(cx);
+        this.load_chats(cx);
         this
+    }
+
+    /// Reads the chats in the background and puts them in place of the known ones.
+    fn load_chats(&mut self, cx: &mut Context<Self>) {
+        let engine = self.engine.clone();
+        let context = self.context.clone();
+        self._chats_task = cx.spawn(async move |this, cx| {
+            let chats = cx
+                .background_spawn(async move { Arc::new(catalog::chats(&engine, &context)) })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                cx.set_global(KnownChats(chats.clone()));
+                this.catalog.chats = chats;
+                if this.search.is_none() {
+                    this.refresh(true, cx);
+                }
+            });
+        });
+    }
+
+    /// Ranks again without starting over: late matches and the highlight stay. With
+    /// `hold`, rows that would change under the highlight are left as they are, and
+    /// the next key shows the new ones.
+    fn refresh(&mut self, hold: bool, cx: &mut Context<Self>) {
+        let highlighted = self.row(self.selected).map(Row::label);
+        let shown = std::mem::take(&mut self.groups);
+        self.rebuild(cx);
+        let late = |group: &Group| group.heading == IN_MESSAGES || group.heading == MEMORY;
+        let fresh = self.groups.len();
+        let mut shown = shown;
+        self.groups
+            .extend(shown.extract_if(.., |group| late(group)));
+        if hold && highlighted.is_some() && self.row(self.selected).map(Row::label) != highlighted {
+            let late = self.groups.split_off(fresh);
+            shown.extend(late);
+            self.groups = shown;
+        }
+        self.selected = self.selected.min(self.row_count().saturating_sub(1));
+        cx.notify();
     }
 
     /// Turns the palette into the theme picker.
@@ -267,7 +327,10 @@ impl CommandPaletteView {
     }
 
     fn open_list(&mut self, list: List, window: &mut Window, cx: &mut Context<Self>) {
-        self.former = self.query.read(cx).value().to_string();
+        // Over a file search the first page's query is kept already.
+        if self.search.take().is_none() && self.list.is_none() {
+            self.former = self.query.read(cx).value().to_string();
+        }
         self.list = Some(list);
         self.set_query("", list.placeholder(), window, cx);
     }
@@ -302,11 +365,10 @@ impl CommandPaletteView {
     /// Sets a project's pin in the rows, after the workspace saved it.
     pub(crate) fn pinned(&mut self, context: PaletteContext, cx: &mut Context<Self>) {
         self.context = context;
-        self.catalog = Catalog::load(&self.engine, &self.context, cx);
-        let selected = self.selected;
-        self.rebuild(cx);
-        self.selected = selected.min(self.row_count().saturating_sub(1));
-        cx.notify();
+        let known = self.catalog.chats.clone();
+        self.catalog = Catalog::load(&self.engine, &self.context, known, cx);
+        self.refresh(false, cx);
+        self.load_chats(cx);
     }
 
     fn row_count(&self) -> usize {
@@ -360,6 +422,10 @@ impl CommandPaletteView {
                             .map(|(at, _)| items[*at].row.clone())
                             .collect(),
                     });
+                }
+                // A list without a match searches everything, as T3 Code does.
+                if groups.is_empty() {
+                    groups = self.ranked(query, false);
                 }
             }
             (None, None) => {
@@ -432,7 +498,8 @@ impl CommandPaletteView {
             .map(|(group, rows)| {
                 let limit = match group {
                     CHATS => THREADS,
-                    0 => usize::MAX,
+                    // Suggestions.
+                    1 => SECONDARY,
                     _ if has_chats => SECONDARY,
                     _ => usize::MAX,
                 };
@@ -544,7 +611,7 @@ impl CommandPaletteView {
                 )
             })
             .collect();
-        for (heading, rows) in [("In messages", messages), ("Memory", memories)] {
+        for (heading, rows) in [(IN_MESSAGES, messages), (MEMORY, memories)] {
             if !rows.is_empty() {
                 self.groups.push(Group {
                     heading: heading.into(),
@@ -556,6 +623,9 @@ impl CommandPaletteView {
 
     fn move_selection(&mut self, down: bool, cx: &mut Context<Self>) {
         self.enter_armed = None;
+        if self.stale() {
+            return;
+        }
         let count = self.row_count();
         if count == 0 {
             return;
@@ -588,7 +658,7 @@ impl CommandPaletteView {
     }
 
     fn activate(&mut self, row: Row, window: &mut Window, cx: &mut Context<Self>) {
-        if self.activated {
+        if self.activated || self.stale() {
             return;
         }
         let event = match row.run {
@@ -831,6 +901,8 @@ mod tests {
             });
             Root::new(harness, window, app)
         });
+        // The chats are read in the background.
+        cx.run_until_parked();
         (view.unwrap(), handle.into(), events, [data, folder])
     }
 
@@ -970,9 +1042,9 @@ mod tests {
         cx.update_window(window, |_, window, app| {
             window.render_frame(app);
             assert_eq!(labels(view.read(app)).len(), 2);
-            window.press("alt-c", app);
+            view.update(app, |view, cx| view.toggle(files::Toggle::Case, window, cx));
             // What was found for the former options can't be opened.
-            assert_eq!(view.read(app).row_count(), 0);
+            window.render_frame(app);
             window.press("enter", app);
         })
         .unwrap();
@@ -995,6 +1067,297 @@ mod tests {
             events.borrow().as_slice(),
             [PaletteEvent::OpenFile { path, line: Some(2) }] if path == "src/main.rs"
         ));
+    }
+
+    fn parked(cx: &mut TestAppContext) {
+        cx.run_until_parked();
+        cx.executor().advance_clock(files::DEBOUNCE);
+        cx.run_until_parked();
+    }
+
+    fn headings(palette: &CommandPaletteView) -> Vec<(String, usize)> {
+        palette
+            .groups
+            .iter()
+            .map(|group| (group.heading.to_string(), group.rows.len()))
+            .collect()
+    }
+
+    /// Opens a search of the test's folder.
+    fn searching(
+        cx: &mut TestAppContext,
+        view: &Entity<CommandPaletteView>,
+        window: gpui_kit::AnyWindowHandle,
+        folder: &tempfile::TempDir,
+        mode: SearchMode,
+    ) {
+        cx.update_window(window, |_, window, app| {
+            view.update(app, |view, cx| {
+                view.context.folder = Some((folder.path().to_path_buf(), "demo".into()));
+                view.show_search(mode, window, cx);
+            });
+        })
+        .unwrap();
+        parked(cx);
+    }
+
+    fn typed(cx: &mut TestAppContext, window: gpui_kit::AnyWindowHandle, text: &str) {
+        cx.update_window(window, |_, window, app| {
+            window.render_frame(app);
+            window.input(text, app);
+        })
+        .unwrap();
+        parked(cx);
+    }
+
+    fn pressed(cx: &mut TestAppContext, window: gpui_kit::AnyWindowHandle, key: &str) {
+        cx.update_window(window, |_, window, app| {
+            window.render_frame(app);
+            window.press(key, app);
+        })
+        .unwrap();
+        parked(cx);
+    }
+
+    fn status(palette: &CommandPaletteView) -> String {
+        palette.search.as_ref().unwrap().status.to_string()
+    }
+
+    #[gpui_kit::test]
+    fn a_list_opened_over_a_file_search_replaces_it(cx: &mut TestAppContext) {
+        let (view, window, events, [_data, folder]) = opened(cx);
+        std::fs::write(folder.path().join("theme.rs"), "").unwrap();
+        typed(cx, window, "side");
+        searching(cx, &view, window, &folder, SearchMode::Files);
+        typed(cx, window, "theme");
+        cx.update_window(window, |_, window, app| {
+            view.update(app, |palette, cx| palette.show_themes(window, cx));
+        })
+        .unwrap();
+        parked(cx);
+        cx.update(|app| {
+            let view = view.read(app);
+            assert_eq!(view.search_mode(), None);
+            assert_eq!(view.groups[0].heading, "Themes");
+        });
+        pressed(cx, window, "enter");
+        assert!(matches!(
+            events.borrow().as_slice(),
+            [PaletteEvent::SetTheme(_)]
+        ));
+        cx.update(|app| assert_eq!(view.read(app).former, "side"));
+    }
+
+    #[gpui_kit::test]
+    fn alt_keys_type_and_tab_reaches_the_search_options(cx: &mut TestAppContext) {
+        let (view, window, _, [_data, folder]) = opened(cx);
+        searching(cx, &view, window, &folder, SearchMode::Contents);
+        let on = |cx: &mut TestAppContext| {
+            cx.update(|app| {
+                let search = view.read(app).search.as_ref().unwrap();
+                files::Toggle::ALL.map(|toggle| search.is_on(toggle))
+            })
+        };
+        pressed(cx, window, "alt-c");
+        assert_eq!(on(cx), [false; 3]);
+        pressed(cx, window, "tab");
+        pressed(cx, window, "enter");
+        assert_eq!(on(cx), [true, false, false]);
+        // Tabbing goes round the field and its buttons, never behind the palette.
+        for key in ["tab"; 6].into_iter().chain(["shift-tab"; 6]) {
+            pressed(cx, window, key);
+            cx.update_window(window, |_, window, app| {
+                assert!(view.read(app).field.contains_focused(window, app), "{key}");
+            })
+            .unwrap();
+        }
+    }
+
+    #[gpui_kit::test]
+    fn every_word_of_a_file_search_matches(cx: &mut TestAppContext) {
+        let (view, window, _, [_data, folder]) = opened(cx);
+        let nested = folder.path().join("src/command_palette");
+        std::fs::create_dir_all(&nested).unwrap();
+        std::fs::write(nested.join("view.rs"), "").unwrap();
+        std::fs::write(folder.path().join("palette.md"), "").unwrap();
+        searching(cx, &view, window, &folder, SearchMode::Files);
+        typed(cx, window, "palette view");
+        cx.update(|app| assert_eq!(labels(view.read(app)), ["view.rs, src/command_palette"]));
+    }
+
+    #[gpui_kit::test]
+    fn pinning_keeps_message_and_memory_rows(cx: &mut TestAppContext) {
+        let (view, window, _, _dirs) = opened(cx);
+        cx.update(|app| {
+            let palette = view.read(app);
+            let project = palette.context.project.clone().unwrap();
+            palette
+                .engine
+                .add_memory(&project, "stargazer", None, MemoryScope::Project, None)
+                .unwrap();
+        });
+        typed(cx, window, "stargazer");
+        cx.update(|app| {
+            view.update(app, |palette, cx| {
+                assert_eq!(labels(palette), ["Memory: stargazer"]);
+                palette.pinned(palette.context.clone(), cx);
+                assert_eq!(labels(palette), ["Memory: stargazer"]);
+            });
+        });
+    }
+
+    #[gpui_kit::test]
+    fn actions_and_suggestions_are_cut_to_three(cx: &mut TestAppContext) {
+        let (view, window, _, _dirs) = opened(cx);
+        cx.update(|app| {
+            view.update(app, |palette, cx| {
+                let project = palette.context.project.clone().unwrap();
+                palette
+                    .engine
+                    .create_thread(
+                        &project,
+                        "Open sesame",
+                        tempa_engine::Isolation::ProjectRoot,
+                    )
+                    .unwrap();
+                palette.pinned(palette.context.clone(), cx);
+            });
+        });
+        typed(cx, window, "open");
+        cx.update(|app| {
+            let groups = headings(view.read(app));
+            assert!(groups.contains(&("Actions".into(), 3)), "{groups:?}");
+        });
+        cx.update_window(window, |_, window, app| {
+            view.update(app, |palette, cx| {
+                palette.set_query("theme", "", window, cx)
+            });
+        })
+        .unwrap();
+        parked(cx);
+        cx.update(|app| {
+            let groups = headings(view.read(app));
+            assert!(groups.contains(&("Suggestions".into(), 3)), "{groups:?}");
+        });
+    }
+
+    #[gpui_kit::test]
+    fn a_list_without_a_match_searches_everything(cx: &mut TestAppContext) {
+        let (view, window, _, _dirs) = opened(cx);
+        cx.update_window(window, |_, window, app| {
+            view.update(app, |palette, cx| palette.show_themes(window, cx));
+        })
+        .unwrap();
+        typed(cx, window, "sidebar colours");
+        cx.update(|app| {
+            let groups = headings(view.read(app));
+            assert!(groups.contains(&("Threads".into(), 1)), "{groups:?}");
+        });
+    }
+
+    #[gpui_kit::test]
+    fn a_content_search_keeps_its_spaces_and_says_why_it_stops(cx: &mut TestAppContext) {
+        let (view, window, _, [_data, folder]) = opened(cx);
+        std::fs::write(
+            folder.path().join("a.txt"),
+            format!("xfoo\nx foo\n{}!\n", "a".repeat(40)),
+        )
+        .unwrap();
+        searching(cx, &view, window, &folder, SearchMode::Contents);
+        typed(cx, window, " foo");
+        cx.update(|app| assert_eq!(labels(view.read(app)), ["Line 2, x foo"]));
+        cx.update_window(window, |_, window, app| {
+            view.update(app, |palette, cx| {
+                palette.set_query("(a+)+$", "", window, cx);
+                palette.toggle(files::Toggle::Regex, window, cx);
+            });
+        })
+        .unwrap();
+        parked(cx);
+        cx.update(|app| {
+            assert_eq!(
+                status(view.read(app)),
+                "This regular expression takes too long to match."
+            );
+            assert!(labels(view.read(app)).is_empty());
+        });
+    }
+
+    #[gpui_kit::test]
+    fn old_results_stay_until_new_ones_arrive_and_cannot_be_opened(cx: &mut TestAppContext) {
+        let (view, window, events, [_data, folder]) = opened(cx);
+        std::fs::write(folder.path().join("a.txt"), "needle\nneedle\n").unwrap();
+        searching(cx, &view, window, &folder, SearchMode::Contents);
+        typed(cx, window, "needle");
+        cx.update_window(window, |_, window, app| {
+            window.render_frame(app);
+            window.input("x", app);
+        })
+        .unwrap();
+        cx.update_window(window, |_, window, app| {
+            window.render_frame(app);
+            assert_eq!(view.read(app).row_count(), 2);
+            window.press("down", app);
+            assert_eq!(view.read(app).selected, 0);
+            window.press("enter", app);
+            window.click(("palette-row", 0usize), app);
+        })
+        .unwrap();
+        parked(cx);
+        assert!(events.borrow().is_empty());
+        cx.update(|app| assert_eq!(view.read(app).row_count(), 0));
+    }
+
+    #[gpui_kit::test]
+    fn files_past_the_limit_are_told(cx: &mut TestAppContext) {
+        let (view, window, _, [_data, folder]) = opened(cx);
+        for n in 0..=tempa_git::MAX_FILES {
+            std::fs::File::create(folder.path().join(format!("{n}.txt"))).unwrap();
+        }
+        searching(cx, &view, window, &folder, SearchMode::Files);
+        cx.update(|app| {
+            assert_eq!(
+                status(view.read(app)),
+                "Only 25,000 files are listed; the rest are left out."
+            )
+        });
+    }
+
+    #[gpui_kit::test]
+    fn the_last_known_chats_show_while_they_are_read_again(cx: &mut TestAppContext) {
+        let (view, window, _, _dirs) = opened(cx);
+        cx.update_window(window, |_, window, app| {
+            let palette = view.read(app);
+            let (engine, context) = (palette.engine.clone(), palette.context.clone());
+            let project = context.project.clone().unwrap();
+            engine
+                .create_thread(&project, "Newer", tempa_engine::Isolation::ProjectRoot)
+                .unwrap();
+            let again = app.new(|cx| CommandPaletteView::with_context(engine, context, window, cx));
+            let titles = |app: &App| {
+                again
+                    .read(app)
+                    .catalog
+                    .chats
+                    .iter()
+                    .map(|chat| chat.row.title.to_string())
+                    .collect::<Vec<_>>()
+            };
+            assert_eq!(titles(app).len(), 2);
+            app.spawn(async move |_| drop(again)).detach();
+        })
+        .unwrap();
+        cx.run_until_parked();
+    }
+
+    #[test]
+    fn a_file_row_marks_what_the_words_matched() {
+        let marks = files::word_marks("src/command_palette/view.rs", "palette vw");
+        let marked: Vec<_> = marks
+            .iter()
+            .map(|mark| &"src/command_palette/view.rs"[mark.clone()])
+            .collect();
+        assert_eq!(marked, ["palette", "v", "w"]);
     }
 
     #[test]

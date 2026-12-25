@@ -3,6 +3,7 @@
 //! chats, with the words that find each.
 
 use std::path::Path;
+use std::sync::Arc;
 
 use gpui_kit::Action;
 use gpui_kit::assets::IconName;
@@ -95,13 +96,15 @@ pub(super) struct Row {
     pub detail: Option<SharedString>,
     /// Byte ranges of the second line to mark as matched.
     pub marks: Vec<std::ops::Range<usize>>,
+    /// The same for the first line.
+    pub title_marks: Vec<std::ops::Range<usize>>,
     pub glyph: Glyph,
     pub run: Run,
     pub time: Option<SharedString>,
     /// A project that can be pinned, and whether it is.
     pub pin: Option<(ProjectId, bool)>,
     /// Its shortcut is shown at the right.
-    pub action: Option<&'static dyn Action>,
+    pub action: Option<&'static (dyn Action + Sync)>,
     /// A line of a file: the title is the line, shown after its number.
     pub line: Option<u32>,
 }
@@ -112,6 +115,7 @@ impl Row {
             title: title.into(),
             detail: None,
             marks: Vec::new(),
+            title_marks: Vec::new(),
             glyph: Glyph::Icon(icon),
             run,
             time: None,
@@ -169,8 +173,8 @@ pub(super) struct Catalog {
     pub suggestions: Vec<Item>,
     pub projects: Vec<Item>,
     pub settings: Vec<Item>,
-    /// Newest first.
-    pub chats: Vec<Chat>,
+    /// Newest first. Read off the UI thread: see [`chats`].
+    pub chats: Arc<Vec<Chat>>,
 }
 
 /// `https://linear.app/<workspace>`; `None` when the workspace is blank.
@@ -214,7 +218,7 @@ fn actions(engine: &Engine, context: &PaletteContext, current: Option<&Project>)
     let mut add = |title: &str,
                    icon: IconName,
                    run: Run,
-                   action: Option<&'static dyn Action>,
+                   action: Option<&'static (dyn Action + Sync)>,
                    words: &[&str]| {
         let mut row = Row::new(title.to_string(), icon, run);
         row.action = action;
@@ -470,10 +474,14 @@ fn actions(engine: &Engine, context: &PaletteContext, current: Option<&Project>)
         (
             "Focus next workspace area",
             true,
-            &FocusNextArea as &dyn Action,
+            &FocusNextArea as &(dyn Action + Sync),
         ),
         ("Focus previous workspace area", false, &FocusPreviousArea),
-    ] {
+    ]
+    .into_iter()
+    // Settings covers the areas.
+    .filter(|_| !context.settings)
+    {
         add(
             title,
             IconName::Monitor,
@@ -551,6 +559,61 @@ fn actions(engine: &Engine, context: &PaletteContext, current: Option<&Project>)
         );
     }
     out
+}
+
+/// Every chat that is not archived, newest first: the part of the catalog that grows,
+/// so it is read in the background.
+pub(super) fn chats(engine: &Engine, context: &PaletteContext) -> Vec<Chat> {
+    let settings = engine.settings().unwrap_or_default();
+    let mut chats = Vec::new();
+    let now = now_ms();
+    for project in engine.projects().unwrap_or_default() {
+        let meta = engine.project_meta(&project.id).unwrap_or_default();
+        for thread in engine.threads(&project.id).unwrap_or_default() {
+            if thread.status == ThreadStatus::Archived {
+                continue;
+            }
+            let detail = [
+                Some(project.name.clone()),
+                thread.branch.as_ref().map(|branch| format!("#{branch}")),
+                (context.thread.as_ref() == Some(&thread.id)).then(|| "Current thread".to_string()),
+            ]
+            .into_iter()
+            .flatten()
+            .collect::<Vec<_>>()
+            .join(" · ");
+            let mut row = Row::new(
+                thread.title.clone(),
+                IconName::MessageSquare,
+                Run::Emit(PaletteEvent::OpenThread(thread.id.clone())),
+            )
+            .detail(detail);
+            row.glyph = Glyph::Status(thread.status);
+            row.time = Some(age(now, thread.updated_at).into());
+            chats.push(Chat {
+                subject: ThreadSubject {
+                    title: SearchText::new(&thread.title),
+                    branch: SearchText::new(
+                        thread
+                            .branch
+                            .as_deref()
+                            .map(|b| b.strip_prefix("tempa/").unwrap_or(b))
+                            .unwrap_or_default(),
+                    ),
+                    project: SearchText::new(if meta.archived { "" } else { &project.name }),
+                    activity_at: thread.updated_at,
+                    pinned: settings
+                        .pinned_threads
+                        .iter()
+                        .any(|id| id == thread.id.as_str()),
+                },
+                id: thread.id,
+                row,
+            });
+        }
+    }
+    chats.sort_by_key(|chat| std::cmp::Reverse(chat.subject.activity_at));
+    chats
 }
 
 pub(super) fn themes(engine: &Engine, cx: &App) -> Vec<Item> {
@@ -635,8 +698,13 @@ fn add_sources() -> Vec<Item> {
 }
 
 impl Catalog {
-    pub(super) fn load(engine: &Engine, context: &PaletteContext, cx: &App) -> Self {
-        let settings = engine.settings().unwrap_or_default();
+    /// Everything but the chats, which `known` stands in for.
+    pub(super) fn load(
+        engine: &Engine,
+        context: &PaletteContext,
+        known: Arc<Vec<Chat>>,
+        cx: &App,
+    ) -> Self {
         let projects: Vec<(Project, tempa_engine::ProjectMeta)> = engine
             .projects()
             .unwrap_or_default()
@@ -647,60 +715,6 @@ impl Catalog {
             })
             .collect();
         let current = context.project.as_ref();
-
-        let mut chats = Vec::new();
-        let mut moving_from_scratch = false;
-        let now = now_ms();
-        for (project, meta) in &projects {
-            let scratch = engine.is_scratch_project(project);
-            for thread in engine.threads(&project.id).unwrap_or_default() {
-                if context.thread.as_ref() == Some(&thread.id) {
-                    moving_from_scratch = scratch;
-                }
-                if thread.status == ThreadStatus::Archived {
-                    continue;
-                }
-                let detail = [
-                    Some(project.name.clone()),
-                    thread.branch.as_ref().map(|branch| format!("#{branch}")),
-                    (context.thread.as_ref() == Some(&thread.id))
-                        .then(|| "Current thread".to_string()),
-                ]
-                .into_iter()
-                .flatten()
-                .collect::<Vec<_>>()
-                .join(" · ");
-                let mut row = Row::new(
-                    thread.title.clone(),
-                    IconName::MessageSquare,
-                    Run::Emit(PaletteEvent::OpenThread(thread.id.clone())),
-                )
-                .detail(detail);
-                row.glyph = Glyph::Status(thread.status);
-                row.time = Some(age(now, thread.updated_at).into());
-                chats.push(Chat {
-                    subject: ThreadSubject {
-                        title: SearchText::new(&thread.title),
-                        branch: SearchText::new(
-                            thread
-                                .branch
-                                .as_deref()
-                                .map(|b| b.strip_prefix("tempa/").unwrap_or(b))
-                                .unwrap_or_default(),
-                        ),
-                        project: SearchText::new(if meta.archived { "" } else { &project.name }),
-                        activity_at: thread.updated_at,
-                        pinned: settings
-                            .pinned_threads
-                            .iter()
-                            .any(|id| id == thread.id.as_str()),
-                    },
-                    id: thread.id,
-                    row,
-                });
-            }
-        }
-        chats.sort_by_key(|chat| std::cmp::Reverse(chat.subject.activity_at));
 
         // The open pickers leave archived projects and the scratch folder out;
         // the current one comes first.
@@ -757,6 +771,9 @@ impl Catalog {
                     &[path_term(&project.root_path)],
                 ));
             }
+            let moving_from_scratch = projects
+                .iter()
+                .any(|(p, _)| current == Some(&p.id) && engine.is_scratch_project(p));
             if !moving_from_scratch && engine.scratch_available() {
                 move_to.push(Item::new(
                     Row::new(
@@ -813,7 +830,7 @@ impl Catalog {
             suggestions,
             projects: project_rows,
             settings: settings_rows,
-            chats,
+            chats: known,
         }
     }
 }

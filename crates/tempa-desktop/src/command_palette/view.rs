@@ -13,10 +13,10 @@ use gpui_kit::component::{
     v_flex,
 };
 use gpui_kit::{
-    Action, AnyElement, App, Context, FontWeight, HighlightStyle, InteractiveElement as _,
-    IntoElement, KeyContext, KeyDownEvent, KeyUpEvent, Keystroke, ParentElement as _, Render, Role,
-    SharedString, StatefulInteractiveElement as _, Styled as _, StyledText, Window, div,
-    prelude::FluentBuilder as _, px,
+    Action, AnyElement, App, Context, Focusable as _, FontWeight, HighlightStyle,
+    InteractiveElement as _, IntoElement, KeyContext, KeyDownEvent, KeyUpEvent, Keystroke,
+    ParentElement as _, Render, Role, SharedString, StatefulInteractiveElement as _, Styled as _,
+    StyledText, Window, div, prelude::FluentBuilder as _, px,
 };
 use tempa_core::ThreadStatus;
 
@@ -141,11 +141,11 @@ impl CommandPaletteView {
             .iter()
             .map(|range| (range.clone(), mark))
             .collect();
-        // A line of a file carries its own matches; other rows mark the second line.
-        let (title_marks, marks) = match row.line {
-            Some(_) => (marks, Vec::new()),
-            None => (Vec::new(), marks),
-        };
+        let title_marks: Vec<_> = row
+            .title_marks
+            .iter()
+            .map(|range| (range.clone(), mark))
+            .collect();
         let detail = row.detail.clone().map(|detail| {
             div()
                 .truncate()
@@ -203,7 +203,7 @@ impl CommandPaletteView {
             .aria_selected(selected)
             .accessibility_label(label)
             .on_mouse_enter(cx.listener(move |this, _, _, cx| {
-                if this.selected != index {
+                if this.selected != index && !this.stale() {
                     this.selected = index;
                     cx.notify();
                 }
@@ -269,14 +269,29 @@ impl CommandPaletteView {
             return;
         }
         let modifiers = event.keystroke.modifiers;
+        let typing = self.query.read(cx).focus_handle(cx).is_focused(window);
         if event.keystroke.key == "tab"
             && !modifiers.control
             && !modifiers.alt
             && !modifiers.platform
             && !modifiers.function
         {
-            // The search field is the only tab stop in this dialog.
+            // Only a content search has more than the field to tab to: its options.
+            if self.search_mode() == Some(SearchMode::Contents) {
+                if modifiers.shift {
+                    window.focus_prev(cx);
+                } else {
+                    window.focus_next(cx);
+                }
+                if !self.field.contains_focused(window, cx) {
+                    self.query.update(cx, |query, cx| query.focus(window, cx));
+                }
+            }
             cx.stop_propagation();
+            return;
+        }
+        // A button that was tabbed to takes its own Enter.
+        if !typing && event.keystroke.key == "enter" {
             return;
         }
         if Keystroke::parse(PIN_KEYS)
@@ -284,20 +299,6 @@ impl CommandPaletteView {
             && self.row(self.selected).is_some_and(|row| row.pin.is_some())
         {
             self.toggle_pin(self.selected, cx);
-            cx.stop_propagation();
-            return;
-        }
-        if self.search_mode() == Some(SearchMode::Contents)
-            && modifiers.alt
-            && !modifiers.control
-            && !modifiers.platform
-            && let Some(toggle) = Toggle::ALL
-                .into_iter()
-                .find(|toggle| toggle.key() == event.keystroke.key)
-        {
-            if !event.is_held {
-                self.toggle(toggle, window, cx);
-            }
             cx.stop_propagation();
             return;
         }
@@ -362,7 +363,7 @@ impl Render for CommandPaletteView {
                     .label(toggle.label())
                     .selected(search.is_some_and(|search| search.is_on(toggle)))
                     .accessibility_label(name)
-                    .tooltip(format!("{name} (Alt+{})", toggle.key().to_uppercase()))
+                    .tooltip(name)
                     .on_click(
                         cx.listener(move |this, _, window, cx| this.toggle(toggle, window, cx)),
                     )
@@ -399,7 +400,10 @@ impl Render for CommandPaletteView {
                 index += 1;
             }
         }
-        let footer_word = self.row(self.selected).map(|row| action_word(&row.run));
+        let footer_word = self
+            .row(self.selected)
+            .filter(|_| !self.stale())
+            .map(|row| action_word(&row.run));
         let prefix = if self.list.is_some() || searching {
             Button::new("palette-back")
                 .ghost()
@@ -462,19 +466,24 @@ impl Render for CommandPaletteView {
             .capture_key_down(cx.listener(Self::key_down))
             .capture_key_up(cx.listener(Self::key_up))
             .child(
-                h_flex().flex_none().px_2().py_1p5().child(
-                    Input::new(&self.query)
-                        .id("palette-search")
-                        .accessibility_id("palette-search")
-                        .aria_label(match self.search_mode() {
-                            Some(SearchMode::Files) => "Search files",
-                            Some(SearchMode::Contents) => "Search project contents",
-                            None => "Search commands, projects, chats, and messages",
-                        })
-                        .appearance(false)
-                        .prefix(prefix)
-                        .when_some(toggles, |input, toggles| input.suffix(toggles)),
-                ),
+                h_flex()
+                    .track_focus(&self.field)
+                    .flex_none()
+                    .px_2()
+                    .py_1p5()
+                    .child(
+                        Input::new(&self.query)
+                            .id("palette-search")
+                            .accessibility_id("palette-search")
+                            .aria_label(match self.search_mode() {
+                                Some(SearchMode::Files) => "Search files",
+                                Some(SearchMode::Contents) => "Search project contents",
+                                None => "Search commands, projects, chats, and messages",
+                            })
+                            .appearance(false)
+                            .prefix(prefix)
+                            .when_some(toggles, |input, toggles| input.suffix(toggles)),
+                    ),
             )
             .children(status_above)
             .child(
@@ -509,6 +518,8 @@ impl Render for CommandPaletteView {
                     .py_2p5()
                     .border_t_1()
                     .border_color(cx.theme().border)
+                    // Inside the card's rounded border.
+                    .rounded_b(cx.theme().radius_lg * 2. - px(1.))
                     .bg(cx.theme().foreground.opacity(0.025))
                     .text_xs()
                     .font_weight(FontWeight::MEDIUM)

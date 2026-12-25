@@ -664,7 +664,7 @@ pub(crate) use inline_media::assistant_markdown;
 mod interrupted;
 mod markers;
 mod mentions;
-pub(crate) use mentions::rank_paths;
+pub(crate) use mentions::rank_paths_by_words;
 mod merged;
 mod missing_folder;
 mod move_project;
