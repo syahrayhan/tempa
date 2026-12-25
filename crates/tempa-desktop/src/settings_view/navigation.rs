@@ -367,6 +367,7 @@ impl Group {
             Self::Type => &[
                 "Interface font",
                 "Word wrap",
+                "Render math",
                 "Separate fonts",
                 "Interface font size (px)",
                 "Monospace font size (px)",
@@ -620,6 +621,7 @@ impl Group {
                 terminal_font => "Terminal font",
                 separate_fonts => "Separate fonts",
                 word_wrap => "Word wrap",
+                render_math => "Render math",
                 font_size => "Interface font size",
                 mono_font_size => "Monospace font size",
                 chat_width => "Chat width",

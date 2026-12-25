@@ -1109,6 +1109,7 @@ impl PrView {
     /// The parsed Markdown kept under `key`, updated to `text`. Pull request text is untrusted:
     /// remote images stay unloaded and only web links open.
     fn markdown(&mut self, key: String, text: &str, cx: &mut Context<Self>) -> AnyElement {
+        let text = &crate::math::shown(text, cx);
         let state = self
             .markdown
             .entry(key)

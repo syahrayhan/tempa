@@ -56,6 +56,7 @@ mod interrupted;
 mod keep_awake;
 mod licenses;
 mod limits;
+pub mod math;
 mod mcp_config;
 mod mcp_import;
 mod mcp_server;
