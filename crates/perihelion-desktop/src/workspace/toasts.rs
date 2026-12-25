@@ -7,7 +7,7 @@
 
 use std::cell::Cell;
 use std::rc::Rc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use gpui_kit::DispatchPhase;
 use gpui_kit::base::{
@@ -35,8 +35,6 @@ const STAYS_FOR: Duration = Duration::from_secs(5);
 const SUCCESS_STAYS_FOR: Duration = Duration::from_secs(10);
 /// Slide and fade, both ways.
 const MOTION: Duration = Duration::from_millis(500);
-/// How often the time of the toasts is counted.
-const TICK: Duration = Duration::from_millis(50);
 /// How long "Copied error" stands.
 const COPIED_FOR: Duration = Duration::from_secs(2);
 /// How far a toast is dragged before letting go dismisses it.
@@ -94,7 +92,13 @@ struct Toast {
     thread: Option<ThreadId>,
     focus: FocusHandle,
     expanded: Cell<bool>,
-    copied: Cell<Option<std::time::Instant>>,
+    copied: Cell<Option<Instant>>,
+    /// How long it still stays; `None` until dismissed.
+    left: Cell<Option<Duration>>,
+    /// Its time ran at the last count.
+    running: Cell<bool>,
+    /// When its slide in or out ends.
+    moving: Cell<Option<Instant>>,
 }
 
 impl Toast {
@@ -124,7 +128,10 @@ pub(super) struct Toasts {
     front_height: Rc<Cell<Pixels>>,
     /// The toast held by the pointer, where it was taken and how far it is.
     drag: Option<(u64, Point<Pixels>, Point<Pixels>)>,
-    ticking: Option<Task<()>>,
+    /// When the time was last counted.
+    counted: Option<Instant>,
+    /// The next moment a toast changes by time alone, if any does.
+    timer: Option<(Instant, Task<()>)>,
     /// A toast is up where only a native view would be, which then hides.
     pub(super) over_page: bool,
 }
@@ -140,8 +147,22 @@ impl Toasts {
             told: None,
             front_height: Rc::default(),
             drag: None,
-            ticking: None,
+            counted: None,
+            timer: None,
             over_page: false,
+        }
+    }
+
+    #[cfg(test)]
+    fn waits_on_time(&self) -> bool {
+        self.timer.is_some()
+    }
+
+    fn dismiss(&mut self, id: u64, now: Instant) {
+        if self.manager.dismiss(&id, now)
+            && let Some(toast) = self.manager.get(&id)
+        {
+            toast.moving.set(Some(now + MOTION));
         }
     }
 
@@ -195,7 +216,7 @@ impl Toasts {
         let before = self.heard.remove(&source);
         let Some(said) = line.cloned() else {
             if let Some((_, id)) = before {
-                self.manager.dismiss(&id, now);
+                self.dismiss(id, now);
             }
             return false;
         };
@@ -204,7 +225,7 @@ impl Toasts {
         if let Some((old, id)) = &before {
             let progress = self.manager.get(id).map(|t| t.kind) == Some(Kind::Loading);
             if progress || said.contains(old.as_ref()) {
-                self.manager.dismiss(id, now);
+                self.dismiss(*id, now);
             }
         }
         // Said again while it is up, it comes to the front instead.
@@ -215,7 +236,7 @@ impl Toasts {
             .map(|(id, ..)| *id)
             .collect();
         for id in repeated {
-            self.manager.dismiss(&id, now);
+            self.dismiss(id, now);
         }
 
         let told = self
@@ -257,15 +278,18 @@ impl Toasts {
             focus: cx.focus_handle().tab_stop(true),
             expanded: Cell::new(false),
             copied: Cell::new(None),
+            left: Cell::new(None),
+            running: Cell::new(false),
+            moving: Cell::new(Some(now + MOTION)),
         };
         let time = match kind {
             Kind::Success => SUCCESS_STAYS_FOR,
             _ => STAYS_FOR,
         };
-        let options = ToastOptions {
-            timeout: (!waits).then_some(time),
-        };
-        self.manager.push(self.next, toast, options, now);
+        // The time is counted here: the kit can only pause every toast at once.
+        toast.left.set((!waits).then_some(time));
+        self.manager
+            .push(self.next, toast, ToastOptions::default(), now);
         self.heard.insert(source, (said, self.next));
         true
     }
@@ -399,24 +423,13 @@ impl Workspace {
                     .zip(said),
             );
         }
-        let mut added = false;
         for (source, line) in lines {
-            added |= self.toasts.hear(source, line.as_ref(), cx);
+            self.toasts.hear(source, line.as_ref(), cx);
         }
+        self.count_toasts(window, cx);
         let native = matches!(self.surface(), Some(Surface::Browser | Surface::Device(_)));
         self.toasts.over_page =
             native && self.chat_covered(window) && self.toasts.any(self.open_id().as_ref());
-        if added && self.toasts.ticking.is_none() {
-            self.toasts.ticking = Some(cx.spawn_in(window, async move |this, cx| {
-                loop {
-                    cx.background_executor().timer(TICK).await;
-                    let more = this.update_in(cx, |this, window, cx| this.tick_toasts(window, cx));
-                    if !matches!(more, Ok(true)) {
-                        break;
-                    }
-                }
-            }));
-        }
     }
 
     /// Settings and the sign-in panel of the Welcome screen.
@@ -435,41 +448,78 @@ impl Workspace {
         .collect()
     }
 
-    /// Counts the time, and says whether any toast is left to count.
-    fn tick_toasts(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+    /// Counts the time that ran since the last count, and waits for the next
+    /// toast to change. Before each frame, so whatever stops or starts the time
+    /// is seen.
+    fn count_toasts(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let now = cx.background_executor().now();
+        let ran = self
+            .toasts
+            .counted
+            .replace(now)
+            .map_or_else(Default::default, |counted| {
+                now.saturating_duration_since(counted)
+            });
+        let mut over = Vec::new();
+        for (id, toast, status) in self.toasts.manager.iter() {
+            if toast.running.get() {
+                toast
+                    .left
+                    .set(toast.left.get().map(|l| l.saturating_sub(ran)));
+            }
+            if toast.left.get() == Some(Duration::ZERO) && status != ToastTransitionStatus::Ending {
+                over.push(*id);
+            }
+        }
+        let mut changed = !over.is_empty();
+        for id in over {
+            self.dismiss_toast(id, cx);
+        }
+        changed |= self.toasts.manager.advance(now, false).changed;
+
         // The time stands still while the toasts are looked at, and while they
         // can't be: behind a dialog, or in a window that is not the active one.
         let paused = self.toasts.stack.is_expanded()
             || self.toasts.drag.is_some()
             || !window.is_window_active()
             || window.has_active_dialog(cx);
-        let now = cx.background_executor().now();
-        let advance = self.toasts.manager.advance(now, paused);
-        for id in &advance.ending {
-            if let Some(toast) = self.toasts.manager.get(id) {
-                let (source, said) = (toast.source, toast.said.clone());
-                self.forget_line(source, &said, cx);
+        let mut next: Option<Instant> = None;
+        let mut due = |at: Instant| next = Some(next.map_or(at, |next| next.min(at)));
+        for (_, toast, status) in self.toasts.manager.iter() {
+            let running = !paused && status == ToastTransitionStatus::Present;
+            let left = toast.left.get().filter(|_| running);
+            toast.running.set(left.is_some());
+            if let Some(left) = left {
+                due(now + left);
+            }
+            if let Some(at) = toast.moving.get() {
+                if at > now {
+                    due(at);
+                } else {
+                    toast.moving.set(None);
+                }
+            }
+            if let Some(at) = toast.copied.get() {
+                if at + COPIED_FOR > now {
+                    due(at + COPIED_FOR);
+                } else {
+                    toast.copied.set(None);
+                    changed = true;
+                }
             }
         }
-        let mut changed = advance.changed;
-        for (_, toast, _) in self.toasts.manager.iter() {
-            if toast
-                .copied
-                .get()
-                .is_some_and(|at| now.saturating_duration_since(at) >= COPIED_FOR)
-            {
-                toast.copied.set(None);
-                changed = true;
-            }
+        if next != self.toasts.timer.as_ref().map(|(at, _)| *at) {
+            self.toasts.timer = next.map(|at| {
+                let task = cx.spawn_in(window, async move |this, cx| {
+                    cx.background_executor().timer(at - now).await;
+                    let _ = this.update_in(cx, |this, window, cx| this.count_toasts(window, cx));
+                });
+                (at, task)
+            });
         }
         if changed {
             cx.notify();
         }
-        let more = !self.toasts.manager.is_empty();
-        if !more {
-            self.toasts.ticking = None;
-        }
-        more
     }
 
     /// Clears the line a gone toast came from, if it still says so, so that the
@@ -521,7 +571,7 @@ impl Workspace {
         let (source, said) = (toast.source, toast.said.clone());
         self.forget_line(source, &said, cx);
         let now = cx.background_executor().now();
-        self.toasts.manager.dismiss(&id, now);
+        self.toasts.dismiss(id, now);
         cx.notify();
     }
 

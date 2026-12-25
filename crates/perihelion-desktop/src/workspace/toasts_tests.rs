@@ -322,3 +322,47 @@ fn a_line_says_its_own_kind() {
     assert_eq!(kind_of("Goal cleared."), Kind::Info);
     assert_eq!(parts_of(Kind::Info, "Goal: ship it"), None);
 }
+
+impl Fixture {
+    fn open_panel(&self, cx: &mut TestAppContext, surface: Surface, maximized: bool) {
+        self.with(cx, |view, window, cx| {
+            view.open_surface(surface, window, cx);
+            if maximized {
+                view.toggle_panel_size(window, cx);
+            }
+        });
+        self.draw(cx, |_, _| ());
+    }
+
+    /// Whether the native views are out of the way of a toast.
+    fn over_page(&self, cx: &mut TestAppContext) -> bool {
+        self.draw(cx, |_, _| ());
+        cx.update(|app| self.owner.read(app).toasts.over_page)
+    }
+
+    /// Every toast still mounted, shown or not.
+    fn mounted(&self, cx: &mut TestAppContext) -> usize {
+        self.draw(cx, |_, _| ());
+        cx.update(|app| self.owner.read(app).toasts.manager.len())
+    }
+}
+
+#[gpui_kit::test]
+fn the_app_waits_for_the_next_end_only_while_time_runs(cx: &mut TestAppContext) {
+    let t = Fixture::new(cx);
+    let waits = |cx: &mut TestAppContext| {
+        t.draw(cx, |_, _| ());
+        cx.update(|app| t.owner.read(app).toasts.waits_on_time())
+    };
+    t.say(cx, Some("Fetching origin…"));
+    t.pass(cx, SECOND);
+    assert!(!waits(cx), "nothing to wait for");
+    t.say(cx, Some("Saved to project memory"));
+    t.pass(cx, SECOND);
+    assert!(waits(cx));
+    let id = t.with(cx, |view, _, _| view.toasts.next);
+    t.draw(cx, |window, app| {
+        window.hover(SharedString::from(format!("toast-{id}")), app)
+    });
+    assert!(!waits(cx), "the time stands still under the pointer");
+}
