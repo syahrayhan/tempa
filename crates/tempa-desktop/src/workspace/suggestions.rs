@@ -467,6 +467,11 @@ impl Workspace {
         cx.notify();
     }
 
+    /// Whether the `/`, `@` or `$` list is open.
+    pub(super) fn suggestions_shown(&self, cx: &App) -> bool {
+        self.suggestion_trigger(cx).is_some()
+    }
+
     fn dismiss_suggestions(&mut self, cx: &mut Context<Self>) -> bool {
         let Some(trigger) = self.suggestion_trigger(cx) else {
             return false;

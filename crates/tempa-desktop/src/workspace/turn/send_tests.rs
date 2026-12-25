@@ -1147,3 +1147,108 @@ fn leaving_while_the_worktrees_are_made_asks_first(cx: &mut TestAppContext) {
     .unwrap();
     fake.wait(cx, |ws| ws.preparing.is_empty());
 }
+
+#[gpui_kit::test]
+fn a_goal_is_not_resumed_into_a_turn_that_is_stopping(cx: &mut TestAppContext) {
+    let fake = working_where_mod_enter_sends(cx);
+    fake.act(cx, |ws, w, cx| {
+        ws.goals.insert(
+            fake.thread.clone(),
+            crate::workspace::checks::Goal {
+                text: "ship it".into(),
+                round: 0,
+                paused: false,
+            },
+        );
+        ws.start_goal("pause", w, cx);
+        assert!(ws.live[&fake.key].stop_requested);
+        let waiting = ws.queue.for_thread(&fake.thread).count();
+        ws.start_goal("resume", w, cx);
+        assert!(ws.goals[&fake.thread].paused);
+        assert_eq!(ws.queue.for_thread(&fake.thread).count(), waiting);
+        assert_eq!(ws.composer.read(cx).value(), "/goal resume");
+    });
+}
+
+#[gpui_kit::test]
+fn a_prediction_belongs_to_its_session_and_turn(cx: &mut TestAppContext) {
+    use crate::workspace::next_prompt::PLACEHOLDER;
+    let fake = working_where_mod_enter_sends(cx);
+    fake.wait(cx, |ws| ws.live[&fake.key].native.is_some());
+    let suggest = |session: Option<&str>, cx: &mut TestAppContext| {
+        fake.act(cx, |ws, _, cx| {
+            let live = &ws.live[&fake.key];
+            let (generation, native) = (live.generation, live.native.clone().unwrap());
+            let event = AgentEvent::PromptSuggested {
+                session_id: session.map_or(native, str::to_owned),
+                text: Some("run\nthe tests".into()),
+            };
+            ws.on_agent_event(&fake.key, generation, event, cx);
+        });
+    };
+    let hint = |cx: &mut TestAppContext| {
+        cx.update_window(fake.frame, |_, window, app| window.render_frame(app))
+            .unwrap();
+        fake.workspace.read_with(cx, |ws, _| {
+            let shown = ws.next_prompt.shown.clone();
+            shown.map_or(PLACEHOLDER.into(), |hint| hint.to_string())
+        })
+    };
+    // Made while a turn runs, it answers the turn before that one.
+    suggest(None, cx);
+    // The fake never ends this turn, so the test does.
+    fake.act(cx, |ws, _, cx| {
+        ws.queue.clear();
+        let live = &ws.live[&fake.key];
+        let (generation, native) = (live.generation, live.native.clone().unwrap());
+        let event = AgentEvent::PromptFinished {
+            session_id: native,
+            stop_reason: "end_turn".into(),
+        };
+        ws.on_agent_event(&fake.key, generation, event, cx);
+    });
+    fake.wait(cx, |ws| ws.live[&fake.key].recorder.is_none());
+    assert_eq!(hint(cx), PLACEHOLDER);
+    suggest(Some("another session"), cx);
+    assert_eq!(hint(cx), PLACEHOLDER);
+
+    suggest(None, cx);
+    assert_eq!(hint(cx), "run the tests  (Tab)");
+    for key in ["tab", "right"] {
+        suggest(None, cx);
+        fake.type_message(cx, "");
+        fake.press(cx, key);
+        assert_eq!(fake.typed(cx), "run\nthe tests");
+        assert_eq!(hint(cx), PLACEHOLDER);
+    }
+    // The open stash list has the keys.
+    fake.type_message(cx, "");
+    suggest(None, cx);
+    fake.act(cx, |ws, _, _| ws.stash.list = vec![Default::default(); 2]);
+    fake.press(cx, &primary("s"));
+    fake.press(cx, "tab");
+    assert!(!fake.typed(cx).contains("run"));
+    fake.act(cx, |ws, _, _| ws.stash.list.clear());
+    fake.type_message(cx, "");
+    suggest(None, cx);
+    fake.press(cx, "escape");
+    assert_eq!(hint(cx), PLACEHOLDER);
+    assert_eq!(fake.typed(cx), "");
+    // Turned off, nothing is offered.
+    suggest(None, cx);
+    fake.act(cx, |ws, _, _| ws.settings.suggest_next_prompt = false);
+    assert_eq!(hint(cx), PLACEHOLDER);
+    // Its agent gone, it is forgotten and does not come back.
+    fake.act(cx, |ws, _, _| ws.settings.suggest_next_prompt = true);
+    assert_eq!(hint(cx), "run the tests  (Tab)");
+    let agent = fake.workspace.read_with(cx, |ws, _| ws.agent_ix);
+    fake.act(cx, |ws, _, _| ws.agent_ix = usize::MAX);
+    assert_eq!(hint(cx), PLACEHOLDER);
+    fake.act(cx, |ws, _, _| ws.agent_ix = agent);
+    assert_eq!(hint(cx), PLACEHOLDER);
+    suggest(None, cx);
+    fake.act(cx, |ws, _, _| {
+        ws.live.remove(&fake.key);
+    });
+    assert_eq!(hint(cx), PLACEHOLDER);
+}

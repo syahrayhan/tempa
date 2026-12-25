@@ -8,6 +8,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- Stash what you typed with `Cmd+S` (`Ctrl+S` elsewhere), with its attachments, review comments and reply, and bring it back in any chat.
+- A large paste becomes a text file attachment; `Cmd+Shift+V` pastes it as text. A message over 120,000 characters is not sent and says why.
+- Attach up to 100 files and folders to a message. Images over 10 MiB are made smaller, up to 80 MiB of images together.
+- Suggested next prompt from agents that predict one: `Tab` or `Right` takes it, `Escape` hides it. Settings → Threads → "Suggest next prompt" turns it off.
+- `/goal pause`, `/goal resume` and `/goal clear`; `/goal` alone shows the goal.
+- The composer continues lists, quotes and code blocks on a new line, indents them with `Tab`, and styles Markdown as you type.
 - Choose per project whether a new chat works in the project folder or in a new worktree: in Project defaults, in Settings, or in `tempa.json`.
 - New worktrees check out submodules (all, top level only, or none) and can use sparse checkout with a pattern file named in `tempa.json`. A checkout that hangs can be stopped, and one that fails is reported.
 - Settings → Worktrees → Creation: a folder of your choice for new worktrees, and a fast checkout that copies files on APFS.
@@ -138,6 +144,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `/side`, "Ask in side chat" for text selected in a reply, "Add to chat" on a side chat answer, and "Fork from this response".
 
 ### Changed
+- "Recover unsent drafts" brings the attachments of a draft back too.
+- Stopping a turn pauses its goal instead of removing it.
 - `tempa.json` can now send new chats to the project folder instead of a new worktree, also when "New worktree" was chosen in Settings before this version. Choose it again in Settings to keep it.
 - Cleanup keeps a worktree Tempa did not make, one another chat or terminal uses, and one whose submodules hold work found nowhere else. Worktrees with checked-out submodules can now be removed too.
 - Schedules of `/` workflows are now scheduled tasks. Yours move over once, with the same times, agent and permissions; an older version of Tempa can't open the data after that.

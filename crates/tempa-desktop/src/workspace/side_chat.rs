@@ -184,8 +184,13 @@ impl Workspace {
             return;
         }
         self.open_surface(Surface::SideChat, window, cx);
-        if !question.trim().is_empty() {
-            self.ask_side_question(question.trim().to_string(), cx);
+        let question = question.trim();
+        if !question.is_empty() && !self.ask_side_question(question.to_owned(), cx) {
+            // What was typed stays for another try. Not in the side chat's own
+            // input: that has one line and would join the question's lines.
+            self.composer.update(cx, |state, cx| {
+                state.set_value(format!("/btw {question}"), window, cx)
+            });
         }
     }
 
@@ -225,6 +230,9 @@ impl Workspace {
     /// with the thread's context when it isn't running. Returns whether the
     /// question went out.
     pub(super) fn ask_side_question(&mut self, question: String, cx: &mut Context<Self>) -> bool {
+        if self.open.is_none() || self.refuses_long_text(&question, cx) {
+            return false;
+        }
         let Some(open) = &self.open else { return false };
         if self.blocked_named_scope.is_some() || !self.active_project_default_is_available() {
             self.notice = Some("This chat’s named account is disconnected. Choose an account before asking a side question.".into());
@@ -233,7 +241,12 @@ impl Workspace {
         }
         let thread_id = open.thread.id.clone();
         let workdir = open.workdir.clone();
-        if self.side_chat_busy() || self.held_by_cleanup(&workdir, cx) {
+        if self.side_chat_busy() {
+            self.notice = Some("The side chat is still answering. Ask again after that.".into());
+            cx.notify();
+            return false;
+        }
+        if self.held_by_cleanup(&workdir, cx) {
             return false;
         }
 
