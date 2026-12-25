@@ -49,6 +49,14 @@ pub(crate) struct PullLink {
     pub ended_at: i64,
 }
 
+impl PullLink {
+    /// Opened or asked for in the chat. A record from before this was kept
+    /// cannot tell, so it does not count.
+    pub fn opened_here(&self) -> bool {
+        !self.from_branch && self.linked_at > 0
+    }
+}
+
 /// How many removed links are remembered per chat.
 const REMOVED_MEMORY: usize = 100;
 

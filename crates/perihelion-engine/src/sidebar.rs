@@ -104,7 +104,7 @@ impl Engine {
         let owned = thread.worktree_path.is_some()
             || links
                 .iter()
-                .any(|(item, link)| same_pull(&item.url, &pull.url) && !link.from_branch);
+                .any(|(item, link)| same_pull(&item.url, &pull.url) && link.opened_here());
         let open_beside = links
             .iter()
             .any(|(item, link)| !same_pull(&item.url, &pull.url) && !ended(&link.state));

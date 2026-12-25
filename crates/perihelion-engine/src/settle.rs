@@ -133,6 +133,7 @@ impl Engine {
                 if branch.is_some_and(|pr| same_pull(&pr.url, &item.url)) {
                     continue;
                 }
+                let opened_here = link.opened_here();
                 // A merge is final; anything else may have changed.
                 let now = if link.state == "MERGED" {
                     PullRead {
@@ -155,7 +156,7 @@ impl Engine {
                 }
                 // Linked after it ended: a record of work, not one waited for.
                 let late = now.ended_at > 0 && now.ended_at < link.linked_at.max(spoken);
-                let owned = thread.worktree_path.is_some() || !link.from_branch;
+                let owned = thread.worktree_path.is_some() || opened_here;
                 if owned && !late && latest.as_ref().is_none_or(|pr| now.ended_at > pr.ended_at) {
                     latest = Some(PullNow {
                         url: item.url,
@@ -339,5 +340,30 @@ mod tests {
             .unwrap();
         assert_eq!(found, None);
         assert!(same_pull(elsewhere, "https://GitHub.com/Other/Repo/pull/5"));
+    }
+
+    #[test]
+    fn a_link_recorded_without_its_origin_settles_nothing() {
+        let repo = tempfile::tempdir().unwrap();
+        let data = tempfile::tempdir().unwrap();
+        let engine = Engine::in_memory(data.path()).unwrap();
+        let project = engine.add_project(repo.path()).unwrap();
+        let thread = engine
+            .create_thread(&project.id, "Old", Isolation::ProjectRoot)
+            .unwrap();
+        // As saved before links kept when and why they were made.
+        let record =
+            r#"{"items":[{"url":"https://github.com/o/r/pull/3","number":3,"issue":false}]}"#;
+        engine
+            .store()
+            .set_setting(&crate::linked::link_key(&thread.id), record)
+            .unwrap();
+        assert!(engine.has_pull_request(&thread.id));
+        let found = engine
+            .ended_pull_request_with(&thread.id, None, &read_as("MERGED"))
+            .unwrap();
+        assert_eq!(found, None);
+        let merged = pull(3, "MERGED");
+        assert!(engine.settle_for_pr(&thread.id, &merged).unwrap().is_none());
     }
 }
