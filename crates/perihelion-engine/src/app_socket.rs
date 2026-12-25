@@ -29,7 +29,38 @@ pub enum AppCommand {
     /// Come to the front: the app was started again.
     Activate,
     /// Open a `perihelion://` link.
-    Open { link: String },
+    Open {
+        link: String,
+    },
+    /// `perihelion app`: the folder as a project, with a chat in it.
+    App {
+        path: PathBuf,
+    },
+    ProjectAdd {
+        path: PathBuf,
+    },
+    ThreadStart {
+        path: PathBuf,
+        prompt: String,
+        title: Option<String>,
+        provider: Option<String>,
+        model: Option<String>,
+        worktree: bool,
+    },
+    ThreadSend {
+        id: String,
+        prompt: String,
+    },
+    ThreadShow {
+        id: String,
+    },
+    ThreadList,
+    ThreadStatus {
+        id: String,
+    },
+    ThreadSettle {
+        id: String,
+    },
 }
 
 /// One command waiting for the app's answer.

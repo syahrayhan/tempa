@@ -1,3 +1,4 @@
+mod cli;
 mod history_cli;
 
 use std::io::IsTerminal as _;
@@ -8,7 +9,7 @@ use gpui_kit::{
     App, AppContext as _, TaskExt as _, TitlebarOptions, WindowBounds, WindowOptions, px, size,
 };
 use perihelion_desktop::workspace::{self, Workspace};
-use perihelion_engine::{AppCallError, AppClaim, AppCommand, Engine};
+use perihelion_engine::{AppCall, AppCallError, AppClaim, AppCommand, Engine};
 
 use perihelion_desktop::motion_preference;
 
@@ -163,6 +164,8 @@ fn main() {
     if args.first().and_then(|arg| arg.to_str()) == Some(perihelion_engine::MCP_SERVER_ARG) {
         serve_mcp(&data_dir);
     }
+    // `perihelion app` with no app open starts one, for its folder.
+    let folder = cli::dispatch(&args, &data_dir);
     // Before the data folder is opened: opening it takes the turns a running app
     // records for dead.
     let (instance, calls) = match perihelion_engine::claim_app(&data_dir) {
@@ -293,11 +296,14 @@ fn main() {
             }
         })
         .detach();
+        if let Some(folder) = folder {
+            workspace::receive(workspace::Incoming::Folder(folder), cx);
+        }
         cx.spawn(async move |cx| {
             // Held while commands are taken: it is what says this app runs.
             let _instance = instance;
             while let Ok(call) = calls.recv().await {
-                cx.update(|cx| deliver(workspace::Incoming::Call(call), &engine, &data_dir, cx));
+                answer(call, &engine, &data_dir, cx).await;
             }
         })
         .detach();
@@ -310,6 +316,35 @@ fn deliver(what: workspace::Incoming, engine: &Engine, data_dir: &std::path::Pat
         open_main_window(engine.clone(), data_dir.to_path_buf(), cx);
     }
     workspace::receive(what, cx);
+}
+
+/// Answers one command of the `perihelion` command line or a second start.
+async fn answer(
+    call: AppCall,
+    engine: &Engine,
+    data_dir: &std::path::Path,
+    cx: &mut gpui_kit::AsyncApp,
+) {
+    let (background, command) = (engine.clone(), call.command.clone());
+    let done = cx
+        .background_spawn(async move { background.run_app_command(&command) })
+        .await;
+    let Some(done) = done else {
+        cx.update(|cx| deliver(workspace::Incoming::Call(call), engine, data_dir, cx));
+        return;
+    };
+    // The window runs the turns: a message opens it again.
+    let message = matches!(
+        call.command,
+        AppCommand::ThreadStart { .. } | AppCommand::ThreadSend { .. }
+    );
+    let changed = message || matches!(call.command, AppCommand::ProjectAdd { .. });
+    cx.update(|cx| {
+        if changed && (message || !cx.windows().is_empty()) {
+            deliver(workspace::Incoming::Changed, engine, data_dir, cx);
+        }
+    });
+    call.answer(done);
 }
 
 /// Opens Perihelion's window and brings the app to the front.

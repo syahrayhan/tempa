@@ -34,6 +34,7 @@
 mod accounts;
 mod agent_browser;
 mod agent_requests;
+mod app_commands;
 mod app_socket;
 mod background;
 mod bridge;
@@ -196,7 +197,7 @@ pub use cleanup::{
     CleanupCandidate, CleanupEntry, CleanupOutcome, CleanupPlan, CleanupReport, CleanupRules,
     CleanupScope, FolderUse, KeepWhen, LocalCommits, PrOf, ProjectCleanup, RemovalClaim,
 };
-pub use cli_path::CliPath;
+pub use cli_path::{CliCommand, CliPath};
 pub use compare::{
     CandidateStatus, CompareCandidate, Comparison, ComparisonPick, MAX_COMPARE_AGENTS,
     MIN_COMPARE_AGENTS,

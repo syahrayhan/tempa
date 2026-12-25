@@ -16,6 +16,10 @@ pub enum Incoming {
     Link(String),
     /// From a second start or the command line; it waits for an answer.
     Call(AppCall),
+    /// `perihelion app` started this app for the folder.
+    Folder(PathBuf),
+    /// The command line changed chats or projects.
+    Changed,
 }
 
 /// The window it goes to, and what arrived before there was one.
@@ -53,11 +57,16 @@ fn flush(cx: &mut App) {
     };
     // A window that is closing keeps them for the next one.
     let _ = window.update(cx, |_, window, cx| {
+        let mut to_front = false;
         for what in std::mem::take(&mut cx.default_global::<Inbox>().pending) {
+            // A script's own commands do not take the focus from its terminal.
+            to_front |= !matches!(what, Incoming::Changed);
             view.update(cx, |view, cx| view.take(what, window, cx));
         }
-        window.activate_window();
-        cx.activate(true);
+        if to_front {
+            window.activate_window();
+            cx.activate(true);
+        }
     });
 }
 
@@ -66,14 +75,50 @@ impl Workspace {
         match what {
             Incoming::Link(link) => self.open_deep_link(&link, window, cx),
             Incoming::Call(call) => {
-                match call.command.clone() {
-                    AppCommand::Activate => {}
-                    AppCommand::Open { link } => self.open_deep_link(&link, window, cx),
-                }
-                call.answer(Ok(serde_json::Value::Null));
+                let command = call.command.clone();
+                let done = self.run_window_command(command, window, cx);
+                call.answer(done.map(|()| serde_json::Value::Null));
             }
+            Incoming::Folder(folder) => self.add_linked_folder(folder, None, window, cx),
+            Incoming::Changed => self.reload_projects(),
         }
         cx.notify();
+    }
+
+    fn run_window_command(
+        &mut self,
+        command: AppCommand,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        match command {
+            AppCommand::Activate => {}
+            AppCommand::Open { link } => self.open_deep_link(&link, window, cx),
+            // The user named the folder in a terminal, as in the Add project dialog.
+            AppCommand::App { path } => {
+                if !path.is_absolute() || !path.is_dir() {
+                    return Err(format!("There is no folder at {}.", path.display()));
+                }
+                self.add_linked_folder(path, None, window, cx);
+            }
+            AppCommand::ThreadSettle { id } => {
+                self.reload_projects();
+                let id = ThreadId::from(id);
+                let Some(thread) = self.listed(&id) else {
+                    return Err(format!("No chat has the id {id}."));
+                };
+                if matches!(
+                    thread.status,
+                    ThreadStatus::Running | ThreadStatus::NeedsApproval
+                ) || self.thread_busy(&id)
+                {
+                    return Err("That chat is still working.".into());
+                }
+                self.settle_thread(&id, true, cx);
+            }
+            _ => return Err("Perihelion cannot do that here.".into()),
+        }
+        Ok(())
     }
 
     pub(super) fn open_deep_link(

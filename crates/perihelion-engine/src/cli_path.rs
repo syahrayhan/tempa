@@ -17,7 +17,49 @@ pub struct CliPath {
     home: PathBuf,
 }
 
+/// What Settings says about the `perihelion` command.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum CliCommand {
+    /// The link at `link` runs this app.
+    Installed { link: PathBuf },
+    /// One press adds it.
+    Missing(CliPath),
+    /// Another file has the name, or the shell is unknown.
+    Blocked,
+}
+
+impl CliCommand {
+    pub fn state(
+        exe: &Path,
+        home: &Path,
+        path: &OsStr,
+        var: &dyn Fn(&str) -> Option<String>,
+    ) -> Self {
+        let link = home.join(".local/bin/perihelion");
+        if std::fs::read_link(&link).is_ok_and(|target| target == exe) {
+            return Self::Installed { link };
+        }
+        CliPath::plan(exe, home, path, var).map_or(Self::Blocked, Self::Missing)
+    }
+
+    /// Removes the link, only while it is the one to `exe`. The line in the
+    /// shell's file stays: other programs use that folder.
+    pub fn remove(exe: &Path, home: &Path) -> Result<()> {
+        let link = home.join(".local/bin/perihelion");
+        if !std::fs::read_link(&link).is_ok_and(|target| target == exe) {
+            return Ok(());
+        }
+        std::fs::remove_file(&link)
+            .map_err(|e| Error::io(format!("removing {}", link.display()), e))
+    }
+}
+
 impl CliPath {
+    /// The link this adds and the program it runs.
+    pub fn links(&self) -> (&Path, &Path) {
+        (&self.link, &self.exe)
+    }
+
     /// `None` when there is nothing to offer: `perihelion` already runs, another
     /// file has the name, or the shell is not one Perihelion writes for.
     pub fn plan(
@@ -204,6 +246,24 @@ mod tests {
         point_at(&home.join("gone/Perihelion-1.0.AppImage"));
         plan().unwrap().apply().unwrap();
         assert_eq!(std::fs::read_link(&link).unwrap(), exe);
+    }
+
+    #[test]
+    fn the_command_is_shown_installed_and_only_our_link_is_removed() {
+        let home = tempfile::tempdir().unwrap();
+        let home = home.path();
+        let exe = home.join("app/perihelion-bin");
+        let state = || CliCommand::state(&exe, home, OsStr::new("/usr/bin"), &zsh);
+        let CliCommand::Missing(plan) = state() else {
+            panic!("nothing is there yet");
+        };
+        plan.apply().unwrap();
+        let link = home.join(".local/bin/perihelion");
+        assert_eq!(state(), CliCommand::Installed { link: link.clone() });
+        CliCommand::remove(&home.join("other"), home).unwrap();
+        assert!(link.symlink_metadata().is_ok(), "not ours, so it stays");
+        CliCommand::remove(&exe, home).unwrap();
+        assert!(link.symlink_metadata().is_err());
     }
 
     #[test]

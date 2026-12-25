@@ -7,6 +7,7 @@
 use perihelion_engine::AgentRequest;
 
 use super::ci::{SessionHint, session_hint};
+use super::util::starts_like_command;
 use super::*;
 
 /// How often the queue is read.
@@ -42,9 +43,6 @@ impl Workspace {
                 else {
                     break;
                 };
-                if !enabled {
-                    continue;
-                }
                 let engine = engine.clone();
                 let requests = cx
                     .background_spawn(async move {
@@ -54,6 +52,8 @@ impl Workspace {
                         });
                         requests
                             .into_iter()
+                            // What the user sent needs no leave for agents.
+                            .filter(|request| enabled || request.user)
                             .map(|request| {
                                 let hint = session_hint(&engine, &request.thread_id);
                                 (request, hint)
@@ -150,6 +150,12 @@ impl Workspace {
             );
             return;
         };
+        let model = request.model.clone().or(model);
+        let mut text = request.text.clone();
+        // A command is an ordinary message here, as in T3 Code.
+        if request.user && starts_like_command(&text) {
+            text = format!("Message from the command line:\n{text}");
+        }
         match self.engine.claim_agent_request(&request) {
             Ok(true) => {}
             // Another window took it.
@@ -165,10 +171,13 @@ impl Workspace {
             model,
             options: Vec::new(),
         };
-        if !self.launch_turn(target, choice, request.text.clone(), Vec::new(), window, cx) {
+        if !self.launch_turn(target, choice, text, Vec::new(), window, cx) {
             if let Err(error) = self.engine.requeue_agent_request(&request) {
                 log::warn!("couldn't put back the agent's request for {id}: {error}");
             }
+            return;
+        }
+        if request.user {
             return;
         }
         self.notify_thread(

@@ -6,6 +6,7 @@ mod app_updates;
 mod appearance;
 mod archive;
 mod browser;
+mod command_line;
 mod devices;
 mod diagnostics;
 mod keyboard;
@@ -572,6 +573,7 @@ pub struct SettingsView {
     pruning: bool,
     _stats_task: Task<()>,
     _prune_task: Task<()>,
+    command_line: command_line::CommandLine,
     diagnostics: diagnostics::DiagnosticsPanel,
     /// Sign-out or account removal in flight per auth key.
     signout_tasks: HashMap<String, Task<()>>,
@@ -617,6 +619,7 @@ impl SettingsView {
         view.refresh_agents();
         view.probe_all_auth(cx);
         view.open_registry(cx);
+        command_line::look(window, cx);
         view
     }
 
@@ -862,6 +865,7 @@ impl SettingsView {
             pruning: false,
             _stats_task: Task::ready(()),
             _prune_task: Task::ready(()),
+            command_line: Default::default(),
             diagnostics: diagnostics::DiagnosticsPanel::default(),
             signout_tasks: HashMap::new(),
             signing_out: HashSet::new(),

@@ -556,7 +556,12 @@ impl Group {
             Self::Licenses => &["Open source licenses"],
             Self::Processes => &["Running processes"],
             Self::Diagnostics => &["Collect local operation diagnostics"],
-            Self::AppUpdates => &["Version", "Check for Perihelion updates", "Update track"],
+            Self::AppUpdates => &[
+                "Version",
+                "Check for Perihelion updates",
+                "Update track",
+                "perihelion command",
+            ],
             _ => &[],
         }
     }
@@ -566,6 +571,7 @@ impl Group {
     fn row_words(row: &str) -> &'static str {
         match row {
             "Approval needed" => "needs approval",
+            "perihelion command" => "cli terminal shell path install command line tool",
             "Completed" => "task completed",
             "Failed" => "task failed",
             "Group threads by project" => "group chats by project",
