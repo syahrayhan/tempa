@@ -5,12 +5,18 @@
 //! The text comes from agents and other people.
 //!
 //! [`bound`] is a quick count that is never below the depth. Only a text over
-//! the limit by it is built as the kit builds it and counted, by [`exact`].
+//! the limit by it is built as the kit builds it and counted, by [`exact`], on
+//! a thread that is waited for only so long.
 
 use std::borrow::Cow;
 use std::collections::HashMap;
 use std::io::Cursor;
 use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::mpsc::{self, RecvTimeoutError};
+use std::sync::{Mutex, PoisonError};
+use std::thread;
+use std::time::Duration;
 
 use html5ever::tendril::TendrilSink as _;
 use html5ever::{ParseOpts, parse_document};
@@ -31,8 +37,18 @@ pub const MAX_DEPTH: usize = 48;
 /// Over this bound a text is deep without a closer look, which would itself
 /// take a parser, a minifier and HTML5's tree rules that deep.
 const MAX_BOUND: usize = 1_000;
-/// So is a longer text over the limit: one answer is to stay under 50 ms.
-const MAX_PARSED: usize = 64 * 1024;
+/// So is a longer text over the limit.
+const MAX_PARSED: usize = 512 * 1024;
+/// The stack of the thread [`exact`] runs on: the parser's own calls get room.
+const STACK: usize = 16 * 1024 * 1024;
+
+/// What [`exact`] may hold the caller up for, and how many threads of it may
+/// run at once. The tests are not to depend on how busy the machine is.
+static EXACT: InTime = if cfg!(test) {
+    InTime::new(Duration::from_secs(10), 64)
+} else {
+    InTime::new(Duration::from_millis(100), 4)
+};
 
 /// `text` as it is, or, when it nests deeper than [`MAX_DEPTH`], all of it as
 /// one code block, to be read and copied.
@@ -52,12 +68,84 @@ pub fn shallow(text: &str) -> Cow<'_, str> {
 /// Whether `text` may nest deeper than [`MAX_DEPTH`].
 pub(crate) fn is_deep(text: &str) -> bool {
     let text = text.strip_prefix('\u{feff}').unwrap_or(text);
-    let bound = bound(text);
-    bound > MAX_DEPTH && (bound > MAX_BOUND || text.len() > MAX_PARSED || exact(text) > MAX_DEPTH)
+    let (plain, copied) = counts(text);
+    plain + copied > MAX_DEPTH
+        && (plain > MAX_BOUND || text.len() > MAX_PARSED || EXACT.is_deep(text, exact))
+}
+
+/// Counts on a thread of its own and waits only so long: the parser takes
+/// seconds over some texts, and the views ask on the main thread. What is not
+/// counted in time counts as deep.
+struct InTime {
+    wait: Duration,
+    at_once: usize,
+    running: AtomicUsize,
+    /// The last text that took too long. A streamed reply that starts with it
+    /// would take as long again, piece after piece.
+    given_up: Mutex<String>,
+}
+
+/// One of the threads that may run, given back when dropped.
+struct Slot(&'static AtomicUsize);
+
+impl Drop for Slot {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+impl InTime {
+    const fn new(wait: Duration, at_once: usize) -> Self {
+        Self {
+            wait,
+            at_once,
+            running: AtomicUsize::new(0),
+            given_up: Mutex::new(String::new()),
+        }
+    }
+
+    fn given_up(&self) -> std::sync::MutexGuard<'_, String> {
+        (self.given_up.lock()).unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn is_deep(
+        &'static self,
+        text: &str,
+        count: impl FnOnce(&str) -> usize + Send + 'static,
+    ) -> bool {
+        let slow = self.given_up();
+        if !slow.is_empty() && text.starts_with(slow.as_str()) {
+            return true;
+        }
+        drop(slow);
+        let running = self.running.fetch_add(1, Ordering::SeqCst);
+        let slot = Slot(&self.running);
+        if running >= self.at_once {
+            return true;
+        }
+        let (answer, waited) = mpsc::sync_channel(1);
+        let owned = text.to_owned();
+        let spawned = thread::Builder::new().stack_size(STACK).spawn(move || {
+            let depth = count(&owned);
+            drop(slot);
+            // Nobody listens any more when it took too long.
+            let _ = answer.send(depth);
+        });
+        match spawned.map(|_| waited.recv_timeout(self.wait)) {
+            Ok(Ok(depth)) => depth > MAX_DEPTH,
+            Ok(Err(RecvTimeoutError::Timeout)) => {
+                text.clone_into(&mut self.given_up());
+                true
+            }
+            _ => true,
+        }
+    }
 }
 
 /// A count that is never below the depth, in one pass: the most block markers
 /// of a line, the most emphasis of a stretch and the most tags of a stretch.
+/// The second number is what copies of attribute values can add to it. That
+/// one only calls for [`exact`], as [`MAX_BOUND`] is about the first.
 ///
 /// - A container that goes on takes two columns of space or a `>` on the line,
 ///   and a new one takes a marker.
@@ -65,11 +153,18 @@ pub(crate) fn is_deep(text: &str) -> bool {
 ///   those that can open or close, and none crosses the end of its paragraph.
 /// - Links do not nest, but for an address in one and in a formula in one,
 ///   which is read again: three.
-/// - An element or a pair of tags takes a `<` before its name, written as it is
-///   or as a character reference. An HTML block ends at a blank line at the
-///   latest, but for those that start with `<!`, `<?` or a raw text tag.
-fn bound(text: &str) -> usize {
-    let (mut blocks, mut emphasis, mut tags) = (0, 0, 0);
+/// - An element or a pair of tags takes a `<`, written as it is or as a
+///   character reference. Every one counts, whatever follows it: the minifier
+///   can drop what stands between a `<` and a name, and the two make a tag.
+///   An HTML block ends at a blank line at the latest, but for those that start
+///   with `<!`, `<?` or a raw text tag.
+/// - The tree rules copy a formatting element into each block that follows,
+///   once for each `<` at most, and the minifier writes a value without spaces
+///   or quotes as it reads it: every tag in it, once for each copy.
+fn counts(text: &str) -> (usize, usize) {
+    let (mut blocks, mut emphasis, mut tags, mut copied) = (0, 0, 0, 0);
+    // Of the stretch: the tags that may stand in such a value.
+    let (mut value, mut carried) = (Value::None, 0);
     // Of the stretch: emphasis characters, tags, open brackets, and whether a
     // line that starts like a fence may be HTML or a definition's title.
     let (mut marks, mut angles, mut brackets, mut unsure) = (0, 0, 0_isize, false);
@@ -91,7 +186,7 @@ fn bound(text: &str) -> usize {
         if line.trim_start_matches([' ', '\t']).is_empty() {
             (marks, brackets, unsure) = (0, 0, false);
             if !html {
-                angles = 0;
+                (angles, value, carried) = (0, Value::None, 0);
             }
             continue;
         }
@@ -104,7 +199,7 @@ fn bound(text: &str) -> usize {
         if let Some(found) = opening(line)
             && !(lost || html || math || unsure || brackets != 0)
         {
-            (fence, marks) = (Some(found), 0);
+            (fence, marks, value) = (Some(found), 0, Value::None);
             continue;
         }
         let fenced = |text: &str| text.starts_with("```") || text.starts_with("~~~");
@@ -116,6 +211,16 @@ fn bound(text: &str) -> usize {
         let bytes = line.as_bytes();
         for (at, &byte) in bytes.iter().enumerate() {
             let space = |at| matches!(bytes.get(at), None | Some(b' ' | b'\t'));
+            let less = match byte {
+                b'<' => tag(&bytes[at + 1..]),
+                b'&' if is_less_than(&bytes[at + 1..]) => 2,
+                _ => 0,
+            };
+            value = value.after(byte);
+            if value != Value::None {
+                carried += less;
+            }
+            angles += less;
             match byte {
                 // With space on both sides it neither opens nor closes.
                 b'*' | b'_' | b'~' if (at == 0 || space(at - 1)) && space(at + 1) => {}
@@ -134,21 +239,62 @@ fn bound(text: &str) -> usize {
                 }
                 b'<' => {
                     unsure = true;
-                    angles += tag(&bytes[at + 1..]);
                     html |= keeps_blank_lines(&bytes[at + 1..]);
                 }
-                b'&' if is_less_than(&bytes[at + 1..]) => angles += 2,
                 b'$' => math |= bytes.get(at + 1) == Some(&b'$'),
                 _ => {}
             }
         }
         emphasis = emphasis.max(marks / 2 + 3);
+        // The end of a line is a space.
+        value = value.after(b'\n');
         tags = tags.max(angles);
+        copied = copied.max(angles * carried);
         if heading {
             marks = 0;
         }
     }
-    blocks + emphasis + tags
+    (blocks + emphasis + tags, copied)
+}
+
+/// Where a byte may stand in an attribute value that the minifier would write as
+/// it is: after a `=`, up to a space or a quote, which make it quote the value.
+/// Spaces at its ends are trimmed first.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Value {
+    None,
+    /// Behind the `=`, with what may stand before the value: spaces and the
+    /// quote markers of the next line.
+    Ahead,
+    /// The same, behind its opening quote.
+    Opened,
+    Bare,
+    Quoted,
+}
+
+impl Value {
+    fn after(self, byte: u8) -> Self {
+        match (self, byte) {
+            (_, b'=') => Self::Ahead,
+            (Self::Ahead, b'"' | b'\'') => Self::Opened,
+            // Empty, or with a quote inside, which gets it quoted.
+            (_, b'"' | b'\'') => Self::None,
+            (Self::Ahead | Self::Opened, b'>') => self,
+            (Self::Ahead | Self::Opened, _) if byte.is_ascii_whitespace() => self,
+            (Self::Bare | Self::Quoted, _) if byte.is_ascii_whitespace() => Self::None,
+            (Self::Bare, b'>') => Self::None,
+            (Self::Ahead, _) => Self::Bare,
+            (Self::Opened, _) => Self::Quoted,
+            _ => self,
+        }
+    }
+}
+
+/// [`counts`] as one number.
+#[cfg(test)]
+fn bound(text: &str) -> usize {
+    let (plain, copied) = counts(text);
+    plain + copied
 }
 
 /// The length of the list marker `bytes` start with.
@@ -258,17 +404,13 @@ fn is_empty_quote(line: &str) -> bool {
     })
 }
 
-/// What the tag that `rest`, which follows a `<`, starts counts.
+/// What the tag that `rest`, which follows a `<`, may start counts.
 fn tag(rest: &[u8]) -> usize {
     match rest {
-        // `<table><td>` makes four elements.
-        [b't' | b'T', ..] => 2,
-        // Its name may be written as a reference.
-        [b'&', ..] => 2,
-        [letter, ..] if letter.is_ascii_alphabetic() => 1,
-        // These two make an element although they close one.
-        [b'/', b'p' | b'P', ..] | [b'/', b'b' | b'B', b'r' | b'R', ..] => 1,
-        _ => 0,
+        // `<table><td>` makes four elements, and a name written as a reference
+        // may be one of these.
+        [b't' | b'T' | b'&', ..] => 2,
+        _ => 1,
     }
 }
 
@@ -343,18 +485,6 @@ fn exact(text: &str) -> usize {
                     elements.saturating_sub(1)
                 };
             }
-            Node::InlineMath(_) => {
-                let prose = (node.position())
-                    .and_then(|at| text.get(at.start.offset..at.end.offset))
-                    .and_then(|source| parse(source, false));
-                if let Some(Node::Root(mut root)) = prose
-                    && let [Node::Paragraph(paragraph)] = root.children.as_mut_slice()
-                {
-                    let children = std::mem::take(&mut paragraph.children);
-                    let around = depth + pairs(&children);
-                    nodes.extend(children.into_iter().map(|child| (child, around, false)));
-                }
-            }
             _ => {}
         }
         deepest = deepest.max(depth);
@@ -364,12 +494,48 @@ fn exact(text: &str) -> usize {
         );
         // Taken out, so dropping the node does not recurse.
         if let Some(children) = node.children_mut() {
-            let children = std::mem::take(children);
+            let children = spliced(std::mem::take(children), text);
             let around = depth + if flow { 0 } else { pairs(&children) };
             nodes.extend(children.into_iter().map(|child| (child, around, flow)));
         }
     }
     deepest
+}
+
+/// `siblings` with each formula that the kit reads again as prose, when nothing
+/// claims it, replaced by that prose: its tags pair with those outside it.
+fn spliced(siblings: Vec<Node>, text: &str) -> Vec<Node> {
+    let mut spliced = Vec::with_capacity(siblings.len());
+    for node in siblings {
+        match prose(&node, text) {
+            Some(prose) => spliced.extend(prose),
+            None => spliced.push(node),
+        }
+    }
+    spliced
+}
+
+/// What the kit's `reparse_as_prose` makes of a formula between words.
+fn prose(node: &Node, text: &str) -> Option<Vec<Node>> {
+    let Node::InlineMath(math) = node else {
+        return None;
+    };
+    let at = math.position.as_ref()?;
+    let source = text.get(at.start.offset..at.end.offset)?;
+    let may_hold_markup = (source.bytes()).any(|byte| b"<*_[`~\\!&".contains(&byte))
+        || source.contains("://")
+        || source.contains("www.");
+    if !may_hold_markup {
+        return None;
+    }
+    let Some(Node::Root(mut root)) = parse(source, false) else {
+        return None;
+    };
+    let [Node::Paragraph(paragraph)] = root.children.as_mut_slice() else {
+        return None;
+    };
+    let only_text = (paragraph.children.iter()).all(|child| matches!(child, Node::Text(_)));
+    (!only_text).then(|| std::mem::take(&mut paragraph.children))
 }
 
 /// How many of the inline tags among `siblings` the kit can put inside one
@@ -464,6 +630,14 @@ mod tests {
     fn deep(levels: usize) -> Vec<(&'static str, String)> {
         let many = |part: &str| part.repeat(levels);
         let third = |part: &str| part.repeat(levels / 3);
+        // Tags that pair across the dollar signs of a formula.
+        let across = |open: &str, close: &str| {
+            format!("a {open}{}x $ {}y${close}", many("<b>"), many("</b>"))
+        };
+        // The minifier drops what splits a name from its `<`.
+        let split = |within: &str, by: &str| {
+            format!("<div>\n<{within}><style>{}x", many(&format!("<{by}div>")))
+        };
         let quoted =
             |before: &str, levels: usize| format!("{before}> ~~~\n{}x", "> ".repeat(levels));
         vec![
@@ -524,6 +698,23 @@ mod tests {
                 "a ".to_owned() + &many("<b-x>") + "x" + &many("</b-x>"),
             ),
             ("escaped labels", many("[^a\\]b]: ") + "x"),
+            ("closers in a formula", across("", "")),
+            ("closers in a formula in emphasis", across("*", "*")),
+            ("closers in a formula struck out", across("~~", "~~")),
+            ("closers in a formula in a link", across("[", "](u)")),
+            (
+                "closers in a formula after code",
+                across("\n~~~\n~~~\n", ""),
+            ),
+            (
+                "openers in a formula",
+                "a $ ".to_owned() + &many("<b>") + "x$ " + &many("</b>"),
+            ),
+            ("names split by a closer", split("svg", "</x>")),
+            ("names split by a comment", split("svg", "<!---->")),
+            ("names split by an instruction", split("svg", "<?x>")),
+            ("names split by a section", split("svg", "<![CDATA[]]>")),
+            ("names split in math", split("math", "</x>")),
             // The minifier writes the value without quotes.
             (
                 "tags in an attribute",
@@ -544,6 +735,11 @@ mod tests {
                 // The smaller size is counted exactly, the larger by the bound.
                 for levels in [200, 10_000] {
                     for (kind, text) in deep(levels) {
+                        // For what it is, and not for want of time.
+                        assert!(
+                            bound(&text) > MAX_BOUND || exact(&text) > MAX_DEPTH,
+                            "{kind}"
+                        );
                         let shown = shallow(&text);
                         let Cow::Owned(shown) = shown else {
                             panic!("{kind} passed at {levels}");
@@ -566,6 +762,68 @@ mod tests {
     fn links_in_a_formula_in_a_link_are_counted() {
         let text = "[$[www.]()$]()";
         assert_eq!((bound(text), exact(text)), (3, 3));
+    }
+
+    #[test]
+    fn tags_in_a_value_that_is_copied_are_counted() {
+        let tags = "<li><dd>".repeat(8);
+        let written = "&lt;li&gt;&lt;dd&gt;".repeat(6);
+        for value in [
+            format!("\"{tags}\""),
+            format!("'{tags}'"),
+            format!("\" {tags} \""),
+            format!("\"\n{tags}\n\""),
+            format!("\n\"{tags}\""),
+            written,
+        ] {
+            for text in [
+                format!("<p><a x={value}>{}", "<p>x".repeat(14)),
+                format!(
+                    "> <p><a x={}>{}",
+                    value.replace('\n', "\n> "),
+                    "<p>x".repeat(14)
+                ),
+            ] {
+                let (plain, _) = counts(&text);
+                let (bound, exact) = (bound(&text), exact(&text));
+                assert!(
+                    plain <= MAX_DEPTH && exact > MAX_DEPTH,
+                    "{plain} {exact}: {text}"
+                );
+                assert!(bound >= exact && is_deep(&text), "{bound} {exact}: {text}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_count_that_takes_too_long_is_deep() {
+        static SLOW: InTime = InTime::new(Duration::from_millis(100), 2);
+        let slow = |_: &str| {
+            thread::sleep(Duration::from_secs(60));
+            0
+        };
+        let started = std::time::Instant::now();
+        assert!(SLOW.is_deep("a reply", slow));
+        assert!(started.elapsed() < Duration::from_secs(1));
+        // The next piece of it is not counted, which would say it is shallow.
+        assert!(SLOW.is_deep("a reply, going on", |_| 0));
+        assert!(!SLOW.is_deep("another", |_| 0));
+        // Two threads at most: with both of them held, no third one is started.
+        assert!(SLOW.is_deep("a second slow one", slow));
+        assert!(SLOW.is_deep("short", |_| 0));
+    }
+
+    #[test]
+    fn a_long_changelog_with_a_table_stays_as_it_is() {
+        let entry = "## [1.2.3]\n\n- **fix:** `a_b` in [the docs](https://a.example/x_y)\n\n";
+        let row = "| **name** | `value`<br> | [link](https://a.example) |\n";
+        let text = "<!-- generated -->\n\n".to_owned()
+            + &entry.repeat(84_000 / entry.len())
+            + "| a | b | c |\n|---|---|---|\n"
+            + &row.repeat(150);
+        assert!(text.len() > 90_000);
+        assert!((MAX_DEPTH..MAX_BOUND).contains(&bound(&text)));
+        assert!(matches!(shallow(&text), Cow::Borrowed(_)));
     }
 
     #[test]
@@ -663,7 +921,8 @@ mod tests {
             "\u{301}", "。", "<b>", "</b>", "\n\n", "```", "$", "(", ")", "@", "www.", "://", "|",
             "<a x=\"", "\">", "![", "~~~", "<div>", "</div>", "<br:x>", "<svg>", "<td>", "<?",
             "<!--", "-->", "$$", "[^a]: ", "# ", "\t", "\r", "&lt;", "&#62;", "<li>", "<dd>",
-            "</p>", "<table>", "href=", "\"", "'", ">",
+            "</p>", "<table>", "href=", "\"", "'", ">", "<", "</x>", "<style>", "<math>", "</b>",
+            "$ ", " $", "=", "<p>", "<a x='", "&#32;",
         ];
         const PAIRS: &[(&str, &str)] = &[
             ("*a ", " a*"),

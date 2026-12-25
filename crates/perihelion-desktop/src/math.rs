@@ -30,7 +30,7 @@ use gpui_kit::{
     Styled as _, SvgRenderer, SvgSize, Window, WindowId, div, px, size,
 };
 use perihelion_engine::markdown_depth::shallow;
-use perihelion_engine::math::{Formula, MAX_FORMULA, formula, hide};
+use perihelion_engine::math::{Formula, MAX_FORMULA, formula, hide_shallow};
 use ratex_font::{FontId, katex_ttf_glyph_char};
 use ratex_types::display_item::{DisplayItem, DisplayList};
 use ratex_types::math_style::MathStyle;
@@ -102,7 +102,7 @@ pub(crate) fn shown<'a>(text: &'a str, cx: &App) -> Cow<'a, str> {
         None => {
             let found = match shallow(text) {
                 Cow::Owned(code) => Some(code),
-                Cow::Borrowed(_) if settings.enabled => match hide(text) {
+                Cow::Borrowed(_) if settings.enabled => match hide_shallow(text) {
                     Cow::Borrowed(_) => None,
                     Cow::Owned(hidden) => Some(hidden),
                 },
@@ -837,6 +837,7 @@ mod tests {
     use gpui_kit::component::text::TextViewState;
     use gpui_kit::test::TestWindowExt as _;
     use gpui_kit::{AppContext as _, Context, Entity, Render};
+    use perihelion_engine::math::hide;
 
     struct Reply(Entity<TextViewState>);
 
@@ -905,6 +906,16 @@ mod tests {
     fn deeply_nested_markdown_is_drawn_as_one_code_block(cx: &mut gpui_kit::TestAppContext) {
         let many = |part: &str| part.repeat(10_000);
         let third = |part: &str| part.repeat(3_334);
+        // Tags that pair across the dollar signs of a formula.
+        let across = |open: &str, close: &str| {
+            let (b, end) = ("<b>".repeat(900), "</b>".repeat(900));
+            format!("a {open}{b}x $ {end}y${close}")
+        };
+        // The minifier drops what splits a name from its `<`.
+        let split = |within: &str, by: &str| {
+            let tags = format!("<{by}div>").repeat(5_000);
+            format!("<div>\n<{within}><style>{tags}x")
+        };
         let texts = [
             many("> ") + "x",
             many("- ") + "x",
@@ -930,6 +941,22 @@ mod tests {
             many("[^a\\]b]: ") + "x",
             // The minifier writes the value without quotes.
             format!("<div x={}>a</div>", many("&lt;div&gt;")),
+            across("", ""),
+            across("*", "*"),
+            across("~~", "~~"),
+            across("[", "](u)"),
+            across("\n~~~\n~~~\n", ""),
+            split("svg", "</x>"),
+            split("svg", "<!---->"),
+            split("svg", "<?x>"),
+            split("svg", "<![CDATA[]]>"),
+            split("math", "</x>"),
+            // The link is copied into every paragraph, its value with it.
+            format!(
+                "<p><a x=\"{}\">{}",
+                "<li><dd>".repeat(12),
+                "<p>x".repeat(50)
+            ),
         ];
         cx.update(gpui_kit::init);
         cx.update(|cx| set_enabled(true, cx));
@@ -943,6 +970,59 @@ mod tests {
                 window.remove_window();
             });
         }
+    }
+
+    /// Nothing here trusts the count: a deep text that gets through aborts.
+    #[gpui_kit::test]
+    fn what_is_let_through_can_be_drawn(cx: &mut gpui_kit::TestAppContext) {
+        const KINDS: &[(&str, &str)] = &[
+            ("> ", ""),
+            ("- ", ""),
+            ("*a ", " a*"),
+            ("**a ", " a**"),
+            ("~~a ", " a~~"),
+            ("<b>", "</b>"),
+            ("<div>", "</div>"),
+            ("<li><dd>", ""),
+            ("<td>", ""),
+            ("<</x>div>", ""),
+            ("&lt;i&gt;", ""),
+            ("[^a]: ", ""),
+        ];
+        const PARTS: &[&str] = &[
+            "a", " ", "\n", "\n\n", "$ ", " $", "$$", "`", "```\n", "[", "](u)", "<", "</x>",
+            "<style>", "<svg>", "<math>", "<div>", "<!--", "-->", "<a x=", "\">", "> ", "- ", "*",
+            "|", "\\", "# ",
+        ];
+        let mut seed = 0x2545_f491_4f6c_dd1d_u64;
+        let mut next = move |below: usize| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed % below as u64) as usize
+        };
+        cx.update(gpui_kit::init);
+        let mut drawn = 0;
+        for _ in 0..300 {
+            let (open, close) = KINDS[next(KINDS.len())];
+            let levels = 150 + next(300);
+            let mut part = || match next(3) {
+                0 => PARTS[next(PARTS.len())],
+                _ => "",
+            };
+            let (before, between, after) = (part(), part(), part());
+            let within = part();
+            let mut text = before.to_owned() + part() + &open.repeat(levels / 2) + within;
+            text += &open.repeat(levels / 2);
+            text = text + between + "a" + &close.repeat(levels) + after;
+            if !matches!(shallow(&text), Cow::Borrowed(_)) {
+                continue;
+            }
+            drawn += 1;
+            let (_, view) = draw(&text, 1, cx);
+            view.update(|window, _| window.remove_window());
+        }
+        assert!(drawn > 10, "only {drawn} texts got through");
     }
 
     const BLACK: u32 = 0x0000_00ff;

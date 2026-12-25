@@ -116,6 +116,16 @@ fn may_contain_math(text: &str) -> bool {
 /// `source` with its formulas hidden. Unchanged when it has none, or when it is
 /// too long or too tangled to look through.
 pub fn hide(source: &str) -> Cow<'_, str> {
+    // The tree of a deep text takes one call per level to drop.
+    if may_contain_math(source) && crate::markdown_depth::is_deep(source) {
+        return Cow::Borrowed(source);
+    }
+    hide_shallow(source)
+}
+
+/// [`hide`] for a text that [`shallow`](crate::markdown_depth::shallow) has
+/// just let through, which is not to be counted a second time.
+pub fn hide_shallow(source: &str) -> Cow<'_, str> {
     let Some(edits) = edits(source) else {
         return Cow::Borrowed(source);
     };
@@ -132,12 +142,7 @@ pub fn hide(source: &str) -> Cow<'_, str> {
 
 /// What [`hide`] replaces, in order.
 fn edits(source: &str) -> Option<Vec<(Range<usize>, String)>> {
-    // The tree of a deep text takes one call per level to drop.
-    if source.len() > MAX_SOURCE
-        || !may_contain_math(source)
-        || tangled(source)
-        || crate::markdown_depth::is_deep(source)
-    {
+    if source.len() > MAX_SOURCE || !may_contain_math(source) || tangled(source) {
         return None;
     }
     let newlines: Vec<usize> = source.match_indices('\n').map(|(at, _)| at).collect();
