@@ -149,10 +149,17 @@ fn main() {
     perihelion_engine::file_log::install(&data_dir.join("perihelion.log"));
     let engine = match Engine::open(&data_dir) {
         Ok(engine) => engine,
-        Err(error) => give_up(&format!(
-            "Perihelion couldn't open its data folder {}: {error}",
-            data_dir.display()
-        )),
+        Err(error) => {
+            let why = if data_dir.is_symlink() && !data_dir.exists() {
+                "it is a link to a folder that is not there now. Is its disk connected?".to_owned()
+            } else {
+                error.to_string()
+            };
+            give_up(&format!(
+                "Perihelion couldn't open its data folder {}: {why}",
+                data_dir.display()
+            ))
+        }
     };
     // What an earlier run left: sign-in copies first, then the history of
     // agents refused since it was read.
