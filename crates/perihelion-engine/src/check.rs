@@ -88,11 +88,24 @@ pub fn run_check_script(
     env: &[(String, String)],
     timeout: Duration,
 ) -> CheckOutcome {
-    let started = Instant::now();
     let shell = std::env::var("SHELL")
         .ok()
         .filter(|s| !s.trim().is_empty())
         .unwrap_or_else(|| "/bin/sh".to_string());
+    run_shell(&shell, &["-lc"], script, workdir, env, timeout)
+}
+
+/// [`run_check_script`] in `shell`. Stops also when the git step it is part of
+/// is cancelled.
+pub(crate) fn run_shell(
+    shell: &str,
+    flags: &[&str],
+    script: &str,
+    workdir: &Path,
+    env: &[(String, String)],
+    timeout: Duration,
+) -> CheckOutcome {
+    let started = Instant::now();
     let failed = |output: String| CheckOutcome {
         workdir: workdir.into(),
         problems: Vec::new(),
@@ -103,9 +116,9 @@ pub fn run_check_script(
         timed_out: false,
         duration: started.elapsed(),
     };
-    let mut command = Command::new(&shell);
+    let mut command = Command::new(shell);
     command
-        .arg("-lc")
+        .args(flags)
         .arg(script)
         .current_dir(workdir)
         .envs(env.iter().map(|(k, v)| (k.as_str(), v.as_str())))
@@ -155,6 +168,12 @@ pub fn run_check_script(
             Ok(Some(status)) => break Some(status),
             Ok(None) if started.elapsed() >= timeout => {
                 timed_out = true;
+                kill_group(child.id());
+                let _ = child.kill();
+                let _ = child.wait();
+                break None;
+            }
+            Ok(None) if perihelion_git::cancelled() => {
                 kill_group(child.id());
                 let _ = child.kill();
                 let _ = child.wait();

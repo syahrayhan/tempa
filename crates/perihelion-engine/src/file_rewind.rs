@@ -5,46 +5,35 @@
 use std::path::{Path, PathBuf};
 
 use perihelion_core::{ItemId, ItemKind, Thread, ThreadStatus};
-use perihelion_git::Checkpoint;
 
 use crate::engine::Engine;
 use crate::error::{Error, Result};
-use crate::rewind::run_checkpoint_label;
+use crate::repos::is_own_worktree;
+use crate::rewind::{find_checkpoint, run_checkpoint_label};
 
 fn canonical(path: &Path) -> PathBuf {
     path.canonicalize().unwrap_or_else(|_| path.to_path_buf())
 }
 
 impl Engine {
-    /// The newest checkpoint taken in `workdir` before run `ordinal`.
-    pub(crate) fn run_checkpoint(
-        &self,
-        thread: &Thread,
-        workdir: &Path,
-        ordinal: u32,
-    ) -> Result<Option<Checkpoint>> {
-        let label = run_checkpoint_label(&thread.id, ordinal);
-        let unmoved = self
-            .inner
-            .store
-            .get_setting(&crate::workspace_folder::moved_key(&thread.id))?
-            .is_none();
-        Ok(perihelion_git::list_checkpoints(workdir)
-            .map_err(|error| Error::Invalid(format!("could not read checkpoints: {error}")))?
-            .into_iter()
-            // One taken in another folder would overwrite this one with it.
-            .filter(|checkpoint| {
-                checkpoint.label == label && checkpoint.taken_in(workdir).unwrap_or(unmoved)
-            })
-            .max_by_key(|checkpoint| checkpoint.created_at_ms))
+    /// Whether the chat has always been in the folder it is in now.
+    pub(crate) fn keeps_its_folder(&self, thread: &Thread) -> Result<bool> {
+        let moved = crate::workspace_folder::moved_key(&thread.id);
+        Ok(self.inner.store.get_setting(&moved)?.is_none())
     }
 
-    /// The other chats, of any project, that work in the folder of `thread`:
-    /// in it, in a folder of it or above it, as their folder or as a linked
-    /// repository. A subagent of this chat that has stopped does not count. An
-    /// archived one counts when it was in the folder: what it left is there.
+    /// The other chats, of any project, that work in the folder of `thread` or
+    /// in its own worktree of a linked repository: in it, in a folder of it or
+    /// above it, as their folder or as a linked repository. A subagent of this
+    /// chat that has stopped does not count. An archived one counts when it was
+    /// in the folder: what it left is there.
     pub(crate) fn folder_peers(&self, thread: &Thread) -> Result<Vec<Thread>> {
-        let folder = canonical(&self.workdir(thread)?);
+        let own = self.thread_repos(thread)?.into_iter();
+        let own = own.filter(|repo| is_own_worktree(thread, repo));
+        let folders: Vec<_> = (own.map(|repo| repo.path))
+            .chain([self.workdir(thread)?])
+            .map(|dir| canonical(&dir))
+            .collect();
         let mut peers = Vec::new();
         for project in self.inner.store.list_projects()? {
             for other in self.inner.store.list_threads(&project.id)? {
@@ -60,7 +49,10 @@ impl Engine {
                 let linked = self.thread_repos(&other)?.into_iter().map(|repo| repo.path);
                 let mut dirs = linked.chain([self.workdir(&other)?]).map(|d| canonical(&d));
                 let live = other.status != ThreadStatus::Archived;
-                if dirs.any(|dir| dir.starts_with(&folder) || (live && folder.starts_with(&dir))) {
+                let shared = |dir: &PathBuf, folder: &PathBuf| {
+                    dir.starts_with(folder) || (live && folder.starts_with(dir))
+                };
+                if dirs.any(|dir| folders.iter().any(|folder| shared(&dir, folder))) {
                     peers.push(other);
                 }
             }
@@ -88,9 +80,12 @@ impl Engine {
             Some("Files can't be reverted: this chat does not have a worktree of its own.")
         } else if !self.folder_peers(&thread)?.is_empty() {
             Some("Files can't be reverted: another chat works in this folder.")
-        } else if self
-            .run_checkpoint(&thread, &self.workdir(&thread)?, item.run_ordinal)?
-            .is_none()
+        } else if find_checkpoint(
+            &self.workdir(&thread)?,
+            &run_checkpoint_label(&thread.id, item.run_ordinal),
+            self.keeps_its_folder(&thread)?,
+        )?
+        .is_none()
         {
             Some("Files can't be reverted: there is no checkpoint for this message.")
         } else {

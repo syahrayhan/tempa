@@ -145,6 +145,89 @@ fn a_turn_counts_as_changed_only_when_it_touched_files() {
     assert!(!fx.engine.last_turn_changed(&thread.id, 2).unwrap());
 }
 
+#[cfg(unix)]
+#[test]
+fn a_repository_that_cannot_be_restored_is_told_apart() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let fx = Fixture::new();
+    let api = fx._tmp.path().join("api");
+    std::fs::create_dir_all(api.join("locked")).unwrap();
+    common::git(&api, &["init", "-q"]);
+    std::fs::write(api.join("locked/a.txt"), "before").unwrap();
+    common::git(&api, &["add", "."]);
+    common::git(&api, &["commit", "-qm", "init"]);
+    fx.engine.link_repo(&fx.project.id, &api).unwrap();
+    let thread = fx.thread("Half", Isolation::Worktree);
+    let api = fx.engine.thread_repos(&thread).unwrap()[0].path.clone();
+    let mut driver = fx.driver();
+    driver.turn(&thread, &fx.a, "first request");
+    std::fs::write(api.join("locked/a.txt"), "after").unwrap();
+
+    let view = fx.engine.thread_view(&thread.id).unwrap();
+    let first = of_kind(&view.items, ItemKind::UserMessage)[0].clone();
+    let mode = |mode| {
+        let mode = std::fs::Permissions::from_mode(mode);
+        std::fs::set_permissions(api.join("locked"), mode).unwrap();
+    };
+    mode(0o555);
+    let rewind = fx.engine.rewind_thread(&thread.id, &first.id, true);
+    mode(0o755);
+    let rewind = rewind.unwrap();
+    assert!(rewind.left_alone.is_empty(), "{:?}", rewind.left_alone);
+    let [(name, error)] = rewind.failed.as_slice() else {
+        panic!("{:?}", rewind.failed);
+    };
+    assert_eq!(name, "api");
+    assert!(error.contains("could not restore"), "{error}");
+}
+
+#[test]
+fn a_rewind_leaves_shared_checkouts_and_worktrees_others_use() {
+    let fx = Fixture::new();
+    let repo = |name: &str| {
+        let dir = fx._tmp.path().join(name);
+        std::fs::create_dir_all(&dir).unwrap();
+        common::git(&dir, &["init", "-q"]);
+        std::fs::write(dir.join("a.txt"), "before").unwrap();
+        common::git(&dir, &["add", "."]);
+        common::git(&dir, &["commit", "-qm", "init"]);
+        fx.engine.link_repo(&fx.project.id, &dir).unwrap();
+        dir
+    };
+    repo("api");
+    let docs = repo("docs").canonicalize().unwrap();
+    let thread = fx.thread("Two", Isolation::Worktree);
+    // Linked later, so the chat works in the user's own checkout of it.
+    let web = repo("web");
+    fx.driver().turn(&thread, &fx.a, "first request");
+    let api = &fx.engine.thread_repos(&thread).unwrap()[0].path;
+    std::fs::write(api.join("a.txt"), "after").unwrap();
+    std::fs::write(web.join("a.txt"), "mine").unwrap();
+    let view = fx.engine.thread_view(&thread.id).unwrap();
+    let sent = of_kind(&view.items, ItemKind::UserMessage)[0].id.clone();
+
+    let theirs = fx.engine.add_project(api).unwrap();
+    let other = fx
+        .engine
+        .create_thread(&theirs.id, "In api", Isolation::ProjectRoot)
+        .unwrap();
+    let refused = fx.engine.rewind_thread(&thread.id, &sent, true);
+    let refused = refused.unwrap_err().to_string();
+    assert!(refused.contains("another chat"), "{refused}");
+    fx.engine.delete_thread(&other.id, false).unwrap();
+
+    // Unlinked since, so its worktree is not looked at.
+    let docs = docs.to_string_lossy();
+    fx.engine.unlink_repo(&fx.project.id, &docs).unwrap();
+    let rewind = fx.engine.rewind_thread(&thread.id, &sent, true).unwrap();
+    assert_eq!(rewind.left_alone, ["docs", "web"]);
+    let read = |dir: &std::path::Path| std::fs::read_to_string(dir.join("a.txt")).unwrap();
+    assert_eq!(
+        (read(api).as_str(), read(&web).as_str()),
+        ("before", "mine")
+    );
+}
+
 #[test]
 fn files_are_only_reverted_in_a_worktree_no_other_chat_uses() {
     let fx = Fixture::new();

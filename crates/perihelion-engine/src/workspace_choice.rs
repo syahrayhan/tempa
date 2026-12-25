@@ -96,13 +96,25 @@ impl Engine {
         // Asked before anything is made: a chat must not land in the checkout
         // because this failed.
         let waits = isolation == Isolation::Worktree && self.can_have_worktree(&project)?;
-        let thread = self.create_thread_from(project_id, title, Isolation::ProjectRoot, from)?;
+        let thread = self.create_picked_thread(project_id, title, Isolation::ProjectRoot, from)?;
         if waits && let Err(error) = self.wait_for_worktree(&thread.id, &project, carry, Vec::new())
         {
             let _ = self.delete_thread(&thread.id, true);
             return Err(error);
         }
         Ok(thread)
+    }
+
+    /// A chat the user asks for, made from the chat `from`.
+    fn create_picked_thread(
+        &self,
+        project_id: &ProjectId,
+        title: &str,
+        isolation: Isolation,
+        from: Option<&ThreadId>,
+    ) -> Result<Thread> {
+        self.create_thread_inner(project_id, title, isolation, false, None, from)
+            .map(|(thread, _)| thread)
     }
 
     /// Notes that `thread_id` gets a new worktree at its first message.
@@ -137,9 +149,9 @@ impl Engine {
             None => None,
         };
         let Some(mut pending) = picked else {
-            return self.create_thread_from(project_id, title, Isolation::Worktree, from);
+            return self.create_picked_thread(project_id, title, Isolation::Worktree, from);
         };
-        let thread = self.create_thread_from(project_id, title, Isolation::ProjectRoot, from)?;
+        let thread = self.create_picked_thread(project_id, title, Isolation::ProjectRoot, from)?;
         // What the chat they come from has to be told is not this one's.
         (pending.making, pending.kept) = (None, Vec::new());
         let made = self
@@ -472,10 +484,12 @@ impl Engine {
         let earlier = making.run != *RUN;
         let branch = &making.branch;
         let mut kept = Vec::new();
+        // A layout's command ran in these: it may have left work at any time.
+        let laid = crate::layout::layout_root(&making.dir);
         for (root, dir) in &making.folders {
             let root_path = Path::new(root);
             let cleared = perihelion_git::Repo::discover(root).and_then(|repo| {
-                if earlier && holds_work(root_path, dir, branch) {
+                if (earlier || laid.is_some()) && holds_work(root_path, dir, branch) {
                     return Ok(false);
                 }
                 repo.discard_worktree(dir, Some(branch))?;
@@ -498,6 +512,10 @@ impl Engine {
             } else if perihelion_git::branch_exists(root_path, branch).unwrap_or(true) {
                 kept.push(format!("the branch {branch} of {root}"));
             }
+        }
+        if let Some(laid) = laid {
+            // Only when empty.
+            let _ = std::fs::remove_dir(laid);
         }
         if !kept.is_empty() {
             log::info!("kept after an interrupted attempt: {}", kept.join(", "));
@@ -540,7 +558,8 @@ impl Engine {
             } else {
                 format!("-{n}")
             };
-            let dir = dir.with_file_name(format!("{leaf}{tail}"));
+            let flat = dir.with_file_name(format!("{leaf}{tail}"));
+            let dir = self.laid_out_dir(project, flat.clone());
             let branch = format!("{branch}{tail}");
             let mut folders = vec![(project.root_path.clone(), dir.clone())];
             folders.extend(linked.iter().map(|repo| {
@@ -548,7 +567,8 @@ impl Engine {
                 (repo.root_path.clone(), beside)
             }));
             let taken = folders.iter().any(|(root, dir)| {
-                dir.symlink_metadata().is_ok()
+                flat.symlink_metadata().is_ok()
+                    || dir.symlink_metadata().is_ok()
                     || listed.contains(&real(dir))
                     || perihelion_git::branch_exists(Path::new(root), &branch).unwrap_or(false)
             });
@@ -689,8 +709,9 @@ impl Engine {
 /// Whether what an attempt of an earlier run left holds anything that would
 /// be missed. Unknown counts as work.
 fn holds_work(root: &Path, dir: &Path, branch: &str) -> bool {
-    let folder = dir.symlink_metadata().is_ok()
-        && !perihelion_git::holds_only_checkout(dir).is_ok_and(|yes| yes);
+    let folder = dir.is_symlink()
+        || (dir.symlink_metadata().is_ok()
+            && !perihelion_git::holds_only_checkout(dir).is_ok_and(|yes| yes));
     let commits = perihelion_git::branch_exists(root, branch).unwrap_or(true)
         && perihelion_git::only_on_branch(root, branch).map_or(true, |count| count > 0);
     folder || commits

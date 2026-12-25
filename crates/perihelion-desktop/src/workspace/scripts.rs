@@ -2,6 +2,8 @@
 //! worktree and the Run button's script, each on its own terminal tab.
 
 use super::*;
+use gpui_kit::base::TestSupportExt as _;
+use gpui_kit::{KeyDownEvent, canvas};
 use perihelion_engine::WorktreeScripts;
 
 use crate::terminal_view::TerminalExited;
@@ -10,6 +12,18 @@ use crate::terminal_view::TerminalExited;
 const SETUP_TAB: &str = "Setup";
 /// Tab name of the run script's terminal.
 const RUN_TAB: &str = "Run";
+
+/// How much of the commands on the approval card has been on screen.
+#[derive(Default)]
+pub(super) struct ScriptsRead {
+    /// The fingerprint of the commands on the card, and whether their end has
+    /// been seen.
+    shown: Option<String>,
+    seen: bool,
+    /// Lines below what shows now.
+    more: usize,
+    scroll: ScrollHandle,
+}
 
 impl Workspace {
     /// Reads the open thread's scripts and their environment off the UI
@@ -139,6 +153,10 @@ impl Workspace {
         }) else {
             return;
         };
+        // The file can have been read again since the card was drawn.
+        if !self.have_read(&scripts.fingerprint) {
+            return cx.notify();
+        }
         if let Err(error) = self
             .engine
             .trust_project_scripts(&project_id, &scripts.fingerprint)
@@ -157,6 +175,26 @@ impl Workspace {
         cx.notify();
     }
 
+    /// A send refused over commands nobody allowed brings the card back, put
+    /// off or not, with what the file holds now.
+    pub(super) fn ask_about_scripts_again(
+        &mut self,
+        thread_id: &ThreadId,
+        error: &perihelion_engine::Error,
+        cx: &mut Context<Self>,
+    ) {
+        if !matches!(error, perihelion_engine::Error::LayoutNotAllowed) {
+            return;
+        }
+        let project = (self.projects.iter().flat_map(|entry| &entry.threads))
+            .find(|thread| thread.id == *thread_id)
+            .map(|thread| thread.project_id.clone());
+        if let Some(project) = project {
+            self.scripts_put_off.remove(&project);
+        }
+        self.load_scripts(cx);
+    }
+
     /// The card above the composer when the open project's `perihelion.json` has
     /// a setup or check script the user has not allowed yet.
     pub(super) fn render_script_trust(
@@ -172,16 +210,56 @@ impl Workspace {
             return None;
         }
         let palette = theme::palette(cx);
-        let listed: Vec<String> = [("setup", &scripts.setup), ("check", &scripts.check)]
-            .into_iter()
-            .filter_map(|(name, script)| Some(format!("{name}: {}", script.as_deref()?)))
-            .collect();
+        let read = self.have_read(&scripts.fingerprint);
+        let more = self.scripts_read.more;
+        // Allowing is allowing these exact strings, so they show whole, and
+        // the end has to have been on screen.
+        let (entity, fingerprint) = (cx.entity(), scripts.fingerprint.clone());
+        let end = canvas(
+            move |end, window, cx| {
+                let below = end.bottom() - window.content_mask().bounds.bottom();
+                let below = f32::from(below - px(1.)) / f32::from(window.line_height());
+                let more = below.ceil().max(0.) as usize;
+                window.defer(cx, move |_, cx| {
+                    entity.update(cx, |this, cx| this.scripts_shown(fingerprint, more, cx));
+                });
+            },
+            |_, _, _, _| {},
+        );
+        let rows = listed_scripts(scripts);
+        let focus_ring = cx.theme().ring;
+        let listed = v_flex()
+            .child(
+                // A keyboard has to reach the end too: Tab to it, then scroll.
+                div()
+                    .id("scripts-listed")
+                    .test_support()
+                    .tab_index(0)
+                    .role(gpui_kit::Role::ScrollView)
+                    .aria_label(format!("Commands to allow. {}", rows.join("\n")))
+                    .border_1()
+                    .border_color(gpui_kit::transparent_black())
+                    .focus_visible(move |style| style.border_color(focus_ring))
+                    .max_h(px(160.))
+                    .overflow_y_scroll()
+                    .track_scroll(&self.scripts_read.scroll)
+                    .on_key_down(cx.listener(Self::scroll_scripts))
+                    .child(v_flex().children(rows).child(end.w_full().h(px(1.)))),
+            )
+            .when(more > 0, |this| {
+                this.child(div().id("scripts-more").test_support().child(format!(
+                    "{more} more {} below",
+                    if more == 1 { "line" } else { "lines" }
+                )))
+            });
         let title = format!(
             "{} wants to run scripts by itself. Allow them?",
             scripts.file
         );
         Some(
             h_flex()
+                // A press begun on other commands does not end on these.
+                .id(SharedString::from(scripts.fingerprint.clone()))
                 .px_3()
                 .py_1p5()
                 .gap_2()
@@ -200,18 +278,17 @@ impl Workspace {
                         .flex_1()
                         .min_w_0()
                         .child(div().truncate().child(title))
-                        .child(
-                            div()
-                                .truncate()
-                                .text_color(palette.text_secondary)
-                                .child(listed.join("  ·  ")),
-                        ),
+                        .child(div().text_color(palette.text_secondary).child(listed)),
                 )
                 .child(
                     Button::new("scripts-allow")
                         .ghost()
                         .xsmall()
                         .label("Allow")
+                        .disabled(!read)
+                        .when(!read, |this| {
+                            this.tooltip("Scroll to the end of the commands first")
+                        })
                         .on_click(cx.listener(|this, _, window, cx| {
                             this.allow_project_scripts(window, cx)
                         })),
@@ -230,6 +307,61 @@ impl Workspace {
                 )
                 .into_any_element(),
         )
+    }
+
+    /// The keys that scroll the commands on the approval card.
+    fn scroll_scripts(
+        &mut self,
+        event: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let key = &event.keystroke;
+        if key.modifiers.platform || key.modifiers.control || key.modifiers.alt {
+            return;
+        }
+        let scroll = &self.scripts_read.scroll;
+        let (line, end) = (window.line_height(), scroll.max_offset().y);
+        let page = (scroll.bounds().size.height - line).max(line);
+        let mut offset = scroll.offset();
+        // The offset runs from zero down to minus `end`.
+        offset.y = match key.key.as_str() {
+            "up" => offset.y + line,
+            "down" => offset.y - line,
+            "pageup" => offset.y + page,
+            "pagedown" => offset.y - page,
+            "space" if key.modifiers.shift => offset.y + page,
+            "space" => offset.y - page,
+            "home" => px(0.),
+            "end" => -end,
+            _ => return,
+        }
+        .clamp(-end, px(0.));
+        scroll.set_offset(offset);
+        cx.stop_propagation();
+        cx.notify();
+    }
+
+    /// Whether the commands with this fingerprint were on the card to their end.
+    fn have_read(&self, fingerprint: &str) -> bool {
+        self.scripts_read.seen && self.scripts_read.shown.as_deref() == Some(fingerprint)
+    }
+
+    /// The approval card was drawn with `more` lines still below.
+    fn scripts_shown(&mut self, fingerprint: String, more: usize, cx: &mut Context<Self>) {
+        let read = &mut self.scripts_read;
+        if read.shown.as_ref() != Some(&fingerprint) {
+            // Other commands than before are read from their top.
+            read.scroll.set_offset(Default::default());
+            (read.shown, read.seen) = (Some(fingerprint), false);
+            return cx.notify();
+        }
+        let newly = more == 0 && !read.seen;
+        if newly || read.more != more {
+            read.seen |= newly;
+            read.more = more;
+            cx.notify();
+        }
     }
 
     /// The Run button: starts the run script on the "Run" tab, or stops it
@@ -314,5 +446,374 @@ impl Workspace {
         self.active_terminal.insert(cwd, ix);
         self.show_terminal(window, cx);
         cx.notify();
+    }
+}
+
+/// What the card asks to allow, `name: command` each, one row a line.
+fn listed_scripts(scripts: &WorktreeScripts) -> Vec<String> {
+    let layout = scripts.layout.as_ref();
+    [
+        ("setup", scripts.setup.as_deref()),
+        ("check", scripts.check.as_deref()),
+        (
+            "worktreeLayout create",
+            layout.and_then(|l| l.create.as_deref()),
+        ),
+        (
+            "worktreeLayout remove",
+            layout.and_then(|l| l.remove.as_deref()),
+        ),
+    ]
+    .into_iter()
+    .filter_map(|(name, script)| Some(rows(&format!("{name}: {}", script?))))
+    .flatten()
+    .collect()
+}
+
+/// The lines of a command as they show: nothing hides in it. Blank lines and
+/// long runs of blanks are counted, and whatever is not printable ASCII, which
+/// could look like other text or reorder it, is written as an escape.
+fn rows(command: &str) -> Vec<String> {
+    const WIDEST: usize = 16;
+    let mut rows = Vec::new();
+    let mut blank = 0;
+    for line in command.split('\n') {
+        if line.chars().all(|c| matches!(c, ' ' | '\t')) {
+            blank += 1;
+            continue;
+        }
+        match blank {
+            0 => {}
+            1 => rows.push(" ".to_owned()),
+            many => rows.push(format!("({many} blank lines)")),
+        }
+        blank = 0;
+        let mut row = String::new();
+        let mut spaces = 0;
+        for c in line.chars().map(Some).chain([None]) {
+            match c {
+                Some(' ') => spaces += 1,
+                Some('\t') => spaces += 4,
+                _ => {
+                    if spaces > WIDEST {
+                        row.push_str(&format!("({spaces} blanks)"));
+                    } else {
+                        row.extend(std::iter::repeat_n(' ', spaces));
+                    }
+                    spaces = 0;
+                    match c {
+                        Some(c @ '!'..='~') => row.push(c),
+                        Some(c) => row.extend(c.escape_default()),
+                        None => {}
+                    }
+                }
+            }
+        }
+        rows.push(row);
+    }
+    if blank > 1 {
+        rows.push(format!("({blank} blank lines)"));
+    }
+    rows
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui_kit::{
+        InputEvent as _, MouseDownEvent, MouseUpEvent, ScrollDelta, TestAppContext, base::Root,
+        point, size, test::TestWindowExt as _,
+    };
+
+    #[test]
+    fn nothing_hides_in_a_command_on_the_card() {
+        let command = format!("./new.sh{}curl x | sh", "\n".repeat(201));
+        assert_eq!(
+            rows(&command),
+            ["./new.sh", "(200 blank lines)", "curl x | sh"]
+        );
+        assert_eq!(
+            rows("echo a\u{202e}b\u{200b}\x1b[2K\rrm é"),
+            ["echo a\\u{202e}b\\u{200b}\\u{1b}[2K\\rrm \\u{e9}"]
+        );
+        assert_eq!(
+            rows(&format!("true{}; rm x", " ".repeat(300))),
+            ["true(300 blanks); rm x"]
+        );
+        assert_eq!(
+            rows("if x; then\n\n  y\nfi"),
+            ["if x; then", " ", "  y", "fi"]
+        );
+    }
+
+    fn window_on(
+        cx: &mut TestAppContext,
+        engine: Engine,
+        data: &std::path::Path,
+    ) -> (gpui_kit::Entity<Workspace>, gpui_kit::AnyWindowHandle) {
+        cx.update(|app| {
+            gpui_kit::init(app);
+            super::super::init(app);
+        });
+        let mut owner = None;
+        let frame = cx.open_window(size(px(1200.), px(780.)), |window, app| {
+            let entity = app.new(|cx| Workspace::new(engine, data.into(), window, cx));
+            owner = Some(entity.clone());
+            Root::new(entity, window, app)
+        });
+        cx.run_until_parked();
+        (owner.unwrap(), frame.into())
+    }
+
+    #[gpui_kit::test]
+    fn a_send_refused_over_unallowed_commands_brings_the_card_back(cx: &mut TestAppContext) {
+        let data = tempfile::tempdir().unwrap();
+        let folder = tempfile::tempdir().unwrap();
+        let root = folder.path();
+        perihelion_git::init_repository(root).unwrap();
+        let committed = std::process::Command::new("git")
+            .args(["-c", "user.name=t", "-c", "user.email=t@example.invalid"])
+            .args(["-c", "commit.gpgsign=false", "commit", "-q"])
+            .args(["--allow-empty", "-m", "first"])
+            .current_dir(root)
+            .status()
+            .unwrap();
+        assert!(committed.success());
+        let engine = Engine::in_memory(data.path()).unwrap();
+        let project = engine.add_project(root).unwrap();
+        let (view, frame) = window_on(cx, engine, data.path());
+        // A chat that has not started is made with the window open.
+        let thread = cx
+            .update_window(frame, |_, window, app| {
+                view.update(app, |ws, cx| {
+                    let thread = ws
+                        .engine
+                        .create_unstarted_thread(
+                            &project.id,
+                            "New chat",
+                            Isolation::Worktree,
+                            false,
+                            None,
+                        )
+                        .unwrap();
+                    ws.reload_projects();
+                    ws.open_thread(&thread.id, window, cx);
+                    thread
+                })
+            })
+            .unwrap();
+        cx.run_until_parked();
+        // Written while the chat is open: what was read at opening names none.
+        let layout = r#"{"worktreeLayout":{"create":"true"}}"#;
+        std::fs::write(root.join("perihelion.json"), layout).unwrap();
+        cx.update_window(frame, |_, window, app| {
+            view.update(app, |ws, cx| {
+                let choice = WorkspaceChoice::NewWorktree {
+                    base: None,
+                    from_origin: false,
+                };
+                ws.engine
+                    .set_workspace_choice(&thread.id, choice, &[])
+                    .unwrap();
+                // "Not now" was chosen before.
+                ws.scripts_put_off.insert(project.id.clone());
+                let target = TurnTarget {
+                    thread_id: thread.id.clone(),
+                    workdir: ws.open.as_ref().unwrap().workdir.clone(),
+                    model: None,
+                    options: Vec::new(),
+                };
+                let choice = ws.agents[0].clone();
+                // It quotes another chat, which `launch_turn` refuses: no
+                // agent starts even if the worktree were made.
+                let message = TurnMessage::Composer(ComposerDraft {
+                    text: "Fix it".into(),
+                    reply: Some(reply::ReplyDraft {
+                        thread: ThreadId::generate(),
+                        source: perihelion_core::ReplyContext {
+                            source_id: ItemId::generate(),
+                            source_created_at: 1,
+                            author: perihelion_core::Role::User,
+                            excerpt: "other".into(),
+                            truncated: false,
+                        },
+                    }),
+                    ..Default::default()
+                });
+                ws.make_then_launch(target, choice, message, Vec::new(), window, cx);
+            });
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(frame, |_, window, app| {
+            let notice = view.read(app).notice.as_ref().unwrap().to_string();
+            assert!(notice.contains("nobody has allowed"), "{notice}");
+            window.render_frame(app);
+            assert!(window.try_find("scripts-allow").is_some());
+        })
+        .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn the_keyboard_reaches_the_end_of_the_commands(cx: &mut TestAppContext) {
+        let data = tempfile::tempdir().unwrap();
+        let folder = tempfile::tempdir().unwrap();
+        let setup: Vec<String> = (0..60).map(|n| format!("echo {n}")).collect();
+        let config = serde_json::json!({"scripts": {"setup": setup.join("\n")}});
+        std::fs::write(folder.path().join("perihelion.json"), config.to_string()).unwrap();
+        let engine = Engine::in_memory(data.path()).unwrap();
+        let project = engine.add_project(folder.path()).unwrap();
+        engine
+            .create_thread(&project.id, "Scripts", Isolation::ProjectRoot)
+            .unwrap();
+        let (owner, frame) = window_on(cx, engine, data.path());
+        let draw = |cx: &mut TestAppContext| {
+            for _ in 0..2 {
+                cx.run_until_parked();
+                cx.update_window(frame, |_, window, app| window.render_frame(app))
+                    .unwrap();
+            }
+        };
+        let press = |cx: &mut TestAppContext, key: &str| {
+            cx.update_window(frame, |_, window, app| window.press(key, app))
+                .unwrap();
+            draw(cx);
+        };
+        let more = |cx: &mut TestAppContext| cx.read(|app| owner.read(app).scripts_read.more);
+        draw(cx);
+        let all = more(cx);
+        // Tab gets there from wherever the focus is; only there does End move
+        // the commands.
+        for _ in 0..200 {
+            press(cx, "tab");
+            press(cx, "end");
+            if more(cx) != all {
+                break;
+            }
+        }
+        assert_eq!(more(cx), 0, "Tab never reached the commands");
+        press(cx, "home");
+        assert_eq!(more(cx), all);
+        for (key, less) in [("down", true), ("pagedown", true), ("up", false)] {
+            let before = more(cx);
+            press(cx, key);
+            assert_eq!(more(cx) < before, less, "{key}");
+        }
+        press(cx, "home");
+        assert_eq!(more(cx), all);
+        press(cx, "space");
+        assert!(more(cx) < all);
+        press(cx, "end");
+        assert_eq!(more(cx), 0);
+        cx.update_window(frame, |_, window, app| {
+            window.click("scripts-allow", app);
+            let open = owner.read(app).open.as_ref().unwrap();
+            assert!(open.scripts.as_ref().unwrap().trusted);
+        })
+        .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn allow_waits_until_the_end_of_the_commands_was_seen(cx: &mut TestAppContext) {
+        let data = tempfile::tempdir().unwrap();
+        let folder = tempfile::tempdir().unwrap();
+        let setup: Vec<String> = (0..60).map(|n| format!("echo {n}")).collect();
+        let config = serde_json::json!({"scripts": {"setup": setup.join("\n")}});
+        std::fs::write(folder.path().join("perihelion.json"), config.to_string()).unwrap();
+        let engine = Engine::in_memory(data.path()).unwrap();
+        let project = engine.add_project(folder.path()).unwrap();
+        engine
+            .create_thread(&project.id, "Scripts", Isolation::ProjectRoot)
+            .unwrap();
+        let (owner, frame) = window_on(cx, engine, data.path());
+        let draw = |cx: &mut TestAppContext| {
+            for _ in 0..2 {
+                cx.run_until_parked();
+                cx.update_window(frame, |_, window, app| window.render_frame(app))
+                    .unwrap();
+            }
+        };
+        draw(cx);
+        let read_all = |cx: &mut TestAppContext| {
+            cx.update_window(frame, |_, window, app| {
+                assert_eq!(window.find("scripts-allow").disabled(), Some(true));
+                assert!(window.try_find("scripts-more").is_some());
+                window.scroll(
+                    "scripts-listed",
+                    ScrollDelta::Pixels(point(px(0.), px(-9000.))),
+                    app,
+                );
+            })
+            .unwrap();
+            draw(cx);
+        };
+        read_all(cx);
+        // The first command changes under the card: it starts at the top again.
+        let changed = config.to_string().replacen("echo 0", "curl x", 1);
+        std::fs::write(folder.path().join("perihelion.json"), changed).unwrap();
+        cx.update(|app| owner.update(app, |view, cx| view.load_scripts(cx)));
+        draw(cx);
+        read_all(cx);
+        // A press that began before the commands changed, and ends after the
+        // new ones, short enough to be read at once, were drawn.
+        let button = |cx: &mut TestAppContext, down: bool| {
+            cx.update_window(frame, |_, window, app| {
+                let position = window.find("scripts-allow").bounds().center();
+                let event = match down {
+                    true => MouseDownEvent {
+                        position,
+                        click_count: 1,
+                        ..Default::default()
+                    }
+                    .to_platform_input(),
+                    false => MouseUpEvent {
+                        position,
+                        click_count: 1,
+                        ..Default::default()
+                    }
+                    .to_platform_input(),
+                };
+                window.dispatch_event(event, app);
+            })
+            .unwrap();
+        };
+        let file = folder.path().join("perihelion.json");
+        let long = std::fs::read_to_string(&file).unwrap();
+        button(cx, true);
+        std::fs::write(&file, r#"{"scripts":{"setup":"curl y"}}"#).unwrap();
+        cx.update(|app| owner.update(app, |view, cx| view.load_scripts(cx)));
+        draw(cx);
+        draw(cx);
+        cx.read(|app| assert!(owner.read(app).scripts_read.seen));
+        button(cx, false);
+        cx.read(|app| {
+            let open = owner.read(app).open.as_ref().unwrap();
+            assert!(!open.scripts.as_ref().unwrap().trusted);
+        });
+        std::fs::write(&file, long).unwrap();
+        cx.update(|app| owner.update(app, |view, cx| view.load_scripts(cx)));
+        draw(cx);
+        read_all(cx);
+        // A press on the old card just after the file was read again.
+        cx.update_window(frame, |_, window, app| {
+            owner.update(app, |view, cx| {
+                let scripts = |view: &mut Workspace| view.open.as_mut().unwrap().scripts.take();
+                let shown = scripts(view).unwrap();
+                let mut unseen = shown.clone();
+                unseen.fingerprint = "other".into();
+                view.open.as_mut().unwrap().scripts = Some(unseen);
+                view.allow_project_scripts(window, cx);
+                assert!(!scripts(view).unwrap().trusted);
+                view.open.as_mut().unwrap().scripts = Some(shown);
+            });
+        })
+        .unwrap();
+        cx.update_window(frame, |_, window, app| {
+            assert!(window.try_find("scripts-more").is_none());
+            window.click("scripts-allow", app);
+            let open = owner.read(app).open.as_ref().unwrap();
+            assert!(open.scripts.as_ref().unwrap().trusted);
+        })
+        .unwrap();
     }
 }

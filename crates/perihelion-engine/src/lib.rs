@@ -42,6 +42,7 @@ mod check;
 mod ci_fix;
 mod cleanup;
 mod cli_path;
+mod code_workspace;
 mod compare;
 mod composer_text;
 mod conflicts;
@@ -63,6 +64,7 @@ mod import;
 mod interrupted;
 mod keep_awake;
 mod kept_files;
+mod layout;
 pub use kept_files::remove_recording;
 mod licenses;
 mod limits;
@@ -195,6 +197,7 @@ pub use cleanup::{
     CleanupScope, FolderUse, KeepWhen, LocalCommits, PrOf, ProjectCleanup, RemovalClaim,
 };
 pub use cli_path::CliPath;
+pub use code_workspace::{WorkspaceFolder, WorkspaceImport};
 pub use compare::{
     CandidateStatus, CompareCandidate, Comparison, ComparisonPick, MAX_COMPARE_AGENTS,
     MIN_COMPARE_AGENTS,
@@ -227,6 +230,7 @@ pub use html_render::{
 pub use import::{ImportableSession, LIST_TIMEOUT};
 pub use interrupted::{InterruptedTurn, continue_prompt};
 pub use keep_awake::KeepAwake;
+pub use layout::WorktreeLayout;
 pub use licenses::{Notice, Notices, open_source_notices};
 pub use limits::{LimitHit, limit_hit, resume_at};
 pub use linked::LinkedItem;

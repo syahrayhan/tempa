@@ -69,6 +69,18 @@ impl Workspace {
         cx.notify();
     }
 
+    /// What leads a notice about a git step in the chat's own checkout: the
+    /// project's name when the chat has other repositories too, else nothing.
+    /// Read before the step starts: another chat may be open when it ends.
+    pub(super) fn main_repository_prefix(&self) -> String {
+        match self.review_repositories().first() {
+            Some((name, path)) if self.open.as_ref().is_some_and(|open| open.workdir == *path) => {
+                format!("{name}: ")
+            }
+            _ => String::new(),
+        }
+    }
+
     /// The repositories the review panel can switch between for the open
     /// chat: its own checkout first, then the linked ones.
     pub(super) fn review_repositories(&self) -> Vec<(SharedString, PathBuf)> {
@@ -85,12 +97,107 @@ impl Workspace {
             .find(|entry| entry.project.id == open.thread.project_id)
             .map(|entry| entry.project.name.clone())
             .unwrap_or_else(|| "This project".to_owned());
-        std::iter::once((SharedString::from(main), open.workdir.clone()))
+        // A plain project folder is not a repository to review.
+        let own = open
+            .workdir
+            .ancestors()
+            .any(|dir| dir.join(".git").exists());
+        own.then(|| (SharedString::from(main), open.workdir.clone()))
+            .into_iter()
             .chain(
                 repos
                     .into_iter()
                     .map(|repo| (SharedString::from(repo.name), repo.path)),
             )
             .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui_kit::{TestAppContext, base::Root, px, size};
+    use std::process::Command;
+
+    fn git(dir: &std::path::Path, args: &[&str]) {
+        let out = Command::new("git")
+            .args(["-c", "user.name=t", "-c", "user.email=t@example.invalid"])
+            .args(["-c", "commit.gpgsign=false"])
+            .args(args)
+            .current_dir(dir)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "git {args:?}: {out:?}");
+    }
+
+    #[gpui_kit::test]
+    fn a_git_result_names_the_repository_it_started_in(cx: &mut TestAppContext) {
+        let data = tempfile::tempdir().unwrap();
+        let tmp = tempfile::tempdir().unwrap();
+        let [app_dir, api_dir, other_dir, remote] = ["app", "api", "other", "remote"].map(|name| {
+            let dir = tmp.path().join(name);
+            std::fs::create_dir_all(&dir).unwrap();
+            let bare = if name == "remote" {
+                "--bare"
+            } else {
+                "--quiet"
+            };
+            git(&dir, &["init", bare, "-b", "main"]);
+            if name != "remote" {
+                git(&dir, &["commit", "-q", "--allow-empty", "-m", "first"]);
+            }
+            dir.canonicalize().unwrap()
+        });
+        // Publishing from `main` is refused.
+        git(&app_dir, &["checkout", "-q", "-b", "work"]);
+        let engine = Engine::in_memory(data.path()).unwrap();
+        let project = engine.add_project(&app_dir).unwrap();
+        engine.link_repo(&project.id, &api_dir).unwrap();
+        let other = engine.add_project(&other_dir).unwrap();
+        let chat = |project: &ProjectId| {
+            engine
+                .create_thread(project, "t", Isolation::ProjectRoot)
+                .unwrap()
+                .id
+        };
+        let (here, elsewhere) = (chat(&project.id), chat(&other.id));
+        cx.update(|app| {
+            gpui_kit::init(app);
+            super::super::init(app);
+        });
+        let mut owner = None;
+        let frame = cx.open_window(size(px(1200.), px(780.)), |window, app| {
+            let entity = app.new(|cx| Workspace::new(engine, data.path().into(), window, cx));
+            owner = Some(entity.clone());
+            Root::new(entity, window, app)
+        });
+        let view = owner.unwrap();
+        cx.run_until_parked();
+        // Starts a step in `here` and leaves for the other chat before it ends.
+        let mut told = |step: &dyn Fn(&mut Workspace, &mut Context<Workspace>)| {
+            cx.update_window(frame.into(), |_, window, app| {
+                view.update(app, |ws, cx| {
+                    ws.open_thread(&here, window, cx);
+                    step(ws, cx);
+                    ws.open_thread(&elsewhere, window, cx);
+                });
+            })
+            .unwrap();
+            cx.run_until_parked();
+            cx.read(|app| view.read(app).notice.as_ref().unwrap().to_string())
+        };
+        // No remote yet.
+        let failed = told(&|ws, cx| ws.push_branch(cx));
+        assert!(failed.starts_with("app: Couldn't push"), "{failed}");
+        let failed = told(&|ws, cx| ws.publish("work".into(), false, false, cx));
+        assert!(failed.starts_with("app: Couldn't finish"), "{failed}");
+        git(
+            &app_dir,
+            &["remote", "add", "origin", remote.to_str().unwrap()],
+        );
+        let pushed = told(&|ws, cx| ws.publish("work".into(), false, false, cx));
+        assert_eq!(pushed, "app: Pushed.");
+        let pushed = told(&|ws, cx| ws.push_branch(cx));
+        assert!(pushed.starts_with("app: Pushed."), "{pushed}");
     }
 }

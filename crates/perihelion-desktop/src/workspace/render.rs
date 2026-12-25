@@ -802,11 +802,13 @@ impl Workspace {
         let row = |el: AnyElement| lane(column(el));
         let mut rows: Vec<AnyElement> = Vec::new();
         if preparing && open.running.is_none() {
-            let label = self
-                .agents
-                .get(self.agent_ix)
-                .map(|a| format!("Starting {}…", a.label))
-                .unwrap_or_else(|| "Starting agent…".to_owned());
+            let label = match self.agents.get(self.agent_ix) {
+                _ if self.rewinding.contains(&open.thread.id) => {
+                    "Putting the files back…".to_owned()
+                }
+                Some(agent) => format!("Starting {}…", agent.label),
+                None => "Starting agent…".to_owned(),
+            };
             rows.push(row(transcript_actions::pending_status(label, cx)).into_any_element());
         }
         // While a step or the reply is on its way, that row says it all.

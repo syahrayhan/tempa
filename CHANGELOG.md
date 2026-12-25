@@ -8,6 +8,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- A project lists every repository in its folder, up to 128.
+- Add the folders of a `.code-workspace` file, after seeing each path.
+- `worktreeLayout` in `perihelion.json` makes and removes worktrees with your own commands, after you allow them. `remove` also takes what `create` left beside the checkouts, and names anything else that keeps the folder.
 - Settings → Chat → Tool calls in chat: Show all, Hide successful, Hide all or Zen. Find in thread, or a jump to a message, shows what is hidden.
 - Settings → Chat: screen reader announcements (Status only, Status and messages, Everything) and Screen reader window title.
 - Settings → Chat → Open threads at your last message.
@@ -172,6 +175,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `/side`, "Ask in side chat" for text selected in a reply, "Add to chat" on a side chat answer, and "Fork from this response".
 
 ### Changed
+- Project scripts you allowed before are asked about once more: an approval now holds their whole text.
+- Git results and dialogs name the repository in a multi-repo project.
+- Putting the files back runs in the background, covers every repository this chat has its own worktree of, and names the others.
+- The card that allows project scripts shows each command in full, hidden characters included, and scrolls from the keyboard.
 - Edit from here is one dialog: "Revert and keep changes" or "Revert files too" (only in a worktree that no other chat of any project uses). "Rewind chat and files" is gone.
 - The window title is now "project / chat".
 - Send and Steer wait for a dictation to finish, and send its words along.

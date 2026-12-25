@@ -86,7 +86,8 @@ impl Engine {
         self.create_thread_inner(project_id, title, Isolation::Worktree, true, None, from)
     }
 
-    /// Like [`Engine::create_thread`], for a chat made from the chat `from`.
+    /// Like [`Engine::create_thread`], for a chat an agent asks for from the
+    /// chat `from`.
     pub(crate) fn create_thread_from(
         &self,
         project_id: &ProjectId,
@@ -94,6 +95,9 @@ impl Engine {
         isolation: Isolation,
         from: Option<&ThreadId>,
     ) -> Result<Thread> {
+        if isolation == Isolation::Worktree {
+            self.refuse_agent_layout(project_id, from)?;
+        }
         self.create_thread_inner(project_id, title, isolation, false, None, from)
             .map(|(thread, _)| thread)
     }
@@ -106,6 +110,9 @@ impl Engine {
         title: &str,
         isolation: Isolation,
     ) -> Result<Thread> {
+        if isolation == Isolation::Worktree {
+            self.refuse_agent_layout(&parent.project_id, Some(&parent.id))?;
+        }
         self.create_thread_inner(
             &parent.project_id,
             title,
@@ -117,7 +124,7 @@ impl Engine {
         .map(|(thread, _)| thread)
     }
 
-    fn create_thread_inner(
+    pub(crate) fn create_thread_inner(
         &self,
         project_id: &ProjectId,
         title: &str,
@@ -197,6 +204,7 @@ impl Engine {
         let root = Path::new(&project.root_path);
         let repo = perihelion_git::Repo::discover(root)?;
         let (dir, branch) = self.worktree_place(project, id, title)?;
+        let dir = self.laid_out_dir(project, dir);
         // Carried changes are relative to the checkout's HEAD, so the
         // worktree starts there rather than from the remote branch.
         let base = if carry {
@@ -239,23 +247,35 @@ impl Engine {
         carry: bool,
     ) -> Result<(PathBuf, usize)> {
         let root = Path::new(&project.root_path);
-        let worktree = self.make_worktree(repo, dir, branch, base)?;
+        // With a layout, the project's command makes every checkout.
+        let laid =
+            crate::layout::layout_root(dir).is_some() && self.project_layout(project).is_some();
+        let path = if laid {
+            self.leave_out_many_repos(project, id)?;
+            self.lay_out(project, id, (dir, branch), base)?;
+            // Git names it without links in its path.
+            dir.canonicalize().unwrap_or_else(|_| dir.to_path_buf())
+        } else {
+            self.make_worktree(repo, dir, branch, base)?.path
+        };
         let carried = if carry {
-            match perihelion_git::carry_changes(root, &worktree.path) {
+            match perihelion_git::carry_changes(root, &path) {
                 Ok(carried) => carried.files(),
                 Err(error) => {
-                    remove_worktree_quietly(project, &worktree.path);
+                    remove_worktree_quietly(project, &path);
                     return Err(error.into());
                 }
             }
         } else {
             0
         };
-        self.prepare_new_worktree(root, &worktree.path);
-        self.leave_out_many_repos(project, id)?;
-        self.create_linked_worktrees(project, id, &worktree.path, branch);
-        self.init_worktree_submodules(&project.id, &worktree.path);
-        Ok((worktree.path, carried))
+        self.prepare_new_worktree(root, &path);
+        if !laid {
+            self.leave_out_many_repos(project, id)?;
+            self.create_linked_worktrees(project, id, &path, branch);
+            self.init_worktree_submodules(&project.id, &path);
+        }
+        Ok((path, carried))
     }
 
     /// `origin/<default>` when `start_worktree_from_remote` is on and that
@@ -382,6 +402,7 @@ impl Engine {
         self.forget_tool_repo(thread_id)?;
         let half_made = self.forget_workspace_choice(&thread)?;
         // The chat's run checkpoints can't be rewound to any more.
+        self.forget_repo_checkpoints(&thread);
         if self.is_repo(&thread)
             && let Ok(workdir) = self.workdir(&thread)
         {
@@ -395,12 +416,23 @@ impl Engine {
             && !self.shares_worktree(&thread)?
         {
             let main = Path::new(main);
+            let mut held = None;
             if self.is_made_worktree(main)
                 && let Err(error) = self.remove_main_worktree(&thread, main)
             {
                 log::warn!("kept worktree {}: {error}", main.display());
+                if let Error::FolderHeld { root, names } = error {
+                    held = Some((root, names));
+                }
             }
-            self.remove_linked_worktrees(&thread.project_id, main);
+            match held {
+                // The whole folder stays, so that `remove` can run later.
+                Some((root, names)) => {
+                    kept.extend(names.iter().map(|name| root.join(name)));
+                    kept.push(root);
+                }
+                None => self.remove_linked_worktrees(&thread.project_id, main),
+            }
             kept.extend(self.made_thread_worktrees(&thread)?);
         }
         self.inner.store.delete_thread(thread_id)?;
@@ -457,6 +489,7 @@ impl Engine {
     /// Removes `thread`'s worktree `main`, or fails when it holds something
     /// that exists only there.
     pub(crate) fn remove_main_worktree(&self, thread: &Thread, main: &Path) -> Result<()> {
+        self.run_layout_remove(main)?;
         if !main.exists() {
             return Ok(());
         }
