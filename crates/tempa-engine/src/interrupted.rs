@@ -12,6 +12,11 @@ use crate::engine::Engine;
 use crate::error::{Error, Result};
 
 const PREFIX: &str = "interrupted_turn:";
+/// Kept apart from the turn: continuing forgets the turn but not the count.
+const RECOVERIES: &str = "turn_recoveries:";
+/// Restarts in a row that may find a chat's turn unfinished before it waits
+/// for the user instead of continuing by itself.
+const AUTO_RESUME_LIMIT: u32 = 3;
 /// Characters of the original request quoted in the continue message.
 const REQUEST_CHARS: usize = 4_000;
 
@@ -30,6 +35,12 @@ pub struct InterruptedTurn {
     pub provider: String,
     pub model: String,
     pub interrupted_at: TimestampMs,
+    /// Restarts in a row, this one included, that found the chat unfinished.
+    #[serde(default)]
+    pub recoveries: u32,
+    /// The agent was waiting on a permission decision when Tempa closed.
+    #[serde(default)]
+    pub awaiting_approval: bool,
 }
 
 /// The message that continues `turn`: the agent may have done part of the
@@ -101,6 +112,42 @@ impl Engine {
         }
         turns.sort_by_key(|turn| turn.interrupted_at);
         Ok(turns)
+    }
+
+    /// Whether `turn` may be continued at launch without the user: not after
+    /// repeated crashes, not while it held an unanswered permission question,
+    /// and not in a snoozed chat.
+    pub fn resumes_by_itself(&self, turn: &InterruptedTurn) -> bool {
+        !turn.awaiting_approval
+            && turn.recoveries <= AUTO_RESUME_LIMIT
+            && !self.settings().is_ok_and(|settings| {
+                settings
+                    .snoozed_threads
+                    .iter()
+                    .any(|id| id == turn.thread_id.as_str())
+            })
+    }
+
+    /// Adds a restart that found this chat unfinished and returns the count.
+    pub(crate) fn count_recovery(&self, thread_id: &ThreadId) -> Result<u32> {
+        let key = format!("{RECOVERIES}{thread_id}");
+        let count = self
+            .inner
+            .store
+            .get_setting(&key)?
+            .and_then(|value| value.parse::<u32>().ok())
+            .unwrap_or(0)
+            .saturating_add(1);
+        self.inner.store.set_setting(&key, &count.to_string())?;
+        Ok(count)
+    }
+
+    /// A turn ended, or the user asked for something else.
+    pub(crate) fn forget_recoveries(&self, thread_id: &ThreadId) {
+        let key = format!("{RECOVERIES}{thread_id}");
+        if let Err(error) = self.inner.store.delete_setting(&key) {
+            log::warn!("couldn't reset the recovery count of {thread_id}: {error}");
+        }
     }
 
     /// Forgets the chat's interrupted turn: the user dismissed it, or a new

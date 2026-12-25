@@ -77,7 +77,7 @@ pub(super) fn swatch(ix: usize, dark: bool) -> Hsla {
 
 /// The rounded tile that stands for a project: its chosen icon, else a
 /// monogram of its name.
-pub(super) fn project_tile(
+pub(crate) fn project_tile(
     name: &str,
     icon: Option<&ProjectIcon>,
     size: f32,
@@ -156,6 +156,32 @@ pub(crate) fn provider_mark(provider: &str, size: f32, ink: Hsla) -> AnyElement 
         .size(px(size))
         .flex_none()
         .text_color(color)
+        .into_any_element()
+}
+
+/// The colour the user gave the account of `scope`, `provider@account`.
+pub(crate) fn account_accent(settings: &AppSettings, scope: &str) -> Option<Hsla> {
+    gpui_kit::component::Colorize::parse_hex(settings.account_colors.get(scope)?).ok()
+}
+
+/// `mark` with the dot of its account's colour, ringed in `ground`.
+pub(crate) fn with_accent(mark: AnyElement, accent: Option<Hsla>, ground: Hsla) -> AnyElement {
+    let Some(accent) = accent else { return mark };
+    div()
+        .relative()
+        .flex_none()
+        .child(mark)
+        .child(
+            div()
+                .absolute()
+                .right(px(-2.))
+                .bottom(px(-2.))
+                .size(px(7.))
+                .rounded_full()
+                .bg(accent)
+                .border_1()
+                .border_color(ground),
+        )
         .into_any_element()
 }
 

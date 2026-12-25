@@ -44,7 +44,9 @@ impl SnoozeDialog {
 
 impl Render for SnoozeDialog {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let presets = tempa_engine::snooze_presets(now_ms());
+        let presets = self.owner.upgrade().map_or_else(Vec::new, |owner| {
+            tempa_engine::snooze_presets(&owner.read(cx).settings.snooze_presets, now_ms())
+        });
         v_flex()
             .gap_1()
             .children(presets.into_iter().enumerate().map(|(ix, preset)| {
@@ -57,7 +59,7 @@ impl Render for SnoozeDialog {
                         h_flex()
                             .w_full()
                             .justify_between()
-                            .child(preset.label)
+                            .child(preset.label.clone())
                             .child(
                                 div()
                                     .text_color(cx.theme().muted_foreground)
@@ -245,8 +247,8 @@ impl Workspace {
                 },
             ));
         }
-        menu.submenu("Snooze thread", window, cx, move |menu, _, _| {
-            Self::snooze_items(menu, &owner, &id)
+        menu.submenu("Snooze thread", window, cx, move |menu, _, cx| {
+            Self::snooze_items(menu, &owner, &id, cx)
         })
     }
 
@@ -255,19 +257,21 @@ impl Workspace {
         menu: PopupMenu,
         owner: &WeakEntity<Self>,
         thread_id: &ThreadId,
+        cx: &App,
     ) -> PopupMenu {
+        let presets = owner.upgrade().map_or_else(Vec::new, |owner| {
+            tempa_engine::snooze_presets(&owner.read(cx).settings.snooze_presets, now_ms())
+        });
         let snooze = |label: SharedString, until: Option<i64>| {
             let (owner, id) = (owner.clone(), thread_id.clone());
             render::context_menu::command(label).on_click(move |_, _, cx| {
                 let _ = owner.update(cx, |this, cx| this.snooze_thread(&id, until, cx));
             })
         };
-        let menu = tempa_engine::snooze_presets(now_ms())
-            .into_iter()
-            .fold(menu, |menu, preset| {
-                let label = format!("{} ({})", preset.label, preset.when);
-                menu.item(snooze(label.into(), Some(preset.until)))
-            });
+        let menu = presets.into_iter().fold(menu, |menu, preset| {
+            let label = format!("{} ({})", preset.label, preset.when);
+            menu.item(snooze(label.into(), Some(preset.until)))
+        });
         let (owner, id) = (owner.clone(), thread_id.clone());
         menu.separator()
             .item(
@@ -286,6 +290,22 @@ mod tests {
     use super::super::shortcuts::tests::window_with_chats;
     use super::*;
     use gpui_kit::{TestAppContext, test::TestWindowExt as _};
+
+    #[gpui_kit::test]
+    fn the_dialog_offers_the_saved_options(cx: &mut TestAppContext) {
+        let (owner, window, ids, _dirs) = window_with_chats(cx, &["One"]);
+        cx.update_window(window, |_, window, app| {
+            owner.update(app, |view, cx| {
+                view.settings.snooze_presets =
+                    vec![tempa_engine::SnoozePresetSetting::After { minutes: 30 }];
+                view.open_snooze_dialog(ids[0].clone(), window, cx)
+            });
+            window.render_frame(app);
+            assert!(window.try_find(("snooze-preset", 0usize)).is_some());
+            assert!(window.try_find(("snooze-preset", 1usize)).is_none());
+        })
+        .unwrap();
+    }
 
     #[gpui_kit::test]
     fn the_dialog_snoozes_and_a_due_chat_wakes_by_itself(cx: &mut TestAppContext) {

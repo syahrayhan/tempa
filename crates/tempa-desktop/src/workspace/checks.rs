@@ -138,6 +138,10 @@ impl Workspace {
         {
             return;
         }
+        let workdir = open.workdir.clone();
+        if self.held_by_cleanup(&workdir, cx) {
+            return;
+        }
         self.checks.insert(thread_id.clone(), CheckView::Running);
         let engine = self.engine.clone();
         cx.spawn(async move |this, cx| {
@@ -601,11 +605,11 @@ mod tests {
             );
             view.update(app, |ws, cx| ws.open_command_palette(w, cx));
         });
-        frame!(w, app, w.input("Open Diff Review", app));
+        frame!(w, app, w.input("Open diff review", app));
         frame!(w, app, {
             assert_eq!(
                 w.find(("palette-row", 0usize)).label(),
-                Some("Open Diff Review")
+                Some("Open diff review")
             );
             w.click(("palette-row", 0usize), app);
         });

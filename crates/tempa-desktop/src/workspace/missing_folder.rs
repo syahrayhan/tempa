@@ -15,7 +15,8 @@ enum Replace {
 impl Workspace {
     /// Notes whether `folder` of the chat `thread_id` exists.
     pub(super) fn check_folder(&mut self, thread_id: &ThreadId, folder: &Path) -> bool {
-        let found = folder.is_dir();
+        // A worktree the next message can make again is not missing.
+        let found = folder.is_dir() || self.engine.restorable_worktree(thread_id);
         if !found {
             self.missing_folder = Some(thread_id.clone());
         } else if self.missing_folder.as_ref() == Some(thread_id) {

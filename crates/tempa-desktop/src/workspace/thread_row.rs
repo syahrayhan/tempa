@@ -43,6 +43,8 @@ pub(crate) struct ChatRow {
     pub(crate) terminals: usize,
     pub(crate) subagents: usize,
     pub(crate) provider: Option<SharedString>,
+    /// The colour of the account it runs on.
+    pub(crate) accent: Option<gpui_kit::Hsla>,
     pub(crate) pinned: bool,
     pub(crate) draft: bool,
     pub(crate) status: Option<RowStatus>,
@@ -310,15 +312,9 @@ impl ChatRow {
             }
             RowItem::Provider => {
                 let provider = self.provider.clone().unwrap_or_default();
-                div()
-                    .flex_none()
-                    .opacity(0.6)
-                    .child(identity::provider_mark(
-                        &provider,
-                        14.,
-                        cx.theme().muted_foreground,
-                    ))
-                    .into_any_element()
+                let mark = identity::provider_mark(&provider, 14., cx.theme().muted_foreground);
+                let dimmed = div().opacity(0.6).child(mark).into_any_element();
+                identity::with_accent(dimmed, self.accent, cx.theme().sidebar)
             }
             RowItem::Time => self.time_or_status(cx),
             // An empty item still adds a gap, which would cut the text before it.

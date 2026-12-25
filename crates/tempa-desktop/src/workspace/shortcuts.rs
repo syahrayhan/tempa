@@ -89,6 +89,7 @@ impl Workspace {
                 })))*
             };
         }
+        let root = self.on_recent_threads(root, cx);
         jumps!(root,
             JumpThread1 => 0, JumpThread2 => 1, JumpThread3 => 2,
             JumpThread4 => 3, JumpThread5 => 4, JumpThread6 => 5,
@@ -149,7 +150,8 @@ impl Workspace {
         .capture_key_down(cx.listener(|this, _, _, _| this.undo.claims_undo = false))
         .on_modifiers_changed(cx.listener(
             |this, event: &ModifiersChangedEvent, window, cx| {
-                this.set_jump_hints(event.modifiers, window, cx)
+                this.set_jump_hints(event.modifiers, window, cx);
+                this.recent_modifiers(event.modifiers, window, cx);
             },
         ))
     }
@@ -162,7 +164,10 @@ impl Workspace {
             }),
             // A modifier released over another app never reaches this window.
             cx.observe_window_activation(window, |this, window, cx| {
-                this.set_jump_hints(Modifiers::default(), window, cx)
+                this.set_jump_hints(Modifiers::default(), window, cx);
+                if !window.is_window_active() {
+                    this.recent_event(tempa_engine::SwitcherEvent::Cancel, window, cx);
+                }
             }),
             cx.on_focus_lost(window, Self::restore_focus),
         ]);
@@ -287,26 +292,27 @@ impl Workspace {
         if self.covered(cx) {
             return;
         }
-        let Some(open) = self
-            .open
-            .as_ref()
-            .filter(|_| !self.terminal_focused(window, cx))
-        else {
+        if self.terminal_focused(window, cx) || !self.copy_reference(number, cx) {
             cx.propagate();
-            return;
+        }
+    }
+
+    /// What the shortcut copies, wherever the focus was: the palette's command calls
+    /// this. `false` when there is nothing to copy.
+    pub(super) fn copy_reference(&mut self, number: bool, cx: &mut Context<Self>) -> bool {
+        let Some(open) = &self.open else {
+            return false;
         };
         let (text, notice) = match &open.current_pr {
             Some(pr) if number => (format!("#{}", pr.number), "Copied pull request number."),
             Some(pr) => (pr.url.clone(), "Copied pull request link."),
-            None if number => {
-                cx.propagate();
-                return;
-            }
+            None if number => return false,
             None => (open.thread.id.to_string(), "Copied thread ID."),
         };
         cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(text));
         self.notice = Some(notice.into());
         cx.notify();
+        true
     }
 
     /// The command palette, listing the themes.
@@ -326,16 +332,6 @@ impl Workspace {
         }
         if let Some((palette, _, _)) = &self.palette {
             palette.update(cx, |palette, cx| palette.show_projects(window, cx));
-        }
-    }
-
-    /// The command palette, listing System, Light and Dark.
-    pub(super) fn open_appearance_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.palette.is_none() {
-            self.open_command_palette(window, cx);
-        }
-        if let Some((palette, _, _)) = &self.palette {
-            palette.update(cx, |palette, cx| palette.show_appearance(window, cx));
         }
     }
 

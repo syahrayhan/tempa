@@ -53,6 +53,7 @@ impl Engine {
         choice: &AgentChoice,
         workdir: &Path,
     ) -> Result<(AgentConnection, Receiver<AgentEvent>)> {
+        let _use = self.use_folder(workdir)?;
         let options = ClientOptions {
             // Read-only, whatever mode the chat is in.
             asks_first: choice.provider == "opencode",
