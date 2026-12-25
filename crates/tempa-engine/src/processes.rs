@@ -188,44 +188,107 @@ fn assign_owners(processes: &mut [Process], roots: &HashMap<u32, String>) {
 /// How long a process gets to leave before it is killed.
 const STOP_GRACE: Duration = Duration::from_secs(2);
 
-/// Stops one process below this one, and every process below it, children
-/// first. The start time of each is read again right before each signal, so a
-/// number that now means another process is left alone. Tempa's agents share
-/// its process group, so a group signal is not an option.
+/// How often the tree is listed again before stopping gives up on holding it
+/// still.
+const FREEZE_ROUNDS: u32 = 20;
+
+/// Stops one process below this one, and every process below it. The parent is
+/// signalled first, so that it cannot start a child again, and the list is read
+/// until nothing new shows. The start time of each is read again right before
+/// each signal, so a number that now means another process is left alone.
+/// Tempa's agents share its process group, so a group signal is not an option.
 ///
 /// Blocking.
 pub fn stop_process(pid: u32, started: &str) -> Result<(), String> {
     let all = child_processes()?;
-    let Some(target) = all.iter().find(|p| p.pid == pid && p.started == started) else {
+    let Some(target) = all.into_iter().find(|p| p.pid == pid && p.started == started) else {
         return Err("That process has already ended.".into());
     };
-    let mut tree = vec![target.clone()];
-    let mut next = 0;
-    while next < tree.len() {
-        let parent = tree[next].pid;
-        next += 1;
-        tree.extend(all.iter().filter(|p| p.parent == parent).cloned());
-    }
-    // Deepest first, so that each still hangs from Tempa when it is asked.
-    tree.reverse();
-    let running = |p: &Process| started_at(p.pid).as_deref() == Some(p.started.as_str());
+    let mut tree = vec![target];
+    // Held still first: a process that leaves takes the link to its children
+    // with it, and one that stays may start new ones.
+    let frozen = freeze(&mut tree);
     for process in &tree {
-        if running(process) {
-            signal(process.pid, "-TERM");
-        }
+        send(process, "-TERM");
     }
+    for process in &tree {
+        send(process, "-CONT");
+    }
+    frozen?;
     let deadline = Instant::now() + STOP_GRACE;
     while Instant::now() < deadline && tree.iter().any(running) {
         std::thread::sleep(Duration::from_millis(100));
-    }
-    // One whose parent has gone is no longer listed below Tempa; its number
-    // and start time still name it.
-    for process in &tree {
-        if running(process) {
-            signal(process.pid, "-KILL");
+        // One may start another while it leaves.
+        let known = tree.len();
+        adopt(&mut tree)?;
+        for process in &tree[known..] {
+            send(process, "-TERM");
         }
     }
+    if tree.iter().any(running) {
+        // Killed whatever holding it still says.
+        let frozen = freeze(&mut tree);
+        for process in &tree {
+            send(process, "-KILL");
+        }
+        frozen?;
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    if tree.iter().any(running) {
+        return Err("Some processes below it are still running.".into());
+    }
     Ok(())
+}
+
+/// Stops `tree` where it is, parents first, and everything below it.
+fn freeze(tree: &mut Vec<Process>) -> Result<(), String> {
+    for process in tree.iter() {
+        send(process, "-STOP");
+    }
+    for _ in 0..FREEZE_ROUNDS {
+        let known = tree.len();
+        adopt(tree)?;
+        if tree.len() == known {
+            return Ok(());
+        }
+        for process in &tree[known..] {
+            send(process, "-STOP");
+        }
+    }
+    Err("It kept starting new processes.".into())
+}
+
+/// Adds the processes now listed below a member of `tree`. One whose parent
+/// has gone is no longer below Tempa; its number and start time still name it.
+fn adopt(tree: &mut Vec<Process>) -> Result<(), String> {
+    let all = child_processes()?;
+    let mut next = 0;
+    while next < tree.len() {
+        if running(&tree[next]) {
+            let parent = tree[next].pid;
+            for child in all.iter().filter(|p| p.parent == parent) {
+                if !tree
+                    .iter()
+                    .any(|p| p.pid == child.pid && p.started == child.started)
+                {
+                    tree.push(child.clone());
+                }
+            }
+        }
+        next += 1;
+    }
+    Ok(())
+}
+
+fn running(process: &Process) -> bool {
+    started_at(process.pid).as_deref() == Some(process.started.as_str())
+}
+
+/// Signals `process` if its number still means it.
+fn send(process: &Process, name: &str) {
+    if running(process) {
+        signal(process.pid, name);
+    }
 }
 
 /// When the running process `pid` started; `None` once it has ended.
@@ -370,5 +433,41 @@ mod tests {
         for process in below {
             assert_eq!(started_at(process.pid), None, "{} lives on", process.pid);
         }
+    }
+
+    #[test]
+    fn a_parent_that_restarts_its_child_leaves_nothing_behind() {
+        // A number no other test run uses names this loop's sleeps.
+        let secs = (400_000 + std::process::id()).to_string();
+        let script = format!("while true; do sleep {secs}; done");
+        let mut child = Command::new("sh").args(["-c", &script]).spawn().expect("sh");
+        let sleeps = || -> Vec<String> {
+            let (_, all) = ps("pid=,stat=,command=").expect("list");
+            all.lines()
+                .filter(|line| line.ends_with(&format!("sleep {secs}")))
+                .filter(|line| !line.split_whitespace().nth(1).is_some_and(|s| s.starts_with('Z')))
+                .filter_map(|line| line.split_whitespace().next().map(str::to_owned))
+                .collect()
+        };
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while sleeps().is_empty() {
+            assert!(Instant::now() < deadline, "the loop starts");
+        }
+        let parent = child_processes()
+            .expect("list")
+            .into_iter()
+            .find(|p| p.pid == child.id())
+            .expect("the shell is listed");
+
+        let stopped = stop_process(parent.pid, &parent.started);
+        std::thread::sleep(Duration::from_millis(300));
+        let left = sleeps();
+        for pid in &left {
+            signal(pid.parse().expect("a pid"), "-KILL");
+        }
+        let _ = child.kill();
+        let _ = child.wait();
+        stopped.expect("stopped");
+        assert_eq!(left, Vec::<String>::new());
     }
 }
