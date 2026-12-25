@@ -81,7 +81,7 @@ impl Workspace {
                         this.pick_candidate(&comparison_id, &thread_id, window, cx);
                     }
                     &ReviewEvent::ShowGitActions(shown) => {
-                        this.edit_settings(|settings| settings.show_git_actions = shown, cx);
+                        this.show_git_actions(shown, cx);
                     }
                 }
                 cx.notify();
@@ -190,22 +190,25 @@ impl Workspace {
                     PrViewEvent::OpenPage if this.panel != Panel::Prs => this.open_prs(window, cx),
                     PrViewEvent::OpenPage => {}
                     PrViewEvent::Changed(_) => this.refresh_side_data(cx),
+                    PrViewEvent::LinkToThread { url, title } => {
+                        if let Some(id) = this.open.as_ref().map(|open| open.thread.id.clone()) {
+                            this.link_item(id, url.clone(), title.clone(), cx);
+                        }
+                    }
                 }
                 cx.notify();
             });
         self.pr_view = Some((view, subscription));
     }
 
-    /// Opens the rich file preview, on `file` when given. Without a file to
-    /// show, opens the files to pick one from.
     /// Quits at once, or on a second press within [`QUIT_CONFIRM`] when the
     /// preference asks for a double press.
-    pub(super) fn quit_pressed(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn quit_pressed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let confirmed = self
             .last_quit_press
             .is_some_and(|at| at.elapsed() <= QUIT_CONFIRM);
         if self.settings.quit_shortcut == QuitShortcut::Direct || confirmed {
-            self.quit_when_safe(cx);
+            self.quit_when_safe(window, cx);
             return;
         }
         self.last_quit_press = Some(std::time::Instant::now());
@@ -603,6 +606,8 @@ impl Workspace {
 
     /// Goes back to what Settings was opened over.
     pub(super) fn close_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // What stays unsaved is kept with the view, so nothing is asked here.
+        self.commit_settings(window, cx);
         self.composer_scopes = composer_scopes(&self.engine, &self.agents);
         self.panel = self.page();
         self.focus_content(window, cx);
@@ -731,6 +736,10 @@ impl Workspace {
         let usage = std::mem::take(&mut self.settings.usage);
         self.settings = settings;
         self.settings.usage = usage;
+        if let Some((review, _)) = &self.review {
+            let shown = self.settings.show_git_actions;
+            review.update(cx, |review, cx| review.set_git_actions(shown, cx));
+        }
         self.provider_env_changed(cx);
         // An open chat keeps its own permissions; Settings only sets new chats'.
         self.show_chat_modes();

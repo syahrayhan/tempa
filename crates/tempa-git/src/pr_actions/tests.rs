@@ -18,6 +18,7 @@ fn command(repo: &RepoId, number: u64, action: &PrAction) -> Result<CliCall> {
     let live = Live {
         id: "PR_x".to_string(),
         head: SHA.to_string(),
+        ..Live::default()
     };
     action_command(repo, number, action, &live)
 }
@@ -256,6 +257,7 @@ fn a_branch_goes_only_at_the_checked_commit() {
         let live = Live {
             id: "R_1".to_string(),
             head: head.to_string(),
+            ..Live::default()
         };
         assert!(action_command(&github(), 5, &action, &live).is_err());
     }

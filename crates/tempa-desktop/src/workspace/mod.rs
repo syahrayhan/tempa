@@ -74,7 +74,8 @@ pub(crate) use shortcuts::{
     JumpThread5, JumpThread6, JumpThread7, JumpThread8, JumpThread9, NavigateBack, NavigateForward,
     NextThread, OpenUsage, PreviousThread, ReopenClosedPanel, StopTurn, UndoThreadAction,
 };
-pub(crate) use util::{age, local_clock, short_path};
+pub(crate) use turn::kept_models;
+pub(crate) use util::{age, favorite_key, local_clock, short_path};
 
 gpui_kit::actions!(
     tempa,
@@ -752,6 +753,7 @@ pub(crate) use inline_media::assistant_markdown;
 mod interrupted;
 mod keep_awake;
 mod last_run;
+mod linked;
 mod markers;
 mod mentions;
 pub(crate) use mentions::rank_paths_by_words;

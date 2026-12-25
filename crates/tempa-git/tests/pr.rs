@@ -3,7 +3,7 @@ mod common;
 use tempa_git::{
     Error, PrAction, PrHost, RepoId, checkout_pr, create_pr, current_pr, detect_pr_host,
     list_open_prs, parse_github_pr, parse_github_pr_list, parse_gitlab_mr, pr_checks, pr_comment,
-    pr_detail, run_pr_change,
+    pr_detail, repo_of_remote, run_pr_change,
 };
 
 #[test]
@@ -35,9 +35,23 @@ fn no_pr_without_supported_host() {
 #[test]
 fn checkout_needs_supported_host() {
     let t = repo!(committed);
-    assert!(checkout_pr(&t.root, 1).is_err());
+    assert!(
+        checkout_pr(
+            &t.root,
+            &repo_of_remote("https://github.com/o/r").unwrap(),
+            1
+        )
+        .is_err()
+    );
     t.git(&["remote", "add", "origin", "https://bitbucket.org/o/r.git"]);
-    assert!(checkout_pr(&t.root, 1).is_err());
+    assert!(
+        checkout_pr(
+            &t.root,
+            &repo_of_remote("https://github.com/o/r").unwrap(),
+            1
+        )
+        .is_err()
+    );
 }
 
 #[test]

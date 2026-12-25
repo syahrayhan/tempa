@@ -123,9 +123,10 @@ impl Engine {
         account_id: Option<&str>,
         cli: &Path,
     ) -> ProviderUsage {
-        let allowed = |usage| self.settings().is_ok_and(|s| s.usage.allowed(usage));
+        let scope = tempa_core::provider_scope(provider, account_id);
+        let allowed = || self.settings().is_ok_and(|s| s.reads_usage(&scope));
         let usage = match UsageProvider::from_id(provider) {
-            Some(usage) if allowed(usage) => usage,
+            Some(usage) if allowed() => usage,
             _ => return ProviderUsage::Unsupported,
         };
         // Bare "agy usage" targets the terminal's own sign-in store, which
@@ -164,18 +165,12 @@ impl Engine {
         } else {
             None
         };
-        // The terminal login runs with what the user set for the agent, as its
-        // chats do: a `CODEX_HOME` there is another account.
-        let env = match dir {
-            Some(_) => Vec::new(),
-            None => match self.provider_env(provider) {
-                Ok(env) => env,
-                Err(_) => {
-                    return ProviderUsage::Unavailable {
-                        reason: "The variables set for this agent in Settings can't be read.",
-                    };
-                }
-            },
+        // Each login runs with what the user set for it, as its chats do: a
+        // `CODEX_HOME` on the terminal's is another account.
+        let Ok(env) = self.instance_env(&scope) else {
+            return ProviderUsage::Unavailable {
+                reason: "The variables set for this agent in Settings can't be read.",
+            };
         };
         #[cfg(unix)]
         let guard = match dir.as_ref() {
@@ -195,7 +190,7 @@ impl Engine {
                 claude_probe(claude_command(dir, cli, env), SLOW_TIMEOUT)
             }
             (UsageProvider::Antigravity, Some(dir)) => {
-                limits::antigravity(&self.inner.agy, dir, cli, SLOW_TIMEOUT)
+                limits::antigravity(&self.inner.agy, dir, cli, &env, SLOW_TIMEOUT)
             }
             (UsageProvider::Antigravity, None) => ProviderUsage::Unsupported,
             (UsageProvider::OpenCode, dir) => {

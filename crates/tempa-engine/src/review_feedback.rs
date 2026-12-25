@@ -11,6 +11,7 @@ use tempa_git::{FeedbackItem, FeedbackKind, PullRequestInfo};
 
 use crate::engine::{Engine, is_git_repo};
 use crate::error::{Error, Result};
+use crate::untrusted::{inside_tags, one_line};
 
 /// How many sent ids are remembered per chat.
 const SENT_MEMORY: usize = 500;
@@ -71,8 +72,11 @@ pub fn review_prompt(pr: &PullRequestInfo, items: &[FeedbackItem]) -> String {
             body
         };
         quoted.push(format!(
-            "<feedback from=\"{who}\" where=\"{what}\" url=\"{}\">\n{body}\n</feedback>",
-            item.url
+            "<feedback from=\"{}\" where=\"{}\" url=\"{}\">\n{}\n</feedback>",
+            one_line(&who),
+            one_line(&what),
+            one_line(&item.url),
+            inside_tags(&body)
         ));
     }
     format!(
@@ -133,6 +137,7 @@ impl Engine {
     pub fn record_feedback_sent(&self, thread_id: &ThreadId, ids: &[String]) -> Result<()> {
         let mut record = self.feedback_record(thread_id)?;
         for id in ids {
+            self.claim_event(&format!("remark:{id}"));
             if !record.sent.contains(id) {
                 record.sent.push(id.clone());
             }
@@ -167,6 +172,8 @@ impl Engine {
             .iter()
             .filter(|item| !trusted_only || item.trusted)
             .filter(|item| !record.sent.contains(&item.id))
+            // A watch on the pull request may have told an agent already.
+            .filter(|item| !self.event_claimed(&format!("remark:{}", item.id)))
             .take(ITEMS_PER_PROMPT)
             .cloned()
             .collect();

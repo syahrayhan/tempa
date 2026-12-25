@@ -1139,7 +1139,7 @@ fn leaving_while_the_worktrees_are_made_asks_first(cx: &mut TestAppContext) {
         assert!(ws.send(w, cx));
         assert!(!ws.may_close(w, cx));
         w.close_all_dialogs(cx);
-        ws.quit_pressed(cx);
+        ws.quit_pressed(w, cx);
     });
     cx.update_window(fake.frame, |_, window, app| {
         assert!(window.has_active_dialog(app), "quit without asking");

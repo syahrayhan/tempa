@@ -97,6 +97,7 @@ pub fn install(root: &Path, state: &str) {
         "#!/bin/sh\ndir=\"$(dirname \"$0\")\"\ncase \"$*\" in\n  \
          \"pr view\"*\"--json id,state,headRefOid\"*) cat \"$dir/head.json\" ;;\n  \
          \"pr view\"*) {view_command} ;;\n  \
+         \"repo view\"*) echo '{{\"url\":\"https://github.example.invalid/harbor/app\"}}' ;;\n  \
          \"pr diff\"*) {diff_command} ;;\n  \
          *collaborators*) cat \"$dir/people.json\" ;;\n  \
          *labels?per_page*) cat \"$dir/labels.json\" ;;\n  \

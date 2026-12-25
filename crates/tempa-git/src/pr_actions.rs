@@ -193,6 +193,10 @@ fn deletable_name(branch: &str) -> Result<&str> {
 pub(crate) struct Live {
     id: String,
     head: String,
+    /// The merge commit message to send instead of the host's default.
+    pub(crate) message: Option<String>,
+    /// The squash commit message, which GitLab keeps apart from the merge one.
+    pub(crate) squash_message: Option<String>,
 }
 
 /// `updateRefs` deletes a ref given an all-zero `afterOid`, and only while it is at `beforeOid`.
@@ -226,10 +230,16 @@ fn github_command(repo: &RepoId, number: u64, action: &PrAction, live: &Live) ->
     Ok(match action {
         PrAction::Merge { method, head } => {
             check_sha(head)?;
-            pr(
+            let mut call = pr(
                 "merge",
                 &[method_flag(*method)?, "--match-head-commit", head],
-            )
+            );
+            if let Some(message) = &live.message {
+                // On stdin, so no text of the host's is read as an option.
+                call.args.push("--body-file=-".into());
+                call.stdin = Some(message.clone());
+            }
+            call
         }
         // Not `gh pr merge --auto`, which merges at once when nothing is left to wait for.
         PrAction::EnableAutoMerge { method, head } => {
@@ -242,17 +252,22 @@ fn github_command(repo: &RepoId, number: u64, action: &PrAction, live: &Live) ->
                     return Err(invalid("GitHub has no fast-forward merge"));
                 }
             };
-            graphql_call(
-                repo,
-                "mutation($id: ID!, $head: GitObjectID!, $method: PullRequestMergeMethod!) \
-                 { enablePullRequestAutoMerge(input: {pullRequestId: $id, expectedHeadOid: $head, \
-                 mergeMethod: $method}) { clientMutationId } }",
-                &[
-                    format!("id={}", filled(&live.id, "pull request id")?),
-                    format!("head={head}"),
-                    format!("method={method}"),
-                ],
-            )
+            let (declared, field) = match live.message {
+                Some(_) => (", $body: String!", ", commitBody: $body"),
+                None => ("", ""),
+            };
+            let query = format!(
+                "mutation($id: ID!, $head: GitObjectID!, $method: PullRequestMergeMethod!{declared}) \
+                 {{ enablePullRequestAutoMerge(input: {{pullRequestId: $id, expectedHeadOid: $head, \
+                 mergeMethod: $method{field}}}) {{ clientMutationId }} }}"
+            );
+            let mut variables = vec![
+                format!("id={}", filled(&live.id, "pull request id")?),
+                format!("head={head}"),
+                format!("method={method}"),
+            ];
+            variables.extend(live.message.as_ref().map(|body| format!("body={body}")));
+            graphql_call(repo, &query, &variables)
         }
         PrAction::DisableAutoMerge => pr("merge", &["--disable-auto"]),
         PrAction::Ready => pr("ready", &[]),
@@ -350,7 +365,7 @@ pub(crate) fn thread_id(id: &str) -> Result<&str> {
     }
 }
 
-fn gitlab_command(repo: &RepoId, number: u64, action: &PrAction) -> Result<CliCall> {
+fn gitlab_command(repo: &RepoId, number: u64, action: &PrAction, live: &Live) -> Result<CliCall> {
     let n = number.to_string();
     let url = format!("https://{}/{}", repo.domain, repo.path);
     let base = format!("projects/{}/merge_requests/{number}", encode(&repo.path));
@@ -369,6 +384,20 @@ fn gitlab_command(repo: &RepoId, number: u64, action: &PrAction) -> Result<CliCa
             // `glab mr merge --rebase` moves the head, so it cannot be pinned.
             MergeMethod::Rebase => return Err(invalid("rebase merge is not supported on GitLab")),
         }
+        let message = live
+            .message
+            .as_ref()
+            .map(|text| format!("--message={text}"));
+        let squash = live
+            .squash_message
+            .as_ref()
+            .map(|text| format!("--squash-message={text}"));
+        // `glab` takes a squash message only beside `--squash`, which changes nothing here.
+        if squash.is_some() && !extra.contains(&"--squash") {
+            extra.push("--squash");
+        }
+        extra.extend(message.as_deref());
+        extra.extend(squash.as_deref());
         Ok::<_, Error>(mr("merge", &extra))
     };
     let update = |flag: &str, value: String| mr("update", &[&format!("{flag}={value}")]);
@@ -424,7 +453,7 @@ fn gitlab_command(repo: &RepoId, number: u64, action: &PrAction) -> Result<CliCa
 fn action_command(repo: &RepoId, number: u64, action: &PrAction, live: &Live) -> Result<CliCall> {
     match repo.host {
         PrHost::GitHub => github_command(repo, number, action, live),
-        PrHost::GitLab => gitlab_command(repo, number, action),
+        PrHost::GitLab => gitlab_command(repo, number, action, live),
         _ => Err(invalid("not a GitHub or GitLab repository")),
     }
 }
@@ -575,6 +604,7 @@ fn read_deletable(dir: &Path, repo: &RepoId, number: u64, branch: &str) -> Resul
     Ok(Live {
         id: text("/data/repository/id"),
         head: text("/data/repository/pullRequest/headRefOid"),
+        ..Live::default()
     })
 }
 
@@ -592,9 +622,24 @@ pub fn run_pr_change(
     number: u64,
     action: &PrAction,
 ) -> Result<()> {
+    run_pr_change_with(dir, repository, number, action, false)
+}
+
+/// [`run_pr_change`], where `remove_agent_credits` rewrites the message of a merge or an
+/// auto-merge without the lines that credit an agent.
+///
+/// # Errors
+/// As [`run_pr_change`], and when the default message cannot be read; nothing is merged then.
+pub fn run_pr_change_with(
+    dir: &Path,
+    repository: &RepoId,
+    number: u64,
+    action: &PrAction,
+    remove_agent_credits: bool,
+) -> Result<()> {
     let dir = absolute(dir)?;
     let github = repository.host == PrHost::GitHub;
-    let live = match action {
+    let mut live = match action {
         PrAction::EnableAutoMerge { .. } if github => Live {
             id: opt_str(&read_live(&dir, repository, number)?, "id"),
             ..Live::default()
@@ -604,6 +649,9 @@ pub fn run_pr_change(
         }
         _ => Live::default(),
     };
+    if remove_agent_credits {
+        crate::merge_message::read(&dir, repository, number, action, &mut live)?;
+    }
     // Refuses bad input before anything is changed.
     let call = action_command(repository, number, action, &live)?;
     match action {

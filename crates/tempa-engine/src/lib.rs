@@ -57,6 +57,7 @@ mod interrupted;
 mod keep_awake;
 mod licenses;
 mod limits;
+mod linked;
 mod mcp_config;
 mod mcp_import;
 mod mcp_server;
@@ -71,6 +72,7 @@ mod pr_drafts;
 mod pr_prefs;
 mod pr_prompts;
 mod pr_timeline;
+mod pr_views;
 mod preview;
 mod processes;
 mod project_defaults;
@@ -110,7 +112,9 @@ mod threads;
 mod tool_approvals;
 mod tour;
 mod turn;
+mod untrusted;
 mod usage;
+mod watch;
 mod workspace_folder;
 mod worktree_setup;
 
@@ -124,13 +128,16 @@ pub use pr_prompts::{
     has_findings, resolve_conflicts_prompt,
 };
 pub use pr_timeline::{TimelineEvent, timeline};
-pub use provider_instance::{EnvMerge, literal_args, merge_env_rows};
+pub use pr_views::{PrListFilter, PrListSort, PrListState, SavedPrView};
+pub use provider_instance::{
+    EnvMerge, account_denied, literal_args, merge_env_rows, scope_provider,
+};
 pub use references::{ChatExcerpt, ChatReferencePreview, REFERENCE_DIVIDER};
 pub use secrets::EnvVar;
 pub use skills::Skill;
 
 pub use accounts::{
-    MANAGED_PROVIDERS, MULTI_ACCOUNT_PROVIDERS, ProviderAccount, ProviderProfileUse,
+    MANAGED_PROVIDERS, MULTI_ACCOUNT_PROVIDERS, ProviderAccount, ProviderProfileUse, instances,
     is_managed_provider, supported_named_provider, supports_accounts,
 };
 pub use agent_requests::{AgentRequest, ChatProgress};
@@ -159,7 +166,7 @@ pub use devices::{
     AndroidSdk, DEVICE_HUB_PACKAGE, DEVICE_HUB_VERSION, Device, Devices, Env as DeviceEnv,
     HostReport, HubAccess, Listing, Platform, ToolVersions, clear_screenshot_files,
 };
-pub use engine::{AgentChoice, Engine, StorageStats};
+pub use engine::{AgentChoice, Engine, StorageStats, disabled_message};
 pub use error::{Error, Result};
 pub use file_copy::copy_file_over;
 pub use file_link::{FileLink, is_web_link, parse_file_link};
@@ -172,6 +179,7 @@ pub use interrupted::{InterruptedTurn, continue_prompt};
 pub use keep_awake::KeepAwake;
 pub use licenses::{Notice, Notices, open_source_notices};
 pub use limits::{LimitHit, limit_hit, resume_at};
+pub use linked::LinkedItem;
 pub use mcp_server::{MCP_SERVER_ARG, MCP_SERVER_NAME, serve_mcp, serve_mcp_as};
 pub use memory::{ContextPreamble, UsedMemory};
 pub use merged::MergedCleanup;
@@ -216,10 +224,10 @@ pub use scratch::SCRATCH_PROJECT_NAME;
 pub use settings::{
     AppSettings, BrowserAppearance, BrowserLinkTarget, BrowserSearchEngine, CustomProviderConfig,
     CustomThemeColors, DiffColors, DiffLayout, DiffView, DiffViewScope, FileViewSettings,
-    InteractionMode, McpServerConfig, PowerProfile, ProjectOrder, ProviderOverride, QuitShortcut,
-    RuntimeMode, SendShortcut, SettleMark, StreamingMode, UpdateTrack, WORKFLOW_ARGS,
-    WorkflowConfig, is_settled, match_workflow, merge_settings, normalize_trigger,
-    workflows_matching,
+    InstanceSettings, InteractionMode, McpServerConfig, PowerProfile, ProjectOrder,
+    ProviderOverride, QuitShortcut, RuntimeMode, SendShortcut, SettleMark, StreamingMode,
+    UpdateTrack, WORKFLOW_ARGS, WorkflowConfig, is_settled, match_workflow, merge_settings,
+    normalize_trigger, workflows_matching,
 };
 pub use ship::{
     MAX_CONFLICT_ROUNDS, MAX_FEEDBACK_ROUNDS, MAX_SHIP_FIXES, ShipState, ShipStep, waits_on_checks,
@@ -264,6 +272,7 @@ pub use threads::{Isolation, ThreadReadChunk, ThreadView};
 pub use tool_approvals::{McpRequest, ToolApproval};
 pub use tour::tour_prompt;
 pub use turn::{TurnPlan, UserMessageContext};
+pub use watch::{WATCH_FAILURE_LIMIT, WATCH_WAKE_LIMIT, WatchWake};
 pub use worktree_setup::{
     PORT_BLOCK, PROJECT_CONFIG_FILE, ProjectConfig, ProjectScripts, WorktreeScripts,
     copy_into_worktree,

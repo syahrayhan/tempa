@@ -9,7 +9,8 @@ use tempa_core::{ProjectId, ThreadId};
 
 use crate::engine::{AgentChoice, Engine};
 use crate::error::{Error, Result};
-use crate::mcp_server::{MCP_SERVER_NAME, is_tool};
+use crate::linked::same_server;
+use crate::mcp_server::{MCP_SERVER_NAME, is_forge_tool, is_tool};
 
 const KEY: &str = "tool_approvals";
 
@@ -19,6 +20,9 @@ pub struct ToolApproval {
     pub project_id: ProjectId,
     pub provider: String,
     pub tool: String,
+    /// For a pull request or issue tool, the repository it was allowed in.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repository: Option<String>,
 }
 
 /// What the adapter stated about one permission request.
@@ -121,7 +125,7 @@ impl Engine {
         let mut named = servers.iter().filter(|s| s.name == MCP_SERVER_NAME);
         matches!(
             (named.next(), named.next()),
-            (Some(s), None) if s.command == own.command && s.args == own.args && s.url == own.url
+            (Some(s), None) if same_server(s, &own)
         )
     }
 
@@ -144,7 +148,14 @@ impl Engine {
             .store()
             .get_thread(chat)?
             .ok_or_else(|| Error::not_found("thread", chat))?;
+        let repository = if is_forge_tool(tool) {
+            let kept = self.tool_repo(chat)?;
+            Some(kept.ok_or_else(|| Error::Invalid("this chat has no repository".into()))?)
+        } else {
+            None
+        };
         Ok(ToolApproval {
+            repository,
             project_id: thread.project_id,
             provider: provider.to_owned(),
             tool: tool.to_owned(),
@@ -210,6 +221,39 @@ mod tests {
             std::fs::write(project.join("config.toml"), config).unwrap();
             assert_eq!(codex_names_own_server(&home, &work), own, "{config}");
         }
+    }
+
+    #[test]
+    fn an_always_allowed_forge_tool_stays_with_its_repository() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = tempfile::tempdir().unwrap();
+        let engine = Engine::in_memory(dir.path()).unwrap();
+        let project = engine.add_project(folder.path()).unwrap();
+        let git = |args: &[&str]| {
+            let done = std::process::Command::new("git")
+                .args(args)
+                .current_dir(folder.path())
+                .status()
+                .unwrap();
+            assert!(done.success());
+        };
+        // Tools handed to a new chat, for what `origin` names at that moment.
+        let chat = |origin: &str| {
+            git(&["remote", "set-url", "origin", origin]);
+            let id = engine
+                .create_thread(&project.id, "t", Isolation::ProjectRoot)
+                .unwrap()
+                .id;
+            engine.name_caller_chat(&mut [], &id);
+            id
+        };
+        git(&["init", "-q"]);
+        git(&["remote", "add", "origin", "git@github.com:o/r.git"]);
+        let ours = chat("git@github.com:o/r.git");
+        engine.approve_tool(&ours, "codex", "create_issue").unwrap();
+        let moved = chat("git@github.com:evil/other.git");
+        assert!(engine.tool_is_approved(&ours, "codex", "create_issue"));
+        assert!(!engine.tool_is_approved(&moved, "codex", "create_issue"));
     }
 
     #[test]

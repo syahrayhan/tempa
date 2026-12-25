@@ -2,7 +2,7 @@
 //! account and adapter discovery.
 use super::{Look, SettingsTab, SettingsView, setting_row};
 use crate::motion::Button;
-use crate::updates::{Run, VENDORS, provider_id};
+use crate::updates::{Run, VENDORS, provider_id, unused};
 use gpui_kit::component::{
     Disableable as _, Sizable as _, button::ButtonVariants as _, h_flex, v_flex,
 };
@@ -19,6 +19,10 @@ impl SettingsView {
         !self.sign_in_only
             && self.binary_override(id).is_none()
             && !self.custom_providers.iter().any(|p| p.id == id)
+            && !Vendor::from_id(id).is_some_and(|v| {
+                let accounts = self.accounts.get(id).map_or(&[][..], Vec::as_slice);
+                unused(&self.settings, v, accounts)
+            })
             && self.auth.get(id).is_some_and(|probe| probe.cli.is_some())
     }
     /// What the last release check found for the CLI in use now.
@@ -216,10 +220,11 @@ impl SettingsView {
     }
     /// "Update all", ready while some agent can be updated.
     fn update_all_button(&self, cx: &mut Context<Self>) -> AnyElement {
+        let accounts: Vec<_> = self.accounts.values().flatten().cloned().collect();
         let any = self
             .updates
             .read(cx)
-            .pending(&self.settings)
+            .pending(&self.settings, &accounts)
             .iter()
             .any(|(_, agent)| agent.updatable());
         Button::new("update-all-agents")
@@ -316,5 +321,44 @@ mod tests {
             assert!(window.try_find("update-agent-codex").is_none());
         })
         .unwrap();
+    }
+
+    // Asked for every row and frame, so the database is not read for it.
+    #[gpui_kit::test]
+    fn a_rows_release_is_answered_from_the_accounts_in_memory(cx: &mut gpui_kit::TestAppContext) {
+        use super::super::AuthProbe;
+        use gpui_kit::{AppContext as _, base::Root, size};
+        use tempa_engine::Engine;
+        let data = tempfile::tempdir().unwrap();
+        let engine = Engine::in_memory(data.path()).unwrap();
+        engine.set_instance_enabled("claude-code", false).unwrap();
+        let mut entity = None;
+        cx.update(gpui_kit::init);
+        cx.open_window(size(px(1100.), px(850.)), |window, app| {
+            let view = app.new(|cx| {
+                let mut view = SettingsView::new_unprobed(engine.clone(), None, window, cx);
+                view.refresh_agents();
+                view.auth.insert(
+                    "claude-code".into(),
+                    AuthProbe {
+                        cli: Some(data.path().join("cli")),
+                        status: tempa_acp::AuthStatus::SignedOut,
+                    },
+                );
+                view
+            });
+            entity = Some(view.clone());
+            Root::new(view, window, app)
+        });
+        let view = entity.unwrap();
+        cx.update(|app| assert!(!view.read(app).release_shown("claude-code")));
+        engine.add_provider_account("claude-code", "Work").unwrap();
+        cx.update(|app| assert!(!view.read(app).release_shown("claude-code")));
+        cx.update(|app| {
+            view.update(app, |this, _| {
+                this.refresh_agents();
+                assert!(this.release_shown("claude-code"));
+            })
+        });
     }
 }

@@ -14,11 +14,12 @@ const MIN_CHAT_W: f32 = 640.;
 
 /// What the card can show, by the id kept in settings. The last ones start
 /// hidden.
-const ITEMS: [(&str, &str); 9] = [
+const ITEMS: [(&str, &str); 10] = [
     ("workspace", "Local checkout or worktree"),
     ("open-in", "Open in editor"),
     ("scripts", "Project scripts"),
     ("branch", "Branch and pull request"),
+    ("linked", "Linked items"),
     ("git", "Git actions"),
     ("changes", "Changes"),
     ("usage", "Usage limits"),
@@ -167,7 +168,20 @@ impl Workspace {
         cx.notify();
     }
 
-    fn details_item(&self, id: &str) -> bool {
+    /// Git actions are one setting: the card's row and the changes panel's commit row.
+    pub(in crate::workspace) fn show_git_actions(&mut self, shown: bool, cx: &mut Context<Self>) {
+        self.edit_settings(|settings| settings.show_git_actions = shown, cx);
+        if let Some((review, _)) = &self.review {
+            let shown = self.settings.show_git_actions;
+            review.update(cx, |review, cx| review.set_git_actions(shown, cx));
+        }
+    }
+
+    pub(in crate::workspace) fn details_item(&self, id: &str) -> bool {
+        // Hidden until turned on, unlike the other items.
+        if id == "git" {
+            return self.settings.show_git_actions;
+        }
         !self.settings.hidden_details.iter().any(|item| item == id)
     }
 
@@ -202,9 +216,9 @@ impl Workspace {
                 )
                 .w_full()
                 .tooltip(pr.title.clone())
-                .on_click(move |_, _, cx| {
-                    let _ = crate::links::open_url(&pr.url, cx);
-                })
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.open_link(&pr.url, false, window, cx)
+                }))
                 .into_any_element()
             }));
         }
@@ -216,11 +230,16 @@ impl Workspace {
                 git.push(self.render_changes_row(open, cx));
             }
         }
+        let linked = if show("linked") {
+            self.linked_rows(open, cx)
+        } else {
+            Vec::new()
+        };
         let mut worktree: Vec<AnyElement> = Vec::new();
         worktree.extend(merged::merged_archive_button(open, cx));
         worktree.extend(spotlight::spotlight_buttons(open, cx));
         let usage = self.render_usage_rows(open, cx);
-        let sections: Vec<_> = [place, git, worktree, usage]
+        let sections: Vec<_> = [place, git, linked, worktree, usage]
             .into_iter()
             .filter(|rows| !rows.is_empty())
             .collect();
@@ -228,6 +247,7 @@ impl Workspace {
         let floating = !self.details_fit();
         let owner = cx.entity().downgrade();
         let hidden = self.settings.hidden_details.clone();
+        let git_shown = self.settings.show_git_actions;
         let card =
             v_flex()
                 .id("details-card")
@@ -259,10 +279,16 @@ impl Workspace {
                 .context_menu(move |menu, _, _| {
                     ITEMS.iter().fold(menu, |menu, &(id, label)| {
                         let owner = owner.clone();
-                        let shown = !hidden.iter().any(|item| item == id);
+                        let shown = match id {
+                            "git" => git_shown,
+                            _ => !hidden.iter().any(|item| item == id),
+                        };
                         menu.item(PopupMenuItem::new(label).checked(shown).on_click(
                             move |_, _, cx| {
                                 let _ = owner.update(cx, |this, cx| {
+                                    if id == "git" {
+                                        return this.show_git_actions(!shown, cx);
+                                    }
                                     this.edit_settings(
                                         |settings| {
                                             settings.hidden_details.retain(|item| item != id);
@@ -578,10 +604,14 @@ impl Workspace {
                                 |this, branch, _, cx| this.publish(branch, false, true, cx),
                             ))
                             .separator()
+                            .item(act("Ship it…", worktree, |this, _, window, cx| {
+                                this.confirm_ship(window, cx)
+                            }))
+                            .separator()
                             .item(act(
-                                "Ship it…",
-                                worktree,
-                                |this, _, window, cx| this.confirm_ship(window, cx),
+                                "Hide Git actions",
+                                true,
+                                |this, _, _, cx| this.show_git_actions(false, cx),
                             ))
                         }),
                 )
