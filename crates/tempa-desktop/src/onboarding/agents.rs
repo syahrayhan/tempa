@@ -86,6 +86,27 @@ pub(super) fn to_set_up(main: &[WelcomeAgent]) -> Vec<&WelcomeAgent> {
 }
 
 impl OnboardingView {
+    /// Whether installs, "Set up all" or an import are still on the page, or an
+    /// install failed: leaving it then keeps it for the next opening.
+    pub(crate) fn has_work(&self) -> bool {
+        let setup = &self.setup;
+        setup.running.is_some()
+            || !setup.queue.is_empty()
+            || !setup.failed.is_empty()
+            || setup.all
+            || self.importing()
+    }
+
+    /// Catches a kept page up with what changed while it was away.
+    pub(crate) fn reopened(&mut self, cx: &mut Context<Self>) {
+        self.settings = self.engine.settings().unwrap_or_default();
+        self.agents = self.engine.agents();
+        self.notice = None;
+        self.status = None;
+        self.with_panel(cx, |panel, cx| panel.welcome_recheck(cx));
+        cx.notify();
+    }
+
     pub(super) fn welcome_agents(&self, cx: &App) -> Vec<WelcomeAgent> {
         #[cfg(test)]
         if self.panel.is_none() {
@@ -189,6 +210,13 @@ impl OnboardingView {
         };
         let cancel = Arc::new(Cancel::default());
         self.setup.running = Some((id.clone(), cancel.clone()));
+        // On the app, not on this page: quitting ends it even when the page is gone.
+        let quit = cancel.clone();
+        App::on_app_quit(cx, move |_| {
+            quit.cancel_now();
+            std::future::ready(())
+        })
+        .detach();
         self.setup.line.clear();
         let install = self.computer.install.clone();
         let (said, lines) = async_channel::unbounded();

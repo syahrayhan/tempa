@@ -389,3 +389,26 @@ fn no_exit_works_while_an_import_runs(cx: &mut TestAppContext) {
     });
     on_frame(cx, window, |_, _| assert!(events.borrow().is_empty()));
 }
+
+#[gpui_kit::test]
+fn quitting_stops_a_running_install(cx: &mut TestAppContext) {
+    let data = tempfile::tempdir().unwrap();
+    let engine = Engine::in_memory(data.path()).unwrap();
+    cx.update(gpui_kit::init);
+    let (_, view, _) = open_setup(cx, &engine);
+    let stopped = Arc::new(Mutex::new(None));
+    let seen = stopped.clone();
+    cx.update(|app| {
+        view.update(app, |view, cx| {
+            view.computer.install = Arc::new(move |_, cancel, _| {
+                *seen.lock().unwrap() = Some(cancel.cancelled());
+                Ok(())
+            });
+            view.queue_install("codex", cx);
+        });
+        // Before the installer gets to run.
+        app.shutdown();
+    });
+    cx.run_until_parked();
+    assert_eq!(*stopped.lock().unwrap(), Some(true));
+}

@@ -358,6 +358,15 @@ impl OnboardingView {
         .detach();
     }
 
+    /// For the workspace's tests: no probes, and an install that only ends.
+    #[cfg(test)]
+    pub(crate) fn fake_install(&mut self, cx: &mut Context<Self>) {
+        self.skip_provider_probes = true;
+        self.computer.home = None;
+        self.computer.install = Arc::new(|_, _, _| Ok(()));
+        self.queue_install("codex", cx);
+    }
+
     pub(crate) fn on_sign_in_event(&mut self, event: &SettingsEvent, cx: &mut Context<Self>) {
         match event {
             SettingsEvent::ProvidersChanged => {
