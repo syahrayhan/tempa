@@ -70,6 +70,7 @@ struct Remote {
     _tmp: tempfile::TempDir,
     bare: PathBuf,
     work: PathBuf,
+    clock: std::cell::Cell<u32>,
 }
 
 fn git(dir: &Path, args: &[&str]) -> String {
@@ -93,6 +94,7 @@ impl Remote {
         let remote = Self {
             bare,
             work,
+            clock: 1_700_000_000.into(),
             _tmp: tmp,
         };
         git(&remote.work, &["remote", "add", "origin", &remote.url()]);
@@ -111,10 +113,39 @@ impl Remote {
         self.bare.to_str().unwrap().to_owned()
     }
 
+    /// Every commit has a date of its own, though the test makes them in one second.
     fn commit(&self, file: &str, text: &str, subject: &str) {
+        self.commit_at(self.clock.get() + 1, file, text, subject);
+    }
+
+    fn commit_at(&self, date: u32, file: &str, text: &str, subject: &str) {
+        self.clock.set(date);
         std::fs::write(self.work.join(file), text).unwrap();
         git(&self.work, &["add", "-A"]);
-        git(&self.work, &["commit", "-qm", subject]);
+        let date = format!("--date=@{date} +0000");
+        git(&self.work, &["commit", "-qm", subject, &date]);
+    }
+
+    /// Runs git commands, one per line, in the work tree and pushes both layers.
+    fn run(&self, commands: &str) {
+        for command in commands
+            .lines()
+            .map(str::trim)
+            .filter(|line| !line.is_empty())
+        {
+            git(&self.work, &command.split(' ').collect::<Vec<_>>());
+        }
+        git(&self.work, &["push", "-qf", "origin", "main", "a", "b"]);
+    }
+
+    /// Rebases both layers and says what `b` holds then, or why nothing was done.
+    fn rebase_both(&self) -> std::result::Result<String, String> {
+        let [a, b] = self.layers();
+        let done = self.rebase(&[&a, &b], None).map_err(|e| e.to_string());
+        if done.is_err() {
+            assert_eq!((self.head("a"), self.head("b")), (a.head, b.head));
+        }
+        done.map(|()| self.subjects("a..b"))
     }
 
     fn head(&self, branch: &str) -> String {
@@ -249,62 +280,87 @@ fn old_copies_of_a_layer_rebased_on_its_own_do_not_come_back_in_the_one_above() 
         return;
     }
     let remote = Remote::new();
-    // Two commits on one line: put on top of the rebased ones, the first would conflict.
+    // Two commits on one line: put on top of the rebased ones, the first would conflict. The
+    // last commit of each layer is from the same second, as an agent makes them.
     git(&remote.work, &["switch", "-q", "a"]);
     remote.commit("a.txt", "a2", "A2");
-    git(&remote.work, &["switch", "-q", "b"]);
-    git(&remote.work, &["rebase", "-q", "a"]);
-    git(&remote.work, &["switch", "-q", "a"]);
-    git(&remote.work, &["rebase", "-q", "main"]);
-    git(&remote.work, &["push", "-qf", "origin", "a", "b"]);
-    let [a, b] = remote.layers();
-    remote.rebase(&[&a, &b], None).unwrap();
-    assert_eq!(remote.subjects("a..b"), "B");
-    // One that the layer below has reverted since could be either, so nothing is guessed.
-    git(&remote.work, &["revert", "--no-edit", "HEAD"]);
-    git(&remote.work, &["push", "-qf", "origin", "a", "b"]);
-    let [a, b] = remote.layers();
-    let refused = remote.rebase(&[&a, &b], None).unwrap_err().to_string();
-    assert!(refused.contains("PR #2 starts with"), "{refused}");
-    assert_eq!((remote.head("a"), remote.head("b")), (a.head, b.head));
+    git(&remote.work, &["switch", "-qC", "b"]);
+    remote.commit_at(remote.clock.get(), "b.txt", "b", "B");
+    remote.run("switch -q a\nrebase -q main");
+    assert_eq!(remote.rebase_both().unwrap(), "B");
+    // One that the layer below has undone since could be either's, so nothing is guessed.
+    remote.run("revert --no-edit a");
+    let refused = remote.rebase_both().unwrap_err();
+    assert!(
+        refused.contains("PR #2 has the commit \u{201c}A2\u{201d}"),
+        "{refused}"
+    );
 }
 
 #[test]
-fn a_commit_the_layer_below_took_and_undid_stays_in_the_one_above() {
+fn a_commit_the_layer_below_took_is_neither_lost_nor_brought_back_in_silence() {
     if !crate::is_git_available() {
         return;
     }
-    // Never rebased: the upper layer is A, X, B and the lower A, L, X, Revert X.
-    let remote = Remote::new();
-    git(&remote.work, &["switch", "-qc", "x", "a"]);
-    remote.commit("x.txt", "x", "X");
-    git(&remote.work, &["switch", "-q", "b"]);
-    git(&remote.work, &["rebase", "-q", "x"]);
-    git(&remote.work, &["switch", "-q", "a"]);
-    remote.commit("l.txt", "l", "L");
-    git(&remote.work, &["cherry-pick", "x"]);
-    git(&remote.work, &["revert", "--no-edit", "HEAD"]);
-    git(&remote.work, &["push", "-qf", "origin", "a", "b"]);
-    let [a, b] = remote.layers();
-    remote.rebase(&[&a, &b], None).unwrap();
-    assert_eq!(remote.subjects("a..b"), "B\nX");
+    // The upper layer is A, X, B in every case, X and B from one second; `lower` goes on from
+    // A, L.
+    let case = |lower: &dyn Fn(&Remote)| {
+        let remote = Remote::new();
+        git(&remote.work, &["switch", "-qC", "b", "a"]);
+        remote.commit("x.txt", "x", "X");
+        git(&remote.work, &["tag", "x"]);
+        remote.commit_at(remote.clock.get(), "b.txt", "b", "B");
+        git(&remote.work, &["switch", "-q", "a"]);
+        git(&remote.work, &["tag", "first"]);
+        remote.commit("l.txt", "l", "L");
+        lower(&remote);
+        remote.run("");
+        remote.rebase_both()
+    };
+    let undid_x = |lower: &dyn Fn(&Remote)| {
+        let refused = case(lower).unwrap_err();
+        assert!(
+            refused.contains("PR #2 has the commit \u{201c}X\u{201d}"),
+            "{refused}"
+        );
+    };
+    const TOOK_AND_UNDID: &str = "cherry-pick x\nrevert --no-edit HEAD";
 
-    // Rebased on its own, and what it undid is done again above: A, Revert A, L, A, B.
-    let remote = Remote::new();
-    git(&remote.work, &["switch", "-q", "a"]);
-    let first = git(&remote.work, &["rev-parse", "HEAD"]);
-    git(&remote.work, &["revert", "--no-edit", "HEAD"]);
-    remote.commit("l.txt", "l", "L");
-    git(&remote.work, &["switch", "-qc", "again", "a"]);
-    git(&remote.work, &["cherry-pick", &first]);
-    git(&remote.work, &["switch", "-q", "b"]);
-    git(&remote.work, &["rebase", "-q", "--onto", "again", &first]);
-    git(&remote.work, &["switch", "-q", "a"]);
-    git(&remote.work, &["rebase", "-q", "main"]);
-    git(&remote.work, &["push", "-qf", "origin", "a", "b"]);
-    let [a, b] = remote.layers();
-    remote.rebase(&[&a, &b], None).unwrap();
-    assert_eq!(remote.subjects("a..b"), "B\nA");
+    // Moved down: the layer below has it now.
+    assert_eq!(case(&|remote| remote.run("cherry-pick x")).unwrap(), "B");
+    // Taken and undone, on the layer as it was, and after it was rebased.
+    undid_x(&|remote| remote.run(TOOK_AND_UNDID));
+    undid_x(&|remote| remote.run(&format!("{TOOK_AND_UNDID}\nrebase -q main")));
+    // Its first commit has landed on the base, or was changed.
+    undid_x(&|remote| {
+        remote.run("switch -q main\ncherry-pick first\nswitch -q a");
+        remote.run(&format!("{TOOK_AND_UNDID}\nrebase -q main"));
+    });
+    undid_x(&|remote| {
+        remote.run("reset -q --hard first");
+        std::fs::write(remote.work.join("more.txt"), "more").unwrap();
+        remote.run(&format!(
+            "add -A\ncommit -q --amend --no-edit\n{TOOK_AND_UNDID}"
+        ));
+    });
+    // Taken right on top of what both have, as if it began there, and undone by hand.
+    undid_x(&|remote| {
+        remote.run("reset -q --hard first\n-c user.name=z cherry-pick x");
+        std::fs::remove_file(remote.work.join("x.txt")).unwrap();
+        remote.commit("z.txt", "z", "Undo");
+    });
+    // Taken with a date of its own, so only the change says it is the same.
+    undid_x(&|remote| {
+        remote.run("cherry-pick x\ncommit -q --amend --no-edit --reset-author --date=now");
+        remote.run("revert --no-edit HEAD");
+    });
+    // Another version of it, under another subject.
+    undid_x(&|remote| {
+        remote.run("cherry-pick x");
+        std::fs::remove_file(remote.work.join("x.txt")).unwrap();
+        std::fs::write(remote.work.join("y.txt"), "y").unwrap();
+        remote.run("add -A\ncommit -q --amend -m Y");
+    });
 }
 
 #[test]

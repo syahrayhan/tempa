@@ -479,55 +479,128 @@ pub fn rebase_stack(dir: &Path, repo: &RepoId, stack: u64, shown: &[(u64, String
     cascade(&remote, &now.base, &layers, merged.as_deref())
 }
 
-/// The commits `head` still has from before the layer below, now at `below`, was rebased on its
-/// own: where both start with the same changes in the same order. A change that is anywhere else
-/// was picked on purpose. `None` when the layer below has undone one of them since, as the
-/// commit could then be either.
-fn old_copies<'a>(
+/// A commit that only one of two branches has.
+#[derive(Clone)]
+struct Commit {
+    sha: String,
+    /// Name, email and date, which a rebase, an amend and a pick keep.
+    author: String,
+    subject: String,
+    /// The other branch has the same change too.
+    twin: bool,
+}
+
+impl Commit {
+    /// Whether both were the same commit once.
+    fn same(&self, other: &Self) -> bool {
+        self.author == other.author && self.subject == other.subject
+    }
+}
+
+/// The commits only `with` has and neither `without` nor `base`, oldest first.
+fn commits_of<'a>(
+    git: &impl Fn(&[&str]) -> Git<'a>,
+    with: &str,
+    without: &str,
+    base: &str,
+) -> Result<Vec<Commit>> {
+    let log = git(&[
+        "log",
+        "--reverse",
+        "--topo-order",
+        "--no-merges",
+        "--no-show-signature",
+        "--cherry-mark",
+        "--right-only",
+        "--format=%m%x00%H%x00%an <%ae> %at%x00%s",
+        &format!("{without}...{with}"),
+        &format!("^{base}"),
+        "--",
+    ])
+    .run()?
+    .text();
+    let commits = log.lines().filter_map(|line| {
+        let mut fields = line.splitn(4, '\0').map(str::to_owned);
+        Some(Commit {
+            twin: fields.next()? == "=",
+            sha: fields.next()?,
+            author: fields.next()?,
+            subject: fields.next()?,
+        })
+    });
+    Ok(commits.collect())
+}
+
+/// What the layer at `head` has in common with the one below it, now at `below`, though neither
+/// holds the other's commits: that one was rebased on its own, or one took the other's work.
+#[derive(Default)]
+struct Shared {
+    /// Old copies of what the layer below starts with: left out.
+    copies: Vec<String>,
+    /// Commits the layer below has or had in another form. Applied again they turn empty, unless
+    /// it has changed or undone them since: then nobody can tell whose they are.
+    unsure: Vec<Commit>,
+}
+
+fn shared_with_below<'a>(
     git: &impl Fn(&[&str]) -> Git<'a>,
     below: &str,
     head: &str,
     base: &str,
-) -> Result<Option<Vec<String>>> {
-    // Commits only `with` has, oldest first, each with what it changes but not where.
-    let changes = |with: &str, without: &str, reverse: bool| -> Result<Vec<(String, String)>> {
-        let without = [format!("^{without}"), format!("^{base}")];
-        let mut args = vec!["log", "--reverse", "--topo-order", "--no-merges"];
-        args.extend(["--format=%x00%H", "--patch", "--binary", "--no-prefix"]);
-        args.extend(["--no-renames", "--no-color", "--no-ext-diff"]);
-        args.push("--no-textconv");
-        args.extend(reverse.then_some("-R"));
-        args.extend([with, &without[0], &without[1], "--"]);
-        let log = git(&args).run()?;
-        let log = String::from_utf8_lossy(&log.stdout);
-        let commits = log.split('\0').skip(1).filter_map(|commit| {
-            let (sha, patch) = commit.split_once('\n')?;
-            let patch: Vec<&str> = patch
-                .trim()
-                .lines()
-                .filter(|line| !line.starts_with("index ") && !line.starts_with("@@ "))
-                .collect();
-            (!patch.is_empty()).then(|| (sha.to_owned(), patch.join("\n")))
-        });
-        Ok(commits.collect())
-    };
-    // The usual case needs no patches.
-    let marked = git(&["cherry", below, head, base]).run()?.text();
-    if !marked.starts_with('-') {
-        return Ok(Some(Vec::new()));
+) -> Result<Shared> {
+    let lower = commits_of(git, below, head, base)?;
+    // The usual case: this layer is built on the one below as it is now.
+    if lower.is_empty() {
+        return Ok(Shared::default());
     }
-    let theirs = changes(below, head, false)?;
-    let copies: Vec<(String, String)> = changes(head, below, false)?
-        .into_iter()
-        .zip(&theirs)
-        .take_while(|(own, theirs)| own.1 == theirs.1)
-        .map(|(own, _)| own)
-        .collect();
-    let undone = changes(below, head, true)?
-        .into_iter()
-        .skip(copies.len())
-        .any(|(_, undo)| copies.iter().any(|(_, patch)| *patch == undo));
-    Ok((!undone).then(|| copies.into_iter().map(|(sha, _)| sha).collect()))
+    let mut upper = commits_of(git, head, below, base)?;
+    // What a commit changes, or what taking it back would, without saying at which lines.
+    let patch = |commit: &Commit, back: bool| -> Result<Vec<u8>> {
+        let mut args = vec!["diff-tree", "-p", "--root", "--no-commit-id", "--binary"];
+        args.extend(["--no-prefix", "--no-renames", "--no-color"]);
+        args.extend(["--no-ext-diff", "--no-textconv"]);
+        args.extend(back.then_some("-R"));
+        args.push(&commit.sha);
+        let patch = git(&args).run()?.stdout;
+        let lines = patch
+            .split_inclusive(|byte| *byte == b'\n')
+            .filter(|line| !line.starts_with(b"index ") && !line.starts_with(b"@@ "));
+        Ok(lines.flatten().copied().collect())
+    };
+    let mut copies = Vec::new();
+    // Only a layer that was rewritten from its first commit leaves copies behind.
+    if lower.len() == commits_of(git, below, base, base)?.len() {
+        for (own, theirs) in upper.iter().zip(&lower) {
+            if !own.same(theirs) {
+                break;
+            }
+            let change = patch(own, false)?;
+            if change != patch(theirs, false)? {
+                break;
+            }
+            copies.push(change);
+        }
+        // Undone since by the layer below: then none of them is left out.
+        for later in lower.iter().skip(copies.len()) {
+            if copies.is_empty() || copies.contains(&patch(later, true)?) {
+                copies.clear();
+                break;
+            }
+        }
+    }
+    let mine = upper.split_off(copies.len());
+    let rest = &lower[copies.len()..];
+    let unsure = |own: &Commit| {
+        // One the layer below gave a new subject has only its author and date in common.
+        let renamed = |theirs: &Commit| {
+            own.author == theirs.author && !mine.iter().any(|one| one.same(theirs))
+        };
+        own.twin || lower.iter().any(|theirs| own.same(theirs)) || rest.iter().any(renamed)
+    };
+    Ok(Shared {
+        unsure: mine.iter().filter(|own| unsure(own)).cloned().collect(),
+        copies: upper.into_iter().map(|commit| commit.sha).collect(),
+    })
 }
 
 /// The work of [`rebase_stack`] against `remote`. Git asks `gh` for the credential, so no
@@ -637,17 +710,13 @@ fn cascade(remote: &str, base: &str, layers: &[&StackLayer], merged: Option<&str
         // What the base already has is left out too, such as a commit merged into this layer
         // and reverted on the base since. Rebase takes one upstream, so this joins them.
         let mut known = vec![upstream.clone(), base.clone()];
-        if index > 0 {
-            let copies = old_copies(&git, &upstream, &layer.head, &base)
+        let shared = if index > 0 {
+            shared_with_below(&git, &upstream, &layer.head, &base)
                 .map_err(fail("reading the layer below"))?
-                .ok_or_else(|| {
-                    Error::InvalidInput(format!(
-                        "PR #{number} starts with a commit that the layer below it has undone. \
-                         Nothing was rebased; resolve #{number} with `gh stack rebase` and push."
-                    ))
-                })?;
-            known.extend(copies);
-        }
+        } else {
+            Shared::default()
+        };
+        known.extend(shared.copies);
         let tree = format!("{upstream}^{{tree}}");
         let mut join = vec!["commit-tree", &tree, "-m", "left out"];
         join.extend(known.iter().flat_map(|commit| ["-p", commit.as_str()]));
@@ -683,6 +752,18 @@ fn cascade(remote: &str, base: &str, layers: &[&StackLayer], merged: Option<&str
             } else {
                 stopped("rebasing", number, 0, error)
             });
+        }
+        if !shared.unsure.is_empty() {
+            let left = commits_of(&git, "HEAD", &parent_new, &base).map_err(fail("rebasing"))?;
+            let unsure = |commit: &&Commit| shared.unsure.iter().any(|one| one.same(commit));
+            if let Some(commit) = left.iter().find(unsure) {
+                return Err(Error::InvalidInput(format!(
+                    "PR #{number} has the commit \u{201c}{}\u{201d}, which the layer below it has \
+                     changed or undone. Nothing was rebased; resolve #{number} with \
+                     `gh stack rebase` and push.",
+                    shown(&commit.subject)
+                )));
+            }
         }
         let rebased = git(&["rev-parse", "HEAD"])
             .run()
