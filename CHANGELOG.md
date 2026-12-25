@@ -10,6 +10,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 - Code is coloured by its language: in replies, in diffs and in the file editor, for about 200 languages. A theme you import brings its own code colours.
 - Code blocks in replies show their language or file name, copy with one click, and run a one-line shell command in the chat's terminal.
+- Update Codex, Claude Code and Antigravity from Settings → Providers, one at a time or all at once.
+- Optionally install provider CLI updates automatically, a day after release, when no agent is working or waiting for you.
+- Get told about new Tempa releases, on the Stable or Nightly track.
+- A sidebar button appears when an agent CLI or Tempa is behind.
+- Provider update checks are on by default.
 - "Go to file" (`Cmd+P`) opens a file of the chat's folder by name, and "Search project contents" (`Cmd+Shift+F`) searches the text of its files, with case, whole word and regular expression switches. Both leave out what git ignores.
 - The command palette ranks what you type over actions, chats, projects and settings, and opens its lists, such as projects and themes, inside it.
 - Recent-thread switcher: tap for the previous chat, or hold `Ctrl` to pick from the list. It has no shortcut by default; record `Ctrl+Tab` for it under Settings → Keybindings.

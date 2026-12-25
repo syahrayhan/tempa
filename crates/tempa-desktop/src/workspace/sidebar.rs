@@ -859,6 +859,7 @@ impl Workspace {
                     }),
             )
             .children(self.undo_notice(cx))
+            .children(self.update_button(cx))
             .into_any_element()
     }
 

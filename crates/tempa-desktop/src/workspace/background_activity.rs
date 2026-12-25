@@ -7,12 +7,16 @@ use tempa_engine::{Background, PowerProfile};
 /// How soon a changed health interval takes hold.
 const LOOK_EVERY: Duration = Duration::from_secs(15);
 
+/// The choices in effect, or `None` while Tempa is in the background and
+/// the profile waits for it to come forward.
+pub(crate) fn background_work(settings: &AppSettings, cx: &App) -> Option<Background> {
+    (settings.power_profile == PowerProfile::Performance || cx.active_window().is_some())
+        .then(|| Background::of(settings))
+}
+
 impl Workspace {
-    /// The choices in effect, or `None` while Tempa is in the background and
-    /// the profile waits for it to come forward.
     pub(super) fn background_work(&self, cx: &App) -> Option<Background> {
-        (self.settings.power_profile == PowerProfile::Performance || cx.active_window().is_some())
-            .then(|| Background::of(&self.settings))
+        background_work(&self.settings, cx)
     }
 
     /// Looks again for installed agent CLIs on the provider health interval.
