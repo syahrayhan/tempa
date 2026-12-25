@@ -24,6 +24,14 @@ use gpui_kit::{Animation, AnimationExt as _, relative};
 /// The right panel leaves the chat at least this much room.
 const CHAT_MIN_W: Pixels = px(300.);
 
+/// Where the palette starts in a window of `height`, as T3 Code places it: a
+/// quarter down, higher in a short window, so its whole height fits.
+pub(super) fn palette_top(height: f32) -> f32 {
+    (height * 0.25)
+        .min(height * 0.9 - PALETTE_HEIGHT)
+        .max(height * 0.1)
+}
+
 impl Workspace {
     /// Shown while no chat is open.
     pub(super) fn render_welcome(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -195,16 +203,12 @@ impl Workspace {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        let scrim = gpui_kit::hsla(0., 0., 0., if cx.theme().is_dark() { 0.45 } else { 0.2 });
+        let scrim = cx.theme().overlay;
         let Some((view, _, _)) = self.palette.as_ref() else {
             return frame.palette_exit(scrim);
         };
-        // As T3 Code places it: a quarter down, higher in a short window, so
-        // its whole height fits.
         let height = f32::from(window.viewport_size().height);
-        let top = (height * 0.25)
-            .min(height * 0.9 - PALETTE_HEIGHT)
-            .max(height * 0.1);
+        let top = palette_top(height);
         Some(
             div()
                 .id("palette-overlay")
@@ -232,11 +236,11 @@ impl Workspace {
                         .flex()
                         .flex_col()
                         .overflow_hidden()
-                        .rounded(cx.theme().radius_lg * 2.)
+                        .rounded(cx.theme().radius_lg)
                         .border_1()
                         .border_color(cx.theme().border)
-                        .bg(cx.theme().popover)
-                        .shadow_lg()
+                        .bg(cx.theme().background)
+                        .shadow(theme::dialog_shadow(cx))
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                         .opacity(frame.opacity())
                         .child(view.clone())
@@ -275,7 +279,7 @@ impl Workspace {
                 .pb(side)
                 // The window's own buttons stay clear of the card.
                 .pt(px(theme::layout::TOPBAR_H_PX))
-                .bg(gpui_kit::hsla(0., 0., 0., 0.32))
+                .bg(cx.theme().overlay)
                 .on_mouse_down(
                     MouseButton::Left,
                     cx.listener(|this, _, window, cx| this.close_settings(window, cx)),
@@ -414,7 +418,7 @@ impl Workspace {
             .items_start()
             .p_3()
             .gap_2p5()
-            .rounded(cx.theme().radius_lg)
+            .rounded(crate::theme::layout::radius_lg())
             .border_1()
             .border_color(palette.warning.opacity(0.35))
             .bg(palette.warning_surface)
@@ -1251,7 +1255,7 @@ impl Workspace {
                                     .into_any_element()
                             } else {
                                 v_flex()
-                                    .rounded(cx.theme().radius_lg)
+                                    .rounded(crate::theme::layout::radius_lg())
                                     .border_1()
                                     .border_color(cx.theme().border)
                                     .bg(palette.surface)
@@ -1804,7 +1808,7 @@ impl Render for Workspace {
                     .children(self.render_settings_overlay(window, cx))
                     .children(self.render_clone_jobs(cx))
                     // An overlay added here also goes in `overlay_open`.
-                    .children(self.render_recent_switcher(cx))
+                    .children(self.render_recent_switcher(window, cx))
                     .children(self.render_link_menu())
                     .children(self.render_full_visual(cx))
                     .children(self.render_palette_overlay(palette_frame, window, cx)),

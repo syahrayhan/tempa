@@ -9,6 +9,7 @@ use perihelion_engine::{
 };
 
 use super::*;
+use crate::command_palette::{PALETTE_HEIGHT, PALETTE_WIDTH};
 use crate::keybindings;
 
 gpui_kit::actions!(perihelion, [RecentThreadNext, RecentThreadPrevious]);
@@ -184,7 +185,11 @@ impl Workspace {
         }
     }
 
-    pub(super) fn render_recent_switcher(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    pub(super) fn render_recent_switcher(
+        &self,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
         let open = self.recent.open.as_ref()?;
         let cancel = cx.listener(|this, _: &MouseDownEvent, window, cx| {
             this.recent_event(SwitcherEvent::Cancel, window, cx)
@@ -213,14 +218,14 @@ impl Workspace {
         };
         let card = v_flex()
             .w_full()
-            .max_w(px(560.))
-            .max_h_full()
+            .max_w(px(PALETTE_WIDTH))
+            .max_h(px(PALETTE_HEIGHT))
             .overflow_hidden()
             .rounded(cx.theme().radius_lg)
             .border_1()
             .border_color(cx.theme().border)
-            .bg(cx.theme().popover)
-            .shadow_lg()
+            .bg(cx.theme().background)
+            .shadow(theme::dialog_shadow(cx))
             // A press on the list keeps it open.
             .on_any_mouse_down(|_, _, cx| cx.stop_propagation())
             .child(
@@ -256,16 +261,16 @@ impl Workspace {
                     .child(hint("ctrl", "Release to open"))
                     .child(hint("escape", "Cancel")),
             );
-        let scrim = gpui_kit::hsla(0., 0., 0., if cx.theme().is_dark() { 0.45 } else { 0.2 });
+        // Where the palette stands, but over the page as it is.
+        let height = f32::from(window.viewport_size().height);
         Some(
             overlay
                 .flex()
                 .justify_center()
                 .items_start()
-                .pt(px(72.))
-                .pb_6()
-                .px_6()
-                .bg(scrim)
+                .pt(px(super::render::palette_top(height)))
+                .pb(px(height * 0.1))
+                .px_4()
                 .child(card)
                 .into_any_element(),
         )

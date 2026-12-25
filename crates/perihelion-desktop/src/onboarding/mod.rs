@@ -104,7 +104,7 @@ impl Look {
             error: theme.danger,
             warning: palette.warning,
             warning_surface: palette.warning_surface,
-            radius: theme.radius_lg,
+            radius: crate::theme::layout::radius_lg(),
         }
     }
 }

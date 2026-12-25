@@ -174,7 +174,7 @@ impl RowLayoutEditor {
                     .items_start()
                     .justify_center()
                     .overflow_y_scroll()
-                    .rounded(theme.radius_lg)
+                    .rounded(crate::theme::layout::radius_lg())
                     .border_1()
                     .border_color(theme.border)
                     .bg(theme.muted.opacity(0.6))
@@ -224,7 +224,7 @@ impl RowLayoutEditor {
             .map(|(_, at)| at);
         let theme = cx.theme();
         let (radius, border, muted, ring, quiet) = (
-            theme.radius_lg,
+            crate::theme::layout::radius_lg(),
             theme.border,
             theme.muted,
             theme.ring,
@@ -404,7 +404,7 @@ impl RowLayoutEditor {
                 .p_2p5()
                 .items_center()
                 .cursor_pointer()
-                .rounded(theme.radius_lg)
+                .rounded(crate::theme::layout::radius_lg())
                 .border_1()
                 .border_color(if picked {
                     theme.ring.opacity(0.6)

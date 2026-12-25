@@ -104,7 +104,7 @@ impl SettingsView {
             .p_1()
             .items_stretch()
             .overflow_hidden()
-            .rounded(theme.radius_lg)
+            .rounded(crate::theme::layout::radius_lg())
             .border_1()
             .border_color(theme.border)
             .bg(theme.background)

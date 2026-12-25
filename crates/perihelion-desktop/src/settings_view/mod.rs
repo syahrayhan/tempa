@@ -165,7 +165,7 @@ impl Look {
             accent: palette.accent,
             active: theme.list_active,
             row: palette.row_active,
-            radius: theme.radius_lg,
+            radius: crate::theme::layout::radius_lg(),
             mono: theme.mono_font_family.clone(),
             added: palette.added,
             faint: palette.text_faint,
@@ -1230,7 +1230,7 @@ impl SettingsView {
             .py_2()
             .gap_2p5()
             .items_center()
-            .rounded(theme.radius_lg)
+            .rounded(crate::theme::layout::radius_lg())
             .border_1()
             .border_color(border_color)
             .bg(bg)

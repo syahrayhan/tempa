@@ -619,6 +619,8 @@ struct Scheme {
     /// Error text on the canvas (`cx.theme().danger`); filled destructive
     /// buttons keep the component library's own colour.
     error_text: u32,
+    /// The line around the composer.
+    outline: u32,
 }
 
 /// Filled in by [`preset_scheme`] for the hand-written schemes.
@@ -658,6 +660,7 @@ const DERIVED: Scheme = Scheme {
     terminal_cursor: 0,
     terminal_selection: 0,
     error_text: 0,
+    outline: 0,
 };
 
 // The surface, text and status values of the two default schemes follow T3
@@ -690,6 +693,7 @@ const PERIHELION_DARK: Scheme = Scheme {
     terminal: 0x000000,
     inset: 0x0a0a0a,
     accent: 0x346bf1,
+    outline: 0xffffff0d,
     ..DERIVED
 };
 
@@ -723,6 +727,7 @@ const PERIHELION_LIGHT: Scheme = Scheme {
     terminal: 0xfcfcfc,
     inset: 0xf4f4f5,
     accent: 0x1b4ed8,
+    outline: 0x01000014,
     ..DERIVED
 };
 
@@ -1001,6 +1006,7 @@ fn preset_scheme(preset: ThemePreset, dark: bool) -> Scheme {
         terminal_cursor: s.foreground,
         terminal_selection: (s.accent << 8) | 0x52,
         error_text: readable(s.removed, s.background),
+        outline: or(s.outline, outline_of(&s)),
         ..s
     }
 }
@@ -1044,6 +1050,35 @@ fn encode_wash(color: u32, alpha: u8) -> u32 {
     }
 }
 
+/// The shadow under what lies over the page, as T3 Code draws it. GPUI's blur
+/// is the deviation, half of the radius CSS names.
+pub fn dialog_shadow(cx: &App) -> Vec<gpui_kit::BoxShadow> {
+    let (alpha, blur, spread) = if cx.theme().is_dark() {
+        (0.9, 36., -20.)
+    } else {
+        (0.65, 32., -24.)
+    };
+    vec![gpui_kit::BoxShadow {
+        color: gpui_kit::black().opacity(alpha),
+        offset: gpui_kit::point(px(0.), px(24.)),
+        blur_radius: px(blur),
+        spread_radius: px(spread),
+        inset: false,
+    }]
+}
+
+/// The composer's line in a theme that names none: faint on a dark page.
+fn outline_of(s: &Scheme) -> u32 {
+    if !s.dark {
+        return s.border;
+    }
+    let (input, alpha) = match s.input {
+        input @ 0..=0xff_ffff => (input, 0xff),
+        input => (input >> 8, input & 0xff),
+    };
+    composite(input, (alpha * 3 / 10) as u8, s.background)
+}
+
 /// `color` as text on `canvas`: kept where it reads, else moved until it does.
 fn readable(color: u32, canvas: u32) -> u32 {
     let hex = |c: u32| format!("#{c:06x}");
@@ -1064,7 +1099,7 @@ fn scheme_from(colors: &ThemeColors, dark: bool) -> Scheme {
     let wash =
         |role: &str, fallback: u32| raw(role).map_or(fallback, |(color, a)| encode_wash(color, a));
     let terminal = flat("terminalBackground", canvas);
-    Scheme {
+    let scheme = Scheme {
         dark,
         background: canvas,
         foreground: flat("text", base.foreground),
@@ -1114,6 +1149,15 @@ fn scheme_from(colors: &ThemeColors, dark: bool) -> Scheme {
             |(color, a)| (color << 8) | u32::from(if a == 0xff { 0x52 } else { a }),
         ),
         error_text: readable(flat("errorForeground", base.removed), canvas),
+        outline: 0,
+    };
+    Scheme {
+        outline: if dark {
+            outline_of(&scheme)
+        } else {
+            wash("toolbarBorder", scheme.border)
+        },
+        ..scheme
     }
 }
 
@@ -1296,6 +1340,8 @@ fn write_colors(theme: &mut Theme, s: &Scheme) {
     colors.input = overlay(s.input);
     colors.muted = solid(s.muted);
     colors.muted_foreground = solid(s.muted_foreground);
+    // What a dialog lies over fades into the page.
+    colors.overlay = solid(s.background).opacity(if s.dark { 0.64 } else { 0.6 });
     colors.popover = solid(s.popover);
     colors.secondary = solid(s.secondary);
     colors.secondary_hover = solid(s.secondary_hover);
@@ -1315,7 +1361,8 @@ fn write_colors(theme: &mut Theme, s: &Scheme) {
     theme.font_size = px(FONT_SIZE.load(Ordering::Relaxed) as f32);
     theme.mono_font_size = px(MONO_FONT_SIZE.load(Ordering::Relaxed) as f32);
     theme.radius = px(8.);
-    theme.radius_lg = px(12.);
+    // Dialogs, the only thing of the kit here that reads it.
+    theme.radius_lg = px(16.);
     write_fonts(theme);
 }
 
@@ -1337,6 +1384,8 @@ fn overlay(color: u32) -> Hsla {
 pub struct Palette {
     /// Raised cards: prompt bubbles, the composer, the changed-files card.
     pub surface: Hsla,
+    /// The line around the composer.
+    pub outline: Hsla,
     /// Quiet inline blocks: handoff lines, expanded traces.
     pub inset: Hsla,
     /// The user's own messages, one step above `surface`.
@@ -1398,6 +1447,7 @@ fn palette_of(s: &Scheme) -> Palette {
     let alpha = if s.dark { 0x21 } else { 0x1a };
     Palette {
         surface: solid(s.surface),
+        outline: overlay(s.outline),
         inset: solid(s.inset),
         message: solid(s.message),
         row_hover: overlay(s.row_hover),
@@ -1481,8 +1531,9 @@ pub mod layout {
     pub fn radius_md() -> Pixels {
         px(8.)
     }
+    /// Cards; `cx.theme().radius_lg` is for what lies over the page.
     pub fn radius_lg() -> Pixels {
-        px(10.)
+        px(12.)
     }
     pub fn radius_pill() -> Pixels {
         px(999.)
@@ -1923,6 +1974,21 @@ mod tests {
         let b = palette_for(ThemePreset::SolarizedLight, false);
         assert_ne!(a.added, b.added);
         assert_ne!(a.terminal, b.terminal);
+    }
+
+    #[test]
+    fn the_composers_line_is_faint_on_a_dark_page_and_the_border_on_a_light_one() {
+        let dark = palette_for(ThemePreset::Perihelion, true);
+        assert_eq!(dark.outline, hsla(rgba(0xffffff0d)));
+        let light = preset_scheme(ThemePreset::SolarizedLight, false);
+        assert_eq!(light.outline, light.border);
+        let s = Scheme {
+            background: 0x000000,
+            input: 0xffffff,
+            dark: true,
+            ..DERIVED
+        };
+        assert_eq!(outline_of(&s), 0x4c4c4c);
     }
 
     #[test]

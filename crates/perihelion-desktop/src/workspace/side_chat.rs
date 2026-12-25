@@ -724,7 +724,7 @@ impl Workspace {
                                     .min_w_0()
                                     .px_3()
                                     .py_2()
-                                    .rounded(cx.theme().radius_lg)
+                                    .rounded(crate::theme::layout::radius_lg())
                                     .bg(palette.accent_surface)
                                     .border_1()
                                     .border_color(palette.accent.opacity(0.35))
