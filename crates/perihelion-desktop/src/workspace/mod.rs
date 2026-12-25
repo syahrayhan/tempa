@@ -633,6 +633,7 @@ pub struct Workspace {
     suggestion_menu: suggestions::SuggestionMenu,
     stash: stash::StashState,
     dictation: dictation::Dictation,
+    read_aloud: read_aloud::ReadAloud,
     paste: composer_paste::PasteState,
     next_prompt: next_prompt::NextPrompt,
     rich_text: composer_rich::RichText,
@@ -784,6 +785,7 @@ mod project_overrides;
 mod prompt_history;
 mod publish_repository;
 mod queue;
+mod read_aloud;
 mod recent_threads;
 pub(crate) use recent_threads::{RecentThreadNext, RecentThreadPrevious};
 mod cleanup_preview;
@@ -1232,6 +1234,7 @@ impl Workspace {
             recalled_prompt: None,
             stash,
             dictation: Default::default(),
+            read_aloud: Default::default(),
             paste: Default::default(),
             next_prompt: Default::default(),
             rich_text: Default::default(),

@@ -278,3 +278,13 @@ fn the_cleanup_prompt_carries_the_draft_and_the_cue() {
         assert!(prompt.contains(part), "{part}");
     }
 }
+
+#[test]
+fn a_reply_is_read_without_its_markup_and_code() {
+    let reply = "# Done\n\nRun `cargo test` in [the root](/r).\n\n```sh\nrm -rf x\n```\n\n- one\n- **two**\n";
+    assert_eq!(
+        speakable(reply, false),
+        "Done\nRun cargo test in the root.\none\ntwo"
+    );
+    assert!(speakable(reply, true).contains("rm -rf x"));
+}

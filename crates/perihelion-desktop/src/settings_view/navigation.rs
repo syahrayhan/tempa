@@ -14,6 +14,7 @@ pub(super) enum Group {
     Dictionary,
     TranscriptCleanup,
     Microphone,
+    ReadAloud,
     Theme,
     Motion,
     Type,
@@ -128,6 +129,11 @@ impl Group {
                 SettingsTab::Voice,
                 "Microphone",
                 "input device priority test loopback record playback",
+            ),
+            Self::ReadAloud => (
+                SettingsTab::Voice,
+                "Read aloud",
+                "text to speech tts system voice speak replies speed code",
             ),
             Self::Theme => (
                 SettingsTab::Appearance,
@@ -439,6 +445,7 @@ impl Group {
                 "Correction cue",
             ],
             Self::Microphone => &["Microphone", "Test microphone"],
+            Self::ReadAloud => &["Speech provider", "Reading speed", "Read code blocks"],
             Self::Composer => &[
                 "Send shortcut",
                 "Show / menu",
@@ -612,6 +619,7 @@ impl Group {
         Self::Dictionary,
         Self::TranscriptCleanup,
         Self::Microphone,
+        Self::ReadAloud,
         Self::Theme,
         Self::Motion,
         Self::Type,
@@ -749,6 +757,20 @@ impl Group {
                 if current.voice.cleanup != default.voice.cleanup {
                     current.voice.cleanup = default.voice.cleanup;
                     labels.push("Clean up transcripts");
+                }
+            }
+            Self::ReadAloud => {
+                if current.voice.read_aloud != default.voice.read_aloud {
+                    current.voice.read_aloud = default.voice.read_aloud;
+                    labels.push("Speech provider");
+                }
+                if current.voice.read_speed != default.voice.read_speed {
+                    current.voice.read_speed = default.voice.read_speed;
+                    labels.push("Reading speed");
+                }
+                if current.voice.read_code != default.voice.read_code {
+                    current.voice.read_code = default.voice.read_code;
+                    labels.push("Read code blocks");
                 }
             }
             Self::Composer => restore! {

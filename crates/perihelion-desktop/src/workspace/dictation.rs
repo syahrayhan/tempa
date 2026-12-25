@@ -147,6 +147,8 @@ impl Workspace {
             open_thread.thread.id.clone(),
             open_thread.project.id.clone(),
         );
+        // The microphone would hear it.
+        self.stop_reading(cx);
         self.dictation.denied = None;
         self.dictation.count += 1;
         let id = self.dictation.count;

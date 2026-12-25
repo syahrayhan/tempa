@@ -165,8 +165,8 @@ pub use trackers::{
 pub use voice::{
     Access, Capture, CloudKind, CustomWord, Destination, DraftAround, MAX_RECORDING_SAMPLES,
     MAX_WORDS, Microphone, SAMPLE_RATE, ShortcutMode, SpeechService, VoiceHost, VoiceSettings,
-    apply_words, base64_encode, merge_words, pick_microphone, remove_fillers, spaced, speech_only,
-    wav,
+    apply_words, base64_encode, merge_words, pick_microphone, remove_fillers, spaced, speakable,
+    speech_only, wav,
 };
 
 pub use accounts::{

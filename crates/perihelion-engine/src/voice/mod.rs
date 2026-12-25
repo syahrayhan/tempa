@@ -4,6 +4,7 @@
 
 mod audio;
 mod cloud;
+mod speakable;
 mod text;
 
 #[cfg(test)]
@@ -16,6 +17,7 @@ use serde::{Deserialize, Serialize};
 
 pub use audio::{MAX_RECORDING_SAMPLES, SAMPLE_RATE, speech_only, wav};
 pub use cloud::base64_encode;
+pub use speakable::speakable;
 pub use text::{CustomWord, MAX_WORDS, apply_words, merge_words, remove_fillers, spaced};
 
 use crate::engine::Engine;
@@ -225,6 +227,8 @@ pub struct VoiceSettings {
     pub correction_cue: String,
     /// Highest priority first.
     pub microphones: Vec<Microphone>,
+    /// Replies can be read with the system voice.
+    pub read_aloud: bool,
     /// Hundredths: 100 is normal speed.
     pub read_speed: u16,
     pub read_code: bool,
@@ -246,6 +250,7 @@ impl Default for VoiceSettings {
             cleanup_instructions: String::new(),
             correction_cue: String::new(),
             microphones: Vec::new(),
+            read_aloud: false,
             read_speed: 100,
             read_code: false,
         }

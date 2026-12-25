@@ -344,6 +344,7 @@ impl Workspace {
     pub(super) fn park_open_draft(&mut self, cx: &mut App) {
         // Leaving a chat releases the microphone.
         self.dictation = Default::default();
+        self.read_aloud = Default::default();
         self.flush_composer_draft(cx);
         let comments = self.review_comments.update(cx, |list, cx| {
             cx.notify();

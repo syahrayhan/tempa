@@ -873,6 +873,47 @@ impl SettingsView {
         rows
     }
 
+    fn read_aloud_rows(&self, look: &Look, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let voice = &self.settings.voice;
+        let provider = self.pick(
+            "voice-read-aloud",
+            "Speech provider",
+            vec![("Off".into(), false), ("System voice".into(), true)],
+            voice.read_aloud,
+            |this, value, _, cx| this.set(cx, |s| s.voice.read_aloud = value),
+            cx,
+        );
+        let speed = self.pick(
+            "voice-read-speed",
+            "Reading speed",
+            [75u16, 100, 125, 150]
+                .into_iter()
+                .map(|s| (format!("{}×", f32::from(s) / 100.).into(), s))
+                .collect(),
+            voice.read_speed,
+            |this, value, _, cx| this.set(cx, |s| s.voice.read_speed = value),
+            cx,
+        );
+        let note = if voice::devices(cx).supported() {
+            "Reads a finished reply on this device with the button beside it."
+        } else {
+            "Speech is not supported here."
+        };
+        vec![
+            setting_row(look, "Speech provider", Some(note.into()), provider),
+            setting_row(look, "Reading speed", None, speed),
+            self.switch_row(
+                look,
+                "voice-read-code",
+                "Read code blocks",
+                "Code blocks are skipped by default.",
+                voice.read_code,
+                |s, v| s.voice.read_code = v,
+                cx,
+            ),
+        ]
+    }
+
     pub(super) fn voice_page(&self, cx: &mut Context<Self>) -> Sections {
         let look = self.look(cx);
         let transcription = self.transcription_rows(&look, cx);
@@ -882,6 +923,7 @@ impl SettingsView {
         dictionary.extend(self.dictionary(&look, true, cx));
         let transcripts = self.transcript_rows(&look, cx);
         let microphones = self.microphone_rows(&look, cx);
+        let read_aloud = self.read_aloud_rows(&look, cx);
         vec![
             self.section(&look, Group::Transcription, transcription),
             self.section(&look, Group::SpeechServices, services),
@@ -889,6 +931,7 @@ impl SettingsView {
             self.section(&look, Group::Dictionary, dictionary),
             self.section(&look, Group::TranscriptCleanup, transcripts),
             self.section(&look, Group::Microphone, microphones),
+            self.section(&look, Group::ReadAloud, read_aloud),
         ]
     }
 }

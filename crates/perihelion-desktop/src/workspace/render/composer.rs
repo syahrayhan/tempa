@@ -90,6 +90,9 @@ impl Workspace {
             .border_1()
             .border_color(cx.theme().input)
             .bg(palette.surface)
+            .when_some(self.render_read_aloud(cx), |this, player| {
+                this.child(div().px_3().pt_3().child(player))
+            })
             .when_some(self.render_pending_attachments(cx), |this, attachments| {
                 this.child(div().px_3().pt_3().child(attachments))
             })
