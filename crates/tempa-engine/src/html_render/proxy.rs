@@ -9,27 +9,27 @@
 use std::io::{self, Read, Write};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, Shutdown, SocketAddr, TcpListener, TcpStream};
 use std::net::{ToSocketAddrs as _, UdpSocket};
-use std::sync::OnceLock;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::time::Duration;
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
+use std::time::{Duration, Instant};
 
 /// Connections at once; a page that asks for more waits its turn to fail.
 const MAX_CONNECTIONS: usize = 64;
 const STEP: Duration = Duration::from_secs(10);
-/// A connection nothing has come through for this long is closed.
+/// A connection nothing has come through, either way, for this long is closed.
 const IDLE: Duration = Duration::from_secs(120);
 
 /// The port of the proxy, started on first use and kept while Tempa runs.
 pub fn public_proxy_port() -> Option<u16> {
     static PORT: OnceLock<Option<u16>> = OnceLock::new();
     *PORT.get_or_init(|| {
-        serve(is_public)
+        serve(is_public, IDLE)
             .inspect_err(|error| log::warn!("the visual replies proxy did not start: {error}"))
             .ok()
     })
 }
 
-fn serve(allowed: fn(IpAddr) -> bool) -> io::Result<u16> {
+fn serve(allowed: fn(IpAddr) -> bool, idle: Duration) -> io::Result<u16> {
     static OPEN: AtomicUsize = AtomicUsize::new(0);
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
     let port = listener.local_addr()?.port();
@@ -42,7 +42,7 @@ fn serve(allowed: fn(IpAddr) -> bool) -> io::Result<u16> {
                     continue;
                 }
                 let spawned = std::thread::Builder::new().spawn(move || {
-                    if let Err(error) = tunnel(client, allowed) {
+                    if let Err(error) = tunnel(client, allowed, idle) {
                         log::debug!("visual replies proxy: {error}");
                     }
                     OPEN.fetch_sub(1, Ordering::SeqCst);
@@ -56,7 +56,7 @@ fn serve(allowed: fn(IpAddr) -> bool) -> io::Result<u16> {
 }
 
 /// SOCKS5 (RFC 1928): no authentication, `CONNECT` only.
-fn tunnel(mut client: TcpStream, allowed: fn(IpAddr) -> bool) -> io::Result<()> {
+fn tunnel(mut client: TcpStream, allowed: fn(IpAddr) -> bool, idle: Duration) -> io::Result<()> {
     client.set_read_timeout(Some(STEP))?;
     let mut head = [0; 2];
     client.read_exact(&mut head)?;
@@ -102,26 +102,54 @@ fn tunnel(mut client: TcpStream, allowed: fn(IpAddr) -> bool) -> io::Result<()> 
     if addresses.is_empty() || !addresses.iter().all(|address| allowed(address.ip())) {
         return reply(&mut client, 2);
     }
-    let Some(upstream) = addresses
-        .iter()
-        .find_map(|address| TcpStream::connect_timeout(address, STEP).ok())
-    else {
+    // One limit for all the addresses together.
+    let deadline = Instant::now() + STEP;
+    let Some(upstream) = addresses.iter().find_map(|address| {
+        let left = deadline.checked_duration_since(Instant::now())?;
+        TcpStream::connect_timeout(address, left).ok()
+    }) else {
         return reply(&mut client, 4);
     };
     reply(&mut client, 0)?;
-    client.set_read_timeout(Some(IDLE))?;
-    upstream.set_read_timeout(Some(IDLE))?;
+    for stream in [&client, &upstream] {
+        stream.set_read_timeout(Some(idle))?;
+        stream.set_write_timeout(Some(idle))?;
+    }
     let (mut from_client, mut to_upstream) = (client.try_clone()?, upstream.try_clone()?);
+    let last = Arc::new(Mutex::new(Instant::now()));
+    let heard = last.clone();
     let sending = std::thread::Builder::new().spawn(move || {
-        let _ = io::copy(&mut from_client, &mut to_upstream);
+        pump(&mut from_client, &mut to_upstream, &heard, idle);
         let _ = to_upstream.shutdown(Shutdown::Write);
     })?;
     let (mut from_upstream, mut to_client) = (upstream, client);
-    let _ = io::copy(&mut from_upstream, &mut to_client);
+    pump(&mut from_upstream, &mut to_client, &last, idle);
     let _ = to_client.shutdown(Shutdown::Both);
     let _ = from_upstream.shutdown(Shutdown::Both);
     let _ = sending.join();
     Ok(())
+}
+
+/// Copies one direction. A silent side is not closed while the other talks.
+fn pump(from: &mut TcpStream, to: &mut TcpStream, last: &Mutex<Instant>, idle: Duration) {
+    let last = || last.lock().unwrap_or_else(PoisonError::into_inner);
+    let mut buffer = [0; 16 * 1024];
+    loop {
+        match from.read(&mut buffer) {
+            Ok(0) => return,
+            Ok(read) => {
+                if to.write_all(&buffer[..read]).is_err() {
+                    return;
+                }
+                *last() = Instant::now();
+            }
+            Err(error) => match error.kind() {
+                io::ErrorKind::Interrupted => {}
+                io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut if last().elapsed() < idle => {}
+                _ => return,
+            },
+        }
+    }
 }
 
 fn reply(client: &mut TcpStream, code: u8) -> io::Result<()> {
@@ -242,7 +270,7 @@ mod tests {
         let server = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
         let port = server.local_addr().unwrap().port();
         server.set_nonblocking(true).unwrap();
-        let strict = serve(is_public).unwrap();
+        let strict = serve(is_public, IDLE).unwrap();
         for host in ["127.0.0.1", "localhost"] {
             assert_eq!(connect(strict, host, port).0, 2, "{host}");
         }
@@ -255,12 +283,37 @@ mod tests {
             peer.read_exact(&mut said).unwrap();
             peer.write_all(&said).unwrap();
         });
-        let (code, mut stream) = connect(serve(|_| true).unwrap(), "127.0.0.1", port);
+        let (code, mut stream) = connect(serve(|_| true, IDLE).unwrap(), "127.0.0.1", port);
         assert_eq!(code, 0);
         stream.write_all(b"ping").unwrap();
         let mut back = [0; 4];
         stream.read_exact(&mut back).unwrap();
         assert_eq!(&back, b"ping");
         echo.join().unwrap();
+    }
+
+    #[test]
+    fn a_silent_client_stays_while_the_server_talks_and_both_silent_end() {
+        let server = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let port = server.local_addr().unwrap().port();
+        let idle = Duration::from_millis(400);
+        let talk = std::thread::spawn(move || {
+            let (mut peer, _) = server.accept().unwrap();
+            for _ in 0..12 {
+                std::thread::sleep(Duration::from_millis(100));
+                peer.write_all(b".").unwrap();
+            }
+            let mut said = [0; 4];
+            peer.read_exact(&mut said).unwrap();
+            // Silent from here: the proxy has to end it.
+            assert_eq!(peer.read(&mut said).unwrap(), 0);
+            said
+        });
+        let (code, mut stream) = connect(serve(|_| true, idle).unwrap(), "127.0.0.1", port);
+        assert_eq!(code, 0);
+        let mut ticks = [0; 12];
+        stream.read_exact(&mut ticks).unwrap();
+        stream.write_all(b"late").unwrap();
+        assert_eq!(&talk.join().unwrap(), b"late");
     }
 }

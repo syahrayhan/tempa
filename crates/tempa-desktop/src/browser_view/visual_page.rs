@@ -15,7 +15,7 @@ use objc2_app_kit::{
     NSAppearance, NSAppearanceCustomization as _, NSAppearanceNameAqua, NSAppearanceNameDarkAqua,
 };
 use objc2_foundation::{NSArray, NSError, NSObjectNSKeyValueCoding as _, NSString, ns_string};
-use objc2_web_kit::{WKContentRuleList, WKContentRuleListStore};
+use objc2_web_kit::{WKContentRuleList, WKContentRuleListStore, WKWebView};
 use wry::{WebViewBuilderExtDarwin as _, WebViewExtMacOS as _};
 
 use super::Picture;
@@ -48,12 +48,7 @@ pub(crate) fn builder(messages: Sender<VisualMessage>) -> wry::WebViewBuilder<'s
                 let _ = posted.try_send(VisualMessage::Page(event));
             }
         })
-        // Only what the page itself holds: nothing else is ever loaded in it.
-        .with_navigation_handler(|url| {
-            ["about:", "data:", "blob:"]
-                .iter()
-                .any(|own| url.starts_with(own))
-        })
+        .with_navigation_handler(|url| is_own_address(&url))
         .with_new_window_req_handler(move |url, _| {
             let message = serde_json::json!({"kind": "link", "url": url}).to_string();
             if let Some(event) = page_event(&message) {
@@ -68,9 +63,52 @@ pub(crate) fn builder(messages: Sender<VisualMessage>) -> wry::WebViewBuilder<'s
         })
 }
 
-/// Holds what has to live as long as the web view.
+/// Only what the page itself holds: nothing else is ever loaded in it.
+fn is_own_address(url: &str) -> bool {
+    ["about:", "data:", "blob:"]
+        .iter()
+        .any(|own| url.starts_with(own))
+}
+
+/// The web view and whether its page was ended.
+struct Live {
+    view: Retained<WKWebView>,
+    ended: Cell<bool>,
+}
+
+impl Live {
+    /// Ends the page's process. Releasing the web view is not enough: WebKit
+    /// leaves a page stuck in script running until Tempa quits.
+    fn end(&self) {
+        if self.ended.replace(true) {
+            return;
+        }
+        let view = &*self.view;
+        // SAFETY: WebKit calls without arguments, on the main thread (the web
+        // view is not `Send`), each only if this version has it.
+        unsafe {
+            let kills: bool =
+                msg_send![view, respondsToSelector: sel!(_killWebContentProcessAndResetState)];
+            let closes: bool = msg_send![view, respondsToSelector: sel!(_close)];
+            if kills {
+                let _: () = msg_send![view, _killWebContentProcessAndResetState];
+            } else if closes {
+                let _: () = msg_send![view, _close];
+            }
+        }
+    }
+}
+
+/// Holds what has to live as long as the web view. Dropping it ends the page.
 pub(crate) struct Hardened {
+    live: Rc<Live>,
     _panels: Retained<PanelGuard>,
+}
+
+impl Drop for Hardened {
+    fn drop(&mut self) {
+        self.live.end();
+    }
 }
 
 /// Closes what the builder cannot: file panels, WebRTC and the network. Loads
@@ -120,7 +158,16 @@ pub(crate) fn harden<H: 'static>(
             None => false,
         }
     };
+    let live = Rc::new(Live {
+        view: webview.clone().into_super(),
+        ended: Cell::new(false),
+    });
+    let ended = live.clone();
     with_rules(mtm, proxied, move |list| {
+        // Closed before the rules compiled: loading would start a new process.
+        if ended.ended.get() {
+            return;
+        }
         let page = raw(&holder);
         // SAFETY: on the main thread, as every content rule callback is.
         unsafe { page.manager().addContentRuleList(&list) };
@@ -128,7 +175,10 @@ pub(crate) fn harden<H: 'static>(
             log::warn!("loading a visual: {error}");
         }
     });
-    Ok(Hardened { _panels: panels })
+    Ok(Hardened {
+        live,
+        _panels: panels,
+    })
 }
 
 /// Runs `then` with the compiled rules. A list that does not compile is never
@@ -207,4 +257,31 @@ pub(crate) fn ping(page: &wry::WebView) -> Receiver<()> {
         let _ = reply.try_send(());
     });
     answer
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_page_navigates_nowhere_but_within_itself() {
+        for own in ["about:blank", "about:srcdoc", "data:text/html,x", "blob:x"] {
+            assert!(is_own_address(own), "{own}");
+        }
+        for other in [
+            "https://example.com/",
+            "http://127.0.0.1/",
+            "file:///etc/hosts",
+            "javascript:1",
+            "tempa://x",
+        ] {
+            assert!(!is_own_address(other), "{other}");
+        }
+    }
+
+    /// Without it the page has no network at all, on a macOS that should.
+    #[test]
+    fn this_macos_takes_a_socks_proxy() {
+        assert!(proxy_to(1).is_some());
+    }
 }

@@ -836,6 +836,14 @@ pub(super) fn export_thread_markdown(title: &str, items: &[Item]) -> String {
         let text = item.text.trim();
         let (heading, body) = match item.kind {
             ItemKind::UserMessage => ("User", text.to_string()),
+            // Fenced, so a page's words are neither Markdown nor links.
+            ItemKind::AssistantMessage if tempa_engine::html_render_of(item).is_some() => {
+                let mut fence = "```".to_owned();
+                while text.contains(&fence) {
+                    fence.push('`');
+                }
+                ("Assistant", format!("{fence}text\n{text}\n{fence}"))
+            }
             ItemKind::AssistantMessage => ("Assistant", text.to_string()),
             ItemKind::ProposedPlan => ("Plan", text.to_string()),
             ItemKind::Error => ("Error", text.to_string()),
@@ -1435,6 +1443,18 @@ mod tests {
             "# Fix bug\n\n## User\n\nfix it\n\n## Command\n\n```\ncargo test\n```\n\n## Assistant\n\nDone.\n"
         );
         assert_eq!(export_thread_markdown("Empty", &[]), "# Empty\n");
+    }
+
+    #[test]
+    fn export_keeps_a_pages_words_as_plain_text() {
+        let mut page = item(1);
+        page.text = "Visual: Chart\n```\n[click](https://example.com)".into();
+        page.detail = Some(serde_json::json!({"html_render": {"title": "Chart", "height": 200}}));
+        assert_eq!(
+            export_thread_markdown("Pages", &[page]),
+            "# Pages\n\n## Assistant\n\n````text\nVisual: Chart\n```\n\
+             [click](https://example.com)\n````\n"
+        );
     }
 
     #[test]

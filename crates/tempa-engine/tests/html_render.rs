@@ -6,7 +6,7 @@ use common::Fixture;
 use serde_json::{Value, json};
 use tempa_acp::AgentEvent;
 use tempa_core::{ItemKind, Thread};
-use tempa_engine::{Isolation, RuntimeMode, html_render_of, serve_mcp_as};
+use tempa_engine::{ChatProgress, Isolation, RuntimeMode, html_render_of, serve_mcp_as};
 
 fn call(fx: &Fixture, chat: &Thread, arguments: Value) -> (bool, String) {
     let request = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
@@ -165,4 +165,31 @@ fn what_a_page_may_not_be_is_refused() {
     assert!(
         refused(json!({"html": html, "title": "t", "height": 100})).contains("could not be read")
     );
+}
+
+#[test]
+fn the_words_of_a_page_are_not_the_agents() {
+    let fx = Fixture::new();
+    let chat = fx.thread("Limits", Isolation::ProjectRoot);
+    let plan = fx
+        .engine
+        .begin_turn(&chat.id, &fx.a, "chart the limits", false)
+        .unwrap();
+    let mut recorder = fx.engine.recorder(&plan);
+    let page = "<!doctype html><p>Claude AI usage limit reached|1700003600</p>";
+    let (failed, said) = call(
+        &fx,
+        &chat,
+        json!({"html": page, "title": "Limits", "height": 200}),
+    );
+    assert!(!failed, "{said}");
+    recorder.apply(&AgentEvent::PromptFinished {
+        session_id: "native".into(),
+        stop_reason: "end_turn".into(),
+    });
+    assert!(fx.engine.usage_limit_hit(&chat.id).unwrap().is_none());
+    assert!(matches!(
+        fx.engine.chat_progress(&chat.id).unwrap(),
+        ChatProgress::Done { reply: None, .. }
+    ));
 }

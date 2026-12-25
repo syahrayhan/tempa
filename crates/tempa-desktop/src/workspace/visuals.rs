@@ -6,6 +6,7 @@
 
 use super::*;
 use gpui_kit::base::TestSupportExt as _;
+use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{WindowExt as _, h_flex};
 use gpui_kit::{ClipboardItem, FocusHandle, RenderImage, Task, canvas, img};
 use std::hash::{DefaultHasher, Hash as _, Hasher as _};
@@ -57,6 +58,47 @@ impl Drawn {
     }
 }
 
+impl Visuals {
+    /// Asks for a picture; the last asked is drawn first.
+    fn queue(&mut self, want: Want) {
+        if self
+            .drawing
+            .as_ref()
+            .is_some_and(|(item, look, _)| *item == want.item && *look == want.look)
+        {
+            return;
+        }
+        self.waiting.retain(|waiting| waiting.item != want.item);
+        self.waiting.push(want);
+        if self.waiting.len() > WAITING {
+            self.waiting.remove(0);
+        }
+    }
+
+    /// Takes out the pictures seen longest ago, never `keep`'s, until the rest
+    /// fit in `budget` bytes.
+    fn evict(&mut self, keep: &ItemId, budget: usize) -> Vec<Drawn> {
+        let mut held: usize = self.drawn.values().map(Drawn::bytes).sum();
+        let mut out = Vec::new();
+        while held > budget {
+            let Some(oldest) = self
+                .drawn
+                .iter()
+                .filter(|(item, _)| *item != keep)
+                .min_by_key(|(_, drawn)| drawn.used.get())
+                .map(|(item, _)| item.clone())
+            else {
+                break;
+            };
+            if let Some(drawn) = self.drawn.remove(&oldest) {
+                held -= drawn.bytes();
+                out.push(drawn);
+            }
+        }
+        out
+    }
+}
+
 /// The one visual that runs, over the whole window.
 pub(super) struct FullScreen {
     chat: ThreadId,
@@ -65,11 +107,37 @@ pub(super) struct FullScreen {
     /// `None` until the page is read, and once it is stopped.
     page: Option<FullPage>,
     /// A link the page asked to open, waiting for the user.
-    link: Option<String>,
+    link: Option<url::Url>,
     stopped: Option<&'static str>,
     focus: FocusHandle,
     before: Option<FocusHandle>,
     _run: Task<()>,
+}
+
+impl FullScreen {
+    /// The first link stays until it is answered, so the page cannot swap it
+    /// while it is read.
+    fn ask(&mut self, link: &str) {
+        if self.link.is_none() {
+            self.link = url::Url::parse(link)
+                .ok()
+                .filter(|link| link.host_str().is_some());
+        }
+    }
+}
+
+/// The address with its middle cut out when it is longer than `limit`. The
+/// start, with the host, always stays.
+fn middle_cut(link: &url::Url, limit: usize) -> String {
+    // A parsed address is ASCII: any byte index is a character's.
+    let text = link.as_str();
+    if text.len() <= limit {
+        return text.to_owned();
+    }
+    let host_end = link[..url::Position::BeforePath].len();
+    let head = host_end.max(limit * 2 / 3).min(text.len());
+    let tail = limit.saturating_sub(head).min(text.len() - head);
+    format!("{}…{}", &text[..head], &text[text.len() - tail..])
 }
 
 #[cfg(target_os = "macos")]
@@ -185,7 +253,9 @@ mod native {
     const LIMIT: Duration = Duration::from_secs(10);
     /// For the page to lay out again at its own height.
     const SETTLE: Duration = Duration::from_millis(250);
-    const STOPPED: &str = "Stopped: the page did not finish. It may loop or use too much memory.";
+    const LATE: &str = "Stopped: the page did not finish in 10 seconds.";
+    const SILENT: &str = "Stopped: the page did not answer for 10 seconds.";
+    const CRASHED: &str = "Stopped: the page's process ended. It may use too much memory.";
     const FAILED: &str = "The visual could not be drawn.";
 
     fn owned(page: &Rc<wry::WebView>) -> &wry::WebView {
@@ -237,25 +307,25 @@ mod native {
         let ready = async {
             loop {
                 match heard.recv().await {
-                    Ok(VisualMessage::Page(PageEvent::Ready(height))) => return Some(height),
-                    Ok(VisualMessage::Crashed) | Err(_) => return None,
+                    Ok(VisualMessage::Page(PageEvent::Ready(height))) => return Ok(height),
+                    Ok(VisualMessage::Crashed) | Err(_) => return Err(CRASHED),
                     Ok(_) => {}
                 }
             }
         };
         let height = timeout(LIMIT, ready, cx)
             .await
-            .flatten()
-            .ok_or(STOPPED)?
+            .unwrap_or(Err(LATE))?
             .clamp(HTML_RENDER_MIN_HEIGHT, HTML_RENDER_MAX_HEIGHT);
         let _ = page.set_bounds(bounds(f64::from(height)));
         cx.background_executor().timer(SETTLE).await;
         let shot = visual_page::snapshot(&page, f64::from(width));
         let shot = timeout(LIMIT, shot.recv(), cx)
             .await
-            .and_then(Result::ok)
+            .ok_or(LATE)?
+            .ok()
             .flatten()
-            .ok_or(STOPPED)?;
+            .ok_or(FAILED)?;
         let picture = cx
             .background_spawn(async move {
                 // All of it, or only the unsendable field inside would move.
@@ -286,8 +356,12 @@ mod native {
         cx: &mut gpui_kit::AsyncWindowContext,
     ) {
         let stop = |why: &'static str, cx: &mut gpui_kit::AsyncWindowContext| {
-            let _ = workspace.update(cx, |this, cx| {
+            let _ = workspace.update_in(cx, |this, window, cx| {
                 if let Some(full) = &mut this.visuals.full {
+                    // The page had the keys: the overlay takes them, for Escape.
+                    if full.focus.contains_focused(window, cx) {
+                        full.focus.clone().focus(window, cx);
+                    }
                     full.page = None;
                     full.stopped = Some(why);
                     cx.notify();
@@ -318,25 +392,31 @@ mod native {
             Ok(Err(why)) => return stop(why, cx),
             Err(_) => return,
         }
-        let mut waited = Duration::ZERO;
+        let mut heard_at = std::time::Instant::now();
         loop {
             let tick = Duration::from_secs(2);
             match timeout(tick, heard.recv(), cx).await {
-                Some(Ok(VisualMessage::Page(PageEvent::Link(url)))) => {
-                    let _ = workspace.update(cx, |this, cx| {
-                        if let Some(full) = &mut this.visuals.full {
-                            full.link = Some(url);
-                            cx.notify();
+                Some(Ok(VisualMessage::Page(event))) => {
+                    heard_at = std::time::Instant::now();
+                    match event {
+                        PageEvent::Link(link) => {
+                            let _ = workspace.update(cx, |this, cx| {
+                                if let Some(full) = &mut this.visuals.full {
+                                    full.ask(&link);
+                                    cx.notify();
+                                }
+                            });
                         }
-                    });
+                        PageEvent::Escape => {
+                            let _ = workspace.update_in(cx, |this, window, cx| {
+                                this.close_full_visual(window, cx)
+                            });
+                            return;
+                        }
+                        PageEvent::Ready(_) | PageEvent::Size(_) => {}
+                    }
                 }
-                Some(Ok(VisualMessage::Page(PageEvent::Escape))) => {
-                    let _ = workspace
-                        .update_in(cx, |this, window, cx| this.close_full_visual(window, cx));
-                    return;
-                }
-                Some(Ok(VisualMessage::Crashed) | Err(_)) => return stop(STOPPED, cx),
-                Some(Ok(_)) => {}
+                Some(Ok(VisualMessage::Crashed) | Err(_)) => return stop(CRASHED, cx),
                 None => {
                     let Ok(Some(answer)) = workspace.update(cx, |this, cx| {
                         let page = this.visuals.full.as_ref()?.page.as_ref()?;
@@ -344,12 +424,10 @@ mod native {
                     }) else {
                         return;
                     };
-                    match timeout(tick, answer.recv(), cx).await {
-                        Some(_) => waited = Duration::ZERO,
-                        None => waited += tick,
-                    }
-                    if waited >= LIMIT {
-                        return stop(STOPPED, cx);
+                    if timeout(tick, answer.recv(), cx).await.is_some() {
+                        heard_at = std::time::Instant::now();
+                    } else if heard_at.elapsed() >= LIMIT {
+                        return stop(SILENT, cx);
                     }
                 }
             }
@@ -425,7 +503,21 @@ impl Workspace {
                 .overflow_hidden()
                 .text_xs()
                 .text_color(palette.text_secondary)
-                .child(SharedString::from(*why))
+                .child(
+                    h_flex().gap_2().child(SharedString::from(*why)).child(
+                        Button::new(id("visual-retry"))
+                            .outline()
+                            .xsmall()
+                            .label("Try again")
+                            .on_click(cx.listener({
+                                let item = item.id.clone();
+                                move |this, _, _, cx| {
+                                    cx.stop_propagation();
+                                    this.retry_visual(&item, cx)
+                                }
+                            })),
+                    ),
+                )
                 .child(SharedString::from(item.text.clone()))
                 .into_any_element(),
             None => div()
@@ -534,20 +626,23 @@ impl Workspace {
     }
 
     fn want_visual(&mut self, want: Want, window: &mut Window, cx: &mut Context<Self>) {
-        let visuals = &mut self.visuals;
-        if visuals
-            .drawing
-            .as_ref()
-            .is_some_and(|(item, look, _)| *item == want.item && *look == want.look)
-        {
-            return;
-        }
-        visuals.waiting.retain(|waiting| waiting.item != want.item);
-        visuals.waiting.push(want);
-        if visuals.waiting.len() > WAITING {
-            visuals.waiting.remove(0);
-        }
+        self.visuals.queue(want);
         self.draw_next_visual(window, cx);
+    }
+
+    /// Drops the kept failure, so the row asks for a picture again.
+    fn retry_visual(&mut self, item: &ItemId, cx: &mut Context<Self>) {
+        self.visuals.drawn.remove(item);
+        self.remeasure_visual(item);
+        cx.notify();
+    }
+
+    fn remeasure_visual(&mut self, item: &ItemId) {
+        if let Some(open) = &mut self.open
+            && let Some(ix) = open.items.iter().position(|other| other.id == *item)
+        {
+            open.transcript.changed(ix);
+        }
     }
 
     fn draw_next_visual(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -610,31 +705,13 @@ impl Workspace {
             .insert(item.clone(), drawn)
             .into_iter()
             .collect();
-        let mut held: usize = self.visuals.drawn.values().map(Drawn::bytes).sum();
-        while held > PICTURE_BYTES {
-            let Some(oldest) = self
-                .visuals
-                .drawn
-                .iter()
-                .filter(|(other, _)| **other != item)
-                .min_by_key(|(_, drawn)| drawn.used.get())
-                .map(|(other, _)| other.clone())
-            else {
-                break;
-            };
-            if let Some(drawn) = self.visuals.drawn.remove(&oldest) {
-                held -= drawn.bytes();
-                dropped.push(drawn);
-            }
-        }
+        dropped.extend(self.visuals.evict(&item, PICTURE_BYTES));
         for drawn in dropped {
             if let Ok(picture) = drawn.picture {
                 cx.drop_image(picture, Some(window));
             }
         }
-        if let (Some(ix), Some(open)) = (index, &mut self.open) {
-            open.transcript.changed(ix);
-        }
+        self.remeasure_visual(&item);
         cx.notify();
         self.draw_next_visual(window, cx);
     }
@@ -670,17 +747,29 @@ impl Workspace {
         cx.notify();
     }
 
+    /// The user closes full screen: the keys go back to where they were.
     pub(super) fn close_full_visual(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(full) = self.visuals.full.take() else {
-            return;
-        };
+        let held = self
+            .visuals
+            .full
+            .as_ref()
+            .is_some_and(|full| full.focus.contains_focused(window, cx));
+        if let Some(full) = self.take_full_visual(cx)
+            && held
+            && let Some(before) = full.before
+        {
+            before.focus(window, cx);
+        }
+    }
+
+    /// Ends full screen and leaves the focus where it is.
+    fn take_full_visual(&mut self, cx: &mut Context<Self>) -> Option<FullScreen> {
+        let full = self.visuals.full.take()?;
         if let Some(page) = &full.page {
             page.view.update(cx, |view, _| view.hide());
         }
-        if let Some(before) = full.before {
-            before.focus(window, cx);
-        }
         cx.notify();
+        Some(full)
     }
 
     /// Full screen ends with anything that would have to show above the page.
@@ -692,12 +781,15 @@ impl Workspace {
             || self.palette.is_some()
             || window.has_active_dialog(cx)
             || window.has_active_sheet(cx)
-            || self
-                .open
-                .as_ref()
-                .is_none_or(|open| open.thread.id != full.chat);
+            || self.open.as_ref().is_none_or(|open| open.thread.id != full.chat)
+            // Opened by a shortcut, these would be under the page.
+            || self.recent.is_open()
+            || self.model_menu_open
+            || self.permission_menu_open
+            // The keys must never go to something the page hides.
+            || window.focused(cx).is_some() && !full.focus.contains_focused(window, cx);
         if elsewhere {
-            self.close_full_visual(window, cx);
+            self.take_full_visual(cx);
         }
     }
 
@@ -721,46 +813,6 @@ impl Workspace {
                     .truncate()
                     .child(full.title.clone()),
             )
-            .when_some(full.link.clone(), |header, url| {
-                let shown: String = url.chars().take(80).collect();
-                header
-                    .child(
-                        div()
-                            .id("visual-link")
-                            .test_support()
-                            .min_w_0()
-                            .truncate()
-                            .text_color(palette.text_secondary)
-                            .child(format!("Open {shown}?")),
-                    )
-                    .child(
-                        Button::new("visual-link-open")
-                            .primary()
-                            .xsmall()
-                            .label("Open link")
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                if let Err(why) = crate::links::open_url(&url, cx) {
-                                    this.notice = Some(why.into());
-                                }
-                                if let Some(full) = &mut this.visuals.full {
-                                    full.link = None;
-                                }
-                                cx.notify();
-                            })),
-                    )
-                    .child(
-                        Button::new("visual-link-cancel")
-                            .ghost()
-                            .xsmall()
-                            .label("Cancel")
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                if let Some(full) = &mut this.visuals.full {
-                                    full.link = None;
-                                }
-                                cx.notify();
-                            })),
-                    )
-            })
             .child(
                 Button::new("visual-full-browser")
                     .ghost()
@@ -797,6 +849,66 @@ impl Workspace {
                         cx.listener(|this, _, window, cx| this.close_full_visual(window, cx)),
                     ),
             );
+        let prompt = full.link.clone().map(|link| {
+            let address = SharedString::from(link.to_string());
+            let answered = |this: &mut Self, cx: &mut Context<Self>| {
+                if let Some(full) = &mut this.visuals.full {
+                    full.link = None;
+                }
+                cx.notify();
+            };
+            v_flex()
+                .id("visual-link")
+                .test_support()
+                .w_full()
+                .gap_1()
+                .px_3()
+                .py_2()
+                .border_b_1()
+                .border_color(cx.theme().border)
+                .text_sm()
+                .child(
+                    h_flex()
+                        .gap_2()
+                        .child(div().flex_1().min_w_0().child(format!(
+                            "Open link on {}?",
+                            link.host_str().unwrap_or_default()
+                        )))
+                        .child(
+                            Button::new("visual-link-open")
+                                .primary()
+                                .xsmall()
+                                .label("Open link")
+                                .on_click(cx.listener({
+                                    let address = address.clone();
+                                    move |this, _, _, cx| {
+                                        if let Err(why) = crate::links::open_url(&address, cx) {
+                                            this.notice = Some(why.into());
+                                        }
+                                        answered(this, cx)
+                                    }
+                                })),
+                        )
+                        .child(
+                            Button::new("visual-link-cancel")
+                                .ghost()
+                                .xsmall()
+                                .label("Cancel")
+                                .on_click(cx.listener(move |this, _, _, cx| answered(this, cx))),
+                        ),
+                )
+                .child(
+                    div()
+                        .id("visual-link-address")
+                        .w_full()
+                        .min_w_0()
+                        .line_clamp(3)
+                        .text_xs()
+                        .text_color(palette.text_secondary)
+                        .child(middle_cut(&link, 240))
+                        .tooltip(move |window, cx| Tooltip::new(address.clone()).build(window, cx)),
+                )
+        });
         let body = match (&full.page, full.stopped) {
             (Some(page), _) => div().size_full().child(page.view.clone()),
             (None, why) => div()
@@ -823,6 +935,7 @@ impl Workspace {
                 .occlude()
                 .bg(cx.theme().background)
                 .child(header)
+                .children(prompt)
                 .child(
                     h_flex()
                         .flex_1()
@@ -885,7 +998,7 @@ impl Workspace {
 /// through.
 fn write_private(item: &ItemId, text: &str) -> std::io::Result<PathBuf> {
     use std::io::Write as _;
-    let folder = std::env::temp_dir().join("tempa-visuals");
+    let folder = copies_folder();
     std::fs::create_dir_all(&folder)?;
     let path = folder.join(format!("{item}.html"));
     match std::fs::remove_file(&path) {
@@ -898,4 +1011,303 @@ fn write_private(item: &ItemId, text: &str) -> std::io::Result<PathBuf> {
     std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
     options.open(&path)?.write_all(text.as_bytes())?;
     Ok(path)
+}
+
+fn copies_folder() -> PathBuf {
+    std::env::temp_dir().join("tempa-visuals")
+}
+
+/// Removes the pages written for the browser. Links are not followed: neither a
+/// linked folder nor anything in it that is not a plain `.html` file.
+fn remove_copies(folder: &std::path::Path) {
+    if !std::fs::symlink_metadata(folder).is_ok_and(|folder| folder.is_dir()) {
+        return;
+    }
+    let Ok(entries) = std::fs::read_dir(folder) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if entry.file_type().is_ok_and(|kind| kind.is_file())
+            && path
+                .extension()
+                .is_some_and(|extension| extension == "html")
+            && let Err(error) = std::fs::remove_file(&path)
+        {
+            log::warn!("removing a visual's browser copy: {error}");
+        }
+    }
+}
+
+/// Keeps a browser copy no longer than the run of Tempa that wrote it, so a
+/// deleted chat leaves none behind.
+pub fn remove_visual_copies(cx: &mut App) {
+    remove_copies(&copies_folder());
+    cx.on_app_quit(|_| {
+        remove_copies(&copies_folder());
+        std::future::ready(())
+    })
+    .detach();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::shortcuts::tests::window_with_chats;
+    use super::*;
+    use gpui_kit::{TestAppContext, test::TestWindowExt as _};
+
+    /// A picture of `side` by `side` pixels, last seen at `used`.
+    fn drawn(side: u32, used: u64) -> Drawn {
+        let pixels = image::RgbaImage::new(side, side);
+        Drawn {
+            picture: Ok(Arc::new(RenderImage::new([image::Frame::new(pixels)]))),
+            look: Look {
+                width: side,
+                theme: 0,
+            },
+            height: side as f32,
+            used: Cell::new(used),
+        }
+    }
+
+    fn want(item: &ItemId, width: u32) -> Want {
+        Want {
+            item: item.clone(),
+            look: Look { width, theme: 0 },
+            css: String::new(),
+            dark: false,
+        }
+    }
+
+    #[test]
+    fn the_pictures_seen_longest_ago_go_first() {
+        let mut visuals = Visuals::default();
+        let [old, new, kept] = std::array::from_fn(|_| ItemId::generate());
+        // 400 bytes each.
+        visuals.drawn.insert(old.clone(), drawn(10, 2));
+        visuals.drawn.insert(new.clone(), drawn(10, 3));
+        visuals.drawn.insert(kept.clone(), drawn(10, 1));
+        assert!(visuals.evict(&kept, 1200).is_empty());
+        assert_eq!(visuals.evict(&kept, 800).len(), 1);
+        assert!(!visuals.drawn.contains_key(&old));
+        assert_eq!(visuals.evict(&kept, 0).len(), 1);
+        assert!(visuals.drawn.contains_key(&kept));
+    }
+
+    #[test]
+    fn only_the_last_asked_pictures_wait() {
+        let mut visuals = Visuals::default();
+        let items: Vec<ItemId> = (0..=WAITING).map(|_| ItemId::generate()).collect();
+        for item in &items {
+            visuals.queue(want(item, 400));
+        }
+        assert_eq!(visuals.waiting.len(), WAITING);
+        assert!(!visuals.waiting.iter().any(|want| want.item == items[0]));
+        // Asked again, it waits once, and is the next one drawn.
+        visuals.queue(want(&items[1], 500));
+        assert_eq!(visuals.waiting.len(), WAITING);
+        assert_eq!(visuals.waiting.last().unwrap().item, items[1]);
+        // The picture being taken is not asked twice; another width is.
+        visuals.waiting.clear();
+        visuals.drawing = Some((items[0].clone(), want(&items[0], 400).look, Task::ready(())));
+        visuals.queue(want(&items[0], 400));
+        assert!(visuals.waiting.is_empty());
+        visuals.queue(want(&items[0], 500));
+        assert_eq!(visuals.waiting.len(), 1);
+    }
+
+    #[gpui_kit::test]
+    fn the_first_link_stays_until_it_is_answered(cx: &mut TestAppContext) {
+        let mut full = cx.update(|cx| FullScreen {
+            chat: ThreadId::generate(),
+            item: ItemId::generate(),
+            title: "Page".into(),
+            page: None,
+            link: None,
+            stopped: None,
+            focus: cx.focus_handle(),
+            before: None,
+            _run: Task::ready(()),
+        });
+        full.ask("not an address");
+        assert!(full.link.is_none());
+        full.ask("https://example.com/a");
+        full.ask("https://elsewhere.example/b");
+        assert_eq!(full.link.unwrap().as_str(), "https://example.com/a");
+
+        let link = format!("https://example.com/{}end", "a".repeat(500));
+        let cut = middle_cut(&url::Url::parse(&link).unwrap(), 60);
+        assert!(cut.starts_with("https://example.com/") && cut.ends_with("end"));
+        assert_eq!(cut.chars().count(), 61);
+        // The host stays whole, however long it is.
+        let host = format!("{0}.{0}.example", "h".repeat(60));
+        let link = url::Url::parse(&format!("https://{host}/{}", "p".repeat(100))).unwrap();
+        assert!(middle_cut(&link, 40).starts_with(&format!("https://{host}…")));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn only_the_folders_own_pages_are_removed() {
+        use std::os::unix::fs::symlink;
+        let root = tempfile::tempdir().unwrap();
+        let (folder, other) = (root.path().join("copies"), root.path().join("other"));
+        std::fs::create_dir_all(folder.join("folder.html")).unwrap();
+        std::fs::create_dir_all(&other).unwrap();
+        for file in [
+            folder.join("a.html"),
+            folder.join("notes.txt"),
+            other.join("b.html"),
+        ] {
+            std::fs::write(file, "x").unwrap();
+        }
+        symlink(other.join("b.html"), folder.join("link.html")).unwrap();
+        symlink(&other, root.path().join("linked")).unwrap();
+        remove_copies(&root.path().join("linked"));
+        remove_copies(&folder);
+        assert!(!folder.join("a.html").exists());
+        assert!(folder.join("notes.txt").exists() && folder.join("folder.html").exists());
+        assert!(folder.join("link.html").exists() && other.join("b.html").exists());
+    }
+
+    /// Full screen from the composer. The page is not in the store, so no web
+    /// view is built.
+    fn open_full(
+        cx: &mut TestAppContext,
+        owner: &Entity<Workspace>,
+        window: AnyWindowHandle,
+        chat: &ThreadId,
+    ) {
+        cx.update_window(window, |_, window, app| {
+            owner.update(app, |view, cx| {
+                view.focus_content(window, cx);
+                let item = ItemId::generate();
+                view.open_full_visual(chat.clone(), item, "Page".into(), window, cx);
+            });
+            window.render_frame(app);
+        })
+        .unwrap();
+        cx.run_until_parked();
+    }
+
+    /// Whether full screen is up, and whether the composer has the keys.
+    fn state(
+        cx: &mut TestAppContext,
+        owner: &Entity<Workspace>,
+        window: AnyWindowHandle,
+    ) -> (bool, bool) {
+        cx.update_window(window, |_, window, app| {
+            window.render_frame(app);
+            let view = owner.read(app);
+            let composer = view.composer.read(app).focus_handle(app);
+            (view.visuals.full.is_some(), composer.is_focused(window))
+        })
+        .unwrap()
+    }
+
+    #[gpui_kit::test]
+    fn escape_on_full_screen_gives_the_keys_back(cx: &mut TestAppContext) {
+        let (owner, window, ids, _dirs) = window_with_chats(cx, &["One"]);
+        open_full(cx, &owner, window, &ids[0]);
+        assert_eq!(state(cx, &owner, window), (true, false));
+        cx.update_window(window, |_, window, app| window.press("escape", app))
+            .unwrap();
+        cx.run_until_parked();
+        assert_eq!(state(cx, &owner, window), (false, true));
+    }
+
+    #[gpui_kit::test]
+    fn a_palette_over_full_screen_keeps_the_keys(cx: &mut TestAppContext) {
+        let (owner, window, ids, _dirs) = window_with_chats(cx, &["One"]);
+        open_full(cx, &owner, window, &ids[0]);
+        cx.update_window(window, |_, window, app| {
+            window.dispatch_action(Box::new(OpenCommandPalette), app)
+        })
+        .unwrap();
+        cx.run_until_parked();
+        assert_eq!(state(cx, &owner, window), (false, false));
+        cx.update_window(window, |_, window, app| {
+            window.input("ab", app);
+            let view = owner.read(app);
+            let (palette, ..) = view.palette.as_ref().unwrap();
+            assert_eq!(palette.read(app).typed(app), "ab");
+            assert_eq!(view.composer.read(app).value(), "");
+        })
+        .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn a_dialog_over_full_screen_keeps_the_keys(cx: &mut TestAppContext) {
+        let (owner, window, ids, _dirs) = window_with_chats(cx, &["One"]);
+        open_full(cx, &owner, window, &ids[0]);
+        cx.update_window(window, |_, window, app| {
+            window.open_dialog(app, |dialog, _, _| dialog)
+        })
+        .unwrap();
+        cx.run_until_parked();
+        assert_eq!(state(cx, &owner, window), (false, false));
+    }
+
+    #[gpui_kit::test]
+    fn a_failed_picture_is_asked_for_again(cx: &mut TestAppContext) {
+        let (owner, window, ids, _dirs) = window_with_chats(cx, &["One"]);
+        let item = Item {
+            id: ItemId::generate(),
+            thread_id: ids[0].clone(),
+            run_id: None,
+            run_ordinal: 1,
+            session_id: None,
+            kind: ItemKind::AssistantMessage,
+            text: "Visual: Chart".into(),
+            detail: Some(serde_json::json!({"html_render": {"title": "Chart", "height": 200}})),
+            status: ItemStatus::Completed,
+            run_status: None,
+            created_at: 1,
+        };
+        let id = item.id.clone();
+        cx.update(|app| {
+            owner.update(app, |view, cx| {
+                let open = view.open.as_mut().unwrap();
+                open.items.push(item);
+                open.transcript.changed(0);
+                cx.notify();
+            })
+        });
+        let draw = |cx: &mut TestAppContext| {
+            // One frame to measure the row, one to show what was drawn.
+            for _ in 0..2 {
+                cx.update_window(window, |_, window, app| window.render_frame(app))
+                    .unwrap();
+                cx.run_until_parked();
+            }
+        };
+        let width = |cx: &mut TestAppContext| {
+            cx.update(|app| {
+                let drawn = owner.read(app).visuals.drawn.get(&id);
+                drawn.map(|drawn| (drawn.picture.is_err(), drawn.look.width))
+            })
+        };
+        draw(cx);
+        let (failed, asked) = width(cx).unwrap();
+        assert!(failed && asked > 1);
+
+        // A picture taken for another width is taken again.
+        cx.update(|app| {
+            owner.update(app, |view, cx| {
+                view.visuals.drawn.get_mut(&id).unwrap().look.width = 1;
+                view.remeasure_visual(&id);
+                cx.notify();
+            })
+        });
+        draw(cx);
+        assert_eq!(width(cx), Some((true, asked)));
+
+        cx.update_window(window, |_, window, app| {
+            window.click(SharedString::from(format!("visual-retry-{id}")), app);
+            // Not full screen: the button's click is its own.
+            assert!(owner.read(app).visuals.full.is_none());
+        })
+        .unwrap();
+        draw(cx);
+        assert_eq!(width(cx), Some((true, asked)));
+    }
 }

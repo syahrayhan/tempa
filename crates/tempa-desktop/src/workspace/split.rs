@@ -3,6 +3,7 @@
 //! reading; "Focus" swaps the two chats so the composer talks to the other one.
 
 use super::*;
+use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::relative;
 
 /// The chat shown in the right half of the split.
@@ -248,6 +249,15 @@ fn split_row(
                 )
                 .into_any_element()
         }
+        // Plain text: a page's words are not Markdown, and carry no links.
+        ItemKind::AssistantMessage if tempa_engine::html_render_of(item).is_some() => div()
+            .id(id("visual"))
+            .test_support()
+            .w_full()
+            .min_w_0()
+            .text_sm()
+            .child(item.text.clone())
+            .into_any_element(),
         ItemKind::AssistantMessage => {
             let text = if running && item.status == ItemStatus::InProgress {
                 streamed_text(streaming, &item.text)
@@ -301,4 +311,45 @@ fn split_row(
         }
     };
     Some(row)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::shortcuts::tests::window_with_chats;
+    use gpui_kit::{AppContext as _, TestAppContext, test::TestWindowExt as _};
+    use tempa_core::{Item, ItemId, ItemKind, ItemStatus};
+
+    /// Its words are shown in their own plain element, never the Markdown one.
+    #[gpui_kit::test]
+    fn a_published_page_is_plain_text_beside_the_chat(cx: &mut TestAppContext) {
+        let (owner, window, ids, _dirs) = window_with_chats(cx, &["One", "Two"]);
+        let id = ItemId::generate();
+        let item = Item {
+            id: id.clone(),
+            thread_id: ids[1].clone(),
+            run_id: None,
+            run_ordinal: 1,
+            session_id: None,
+            kind: ItemKind::AssistantMessage,
+            text: "Visual: Chart\n[click](https://example.com)".into(),
+            detail: Some(serde_json::json!({"html_render": {"title": "Chart", "height": 200}})),
+            status: ItemStatus::Completed,
+            run_status: None,
+            created_at: 1,
+        };
+        cx.update_window(window, |_, window, app| {
+            owner.update(app, |view, cx| {
+                view.open_split(&ids[1], cx);
+                view.split.as_mut().unwrap().items.push(item);
+                cx.notify();
+            });
+            window.render_frame(app);
+            assert!(
+                window
+                    .try_find(gpui_kit::SharedString::from(format!("split-visual-{id}")))
+                    .is_some()
+            );
+        })
+        .unwrap();
+    }
 }

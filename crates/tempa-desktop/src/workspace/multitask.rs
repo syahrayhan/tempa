@@ -28,6 +28,8 @@ pub(super) fn pending_split(items: &[Item]) -> Option<PendingSplit> {
     let answer = items[ix + 1..]
         .iter()
         .filter(|item| item.kind == ItemKind::AssistantMessage)
+        // A published page listing steps is not a split.
+        .filter(|item| tempa_engine::html_render_of(item).is_none())
         .map(|item| item.text.as_str())
         .collect::<Vec<_>>()
         .join("\n\n");
@@ -307,5 +309,13 @@ mod tests {
             ),
         ];
         assert!(pending_split(&single).is_none());
+    }
+
+    #[test]
+    fn a_published_page_splits_nothing() {
+        let mut page = item(ItemKind::AssistantMessage, ANSWER);
+        page.detail = Some(serde_json::json!({"html_render": {"title": "Chart", "height": 200}}));
+        let asked = item(ItemKind::UserMessage, &multitask_prompt("Build it"));
+        assert!(pending_split(&[asked, page]).is_none());
     }
 }

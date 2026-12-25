@@ -838,6 +838,7 @@ mod usage_prices;
 mod util;
 mod view_position;
 mod visuals;
+pub use visuals::remove_visual_copies;
 #[cfg(test)]
 mod welcome_tests;
 mod written_text;

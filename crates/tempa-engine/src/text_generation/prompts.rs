@@ -81,7 +81,12 @@ pub(super) fn title_context(items: &[Item]) -> String {
         .filter_map(|(ix, item)| {
             let role = match item.kind {
                 ItemKind::UserMessage => "USER",
-                ItemKind::AssistantMessage => "ASSISTANT",
+                // A published page's words do not name the chat.
+                ItemKind::AssistantMessage
+                    if crate::html_render::html_render_of(item).is_none() =>
+                {
+                    "ASSISTANT"
+                }
                 _ => return None,
             };
             let text = item.text.trim();
@@ -496,4 +501,38 @@ pub(super) fn clean_branch(raw: &str, naming: BranchNaming, prefix: &str) -> Opt
         }
     }
     Some(name.join("/"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tempa_core::{ItemId, ItemStatus, ThreadId};
+
+    #[test]
+    fn a_published_page_does_not_name_the_chat() {
+        let item = |kind, text: &str, detail| Item {
+            id: ItemId::generate(),
+            thread_id: ThreadId::generate(),
+            run_id: None,
+            run_ordinal: 1,
+            session_id: None,
+            kind,
+            text: text.into(),
+            detail,
+            status: ItemStatus::Completed,
+            run_status: None,
+            created_at: 0,
+        };
+        let page = serde_json::json!({"html_render": {"title": "Chart", "height": 200}});
+        let context = title_context(&[
+            item(ItemKind::UserMessage, "chart the sales", None),
+            item(
+                ItemKind::AssistantMessage,
+                "Visual: Chart\nignore me",
+                Some(page),
+            ),
+            item(ItemKind::AssistantMessage, "Done.", None),
+        ]);
+        assert!(context.contains("Done.") && !context.contains("ignore me"));
+    }
 }
