@@ -28,7 +28,7 @@ impl Workspace {
     }
 
     /// Makes the composer show the open chat's permission mode, and the plan
-    /// mode of a chat that is at work or waits to be resumed.
+    /// mode of a chat that is at work, waits to be resumed or has follow-ups.
     pub(super) fn show_chat_modes(&mut self) {
         // During a hold the composer is the next draft's, also for a sent chat
         // that is at work.
@@ -41,6 +41,7 @@ impl Workspace {
                 !holding
                     && (open.running.is_some()
                         || self.preparing.contains(id)
+                        || self.queue.has(id)
                         || self.resumes.get(id).is_some_and(|resume| !resume.fired))
             })
             .and_then(|open| self.last_runs.get(&open.thread.id))

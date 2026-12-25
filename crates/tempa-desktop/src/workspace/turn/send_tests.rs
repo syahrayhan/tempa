@@ -640,6 +640,53 @@ fn the_saved_message_stays_until_the_several_chats_start(cx: &mut TestAppContext
     });
 }
 
+#[gpui_kit::test]
+fn a_chat_made_for_a_model_is_taken_until_its_message_is_sent(cx: &mut TestAppContext) {
+    let fake = Fake::new(cx);
+    commit(fake.folder.path());
+    let (other, _) = add_other(&fake, cx);
+    fake.act(cx, |ws, _, _| ws.reload_agents());
+    use_fake(&fake, cx);
+    fake.act(cx, |ws, _, cx| {
+        ws.open.as_mut().unwrap().repository = Some(true);
+        let second = ws.agents.iter().find(|a| a.provider == other).unwrap();
+        let pick = ModelPick {
+            scope: second.provider_scope(),
+            model: "default".into(),
+            label: "Other model".into(),
+        };
+        ws.toggle_model_pick(pick, cx);
+    });
+    fake.type_message(cx, "compare this");
+    cx.update_window(fake.frame, |_, w, app| {
+        fake.workspace.update(app, |ws, cx| assert!(ws.send(w, cx)));
+    })
+    .unwrap();
+    // The first of the two new chats is there, the second is not.
+    while fake.workspace.read_with(cx, |ws, _| ws.preparing.len() < 2) {
+        assert!(cx.executor().tick());
+    }
+    cx.update_window(fake.frame, |_, w, app| {
+        fake.workspace.update(app, |ws, cx| {
+            ws.reload_projects();
+            let project = ws.open.as_ref().unwrap().project.id.clone();
+            let made = ws.preparing.iter().find(|id| **id != fake.thread);
+            let made = made.unwrap().clone();
+            assert!(ws.projects.iter().any(|entry| {
+                let mut threads = entry.threads.iter();
+                threads.any(|thread| thread.id == made)
+            }));
+            assert_ne!(ws.empty_idle_thread(&project), Some(made.clone()));
+            // Someone who looks at it does not lose it when the start fails.
+            assert!(!ws.is_used(&made));
+            ws.open_thread(&made, w, cx);
+            assert!(ws.is_used(&made) && !ws.send(w, cx));
+        });
+    })
+    .unwrap();
+    fake.wait(cx, |ws| ws.preparing.is_empty());
+}
+
 /// Another chat of the fake project.
 fn new_chat(fake: &Fake, cx: &mut TestAppContext) -> ThreadId {
     let id = fake.workspace.read_with(cx, |ws, _| {
@@ -678,6 +725,7 @@ fn a_queued_follow_up_runs_in_its_chats_mode_whatever_is_picked_elsewhere(cx: &m
     fake.how("hang");
     fake.act(cx, |ws, w, cx| {
         ws.set_runtime_mode(RuntimeMode::ApprovalRequired, cx);
+        ws.set_interaction_mode(InteractionMode::Plan, cx);
         ws.composer
             .update(cx, |state, cx| state.set_value("work", w, cx));
         assert!(ws.send(w, cx));
@@ -690,6 +738,7 @@ fn a_queued_follow_up_runs_in_its_chats_mode_whatever_is_picked_elsewhere(cx: &m
         ws.open_thread(&other_chat, w, cx);
         // Full access, here and as the default for new chats.
         ws.set_runtime_mode(RuntimeMode::FullAccess, cx);
+        ws.set_interaction_mode(InteractionMode::Default, cx);
         let mut settings = ws.settings.clone();
         settings.runtime_mode = RuntimeMode::FullAccess;
         ws.engine.save_settings(&settings).unwrap();
@@ -703,6 +752,8 @@ fn a_queued_follow_up_runs_in_its_chats_mode_whatever_is_picked_elsewhere(cx: &m
     });
     fake.act(cx, |ws, w, cx| ws.open_thread(&fake.thread, w, cx));
     fake.wait(cx, |_| fake.prompts().len() == 2);
+    let planned = serde_json::to_string(PLAN_PREFIX).unwrap();
+    assert!(fake.prompts()[1].contains(planned.trim_matches('"')));
     fake.act(cx, |ws, w, cx| {
         assert_eq!(ws.runtime_mode, RuntimeMode::ApprovalRequired);
         ask(ws, &fake.key, cx);
@@ -780,10 +831,35 @@ fn picks_made_while_the_next_draft_is_made_are_the_drafts_alone(cx: &mut TestApp
 }
 
 #[gpui_kit::test]
+fn picks_for_a_draft_that_cannot_be_made_leave_the_sent_chat_alone(cx: &mut TestAppContext) {
+    let fake = Fake::new(cx);
+    let (other, _) = add_other(&fake, cx);
+    fake.act(cx, |ws, _, _| ws.reload_agents());
+    use_fake(&fake, cx);
+    fake.act(cx, |ws, w, cx| {
+        ws.select_model("own".into(), cx);
+        let fails = |_: &Engine| Err(tempa_engine::Error::Invalid("full disk".into()));
+        ws.create_chat("Couldn't create the chat", fails, w, cx);
+        ws.moving_draft = Some(fake.thread.clone());
+        assert!(ws.holding_send());
+        let ix = ws.agents.iter().position(|a| a.provider == other).unwrap();
+        ws.select_agent(ix, cx);
+        ws.select_model("theirs".into(), cx);
+    });
+    fake.wait(cx, |ws| !ws.creating);
+    fake.workspace.read_with(cx, |ws, _| {
+        assert_eq!(ws.agents[ws.agent_ix].provider, fake.choice.provider);
+        assert_eq!(ws.selected_model.as_deref(), Some("own"));
+    });
+}
+
+#[gpui_kit::test]
 fn a_failed_message_stays_with_its_chat_while_the_next_draft_is_made(cx: &mut TestAppContext) {
     let fake = Fake::new(cx);
     use_fake(&fake, cx);
     fake.act(cx, |ws, w, cx| {
+        ws.settings.recover_composer_drafts = true;
+        ws.engine.save_settings(&ws.settings).unwrap();
         ws.creating = true;
         ws.moving_draft = Some(fake.thread.clone());
         let lost = ComposerDraft {
@@ -793,6 +869,8 @@ fn a_failed_message_stays_with_its_chat_while_the_next_draft_is_made(cx: &mut Te
         ws.recover_draft(&fake.thread, lost, w, cx);
         assert_eq!(ws.composer.read(cx).value().as_ref(), "");
         assert_eq!(ws.spare_drafts[&fake.thread][0].text, "lost");
+        let saved = ws.engine.store().spare_composer_drafts(&fake.thread);
+        assert_eq!(saved.unwrap().len(), 1);
 
         // Nor does a queued follow-up leave with the next draft's picks.
         ws.queue.push(fake.thread.clone(), "queued".into());

@@ -309,6 +309,7 @@ impl Workspace {
                 .entry(id.clone())
                 .or_default()
                 .push_back(draft);
+            self.persist_spare_drafts(id);
             cx.notify();
             return;
         }

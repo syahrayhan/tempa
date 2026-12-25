@@ -44,6 +44,7 @@ impl Workspace {
         }
         self.creating = true;
         cx.notify();
+        let shown_pick = self.composer_pick();
         let engine = self.engine.clone();
         let isolation = isolation.unwrap_or_else(|| {
             self.engine
@@ -118,10 +119,21 @@ impl Workspace {
                             .update(cx, |state, cx| state.focus(window, cx));
                     }
                     Err(error) => {
-                        this.moving_draft = None;
-                        this.carried_pick = None;
-                        this.carried_mode = None;
                         // The composer is this chat's again.
+                        let stays = this.moving_draft.take().is_some_and(|id| {
+                            this.open.as_ref().is_some_and(|open| open.thread.id == id)
+                        });
+                        let own_agent = (this.agents.iter())
+                            .position(|agent| agent.provider_scope() == shown_pick.agent_id);
+                        if this.carried_pick.take().is_some()
+                            && stays
+                            && let Some(ix) = own_agent
+                        {
+                            this.agent_ix = ix;
+                            this.selected_model = shown_pick.model;
+                            this.selected_options = shown_pick.options;
+                        }
+                        this.carried_mode = None;
                         this.show_chat_modes();
                         this.fail(context, error)
                     }

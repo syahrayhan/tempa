@@ -168,28 +168,28 @@ impl Workspace {
         self.clear_composer(window, cx);
         let engine = self.engine.clone();
         cx.spawn_in(window, async move |this, cx| {
-            let made = cx
-                .background_spawn(async move {
-                    targets
-                        .into_iter()
-                        .map(|(pick, choice)| {
-                            let name = format!("{title} \u{b7} {}", pick.label);
-                            let thread =
-                                engine
-                                    .create_worktree_thread(&project, &name)
-                                    .and_then(|thread| {
-                                        // Before the setup scripts are read:
-                                        // the mode decides whether they ask.
-                                        engine.set_chat_runtime_mode(&thread.id, mode)?;
-                                        let workdir = engine.workdir(&thread)?;
-                                        let scripts = engine.worktree_scripts(&thread).ok();
-                                        Ok((thread, workdir, scripts))
-                                    });
-                            (pick, choice, thread)
-                        })
-                        .collect::<Vec<_>>()
-                })
-                .await;
+            let mut made = Vec::new();
+            for (pick, choice) in targets {
+                let (engine, project) = (engine.clone(), project.clone());
+                let name = format!("{title} \u{b7} {}", pick.label);
+                let thread = cx
+                    .background_spawn(async move {
+                        let thread = engine.create_worktree_thread(&project, &name)?;
+                        // Before the setup scripts are read: the mode decides
+                        // whether they ask.
+                        engine.set_chat_runtime_mode(&thread.id, mode)?;
+                        let workdir = engine.workdir(&thread)?;
+                        let scripts = engine.worktree_scripts(&thread).ok();
+                        Ok::<_, tempa_engine::Error>((thread, workdir, scripts))
+                    })
+                    .await;
+                // Any reload lists it from now on, but it is no empty chat to
+                // write in: the message is on its way.
+                if let Ok((thread, ..)) = &thread {
+                    let _ = this.update(cx, |this, _| this.preparing.insert(thread.id.clone()));
+                }
+                made.push((pick, choice, thread));
+            }
             let _ = this.update_in(cx, |this, window, cx| {
                 this.preparing.remove(&source);
                 this.sending_draft.remove(&source);
@@ -203,6 +203,7 @@ impl Workspace {
                             continue;
                         }
                     };
+                    this.preparing.remove(&thread.id);
                     let is_current =
                         current.0.as_ref() == Some(&pick.scope) && current.1 == pick.model;
                     let (model, options) = if is_current {
@@ -252,14 +253,11 @@ impl Workspace {
                     } else {
                         let why = this.notice.take().unwrap_or_default();
                         failed.push((pick, why.to_string()));
-                        // Nothing went to it: take the empty chat and worktree away.
-                        let engine = this.engine.clone();
-                        cx.background_spawn(async move {
-                            if let Err(error) = engine.delete_thread(&thread.id, true) {
-                                log::warn!("couldn't remove the unused chat: {error}");
-                            }
-                        })
-                        .detach();
+                        // Nothing went to it: take the empty chat and worktree
+                        // away, unless the user is there already.
+                        if !this.is_used(&thread.id) {
+                            this.remove_thread(thread.id, true, window, cx);
+                        }
                     }
                 }
                 this.report_models(&source, started, failed, draft, window, cx);
@@ -267,6 +265,14 @@ impl Workspace {
         })
         .detach();
         cx.notify();
+    }
+
+    /// Whether the user has the chat open, wrote in it or sent something.
+    pub(super) fn is_used(&self, id: &ThreadId) -> bool {
+        let store = self.engine.store();
+        self.open.as_ref().is_some_and(|open| open.thread.id == *id)
+            || self.drafts.contains_key(id)
+            || !store.list_items(id).is_ok_and(|items| items.is_empty())
     }
 
     fn report_models(
