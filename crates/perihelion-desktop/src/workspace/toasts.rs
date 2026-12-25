@@ -457,8 +457,17 @@ impl Workspace {
         }
         self.count_toasts(window, cx);
         let native = matches!(self.surface(), Some(Surface::Browser | Surface::Device(_)));
-        self.toasts.over_page =
-            native && self.chat_covered(window) && self.toasts.any(&self.chats_on_screen());
+        // T3's browser view is part of its page and its toasts lie over it.
+        // Ours is above everything, so only a toast that leaves by itself may
+        // take its place for that long.
+        let passing =
+            self.toasts
+                .shown(&self.chats_on_screen())
+                .iter()
+                .any(|(_, toast, status)| {
+                    *status != ToastTransitionStatus::Ending && toast.left.get().is_some()
+                });
+        self.toasts.over_page = native && self.chat_covered(window) && passing;
     }
 
     /// Settings and the sign-in panel of the Welcome screen.

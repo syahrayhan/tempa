@@ -487,3 +487,19 @@ fn an_emptied_stack_forgets_the_pointer(cx: &mut TestAppContext) {
     t.pass(cx, SECOND * 7);
     assert!(t.toasts(cx).is_empty());
 }
+
+#[gpui_kit::test]
+fn only_a_toast_that_goes_by_itself_hides_a_maximized_page(cx: &mut TestAppContext) {
+    let t = Fixture::new(cx);
+    t.open_panel(cx, Surface::Device(0), true);
+    t.with(cx, |view, _, _| {
+        view.fail_and_keep("Couldn't push", "rejected")
+    });
+    assert!(!t.over_page(cx));
+    t.say(cx, Some("Fetching origin…"));
+    assert!(!t.over_page(cx));
+    t.say(cx, Some("Saved to project memory"));
+    assert!(t.over_page(cx));
+    t.pass(cx, SECOND * 7);
+    assert!(!t.over_page(cx));
+}
