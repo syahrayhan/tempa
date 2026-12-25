@@ -2,6 +2,7 @@
 //! checks and the commands run on the background executor; an update's process
 //! group is killed when it is cancelled and when the app quits.
 
+use crate::workspace::background_work;
 use gpui_kit::{App, AppContext as _, Context, Entity, Global, Task};
 use std::{
     collections::{HashMap, VecDeque},
@@ -13,11 +14,13 @@ use tempa_acp::{
     app_release::{AppRelease, Unreachable, is_nightly},
     provider_release::{ReleaseCheck, UpdateCommand, UpdateFailure, Vendor},
 };
-use tempa_engine::{Engine, UpdateTrack};
+use tempa_engine::{AppSettings, Engine, HostPower, UpdateTrack};
 
 /// The first look waits out the app's start; later ones follow this pace.
 const FIRST_LOOK: Duration = Duration::from_secs(15);
 const LOOK_EVERY: Duration = Duration::from_secs(30 * 60);
+/// How soon a look the background profile paused is tried again.
+const LOOK_RETRY: Duration = Duration::from_secs(60);
 /// T3 Code's pace for its own app: hourly, and once more soon after a failure.
 const APP_EVERY: Duration = Duration::from_secs(60 * 60);
 const APP_RETRY: Duration = Duration::from_secs(2 * 60);
@@ -72,6 +75,7 @@ pub(crate) struct Tools {
     pub(crate) inspect: Inspect,
     pub(crate) install: Install,
     pub(crate) app: AskApp,
+    pub(crate) power: fn() -> HostPower,
 }
 
 impl Default for Tools {
@@ -83,6 +87,7 @@ impl Default for Tools {
             inspect: Arc::new(|_| ReleaseCheck::default()),
             install: Arc::new(|_, _, _| panic!("a test installed without a fake")),
             app: Arc::new(|_| Err(Unreachable)),
+            power: HostPower::default,
         }
     }
 
@@ -98,6 +103,7 @@ impl Default for Tools {
                     nightly,
                 )
             }),
+            power: tempa_engine::host_power,
         }
     }
 }
@@ -171,6 +177,33 @@ fn verdict(result: Result<(), UpdateFailure>, after: &ReleaseCheck) -> Run {
     }
 }
 
+/// What a look found, over what was known before it: a release that could not
+/// be fetched stays known, and a CLI that is gone keeps its command.
+fn merged(old: Option<&ReleaseCheck>, mut new: ReleaseCheck) -> ReleaseCheck {
+    let Some(old) = old else {
+        return new;
+    };
+    if new.installed.is_none() {
+        new.command = new.command.or_else(|| old.command.clone());
+        new.update = new.update.or_else(|| old.update.clone());
+    }
+    new.release = new.release.or_else(|| old.release.clone());
+    new
+}
+
+/// A program the user chose is never checked or updated.
+fn overridden(settings: &AppSettings, vendor: Vendor) -> bool {
+    settings.provider_overrides.iter().any(|o| {
+        o.provider_id == provider_id(vendor)
+            && o.binary_path
+                .as_deref()
+                .is_some_and(|p| !p.trim().is_empty())
+    })
+}
+
+/// Whether one window runs an agent right now.
+type AtWork = Box<dyn Fn(&App) -> bool>;
+
 /// What is known of a newer Tempa.
 #[derive(Default)]
 pub(crate) struct AppState {
@@ -194,8 +227,9 @@ pub(crate) struct Updates {
     engine: Engine,
     pub(crate) tools: Tools,
     agents: HashMap<Vendor, Agent>,
-    /// Waiting updates, and whether each was started by itself.
-    queue: VecDeque<(Vendor, bool)>,
+    /// Waiting updates; one started by itself names the release that waited.
+    queue: VecDeque<(Vendor, Option<String>)>,
+    at_work: Vec<AtWork>,
     worker: Option<Task<()>>,
     watcher: Option<Task<()>>,
     pub(crate) app: AppState,
@@ -221,6 +255,7 @@ pub(crate) fn shared(engine: &Engine, cx: &mut App) -> Entity<Updates> {
             tools: Tools::default(),
             agents: HashMap::new(),
             queue: VecDeque::new(),
+            at_work: Vec::new(),
             worker: None,
             watcher: None,
             app: AppState::default(),
@@ -236,16 +271,15 @@ pub fn watch(engine: &Engine, cx: &mut App) {
 }
 
 impl Updates {
-    /// A custom agent or an overridden program is never checked or updated.
-    pub(crate) fn eligible(engine: &Engine, vendor: Vendor) -> bool {
-        engine.settings().is_ok_and(|settings| {
-            !settings.provider_overrides.iter().any(|o| {
-                o.provider_id == provider_id(vendor)
-                    && o.binary_path
-                        .as_deref()
-                        .is_some_and(|p| !p.trim().is_empty())
-            })
-        })
+    fn eligible(&self, vendor: Vendor) -> bool {
+        self.engine
+            .settings()
+            .is_ok_and(|settings| !overridden(&settings, vendor))
+    }
+
+    /// Asked before an update starts by itself; a window adds what it runs.
+    pub(crate) fn add_work(&mut self, at_work: impl Fn(&App) -> bool + 'static) {
+        self.at_work.push(Box::new(at_work));
     }
 
     pub(crate) fn agent(&self, vendor: Vendor) -> Option<&Agent> {
@@ -261,18 +295,18 @@ impl Updates {
     }
 
     /// Agents that are behind, updating or failed, in a fixed order.
-    pub(crate) fn pending(&self) -> Vec<(Vendor, &Agent)> {
+    pub(crate) fn pending(&self, settings: &AppSettings) -> Vec<(Vendor, &Agent)> {
         VENDORS
             .into_iter()
             .filter_map(|v| Some((v, self.agents.get(&v)?)))
-            .filter(|(v, a)| (a.behind() || a.busy()) && Self::eligible(&self.engine, *v))
+            .filter(|(v, a)| (a.behind() || a.busy()) && !overridden(settings, *v))
             .collect()
     }
 
     /// Asks again what is installed and released. A recent answer is kept,
     /// unless the user asked (`manual`).
     pub(crate) fn check(&mut self, vendor: Vendor, manual: bool, cx: &mut Context<Self>) {
-        if !Self::eligible(&self.engine, vendor) {
+        if !self.eligible(vendor) {
             return;
         }
         let agent = self.agents.entry(vendor).or_default();
@@ -293,11 +327,20 @@ impl Updates {
             let _ = this.update(cx, |this, cx| {
                 let agent = this.agents.entry(vendor).or_default();
                 agent.checking = None;
+                let fetched = check.release.is_some();
+                let check = merged(agent.check.as_ref().map(|(_, c)| c), check);
                 // Updated outside Tempa since the failure.
                 if check.installed.is_some() && check.release.is_some() && !check.is_newer() {
                     agent.run = Run::Idle;
                 }
-                agent.check = Some((Instant::now(), check));
+                // A release that could not be fetched is asked for again soon.
+                let now = Instant::now();
+                let at = if fetched || check.release.is_none() {
+                    now
+                } else {
+                    now.checked_sub(TTL - RETRY).unwrap_or(now)
+                };
+                agent.check = Some((at, check));
                 cx.notify();
             });
         }));
@@ -307,16 +350,21 @@ impl Updates {
     /// Queues the update of one agent that is behind. Updates run one at a
     /// time: two installers of one kind must not write together.
     pub(crate) fn update(&mut self, vendor: Vendor, auto: bool, cx: &mut Context<Self>) {
-        if !Self::eligible(&self.engine, vendor) {
+        if !self.eligible(vendor) {
             return;
         }
         let Some(agent) = self.agents.get_mut(&vendor).filter(|a| a.updatable()) else {
             return;
         };
+        let due = agent
+            .check
+            .as_ref()
+            .filter(|_| auto)
+            .and_then(|(_, c)| Some(c.release.as_ref()?.to_string()));
         agent.run = Run::Queued;
         agent.checking = None;
         agent.cancel = Arc::default();
-        self.queue.push_back((vendor, auto));
+        self.queue.push_back((vendor, due));
         if self.worker.is_none() {
             self.worker = Some(self.work(cx));
         }
@@ -378,15 +426,35 @@ impl Updates {
     pub(crate) fn watch(&mut self, cx: &mut Context<Self>) {
         self.watcher = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(FIRST_LOOK).await;
-            while this.update(cx, |this, cx| this.look(cx)).is_ok() {
-                cx.background_executor().timer(LOOK_EVERY).await;
+            while let Ok(look) = this.update(cx, |this, cx| this.look(cx)) {
+                let wait = if look.await { LOOK_EVERY } else { LOOK_RETRY };
+                cx.background_executor().timer(wait).await;
             }
         }));
     }
 
+    /// Whether the background activity profile lets work nobody asked for run.
+    fn background_allows(&self, cx: &mut Context<Self>) -> Task<bool> {
+        let background = self
+            .engine
+            .settings()
+            .ok()
+            .and_then(|settings| background_work(&settings, cx));
+        let power = self.tools.power;
+        cx.background_spawn(async move { background.is_some_and(|b| b.allows(power())) })
+    }
+
+    /// One [`Self::sweep`], unless the background profile pauses it (`false`).
+    pub(crate) fn look(&mut self, cx: &mut Context<Self>) -> Task<bool> {
+        let allowed = self.background_allows(cx);
+        cx.spawn(async move |this, cx| {
+            allowed.await && this.update(cx, |this, cx| this.sweep(cx)).is_ok()
+        })
+    }
+
     /// Updates by itself what the last look found, then looks again where the
     /// settings allow. T3 Code paces its own sweep the same way.
-    pub(crate) fn look(&mut self, cx: &mut Context<Self>) {
+    fn sweep(&mut self, cx: &mut Context<Self>) {
         self.update_by_itself(now_ms(), cx);
         self.check_app(false, cx);
         if self
@@ -400,15 +468,16 @@ impl Updates {
         }
     }
 
-    fn may_update_by_itself(&self) -> bool {
+    fn may_update_by_itself(&self, cx: &App) -> bool {
         self.engine
             .settings()
             .is_ok_and(|s| s.auto_update_providers && s.check_provider_releases)
             && !self.engine.agents_busy()
+            && !self.at_work.iter().any(|at_work| at_work(cx))
     }
 
     pub(crate) fn update_by_itself(&mut self, now_ms: i64, cx: &mut Context<Self>) {
-        if !self.may_update_by_itself() {
+        if !self.may_update_by_itself(cx) {
             return;
         }
         for vendor in VENDORS {
@@ -443,7 +512,11 @@ impl Updates {
         if agent.run == Run::Queued {
             agent.run = Run::Idle;
             // Called off by the user: it must not queue itself again at once.
-            if self.queue.contains(&(vendor, true)) {
+            if self
+                .queue
+                .iter()
+                .any(|(v, due)| *v == vendor && due.is_some())
+            {
                 self.engine
                     .auto_update_attempted(provider_id(vendor), now_ms());
             }
@@ -463,30 +536,15 @@ impl Updates {
         cx.spawn(async move |this, cx| {
             loop {
                 let next = this.update(cx, |this, _| {
-                    while let Some((vendor, auto)) = this.queue.pop_front() {
-                        // While this one waited an agent may have started work,
-                        // or its program been overridden. An automatic run
-                        // counts as it starts, so that a cancelled one waits a
-                        // day too, and one that cannot be counted never runs.
-                        let dropped = !Self::eligible(&this.engine, vendor)
-                            || (auto
-                                && !(this.may_update_by_itself()
-                                    && this
-                                        .engine
-                                        .auto_update_attempted(provider_id(vendor), now_ms())));
-                        let Some(agent) = this.agents.get_mut(&vendor) else {
-                            continue;
-                        };
-                        if dropped {
-                            agent.run = Run::Idle;
-                            continue;
+                    while let Some((vendor, due)) = this.queue.pop_front() {
+                        if let Some(agent) = this.agents.get(&vendor) {
+                            return Some((vendor, due, agent.cancel.clone()));
                         }
-                        return Some((vendor, agent.cancel.clone()));
                     }
                     this.worker = None;
                     None
                 });
-                let Ok(Some((vendor, cancel))) = next else {
+                let Ok(Some((vendor, due, cancel))) = next else {
                     break;
                 };
                 let Ok(tools) = this.update(cx, |this, cx| {
@@ -498,16 +556,24 @@ impl Updates {
                 // The command comes from a look taken now: the CLI may have
                 // been reinstalled or updated elsewhere since the last one.
                 let inspect = tools.inspect.clone();
-                let before = cx.background_spawn(async move { inspect(vendor) }).await;
-                let current =
-                    before.installed.is_some() && before.release.is_some() && !before.is_newer();
-                let Some(command) = before.update.clone().filter(|_| !current) else {
-                    let _ = this.update(cx, |this, cx| {
-                        let agent = this.agents.entry(vendor).or_default();
-                        agent.run = if current { Run::Updated } else { Run::Idle };
-                        agent.check = Some((Instant::now(), before));
-                        cx.notify();
-                    });
+                let found = cx.background_spawn(async move { inspect(vendor) }).await;
+                let paused = match due {
+                    Some(_) => {
+                        let Ok(allowed) = this.update(cx, |this, cx| this.background_allows(cx))
+                        else {
+                            break;
+                        };
+                        !allowed.await
+                    }
+                    None => false,
+                };
+                let Ok(command) = this.update(cx, |this, cx| {
+                    let called_off = cancel.cancelled();
+                    this.command_to_run(vendor, due.as_deref(), found, called_off, paused, cx)
+                }) else {
+                    break;
+                };
+                let Some(command) = command else {
                     continue;
                 };
                 let (lines, progress) = async_channel::unbounded();
@@ -535,6 +601,68 @@ impl Updates {
         })
     }
 
+    /// The command to run after the fresh look `found`, or `None` with the
+    /// reason recorded. The look took a while, so everything that allowed the
+    /// update is asked again, and an automatic one counts only from here.
+    fn command_to_run(
+        &mut self,
+        vendor: Vendor,
+        due: Option<&str>,
+        found: ReleaseCheck,
+        called_off: bool,
+        paused: bool,
+        cx: &mut Context<Self>,
+    ) -> Option<UpdateCommand> {
+        let current = found.installed.is_some() && found.release.is_some() && !found.is_newer();
+        // The release that waited its day, on a CLI that is still there.
+        let waited = due.is_none_or(|due| {
+            found.installed.is_some()
+                && found.release.as_ref().is_some_and(|r| r.to_string() == due)
+        });
+        let known = self.agents.get(&vendor)?.check.as_ref().map(|(_, c)| c);
+        // Only the retry of a CLI an update removed runs the last known command.
+        let removed = known.filter(|c| c.installed.is_none());
+        let update = found
+            .update
+            .clone()
+            .or_else(|| removed.and_then(|c| c.update.clone()));
+        let check = merged(known, found);
+        let allowed =
+            self.eligible(vendor) && (due.is_none() || (!paused && self.may_update_by_itself(cx)));
+        let count = |this: &Self| {
+            this.engine
+                .auto_update_attempted(provider_id(vendor), now_ms())
+        };
+        let (run, command) = if current {
+            (Run::Updated, None)
+        } else if called_off {
+            // Called off by the user: it must not queue itself again at once.
+            if due.is_some() {
+                count(self);
+            }
+            (Run::Idle, None)
+        } else if !waited || !allowed {
+            (Run::Idle, None)
+        } else if let Some(update) = update {
+            if due.is_some() && !count(self) {
+                (Run::Idle, None)
+            } else {
+                (Run::Running(String::new()), Some(update))
+            }
+        } else {
+            let changed = UpdateFailure {
+                message: "Provider installation changed. Refresh and try again.".into(),
+                output: String::new(),
+            };
+            (Run::Failed(changed), None)
+        };
+        let agent = self.agents.entry(vendor).or_default();
+        agent.check = Some((Instant::now(), check));
+        agent.run = run;
+        cx.notify();
+        command
+    }
+
     fn set_run(&mut self, vendor: Vendor, run: Run, cx: &mut Context<Self>) {
         self.agents.entry(vendor).or_default().run = run;
         cx.notify();
@@ -544,15 +672,12 @@ impl Updates {
         &mut self,
         vendor: Vendor,
         result: Result<(), UpdateFailure>,
-        mut after: ReleaseCheck,
+        after: ReleaseCheck,
         cancelled: bool,
         cx: &mut Context<Self>,
     ) {
         let agent = self.agents.entry(vendor).or_default();
-        // A release that cannot be fetched now was known a moment ago.
-        if after.release.is_none() {
-            after.release = agent.check.as_ref().and_then(|(_, c)| c.release.clone());
-        }
+        let after = merged(agent.check.as_ref().map(|(_, c)| c), after);
         // A cancelled command leaves the agent behind, unless it had finished
         // the install already; that is for the version to say.
         agent.run = if cancelled && after.installed.is_some() {
@@ -570,6 +695,7 @@ pub(crate) mod tests {
     use super::*;
     use gpui_kit::TestAppContext;
     use std::sync::{Mutex, atomic::AtomicBool, atomic::Ordering};
+    use tempa_engine::PowerProfile;
 
     pub(crate) fn release(installed: &str, release: &str) -> ReleaseCheck {
         ReleaseCheck {
@@ -590,6 +716,7 @@ pub(crate) mod tests {
         let done = Arc::new(AtomicBool::new(false));
         let installed = done.clone();
         Tools {
+            power: HostPower::default,
             app: Arc::new(|_| Err(Unreachable)),
             inspect: Arc::new(move |_| {
                 let now = if installed.load(Ordering::SeqCst) {
@@ -643,7 +770,10 @@ pub(crate) mod tests {
         cx.run_until_parked();
         updates.read_with(cx, |this, _| {
             assert_eq!(this.agent(Vendor::Codex).expect("codex").run, Run::Updated);
-            assert!(this.pending().is_empty());
+            assert!(
+                this.pending(&this.engine.settings().expect("settings"))
+                    .is_empty()
+            );
         });
         assert_eq!(ran.lock().expect("ran").len(), 2);
     }
@@ -675,7 +805,10 @@ pub(crate) mod tests {
         engine.save_settings(&settings).expect("save");
         updates.update(cx, |this, cx| {
             this.update(Vendor::Codex, false, cx);
-            assert!(this.pending().is_empty());
+            assert!(
+                this.pending(&this.engine.settings().expect("settings"))
+                    .is_empty()
+            );
         });
         cx.run_until_parked();
         assert!(ran.lock().expect("ran").is_empty());
@@ -701,7 +834,10 @@ pub(crate) mod tests {
         cx.run_until_parked();
         assert!(ran.lock().expect("ran").is_empty(), "off by default");
         engine
-            .update_settings(|s| s.auto_update_providers = true)
+            .update_settings(|s| {
+                s.auto_update_providers = true;
+                s.set_power_profile(PowerProfile::Performance);
+            })
             .expect("save");
         updates.update(cx, |this, cx| this.update_by_itself(0, cx));
         updates.update(cx, |this, cx| this.update_by_itself(day - 1, cx));
@@ -744,7 +880,12 @@ pub(crate) mod tests {
         });
         cx.run_until_parked();
         assert!(ran.lock().expect("ran").is_empty());
-        updates.read_with(cx, |this, _| assert!(this.pending().is_empty()));
+        updates.read_with(cx, |this, _| {
+            assert!(
+                this.pending(&this.engine.settings().expect("settings"))
+                    .is_empty()
+            )
+        });
     }
 
     #[gpui_kit::test]
@@ -753,6 +894,7 @@ pub(crate) mod tests {
         let engine = Engine::open(data.path()).expect("engine");
         engine
             .update_settings(|s| {
+                s.set_power_profile(PowerProfile::Performance);
                 s.check_app_updates = false;
                 s.check_provider_releases = false;
             })
@@ -772,7 +914,7 @@ pub(crate) mod tests {
         });
         updates.update(cx, |this, cx| {
             this.tools = tools;
-            this.look(cx);
+            this.look(cx).detach();
             this.reset_app(cx);
         });
         cx.run_until_parked();
@@ -780,10 +922,10 @@ pub(crate) mod tests {
         engine
             .update_settings(|s| s.check_app_updates = true)
             .expect("save");
-        updates.update(cx, |this, cx| this.look(cx));
+        updates.update(cx, |this, cx| this.look(cx).detach());
         cx.run_until_parked();
         // A recent answer is kept.
-        updates.update(cx, |this, cx| this.look(cx));
+        updates.update(cx, |this, cx| this.look(cx).detach());
         cx.run_until_parked();
         assert_eq!(*asked.lock().expect("asked"), [false]);
         updates.read_with(cx, |this, _| assert!(this.app.release.is_some()));
@@ -798,5 +940,176 @@ pub(crate) mod tests {
         let at = Instant::now();
         assert!(fresh(at, &release("1.0.0", "2.0.0"), at + RETRY));
         assert!(!fresh(at, &ReleaseCheck::default(), at + RETRY));
+    }
+
+    const DAY: i64 = 86_400_000;
+
+    /// Automatic updates on, Codex known to be behind and its day started.
+    fn waiting_a_day(
+        cx: &mut TestAppContext,
+    ) -> (
+        tempfile::TempDir,
+        Engine,
+        Entity<Updates>,
+        Arc<Mutex<Vec<Vec<String>>>>,
+    ) {
+        let data = tempfile::tempdir().expect("tempdir");
+        let engine = Engine::open(data.path()).expect("engine");
+        engine
+            .update_settings(|s| {
+                s.auto_update_providers = true;
+                s.set_power_profile(PowerProfile::Performance);
+            })
+            .expect("save");
+        let ran = Arc::new(Mutex::new(Vec::new()));
+        let updates = cx.update(|cx| shared(&engine, cx));
+        let tools = fake(Arc::new(AtomicBool::new(true)), ran.clone());
+        updates.update(cx, |this, cx| {
+            this.tools = tools;
+            this.check(Vendor::Codex, true, cx);
+        });
+        cx.run_until_parked();
+        updates.update(cx, |this, cx| this.update_by_itself(0, cx));
+        (data, engine, updates, ran)
+    }
+
+    #[gpui_kit::test]
+    fn a_release_that_did_not_wait_its_day_is_not_installed_by_itself(cx: &mut TestAppContext) {
+        let (_data, _engine, updates, ran) = waiting_a_day(cx);
+        updates.update(cx, |this, cx| {
+            this.update_by_itself(DAY, cx);
+            // Published just now: the look before the install finds it.
+            this.tools.inspect = Arc::new(|_| release("1.0.0", "3.0.0"));
+        });
+        cx.run_until_parked();
+        assert!(ran.lock().expect("ran").is_empty());
+        updates.read_with(cx, |this, _| {
+            let agent = this.agent(Vendor::Codex).expect("codex");
+            assert_eq!(agent.run, Run::Idle);
+            assert!(agent.updatable());
+        });
+    }
+
+    #[gpui_kit::test]
+    fn settings_changed_during_the_fresh_look_stop_the_install(cx: &mut TestAppContext) {
+        let (_data, engine, updates, ran) = waiting_a_day(cx);
+        let turned_off = engine.clone();
+        updates.update(cx, |this, cx| {
+            this.update_by_itself(DAY, cx);
+            this.tools.inspect = Arc::new(move |_| {
+                turned_off
+                    .update_settings(|s| s.auto_update_providers = false)
+                    .expect("save");
+                release("1.0.0", "2.0.0")
+            });
+        });
+        cx.run_until_parked();
+        assert!(ran.lock().expect("ran").is_empty(), "turned off");
+        // An update the user asked for still leaves an overridden program alone.
+        let overridden = engine.clone();
+        updates.update(cx, |this, cx| {
+            this.update(Vendor::Codex, false, cx);
+            this.tools.inspect = Arc::new(move |_| {
+                overridden
+                    .update_settings(|s| {
+                        s.provider_overrides = vec![tempa_engine::ProviderOverride {
+                            provider_id: "codex".into(),
+                            binary_path: Some("/own/codex".into()),
+                            extra_args: vec![],
+                        }];
+                    })
+                    .expect("save");
+                release("1.0.0", "2.0.0")
+            });
+        });
+        cx.run_until_parked();
+        assert!(ran.lock().expect("ran").is_empty(), "overridden");
+    }
+
+    #[gpui_kit::test]
+    fn a_locked_computer_pauses_the_checks_and_automatic_updates(cx: &mut TestAppContext) {
+        let (_data, _engine, updates, ran) = waiting_a_day(cx);
+        let looks = Arc::new(Mutex::new(0));
+        let counted = looks.clone();
+        updates.update(cx, |this, cx| {
+            this.tools.power = || HostPower {
+                locked: true,
+                ..Default::default()
+            };
+            this.tools.inspect = Arc::new(move |_| {
+                *counted.lock().expect("looks") += 1;
+                release("1.0.0", "2.0.0")
+            });
+            this.look(cx).detach();
+        });
+        cx.run_until_parked();
+        assert_eq!(*looks.lock().expect("looks"), 0);
+        updates.update(cx, |this, cx| this.update_by_itself(DAY, cx));
+        cx.run_until_parked();
+        assert!(ran.lock().expect("ran").is_empty());
+    }
+
+    #[gpui_kit::test]
+    fn what_was_known_survives_a_look_that_finds_less(cx: &mut TestAppContext) {
+        let data = tempfile::tempdir().expect("tempdir");
+        let engine = Engine::open(data.path()).expect("engine");
+        let ran = Arc::new(Mutex::new(Vec::new()));
+        let updates = cx.update(|cx| shared(&engine, cx));
+        let mut tools = fake(Arc::default(), ran.clone());
+        // The first command takes the CLI away.
+        let commands = ran.clone();
+        tools.inspect = Arc::new(move |_| {
+            if commands.lock().expect("ran").is_empty() {
+                release("1.0.0", "2.0.0")
+            } else {
+                ReleaseCheck::default()
+            }
+        });
+        updates.update(cx, |this, cx| {
+            this.tools = tools;
+            this.check(Vendor::Codex, true, cx);
+        });
+        cx.run_until_parked();
+        updates.update(cx, |this, cx| this.update(Vendor::Codex, false, cx));
+        cx.run_until_parked();
+        updates.update(cx, |this, cx| {
+            this.check(Vendor::Codex, true, cx);
+        });
+        cx.run_until_parked();
+        updates.update(cx, |this, cx| {
+            let agent = this.agent(Vendor::Codex).expect("codex");
+            assert!(agent.updatable(), "Retry stays");
+            let check = &agent.check.as_ref().expect("checked").1;
+            assert!(check.command.is_some(), "Copy command stays");
+            this.update(Vendor::Codex, false, cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(ran.lock().expect("ran").len(), 2);
+
+        // A release that cannot be fetched stays known.
+        updates.update(cx, |this, cx| {
+            this.tools.inspect = Arc::new(|_| release("1.0.0", "?"));
+            this.check(Vendor::Codex, true, cx);
+        });
+        cx.run_until_parked();
+        updates.read_with(cx, |this, _| {
+            assert!(this.agent(Vendor::Codex).expect("codex").behind());
+        });
+
+        // A CLI that is there but Tempa cannot update says why.
+        updates.update(cx, |this, cx| {
+            this.tools.inspect = Arc::new(|_| ReleaseCheck {
+                update: None,
+                ..release("1.0.0", "2.0.0")
+            });
+            this.update(Vendor::Codex, false, cx);
+        });
+        cx.run_until_parked();
+        updates.read_with(cx, |this, _| {
+            let agent = this.agent(Vendor::Codex).expect("codex");
+            assert!(matches!(&agent.run, Run::Failed(f) if f.message.contains("changed")));
+            assert!(!agent.updatable());
+        });
+        assert_eq!(ran.lock().expect("ran").len(), 2);
     }
 }

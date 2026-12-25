@@ -3,6 +3,7 @@
 
 use gpui_kit::component::{IconName, Sizable as _, button::ButtonVariants as _, spinner::Spinner};
 use gpui_kit::{AnyElement, Context, IntoElement as _, ParentElement as _, Styled as _};
+use tempa_engine::AppSettings;
 
 use crate::motion::Button;
 use crate::updates::{self, Run, Updates, provider_name};
@@ -28,9 +29,17 @@ struct Pill {
 }
 
 /// What the button says for the current state; `None` hides it.
-fn pill(updates: &Updates, app_on: bool) -> Option<Pill> {
-    let agents = updates.pending();
-    let app = updates.app.release.as_ref().filter(|_| app_on);
+fn pill(updates: &Updates, settings: &AppSettings) -> Option<Pill> {
+    let agents = if settings.check_provider_releases {
+        updates.pending(settings)
+    } else {
+        Vec::new()
+    };
+    let app = updates
+        .app
+        .release
+        .as_ref()
+        .filter(|_| settings.check_app_updates);
     if agents.is_empty() && app.is_none() {
         return None;
     }
@@ -85,11 +94,19 @@ impl Workspace {
     pub(super) fn watch_updates(&self, cx: &mut Context<Self>) {
         let updates = updates::shared(&self.engine, cx);
         cx.observe(&updates, |_, _, cx| cx.notify()).detach();
+        let window = cx.weak_entity();
+        updates.update(cx, |updates, _| {
+            updates.add_work(move |cx| {
+                window
+                    .upgrade()
+                    .is_some_and(|window| window.read(cx).agents_at_work())
+            });
+        });
     }
 
     pub(super) fn update_button(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let updates = updates::shared(&self.engine, cx);
-        let pill = pill(updates.read(cx), self.settings.check_app_updates)?;
+        let pill = pill(updates.read(cx), &self.settings)?;
         let summary = pill.lines.join("\n");
         let (click, page) = (pill.click, pill.page);
         let button = Button::new("sidebar-update")
@@ -132,6 +149,7 @@ mod tests {
     use gpui_kit::TestAppContext;
     use std::sync::{Arc, Mutex, atomic::AtomicBool};
     use tempa_acp::provider_release::Vendor;
+    use tempa_engine::PowerProfile;
 
     #[gpui_kit::test]
     fn the_button_follows_what_is_behind(cx: &mut TestAppContext) {
@@ -141,25 +159,73 @@ mod tests {
         let works = Arc::new(AtomicBool::new(false));
         let tools = fake(works.clone(), Arc::new(Mutex::new(Vec::new())));
         updates.update(cx, |this, cx| {
-            assert!(pill(this, true).is_none());
+            assert!(pill(this, &AppSettings::default()).is_none());
             this.tools = tools;
             this.check(Vendor::Codex, true, cx);
         });
         cx.run_until_parked();
         updates.update(cx, |this, cx| {
-            let shown = pill(this, true).expect("behind");
+            let shown = pill(this, &AppSettings::default()).expect("behind");
             assert_eq!(shown.click, Click::UpdateAll);
             assert_eq!(shown.lines, ["Codex 1.0.0 → 2.0.0"]);
             this.update_all(cx);
-            assert_eq!(pill(this, true).expect("running").click, Click::Show);
+            assert_eq!(
+                pill(this, &AppSettings::default()).expect("running").click,
+                Click::Show
+            );
         });
         cx.run_until_parked();
         updates.update(cx, |this, cx| {
-            assert!(pill(this, true).expect("failed").failed);
+            assert!(pill(this, &AppSettings::default()).expect("failed").failed);
             works.store(true, std::sync::atomic::Ordering::SeqCst);
             this.update_all(cx);
         });
         cx.run_until_parked();
-        updates.read_with(cx, |this, _| assert!(pill(this, true).is_none()));
+        updates.read_with(cx, |this, _| {
+            assert!(pill(this, &AppSettings::default()).is_none())
+        });
+    }
+
+    #[gpui_kit::test]
+    fn work_the_window_runs_holds_automatic_updates_back(cx: &mut TestAppContext) {
+        use crate::workspace::{checks::CheckView, shortcuts::tests::window_with_chats};
+        let (owner, _window, ids, _dirs) = window_with_chats(cx, &["One"]);
+        let engine = owner.read_with(cx, |this, _| this.engine.clone());
+        engine
+            .update_settings(|s| {
+                s.auto_update_providers = true;
+                s.set_power_profile(PowerProfile::Performance);
+            })
+            .expect("save");
+        let ran = Arc::new(Mutex::new(Vec::new()));
+        let updates = cx.update(|cx| crate::updates::shared(&engine, cx));
+        let tools = fake(Arc::new(AtomicBool::new(true)), ran.clone());
+        updates.update(cx, |this, cx| {
+            this.tools = tools;
+            this.check(Vendor::Codex, true, cx);
+        });
+        cx.run_until_parked();
+        updates.update(cx, |this, cx| this.update_by_itself(0, cx));
+        let day = 86_400_000;
+        owner.update(cx, |this, _| {
+            this.checks.insert(ids[0].clone(), CheckView::Running);
+        });
+        updates.update(cx, |this, cx| this.update_by_itself(day, cx));
+        cx.run_until_parked();
+        assert!(ran.lock().expect("ran").is_empty(), "a check runs");
+        owner.update(cx, |this, _| {
+            this.checks.clear();
+            this.side_chats.insert(
+                ids[0].clone(),
+                crate::workspace::side_chat::SideChat::asking(),
+            );
+        });
+        updates.update(cx, |this, cx| this.update_by_itself(day, cx));
+        cx.run_until_parked();
+        assert!(ran.lock().expect("ran").is_empty(), "a side chat answers");
+        owner.update(cx, |this, _| this.side_chats.clear());
+        updates.update(cx, |this, cx| this.update_by_itself(day, cx));
+        cx.run_until_parked();
+        assert_eq!(ran.lock().expect("ran").len(), 1);
     }
 }

@@ -680,6 +680,7 @@ mod agent_requests;
 mod archive;
 mod background;
 mod background_activity;
+pub(crate) use background_activity::background_work;
 mod board;
 mod browser;
 mod checks;

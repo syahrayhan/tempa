@@ -4,6 +4,7 @@
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
+use std::sync::atomic::Ordering;
 
 use serde::{Deserialize, Serialize};
 use tempa_core::ThreadStatus;
@@ -74,9 +75,12 @@ impl Engine {
         self.save_releases(&releases)
     }
 
-    /// Whether any chat's agent works or waits for approval. An unreadable
-    /// database counts as busy.
+    /// Whether any chat's agent works or waits for approval, or text is being
+    /// written. An unreadable database counts as busy.
     pub fn agents_busy(&self) -> bool {
+        if self.inner.writing.load(Ordering::SeqCst) > 0 {
+            return true;
+        }
         let Ok(projects) = self.projects() else {
             return true;
         };

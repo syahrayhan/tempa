@@ -219,7 +219,7 @@ impl SettingsView {
         let any = self
             .updates
             .read(cx)
-            .pending()
+            .pending(&self.settings)
             .iter()
             .any(|(_, agent)| agent.updatable());
         Button::new("update-all-agents")
