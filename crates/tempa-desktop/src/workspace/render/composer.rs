@@ -128,7 +128,10 @@ impl Workspace {
                             if images.is_empty() && paths.is_empty() {
                                 return item.text().is_some_and(|text| {
                                     workspace
-                                        .update(cx, |this, cx| this.paste_chat_reference(&text, cx))
+                                        .update(cx, |this, cx| {
+                                            this.paste_chat_reference(&text, cx)
+                                                || this.paste_large_text(&text, cx)
+                                        })
                                         .unwrap_or(false)
                                 });
                             }
@@ -151,7 +154,14 @@ impl Workspace {
 
         v_flex()
             .gap_1()
-            .child(self.with_suggestions(input, cx))
+            .child(self.with_stash(
+                self.with_next_prompt(
+                    self.with_suggestions(self.with_rich_text(input, cx), cx),
+                    cx,
+                ),
+                cx,
+            ))
+            .children(self.render_length_error(cx))
             .children(self.render_live_quota_details(cx))
             .into_any_element()
     }

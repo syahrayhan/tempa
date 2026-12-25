@@ -630,6 +630,10 @@ pub struct Workspace {
     /// The checkout whose files are being listed.
     mention_loading: Option<PathBuf>,
     suggestion_menu: suggestions::SuggestionMenu,
+    stash: stash::StashState,
+    paste: composer_paste::PasteState,
+    next_prompt: next_prompt::NextPrompt,
+    rich_text: composer_rich::RichText,
     /// The sent message the up arrow brought back into the composer.
     recalled_prompt: Option<prompt_history::Recalled>,
     /// Threads waiting to continue after a usage limit.
@@ -727,6 +731,9 @@ mod close_guard;
 mod code_block;
 mod compare;
 mod composer_attachments;
+mod composer_limits;
+mod composer_paste;
+mod composer_rich;
 mod conflicts;
 mod cross_review;
 mod devices;
@@ -761,6 +768,7 @@ mod move_project;
 mod multi_model;
 mod multitask;
 mod needs_you;
+mod next_prompt;
 pub(crate) mod open_in;
 mod panels;
 mod plan;
@@ -805,6 +813,7 @@ mod snooze;
 mod spec;
 mod split;
 mod spotlight;
+mod stash;
 mod storage_cleanup;
 mod suggestions;
 mod thread_find;
@@ -859,11 +868,12 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        let stash = stash::StashState::load(&engine);
         let composer = cx.new(|cx| {
             TextareaState::new(window, cx)
                 .auto_grow(1, 8)
                 .submit_on_enter(true)
-                .placeholder("Ask anything. @ files, / commands")
+                .placeholder(next_prompt::PLACEHOLDER)
         });
         let memory_text = cx.new(|cx| {
             InputState::new(window, cx).placeholder("Add a note for all agents… (Enter to save)")
@@ -1214,6 +1224,10 @@ impl Workspace {
             mention_loading: None,
             suggestion_menu: Default::default(),
             recalled_prompt: None,
+            stash,
+            paste: Default::default(),
+            next_prompt: Default::default(),
+            rich_text: Default::default(),
             resumes: HashMap::new(),
             interrupted: HashMap::new(),
             scripts_put_off: HashSet::new(),

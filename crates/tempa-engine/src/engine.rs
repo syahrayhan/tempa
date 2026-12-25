@@ -192,6 +192,7 @@ impl Engine {
             log::warn!("couldn't move the workflow schedules to tasks: {error}");
         }
         crate::text_generation::sweep_runs(data_dir);
+        engine.sweep_kept_files();
         Ok(engine)
     }
 
@@ -484,6 +485,7 @@ impl Engine {
     pub fn remove_project(&self, project_id: &ProjectId) -> Result<()> {
         if self.inner.store.delete_project(project_id)? {
             self.forget_project_meta(project_id)?;
+            self.sweep_kept_files();
             Ok(())
         } else {
             Err(Error::not_found("project", project_id))

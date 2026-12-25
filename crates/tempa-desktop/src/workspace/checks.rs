@@ -20,6 +20,8 @@ pub(super) struct Goal {
     pub(super) text: String,
     /// Fix rounds sent so far.
     pub(super) round: u32,
+    /// Set aside until `/goal resume`: no check runs for it.
+    pub(super) paused: bool,
 }
 
 /// What goal mode does with a finished check.
@@ -54,23 +56,79 @@ pub(super) fn goal_prompt(goal: &str, check: &str) -> String {
 }
 
 impl Workspace {
-    /// Starts goal mode on the open thread with `text`, or stops it when
-    /// `text` is empty.
+    /// `/goal`: a new goal, or `clear`, `pause` and `resume`; alone it says
+    /// what the goal is.
     pub(super) fn start_goal(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
         let Some(open) = &self.open else { return };
         let thread_id = open.thread.id.clone();
         let text = text.trim();
-        if text.is_empty() {
-            if self.goals.remove(&thread_id).is_some() {
-                self.notice = Some("Goal mode stopped.".into());
-            } else {
-                self.notice = Some(
-                    "Type the goal after /goal, for example /goal make the tests pass.".into(),
-                );
+        // Whether the running turn is one the goal asked for.
+        let working =
+            open.running.is_some() && self.goals.get(&thread_id).is_some_and(|goal| !goal.paused);
+        match text {
+            "" => {
+                self.notice = Some(match self.goals.get(&thread_id) {
+                    Some(goal) if goal.paused => format!("Goal (paused): {}", goal.text).into(),
+                    Some(goal) => format!("Goal: {}", goal.text).into(),
+                    None => {
+                        "Type the goal after /goal, for example /goal make the tests pass.".into()
+                    }
+                });
+                cx.notify();
+                return;
             }
+            "clear" | "pause" => {}
+            // Sent now, the goal's prompt would wait in the queue the stop
+            // paused. The command stays for another Enter.
+            _ if open
+                .running
+                .as_ref()
+                .and_then(|key| self.live.get(key))
+                .is_some_and(|live| live.stop_requested) =>
+            {
+                let command = format!("/goal {text}");
+                self.composer
+                    .update(cx, |state, cx| state.set_value(command, window, cx));
+                self.notice =
+                    Some("The turn is still stopping. Press Enter again in a moment.".into());
+                cx.notify();
+                return;
+            }
+            "resume" => {}
+            _ => return self.set_goal(text.to_owned(), window, cx),
+        }
+        let Some(goal) = self.goals.get_mut(&thread_id) else {
+            self.notice = Some("No goal is set.".into());
             cx.notify();
             return;
+        };
+        match text {
+            "clear" => {
+                self.goals.remove(&thread_id);
+                self.notice = Some("Goal cleared.".into());
+            }
+            "pause" => {
+                goal.paused = true;
+                self.notice = Some("Goal paused. /goal resume continues it.".into());
+            }
+            _ if !goal.paused => {
+                self.notice = Some("The goal is not paused.".into());
+            }
+            _ => {
+                let text = goal.text.clone();
+                return self.set_goal(text, window, cx);
+            }
         }
+        if working {
+            self.queue.pause(thread_id);
+            self.stop_turn(cx);
+        }
+        cx.notify();
+    }
+
+    fn set_goal(&mut self, text: String, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(open) = &self.open else { return };
+        let thread_id = open.thread.id.clone();
         let Some(check) = open.scripts.as_ref().and_then(|s| s.check.clone()) else {
             self.notice = Some(
                 format!(
@@ -79,20 +137,25 @@ impl Workspace {
                 )
                 .into(),
             );
+            // What was typed stays for another try.
+            self.composer.update(cx, |state, cx| {
+                state.set_value(format!("/goal {text}"), window, cx)
+            });
             cx.notify();
             return;
         };
+        let prompt = goal_prompt(&text, &check);
         self.goals.insert(
             thread_id.clone(),
             Goal {
-                text: text.to_string(),
+                text,
                 round: 0,
+                paused: false,
             },
         );
         self.checks.remove(&thread_id);
-        self.composer.update(cx, |state, cx| {
-            state.set_value(goal_prompt(text, &check), window, cx)
-        });
+        self.composer
+            .update(cx, |state, cx| state.set_value(prompt, window, cx));
         self.send(window, cx);
         cx.notify();
     }
@@ -107,7 +170,7 @@ impl Workspace {
     /// After a finished turn: runs the check when goal mode or the setting
     /// asks for it, then acts on the result.
     pub(super) fn after_turn(&mut self, thread_id: &ThreadId, cx: &mut Context<Self>) {
-        let goal = self.goals.contains_key(thread_id);
+        let goal = self.goals.get(thread_id).is_some_and(|goal| !goal.paused);
         if !goal && !self.settings.check_after_turn {
             return;
         }
@@ -179,7 +242,7 @@ impl Workspace {
         };
         self.checks
             .insert(thread_id.clone(), CheckView::Done(outcome.clone()));
-        if let Some(goal) = self.goals.get_mut(thread_id) {
+        if let Some(goal) = self.goals.get_mut(thread_id).filter(|goal| !goal.paused) {
             match goal_step(outcome.passed, goal.round) {
                 GoalStep::Reached => {
                     self.goals.remove(thread_id);
@@ -308,11 +371,11 @@ impl Workspace {
                             .text_color(palette.text_secondary)
                             .child(format!("Goal: {}", goal.text)),
                     )
-                    .child(
-                        div()
-                            .text_color(muted)
-                            .child(format!("fix round {} of {GOAL_ROUNDS}", goal.round)),
-                    )
+                    .child(div().text_color(muted).child(if goal.paused {
+                        "paused".to_owned()
+                    } else {
+                        format!("fix round {} of {GOAL_ROUNDS}", goal.round)
+                    }))
                     .child(
                         Button::new("goal-stop")
                             .ghost()
@@ -635,6 +698,23 @@ mod tests {
         assert_eq!(std::fs::read_to_string(main_file).unwrap(), SOURCE);
     }
 
+    #[gpui_kit::test]
+    fn a_goal_that_cannot_start_stays_in_the_composer(cx: &mut gpui_kit::TestAppContext) {
+        let (owner, window, ids, _dirs) =
+            crate::workspace::shortcuts::tests::window_with_chats(cx, &["One"]);
+        cx.update_window(window, |_, w, app| {
+            owner.update(app, |view, cx| {
+                view.open_thread(&ids[0], w, cx);
+                view.composer
+                    .update(cx, |input, cx| input.set_value("/goal fix it", w, cx));
+                view.submit(w, cx);
+                assert!(view.notice.as_ref().unwrap().contains("check"));
+                assert_eq!(view.composer.read(cx).value().as_ref(), "/goal fix it");
+            });
+        })
+        .unwrap();
+    }
+
     #[test]
     fn goal_steps_until_the_rounds_run_out() {
         assert_eq!(goal_step(true, 0), GoalStep::Reached);
@@ -652,5 +732,36 @@ mod tests {
         let prompt = goal_prompt(" make login work ", "npm test");
         assert!(prompt.starts_with("make login work\n\n"));
         assert!(prompt.contains("`npm test`"));
+    }
+
+    #[gpui_kit::test]
+    fn goal_is_shown_paused_resumed_and_cleared(cx: &mut gpui_kit::TestAppContext) {
+        let (view, window, ids, _dirs) =
+            super::super::shortcuts::tests::window_with_chats(cx, &["One"]);
+        cx.update_window(window, |_, w, app| {
+            view.update(app, |ws, cx| {
+                ws.open_thread(&ids[0], w, cx);
+                let goal = |ws: &Workspace| ws.goals.get(&ids[0]).map(|goal| goal.paused);
+                ws.start_goal("pause", w, cx);
+                assert_eq!(ws.notice.as_deref(), Some("No goal is set."));
+                ws.goals.insert(
+                    ids[0].clone(),
+                    Goal {
+                        text: "ship it".into(),
+                        round: 0,
+                        paused: false,
+                    },
+                );
+                ws.start_goal("", w, cx);
+                assert_eq!(ws.notice.as_deref(), Some("Goal: ship it"));
+                ws.start_goal(" pause ", w, cx);
+                assert_eq!(goal(ws), Some(true));
+                ws.start_goal("", w, cx);
+                assert_eq!(ws.notice.as_deref(), Some("Goal (paused): ship it"));
+                ws.start_goal("clear", w, cx);
+                assert_eq!(goal(ws), None);
+            });
+        })
+        .unwrap();
     }
 }

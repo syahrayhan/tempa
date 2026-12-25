@@ -100,6 +100,7 @@ impl Workspace {
                 let shown = attachment_label(path, &workdir);
                 if !self.attached_files.contains(&shown) {
                     self.attached_files.push(shown);
+                    self.schedule_composer_draft_save(cx);
                 }
                 self.uncover_chat(window, cx);
                 self.composer

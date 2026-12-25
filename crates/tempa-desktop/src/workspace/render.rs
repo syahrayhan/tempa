@@ -831,19 +831,9 @@ impl Workspace {
             .size_full()
             .min_h_0()
             .on_drop(cx.listener(|this, paths: &gpui_kit::ExternalPaths, _, cx| {
-                let Some(workdir) = this.open.as_ref().map(|open| open.workdir.clone()) else {
-                    return;
-                };
-                for path in paths.paths() {
-                    composer_attachments::add_attachment(
-                        &mut this.attached_files,
-                        &mut this.attachment_origins,
-                        path,
-                        &workdir,
-                        false,
-                    );
-                }
-                cx.notify();
+                let Some(open) = &this.open else { return };
+                let (thread, workdir) = (open.thread.id.clone(), open.workdir.clone());
+                this.attach_to_draft(&thread, paths.paths(), &workdir, false, cx);
             }))
             .children(child_threads)
             .children(self.render_thread_find(open, cx))
@@ -1409,6 +1399,8 @@ impl Render for Workspace {
         self.sync_browser_visibility(cx);
         self.sync_history_swipe();
         self.sync_attachment_previews(window, cx);
+        self.sync_next_prompt(window, cx);
+        self.sync_composer_styles(cx);
         self.sync_project_picker(window, cx);
         self.sync_snoozing_row();
         if (self.model_menu_open || self.permission_menu_open) && !self.composer_menu_open(window) {

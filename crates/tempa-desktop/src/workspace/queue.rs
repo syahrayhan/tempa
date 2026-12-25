@@ -207,6 +207,13 @@ impl Workspace {
         if (draft.text.trim().is_empty() && draft.comments.is_empty()) || open.running.is_none() {
             return;
         }
+        if self.still_attaching(cx)
+            || self.refuses_long_message(&draft, cx)
+            || self.refuses_attachments(&draft.files, cx)
+        {
+            return;
+        }
+        let Some(open) = &self.open else { return };
         let id = self.queue.push_draft(open.thread.id.clone(), draft);
         self.clear_composer(window, cx);
         self.steer_queued(id, window, cx);

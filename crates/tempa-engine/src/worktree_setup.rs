@@ -301,6 +301,7 @@ impl Engine {
         // requests too.
         let options = ClientOptions {
             assistant_images: true,
+            prompt_suggestions: self.settings().is_ok_and(|s| s.suggest_next_prompt),
             asks_first: choice.provider == "opencode"
                 && self.chat_runtime_mode(thread_id) != RuntimeMode::FullAccess,
             extra_roots: thread

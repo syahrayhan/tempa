@@ -353,6 +353,14 @@ pub enum AgentEvent {
         /// The full list.
         commands: Vec<AgentCommand>,
     },
+    /// What the user is likely to write next, as the agent predicts it after a
+    /// turn. `None` withdraws the last prediction.
+    PromptSuggested {
+        /// Session the prediction belongs to.
+        session_id: String,
+        /// The predicted message.
+        text: Option<String>,
+    },
     /// A chunk of the agent's reply text.
     MessageChunk {
         /// Session the chunk belongs to.
