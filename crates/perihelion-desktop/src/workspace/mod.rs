@@ -590,6 +590,8 @@ pub struct Workspace {
     strip: render::context_strip::Strip,
     /// Threads whose turn is being planned or whose agent is starting.
     preparing: HashSet<ThreadId>,
+    /// Those of `preparing` whose files are being put back.
+    rewinding: HashSet<ThreadId>,
     awake: perihelion_engine::KeepAwake,
     /// Chats whose checks the ship and CI watches are waiting for.
     ship_waiting: HashSet<ThreadId>,
@@ -1216,6 +1218,7 @@ impl Workspace {
             usage_overview: usage_overview::UsageOverview::new(&settings),
             strip: render::context_strip::Strip::new(window, cx),
             preparing: HashSet::new(),
+            rewinding: HashSet::new(),
             awake: Default::default(),
             ship_waiting: HashSet::new(),
             ci_waiting: HashSet::new(),

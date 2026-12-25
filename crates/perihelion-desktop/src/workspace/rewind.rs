@@ -3,6 +3,16 @@
 
 use super::*;
 
+/// What a rewind under way was asked with.
+struct Rewinding {
+    thread_id: ThreadId,
+    title: String,
+    reply: Option<reply::ReplyDraft>,
+    restore_files: bool,
+    /// What the composer held when it was asked.
+    typed: SharedString,
+}
+
 impl Workspace {
     /// Whether rewinding to the user message `item_id` would also take out
     /// later turns, which is worth a confirmation.
@@ -79,17 +89,24 @@ impl Workspace {
             cx.notify();
             return;
         }
-        // The restore runs right here, so nothing can start a git step until it is done.
-        let repos = self.review_repositories();
+        // Every repository the files can be put back in.
+        let mut folders = Vec::new();
+        if restore_files {
+            folders.push(open.workdir.clone());
+            for (_, at) in self.review_repositories() {
+                if !folders.contains(&at) {
+                    folders.push(at);
+                }
+            }
+        }
         let busy = self.git_busy.read(cx);
-        if restore_files
-            && (busy.contains(&open.workdir) || repos.iter().any(|(_, at)| busy.contains(at)))
-        {
+        if folders.iter().any(|folder| busy.contains(folder)) {
             self.notice = Some(ANOTHER_GIT_STEP.into());
             cx.notify();
             return;
         }
         let thread_id = open.thread.id.clone();
+        let title = open.thread.title.clone();
         let reply = open
             .items
             .iter()
@@ -99,10 +116,58 @@ impl Workspace {
                 thread: thread_id.clone(),
                 source,
             });
-        let rewind = match self
-            .engine
-            .rewind_thread(&thread_id, item_id, restore_files)
-        {
+        let asked = Rewinding {
+            thread_id: thread_id.clone(),
+            title,
+            reply,
+            restore_files,
+            typed: self.composer.read(cx).value(),
+        };
+        // Only the store changes: done at once.
+        if !restore_files {
+            let rewound = self.engine.rewind_thread(&thread_id, item_id, false);
+            self.finish_rewind(asked, rewound, window, cx);
+            return;
+        }
+        // Restoring takes git a while in every repository. Until it is done the
+        // chat takes no message and no git step starts in them.
+        self.git_busy.update(cx, |busy, cx| {
+            busy.extend(folders.iter().cloned());
+            cx.notify();
+        });
+        self.preparing.insert(thread_id.clone());
+        self.rewinding.insert(thread_id.clone());
+        cx.notify();
+        let engine = self.engine.clone();
+        let busy = self.git_busy.clone();
+        let item_id = item_id.clone();
+        cx.spawn_in(window, async move |this, cx| {
+            let id = thread_id.clone();
+            let rewound = cx
+                .background_spawn(async move { engine.rewind_thread(&id, &item_id, true) })
+                .await;
+            for folder in &folders {
+                release_git(&busy, folder, cx);
+            }
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.preparing.remove(&thread_id);
+                this.rewinding.remove(&thread_id);
+                this.finish_rewind(asked, rewound, window, cx);
+            });
+        })
+        .detach();
+    }
+
+    /// Shows what a rewind did, also when its chat is no longer on screen.
+    fn finish_rewind(
+        &mut self,
+        asked: Rewinding,
+        rewound: perihelion_engine::Result<perihelion_engine::Rewind>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let thread_id = asked.thread_id;
+        let rewind = match rewound {
             Ok(rewind) => rewind,
             Err(error) => {
                 self.fail("Couldn't rewind the thread", error);
@@ -122,17 +187,43 @@ impl Workspace {
                 live.connection.shutdown();
             }
         }
-        self.reload_open_thread();
-        self.reply_draft = reply;
-        self.notice = None;
-        self.put_back_in_composer(&rewind.text, window, cx);
-        // What could not be put back is said too.
-        let done = rewind_notice(&rewind, restore_files);
-        self.notice = Some(match self.notice.take() {
-            Some(left_out) => format!("{done} {left_out}").into(),
-            None => done.into(),
-        });
-        self.revision += 1;
+        let shown = self
+            .open
+            .as_ref()
+            .is_some_and(|open| open.thread.id == thread_id);
+        let mut done = rewind_notice(&rewind, asked.restore_files);
+        if shown {
+            self.reload_open_thread();
+            self.revision += 1;
+        }
+        // The message goes back into the box, unless something was typed there
+        // meanwhile or another chat is on screen: then it is kept for the chat.
+        if shown && self.composer.read(cx).value() == asked.typed {
+            self.reply_draft = asked.reply;
+            self.notice = None;
+            self.put_back_in_composer(&rewind.text, window, cx);
+            // What could not be put back is said too.
+            if let Some(left_out) = self.notice.take() {
+                done = format!("{done} {left_out}");
+            }
+        } else {
+            let text = rewind.text.strip_prefix(PLAN_PREFIX);
+            let text = text.unwrap_or(&rewind.text);
+            let (text, comments) = crate::review_comment::split_comments(text);
+            let (text, references) = super::references::split_references(text);
+            let draft = ComposerDraft {
+                text: text.to_owned(),
+                comments,
+                references,
+                reply: asked.reply,
+                ..ComposerDraft::default()
+            };
+            self.recover_draft(&thread_id, draft, window, cx);
+            if !shown {
+                done = format!("{}: {done}", asked.title);
+            }
+        }
+        self.notice = Some(done.into());
         cx.notify();
     }
 
@@ -205,6 +296,93 @@ pub(super) fn rewind_notice(rewind: &perihelion_engine::Rewind, restore_files: b
 #[cfg(test)]
 mod tests {
     use super::*;
+    use gpui_kit::{TestAppContext, base::Root, size};
+    use perihelion_core::RunStatus;
+
+    #[gpui_kit::test]
+    fn a_rewind_holds_every_repository_and_ends_well_in_a_chat_left_meanwhile(
+        cx: &mut TestAppContext,
+    ) {
+        let data = tempfile::tempdir().unwrap();
+        let tmp = tempfile::tempdir().unwrap();
+        let [app_dir, api_dir] = ["app", "api"].map(|name| {
+            let dir = tmp.path().join(name);
+            std::fs::create_dir_all(&dir).unwrap();
+            perihelion_git::init_repository(&dir).unwrap();
+            std::fs::write(dir.join("a.txt"), "before").unwrap();
+            dir.canonicalize().unwrap()
+        });
+        let engine = Engine::in_memory(data.path()).unwrap();
+        let project = engine.add_project(&app_dir).unwrap();
+        engine.link_repo(&project.id, &api_dir).unwrap();
+        let new = |title: &str| {
+            engine
+                .create_thread(&project.id, title, Isolation::ProjectRoot)
+                .unwrap()
+                .id
+        };
+        let (left, shown) = (new("Left"), new("Shown"));
+        let choice = engine.workspace_agents().remove(0);
+        engine.begin_turn(&left, &choice, "first", false).unwrap();
+        let store = engine.store();
+        for run in store.list_runs(&left).unwrap() {
+            store.finish_run(&run.id, RunStatus::Completed, 2).unwrap();
+        }
+        store
+            .modify_thread(&left, |thread| thread.status = ThreadStatus::Idle)
+            .unwrap();
+        for dir in [&app_dir, &api_dir] {
+            std::fs::write(dir.join("a.txt"), "after").unwrap();
+        }
+        cx.update(|app| {
+            gpui_kit::init(app);
+            super::super::init(app);
+        });
+        let mut owner = None;
+        let frame = cx.open_window(size(px(1200.), px(780.)), |window, app| {
+            let entity = app.new(|cx| Workspace::new(engine, data.path().into(), window, cx));
+            owner = Some(entity.clone());
+            Root::new(entity, window, app)
+        });
+        let view = owner.unwrap();
+        cx.run_until_parked();
+        cx.update_window(frame.into(), |_, window, app| {
+            view.update(app, |ws, cx| ws.open_thread(&left, window, cx));
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(frame.into(), |_, window, app| {
+            view.update(app, |ws, cx| {
+                let sent = ws.open.as_ref().unwrap().items[0].id.clone();
+                ws.rewind_to(&sent, true, window, cx);
+                // Under way: every repository is held and the chat is busy.
+                let busy = ws.git_busy.read(cx);
+                assert!(busy.contains(&app_dir) && busy.contains(&api_dir));
+                assert!(ws.preparing_open());
+                assert!(!ws.send(window, cx));
+                ws.open_thread(&shown, window, cx);
+            });
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(frame.into(), |_, window, app| {
+            view.update(app, |ws, cx| {
+                assert!(ws.git_busy.read(cx).is_empty() && ws.preparing.is_empty());
+                for dir in [&app_dir, &api_dir] {
+                    assert_eq!(
+                        std::fs::read_to_string(dir.join("a.txt")).unwrap(),
+                        "before"
+                    );
+                }
+                let notice = ws.notice.as_ref().unwrap().to_string();
+                assert!(notice.starts_with("Left: Rewound 1 turn"), "{notice}");
+                assert_eq!(ws.composer.read(cx).value().as_str(), "");
+                ws.open_thread(&left, window, cx);
+                assert_eq!(ws.composer.read(cx).value().as_str(), "first");
+            });
+        })
+        .unwrap();
+    }
 
     #[test]
     fn rewind_notice_says_what_happened_to_the_files() {
