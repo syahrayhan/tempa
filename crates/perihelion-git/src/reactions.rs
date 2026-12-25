@@ -229,7 +229,7 @@ fn paged(
         let (true, Some(after)) = (page["hasNextPage"] == true, page["endCursor"].as_str()) else {
             break;
         };
-        reply = read(Some(&after.to_owned()))?;
+        reply = read(Some(after))?;
         all.comments.extend(parse(host, &reply)?.comments);
     }
     Ok(all)
