@@ -32,6 +32,7 @@ pub(super) enum Group {
     Mcp,
     Threads,
     Rules,
+    Snooze,
     UsageLimits,
     Settle,
     Titles,
@@ -201,6 +202,11 @@ impl Group {
                 "Permission Rules",
                 "allow deny execute edit delete command pattern",
             ),
+            Self::Snooze => (
+                SettingsTab::Threads,
+                "Snooze",
+                "snooze options presets menu later tonight tomorrow next week",
+            ),
             Self::UsageLimits => (
                 SettingsTab::Threads,
                 "Usage limits",
@@ -334,6 +340,7 @@ impl Group {
                 "Response streaming",
                 "Check after each turn",
             ],
+            Self::Snooze => &["Snooze options"],
             Self::UsageLimits => &["Resume after usage limits"],
             Self::Settle => &["Auto-settle inactive threads", "Archive merged threads"],
             Self::Browser => &[
@@ -435,6 +442,7 @@ impl Group {
         Self::Mcp,
         Self::Threads,
         Self::Rules,
+        Self::Snooze,
         Self::UsageLimits,
         Self::Settle,
         Self::Titles,
@@ -524,6 +532,7 @@ impl Group {
                 open_pr_in_browser => "Open new pull requests in the browser",
             },
             Self::Threads => restore! { streaming_mode => "Response streaming" },
+            Self::Snooze => restore! { snooze_presets => "Snooze options" },
             Self::Settle => restore! { auto_settle_days => "Auto-settle inactive threads" },
             Self::Browser => restore! {
                 browser_link_target => "Open links in",

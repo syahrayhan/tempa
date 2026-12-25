@@ -19,6 +19,7 @@ pub(crate) use providers::extract_email;
 mod providers;
 mod registry;
 mod row_layout;
+mod snooze_options;
 mod tabs;
 mod unfinished;
 mod usage_access;
@@ -438,6 +439,7 @@ pub struct SettingsView {
     keyboard: keyboard::KeyboardEditor,
     portable: portable::PortablePanel,
     devices: devices::DevicePage,
+    snooze: snooze_options::SnoozeEditor,
     settings: AppSettings,
     /// The settings as last loaded or saved here, to tell which fields this
     /// view changed from those another part of the app saved meanwhile.
@@ -725,6 +727,7 @@ impl SettingsView {
             keyboard: keyboard::KeyboardEditor::new(window, cx),
             portable: portable::PortablePanel::new(window, cx),
             devices: devices::DevicePage::new(window, cx),
+            snooze: Default::default(),
             saved_settings,
             settings,
             custom_providers,
@@ -1408,6 +1411,7 @@ impl Render for SettingsView {
         if self.tab == SettingsTab::Providers {
             self.sync_provider_page(window, cx);
         }
+        self.sync_snooze_editor(window, cx);
         let look = self.look(cx);
         let body = self
             .render_page(self.tab, cx)

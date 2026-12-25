@@ -1196,8 +1196,8 @@ impl Workspace {
                 }
                 this.child(
                     button("snooze", IconName::Clock, "Snooze")
-                        .dropdown_menu(move |menu, _, _| {
-                            Self::snooze_items(menu, &menu_owner, &menu_id)
+                        .dropdown_menu(move |menu, _, cx| {
+                            Self::snooze_items(menu, &menu_owner, &menu_id, cx)
                         })
                         .anchor(gpui_kit::Anchor::TopRight)
                         // The open menu takes the pointer, so the row is

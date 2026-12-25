@@ -1,7 +1,7 @@
 //! Persistent application settings, runtime/interaction modes and custom ACP
 //! provider configurations stored in the SQLite `kv` table.
 
-use crate::snooze::SnoozeMark;
+use crate::snooze::{SnoozeMark, SnoozePresetSetting};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -635,6 +635,9 @@ pub struct AppSettings {
     pub thread_keys: BTreeMap<String, i64>,
     /// When each snoozed chat wakes.
     pub snooze_marks: BTreeMap<String, SnoozeMark>,
+    /// The timed choices of the snooze menu.
+    #[serde(deserialize_with = "crate::snooze::stored_snooze_presets")]
+    pub snooze_presets: Vec<SnoozePresetSetting>,
     /// The last time each chat was settled or un-settled by hand; see
     /// [`is_settled`].
     pub settle_marks: BTreeMap<String, SettleMark>,
@@ -765,6 +768,7 @@ impl Default for AppSettings {
             snoozed_threads: Vec::new(),
             thread_keys: BTreeMap::new(),
             snooze_marks: BTreeMap::new(),
+            snooze_presets: crate::snooze::default_snooze_presets(),
             settle_marks: BTreeMap::new(),
             keep_active: Vec::new(),
             settled_prs: BTreeMap::new(),

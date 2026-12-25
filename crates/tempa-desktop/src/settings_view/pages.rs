@@ -642,6 +642,7 @@ impl SettingsView {
         vec![
             self.section(&look, Group::Threads, new_threads),
             (Group::Rules, rules),
+            self.section(&look, Group::Snooze, self.snooze_section(&look, cx)),
             self.section(&look, Group::UsageLimits, usage_limits),
             self.section(&look, Group::Settle, settle),
             (Group::Titles, titles),
