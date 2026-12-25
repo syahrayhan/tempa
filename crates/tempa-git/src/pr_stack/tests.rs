@@ -260,12 +260,51 @@ fn old_copies_of_a_layer_rebased_on_its_own_do_not_come_back_in_the_one_above() 
     let [a, b] = remote.layers();
     remote.rebase(&[&a, &b], None).unwrap();
     assert_eq!(remote.subjects("a..b"), "B");
-    // Nor one that the layer below has reverted since.
+    // One that the layer below has reverted since could be either, so nothing is guessed.
+    git(&remote.work, &["revert", "--no-edit", "HEAD"]);
+    git(&remote.work, &["push", "-qf", "origin", "a", "b"]);
+    let [a, b] = remote.layers();
+    let refused = remote.rebase(&[&a, &b], None).unwrap_err().to_string();
+    assert!(refused.contains("PR #2 starts with"), "{refused}");
+    assert_eq!((remote.head("a"), remote.head("b")), (a.head, b.head));
+}
+
+#[test]
+fn a_commit_the_layer_below_took_and_undid_stays_in_the_one_above() {
+    if !crate::is_git_available() {
+        return;
+    }
+    // Never rebased: the upper layer is A, X, B and the lower A, L, X, Revert X.
+    let remote = Remote::new();
+    git(&remote.work, &["switch", "-qc", "x", "a"]);
+    remote.commit("x.txt", "x", "X");
+    git(&remote.work, &["switch", "-q", "b"]);
+    git(&remote.work, &["rebase", "-q", "x"]);
+    git(&remote.work, &["switch", "-q", "a"]);
+    remote.commit("l.txt", "l", "L");
+    git(&remote.work, &["cherry-pick", "x"]);
     git(&remote.work, &["revert", "--no-edit", "HEAD"]);
     git(&remote.work, &["push", "-qf", "origin", "a", "b"]);
     let [a, b] = remote.layers();
     remote.rebase(&[&a, &b], None).unwrap();
-    assert_eq!(remote.subjects("a..b"), "B");
+    assert_eq!(remote.subjects("a..b"), "B\nX");
+
+    // Rebased on its own, and what it undid is done again above: A, Revert A, L, A, B.
+    let remote = Remote::new();
+    git(&remote.work, &["switch", "-q", "a"]);
+    let first = git(&remote.work, &["rev-parse", "HEAD"]);
+    git(&remote.work, &["revert", "--no-edit", "HEAD"]);
+    remote.commit("l.txt", "l", "L");
+    git(&remote.work, &["switch", "-qc", "again", "a"]);
+    git(&remote.work, &["cherry-pick", &first]);
+    git(&remote.work, &["switch", "-q", "b"]);
+    git(&remote.work, &["rebase", "-q", "--onto", "again", &first]);
+    git(&remote.work, &["switch", "-q", "a"]);
+    git(&remote.work, &["rebase", "-q", "main"]);
+    git(&remote.work, &["push", "-qf", "origin", "a", "b"]);
+    let [a, b] = remote.layers();
+    remote.rebase(&[&a, &b], None).unwrap();
+    assert_eq!(remote.subjects("a..b"), "B\nA");
 }
 
 #[test]

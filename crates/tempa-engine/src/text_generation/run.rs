@@ -113,7 +113,6 @@ fn run(
     Ok(out)
 }
 
-/// The first line of `text`, short enough for a notice.
 /// What a program said on failing. It can quote a gateway address or a key it was given, so those
 /// are hidden; before the cut, which could leave the start of one.
 pub(super) fn said(text: &str, launch: &AgentLaunch, settings: &Value) -> String {
@@ -126,6 +125,7 @@ pub(super) fn said(text: &str, launch: &AgentLaunch, settings: &Value) -> String
     brief(&text)
 }
 
+/// The first line of `text`, short enough for a notice.
 fn brief(text: &str) -> String {
     let line = text.trim().lines().next().unwrap_or_default();
     line.chars().filter(|c| !c.is_control()).take(300).collect()

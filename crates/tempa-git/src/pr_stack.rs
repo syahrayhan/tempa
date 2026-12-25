@@ -479,6 +479,57 @@ pub fn rebase_stack(dir: &Path, repo: &RepoId, stack: u64, shown: &[(u64, String
     cascade(&remote, &now.base, &layers, merged.as_deref())
 }
 
+/// The commits `head` still has from before the layer below, now at `below`, was rebased on its
+/// own: where both start with the same changes in the same order. A change that is anywhere else
+/// was picked on purpose. `None` when the layer below has undone one of them since, as the
+/// commit could then be either.
+fn old_copies<'a>(
+    git: &impl Fn(&[&str]) -> Git<'a>,
+    below: &str,
+    head: &str,
+    base: &str,
+) -> Result<Option<Vec<String>>> {
+    // Commits only `with` has, oldest first, each with what it changes but not where.
+    let changes = |with: &str, without: &str, reverse: bool| -> Result<Vec<(String, String)>> {
+        let without = [format!("^{without}"), format!("^{base}")];
+        let mut args = vec!["log", "--reverse", "--topo-order", "--no-merges"];
+        args.extend(["--format=%x00%H", "--patch", "--binary", "--no-prefix"]);
+        args.extend(["--no-renames", "--no-color", "--no-ext-diff"]);
+        args.push("--no-textconv");
+        args.extend(reverse.then_some("-R"));
+        args.extend([with, &without[0], &without[1], "--"]);
+        let log = git(&args).run()?;
+        let log = String::from_utf8_lossy(&log.stdout);
+        let commits = log.split('\0').skip(1).filter_map(|commit| {
+            let (sha, patch) = commit.split_once('\n')?;
+            let patch: Vec<&str> = patch
+                .trim()
+                .lines()
+                .filter(|line| !line.starts_with("index ") && !line.starts_with("@@ "))
+                .collect();
+            (!patch.is_empty()).then(|| (sha.to_owned(), patch.join("\n")))
+        });
+        Ok(commits.collect())
+    };
+    // The usual case needs no patches.
+    let marked = git(&["cherry", below, head, base]).run()?.text();
+    if !marked.starts_with('-') {
+        return Ok(Some(Vec::new()));
+    }
+    let theirs = changes(below, head, false)?;
+    let copies: Vec<(String, String)> = changes(head, below, false)?
+        .into_iter()
+        .zip(&theirs)
+        .take_while(|(own, theirs)| own.1 == theirs.1)
+        .map(|(own, _)| own)
+        .collect();
+    let undone = changes(below, head, true)?
+        .into_iter()
+        .skip(copies.len())
+        .any(|(_, undo)| copies.iter().any(|(_, patch)| *patch == undo));
+    Ok((!undone).then(|| copies.into_iter().map(|(sha, _)| sha).collect()))
+}
+
 /// The work of [`rebase_stack`] against `remote`. Git asks `gh` for the credential, so no
 /// token is on a command line, in a file or in the temporary repository.
 fn cascade(remote: &str, base: &str, layers: &[&StackLayer], merged: Option<&str>) -> Result<()> {
@@ -587,14 +638,15 @@ fn cascade(remote: &str, base: &str, layers: &[&StackLayer], merged: Option<&str
         // and reverted on the base since. Rebase takes one upstream, so this joins them.
         let mut known = vec![upstream.clone(), base.clone()];
         if index > 0 {
-            // The layer below may have been rebased on its own, and this one starts with its old
-            // copies. Only those it starts with: a later one was picked on purpose.
-            let copies = git(&["cherry", &upstream, &layer.head, &base])
-                .run()
+            let copies = old_copies(&git, &upstream, &layer.head, &base)
                 .map_err(fail("reading the layer below"))?
-                .text();
-            let copies = copies.lines().map_while(|line| line.strip_prefix("- "));
-            known.extend(copies.map(str::to_owned));
+                .ok_or_else(|| {
+                    Error::InvalidInput(format!(
+                        "PR #{number} starts with a commit that the layer below it has undone. \
+                         Nothing was rebased; resolve #{number} with `gh stack rebase` and push."
+                    ))
+                })?;
+            known.extend(copies);
         }
         let tree = format!("{upstream}^{{tree}}");
         let mut join = vec!["commit-tree", &tree, "-m", "left out"];
