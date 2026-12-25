@@ -509,8 +509,8 @@ pub struct Workspace {
     columns_shown: (bool, bool),
     /// The pointer went down on its edge and is still down.
     sidebar_drag: bool,
-    /// The one project whose chats the sidebar lists; `None` lists them all.
-    project_scope: Option<ProjectId>,
+    /// The projects whose chats the sidebar lists.
+    project_filter: project_filter::ProjectFilter,
     /// Projects whose thread list is folded in the sidebar.
     collapsed_projects: HashSet<ProjectId>,
     /// Folders that list all their chats, not only the first few.
@@ -801,6 +801,7 @@ mod proactive;
 mod processes;
 mod project_actions;
 mod project_defaults;
+mod project_filter;
 mod project_icon;
 mod project_overrides;
 mod prompt_history;
@@ -1118,6 +1119,7 @@ impl Workspace {
                 },
             ),
         ];
+        let project_filter = project_filter::ProjectFilter::new(&engine, window, cx);
         let agents = engine.workspace_agents();
         let composer_scopes = composer_scopes(&engine, &agents);
         let agent_ix = default_agent_ix(&settings, &agents, &[]);
@@ -1200,7 +1202,7 @@ impl Workspace {
             sidebar_width: px(sidebar.width),
             columns_shown: (sidebar.open, false),
             sidebar_drag: false,
-            project_scope: None,
+            project_filter,
             collapsed_projects,
             whole_folders: HashSet::new(),
             archived: Vec::new(),
@@ -1631,7 +1633,8 @@ impl Workspace {
         self.load_spare_drafts(&view.thread.id, &view.items);
         self.revision += 1;
         let previous = self.open.as_ref().map(|open| &open.thread.id);
-        if previous != Some(thread_id) {
+        let moved = previous != Some(thread_id);
+        if moved {
             self.opened_draft = draft.label().or_else(|| self.draft_beside(&view.thread.id));
         }
         if let Some(previous) = previous
@@ -1677,6 +1680,9 @@ impl Workspace {
             repository: None,
             linked_repositories: false,
         });
+        if moved {
+            self.widen_project_scope(cx);
+        }
         self.reload_thread_repos();
         self.show_chat_modes();
         self.restore_view_position();

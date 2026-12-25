@@ -93,6 +93,7 @@ impl Workspace {
             })
             .collect();
         let open = self.open.as_ref().map(|open| &open.thread.id);
+        let scope = self.scoped_projects();
         for ix in project_order(&keys, self.settings.project_order) {
             let entry = &self.projects[ix];
             let id = &entry.project.id;
@@ -101,7 +102,7 @@ impl Workspace {
                 .copied()
                 .filter(|(_, project)| project.id == *id)
                 .collect();
-            let hidden = self.project_scope.as_ref().is_some_and(|scope| scope != id);
+            let hidden = !scope.is_empty() && !scope.iter().any(|scoped| scoped.project.id == *id);
             // An archived project keeps a folder only for its active chats.
             if hidden || ((searching || entry.meta.archived) && chats.is_empty()) {
                 continue;

@@ -223,10 +223,11 @@ impl Workspace {
             .map(|thread| thread.id.clone())
     }
 
-    /// "New chat": in the project the sidebar is filtered to, else in the only
-    /// one, else in the one the user picks.
+    /// "New chat": in the one project the sidebar is filtered to, else in the
+    /// only one, else in the one the user picks.
     pub(super) fn start_chat(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(project) = self.project_scope.clone() {
+        if let [one] = self.scoped_projects()[..] {
+            let project = one.project.id.clone();
             return self.new_thread(&project, window, cx);
         }
         let open = self
@@ -716,9 +717,6 @@ impl Workspace {
         self.drop_split(|thread_id| doomed.contains(thread_id));
         self.forget_chats(|thread_id| doomed.contains(thread_id));
         self.collapsed_projects.remove(&project_id);
-        if self.project_scope.as_ref() == Some(&project_id) {
-            self.project_scope = None;
-        }
         self.reload_projects();
         if self
             .open
