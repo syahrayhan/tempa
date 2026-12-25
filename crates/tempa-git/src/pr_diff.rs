@@ -176,8 +176,8 @@ fn diff_from_github(files: &[Value]) -> (String, bool, Vec<OmittedPatch>) {
     let (patch, left_out, bare) = patch_of(&entries);
     let omitted = bare
         .iter()
-        // A pure rename has no lines to leave out.
-        .filter(|&&ix| !(entries[ix].renamed && count(&files[ix], "changes") == 0))
+        // An empty file, a mode change and a pure rename have no lines to leave out.
+        .filter(|&&ix| count(&files[ix], "changes") != 0)
         .map(|&ix| OmittedPatch {
             path: entries[ix].new.clone(),
             additions: count(&files[ix], "additions"),
@@ -323,7 +323,9 @@ mod tests {
               {"filename":"p.rs","previous_filename":"o.rs","status":"renamed","changes":0},
               {"filename":"big.rs","status":"modified","sha":"abc2","additions":9000,
                "deletions":2,"changes":9002},
-              {"filename":"gone.rs","status":"removed","patch":"@@ -1 +0,0 @@\n-x"}
+              {"filename":"gone.rs","status":"removed","patch":"@@ -1 +0,0 @@\n-x"},
+              {"filename":"empty","status":"added","sha":"e69de29","changes":0},
+              {"filename":"run.sh","status":"modified","sha":"abc3","changes":0}
             ]"#,
         )
         .unwrap();
@@ -331,7 +333,11 @@ mod tests {
         assert!(!partial);
         let changes = crate::changes_from_patch(&patch);
         let paths: Vec<&str> = changes.iter().map(|c| c.path.as_str()).collect();
-        assert_eq!(paths, ["a.rs", "p.rs", "big.rs", "gone.rs"]);
+        assert_eq!(
+            paths,
+            ["a.rs", "p.rs", "big.rs", "gone.rs", "empty", "run.sh"]
+        );
+        assert_eq!(changes[4].kind, crate::ChangeKind::Added);
         assert_eq!(changes[1].old_path.as_deref(), Some("o.rs"));
         assert_eq!(changes[3].kind, crate::ChangeKind::Deleted);
         let big = OmittedPatch {
