@@ -578,12 +578,23 @@ impl AppSettings {
     /// The chosen terminal shell, when it names an installed executable. A
     /// relative path is refused: the terminal would run it from its own folder.
     pub fn terminal_shell_program(&self) -> Option<PathBuf> {
-        let name = self.terminal_shell.trim();
-        (!name.is_empty())
-            .then(|| perihelion_acp::resolve_program_nowait(name))
-            .flatten()
-            .filter(|path| path.is_absolute())
+        installed_shell(&self.terminal_shell)
     }
+
+    /// The shell of a new terminal whose project names none: "Terminal shell",
+    /// else `environment` (`PERIHELION_TERMINAL_SHELL`), else the login shell.
+    pub fn new_terminal_shell(&self, environment: Option<&str>) -> Option<PathBuf> {
+        self.terminal_shell_program()
+            .or_else(|| installed_shell(environment?))
+    }
+}
+
+fn installed_shell(name: &str) -> Option<PathBuf> {
+    let name = name.trim();
+    (!name.is_empty())
+        .then(|| perihelion_acp::resolve_program_nowait(name))
+        .flatten()
+        .filter(|path| path.is_absolute())
 }
 
 /// Which releases of Perihelion to be told about.
@@ -2461,6 +2472,18 @@ mod tests {
         s.desktop_notifications = false;
         engine.save_settings(&s).unwrap();
         engine.notify_desktop("title", "body with \" and ' quotes");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_environment_names_the_shell_when_the_setting_does_not() {
+        let mut settings = AppSettings::default();
+        let shell = |s: &AppSettings, env| s.new_terminal_shell(env);
+        assert_eq!(shell(&settings, None), None);
+        assert_eq!(shell(&settings, Some(" /bin/sh ")), Some("/bin/sh".into()));
+        assert_eq!(shell(&settings, Some("/bin/sh -c ls")), None);
+        settings.terminal_shell = "/bin/cat".into();
+        assert_eq!(shell(&settings, Some("/bin/sh")), Some("/bin/cat".into()));
     }
 
     #[cfg(unix)]

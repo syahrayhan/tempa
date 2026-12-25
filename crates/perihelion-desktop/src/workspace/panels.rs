@@ -272,7 +272,8 @@ impl Workspace {
         let program = shell
             .map(|shell| shell.executable().to_string())
             .or_else(|| {
-                let path = self.settings.terminal_shell_program()?;
+                let environment = std::env::var("PERIHELION_TERMINAL_SHELL").ok();
+                let path = self.settings.new_terminal_shell(environment.as_deref())?;
                 Some(path.to_string_lossy().into_owned())
             });
         if let Some(program) = &program {
