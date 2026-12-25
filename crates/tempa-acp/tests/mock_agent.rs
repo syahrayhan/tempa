@@ -597,6 +597,53 @@ fn cancel_mid_prompt_finishes_with_cancelled() {
     );
 }
 
+/// The modes may come before the answer that starts the session: they are kept
+/// with it, and switched the way they were offered.
+#[test]
+fn modes_announced_before_the_session_answer_are_kept() {
+    for (kind, load) in [
+        ("models", false),
+        ("bare", false),
+        ("models", true),
+        ("bare", true),
+    ] {
+        let mut h = Harness::start_with(
+            &[
+                ("TEMPA_MOCK_EARLY_MODE", kind),
+                ("TEMPA_MOCK_RESTORE", "load"),
+            ],
+            ClientOptions::default(),
+        );
+        assert!(matches!(h.next_event(), AgentEvent::Initialized { .. }));
+        let session = if load {
+            h.conn
+                .load_session("mock-session-past-1", h.cwd.clone())
+                .unwrap();
+            "mock-session-past-1".to_owned()
+        } else {
+            h.conn.new_session(h.cwd.clone()).unwrap();
+            "mock-session-1".to_owned()
+        };
+        let mut events = h.collect_until(|e| matches!(e, AgentEvent::SessionStarted { .. }));
+        // `session/load` replays a mode of its own first.
+        events.retain(|e| !matches!(e, AgentEvent::ModeUpdated { .. }));
+        let [AgentEvent::SessionConfig { config, .. }, _] = events.as_slice() else {
+            panic!("{kind} {load}: {events:#?}");
+        };
+        assert_eq!(config.current_mode_id.as_deref(), Some("yolo"), "{kind}");
+        assert_eq!(config.available_modes.len(), 2, "{kind}");
+
+        h.conn.set_mode(&session, "default").unwrap();
+        let answer = h.collect_until(|e| {
+            matches!(e, AgentEvent::ModeUpdated { .. } | AgentEvent::Error { .. })
+        });
+        assert!(
+            matches!(answer.last(), Some(AgentEvent::ModeUpdated { mode_id, .. }) if mode_id == "default"),
+            "{kind} {load}: {answer:#?}"
+        );
+    }
+}
+
 #[test]
 fn cancel_while_a_permission_is_open_answers_it_as_cancelled() {
     let mut h = Harness::start();

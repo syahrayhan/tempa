@@ -174,6 +174,8 @@ struct State {
     mode_options: HashMap<String, String>,
     /// Sessions that have not offered any mode yet.
     modeless: HashSet<String>,
+    /// Config options an agent sent for a session before it answered with it.
+    early_options: HashMap<String, Vec<ConfigOption>>,
     next_permission: u64,
     // Connection-local only. An auth boundary also invalidates in-flight responses.
     quota_epoch: u64,
@@ -278,6 +280,17 @@ impl Core {
     fn emit_config_options(&self, session_id: String, config_options: Vec<ConfigOption>) {
         let option = {
             let mut state = lock(&self.state);
+            // Kept for the answer that starts the session, which may hold
+            // none of them.
+            let starting = state.pending.values().any(|pending| match pending {
+                Pending::Restore { session_id: id, .. } => *id == session_id,
+                Pending::NewSession { .. } => !state.session_roots.contains_key(&session_id),
+                _ => false,
+            });
+            if starting {
+                state.early_options.insert(session_id, config_options);
+                return;
+            }
             // Modes first offered after the session started.
             if let Some(option) = wire::mode_option(&config_options)
                 && state.modeless.remove(&session_id)
@@ -848,7 +861,15 @@ impl Core {
     /// `SessionConfig` when the result has any, then `SessionStarted`, so the
     /// GUI knows the models and modes before it sends the first prompt.
     fn emit_session_started(&self, session_id: String, result: &Value) {
-        let config = wire::parse_session_config(result);
+        let mut config = wire::parse_session_config(result);
+        // What the answer says is newer; the rest still holds.
+        let early = lock(&self.state).early_options.remove(&session_id);
+        for option in early.into_iter().flatten() {
+            if !config.config_options.iter().any(|o| o.id == option.id) {
+                config.config_options.push(option);
+            }
+        }
+        config.adopt_mode_option();
         let real = result.pointer("/modes/availableModes");
         if real.and_then(Value::as_array).is_none_or(Vec::is_empty) {
             let mut state = lock(&self.state);

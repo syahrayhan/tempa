@@ -40,6 +40,11 @@
 //!
 //! `TEMPA_MOCK_DELAY_MS` sets the pause between streamed chunks (default 60).
 //! `session/cancel` ends the running turn with stop reason `cancelled`.
+//!
+//! `TEMPA_MOCK_EARLY_MODE=models|bare` announces the modes as a config option
+//! before it answers `session/new` or `session/load`, in mode `yolo`, and
+//! leaves them out of the answer (`bare` leaves everything out). Only
+//! `session/set_config_option` then switches the mode.
 
 use std::collections::{HashMap, VecDeque};
 use std::io::{self, BufRead, Write};
@@ -285,6 +290,31 @@ impl Mock {
 
     /// `session/resume` (or, with `load`, `session/load`) of any
     /// `mock-session-*` id.
+    /// The mode option of `TEMPA_MOCK_EARLY_MODE`.
+    fn mode_option(value: &str) -> Value {
+        json!([{
+            "id": "mode", "name": "Mode", "category": "mode", "type": "select",
+            "currentValue": value,
+            "options": [{"value": "yolo", "name": "Yolo"}, {"value": "default", "name": "Default"}],
+        }])
+    }
+
+    /// With `TEMPA_MOCK_EARLY_MODE`, sends the modes now and takes them out of
+    /// the answer `result`.
+    fn announce_mode_early(&self, session_id: &str, result: &mut Value) {
+        let Ok(kind) = std::env::var("TEMPA_MOCK_EARLY_MODE") else {
+            return;
+        };
+        self.update(
+            session_id,
+            json!({"sessionUpdate": "config_option_update",
+                   "configOptions": Self::mode_option("yolo")}),
+        );
+        if let Some(map) = result.as_object_mut() {
+            map.retain(|key, _| key == "sessionId" || kind == "models" && key == "models");
+        }
+    }
+
     fn handle_restore(&mut self, id: &Value, params: &Value, load: bool) {
         let session_id = params
             .get("sessionId")
@@ -321,6 +351,7 @@ impl Mock {
             );
         }
         let mut result = session.new_result(&session_id);
+        self.announce_mode_early(&session_id, &mut result);
         if let Some(map) = result.as_object_mut() {
             map.remove("sessionId");
         }
@@ -395,7 +426,9 @@ impl Mock {
                         self.next_session += 1;
                         let session_id = format!("mock-session-{}", self.next_session);
                         let session = Session::new(cwd);
-                        respond(&id, session.new_result(&session_id));
+                        let mut result = session.new_result(&session_id);
+                        self.announce_mode_early(&session_id, &mut result);
+                        respond(&id, result);
                         self.sessions.insert(session_id, session);
                     }
                     None => respond_error(&id, -32602, "session/new requires a cwd"),
@@ -467,6 +500,10 @@ impl Mock {
             respond_error(id, -32602, "session/set_mode requires a modeId");
             return;
         };
+        if std::env::var_os("TEMPA_MOCK_EARLY_MODE").is_some() {
+            respond_error(id, -32601, "switch the mode with its config option");
+            return;
+        }
         if !MODES.iter().any(|(m, _)| *m == mode) {
             respond_error(id, -32602, &format!("unknown mode: {mode}"));
             return;
@@ -497,6 +534,10 @@ impl Mock {
         let Some((_, session)) = self.session_mut(id, params) else {
             return;
         };
+        if config == "mode" && std::env::var_os("TEMPA_MOCK_EARLY_MODE").is_some() {
+            respond(id, json!({"configOptions": Self::mode_option(value)}));
+            return;
+        }
         let valid = match config {
             "model" => MODELS.iter().any(|(m, _)| *m == value),
             "thought_level" => THOUGHT_LEVELS.contains(&value),
