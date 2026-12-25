@@ -4,7 +4,7 @@ use std::io::IsTerminal as _;
 use std::path::{Path, PathBuf};
 
 use gpui_kit::component::{ThemeMode, TitleBar};
-use gpui_kit::{App, AppContext as _, TaskExt as _, TitlebarOptions, WindowOptions, px, size};
+use gpui_kit::{App, AppContext as _, TitlebarOptions, WindowOptions, px, size};
 use perihelion_desktop::workspace::{self, Workspace};
 use perihelion_engine::Engine;
 

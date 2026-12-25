@@ -122,12 +122,14 @@ pub(super) struct Tabs {
     pub(super) next_file: u32,
     /// What was on show when the chat was opened or its turn began.
     seen: (bool, Option<Surface>),
+    /// The user changed the panel since then, and the agent after them.
+    changed: bool,
 }
 
 impl Tabs {
     /// Whether another tab is on show, or the panel was opened or closed, since [`Self::seen`].
     fn moved(&self) -> bool {
-        self.seen != (self.open, self.active)
+        self.changed || self.seen != (self.open, self.active)
     }
 
     /// Brings `surface` forward, adding its tab, and says which tab that is.
@@ -220,6 +222,16 @@ impl RightPanel {
     pub(super) fn note(&mut self, thread: &ThreadId) {
         if let Some(tabs) = self.tabs.get_mut(thread) {
             tabs.seen = (tabs.open, tabs.active);
+            tabs.changed = false;
+        }
+    }
+
+    /// What the agent just did to the panel of `thread` is not the user's choice, and does not
+    /// undo one: `moved` is what [`Self::moved`] said before.
+    pub(super) fn note_agent(&mut self, thread: &ThreadId, moved: bool) {
+        if let Some(tabs) = self.tabs.get_mut(thread) {
+            tabs.seen = (tabs.open, tabs.active);
+            tabs.changed = moved;
         }
     }
 
@@ -1493,9 +1505,7 @@ mod tests {
             all: all.to_vec(),
             active: Some(active),
             maximized: true,
-            files: HashMap::new(),
-            next_file: 0,
-            seen: Default::default(),
+            ..Tabs::default()
         }
     }
 

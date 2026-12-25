@@ -747,10 +747,7 @@ impl Workspace {
         let dock = show != Some(false) && !auto && show.is_none() && !narrow;
         let moved = self.right.moved(chat);
         self.add_panel_tab(chat, surface, dock, window, cx);
-        if !moved {
-            // What the agent shows is not the user's choice.
-            self.right.note(chat);
-        }
+        self.right.note_agent(chat, moved);
         if float && !on_screen {
             self.agent_browsers
                 .floating
@@ -771,9 +768,7 @@ impl Workspace {
         } else {
             self.forget_tab(&key.0, surface);
         }
-        if !moved {
-            self.right.note(&key.0);
-        }
+        self.right.note_agent(&key.0, moved);
         self.agent_browsers.close(key);
         cx.notify();
     }
@@ -1106,6 +1101,24 @@ mod tests {
             this.present_agent_tab(&chat, slot, None, window, cx);
             this.close_agent_tab(&(chat.clone(), slot), window, cx);
             assert!(this.right.moved(&chat));
+
+            // Also when the agent shows the page the user had turned away from.
+            for closed in [false, true] {
+                this.close_right_panel(window, cx);
+                this.right.note(&chat);
+                let slot = this.new_agent_tab(&chat, window, cx).unwrap();
+                this.present_agent_tab(&chat, slot, None, window, cx);
+                assert!(!this.right.moved(&chat), "closed {closed}");
+                if closed {
+                    this.close_right_panel(window, cx);
+                } else {
+                    this.open_surface(Surface::Files, window, cx);
+                }
+                this.present_agent_tab(&chat, slot, None, window, cx);
+                assert!(this.right.moved(&chat), "closed {closed}");
+                this.close_agent_tab(&(chat.clone(), slot), window, cx);
+                assert!(this.right.moved(&chat), "closed {closed}");
+            }
         });
     }
 
