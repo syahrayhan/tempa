@@ -442,17 +442,6 @@ impl Engine {
             )));
         }
         let root_path = root.to_string_lossy().into_owned();
-        if let Some(existing) = self
-            .inner
-            .store
-            .list_projects()?
-            .into_iter()
-            .find(|p| p.root_path == root_path)
-        {
-            // Adding the folder again brings an archived project back.
-            self.set_project_archived(&existing.id, false)?;
-            return Ok(existing);
-        }
         let name = root
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
@@ -463,7 +452,12 @@ impl Engine {
             root_path,
             created_at: now_ms(),
         };
-        self.inner.store.upsert_project(&project)?;
+        let (project, added) = self.inner.store.find_or_insert_project(&project)?;
+        if !added {
+            // Adding the folder again brings an archived project back.
+            self.set_project_archived(&project.id, false)?;
+            return Ok(project);
+        }
         // So the first chat already covers the repositories inside.
         if let Err(error) = self
             .scan_repositories(&project.id)

@@ -5,7 +5,7 @@ use crate::error::{StoreError, expect_changed};
 use crate::{Result, Store};
 use rusqlite::{Connection, OptionalExtension, Row, params};
 use tempa_core::{
-    ProjectId, ProviderSession, ProviderSessionId, Run, RunId, RunStatus, Thread, ThreadId,
+    Item, ProjectId, ProviderSession, ProviderSessionId, Run, RunId, RunStatus, Thread, ThreadId,
     ThreadStatus, TimestampMs,
 };
 
@@ -74,6 +74,64 @@ fn read_thread(conn: &Connection, id: &ThreadId) -> Result<Option<Thread>> {
         .optional()?)
 }
 
+fn insert_thread_row(conn: &Connection, thread: &Thread) -> Result<()> {
+    conn.execute(
+        &format!(
+            "INSERT INTO threads ({THREAD_COLS}) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)"
+        ),
+        params![
+            thread.id.as_str(),
+            thread.project_id.as_str(),
+            thread.title,
+            thread.worktree_path,
+            thread.branch,
+            thread.parent_thread_id.as_ref().map(|id| id.as_str()),
+            thread.forked_from_item_id.as_ref().map(|id| id.as_str()),
+            thread.active_session_id.as_ref().map(|id| id.as_str()),
+            thread_status_str(thread.status),
+            thread.created_at,
+            thread.updated_at,
+        ],
+    )?;
+    Ok(())
+}
+
+fn upsert_session_row(conn: &Connection, session: &ProviderSession) -> Result<()> {
+    conn.execute(
+        &format!(
+            "INSERT INTO provider_sessions ({SESSION_COLS})
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)
+             ON CONFLICT(id) DO UPDATE SET
+                 provider = excluded.provider,
+                 model = excluded.model,
+                 native_session_id = excluded.native_session_id,
+                 last_completed_run_ordinal = excluded.last_completed_run_ordinal,
+                 context_window = excluded.context_window,
+                 used_tokens = excluded.used_tokens,
+                 cost_micros = excluded.cost_micros,
+                 native_cost_micros = excluded.native_cost_micros,
+                 cost_currency = excluded.cost_currency,
+                 account_id = excluded.account_id"
+        ),
+        params![
+            session.id.as_str(),
+            session.thread_id.as_str(),
+            session.provider,
+            session.model,
+            session.native_session_id,
+            session.last_completed_run_ordinal,
+            session.context_window,
+            session.used_tokens,
+            session.created_at,
+            session.cost_micros,
+            session.native_cost_micros,
+            session.cost_currency,
+            session.account_id,
+        ],
+    )?;
+    Ok(())
+}
+
 fn write_thread(conn: &Connection, thread: &Thread) -> Result<()> {
     let changed = conn.execute(
         "UPDATE threads SET title = ?2, status = ?3, active_session_id = ?4,
@@ -97,26 +155,27 @@ impl Store {
 
     /// Inserts a new thread. Fails if the id exists or the project does not.
     pub fn insert_thread(&self, thread: &Thread) -> Result<()> {
-        self.with_conn(|conn| {
-            conn.execute(
-                &format!(
-                    "INSERT INTO threads ({THREAD_COLS}) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)"
-                ),
-                params![
-                    thread.id.as_str(),
-                    thread.project_id.as_str(),
-                    thread.title,
-                    thread.worktree_path,
-                    thread.branch,
-                    thread.parent_thread_id.as_ref().map(|id| id.as_str()),
-                    thread.forked_from_item_id.as_ref().map(|id| id.as_str()),
-                    thread.active_session_id.as_ref().map(|id| id.as_str()),
-                    thread_status_str(thread.status),
-                    thread.created_at,
-                    thread.updated_at,
-                ],
-            )?;
-            Ok(())
+        self.with_conn(|conn| insert_thread_row(conn, thread))
+    }
+
+    /// Writes a chat brought in from another tool's history, all of it or
+    /// nothing. Fails if the thread id exists, so a second import adds nothing.
+    pub fn insert_imported_thread(
+        &self,
+        thread: &Thread,
+        session: Option<&ProviderSession>,
+        items: &[Item],
+        setting: (&str, &str),
+    ) -> Result<()> {
+        self.with_tx(|tx| {
+            crate::projects::set_setting_row(tx, setting.0, setting.1)?;
+            insert_thread_row(tx, thread)?;
+            if let Some(session) = session {
+                upsert_session_row(tx, session)?;
+            }
+            items
+                .iter()
+                .try_for_each(|item| crate::items::insert_item_row(tx, item))
         })
     }
 
@@ -252,41 +311,7 @@ impl Store {
     /// model, native session id, last completed run ordinal, context window,
     /// used tokens, cost) of the one with the same id.
     pub fn upsert_session(&self, session: &ProviderSession) -> Result<()> {
-        self.with_conn(|conn| {
-            conn.execute(
-                &format!(
-                    "INSERT INTO provider_sessions ({SESSION_COLS})
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)
-                     ON CONFLICT(id) DO UPDATE SET
-                         provider = excluded.provider,
-                         model = excluded.model,
-                         native_session_id = excluded.native_session_id,
-                         last_completed_run_ordinal = excluded.last_completed_run_ordinal,
-                         context_window = excluded.context_window,
-                         used_tokens = excluded.used_tokens,
-                         cost_micros = excluded.cost_micros,
-                         native_cost_micros = excluded.native_cost_micros,
-                         cost_currency = excluded.cost_currency,
-                         account_id = excluded.account_id"
-                ),
-                params![
-                    session.id.as_str(),
-                    session.thread_id.as_str(),
-                    session.provider,
-                    session.model,
-                    session.native_session_id,
-                    session.last_completed_run_ordinal,
-                    session.context_window,
-                    session.used_tokens,
-                    session.created_at,
-                    session.cost_micros,
-                    session.native_cost_micros,
-                    session.cost_currency,
-                    session.account_id,
-                ],
-            )?;
-            Ok(())
-        })
+        self.with_conn(|conn| upsert_session_row(conn, session))
     }
 
     /// The provider session with this id, if any.

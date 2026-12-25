@@ -107,6 +107,33 @@ impl PrView {
         let dir = self.worktree.clone();
         let state = self.issue_state;
         let query = self.issue_search.read(cx).value().to_string();
+        // Read apart, so a tracker that hangs holds back none of the repository's issues.
+        if let Some(project) = self.tracked.project.clone() {
+            self.tracked.loading = true;
+            let (engine, query) = (self.engine.clone(), query.clone());
+            cx.spawn(async move |this, cx| {
+                let tracked = cx
+                    .background_spawn(async move {
+                        engine.tracker_issues(&project, state, &query, ISSUE_LIMIT)
+                    })
+                    .await;
+                let _ = this.update(cx, |this, cx| {
+                    if this.issues_revision != revision {
+                        return;
+                    }
+                    this.tracked.loading = false;
+                    match tracked {
+                        Ok(issues) => {
+                            this.tracked.issues = issues;
+                            this.tracked.error = None;
+                        }
+                        Err(error) => this.tracked.error = Some(error.to_string().into()),
+                    }
+                    cx.notify();
+                });
+            })
+            .detach();
+        }
         self._issues_task = cx.spawn(async move |this, cx| {
             let result = cx
                 .background_spawn(async move {
@@ -226,7 +253,7 @@ impl PrView {
         };
         let tab = self.tab;
         let issue_label = if self.issues_loaded {
-            format!("Issues ({})", self.issues.len())
+            format!("Issues ({})", self.issues.len() + self.tracked.issues.len())
         } else {
             "Issues".to_string()
         };
@@ -261,7 +288,7 @@ impl PrView {
                             .xsmall()
                             .label(issue_label)
                             .selected(tab == ListTab::Issues)
-                            .tooltip("Issues of this repository")
+                            .tooltip("Issues of this project")
                             .on_click(
                                 cx.listener(|this, _, _, cx| this.show_tab(ListTab::Issues, cx)),
                             ),
@@ -344,7 +371,7 @@ impl PrView {
     }
 
     fn render_issue_rows(&self, cx: &mut Context<Self>) -> AnyElement {
-        if self.issues.is_empty() {
+        if self.issues.is_empty() && self.tracked.issues.is_empty() {
             let hint = match self.host {
                 Some(h) if !host_supported(h) => {
                     "Issues are only supported for GitHub and GitLab remotes."
@@ -352,9 +379,9 @@ impl PrView {
                 _ => "No issues match.",
             };
             return self.render_empty(
-                self.issues_loading,
+                self.issues_loading || self.tracked.loading,
                 "Loading issues\u{2026}",
-                self.issues_error.clone(),
+                self.tracked.error.clone().or(self.issues_error.clone()),
                 hint,
                 cx,
             );
@@ -368,7 +395,7 @@ impl PrView {
             let shown = self
                 .issue
                 .as_ref()
-                .is_some_and(|pane| pane.number == number);
+                .is_some_and(|pane| pane.number == number && self.tracked.shown.is_none());
             let start = issue.clone();
             let repository = ItemRef::parse(&issue.url).map(|item| item.repo);
             h_flex()
@@ -443,10 +470,27 @@ impl PrView {
                         .on_click(move |_, _, cx| super::open_link(&url, cx)),
                 )
         });
+        // One source failing does not hide what the other gave.
+        let danger = cx.theme().danger;
+        let errors = [&self.tracked.error, &self.issues_error]
+            .into_iter()
+            .flatten()
+            .map(|error| {
+                div()
+                    .px_3p5()
+                    .py_2()
+                    .text_xs()
+                    .text_color(danger)
+                    .child(error.clone())
+            })
+            .collect::<Vec<_>>();
+        let rows = rows.collect::<Vec<_>>();
         v_flex()
             .id("issue-list")
             .size_full()
             .overflow_y_scroll()
+            .children(errors)
+            .children(self.tracker_rows(cx))
             .children(rows)
             .into_any_element()
     }

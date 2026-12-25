@@ -263,7 +263,10 @@ fn split_row(
                 .text_sm()
                 .child(
                     inline_media::reply_style(
-                        TextView::markdown(id("message"), text.to_string()),
+                        TextView::markdown(
+                            id("message"),
+                            crate::math::shown(text, cx).into_owned(),
+                        ),
                         cx,
                     )
                     .on_link_click(Workspace::link_click(cx)),

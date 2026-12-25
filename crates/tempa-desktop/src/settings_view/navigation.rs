@@ -285,8 +285,8 @@ impl Group {
             ),
             Self::Trackers => (
                 SettingsTab::SourceControl,
-                "Issue Trackers",
-                "linear workspace jira site link",
+                "Issue trackers",
+                "linear workspace jira site link connect api key token account team project binding issues",
             ),
             Self::NewWorktrees => (
                 SettingsTab::Worktrees,
@@ -342,7 +342,7 @@ impl Group {
             Self::About => (
                 SettingsTab::About,
                 "App Information",
-                "tempa version copy build info open setup wizard onboarding system",
+                "tempa version copy build info welcome page setup onboarding system",
             ),
         }
     }
@@ -376,6 +376,7 @@ impl Group {
             Self::Type => &[
                 "Interface font",
                 "Word wrap",
+                "Render math",
                 "Separate fonts",
                 "Interface font size (px)",
                 "Monospace font size (px)",
@@ -444,6 +445,7 @@ impl Group {
             ],
             Self::Wifi => &["Pair", "Connect"],
             Self::Titles => &["Text generation model", "Thread title instructions"],
+            Self::Trackers => &["Linear", "Jira Cloud"],
             Self::Writing => &[
                 "Source control writer model",
                 "Commit and pull request writing",
@@ -651,6 +653,7 @@ impl Group {
                 terminal_font => "Terminal font",
                 separate_fonts => "Separate fonts",
                 word_wrap => "Word wrap",
+                render_math => "Render math",
                 font_size => "Interface font size",
                 mono_font_size => "Monospace font size",
                 chat_width => "Chat width",

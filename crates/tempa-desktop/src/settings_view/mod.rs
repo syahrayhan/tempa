@@ -26,7 +26,7 @@ mod provider_models;
 mod provider_updates;
 mod provider_usage;
 pub(crate) use provider_usage::VerifiedCodex;
-pub(crate) use providers::extract_email;
+pub(crate) use providers::{WelcomeAgent, WelcomeState, extract_email};
 mod providers;
 mod registry;
 mod row_layout;
@@ -35,6 +35,7 @@ mod snooze_options;
 mod storage;
 mod tabs;
 mod tool_approvals;
+mod trackers;
 mod unfinished;
 mod usage_access;
 mod worktrees;
@@ -110,7 +111,7 @@ pub enum SettingsEvent {
     AccountStatusChanged(AccountStatus),
     /// Which agents' usage may be read changed.
     UsageAccessChanged,
-    /// Re-open the first-run setup wizard.
+    /// Open the Welcome page again.
     OpenOnboarding,
     /// Start a thread for the workflow with this id.
     RunWorkflow(String),
@@ -560,6 +561,7 @@ pub struct SettingsView {
     projects: Vec<Project>,
     linear: Entity<InputState>,
     jira: Entity<InputState>,
+    trackers: trackers::TrackerPanel,
     // Storage
     stats: Option<StorageStats>,
     stats_error: Option<SharedString>,
@@ -848,6 +850,7 @@ impl SettingsView {
             projects,
             linear,
             jira,
+            trackers: trackers::TrackerPanel::new(window, cx),
             stats: None,
             stats_error: None,
             pruning: false,
@@ -880,10 +883,13 @@ impl SettingsView {
     /// The provider sign-in alone: the same agents, Tempa accounts and
     /// sign-in terminal as Settings → Providers, without the rest of Settings.
     pub fn sign_in_panel(engine: Engine, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        Self {
+        let mut view = Self {
             sign_in_only: true,
-            ..Self::new(engine, None, window, cx)
-        }
+            ..Self::new_unprobed(engine, None, window, cx)
+        };
+        view.refresh_agents();
+        view.probe_all_auth(cx);
+        view
     }
 
     fn refresh_agents(&mut self) {
@@ -970,7 +976,10 @@ impl SettingsView {
                 self.probe_all_auth(cx);
                 self.open_registry(cx);
             }
-            SettingsTab::SourceControl => self.refresh_agents(),
+            SettingsTab::SourceControl => {
+                self.refresh_agents();
+                self.refresh_trackers(cx);
+            }
             SettingsTab::Appearance => self.restore_theme_editor(window, cx),
             SettingsTab::Devices => self.check_devices(cx),
             SettingsTab::Maintenance => {
@@ -1483,6 +1492,7 @@ impl SettingsView {
 impl Render for SettingsView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.move_panel_preview(window, cx);
+        self.clear_saved_tracker_form(window, cx);
         let banners = self.render_banners(cx);
         if let Some(size) = self.settings.browser_viewport.size() {
             self.browser_size.sync(size, window, cx);

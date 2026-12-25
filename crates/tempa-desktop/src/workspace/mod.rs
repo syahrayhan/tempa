@@ -91,6 +91,7 @@ gpui_kit::actions!(
         OpenThreadFind,
         OpenRootThreadFind,
         OpenSettings,
+        OpenWelcome,
         ToggleSidebar,
         ToggleBrowser,
         ToggleDetails,
@@ -837,6 +838,8 @@ mod usage_prices;
 mod util;
 mod view_position;
 mod visuals;
+#[cfg(test)]
+mod welcome_tests;
 mod written_text;
 
 use drafts::{ComposerDraft, TurnMessage};
