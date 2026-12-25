@@ -78,7 +78,7 @@ impl Workspace {
             self.permission_preview = None;
             cx.notify();
         } else {
-            self.open_model_menu(cx);
+            self.open_model_menu_from_key(window, cx);
         }
     }
 

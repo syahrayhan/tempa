@@ -16,7 +16,7 @@ mod annotate;
 pub(crate) mod element_context;
 #[cfg(target_os = "macos")]
 mod find;
-mod keys;
+pub(crate) mod keys;
 #[cfg(target_os = "macos")]
 mod native_js;
 pub(crate) mod size_fields;
@@ -229,6 +229,8 @@ pub struct BrowserView {
     find: Option<find::Find>,
     /// The page asked for find on page; opened at the next render.
     pending_find: bool,
+    /// Focus the address bar at the next render.
+    pending_focus_address: bool,
     /// Page zoom in percent, and the setting it started from.
     zoom: u16,
     default_zoom: u16,
@@ -252,7 +254,6 @@ impl EventEmitter<BrowserEvent> for BrowserView {}
 
 impl BrowserView {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        keys::install_bindings(cx);
         let address = cx.new(|cx| InputState::new(window, cx).placeholder("Search or enter URL"));
         let subscription = cx.subscribe_in(
             &address,
@@ -305,6 +306,7 @@ impl BrowserView {
             #[cfg(target_os = "macos")]
             find: None,
             pending_find: false,
+            pending_focus_address: false,
             zoom: 100,
             default_zoom: 100,
             #[cfg(target_os = "macos")]
@@ -916,6 +918,9 @@ impl Render for BrowserView {
         if std::mem::take(&mut self.pending_find) {
             #[cfg(target_os = "macos")]
             self.open_find(window, cx);
+        }
+        if std::mem::take(&mut self.pending_focus_address) {
+            self.focus_address(window, cx);
         }
         #[cfg(target_os = "macos")]
         {

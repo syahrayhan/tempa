@@ -146,10 +146,7 @@ pub fn init_with_settings(settings: &AppSettings, cx: &mut App) {
     )]);
     // Keep macOS window shortcuts separate from user-configurable commands.
     #[cfg(target_os = "macos")]
-    cx.bind_keys([
-        KeyBinding::new("cmd-m", MinimizeWindow, Some(KEY_CONTEXT)),
-        KeyBinding::new("cmd-w", CloseTab, Some(KEY_CONTEXT)),
-    ]);
+    cx.bind_keys([KeyBinding::new("cmd-m", MinimizeWindow, Some(KEY_CONTEXT))]);
     // The text box binds no Shift variant of its own modifier Enter.
     cx.bind_keys([KeyBinding::new(
         if cfg!(target_os = "macos") {
@@ -770,6 +767,8 @@ mod publish_repository;
 mod queue;
 mod recent_threads;
 pub(crate) use recent_threads::{RecentThreadNext, RecentThreadPrevious};
+mod key_actions;
+pub(crate) use key_actions::*;
 mod references;
 mod render;
 mod reply;
@@ -808,6 +807,10 @@ mod unsaved_tests;
 mod update_button;
 mod usage_overview;
 mod usage_page;
+pub(crate) use usage_page::{
+    CONTEXT as USAGE_CONTEXT, PastDay, PastMonth, PastQuarter, PastWeek, ShowCost, ShowLimits,
+    ShowTokens,
+};
 mod usage_prices;
 mod util;
 mod view_position;

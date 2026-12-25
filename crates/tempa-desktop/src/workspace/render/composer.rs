@@ -83,8 +83,8 @@ impl Workspace {
 
         let input = v_flex()
             .id("composer")
-            .test_support()
             .key_context("TempaComposer")
+            .test_support()
             .rounded(px(16.))
             .border_1()
             .border_color(cx.theme().input)

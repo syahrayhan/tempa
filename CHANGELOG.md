@@ -8,6 +8,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- Keyboard shortcuts depend on what has the focus: `Cmd+N` opens a shell in the terminal and a chat elsewhere. "Toggle appearance" no longer has a key.
+- Closing a terminal asks first while its shell runs. Settings → General → "Terminal close confirmation" turns this off.
+- New shortcuts for the model picker, effort, queued messages, settle, pin, terminals, the browser and the favorite editor. Settings → Keybindings lists every one, also those that were fixed before.
 - Code is coloured by its language: in replies, in diffs and in the file editor, for about 200 languages. A theme you import brings its own code colours.
 - Code blocks in replies show their language or file name, copy with one click, and run a one-line shell command in the chat's terminal.
 - Update Codex, Claude Code and Antigravity from Settings → Providers, one at a time or all at once.
@@ -132,7 +135,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Custom colour overrides now live in a "My colors" theme, and preset export and import include the light and dark themes. Older versions of Tempa cannot read the new preset files.
 - The diff opens on the whole branch instead of only uncommitted changes. Edit, stage, unstage and revert moved to the "…" menu of each file, checkpoints to the "…" menu of the panel, and the commit row is hidden until you turn on "Git actions" there.
 - Changes, pull requests, devices and file previews open beside the chat instead of replacing it.
-- Shortcuts: `Cmd+B` shows the sidebar, `Cmd+\` the files, `Cmd+Shift+J` the browser and `Cmd+Shift+B` the thread details (`Ctrl` elsewhere). New: `Cmd+Option+B` for the panel, `Cmd+Option+E` to maximize it, `Cmd+T` for a new tab and `Cmd+D` for the changes. `Cmd+W` closes the open tab first, then the window.
+- Shortcuts: `Cmd+B` shows the sidebar, `Cmd+\` the files, `Cmd+Shift+J` the browser and `Cmd+Shift+B` the thread details (`Ctrl` elsewhere). New: `Cmd+Option+B` for the panel, `Cmd+Option+E` to maximize it, `Cmd+T` for a new tab and `Cmd+D` for the changes. `Cmd+W` closes the open tab and no longer the window.
 - A new chat opens on one question, "What should we build in <project>?", with the composer under it in the middle of the window. The project in the question is a menu: picking another one, or adding a folder, takes the message you were writing along. The starter prompts are gone.
 - New default look, ported from [T3 Code](https://github.com/pingdotgg/t3code) (MIT, see `THIRD_PARTY_NOTICES.md`): black and near-white palettes, larger text, chats as cards in one list, and a header per column in place of the window title bar. The previous look stays available as the Tempa Forge theme. The Projects / Recent / Status switch is gone; "Group chats by project" in Settings brings folders back.
 - Composer, laid out like T3 Code's: one card with the text on top and attach, model and a round Send button below. The model button opens one popup with the agents down the left, a search over every agent's models, stars for favorites, the model's effort and other options on the right, and the permission mode along the bottom. It stays open while you set things up.

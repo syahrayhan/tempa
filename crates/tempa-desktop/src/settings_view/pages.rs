@@ -262,6 +262,15 @@ impl SettingsView {
                 |s, v| s.confirm_delete = v,
                 cx,
             ),
+            self.switch_row(
+                &look,
+                "confirm-terminal-close",
+                "Terminal close confirmation",
+                "Ask before closing terminals and stopping their running processes.",
+                s.confirm_terminal_close,
+                |s, v| s.confirm_terminal_close = v,
+                cx,
+            ),
             setting_row(
                 &look,
                 "Quit shortcut",

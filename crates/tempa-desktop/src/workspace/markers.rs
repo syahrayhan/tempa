@@ -487,22 +487,9 @@ impl Workspace {
         )
     }
 
-    /// ⌥-scroll over the transcript steps between prompts; other scrolls fall through.
-    fn on_marker_scroll(&mut self, ev: &ScrollEvent, window: &mut Window, cx: &mut Context<Self>) {
-        if !ev.modifiers.alt {
-            self.handle_transcript_wheel(ev, window, cx);
-            return;
-        }
-        self.deferred_upward_wheel = None;
-        cx.stop_propagation();
+    /// Scrolls to the prompt before or after the one being read.
+    pub(super) fn step_prompt(&mut self, step: i32, window: &mut Window, cx: &mut Context<Self>) {
         let Some(open) = &self.open else { return };
-        let dy = f32::from(ev.delta.pixel_delta(window.line_height()).y);
-        let step = self
-            .marker_wheel
-            .feed(dy, ev.delta.precise(), Instant::now());
-        if step == 0 {
-            return;
-        }
         let rows = open.transcript.sync(open, &self.transcript_scroll);
         let markers = &rows.markers;
         // A second notch should step from the requested prompt, not whichever
@@ -524,6 +511,24 @@ impl Workspace {
                 cx,
             );
         }
+    }
+
+    /// ⌥-scroll over the transcript steps between prompts; other scrolls fall through.
+    fn on_marker_scroll(&mut self, ev: &ScrollEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if !ev.modifiers.alt {
+            self.handle_transcript_wheel(ev, window, cx);
+            return;
+        }
+        self.deferred_upward_wheel = None;
+        cx.stop_propagation();
+        let dy = f32::from(ev.delta.pixel_delta(window.line_height()).y);
+        let step = self
+            .marker_wheel
+            .feed(dy, ev.delta.precise(), Instant::now());
+        if step == 0 {
+            return;
+        }
+        self.step_prompt(step, window, cx);
     }
 
     fn toggle_marker_bookmark(&mut self, id: ItemId, cx: &mut Context<Self>) {

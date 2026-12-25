@@ -7,294 +7,747 @@ use gpui_kit::{
     Unbind,
 };
 
-use crate::workspace::{
-    ChangeTheme, CloseTab, CloseWindow, ComposerMode, CopyPullRequest, CopyPullRequestNumber,
-    CycleAppearance, FocusNextArea, FocusPreviousArea, JumpThread1, JumpThread2, JumpThread3,
-    JumpThread4, JumpThread5, JumpThread6, JumpThread7, JumpThread8, JumpThread9, KEY_CONTEXT,
-    MinimizeWindow, NavigateBack, NavigateForward, NewChat, NewLocalChat, NewPanelTab,
-    NewScratchChat, NextThread, OpenCommandPalette, OpenFilePicker, OpenProjectSearch,
-    OpenSettings, OpenUsage, PreviousThread, QuitApp, RecentThreadNext, RecentThreadPrevious,
-    ReopenClosedPanel, StopTurn, ToggleAppearance, ToggleBrowser, ToggleDetails, ToggleDiff,
-    ToggleFileExplorer, TogglePanelSize, ToggleRightPanel, ToggleSideChat, ToggleSidebar,
-    ToggleTerminal, UndoThreadAction, ZoomWindow,
-};
+use crate::browser_view::keys::{FindInPage, FocusAddress, ReloadPage, ResetZoom, ZoomIn, ZoomOut};
+use crate::terminal_view::{NextTerminal, PreviousTerminal};
+use crate::workspace::*;
 
 pub(crate) type Overrides = BTreeMap<String, Option<String>>;
+
+/// Where a shortcut works, as T3's `when` rules say it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Place {
+    Anywhere,
+    OutsideTerminal,
+    OutsideTerminalAndBrowser,
+    Terminal,
+    Browser,
+    Composer,
+    ModelPicker,
+    OutsideModelPicker,
+    Usage,
+}
+
+impl Place {
+    /// How Settings says it; `None` for everywhere.
+    pub(crate) fn when(self) -> Option<&'static str> {
+        Some(match self {
+            Self::Anywhere => return None,
+            Self::OutsideTerminal => "Not in the terminal",
+            Self::OutsideTerminalAndBrowser => "Not in the terminal or browser",
+            Self::Terminal => "In the terminal",
+            Self::Browser => "In the browser",
+            Self::Composer => "In the composer",
+            Self::ModelPicker => "While the model picker is open",
+            Self::OutsideModelPicker => "Not while the model picker is open",
+            Self::Usage => "On the usage page",
+        })
+    }
+
+    /// The key contexts it is bound in.
+    fn contexts(self) -> &'static [&'static str] {
+        match self {
+            Self::Terminal => &[TERMINAL_CONTEXT],
+            Self::Browser => &[BROWSER_CONTEXT, "TempaBrowser > Input"],
+            Self::Composer => &COMPOSER_CONTEXTS,
+            Self::ModelPicker => &["TempaModelPicker", "TempaModelPicker > Input"],
+            Self::Usage => &[USAGE_CONTEXT],
+            _ => &[KEY_CONTEXT],
+        }
+    }
+
+    /// Focused surfaces that keep the key from the rest of the window.
+    fn keeps_its_keys(self) -> &'static [&'static str] {
+        match self {
+            Self::OutsideTerminal => &[TERMINAL_CONTEXT],
+            Self::OutsideTerminalAndBrowser => &[TERMINAL_CONTEXT, BROWSER_CONTEXT],
+            _ => &[],
+        }
+    }
+
+    /// Whether both can be in force at once, so that one key cannot serve both.
+    pub(crate) fn overlaps(self, other: Self) -> bool {
+        use Place::*;
+        let excludes = |a, b| {
+            matches!(
+                (a, b),
+                (
+                    Terminal,
+                    OutsideTerminal
+                        | OutsideTerminalAndBrowser
+                        | Browser
+                        | Composer
+                        | ModelPicker
+                        | Usage
+                ) | (
+                    Browser,
+                    OutsideTerminalAndBrowser | Composer | ModelPicker | Usage
+                ) | (ModelPicker, OutsideModelPicker | Usage)
+                    | (Composer, Usage)
+            )
+        };
+        !(excludes(self, other) || excludes(other, self))
+    }
+}
 
 #[derive(Clone, Copy)]
 pub(crate) struct Shortcut {
     pub id: &'static str,
     pub label: &'static str,
     pub default: &'static str,
+    /// Further keys T3 gives it; they go with the default only.
+    pub also: &'static [&'static str],
+    pub place: Place,
     pub action: &'static dyn Action,
 }
 
+const fn on(
+    place: Place,
+    id: &'static str,
+    label: &'static str,
+    default: &'static str,
+    action: &'static dyn Action,
+) -> Shortcut {
+    Shortcut {
+        id,
+        label,
+        default,
+        also: &[],
+        place,
+        action,
+    }
+}
+
+const fn per_os(mac: &'static str, other: &'static str) -> &'static str {
+    if cfg!(target_os = "macos") {
+        mac
+    } else {
+        other
+    }
+}
+
+const fn per_os_list(
+    mac: &'static [&'static str],
+    other: &'static [&'static str],
+) -> &'static [&'static str] {
+    if cfg!(target_os = "macos") {
+        mac
+    } else {
+        other
+    }
+}
+
+/// In T3's order: by its command id, the usage keys together. Tempa's own follow.
+/// Ids are the ones stored settings use, a few older than T3's.
 pub(crate) const SHORTCUTS: &[Shortcut] = &[
-    Shortcut {
-        id: "chat.new",
-        label: "New Chat",
-        default: "mod-n",
-        action: &NewChat,
-    },
-    Shortcut {
-        id: "chat.newLocal",
-        label: "New Chat in Current Project",
-        default: "mod-shift-n",
-        action: &NewLocalChat,
-    },
-    Shortcut {
-        id: "chat.newWithoutProject",
-        label: "New Chat Without Project",
-        default: "mod-alt-n",
-        action: &NewScratchChat,
-    },
-    Shortcut {
-        id: "app.commandPalette",
-        label: "Command Palette",
-        default: "mod-k",
-        action: &OpenCommandPalette,
-    },
-    Shortcut {
-        id: "filePicker.toggle",
-        label: "Go to File",
-        default: "mod-p",
-        action: &OpenFilePicker,
-    },
-    Shortcut {
-        id: "projectSearch.toggle",
-        label: "Search Project Contents",
-        default: "mod-shift-f",
-        action: &OpenProjectSearch,
-    },
-    Shortcut {
-        id: "usage.open",
-        label: "Usage",
-        default: "mod-u",
-        action: &OpenUsage,
-    },
-    Shortcut {
-        id: "app.settings",
-        label: "Settings",
-        default: "mod-,",
-        action: &OpenSettings,
-    },
-    Shortcut {
-        id: "view.sidebar",
-        label: "Toggle Sidebar",
-        default: "mod-b",
-        action: &ToggleSidebar,
-    },
-    Shortcut {
-        id: "view.files",
-        label: "Toggle File Explorer",
-        default: "mod-\\",
-        action: &ToggleFileExplorer,
-    },
-    Shortcut {
-        id: "view.terminal",
-        label: "Toggle Terminal",
-        default: "mod-j",
-        action: &ToggleTerminal,
-    },
-    Shortcut {
-        id: "view.browser",
-        label: "Toggle Browser",
-        default: "mod-shift-j",
-        action: &ToggleBrowser,
-    },
-    Shortcut {
-        id: "threadPanel.toggle",
-        label: "Toggle Thread Details",
-        default: "mod-shift-b",
-        action: &ToggleDetails,
-    },
-    Shortcut {
-        id: "rightPanel.toggle",
-        label: "Toggle Right Panel",
-        default: "mod-alt-b",
-        action: &ToggleRightPanel,
-    },
-    Shortcut {
-        id: "rightPanel.toggleMaximized",
-        label: "Maximize Right Panel",
-        default: "mod-alt-e",
-        action: &TogglePanelSize,
-    },
-    Shortcut {
-        id: "rightPanel.new",
-        label: "New Panel Tab",
-        default: "mod-t",
-        action: &NewPanelTab,
-    },
-    Shortcut {
-        id: "diff.toggle",
-        label: "Toggle Diff",
-        default: "mod-d",
-        action: &ToggleDiff,
-    },
-    Shortcut {
-        id: "view.sideChat",
-        label: "Toggle Side Chat",
-        default: "mod-;",
-        action: &ToggleSideChat,
-    },
-    Shortcut {
-        id: "view.appearance",
-        label: "Toggle Appearance",
-        default: "mod-shift-l",
-        action: &ToggleAppearance,
-    },
-    Shortcut {
-        id: "composer.mode",
-        label: "Composer: Mode",
-        default: "mod-shift-a",
-        action: &ComposerMode,
-    },
-    Shortcut {
-        id: "thread.next",
-        label: "Next Thread",
-        default: "ctrl-tab",
-        action: &NextThread,
-    },
-    Shortcut {
-        id: "thread.previous",
-        label: "Previous Thread",
-        default: "ctrl-shift-tab",
-        action: &PreviousThread,
-    },
-    // Unbound by default, as in T3. These two may also take Ctrl+Tab.
-    Shortcut {
-        id: "thread.recent.next",
-        label: "Recent Threads: Next",
-        default: "",
-        action: &RecentThreadNext,
-    },
-    Shortcut {
-        id: "thread.recent.previous",
-        label: "Recent Threads: Previous",
-        default: "",
-        action: &RecentThreadPrevious,
-    },
-    Shortcut {
-        id: "thread.jump.1",
-        label: "Jump to Thread 1",
-        default: "mod-1",
-        action: &JumpThread1,
-    },
-    Shortcut {
-        id: "thread.jump.2",
-        label: "Jump to Thread 2",
-        default: "mod-2",
-        action: &JumpThread2,
-    },
-    Shortcut {
-        id: "thread.jump.3",
-        label: "Jump to Thread 3",
-        default: "mod-3",
-        action: &JumpThread3,
-    },
-    Shortcut {
-        id: "thread.jump.4",
-        label: "Jump to Thread 4",
-        default: "mod-4",
-        action: &JumpThread4,
-    },
-    Shortcut {
-        id: "thread.jump.5",
-        label: "Jump to Thread 5",
-        default: "mod-5",
-        action: &JumpThread5,
-    },
-    Shortcut {
-        id: "thread.jump.6",
-        label: "Jump to Thread 6",
-        default: "mod-6",
-        action: &JumpThread6,
-    },
-    Shortcut {
-        id: "thread.jump.7",
-        label: "Jump to Thread 7",
-        default: "mod-7",
-        action: &JumpThread7,
-    },
-    Shortcut {
-        id: "thread.jump.8",
-        label: "Jump to Thread 8",
-        default: "mod-8",
-        action: &JumpThread8,
-    },
-    Shortcut {
-        id: "thread.jump.9",
-        label: "Jump to Thread 9",
-        default: "mod-9",
-        action: &JumpThread9,
-    },
-    Shortcut {
-        id: "thread.stop",
-        label: "Stop Turn",
-        default: "escape",
-        action: &StopTurn,
-    },
-    Shortcut {
-        id: "thread.copyReference",
-        label: "Copy Link or Thread",
-        default: "mod-shift-c",
-        action: &CopyPullRequest,
-    },
-    Shortcut {
-        id: "pullRequest.copyNumber",
-        label: "Copy Number",
-        default: "mod-shift-k",
-        action: &CopyPullRequestNumber,
-    },
-    Shortcut {
-        id: "navigation.back",
-        label: "Go Back",
-        default: "mod-[",
-        action: &NavigateBack,
-    },
-    Shortcut {
-        id: "navigation.forward",
-        label: "Go Forward",
-        default: "mod-]",
-        action: &NavigateForward,
-    },
-    Shortcut {
-        id: "theme.select",
-        label: "Change Theme",
-        default: "mod-alt-a",
-        action: &ChangeTheme,
-    },
-    Shortcut {
-        id: "appearance.cycle",
-        label: "Cycle Appearance",
-        default: "mod-alt-shift-a",
-        action: &CycleAppearance,
-    },
-    Shortcut {
-        id: "thread.undo",
-        label: "Undo Thread Action",
-        default: "mod-z",
-        action: &UndoThreadAction,
-    },
-    Shortcut {
-        id: "workspace.focusNext",
-        label: "Focus Next Area",
-        default: "f6",
-        action: &FocusNextArea,
-    },
-    Shortcut {
-        id: "workspace.focusPrevious",
-        label: "Focus Previous Area",
-        default: "shift-f6",
-        action: &FocusPreviousArea,
-    },
-    Shortcut {
-        id: "rightPanel.reopen",
-        label: "Reopen Closed Panel Tab",
-        default: "mod-shift-t",
-        action: &ReopenClosedPanel,
-    },
+    on(
+        Place::OutsideTerminal,
+        "appearance.cycle",
+        "Appearance: Cycle",
+        "mod-alt-shift-a",
+        &CycleAppearance,
+    ),
+    on(
+        Place::OutsideTerminalAndBrowser,
+        "chat.find",
+        "Chat: Find",
+        "mod-f",
+        &OpenRootThreadFind,
+    ),
+    on(
+        Place::OutsideTerminal,
+        "chat.new",
+        "Chat: New",
+        "mod-n",
+        &NewChat,
+    )
+    .also(&["mod-shift-o"]),
+    on(
+        Place::OutsideTerminal,
+        "chat.newLocal",
+        "Chat: New Local",
+        "mod-shift-n",
+        &NewLocalChat,
+    ),
+    on(
+        Place::OutsideTerminal,
+        "chat.newWithoutProject",
+        "Chat: New Without Project",
+        "mod-alt-n",
+        &NewScratchChat,
+    ),
+    on(
+        Place::OutsideTerminal,
+        "app.commandPalette",
+        "Command Palette: Toggle",
+        "mod-k",
+        &OpenCommandPalette,
+    ),
+    on(
+        Place::OutsideTerminalAndBrowser,
+        "composer.decreaseEffort",
+        "Composer: Decrease Effort",
+        "ctrl-shift-,",
+        &LowerEffort,
+    )
+    .also(&["ctrl-<"]),
+    on(
+        Place::OutsideTerminal,
+        "composer.effort",
+        "Composer: Effort",
+        "mod-shift-e",
+        &PickEffort,
+    ),
+    on(
+        Place::OutsideTerminalAndBrowser,
+        "composer.increaseEffort",
+        "Composer: Increase Effort",
+        "ctrl-shift-.",
+        &RaiseEffort,
+    )
+    .also(&["ctrl->"]),
+    on(
+        Place::OutsideTerminal,
+        "composer.mode",
+        "Composer: Mode",
+        "mod-shift-a",
+        &ComposerMode,
+    ),
+    on(
+        Place::OutsideTerminal,
+        "diff.toggle",
+        "Diff: Toggle",
+        "mod-d",
+        &ToggleDiff,
+    ),
+    on(
+        Place::Anywhere,
+        "editor.openFavorite",
+        "Editor: Open Favorite",
+        "mod-o",
+        &OpenFavoriteEditor,
+    ),
+    on(
+        Place::OutsideTerminal,
+        "filePicker.toggle",
+        "File Picker: Toggle",
+        "mod-p",
+        &OpenFilePicker,
+    ),
+    on(
+        Place::ModelPicker,
+        "modelPicker.jump.1",
+        "Model Picker: Jump: 1",
+        "mod-1",
+        &PickModel1,
+    ),
+    on(
+        Place::ModelPicker,
+        "modelPicker.jump.2",
+        "Model Picker: Jump: 2",
+        "mod-2",
+        &PickModel2,
+    ),
+    on(
+        Place::ModelPicker,
+        "modelPicker.jump.3",
+        "Model Picker: Jump: 3",
+        "mod-3",
+        &PickModel3,
+    ),
+    on(
+        Place::ModelPicker,
+        "modelPicker.jump.4",
+        "Model Picker: Jump: 4",
+        "mod-4",
+        &PickModel4,
+    ),
+    on(
+        Place::ModelPicker,
+        "modelPicker.jump.5",
+        "Model Picker: Jump: 5",
+        "mod-5",
+        &PickModel5,
+    ),
+    on(
+        Place::ModelPicker,
+        "modelPicker.jump.6",
+        "Model Picker: Jump: 6",
+        "mod-6",
+        &PickModel6,
+    ),
+    on(
+        Place::ModelPicker,
+        "modelPicker.jump.7",
+        "Model Picker: Jump: 7",
+        "mod-7",
+        &PickModel7,
+    ),
+    on(
+        Place::ModelPicker,
+        "modelPicker.jump.8",
+        "Model Picker: Jump: 8",
+        "mod-8",
+        &PickModel8,
+    ),
+    on(
+        Place::ModelPicker,
+        "modelPicker.jump.9",
+        "Model Picker: Jump: 9",
+        "mod-9",
+        &PickModel9,
+    ),
+    on(
+        Place::ModelPicker,
+        "modelPicker.nextProvider",
+        "Model Picker: Next Provider",
+        "mod-shift-down",
+        &NextModelProvider,
+    ),
+    on(
+        Place::ModelPicker,
+        "modelPicker.previousProvider",
+        "Model Picker: Previous Provider",
+        "mod-shift-up",
+        &PreviousModelProvider,
+    ),
+    on(
+        Place::OutsideTerminal,
+        "modelPicker.toggle",
+        "Model Picker: Toggle",
+        "mod-shift-m",
+        &ToggleModelPicker,
+    ),
+    on(
+        Place::OutsideTerminal,
+        "navigation.back",
+        "Navigation: Back",
+        "mod-[",
+        &NavigateBack,
+    ),
+    on(
+        Place::OutsideTerminal,
+        "navigation.forward",
+        "Navigation: Forward",
+        "mod-]",
+        &NavigateForward,
+    ),
+    on(
+        Place::Browser,
+        "preview.find",
+        "Preview: Find on Page",
+        "mod-f",
+        &FindInPage,
+    ),
+    on(
+        Place::Browser,
+        "preview.focusUrl",
+        "Preview: Focus URL",
+        "mod-l",
+        &FocusAddress,
+    ),
+    on(
+        Place::Browser,
+        "preview.refresh",
+        "Preview: Refresh",
+        "mod-r",
+        &ReloadPage,
+    ),
+    on(
+        Place::Browser,
+        "preview.resetZoom",
+        "Preview: Reset Zoom",
+        "mod-0",
+        &ResetZoom,
+    ),
+    on(
+        Place::Anywhere,
+        "view.browser",
+        "Preview: Toggle",
+        "mod-shift-j",
+        &ToggleBrowser,
+    ),
+    on(
+        Place::Browser,
+        "preview.zoomIn",
+        "Preview: Zoom In",
+        "mod-=",
+        &ZoomIn,
+    )
+    .also(&["mod-+"]),
+    on(
+        Place::Browser,
+        "preview.zoomOut",
+        "Preview: Zoom Out",
+        "mod--",
+        &ZoomOut,
+    ),
+    on(
+        Place::OutsideTerminal,
+        "projectSearch.toggle",
+        "Project Search: Toggle",
+        "mod-shift-f",
+        &OpenProjectSearch,
+    ),
+    on(
+        Place::OutsideTerminal,
+        "pullRequest.copyNumber",
+        "Pull Request: Copy Number",
+        "mod-shift-k",
+        &CopyPullRequestNumber,
+    ),
+    on(
+        Place::OutsideTerminal,
+        "rightPanel.close",
+        "Right Panel: Close",
+        "mod-w",
+        &CloseTab,
+    ),
+    on(
+        Place::OutsideTerminal,
+        "rightPanel.new",
+        "Right Panel: New",
+        "mod-t",
+        &NewPanelTab,
+    ),
+    on(
+        Place::Anywhere,
+        "rightPanel.toggle",
+        "Right Panel: Toggle",
+        "mod-alt-b",
+        &ToggleRightPanel,
+    ),
+    on(
+        Place::Anywhere,
+        "rightPanel.toggleMaximized",
+        "Right Panel: Toggle Maximized",
+        "mod-alt-e",
+        &TogglePanelSize,
+    ),
+    on(
+        Place::Anywhere,
+        "view.sidebar",
+        "Sidebar: Toggle",
+        "mod-b",
+        &ToggleSidebar,
+    ),
+    on(
+        Place::Terminal,
+        "terminal.close",
+        "Terminal: Close",
+        "mod-w",
+        &CloseTerminalTab,
+    ),
+    on(
+        Place::Terminal,
+        "terminal.new",
+        "Terminal: New",
+        "mod-n",
+        &NewTerminalTab,
+    ),
+    on(
+        Place::Terminal,
+        "terminal.next",
+        "Terminal: Next",
+        per_os("mod-}", "ctrl-alt-]"),
+        &NextTerminal,
+    ),
+    on(
+        Place::Terminal,
+        "terminal.previous",
+        "Terminal: Previous",
+        per_os("mod-{", "ctrl-alt-["),
+        &PreviousTerminal,
+    ),
+    on(
+        Place::Anywhere,
+        "view.terminal",
+        "Terminal: Toggle",
+        "mod-j",
+        &ToggleTerminal,
+    ),
+    on(
+        Place::OutsideTerminal,
+        "theme.select",
+        "Theme: Select",
+        "mod-alt-a",
+        &ChangeTheme,
+    ),
+    on(
+        Place::OutsideTerminal,
+        "thread.copyReference",
+        "Copy Link: Right Panel or Thread",
+        "mod-shift-c",
+        &CopyPullRequest,
+    ),
+    on(
+        Place::Composer,
+        "thread.editQueuedMessage",
+        "Queue: Edit Last Queued Message",
+        "alt-up",
+        &EditLastQueued,
+    ),
+    on(
+        Place::OutsideModelPicker,
+        "thread.jump.1",
+        "Thread: Jump: 1",
+        "mod-1",
+        &JumpThread1,
+    ),
+    on(
+        Place::OutsideModelPicker,
+        "thread.jump.2",
+        "Thread: Jump: 2",
+        "mod-2",
+        &JumpThread2,
+    ),
+    on(
+        Place::OutsideModelPicker,
+        "thread.jump.3",
+        "Thread: Jump: 3",
+        "mod-3",
+        &JumpThread3,
+    ),
+    on(
+        Place::OutsideModelPicker,
+        "thread.jump.4",
+        "Thread: Jump: 4",
+        "mod-4",
+        &JumpThread4,
+    ),
+    on(
+        Place::OutsideModelPicker,
+        "thread.jump.5",
+        "Thread: Jump: 5",
+        "mod-5",
+        &JumpThread5,
+    ),
+    on(
+        Place::OutsideModelPicker,
+        "thread.jump.6",
+        "Thread: Jump: 6",
+        "mod-6",
+        &JumpThread6,
+    ),
+    on(
+        Place::OutsideModelPicker,
+        "thread.jump.7",
+        "Thread: Jump: 7",
+        "mod-7",
+        &JumpThread7,
+    ),
+    on(
+        Place::OutsideModelPicker,
+        "thread.jump.8",
+        "Thread: Jump: 8",
+        "mod-8",
+        &JumpThread8,
+    ),
+    on(
+        Place::OutsideModelPicker,
+        "thread.jump.9",
+        "Thread: Jump: 9",
+        "mod-9",
+        &JumpThread9,
+    ),
+    on(
+        Place::Anywhere,
+        "thread.next",
+        "Thread: Next",
+        "ctrl-tab",
+        &NextThread,
+    )
+    .also(&["mod-}", "mod-shift-]"]),
+    on(
+        Place::Anywhere,
+        "thread.nextTurn",
+        "Thread: Next Turn",
+        "",
+        &NextTurn,
+    ),
+    on(
+        Place::OutsideTerminal,
+        "thread.pin",
+        "Thread: Pin",
+        "mod-shift-p",
+        &PinThread,
+    ),
+    on(
+        Place::Anywhere,
+        "thread.previous",
+        "Thread: Previous",
+        "ctrl-shift-tab",
+        &PreviousThread,
+    )
+    .also(&["mod-{", "mod-shift-["]),
+    on(
+        Place::Anywhere,
+        "thread.previousTurn",
+        "Thread: Previous Turn",
+        "",
+        &PreviousTurn,
+    ),
+    on(
+        Place::Anywhere,
+        "thread.recent.next",
+        "Recent Threads: Next",
+        "",
+        &RecentThreadNext,
+    ),
+    on(
+        Place::Anywhere,
+        "thread.recent.previous",
+        "Recent Threads: Previous",
+        "",
+        &RecentThreadPrevious,
+    ),
+    on(
+        Place::Anywhere,
+        "thread.regenerateTitle",
+        "Thread: Regenerate Title",
+        "",
+        &RegenerateTitle,
+    ),
+    on(
+        Place::OutsideTerminal,
+        "thread.settle",
+        "Thread: Settle",
+        "mod-shift-s",
+        &SettleThread,
+    ),
+    on(
+        Place::OutsideTerminal,
+        "thread.steerQueuedMessage",
+        "Queue: Send First Queued Message",
+        "mod-shift-enter",
+        &SendFirstQueued,
+    )
+    .also(per_os_list(&["ctrl-enter"], &[])),
+    on(
+        Place::OutsideTerminalAndBrowser,
+        "thread.stop",
+        "Thread: Stop",
+        "escape",
+        &StopTurn,
+    ),
+    on(
+        Place::OutsideTerminal,
+        "thread.undo",
+        "Thread: Undo",
+        "mod-z",
+        &UndoThreadAction,
+    ),
+    on(
+        Place::OutsideTerminal,
+        "threadPanel.toggle",
+        "Thread Panel: Toggle",
+        "mod-shift-b",
+        &ToggleDetails,
+    ),
+    on(
+        Place::OutsideTerminal,
+        "usage.open",
+        "Usage: Toggle",
+        "mod-u",
+        &OpenUsage,
+    ),
+    on(Place::Usage, "usage.cost", "Usage: Cost", "c", &ShowCost),
+    on(
+        Place::Usage,
+        "usage.tokens",
+        "Usage: Tokens",
+        "t",
+        &ShowTokens,
+    ),
+    on(
+        Place::Usage,
+        "usage.limits",
+        "Usage: Limits",
+        "l",
+        &ShowLimits,
+    ),
+    on(
+        Place::Usage,
+        "usage.period.day",
+        "Usage: Past 24h",
+        "mod-shift-1",
+        &PastDay,
+    )
+    .also(&["mod-!"]),
+    on(
+        Place::Usage,
+        "usage.period.week",
+        "Usage: 7 Days",
+        "mod-shift-2",
+        &PastWeek,
+    )
+    .also(&["mod-@"]),
+    on(
+        Place::Usage,
+        "usage.period.month",
+        "Usage: 30 Days",
+        per_os("mod-alt-3", "mod-shift-3"),
+        &PastMonth,
+    )
+    .also(per_os_list(&[], &["mod-#"])),
+    on(
+        Place::Usage,
+        "usage.period.quarter",
+        "Usage: 90 Days",
+        per_os("mod-alt-4", "mod-shift-4"),
+        &PastQuarter,
+    )
+    .also(per_os_list(&[], &["mod-$"])),
+    on(
+        Place::Anywhere,
+        "rightPanel.reopen",
+        "Reopen Closed Tab",
+        "mod-shift-t",
+        &ReopenClosedPanel,
+    ),
+    on(
+        Place::Anywhere,
+        "workspace.focusNext",
+        "Focus Next Workspace Area",
+        "f6",
+        &FocusNextArea,
+    )
+    .also(&["mod-f6"]),
+    on(
+        Place::Anywhere,
+        "workspace.focusPrevious",
+        "Focus Previous Workspace Area",
+        "shift-f6",
+        &FocusPreviousArea,
+    )
+    .also(&["mod-shift-f6"]),
+    on(
+        Place::Anywhere,
+        "app.settings",
+        "Settings",
+        "mod-,",
+        &OpenSettings,
+    ),
+    on(
+        Place::Anywhere,
+        "view.files",
+        "Toggle File Explorer",
+        "mod-\\",
+        &ToggleFileExplorer,
+    ),
+    on(
+        Place::Anywhere,
+        "view.sideChat",
+        "Toggle Side Chat",
+        "mod-;",
+        &ToggleSideChat,
+    ),
+    on(
+        Place::Anywhere,
+        "view.appearance",
+        "Toggle Appearance",
+        "",
+        &ToggleAppearance,
+    ),
 ];
 
 pub(crate) const fn primary_label() -> &'static str {
@@ -357,11 +810,22 @@ pub(crate) fn display_chord(chord: &str) -> String {
     match key {
         "escape" => shown + "Esc",
         "tab" => shown + "Tab",
+        "enter" => shown + "Enter",
+        "up" => shown + "Up",
+        "down" => shown + "Down",
+        // macOS reports a shifted bracket as a brace.
+        "{" => shown + "Shift+[",
+        "}" => shown + "Shift+]",
         key => shown + &key.to_ascii_uppercase(),
     }
 }
 
 impl Shortcut {
+    const fn also(mut self, keys: &'static [&'static str]) -> Self {
+        self.also = keys;
+        self
+    }
+
     /// The key it has unless the user changes it; some start without one.
     pub(crate) fn default_chord(self) -> Option<&'static str> {
         Some(self.default).filter(|chord| !chord.is_empty())
@@ -463,44 +927,44 @@ const MAC_RESERVED: &[&str] = &[
 ];
 
 const TERMINAL_CONTEXT: &str = "TempaTerminal";
-/// End of input, and swapping two letters.
-const SHELL_KEYS: [&str; 2] = ["mod-d", "mod-t"];
-
-fn has_context(binding: &KeyBinding, name: &str) -> bool {
-    matches!(binding.predicate().as_deref(), Some(KeyBindingContextPredicate::Identifier(id)) if id.as_ref() == name)
-}
+const BROWSER_CONTEXT: &str = "TempaBrowser";
+/// The message box, and not the model picker's search inside the composer.
+const COMPOSER_CONTEXTS: [&str; 1] = ["TempaComposer > Input && !TempaModelPicker"];
+/// Where Find wins over a text field's own.
+const CHAT_CONTEXTS: [&str; 3] = ["TempaChat", "TempaChat > Input", "TempaChat > Textarea"];
+/// Toggles the sidebar; a shell steps back a letter with it.
+const SHELL_KEYS: [&str; 1] = ["mod-b"];
 
 fn owned(binding: &KeyBinding) -> bool {
-    (has_context(binding, KEY_CONTEXT)
-        && SHORTCUTS
-            .iter()
-            .any(|item| item.action.partial_eq(binding.action())))
-        || (has_context(binding, TERMINAL_CONTEXT)
-            && binding
-                .action()
-                .as_any()
-                .downcast_ref::<Unbind>()
-                .is_some_and(|unbind| {
-                    SHORTCUTS
-                        .iter()
-                        .any(|item| item.action.name() == unbind.0.as_ref())
-                }))
+    let ours = |name: &str| {
+        name == OpenThreadFind.name() || SHORTCUTS.iter().any(|item| item.action.name() == name)
+    };
+    match binding.action().as_any().downcast_ref::<Unbind>() {
+        Some(unbind) => ours(unbind.0.as_ref()),
+        None => ours(binding.action().name()),
+    }
 }
 
-fn terminal_guard(item: Shortcut, chord: &str, cx: &App) -> Option<KeyBinding> {
+fn load(chord: &str, action: Box<dyn Action>, context: &str, cx: &App) -> Option<KeyBinding> {
     KeyBinding::load(
-        chord,
-        Box::new(Unbind(item.action.name().into())),
-        Some(
-            KeyBindingContextPredicate::parse(TERMINAL_CONTEXT)
-                .unwrap()
-                .into(),
-        ),
+        &native_chord(chord),
+        action,
+        Some(KeyBindingContextPredicate::parse(context).ok()?.into()),
         false,
         None,
         cx,
     )
     .ok()
+}
+
+/// Leaves `chord` to what has the focus in `context`.
+fn guard(item: Shortcut, chord: &str, context: &str, cx: &App) -> Option<KeyBinding> {
+    load(
+        chord,
+        Box::new(Unbind(item.action.name().into())),
+        context,
+        cx,
+    )
 }
 
 fn reserved_reason(chord: &str, cx: &App) -> Option<String> {
@@ -531,7 +995,7 @@ fn reserved_reason(chord: &str, cx: &App) -> Option<String> {
                 || "the app".to_owned(),
                 |context| match context.to_string().as_str() {
                     "Input" | "Textarea" => "text inputs".to_owned(),
-                    "TempaTerminal" => "the terminal".to_owned(),
+                    TERMINAL_CONTEXT => "the terminal".to_owned(),
                     _ => "another input context".to_owned(),
                 },
             );
@@ -571,10 +1035,11 @@ pub(crate) fn effective<'a>(
             .iter()
             .filter(|item| customized(item) == custom && keys[item.id].is_some())
             .filter(|item| {
-                SHORTCUTS
-                    .iter()
-                    .filter(customized)
-                    .any(|other| other.id != item.id && keys[other.id] == keys[item.id])
+                SHORTCUTS.iter().filter(customized).any(|other| {
+                    other.id != item.id
+                        && other.place.overlaps(item.place)
+                        && keys[other.id] == keys[item.id]
+                })
             })
             .collect()
     };
@@ -600,10 +1065,9 @@ pub(crate) fn validate(
         return Err(reason);
     }
     let keys = effective(overrides, cx);
-    if let Some(other) = SHORTCUTS
-        .iter()
-        .find(|other| other.id != item.id && keys[other.id] == Some(chord))
-    {
+    if let Some(other) = SHORTCUTS.iter().find(|other| {
+        other.id != item.id && other.place.overlaps(item.place) && keys[other.id] == Some(chord)
+    }) {
         return Err(format!(
             "{} is assigned to {} in the workspace. Unassign or change it there first.",
             display_chord(chord),
@@ -624,39 +1088,69 @@ pub(crate) fn install(overrides: &Overrides, cx: &mut App) {
         .filter(|binding| !owned(binding))
         .cloned()
         .collect();
-    let workspace: std::rc::Rc<_> = KeyBindingContextPredicate::parse(KEY_CONTEXT)
-        .unwrap()
-        .into();
+    // Among bindings equally deep the later one wins, so the extra keys go first.
     for item in SHORTCUTS {
-        let Some(chord) = keys[item.id] else { continue };
-        let chord_string = native_chord(chord);
-        if let Ok(binding) = KeyBinding::load(
-            &chord_string,
-            item.action.boxed_clone(),
-            Some(workspace.clone()),
-            false,
-            None,
-            cx,
-        ) {
-            bindings.push(binding);
+        if keys[item.id] == item.default_chord() {
+            for chord in item.also {
+                bind(*item, chord, false, &mut bindings, cx);
+            }
         }
-        // On Ctrl platforms a remap could consume readline, shell or editor keys
-        // that a terminal handles as raw input. Only mask our changed action there,
-        // and the defaults a shell can't do without.
-        // Usage and the two searches never open from a terminal, as in T3: Ctrl+U clears
-        // its line, Ctrl+P is the previous command.
-        if matches!(
-            item.id,
-            "usage.open" | "filePicker.toggle" | "projectSearch.toggle"
-        ) || (cfg!(not(target_os = "macos"))
-            && (chord != item.default || SHELL_KEYS.contains(&chord)))
-        {
-            bindings.extend(terminal_guard(*item, &chord_string, cx));
+    }
+    for item in SHORTCUTS {
+        if let Some(chord) = keys[item.id] {
+            bind(*item, chord, chord != item.default, &mut bindings, cx);
         }
     }
     cx.clear_key_bindings();
     cx.bind_keys(bindings);
     refresh_menus(cx);
+}
+
+fn bind(item: Shortcut, chord: &str, custom: bool, bindings: &mut Vec<KeyBinding>, cx: &App) {
+    let mut add = |action: Box<dyn Action>, context: &str| {
+        bindings.extend(load(chord, action, context, cx));
+    };
+    for context in item.place.contexts() {
+        add(item.action.boxed_clone(), context);
+    }
+    match item.id {
+        "chat.find" => {
+            for context in CHAT_CONTEXTS {
+                add(Box::new(OpenThreadFind), context);
+            }
+        }
+        // The composer's own Enter keys would otherwise win.
+        "thread.steerQueuedMessage" => {
+            for context in COMPOSER_CONTEXTS {
+                add(item.action.boxed_clone(), context);
+            }
+        }
+        _ => {}
+    }
+    // What T3 leaves to every text field but the message box.
+    if matches!(
+        item.id,
+        "composer.decreaseEffort" | "composer.increaseEffort"
+    ) || (item.id == "thread.steerQueuedMessage" && item.also.contains(&chord))
+    {
+        bindings.extend(guard(item, chord, "Input", cx));
+        // Equally deep, so the later one wins.
+        for context in COMPOSER_CONTEXTS {
+            bindings.extend(load(chord, item.action.boxed_clone(), context, cx));
+        }
+    }
+    for context in item.place.keeps_its_keys() {
+        bindings.extend(guard(item, chord, context, cx));
+    }
+    // On Ctrl platforms a remap could consume readline, shell or editor keys
+    // that a terminal handles as raw input. Only mask our changed action there,
+    // and the defaults a shell can't do without.
+    if item.place == Place::Anywhere
+        && cfg!(not(target_os = "macos"))
+        && (custom || SHELL_KEYS.contains(&chord))
+    {
+        bindings.extend(guard(item, chord, TERMINAL_CONTEXT, cx));
+    }
 }
 
 fn refresh_menus(cx: &App) {
@@ -717,16 +1211,151 @@ mod tests {
         assert_eq!(display_chord("mod-["), format!("{main}+["));
     }
 
+    /// Runs on macOS and on Linux, each with its own defaults and main modifier.
     #[test]
     fn default_shortcuts_never_collide() {
-        let mut defaults: Vec<_> = SHORTCUTS
+        let keys = |item: &Shortcut| -> Vec<String> {
+            let chords = item.default_chord().into_iter().chain(item.also.to_vec());
+            chords.map(native_chord).collect()
+        };
+        for (ix, item) in SHORTCUTS.iter().enumerate() {
+            for other in &SHORTCUTS[ix + 1..] {
+                // As in T3, an extra key is the terminal's own while that has the focus.
+                if [item, other]
+                    .iter()
+                    .any(|item| item.place == Place::Terminal)
+                    && item.default_chord() != other.default_chord()
+                {
+                    continue;
+                }
+                let shared = keys(item).into_iter().find(|key| keys(other).contains(key));
+                assert!(
+                    !item.place.overlaps(other.place) || shared.is_none(),
+                    "{} and {} both take {shared:?}",
+                    item.id,
+                    other.id
+                );
+            }
+        }
+    }
+
+    fn find(id: &str) -> Shortcut {
+        *SHORTCUTS.iter().find(|item| item.id == id).unwrap()
+    }
+
+    /// The action `key` runs with the focus on the innermost of `contexts`.
+    fn resolved(key: &str, contexts: &[&str], cx: &App) -> Option<&'static str> {
+        let contexts: Vec<_> = contexts
             .iter()
-            .filter_map(|item| item.default_chord())
+            .map(|context| KeyContext::parse(context).unwrap())
             .collect();
-        let bound = defaults.len();
-        defaults.sort_unstable();
-        defaults.dedup();
-        assert_eq!(defaults.len(), bound);
+        let key = keystroke(key, cx)?;
+        let keymap = cx.key_bindings();
+        let keymap = keymap.borrow();
+        let (bindings, _) = keymap.bindings_for_input(std::slice::from_ref(&key), &contexts);
+        let name = bindings.first()?.action().name();
+        SHORTCUTS
+            .iter()
+            .find(|item| item.action.name() == name)
+            .map(|item| item.id)
+    }
+
+    #[gpui_kit::test]
+    fn one_key_does_what_the_focus_says(cx: &mut TestAppContext) {
+        cx.update(|app| {
+            gpui_kit::init(app);
+            install(&Overrides::default(), app);
+            let window: &[&str] = &[KEY_CONTEXT];
+            let terminal: &[&str] = &[KEY_CONTEXT, TERMINAL_CONTEXT];
+            let browser: &[&str] = &[KEY_CONTEXT, BROWSER_CONTEXT];
+            let picker: &[&str] = &[KEY_CONTEXT, "TempaComposer", "TempaModelPicker", "Input"];
+            let message: &[&str] = &[KEY_CONTEXT, "TempaComposer", "Input"];
+            let field: &[&str] = &[KEY_CONTEXT, "Input"];
+            for (key, contexts, id) in [
+                ("mod-n", window, "chat.new"),
+                ("mod-n", terminal, "terminal.new"),
+                ("mod-w", window, "rightPanel.close"),
+                ("mod-w", terminal, "terminal.close"),
+                ("mod-d", window, "diff.toggle"),
+                ("mod-f", window, "chat.find"),
+                ("mod-f", browser, "preview.find"),
+                ("mod-1", window, "thread.jump.1"),
+                ("mod-1", picker, "modelPicker.jump.1"),
+                ("mod-shift-o", window, "chat.new"),
+                ("alt-up", message, "thread.editQueuedMessage"),
+                ("mod-shift-enter", field, "thread.steerQueuedMessage"),
+                ("ctrl-shift-,", window, "composer.decreaseEffort"),
+                ("ctrl-shift-,", message, "composer.decreaseEffort"),
+            ] {
+                assert_eq!(resolved(key, contexts, app), Some(id), "{key} {contexts:?}");
+            }
+            // Nothing in Tempa splits a terminal, so the shell keeps the key.
+            assert_eq!(resolved("mod-d", terminal, app), None);
+            assert_eq!(resolved("mod-k", terminal, app), None);
+            // Another text field keeps what is meant for the message box.
+            for key in [
+                "alt-up",
+                "ctrl-enter",
+                "mod-enter",
+                "ctrl-shift-,",
+                "ctrl->",
+            ] {
+                for contexts in [picker, field] {
+                    assert_eq!(resolved(key, contexts, app), None, "{key} {contexts:?}");
+                }
+            }
+            #[cfg(target_os = "macos")]
+            for contexts in [window, message] {
+                assert_eq!(
+                    resolved("ctrl-enter", contexts, app),
+                    Some("thread.steerQueuedMessage")
+                );
+            }
+        });
+    }
+
+    #[gpui_kit::test]
+    fn a_key_conflicts_only_where_both_can_act(cx: &mut TestAppContext) {
+        cx.update(|app| {
+            gpui_kit::init(app);
+            install(&Overrides::default(), app);
+            let none = Overrides::new();
+            // Terminal and window keys never meet.
+            assert_eq!(
+                validate(find("terminal.new"), "mod-shift-r", &none, app),
+                Ok(())
+            );
+            let taken = Overrides::from([("chat.new".into(), Some("mod-shift-r".into()))]);
+            assert_eq!(
+                validate(find("terminal.new"), "mod-shift-r", &taken, app),
+                Ok(())
+            );
+            assert!(validate(find("diff.toggle"), "mod-shift-r", &taken, app).is_err());
+            // The sidebar key works in the terminal too.
+            assert!(validate(find("terminal.new"), "mod-b", &none, app).is_err());
+        });
+    }
+
+    #[gpui_kit::test]
+    fn an_override_stored_before_places_still_applies(cx: &mut TestAppContext) {
+        cx.update(|app| {
+            gpui_kit::init(app);
+            let stored = Overrides::from([
+                ("view.sidebar".into(), Some("mod-shift-r".into())),
+                ("view.appearance".into(), Some("mod-shift-l".into())),
+                ("diff.toggle".into(), None),
+            ]);
+            install(&stored, app);
+            assert_eq!(
+                resolved("mod-shift-r", &[KEY_CONTEXT], app),
+                Some("view.sidebar")
+            );
+            assert_eq!(
+                resolved("mod-shift-l", &[KEY_CONTEXT], app),
+                Some("view.appearance")
+            );
+            assert_eq!(resolved("mod-d", &[KEY_CONTEXT], app), None);
+        });
     }
 
     #[gpui_kit::test]
@@ -772,7 +1401,7 @@ mod tests {
         cx: &mut TestAppContext,
     ) {
         cx.update(|app| {
-            let target = SHORTCUTS[0];
+            let target = find("chat.new");
             // Compile and verify the Ctrl-platform rule even on macOS CI.
             let key = Keystroke::parse("ctrl-shift-r").unwrap();
             let workspace = KeyContext::parse(KEY_CONTEXT).unwrap();
@@ -781,7 +1410,7 @@ mod tests {
             let keymap = Keymap::new(vec![
                 input,
                 KeyBinding::new("ctrl-shift-r", NewChat, Some(KEY_CONTEXT)),
-                terminal_guard(target, "ctrl-shift-r", app).unwrap(),
+                guard(target, "ctrl-shift-r", TERMINAL_CONTEXT, app).unwrap(),
             ]);
             let keys = [key];
             let (app_bindings, _) =
