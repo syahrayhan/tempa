@@ -253,15 +253,20 @@ impl Workspace {
         }
     }
 
-    /// Whether something of ours lies over the chat or the panel. The native
-    /// views (the browser's page, device screens) draw above all of GPUI, so
-    /// each asks here before it draws. A new overlay is added here.
-    pub(super) fn native_views_covered(&self) -> bool {
-        self.panel != Panel::Chat
+    /// Whether something of ours lies over the chat or the panel. A new overlay
+    /// is added here.
+    pub(super) fn overlay_open(&self) -> bool {
+        self.panel == Panel::Settings
             || self.palette.is_some()
             || self.recent.lists()
             || self.link_menu.is_some()
             || self.right.covers_browser()
+    }
+
+    /// The native views (the browser's page, device screens) draw above all of
+    /// GPUI, so each asks here before it draws.
+    pub(super) fn native_views_covered(&self) -> bool {
+        self.panel != Panel::Chat || self.overlay_open()
     }
 
     /// The native page draws above everything in its bounds, so it is hidden

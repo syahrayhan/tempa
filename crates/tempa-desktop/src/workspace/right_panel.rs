@@ -835,6 +835,7 @@ impl Workspace {
                     .min_w_0()
                     .gap_1()
                     .overflow_x_scroll()
+                    .on_scroll(scrolls_sideways)
                     .track_scroll(&self.right.strip)
                     .children(tabs.all.iter().map(|tab| self.render_tab(*tab, tabs, cx)))
                     // The launcher offers the same surfaces already.

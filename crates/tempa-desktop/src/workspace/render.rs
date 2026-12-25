@@ -1395,6 +1395,7 @@ impl Render for Workspace {
         use crate::motion::Edge;
         self.settle_right_panel(window, cx);
         self.sync_browser_visibility(cx);
+        self.sync_history_swipe();
         self.sync_attachment_previews(window, cx);
         self.sync_project_picker(window, cx);
         self.sync_snoozing_row();
@@ -1574,8 +1575,9 @@ impl Render for Workspace {
                                         .size_full()
                                         .relative()
                                         .track_focus(&self.areas.conversation)
+                                        .children(self.history_swipe_watcher(cx))
                                         .child(page_frame.present(main))
-                                        .child(self.history_swipe_layer(cx)),
+                                        .children(self.history_swipe_layer(cx)),
                                 ),
                             )
                             .when(terminal_mounted, |rows| {
@@ -1755,7 +1757,7 @@ impl Render for Workspace {
                     .children(self.render_undo(cx))
                     .children(self.render_settings_overlay(window, cx))
                     .children(self.render_clone_jobs(cx))
-                    // An overlay added here also goes in `native_views_covered`.
+                    // An overlay added here also goes in `overlay_open`.
                     .children(self.render_recent_switcher(cx))
                     .children(self.render_link_menu())
                     .children(self.render_palette_overlay(palette_frame, cx)),

@@ -430,7 +430,9 @@ impl SettingsView {
 mod tests {
     use super::*;
     use gpui_kit::component::Root;
-    use gpui_kit::{AppContext as _, Focusable as _, TestAppContext, size, test::TestWindowExt as _};
+    use gpui_kit::{
+        AppContext as _, Focusable as _, TestAppContext, size, test::TestWindowExt as _,
+    };
 
     #[gpui_kit::test]
     fn committing_one_row_keeps_the_field_typed_in_next(cx: &mut TestAppContext) {
@@ -461,7 +463,9 @@ mod tests {
             cx.run_until_parked();
         };
         let field = |ix: usize, app: &App| {
-            view.read(app).snooze.rows.as_ref().unwrap()[ix].field.clone()
+            view.read(app).snooze.rows.as_ref().unwrap()[ix]
+                .field
+                .clone()
         };
         let replace = |ix: usize, text: &str, window: &mut Window, app: &mut App| {
             field(ix, app).update(app, |field, cx| field.focus(window, cx));

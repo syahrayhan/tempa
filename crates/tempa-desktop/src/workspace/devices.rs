@@ -357,7 +357,8 @@ mod tests {
             window.dispatch_action(Box::new(super::super::RecentThreadNext), app);
         })
         .unwrap();
-        cx.background_executor.advance_clock(Duration::from_millis(250));
+        cx.background_executor
+            .advance_clock(Duration::from_millis(250));
         assert!(!screen_shown(cx));
         cx.update_window(window, |_, window, app| window.press("escape", app))
             .unwrap();

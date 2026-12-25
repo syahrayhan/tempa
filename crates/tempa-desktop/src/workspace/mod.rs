@@ -660,6 +660,7 @@ mod folders;
 mod git;
 mod header;
 mod history_swipe;
+pub(crate) use history_swipe::scrolls_sideways;
 mod identity;
 pub(crate) use identity::{account_accent, provider_mark};
 mod import;
