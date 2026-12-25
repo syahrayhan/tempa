@@ -183,9 +183,7 @@ impl Workspace {
                     .rounded(cx.theme().radius)
                     .bg(theme::palette(cx).inset)
                     .child(shown)
-                    .on_click(move |_, window, cx| {
-                        open(engine.clone(), id.clone(), ix, window, cx)
-                    })
+                    .on_click(move |_, window, cx| open(engine.clone(), id.clone(), ix, window, cx))
                     .into_any_element()
             })
             .collect();

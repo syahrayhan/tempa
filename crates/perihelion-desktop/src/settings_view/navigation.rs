@@ -462,9 +462,15 @@ impl Group {
                 "Composer context",
             ],
             Self::Background => &["Background image"],
-            Self::Transcription => &["Transcribe with", "Raw audio", "Dictation shortcut"],
+            Self::Transcription => &[
+                "Transcribe with",
+                "Test model",
+                "Raw audio",
+                "Dictation shortcut",
+            ],
             Self::SpeechServices => &[
                 "OpenAI",
+                "Grok Voice Transcribe",
                 "OpenRouter",
                 "ElevenLabs",
                 "Custom (OpenAI-compatible)",
@@ -478,6 +484,7 @@ impl Group {
             Self::Dictionary => &["Your dictionary", "Project dictionary"],
             Self::TranscriptCleanup => &[
                 "Clean up transcripts",
+                "Cleanup model",
                 "Cleanup instructions",
                 "Correction cue",
             ],
