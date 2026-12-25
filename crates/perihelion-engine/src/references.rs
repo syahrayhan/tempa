@@ -1,7 +1,7 @@
 //! Explicit, bounded transcript excerpts addressed by a source and destination
 //! chat. This is a local composer action, not an additional agent tool.
 use perihelion_core::{ItemKind, ThreadId};
-use perihelion_core::{plain_citations, without_citations};
+use perihelion_core::{plain_citations, without_citations, without_cut_citations};
 
 use crate::{Engine, Result};
 
@@ -69,7 +69,11 @@ impl Engine {
                     if let Some((message, _)) = text.split_once(REFERENCE_DIVIDER) {
                         text = message;
                     }
-                    text = without_citations(text);
+                    text = if truncated {
+                        without_cut_citations(text)
+                    } else {
+                        without_citations(text)
+                    };
                 }
                 let text = text.trim();
                 (!text.is_empty()).then(|| ChatExcerpt {

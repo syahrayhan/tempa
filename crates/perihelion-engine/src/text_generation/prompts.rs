@@ -543,7 +543,9 @@ mod tests {
 
     #[test]
     fn a_name_is_written_from_the_quote_not_its_block() {
-        let sent = "Why [assistant-quote-1]?\n\n<assistant_citations>\nRead.\n[{\"id\":\"assistant-quote-1\",\"citation\":{\"text\":\"the cache\"}}]\n</assistant_citations>";
+        let sent = "Why [assistant-quote-1]?\n\n<assistant_citations>\nRead.\n[{\"id\":\"assistant-quote-1\",\"citation\":{\"version\":1,\"threadId\":\"t\",\"messageId\":\"m\",\"text\":\"the cache\"}}]\n</assistant_citations>"
+            .replace("Read.", perihelion_core::CITATIONS_PLAIN);
+        let sent = sent.as_str();
         let item = Item {
             id: ItemId::generate(),
             thread_id: ThreadId::generate(),

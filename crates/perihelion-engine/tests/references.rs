@@ -1,3 +1,4 @@
+use perihelion_core::CITATIONS_PLAIN;
 use perihelion_core::{Item, ItemId, ItemKind, ItemStatus, ThreadId};
 use perihelion_engine::{Engine, Isolation, REFERENCE_DIVIDER};
 
@@ -111,14 +112,14 @@ fn chat_preview_only_reads_completed_visible_text_from_same_project() {
         &format!("@\"{}\"\n\nbody", "long path ".repeat(150)),
         4,
     );
-    let entry = r#"[{"id":"assistant-quote-1","citation":{"text":"the cache"}}]"#;
+    let entry = r#"[{"id":"assistant-quote-1","citation":{"version":1,"threadId":"t","messageId":"m","text":"the cache"}}]"#;
     add(
         &engine,
         &a.id,
         ItemKind::UserMessage,
         ItemStatus::Completed,
         &format!(
-            "Why [assistant-quote-1]?\n\n<assistant_citations>\nRead.\n{entry}\n</assistant_citations>"
+            "Why [assistant-quote-1]?\n\n<assistant_citations>\n{CITATIONS_PLAIN}\n{entry}\n</assistant_citations>"
         ),
         5,
     );
@@ -128,7 +129,10 @@ fn chat_preview_only_reads_completed_visible_text_from_same_project() {
         &a.id,
         ItemKind::UserMessage,
         ItemStatus::Completed,
-        &format!("And this?\n\n<assistant_citations>\n{}", "x".repeat(2000)),
+        &format!(
+            "And this?\n\n<assistant_citations>\n{CITATIONS_PLAIN}\n{}",
+            "x".repeat(2000)
+        ),
         6,
     );
 

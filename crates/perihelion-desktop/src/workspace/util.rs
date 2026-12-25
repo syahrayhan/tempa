@@ -1486,7 +1486,7 @@ mod tests {
     fn export_keeps_conversation_and_drops_reasoning() {
         let mut user = item(1);
         user.kind = ItemKind::UserMessage;
-        user.text = "fix [assistant-quote-1]\n\n<assistant_citations>\nRead.\n[{\"id\":\"assistant-quote-1\",\"citation\":{\"text\":\"it\"}}]\n</assistant_citations>".into();
+        user.text = "fix [assistant-quote-1]\n\n<assistant_citations>\nRead.\n[{\"id\":\"assistant-quote-1\",\"citation\":{\"version\":1,\"threadId\":\"t\",\"messageId\":\"m\",\"text\":\"it\"}}]\n</assistant_citations>".replace("Read.", perihelion_core::CITATIONS_PLAIN);
         let mut thinking = item(2);
         thinking.kind = ItemKind::Reasoning;
         thinking.text = "secret chain".into();
