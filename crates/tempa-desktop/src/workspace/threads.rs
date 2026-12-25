@@ -467,7 +467,6 @@ impl Workspace {
         }
     }
 
-    /// Opens the chat visited before (`back`) or after the one on screen.
     /// Whether back and forward may go to `id`. Not to a chat archived or
     /// deleted since, nor to the one on screen: deleting a chat can open the one
     /// visited before it.
@@ -479,6 +478,7 @@ impl Workspace {
                 .any(|entry| entry.threads.iter().any(|thread| thread.id == *id))
     }
 
+    /// Opens the chat visited before (`back`) or after the one on screen.
     pub(super) fn visit_history(
         &mut self,
         back: bool,

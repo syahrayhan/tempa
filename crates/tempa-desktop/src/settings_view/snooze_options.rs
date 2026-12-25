@@ -387,7 +387,13 @@ impl SettingsView {
                     units.to_vec(),
                     Unit::of(*minutes),
                     move |this, unit, _, cx| {
-                        this.replace_snooze_preset(ix, duration(amount, unit), cx)
+                        // Read now: opening the menu saves an amount just typed.
+                        if let Some(SnoozePresetSetting::After { minutes }) =
+                            this.settings.snooze_presets.get(ix)
+                        {
+                            let amount = minutes / Unit::of(*minutes).minutes();
+                            this.replace_snooze_preset(ix, duration(amount, unit), cx)
+                        }
                     },
                     cx,
                 );
@@ -429,6 +435,7 @@ impl SettingsView {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::settings_view::choose_menu_item;
     use gpui_kit::component::Root;
     use gpui_kit::{
         AppContext as _, Focusable as _, TestAppContext, size, test::TestWindowExt as _,
@@ -484,6 +491,16 @@ mod tests {
             let second = field(1, app);
             assert_eq!(second.read(app).value().as_ref(), "7");
             assert!(second.focus_handle(app).is_focused(window));
+        });
+        // A typed amount goes with the unit picked next.
+        step(&|window, app| replace(0, "3", window, app));
+        step(&|window, app| window.click(UNIT_IDS[0], app));
+        step(&|window, app| choose_menu_item(window, "days", app));
+        step(&|_, app| {
+            assert_eq!(
+                view.read(app).settings.snooze_presets[0],
+                SnoozePresetSetting::After { minutes: 3 * 1440 }
+            );
         });
     }
 
