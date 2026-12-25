@@ -1,6 +1,7 @@
 mod history_cli;
 
-use std::path::PathBuf;
+use std::io::IsTerminal as _;
+use std::path::{Path, PathBuf};
 
 use gpui_kit::component::{ThemeMode, TitleBar};
 use gpui_kit::{
@@ -11,16 +12,50 @@ use perihelion_engine::Engine;
 
 use perihelion_desktop::motion_preference;
 
-/// Default database and worktree location when PERIHELION_DATA_DIR is not set.
-fn default_data_dir() -> PathBuf {
-    let home = std::env::var_os("HOME")
-        .map(PathBuf::from)
-        .unwrap_or_else(std::env::temp_dir);
+/// The folders [`default_data_dir`] chooses from: today's, and the one from when the app was
+/// called Tempa.
+fn default_data_dirs(home: &Path) -> [PathBuf; 2] {
     if cfg!(target_os = "macos") {
-        home.join("Library/Application Support/Perihelion")
+        ["Perihelion", "Tempa"].map(|name| home.join("Library/Application Support").join(name))
     } else {
-        home.join(".local/share/perihelion")
+        ["perihelion", "tempa"].map(|name| home.join(".local/share").join(name))
     }
+}
+
+/// Default database and worktree location when PERIHELION_DATA_DIR is not set. Data from when the
+/// app was called Tempa stays where it is: git and saved paths point into that folder.
+fn default_data_dir(home: &Path) -> PathBuf {
+    let [now, old] = default_data_dirs(home);
+    let has_data = |dir: &Path| {
+        // Of a link to a disk that is away nothing is known: opening it fails and says so.
+        (dir.is_symlink() && !dir.exists())
+            || perihelion_engine::is_there(&perihelion_engine::database_path(dir))
+    };
+    if !has_data(&now) && has_data(&old) {
+        old
+    } else {
+        now
+    }
+}
+
+/// Whether the app is still open under its old name.
+#[cfg(target_os = "macos")]
+fn tempa_is_open() -> bool {
+    let id = objc2_foundation::ns_string!("dev.tempa.desktop");
+    !objc2_app_kit::NSRunningApplication::runningApplicationsWithBundleIdentifier(id).is_empty()
+}
+
+/// Says why Perihelion cannot start, and ends it. A Finder launch has no terminal, and there is no
+/// window yet: macOS shows it then.
+fn give_up(why: &str) -> ! {
+    eprintln!("{why}");
+    if cfg!(target_os = "macos") && !std::io::stderr().is_terminal() {
+        let alert = "display alert \"Perihelion can\u{2019}t start\" message (item 1 of argv)";
+        let _ = std::process::Command::new("/usr/bin/osascript")
+            .args(["-e", "on run argv", "-e", alert, "-e", "end run", why])
+            .status();
+    }
+    std::process::exit(1);
 }
 
 /// Appends every panic to `crash.log` in the data folder, then runs the default
@@ -90,14 +125,24 @@ fn builtin_mcp_spec(data_dir: &std::path::Path) -> Option<perihelion_acp::McpSer
 }
 
 fn main() {
-    let default_dir = default_data_dir();
-    let data_dir = std::env::var_os("PERIHELION_DATA_DIR")
+    let home = std::env::var_os("HOME")
         .map(PathBuf::from)
-        .unwrap_or_else(|| default_dir.clone());
+        .unwrap_or_else(std::env::temp_dir);
+    let data_dir = std::env::var_os("PERIHELION_DATA_DIR")
+        .or_else(|| std::env::var_os("TEMPA_DATA_DIR"))
+        .map(PathBuf::from)
+        .unwrap_or_else(|| default_data_dir(&home));
     let args: Vec<_> = std::env::args_os().skip(1).collect();
-    history_cli::dispatch(&args, &data_dir, &default_dir);
+    history_cli::dispatch(&args, &data_dir, &default_data_dirs(&home));
     if args.first().and_then(|arg| arg.to_str()) == Some(perihelion_engine::MCP_SERVER_ARG) {
         serve_mcp(&data_dir);
+    }
+    // Both would write the same chats, and this one would take the other's running turns for dead.
+    #[cfg(target_os = "macos")]
+    if data_dir == default_data_dirs(&home)[1] && tempa_is_open() {
+        give_up(
+            "Tempa is still open and uses the same chats. Quit Tempa, then open Perihelion again.",
+        );
     }
     install_panic_hook(&data_dir);
     // A Finder launch has no terminal: warnings go to a file instead.
@@ -105,11 +150,15 @@ fn main() {
     let engine = match Engine::open(&data_dir) {
         Ok(engine) => engine,
         Err(error) => {
-            eprintln!(
-                "Perihelion couldn't open its data folder {}: {error}",
+            let why = if data_dir.is_symlink() && !data_dir.exists() {
+                "it is a link to a folder that is not there now. Is its disk connected?".to_owned()
+            } else {
+                error.to_string()
+            };
+            give_up(&format!(
+                "Perihelion couldn't open its data folder {}: {why}",
                 data_dir.display()
-            );
-            std::process::exit(1);
+            ))
         }
     };
     // What an earlier run left: sign-in copies first, then the history of
@@ -207,4 +256,41 @@ fn open_main_window(engine: Engine, data_dir: PathBuf, cx: &mut App) {
     })
     .detach_and_log_err(cx);
     cx.activate(true);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn data_from_when_the_app_was_called_tempa_is_used_in_place() {
+        let home = tempfile::tempdir().unwrap();
+        let [now, old] = default_data_dirs(home.path());
+        std::fs::create_dir_all(&old).unwrap();
+        // A folder without chats says nothing.
+        assert_eq!(default_data_dir(home.path()), now);
+        std::fs::write(old.join("tempa.db"), "").unwrap();
+        assert_eq!(default_data_dir(home.path()), old);
+        std::fs::create_dir_all(&now).unwrap();
+        std::fs::write(now.join("perihelion.db"), "").unwrap();
+        assert_eq!(default_data_dir(home.path()), now);
+    }
+
+    /// Else a new, empty history would take the place of the one on the disk, for good.
+    #[cfg(unix)]
+    #[test]
+    fn data_on_a_disk_that_is_away_is_not_passed_over() {
+        use std::os::unix::fs::symlink;
+        let home = tempfile::tempdir().unwrap();
+        let [now, old] = default_data_dirs(home.path());
+        let disk = home.path().join("disk/Tempa");
+        std::fs::create_dir_all(old.parent().unwrap()).unwrap();
+        symlink(&disk, &old).unwrap();
+        assert_eq!(default_data_dir(home.path()), old);
+        std::fs::create_dir_all(&disk).unwrap();
+        assert_eq!(default_data_dir(home.path()), now);
+        // The database alone may be a link too.
+        symlink(disk.join("gone/tempa.db"), disk.join("tempa.db")).unwrap();
+        assert_eq!(default_data_dir(home.path()), old);
+    }
 }

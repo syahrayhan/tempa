@@ -178,7 +178,7 @@ impl Workspace {
             .collect();
         let title = format!(
             "{} wants to run scripts by itself. Allow them?",
-            perihelion_engine::PROJECT_CONFIG_FILE
+            scripts.file
         );
         Some(
             h_flex()
@@ -239,13 +239,7 @@ impl Workspace {
             return;
         };
         let Some(run) = scripts.run else {
-            self.notice = Some(
-                format!(
-                    "Add a \"run\" script to {} first.",
-                    perihelion_engine::PROJECT_CONFIG_FILE
-                )
-                .into(),
-            );
+            self.notice = Some(format!("Add a \"run\" script to {} first.", scripts.file).into());
             cx.notify();
             return;
         };

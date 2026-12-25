@@ -157,6 +157,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `/side`, "Ask in side chat" for text selected in a reply, "Add to chat" on a side chat answer, and "Fork from this response".
 
 ### Changed
+- Tempa is now called **Perihelion** and has a new logo. Your chats, settings and saved keys stay: the old data folder, `tempa.json`, `.tempa/rules`, `.tempa/specs`, checkpoints and the `TEMPA_…` variables in your scripts still work. Quit Tempa before you open Perihelion, as both use the same chats. macOS asks again for the permissions it gave Tempa, and websites in the in-app browser ask you to sign in again. If you ever saved your settings, new branches still start with `tempa/`: change the prefix under Settings → Source control.
 - "Recover unsent drafts" brings the attachments of a draft back too.
 - Stopping a turn pauses its goal instead of removing it.
 - `perihelion.json` can now send new chats to the project folder instead of a new worktree, also when "New worktree" was chosen in Settings before this version. Choose it again in Settings to keep it.

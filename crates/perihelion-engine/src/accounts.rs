@@ -478,13 +478,12 @@ impl Engine {
             },
         );
         let worktree_var = |key: &str| {
+            let name = key
+                .strip_prefix("PERIHELION_")
+                .or_else(|| key.strip_prefix("TEMPA_"));
             matches!(
-                key,
-                "PERIHELION_PORT"
-                    | "PERIHELION_BRANCH"
-                    | "PERIHELION_ROOT_PATH"
-                    | "PERIHELION_WORKSPACE_PATH"
-                    | "PERIHELION_WORKSPACE_NAME"
+                name,
+                Some("PORT" | "BRANCH" | "ROOT_PATH" | "WORKSPACE_PATH" | "WORKSPACE_NAME")
             )
         };
         if launch.program != preset.launch.program

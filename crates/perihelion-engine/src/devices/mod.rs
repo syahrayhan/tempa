@@ -298,14 +298,15 @@ impl Devices {
         self.root.join("hub")
     }
 
-    /// One file per hub, so Perihelions sharing a data folder keep theirs apart.
+    /// One file per hub, so two running apps that share a data folder keep theirs apart.
     fn record_path(&self, hub: u32) -> PathBuf {
         self.state_dir()
             .join(format!("perihelion-hub-{}-{hub}.json", std::process::id()))
     }
 
-    /// Ends the hubs a Perihelion that died left listening. The process must still be
-    /// the recorded script: the number may belong to someone else by now.
+    /// Ends the hubs a Perihelion that died left listening, also from when it was called Tempa.
+    /// The process must still be the recorded script: the number may belong to someone else by
+    /// now.
     fn reap_stale(&self) {
         let records: Vec<(PathBuf, HubRecord)> = std::fs::read_dir(self.state_dir())
             .into_iter()
@@ -316,7 +317,10 @@ impl Devices {
                 path.file_name()
                     .and_then(|name| name.to_str())
                     .is_some_and(|name| {
-                        name.starts_with("perihelion-hub") && name.ends_with(".json")
+                        ["perihelion-hub", "tempa-hub"]
+                            .iter()
+                            .any(|start| name.starts_with(start))
+                            && name.ends_with(".json")
                     })
             })
             .filter_map(|path| {

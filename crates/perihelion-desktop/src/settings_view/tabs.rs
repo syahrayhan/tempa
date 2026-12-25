@@ -372,7 +372,7 @@ impl SettingsView {
                 card.bg(look.active)
                     .on_prepaint(move |bounds, window, _| target.reach(bounds, window))
             })
-            .child(img(theme::logo_image()).size(px(52.)).rounded(px(12.)))
+            .child(img(theme::logo_image(52.)).size(px(52.)))
             .child(
                 v_flex()
                     .flex_1()

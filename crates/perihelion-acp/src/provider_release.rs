@@ -447,7 +447,8 @@ fn lock_path(program: &Path) -> PathBuf {
     let name = program.file_name().unwrap_or_default().to_string_lossy();
     // shortcut: the temporary folder is one user's on macOS; where it is shared,
     // a second user cannot open the file and installs without the lock.
-    std::env::temp_dir().join(format!("perihelion-update-{name}.lock"))
+    // Tempa may still be installed and takes the lock by this name.
+    std::env::temp_dir().join(format!("tempa-update-{name}.lock"))
 }
 
 fn open_lock(program: &Path) -> std::io::Result<std::fs::File> {

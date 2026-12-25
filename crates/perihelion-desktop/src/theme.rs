@@ -68,7 +68,7 @@ impl ThemePreset {
     pub fn id(self) -> &'static str {
         match self {
             Self::Perihelion => "perihelion",
-            // Not "perihelion-forge": settings that still name the old default move
+            // Not "tempa-forge": settings that still name the old default move
             // to the new one (see `AppSettings::adopt_redesign`).
             Self::PerihelionForge => "forge",
             Self::PerihelionNeutral => "perihelion-neutral",
@@ -561,16 +561,15 @@ fn store_diff_colors(colors: perihelion_engine::DiffColors) {
     );
 }
 
-/// The Perihelion logo, decoded once.
-pub fn logo_image() -> Arc<Image> {
-    static LOGO: OnceLock<Arc<Image>> = OnceLock::new();
-    LOGO.get_or_init(|| {
-        Arc::new(Image::from_bytes(
-            ImageFormat::Png,
-            include_bytes!("../assets/logo.png").to_vec(),
-        ))
-    })
-    .clone()
+/// The logo without its margin, drawn for `size` pixels: a big picture shrunk to an icon gets
+/// ragged lines.
+pub fn logo_image(size: f32) -> Arc<Image> {
+    let svg = include_str!("../assets/logo-source.svg").replacen(
+        "viewBox=\"0 0 128 128\"",
+        &format!("viewBox=\"2 2 124 124\" width=\"{size}\" height=\"{size}\""),
+        1,
+    );
+    Arc::new(Image::from_bytes(ImageFormat::Svg, svg.into_bytes()))
 }
 
 /// Every colour of one scheme. Solid colours are `0xRRGGBB`; the four
