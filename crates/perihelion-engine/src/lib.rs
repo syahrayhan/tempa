@@ -136,6 +136,7 @@ mod untrusted;
 mod usage;
 mod voice;
 mod watch;
+mod window_state;
 mod workspace_choice;
 mod workspace_folder;
 mod worktree_setup;
@@ -337,6 +338,7 @@ pub use tool_calls::{ToolCallVisibility, hidden_items};
 pub use tour::tour_prompt;
 pub use turn::{TurnPlan, UserMessageContext};
 pub use watch::{WATCH_FAILURE_LIMIT, WATCH_WAKE_LIMIT, WatchWake};
+pub use window_state::{SavedWindow, clamp_zoom_steps, zoom_factor};
 pub use workspace_choice::{MadeWorkspace, WorkspaceChoice};
 pub use worktree_setup::{
     PORT_BLOCK, PROJECT_CONFIG_FILE, ProjectConfig, ProjectScripts, WorktreeScripts,
