@@ -44,6 +44,7 @@ impl Workspace {
         }
         self.creating = true;
         cx.notify();
+        let shown_pick = self.composer_pick();
         let engine = self.engine.clone();
         cx.spawn_in(window, async move |this, cx| {
             let result = cx
@@ -95,6 +96,14 @@ impl Workspace {
                                 },
                             );
                         }
+                        if let Some(pick) = this.carried_pick.take() {
+                            this.thread_models.insert(thread.id.clone(), pick);
+                        }
+                        if let Some(mode) = this.carried_mode.take()
+                            && let Err(error) = this.engine.set_chat_runtime_mode(&thread.id, mode)
+                        {
+                            this.fail("Couldn't save the chat's permissions", error);
+                        }
                         this.open_thread(&thread.id, window, cx);
                         this.land_moving_draft(window, cx);
                         if let Some(error) = defaults_error {
@@ -113,7 +122,22 @@ impl Workspace {
                             .update(cx, |state, cx| state.focus(window, cx));
                     }
                     Err(error) => {
-                        this.moving_draft = None;
+                        // The composer is this chat's again.
+                        let stays = this.moving_draft.take().is_some_and(|id| {
+                            this.open.as_ref().is_some_and(|open| open.thread.id == id)
+                        });
+                        let own_agent = (this.agents.iter())
+                            .position(|agent| agent.provider_scope() == shown_pick.agent_id);
+                        if this.carried_pick.take().is_some()
+                            && stays
+                            && let Some(ix) = own_agent
+                        {
+                            this.agent_ix = ix;
+                            this.selected_model = shown_pick.model;
+                            this.selected_options = shown_pick.options;
+                        }
+                        this.carried_mode = None;
+                        this.show_chat_modes();
                         this.fail(context, error)
                     }
                 }
@@ -167,6 +191,8 @@ impl Workspace {
             .into_iter()
             .find(|thread| {
                 thread.status == ThreadStatus::Idle
+                    // A message on its way is not stored yet.
+                    && !self.preparing.contains(&thread.id)
                     && self
                         .engine
                         .store()
@@ -268,9 +294,19 @@ impl Workspace {
     }
 
     pub(super) fn fork(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.fork_at(None, window, cx);
+    }
+
+    /// Forks the open thread, up to `from_item` or whole.
+    pub(super) fn fork_at(
+        &mut self,
+        from_item: Option<&ItemId>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(open) = &self.open else { return };
         let title = format!("{} (fork)", open.thread.title);
-        match self.engine.fork_thread(&open.thread.id, None, &title) {
+        match self.engine.fork_thread(&open.thread.id, from_item, &title) {
             Ok(thread) => {
                 self.reload_projects();
                 self.open_thread(&thread.id, window, cx);
@@ -648,6 +684,7 @@ impl Workspace {
         self.drop_side_chats(|thread_id| doomed.contains(thread_id));
         self.drop_right_panels(|thread_id| doomed.contains(thread_id));
         self.drop_split(|thread_id| doomed.contains(thread_id));
+        self.forget_chats(|thread_id| doomed.contains(thread_id));
         self.collapsed_projects.remove(&project_id);
         if self.project_scope.as_ref() == Some(&project_id) {
             self.project_scope = None;
@@ -776,6 +813,12 @@ impl Workspace {
         }
         self.drop_side_chats(|gone| gone == thread_id);
         self.drop_split(|gone| gone == thread_id);
+        // An archived chat keeps what waits in it, so that Undo brings it back.
+        if matches!(self.engine.store().get_thread(thread_id), Ok(Some(_))) {
+            self.resumes.remove(thread_id);
+        } else {
+            self.forget_chats(|gone| gone == thread_id);
+        }
         self.reload_projects();
         if self
             .open

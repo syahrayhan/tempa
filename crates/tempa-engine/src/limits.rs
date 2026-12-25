@@ -135,6 +135,29 @@ fn reset_time(lower: &str, now: TimestampMs) -> Option<TimestampMs> {
     None
 }
 
+/// Waits before each new try when the provider gave no reset time, as T3 Code
+/// does: after the last one it is left to the user.
+const RETRY_MINUTES: [i64; 3] = [2, 5, 15];
+
+/// Margin after a stated reset time, for clocks that disagree a little.
+const RESET_MARGIN_MS: i64 = 60_000;
+
+/// When to try again: just after `resets_at` when it is still ahead,
+/// otherwise the wait number `retry` (from 0). `None` once the waits are
+/// used up.
+pub fn resume_at(
+    resets_at: Option<TimestampMs>,
+    now: TimestampMs,
+    retry: usize,
+) -> Option<TimestampMs> {
+    match resets_at.filter(|at| *at > now) {
+        Some(at) => Some(at + RESET_MARGIN_MS),
+        None => RETRY_MINUTES
+            .get(retry)
+            .map(|minutes| now + minutes * 60_000),
+    }
+}
+
 impl Engine {
     /// The limit `thread_id`'s latest turn stopped on, if it stopped on one:
     /// an error from the agent, or a short closing message that reads as a
@@ -169,6 +192,15 @@ mod tests {
     use super::*;
 
     const NOW: TimestampMs = 1_700_000_000_000;
+
+    #[test]
+    fn a_resume_waits_for_the_reset_or_tries_after_2_5_and_15_minutes() {
+        assert_eq!(resume_at(Some(NOW + 600_000), NOW, 0), Some(NOW + 660_000));
+        assert_eq!(resume_at(None, NOW, 0), Some(NOW + 120_000));
+        assert_eq!(resume_at(Some(NOW - 5), NOW, 1), Some(NOW + 300_000));
+        assert_eq!(resume_at(None, NOW, 2), Some(NOW + 900_000));
+        assert_eq!(resume_at(None, NOW, 3), None);
+    }
 
     #[test]
     fn errors_that_mean_wait_are_limits() {
