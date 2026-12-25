@@ -5,6 +5,7 @@ use super::*;
 use std::cell::{Cell, RefCell};
 
 use gpui_kit::component::text::TextViewState;
+use perihelion_engine::ToolCallVisibility;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Row {
@@ -53,6 +54,8 @@ pub(super) struct Rows {
     pub entries: Vec<Row>,
     pub markers: Vec<usize>,
     pub bookmarked: Vec<usize>,
+    /// Items "Tool calls in chat" leaves out, decided when the rows are built.
+    hidden: Vec<bool>,
 }
 
 /// What a finished turn keeps in sight besides its last reply.
@@ -64,11 +67,22 @@ fn stays_out_of_fold(item: &Item) -> bool {
 }
 
 impl Rows {
-    fn new(items: &[Item], running: bool, expanded: &HashSet<ItemId>) -> Self {
+    fn new(
+        items: &[Item],
+        running: bool,
+        expanded: &HashSet<ItemId>,
+        shown: ToolCallVisibility,
+        revealed: Option<&ItemId>,
+    ) -> Self {
+        let mut hidden = perihelion_engine::hidden_items(items, shown, running);
+        if let Some(at) = revealed.and_then(|id| items.iter().position(|item| item.id == *id)) {
+            hidden[at] = false;
+        }
         let mut rows = Self {
             entries: Vec::new(),
             markers: markers::marker_positions(items),
             bookmarked: Vec::new(),
+            hidden,
         };
         let prompts: Vec<usize> = (0..items.len())
             .filter(|&i| items[i].kind == ItemKind::UserMessage)
@@ -112,9 +126,10 @@ impl Rows {
                 .map(|ix| start + ix)
                 .filter(|&reply| {
                     !open
-                        && items[start..reply]
-                            .iter()
-                            .any(|item| !stays_out_of_fold(item))
+                        // Zen keeps only answers, so there is no work to open.
+                        && shown != ToolCallVisibility::Zen
+                        && (start..reply)
+                            .any(|i| rows.shows(i) && !stays_out_of_fold(&items[i]))
                 });
             let Some(reply) = reply else {
                 rows.push_steps(items, start..end, running, expanded);
@@ -148,31 +163,36 @@ impl Rows {
         running: bool,
         expanded: &HashSet<ItemId>,
     ) {
-        let mut cursor = range.start;
-        for run in trace_runs(&items[range.clone()], TRACE_RUN_MIN) {
-            let run = range.start + run.start..range.start + run.end;
-            self.entries.extend((cursor..run.start).map(Row::Item));
-            let live = (running && run.end == items.len())
-                || items[run.clone()]
+        let shown: Vec<usize> = range.filter(|&i| self.shows(i)).collect();
+        let mut cursor = 0;
+        for run in trace_runs(shown.iter().map(|&i| &items[i]), TRACE_RUN_MIN) {
+            self.entries
+                .extend(shown[cursor..run.start].iter().copied().map(Row::Item));
+            let steps = &shown[run.clone()];
+            let (start, end) = (steps[0], steps[steps.len() - 1] + 1);
+            let live = (running && (end..items.len()).all(|i| !self.shows(i)))
+                || steps
                     .iter()
-                    .any(|item| item.status == ItemStatus::InProgress);
+                    .any(|&i| items[i].status == ItemStatus::InProgress);
             if live {
-                self.entries.extend(run.clone().map(Row::Item));
+                self.entries.extend(steps.iter().copied().map(Row::Item));
             } else {
-                let folded = !expanded.contains(&items[run.start].id);
-                self.entries.push(Row::Header {
-                    start: run.start,
-                    end: run.end,
-                    folded,
-                });
+                let folded = !expanded.contains(&items[start].id);
+                self.entries.push(Row::Header { start, end, folded });
                 if !folded {
                     self.entries
-                        .extend((run.start + 1..run.end).map(Row::Indented));
+                        .extend(steps[1..].iter().copied().map(Row::Indented));
                 }
             }
             cursor = run.end;
         }
-        self.entries.extend((cursor..range.end).map(Row::Item));
+        self.entries
+            .extend(shown[cursor..].iter().copied().map(Row::Item));
+    }
+
+    /// Whether the chat draws `item`, in a row or behind a fold.
+    pub fn shows(&self, item: usize) -> bool {
+        !self.hidden.get(item).copied().unwrap_or(false)
     }
 
     /// The row that draws `item`, or the fold that hides it.
@@ -210,7 +230,13 @@ impl OpenThread {
         if shown.folded_under(item).is_some() {
             return;
         }
-        let next = Rows::new(&self.items, self.running.is_some(), &self.expanded_runs);
+        let next = Rows::new(
+            &self.items,
+            self.running.is_some(),
+            &self.expanded_runs,
+            self.transcript.visibility.get(),
+            self.transcript.revealed.borrow().as_ref(),
+        );
         if let Some(reply) = next.folded_under(item) {
             self.expanded_runs.insert(self.items[reply].id.clone());
         }
@@ -222,6 +248,9 @@ type PendingMarkdown = Rc<RefCell<HashMap<usize, WeakEntity<TextViewState>>>>;
 #[derive(Default)]
 pub(super) struct Index {
     rows: RefCell<Option<Rc<Rows>>>,
+    visibility: Cell<ToolCallVisibility>,
+    /// A message shown though the mode leaves it out: the reader jumped to it.
+    revealed: RefCell<Option<ItemId>>,
     dirty_from: Cell<Option<usize>>,
     /// Independent of GPUI layout; a new search always indexes the whole history.
     find_dirty_from: Cell<Option<usize>>,
@@ -234,6 +263,30 @@ pub(super) struct Index {
 }
 
 impl Index {
+    pub fn new(visibility: ToolCallVisibility) -> Self {
+        Self {
+            visibility: Cell::new(visibility),
+            ..Self::default()
+        }
+    }
+
+    /// Rebuilds the rows when another set of items is to be shown.
+    pub fn show(&self, visibility: ToolCallVisibility) {
+        if self.visibility.replace(visibility) != visibility {
+            self.revealed.take();
+            self.dirty_from.set(Some(0));
+        }
+    }
+
+    /// Shows `item` whatever the mode, until another is revealed or the mode
+    /// changes.
+    pub fn reveal(&self, item: &ItemId) {
+        if self.revealed.borrow().as_ref() != Some(item) {
+            *self.revealed.borrow_mut() = Some(item.clone());
+            self.dirty_from.set(Some(0));
+        }
+    }
+
     pub fn retain_wheel_markdown(&self, row: usize, item: &ItemId) -> bool {
         let Some(text) = self
             .pending_markdown
@@ -302,7 +355,13 @@ impl Index {
             }
             ready
         });
-        let mut new = Rows::new(&open.items, open.running.is_some(), &open.expanded_runs);
+        let mut new = Rows::new(
+            &open.items,
+            open.running.is_some(),
+            &open.expanded_runs,
+            self.visibility.get(),
+            self.revealed.borrow().as_ref(),
+        );
         new.bookmarked = new
             .markers
             .iter()
@@ -321,7 +380,31 @@ impl Index {
                 .take_while(|(x, y)| x == y)
                 .count();
             if prefix + suffix != a.len() || prefix + suffix != b.len() {
+                // The list jumps to the start of what is replaced. A reader
+                // inside it stays at the item they were reading, or at the
+                // next one when that is now hidden.
+                let top = state.logical_scroll_top();
+                let held = (!state.is_following_tail()
+                    && (prefix..a.len() - suffix).contains(&top.item_ix))
+                .then(|| a[top.item_ix]);
                 state.splice(prefix..a.len() - suffix, b.len() - prefix - suffix);
+                if let Some(row) = held {
+                    let item = row.item();
+                    let at = b
+                        .iter()
+                        .position(|r| *r == row)
+                        .or_else(|| b.iter().position(|r| r.covers(item)))
+                        .or_else(|| b.iter().position(|r| r.item() >= item))
+                        .unwrap_or(b.len());
+                    let same = b.get(at).is_some_and(|r| {
+                        r.item() == item
+                            && std::mem::discriminant(r) == std::mem::discriminant(&row)
+                    });
+                    state.scroll_to(gpui_kit::ListOffset {
+                        item_ix: at,
+                        offset_in_item: if same { top.offset_in_item } else { px(0.) },
+                    });
+                }
             }
             if !b.is_empty() {
                 // Text may have grown without changing the row shape. Keep its
@@ -373,7 +456,13 @@ mod tests {
             page,
             reply,
         ];
-        let rows = Rows::new(&items, false, &HashSet::new());
+        let rows = Rows::new(
+            &items,
+            false,
+            &HashSet::new(),
+            ToolCallVisibility::ShowAll,
+            None,
+        );
         assert_eq!(
             rows.entries,
             [
@@ -909,7 +998,13 @@ mod tests {
         let mut items = vec![item(ItemKind::UserMessage)];
         items.extend((0..10_000).map(|_| item(ItemKind::ToolCall)));
         items.push(item(ItemKind::UserMessage));
-        let rows = Rows::new(&items, false, &HashSet::new());
+        let rows = Rows::new(
+            &items,
+            false,
+            &HashSet::new(),
+            ToolCallVisibility::ShowAll,
+            None,
+        );
         assert_eq!(rows.entries.len(), 3);
         assert_eq!(rows.markers, [0, 10_001]);
         assert_eq!(rows.row_for(9_999), 1);
@@ -921,7 +1016,7 @@ mod tests {
     fn completed_expanded_live_and_running_tail_traces_keep_their_steps() {
         let mut items: Vec<_> = (0..3).map(|_| item(ItemKind::Reasoning)).collect();
         let expanded = HashSet::from([items[0].id.clone()]);
-        let rows = Rows::new(&items, false, &expanded);
+        let rows = Rows::new(&items, false, &expanded, ToolCallVisibility::ShowAll, None);
         assert_eq!(
             rows.entries,
             [
@@ -935,11 +1030,28 @@ mod tests {
             ]
         );
         let live = [Row::Item(0), Row::Item(1), Row::Item(2)];
-        assert_eq!(Rows::new(&items, true, &HashSet::new()).entries, live);
+        assert_eq!(
+            Rows::new(
+                &items,
+                true,
+                &HashSet::new(),
+                ToolCallVisibility::ShowAll,
+                None
+            )
+            .entries,
+            live
+        );
         items[1].status = ItemStatus::InProgress;
         items.push(item(ItemKind::AssistantMessage));
         assert_eq!(
-            &Rows::new(&items, false, &HashSet::new()).entries[..3],
+            &Rows::new(
+                &items,
+                false,
+                &HashSet::new(),
+                ToolCallVisibility::ShowAll,
+                None
+            )
+            .entries[..3],
             &live
         );
     }
@@ -967,7 +1079,13 @@ mod tests {
             Row::Item(4),
             Row::Item(5),
         ];
-        let running = Rows::new(&items, true, &HashSet::new());
+        let running = Rows::new(
+            &items,
+            true,
+            &HashSet::new(),
+            ToolCallVisibility::ShowAll,
+            None,
+        );
         assert_eq!(running.entries[..5], first);
         assert_eq!(
             running.entries[5..],
@@ -978,7 +1096,13 @@ mod tests {
         assert_eq!(running.folded_under(3), Some(4));
         assert_eq!(running.folded_under(2), None);
 
-        let opened = Rows::new(&items, false, &HashSet::from([items[4].id.clone()]));
+        let opened = Rows::new(
+            &items,
+            false,
+            &HashSet::from([items[4].id.clone()]),
+            ToolCallVisibility::ShowAll,
+            None,
+        );
         assert_eq!(opened.row_for(3), 4);
         assert_eq!(opened.folded_under(3), None);
         assert_eq!(opened.folded_under(6), Some(7));
@@ -987,13 +1111,219 @@ mod tests {
         let mut pictured = items.clone();
         pictured[7].text = "Done.".into();
         pictured.push(item(ItemKind::AssistantMessage));
-        let with_picture = Rows::new(&pictured, false, &HashSet::new());
+        let with_picture = Rows::new(
+            &pictured,
+            false,
+            &HashSet::new(),
+            ToolCallVisibility::ShowAll,
+            None,
+        );
         assert_eq!(with_picture.folded_under(6), Some(7));
         assert_eq!(with_picture.folded_under(8), None);
 
         // After a stop the reader sees how far the turn got.
         items.push(item(ItemKind::RunInterruptResult));
-        let stopped = Rows::new(&items, false, &HashSet::new());
+        let stopped = Rows::new(
+            &items,
+            false,
+            &HashSet::new(),
+            ToolCallVisibility::ShowAll,
+            None,
+        );
         assert_eq!(stopped.folded_under(6), None);
+    }
+
+    #[gpui_kit::test]
+    fn hidden_calls_keep_the_reader_in_place_and_find_brings_them_back(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        use gpui_kit::test::TestWindowExt as _;
+        let dirs = [tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap()];
+        let engine = Engine::in_memory(dirs[0].path()).unwrap();
+        let project = engine.add_project(dirs[1].path()).unwrap();
+        let thread = engine
+            .create_thread(&project.id, "Busy", Isolation::ProjectRoot)
+            .unwrap();
+        cache_agents_for_test(&engine);
+        for turn in 0..20 {
+            for (at, (kind, text)) in [
+                (ItemKind::UserMessage, "Do it"),
+                (ItemKind::AssistantMessage, "Looking."),
+                (ItemKind::CommandExecution, "ls"),
+                (ItemKind::AssistantMessage, "Done."),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                let mut entry = item(kind);
+                entry.thread_id = thread.id.clone();
+                entry.created_at = (turn * 4 + at) as i64;
+                entry.text = text.to_owned();
+                engine.store().insert_item(&entry).unwrap();
+            }
+        }
+        cx.update(gpui_kit::init);
+        let mut workspace = None;
+        let handle = cx.open_window(gpui_kit::size(px(1100.), px(640.)), |window, cx| {
+            let entity = cx.new(|cx| Workspace::new(engine, dirs[0].path().into(), window, cx));
+            workspace = Some(entity.clone());
+            gpui_kit::base::Root::new(entity, window, cx)
+        });
+        let workspace = workspace.unwrap();
+        cx.run_until_parked();
+        cx.update_window(handle.into(), |_, window, app| {
+            window.render_frame(app);
+            let rows = |app: &App| {
+                let ws = workspace.read(app);
+                let open = ws.open.as_ref().unwrap();
+                open.transcript.sync(open, &ws.transcript_scroll)
+            };
+            // The reader is at the prompt of the sixth turn.
+            let list = workspace.read(app).transcript_scroll.clone();
+            list.set_follow_mode(gpui_kit::FollowMode::Normal);
+            let top = rows(app).row_for(20);
+            list.scroll_to(gpui_kit::ListOffset {
+                item_ix: top,
+                offset_in_item: px(0.),
+            });
+            window.render_frame(app);
+            let shown = |app: &App| {
+                let rows = rows(app);
+                rows.entries[list.logical_scroll_top().item_ix].item()
+            };
+            assert_eq!(shown(app), 20);
+            let all = rows(app).entries.len();
+
+            workspace.update(app, |ws, cx| {
+                ws.settings.tool_calls = ToolCallVisibility::Zen;
+                cx.notify();
+            });
+            window.render_frame(app);
+            // Prompt and answer only: no fold, no command, no words on the way.
+            assert_eq!(rows(app).entries.len(), 40);
+            assert_eq!(shown(app), 20);
+
+            workspace.update(app, |ws, cx| ws.open_thread_find(window, cx));
+            window.render_frame(app);
+            assert_eq!(rows(app).entries.len(), all);
+            assert_eq!(shown(app), 20);
+            workspace.update(app, |ws, cx| ws.close_thread_find(window, cx));
+            window.render_frame(app);
+            assert_eq!(rows(app).entries.len(), 40);
+            assert_eq!(shown(app), 20);
+
+            // A jump to a message the mode leaves out shows it.
+            let source = {
+                let open = workspace.read(app).open.as_ref().unwrap();
+                perihelion_core::ReplyContext::from_source(&open.items[21]).unwrap()
+            };
+            assert!(!rows(app).shows(21));
+            workspace.update(app, |ws, cx| {
+                let target = crate::workspace::scroll::Destination::Message {
+                    thread: thread.id.clone(),
+                    source,
+                };
+                ws.smooth_scroll_to(target, window, cx);
+            });
+            window.render_frame(app);
+            assert!(rows(app).shows(21));
+            assert_eq!(rows(app).entries[rows(app).row_for(21)].item(), 21);
+
+            // A hidden call that is running leaves "Thinking" in its place.
+            list.set_follow_mode(gpui_kit::FollowMode::Tail);
+            for (mode, thinking) in [
+                (ToolCallVisibility::HideSuccessful, false),
+                (ToolCallVisibility::HideAll, true),
+            ] {
+                workspace.update(app, |ws, cx| {
+                    ws.settings.tool_calls = mode;
+                    let open = ws.open.as_mut().unwrap();
+                    open.running = Some("agent".into());
+                    let mut call = item(ItemKind::CommandExecution);
+                    call.status = ItemStatus::InProgress;
+                    open.items.push(call);
+                    open.transcript.changed(open.items.len() - 1);
+                    cx.notify();
+                });
+                window.render_frame(app);
+                assert_eq!(
+                    window.try_find("transcript-pending-status").is_some(),
+                    thinking,
+                    "{mode:?}"
+                );
+            }
+        })
+        .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn a_chat_can_open_at_the_last_prompt_instead_of_its_end(cx: &mut gpui_kit::TestAppContext) {
+        use gpui_kit::test::TestWindowExt as _;
+        let dirs = [tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap()];
+        let engine = Engine::in_memory(dirs[0].path()).unwrap();
+        let project = engine.add_project(dirs[1].path()).unwrap();
+        cache_agents_for_test(&engine);
+        engine
+            .update_settings(|settings| settings.open_threads_at_last_message = true)
+            .unwrap();
+        // A long reply under the last prompt, in a chat never laid out before.
+        let chats: Vec<ThreadId> = ["One", "Two"]
+            .iter()
+            .map(|title| {
+                let thread = engine
+                    .create_thread(&project.id, title, Isolation::ProjectRoot)
+                    .unwrap();
+                for at in 0..60 {
+                    let mut entry = item(if at % 2 == 0 {
+                        ItemKind::UserMessage
+                    } else {
+                        ItemKind::AssistantMessage
+                    });
+                    entry.thread_id = thread.id.clone();
+                    entry.created_at = at;
+                    entry.text = if at == 59 {
+                        "A long line of the answer.\n\n".repeat(80)
+                    } else {
+                        format!("Message {at}")
+                    };
+                    engine.store().insert_item(&entry).unwrap();
+                }
+                thread.id
+            })
+            .collect();
+        cx.update(gpui_kit::init);
+        let mut workspace = None;
+        let handle = cx.open_window(gpui_kit::size(px(1100.), px(640.)), |window, cx| {
+            let entity = cx.new(|cx| Workspace::new(engine, dirs[0].path().into(), window, cx));
+            workspace = Some(entity.clone());
+            gpui_kit::base::Root::new(entity, window, cx)
+        });
+        let workspace = workspace.unwrap();
+        cx.run_until_parked();
+        cx.update_window(handle.into(), |_, window, app| {
+            for chat in &chats {
+                workspace.update(app, |ws, cx| ws.open_thread(chat, window, cx));
+                window.render_frame(app);
+                let ws = workspace.read(app);
+                let open = ws.open.as_ref().unwrap();
+                let rows = open.transcript.sync(open, &ws.transcript_scroll);
+                let top = ws.transcript_scroll.logical_scroll_top();
+                assert_eq!(rows.entries[top.item_ix].item(), 58);
+                assert!(!ws.transcript_scroll.is_following_tail());
+            }
+            // Where the reader left a chat still wins.
+            let list = workspace.read(app).transcript_scroll.clone();
+            list.scroll_to(gpui_kit::ListOffset {
+                item_ix: 4,
+                offset_in_item: px(0.),
+            });
+            window.render_frame(app);
+            for chat in [&chats[0], &chats[1]] {
+                workspace.update(app, |ws, cx| ws.open_thread(chat, window, cx));
+                window.render_frame(app);
+            }
+            assert_eq!(list.logical_scroll_top().item_ix, 4);
+        })
+        .unwrap();
     }
 }

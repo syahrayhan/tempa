@@ -3,9 +3,11 @@
 use std::path::Path;
 
 use perihelion_core::{ItemId, ItemKind, RunStatus, Thread, ThreadId, ThreadStatus, now_ms};
+use perihelion_git::Checkpoint;
 
 use crate::engine::Engine;
 use crate::error::{Error, Result};
+use crate::repos::is_own_worktree;
 
 /// The result of [`Engine::rewind_thread`].
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -16,8 +18,8 @@ pub struct Rewind {
     pub runs_removed: usize,
     /// Whether the work tree went back to how it was before the message.
     pub files_restored: bool,
-    /// Repositories of a multi-repo chat that had no snapshot to go back to,
-    /// so they keep their changes.
+    /// Repositories of a multi-repo chat that had no snapshot to go back to, or
+    /// that the chat has no worktree of, so they keep their changes.
     pub left_alone: Vec<String>,
     /// Repositories whose restore failed, with why: they may be partly back.
     pub failed: Vec<(String, String)>,
@@ -53,16 +55,24 @@ fn checkpoint(dir: &Path, thread_id: &ThreadId, ordinal: u32) -> Option<String> 
     None
 }
 
-/// Puts `dir` back to its snapshot `label`; `false` when it has none. A
-/// snapshot that names no folder counts only with `unmoved`.
-fn restore(dir: &Path, label: &str, unmoved: bool) -> Result<bool> {
-    let found = perihelion_git::list_checkpoints(dir)
+/// The newest snapshot `label` taken in `dir`. One that names no folder counts
+/// only with `unmoved`.
+pub(crate) fn find_checkpoint(
+    dir: &Path,
+    label: &str,
+    unmoved: bool,
+) -> Result<Option<Checkpoint>> {
+    Ok(perihelion_git::list_checkpoints(dir)
         .map_err(|error| Error::Invalid(format!("could not read checkpoints: {error}")))?
         .into_iter()
         // One taken in another folder would overwrite this one with it.
         .filter(|c| c.label == label && c.taken_in(dir).unwrap_or(unmoved))
-        .max_by_key(|c| c.created_at_ms);
-    let Some(found) = found else {
+        .max_by_key(|c| c.created_at_ms))
+}
+
+/// Puts `dir` back to its snapshot `label`; `false` when it has none.
+fn restore(dir: &Path, label: &str, unmoved: bool) -> Result<bool> {
+    let Some(found) = find_checkpoint(dir, label, unmoved)? else {
         return Ok(false);
     };
     perihelion_git::restore_checkpoint(dir, &found.id).map_err(|error| {
@@ -120,15 +130,13 @@ impl Engine {
     /// turn starts a fresh one and hands over what is left.
     ///
     /// With `restore_files` the work tree also goes back to the checkpoint
-    /// taken before that message, and so does every other repository of the
-    /// chat that has one; [`Rewind::left_alone`] names those without and
-    /// [`Rewind::failed`] those where it went wrong. When
-    /// there is no such checkpoint at all (not a repository, an older or
-    /// pruned one, or one of another folder) the chat is rewound anyway and
-    /// [`Rewind::files_restored`] says so.
+    /// taken before that message, and so does every other repository the chat
+    /// has a worktree of its own in; [`Rewind::left_alone`] names those that
+    /// stay as they are and [`Rewind::failed`] those where it went wrong.
     ///
     /// Fails when the thread is busy or the item is not one of its user
-    /// messages.
+    /// messages, and with `restore_files` when
+    /// [`Engine::file_rewind_blocker`] names a reason. Nothing changes then.
     pub fn rewind_thread(
         &self,
         thread_id: &ThreadId,
@@ -163,20 +171,20 @@ impl Engine {
         let mut left_alone = Vec::new();
         let mut failed = Vec::new();
         if restore_files {
-            let label = run_checkpoint_label(&thread.id, ordinal);
-            let repos = self.thread_repos(&thread)?;
-            if self.is_repo(&thread) {
-                let workdir = self.workdir(&thread)?;
-                let unmoved = store
-                    .get_setting(&crate::workspace_folder::moved_key(&thread.id))?
-                    .is_none();
-                files_restored = restore(&workdir, &label, unmoved)?;
-                if !files_restored && !repos.is_empty() {
-                    left_alone.push(self.project_of(&thread.project_id)?.name);
-                }
+            // Asked again: the folder may have changed since the dialog opened.
+            if let Some(why) = self.file_rewind_blocker(thread_id, item_id)? {
+                return Err(Error::Invalid(why.to_owned()));
             }
+            let label = run_checkpoint_label(&thread.id, ordinal);
+            let unmoved = self.keeps_its_folder(&thread)?;
+            files_restored = restore(&self.workdir(&thread)?, &label, unmoved)?;
             // One that fails is named with why; the rest go on.
-            for repo in repos {
+            for repo in self.thread_repos(&thread)? {
+                // A checkout that is not the chat's own holds the user's work.
+                if !is_own_worktree(&thread, &repo) {
+                    left_alone.push(repo.name);
+                    continue;
+                }
                 let done = self
                     .use_folder(&repo.path)
                     .and_then(|_use| restore(&repo.path, &label, false));

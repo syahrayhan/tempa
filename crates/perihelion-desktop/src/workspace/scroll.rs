@@ -307,9 +307,18 @@ impl Workspace {
     fn unfold_destination(&mut self, target: &Destination) {
         let Some(open) = &mut self.open else { return };
         let rows = open.transcript.sync(open, &self.transcript_scroll);
-        if let Some(item) = target.item(open, &rows)
-            && let Some(reply) = rows.folded_under(item)
-        {
+        let Some(item) = target.item(open, &rows) else {
+            return;
+        };
+        // "Tool calls in chat" may leave the message out: it shows for the
+        // reader who jumps to it, as in T3 Code.
+        let rows = if rows.shows(item) {
+            rows
+        } else {
+            open.transcript.reveal(&open.items[item].id);
+            open.transcript.sync(open, &self.transcript_scroll)
+        };
+        if let Some(reply) = rows.folded_under(item) {
             open.expanded_runs.insert(open.items[reply].id.clone());
             open.transcript.changed(item);
         }

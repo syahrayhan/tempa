@@ -14,70 +14,6 @@ struct Rewinding {
 }
 
 impl Workspace {
-    /// Whether rewinding to the user message `item_id` would also take out
-    /// later turns, which is worth a confirmation.
-    pub(super) fn rewind_drops_later_turns(open: &OpenThread, item_id: &ItemId) -> bool {
-        let Some(ordinal) = open
-            .items
-            .iter()
-            .find(|item| item.id == *item_id)
-            .map(|item| item.run_ordinal)
-        else {
-            return false;
-        };
-        open.items.iter().any(|item| item.run_ordinal > ordinal)
-    }
-
-    /// Asks before a rewind that loses later turns or touches files, then
-    /// rewinds.
-    pub(super) fn ask_rewind(
-        owner: &WeakEntity<Self>,
-        item_id: ItemId,
-        restore_files: bool,
-        drops_later: bool,
-        window: &mut Window,
-        cx: &mut App,
-    ) {
-        if !restore_files && !drops_later {
-            let _ = owner.update(cx, |this, cx| this.rewind_to(&item_id, false, window, cx));
-            return;
-        }
-        let repositories: Vec<SharedString> = owner
-            .upgrade()
-            .map(|this| this.read(cx).review_repositories())
-            .unwrap_or_default()
-            .into_iter()
-            .map(|(name, _)| name)
-            .collect();
-        let warning = SharedString::from(restore_warning(&repositories));
-        let owner = owner.clone();
-        crate::motion::alert(window, cx, move |alert, _, _| {
-            let owner = owner.clone();
-            let item_id = item_id.clone();
-            let alert = if restore_files {
-                alert
-                    .title("Rewind chat and files?")
-                    .description(warning.clone())
-                    .ok_text("Rewind both")
-                    .ok_variant(ButtonVariant::Danger)
-            } else {
-                alert
-                    .title("Edit from here?")
-                    .description(
-                        "This message and everything after it leave the thread, and the \
-                         message goes back in the box to edit. Files stay as they are.",
-                    )
-                    .ok_text("Edit from here")
-            };
-            alert.confirm().on_ok(move |_, window, cx| {
-                let _ = owner.update(cx, |this, cx| {
-                    this.rewind_to(&item_id, restore_files, window, cx)
-                });
-                true
-            })
-        });
-    }
-
     /// Rewinds the open thread to just before `item_id` and puts that message
     /// back in the composer.
     pub(super) fn rewind_to(
@@ -261,24 +197,6 @@ impl Workspace {
     }
 }
 
-/// What the dialog says is overwritten: the chat's folder, or in a multi-repo
-/// chat each repository by name.
-fn restore_warning(repositories: &[SharedString]) -> String {
-    if repositories.is_empty() {
-        return "This message and everything after it leave the thread, and the working tree \
-                goes back to how it was before the message. Files changed since then are \
-                overwritten or deleted."
-            .to_owned();
-    }
-    format!(
-        "This message and everything after it leave the thread, and the files of {} go back \
-         to how they were before the message, where there is a snapshot from then. Files \
-         changed since are overwritten or deleted, also changes made by you or another chat \
-         in a checkout they share.",
-        repositories.join(", ")
-    )
-}
-
 /// What a finished rewind tells the user.
 pub(super) fn rewind_notice(rewind: &perihelion_engine::Rewind, restore_files: bool) -> String {
     let turns = match rewind.runs_removed {
@@ -302,7 +220,8 @@ pub(super) fn rewind_notice(rewind: &perihelion_engine::Rewind, restore_files: b
         };
         done.push_str(&format!(
             " Some repositories were not rewound: {} had no snapshot from before these \
-             turns, so {keeps} the changes. Check the uncommitted changes there.",
+             turns or no worktree of this chat, so {keeps} the changes. Check the \
+             uncommitted changes there.",
             rewind.left_alone.join(", ")
         ));
     }
@@ -332,18 +251,21 @@ mod tests {
             std::fs::create_dir_all(&dir).unwrap();
             perihelion_git::init_repository(&dir).unwrap();
             std::fs::write(dir.join("a.txt"), "before").unwrap();
-            dir.canonicalize().unwrap()
+            perihelion_git::commit_all(&dir, "init").unwrap();
+            dir
         });
         let engine = Engine::in_memory(data.path()).unwrap();
         let project = engine.add_project(&app_dir).unwrap();
         engine.link_repo(&project.id, &api_dir).unwrap();
         let new = |title: &str| {
             engine
-                .create_thread(&project.id, title, Isolation::ProjectRoot)
+                .create_thread(&project.id, title, Isolation::Worktree)
                 .unwrap()
-                .id
         };
-        let (left, shown) = (new("Left"), new("Shown"));
+        let (left, shown) = (new("Left"), new("Shown").id);
+        let app_dir = PathBuf::from(left.worktree_path.clone().unwrap());
+        let api_dir = engine.thread_repos(&left).unwrap().remove(0).path;
+        let left = left.id;
         let choice = engine.workspace_agents().remove(0);
         engine.begin_turn(&left, &choice, "first", false).unwrap();
         let store = engine.store();
@@ -404,13 +326,6 @@ mod tests {
             });
         })
         .unwrap();
-    }
-
-    #[test]
-    fn the_dialog_names_every_repository_it_overwrites() {
-        assert!(restore_warning(&[]).contains("the working tree"));
-        let told = restore_warning(&["app".into(), "api".into()]);
-        assert!(told.contains("the files of app, api go back"), "{told}");
     }
 
     #[test]

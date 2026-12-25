@@ -34,6 +34,7 @@
 mod accounts;
 mod agent_browser;
 mod agent_requests;
+mod announce;
 mod background;
 mod bridge;
 mod browser;
@@ -54,6 +55,7 @@ mod error;
 mod file_copy;
 mod file_link;
 pub mod file_log;
+mod file_rewind;
 mod fork;
 mod history_import;
 mod history_swipe;
@@ -126,6 +128,7 @@ mod theme_palettes;
 mod theme_vscode;
 mod threads;
 mod tool_approvals;
+mod tool_calls;
 mod tour;
 mod trackers;
 mod turn;
@@ -180,6 +183,7 @@ pub use accounts::{
     is_managed_provider, supported_named_provider, supports_accounts,
 };
 pub use agent_requests::{AgentRequest, ChatProgress};
+pub use announce::{Activity, Announcer, Heard, ScreenReaderAnnouncements, TurnStatus};
 pub use background::{Background, HostPower, host_power};
 pub use browser::{
     BROWSER_ZOOM_LEVELS, BrowserViewport, RESPONSIVE_VIEWPORT, VIEWPORT_MIN_SIDE, VIEWPORT_PRESETS,
@@ -329,6 +333,7 @@ pub use theme_palettes::{
 };
 pub use threads::{Isolation, ThreadReadChunk, ThreadView};
 pub use tool_approvals::{ApprovedTracker, McpRequest, ToolApproval};
+pub use tool_calls::{ToolCallVisibility, hidden_items};
 pub use tour::tour_prompt;
 pub use turn::{TurnPlan, UserMessageContext};
 pub use watch::{WATCH_FAILURE_LIMIT, WATCH_WAKE_LIMIT, WatchWake};

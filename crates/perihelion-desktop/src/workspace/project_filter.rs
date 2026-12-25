@@ -128,6 +128,7 @@ impl Workspace {
             self.fail("Couldn't remember the project filter", error);
         }
         self.areas.list_scroll.set_offset(Point::default());
+        self.refresh_sidebar_search();
         cx.notify();
     }
 

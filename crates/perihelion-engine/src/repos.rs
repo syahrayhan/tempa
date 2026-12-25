@@ -403,6 +403,13 @@ pub(crate) fn linked_worktree_dir(main: &Path, name: &str) -> PathBuf {
     main.with_file_name(format!("{leaf}+{name}"))
 }
 
+/// Whether `repo` is the worktree made for `thread`, not a checkout it shares
+/// with the user and other chats.
+pub(crate) fn is_own_worktree(thread: &Thread, repo: &ThreadRepo) -> bool {
+    let main = thread.worktree_path.as_deref().map(Path::new);
+    main.is_some_and(|main| repo.path == linked_worktree_dir(main, &repo.name))
+}
+
 /// `base`, or `base-2`, `base-3`... when the project or another linked
 /// repository already has that name.
 pub(crate) fn unique_name(base: &str, project: &str, repos: &[LinkedRepo]) -> String {
