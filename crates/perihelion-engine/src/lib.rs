@@ -194,8 +194,8 @@ pub use announce::{Activity, Announcer, Heard, ScreenReaderAnnouncements, TurnSt
 pub use background::{Background, HostPower, host_power};
 pub use browser::{
     BROWSER_ZOOM_LEVELS, BrowserViewport, RESPONSIVE_VIEWPORT, VIEWPORT_MIN_SIDE, VIEWPORT_PRESETS,
-    ViewportPreset, address_or_search, fit_viewport, is_search_template, link_opens_in_app,
-    step_zoom,
+    ViewportPreset, address_or_search, drag_viewport, fit_viewport, is_search_template,
+    link_opens_in_app, resize_viewport, step_zoom,
 };
 pub use browser_import::{
     ImportEngine, ImportSource, ImportedCookie, ImportedCookies, SourceProfile,

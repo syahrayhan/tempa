@@ -271,6 +271,7 @@ pub struct BrowserView {
     applied_zoom: Option<f64>,
     /// The size pages are laid out at, and the setting it started from.
     viewport: BrowserViewport,
+    resizing: Option<viewport::Drag>,
     default_viewport: BrowserViewport,
     /// What the page has room for, measured while painting.
     area: Rc<Cell<(f32, f32)>>,
@@ -353,6 +354,7 @@ impl BrowserView {
             #[cfg(target_os = "macos")]
             applied_zoom: None,
             viewport: BrowserViewport::Fill,
+            resizing: None,
             default_viewport: BrowserViewport::Fill,
             area: Rc::default(),
             size_fields: size_fields::SizeFields::new(window, cx, Self::set_viewport),
