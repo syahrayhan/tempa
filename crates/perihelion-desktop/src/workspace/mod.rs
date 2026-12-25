@@ -72,8 +72,8 @@ pub(crate) use shortcuts::{
     ChangeTheme, ComposerMode, CopyPullRequest, CopyPullRequestNumber, CycleAppearance,
     FocusNextArea, FocusPreviousArea, JumpThread1, JumpThread2, JumpThread3, JumpThread4,
     JumpThread5, JumpThread6, JumpThread7, JumpThread8, JumpThread9, NavigateBack, NavigateForward,
-    NextThread, OpenBranchMenu, OpenUsage, OpenWorkspaceMenu, PreviousThread, ReopenClosedPanel,
-    StopTurn, UndoThreadAction,
+    NextThread, OpenBranchMenu, OpenUsage, OpenWorkspaceMenu, PreviousThread, PreviousWorktree,
+    ReopenClosedPanel, StopTurn, UndoThreadAction,
 };
 pub(crate) use turn::kept_models;
 pub(crate) use util::{age, favorite_key, local_clock, short_path};
