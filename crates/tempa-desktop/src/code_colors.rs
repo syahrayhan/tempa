@@ -830,11 +830,11 @@ mod tests {
         let (rust, all) = (SharedString::from("rust"), RUST.repeat(300));
         let begin = &all[..all.len() / 2];
         blocks.styles(rust.clone(), begin.to_owned().into(), &Plain);
-        let mut done = blocks.next().ok().expect("too much for the UI thread");
+        let mut done = blocks.next().expect("too much for the UI thread");
         blocks.styles(rust.clone(), all.clone().into(), &Plain);
         done.code = block_on(done.code.finish());
         assert!(blocks.keep(done));
-        let next = blocks.next().ok().expect("the rest is still to do");
+        let next = blocks.next().expect("the rest is still to do");
         assert!(next.code.stale.unwrap().0 + 1 >= begin.lines().count());
         assert_eq!(
             named(&block_on(next.code.finish())),
