@@ -1560,6 +1560,11 @@ impl Render for TerminalView {
                 this.scroll_history(isize::MIN, cx);
             }))
             .on_action(cx.listener(Self::paste))
+            .on_action(
+                cx.listener(|this, _: &crate::workspace::PasteInline, window, cx| {
+                    this.paste(&PasteClipboard, window, cx)
+                }),
+            )
             .size_full()
             .p(px(GRID_INSET))
             .overflow_hidden()

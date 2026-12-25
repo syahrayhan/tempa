@@ -142,6 +142,7 @@ pub fn init_with_settings(settings: &AppSettings, cx: &mut App) {
     clone_jobs::init(cx);
     usage_page::init(cx);
     crate::review_view::init(cx);
+    app_menu::init(cx);
     cx.bind_keys([KeyBinding::new(
         crate::keybindings::quit_key(),
         QuitApp,
@@ -781,6 +782,7 @@ mod linked;
 mod markers;
 mod mentions;
 pub(crate) use mentions::rank_paths_by_words;
+mod app_menu;
 mod merged;
 mod missing_folder;
 mod move_project;
@@ -792,6 +794,9 @@ pub(crate) mod open_in;
 mod panels;
 mod plan;
 mod proactive;
+pub(crate) use app_menu::{
+    About, BringAllToFront, CheckForUpdates, Hide, HideOthers, ShowAll, ToggleFullScreen,
+};
 mod processes;
 mod project_actions;
 mod project_defaults;

@@ -4,12 +4,13 @@ use std::collections::BTreeMap;
 use gpui_kit::component::input as edit;
 use gpui_kit::{
     Action, App, KeyBinding, KeyBindingContextPredicate, Keystroke, Menu, MenuItem, OsAction,
-    Unbind,
+    SystemMenuType, Unbind,
 };
 
 use crate::browser_view::keys::{FindInPage, FocusAddress, ReloadPage, ResetZoom, ZoomIn, ZoomOut};
 use crate::terminal_view::{NextTerminal, PreviousTerminal};
 use crate::workspace::*;
+use crate::zoom::{ActualSize, ZoomInApp, ZoomOutApp};
 
 pub(crate) type Overrides = BTreeMap<String, Option<String>>;
 
@@ -1188,7 +1189,16 @@ fn bind(item: Shortcut, chord: &str, custom: bool, bindings: &mut Vec<KeyBinding
 fn refresh_menus(cx: &App) {
     cx.set_menus(vec![
         Menu::new("Perihelion").items([
+            MenuItem::action("About Perihelion", About),
+            MenuItem::action("Check for Updates…", CheckForUpdates),
+            MenuItem::separator(),
             MenuItem::action("Settings…", OpenSettings),
+            MenuItem::separator(),
+            MenuItem::os_submenu("Services", SystemMenuType::Services),
+            MenuItem::separator(),
+            MenuItem::action("Hide Perihelion", Hide),
+            MenuItem::action("Hide Others", HideOthers),
+            MenuItem::action("Show All", ShowAll),
             MenuItem::separator(),
             MenuItem::action("Quit Perihelion", QuitApp),
         ]),
@@ -1205,6 +1215,7 @@ fn refresh_menus(cx: &App) {
             MenuItem::os_action("Cut", edit::Cut, OsAction::Cut),
             MenuItem::os_action("Copy", edit::Copy, OsAction::Copy),
             MenuItem::os_action("Paste", edit::Paste, OsAction::Paste),
+            MenuItem::action("Paste as Text", PasteInline),
             MenuItem::os_action("Select All", edit::SelectAll, OsAction::SelectAll),
         ]),
         Menu::new("View").items([
@@ -1220,12 +1231,23 @@ fn refresh_menus(cx: &App) {
             MenuItem::separator(),
             MenuItem::action("Back", NavigateBack),
             MenuItem::action("Forward", NavigateForward),
+            MenuItem::separator(),
+            MenuItem::action("Actual Size", ActualSize),
+            MenuItem::action("Zoom In", ZoomInApp),
+            MenuItem::action("Zoom Out", ZoomOutApp),
+            MenuItem::separator(),
+            MenuItem::action("Toggle Full Screen", ToggleFullScreen),
         ]),
         Menu::new("Window").items([
             MenuItem::action("Minimize", MinimizeWindow),
             MenuItem::action("Zoom", ZoomWindow),
+            MenuItem::separator(),
+            MenuItem::action("Bring All to Front", BringAllToFront),
         ]),
-        Menu::new("Help").items([MenuItem::action("Welcome Page", OpenWelcome)]),
+        Menu::new("Help").items([
+            MenuItem::action("Welcome Page", OpenWelcome),
+            MenuItem::action("Check for Updates…", CheckForUpdates),
+        ]),
     ]);
 }
 
