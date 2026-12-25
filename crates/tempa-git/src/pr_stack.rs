@@ -617,6 +617,8 @@ fn cascade(remote: &str, base: &str, layers: &[&StackLayer], merged: Option<&str
             .config("commit.gpgsign=false")
             .config("push.gpgSign=false")
             .config("rebase.updateRefs=false")
+            // A subject such as `#12 fix` stays, also when the user has comments stripped.
+            .config("commit.cleanup=verbatim")
             // The commits are rewritten by Tempa, whose identity no signing key is for.
             .config("user.name=Tempa")
             .config("user.email=tempa@localhost")
