@@ -52,6 +52,8 @@ pub(super) struct Shared {
     pub verdict: Verdict,
     /// The head commit older line comments were last looked for in, and how that went.
     pub check: Option<(String, Check)>,
+    /// Which check that is: what an earlier one found is dropped.
+    revision: u64,
     pub sending: Option<Sending>,
     inputs: HashMap<Field, (Entity<TextareaState>, Subscription)>,
     /// Threads whose reply box is open.
@@ -112,6 +114,7 @@ pub(super) fn shared(key: &str, engine: &Engine, cx: &mut App) -> Entity<Shared>
         save_error: error.map(Into::into),
         verdict: Verdict::default(),
         check: None,
+        revision: 0,
         sending: None,
         inputs: HashMap::new(),
         replying: HashSet::new(),
@@ -268,7 +271,9 @@ impl Shared {
         if self.sending == Some(Sending::Review) {
             return Err("Wait for the review to be submitted.".to_string());
         }
-        comment.id = self.drafts.comments.iter().map(|c| c.id).max().unwrap_or(0) + 1;
+        let used = self.drafts.comments.iter().map(|c| c.id).max().unwrap_or(0);
+        self.drafts.last_id = self.drafts.last_id.max(used) + 1;
+        comment.id = self.drafts.last_id;
         comment.head = head.to_string();
         self.drafts.comments.push(comment);
         // It may be older than what was looked at.
@@ -278,22 +283,38 @@ impl Shared {
         Ok(())
     }
 
-    /// Takes what was found of the older line comments in the diff of commit `head`.
+    /// Says that older line comments are being looked for in the diff of commit `head`. The
+    /// answer is taken with the number given here.
+    pub(super) fn start_check(&mut self, head: String, cx: &mut Context<Self>) -> u64 {
+        self.revision += 1;
+        self.check = Some((head, Check::Running));
+        cx.notify();
+        self.revision
+    }
+
+    /// Takes what was found of the line comments `looked_for` in the diff of commit `head`. One
+    /// that changed or went since is left as it is.
     pub(super) fn checked(
         &mut self,
         head: String,
+        revision: u64,
+        looked_for: &[DraftComment],
         moved: Result<Vec<DraftComment>, String>,
         cx: &mut Context<Self>,
     ) {
-        if self.check.as_ref() != Some(&(head.clone(), Check::Running)) {
+        if self.revision != revision || self.check.as_ref() != Some(&(head.clone(), Check::Running))
+        {
             return;
         }
         let ok = moved.is_ok();
         match moved {
             Ok(moved) => {
                 for comment in moved {
-                    if let Some(draft) =
-                        self.drafts.comments.iter_mut().find(|d| d.id == comment.id)
+                    if let Some(draft) = self
+                        .drafts
+                        .comments
+                        .iter_mut()
+                        .find(|d| d.id == comment.id && looked_for.contains(d))
                     {
                         *draft = comment;
                     }

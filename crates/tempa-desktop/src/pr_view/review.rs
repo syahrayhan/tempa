@@ -337,13 +337,11 @@ impl PrView {
         if looked || stale.is_empty() {
             return;
         }
-        shared.update(cx, |shared, cx| {
-            shared.check = Some((head.clone(), Check::Running));
-            cx.notify();
-        });
+        let revision = shared.update(cx, |shared, cx| shared.start_check(head.clone(), cx));
         let dir = self.worktree.clone();
         cx.spawn(async move |_, cx| {
             let wanted = head.clone();
+            let looked_for = stale.clone();
             let moved = cx
                 .background_spawn(async move {
                     let diff = tempa_git::pr_diff(&dir, &repository, number, None)
@@ -354,7 +352,9 @@ impl PrView {
                     Ok(tempa_git::moved_drafts(&diff.patch, &stale, &wanted))
                 })
                 .await;
-            shared.update(cx, |shared, cx| shared.checked(head, moved, cx));
+            shared.update(cx, |shared, cx| {
+                shared.checked(head, revision, &looked_for, moved, cx)
+            });
         })
         .detach();
     }

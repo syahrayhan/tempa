@@ -12,6 +12,8 @@ use crate::{Engine, Error, Result};
 #[serde(default)]
 pub struct PrDrafts {
     pub comments: Vec<DraftComment>,
+    /// The highest id a line comment has had here, so that none is used twice.
+    pub last_id: u64,
     /// A review was sent off and no answer about it has been saved.
     pub in_flight: bool,
     pub summary: String,
@@ -88,6 +90,7 @@ mod tests {
                 head: "abc".into(),
                 ..DraftComment::default()
             }],
+            last_id: 4,
             summary: "s".into(),
             ..PrDrafts::default()
         };

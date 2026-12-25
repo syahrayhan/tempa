@@ -1150,9 +1150,10 @@ fn line_comments_follow_their_lines_to_a_new_head(cx: &mut TestAppContext) {
             Some(("b".into(), drafts::Check::Failed))
         );
         shared.update(app, |shared, cx| {
-            let moved = tempa_git::moved_drafts(PATCH, &shared.drafts.comments, "b");
-            shared.check = Some(("b".into(), drafts::Check::Running));
-            shared.checked("b".into(), Ok(moved), cx);
+            let looked_for = shared.drafts.comments.clone();
+            let moved = tempa_git::moved_drafts(PATCH, &looked_for, "b");
+            let revision = shared.start_check("b".into(), cx);
+            shared.checked("b".into(), revision, &looked_for, Ok(moved), cx);
         });
         let heads: Vec<String> = shared
             .read(app)
@@ -1392,5 +1393,37 @@ fn every_box_says_when_its_text_is_not_saved(cx: &mut TestAppContext) {
     update(window, cx, |window, app| {
         window.render_frame(app);
         assert!(window.try_find("pr-save-error-line").is_some());
+    });
+}
+
+/// A check that started before its draft was discarded lands after another one was written.
+#[gpui_kit::test]
+fn a_late_check_leaves_a_newer_comment_alone(cx: &mut TestAppContext) {
+    let (view, window, _data) = open(cx);
+    update(window, cx, |_, app| {
+        deliver(&view, loaded(Load::Ready(detail(NUMBER, "a")), None), app);
+        shared_of(&view, app).update(app, |shared, cx| {
+            shared.add_comment(line_comment(1), "a", cx).unwrap();
+            let moved = DraftComment {
+                head: "b".into(),
+                ..shared.drafts.comments[0].clone()
+            };
+            let looked_for = shared.drafts.comments.clone();
+            let id = moved.id;
+            let early = shared.start_check("b".into(), cx);
+            shared.remove_comments(&[id], cx);
+            shared.add_comment(line_comment(2), "a", cx).unwrap();
+            // Never an id twice.
+            assert_ne!(shared.drafts.comments[0].id, id);
+            let late = shared.start_check("b".into(), cx);
+            let answer = Ok(vec![moved]);
+            shared.checked("b".into(), early, &looked_for, answer.clone(), cx);
+            // The early answer does not end the later check.
+            assert_eq!(shared.check, Some(("b".into(), drafts::Check::Running)));
+            shared.checked("b".into(), late, &looked_for, answer, cx);
+            assert_eq!(shared.drafts.comments.len(), 1);
+            assert_eq!(shared.drafts.comments[0].line, 2);
+            assert_eq!(shared.drafts.comments[0].head, "a");
+        });
     });
 }
