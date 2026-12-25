@@ -227,6 +227,27 @@ fn a_long_issue_keeps_its_mark_as_other_peoples_text() {
 }
 
 #[test]
+fn an_unknown_repository_is_refused_and_files_nowhere() {
+    let (chat, requests) = chat(Vec::new());
+    let file = || chat.call("create_issue", json!({"title": "x", "repository": "x/y"}));
+    // Without a remote there is no repository to name.
+    assert!(file().unwrap_err().contains("no GitHub or GitLab remote"));
+    for args in [
+        vec!["init", "-q"],
+        vec!["remote", "add", "origin", "git@github.com:o/r.git"],
+    ] {
+        let done = std::process::Command::new("git")
+            .args(args)
+            .current_dir(chat.dir.path())
+            .status()
+            .unwrap();
+        assert!(done.success());
+    }
+    assert_eq!(file().unwrap_err(), "These tools act on o/r only.");
+    assert_eq!(requests.lock().unwrap().len(), 1);
+}
+
+#[test]
 fn a_planning_chat_writes_nothing_to_a_tracker() {
     let (chat, requests) = chat(Vec::new());
     chat.engine

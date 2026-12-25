@@ -66,6 +66,12 @@ pub(super) fn call(
     args: &Args<'_>,
 ) -> Result<String, String> {
     checked(args)?;
+    if let Some(named) = args.text("repository") {
+        let (_, repo) = origin(engine, cwd, caller)?;
+        if !named.eq_ignore_ascii_case(&repo.path) {
+            return Err(format!("These tools act on {} only.", repo.path));
+        }
+    }
     let tracked = tracked(engine, caller);
     match name {
         "list_issues" => list(engine, cwd, caller, tracked, args),
@@ -157,7 +163,8 @@ fn create(
         labels: args.list("labels"),
         assignees: args.list("assignees"),
     };
-    let named = args.text("scope");
+    // `repository` names the chat's own, as `call` saw to.
+    let named = args.text("scope").or_else(|| args.text("repository"));
     let repo = origin(engine, cwd, caller).ok().map(|(_, repo)| repo);
     let names_repo = |name: &str, repo: &RepoId| {
         [repo.path.as_str(), repo.slug().as_str()]
