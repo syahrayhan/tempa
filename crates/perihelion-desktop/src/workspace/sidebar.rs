@@ -226,6 +226,8 @@ pub(super) enum Entry<'a> {
     /// none left and a way back.
     FolderMore(&'a ProjectId, usize),
     Empty(&'static str),
+    /// Nothing is at work; whether there are settled chats.
+    Blank(bool),
     /// Where to drop into an empty list.
     Zone(SidebarList, &'static str),
     /// How many more settled chats a click shows.
@@ -327,7 +329,8 @@ impl Workspace {
     pub(super) fn render_sidebar(&self, cx: &mut Context<Self>) -> AnyElement {
         let mut rows: Vec<AnyElement> = Vec::new();
         rows.extend(self.render_import(cx));
-        self.push_chats(&mut rows, cx);
+        let blank = self.push_chats(&mut rows, cx);
+        let chip = self.render_scope_chip(cx).filter(|_| !blank);
         v_flex()
             .size_full()
             .min_w_0()
@@ -336,6 +339,7 @@ impl Workspace {
             .track_focus(&self.areas.sidebar)
             .on_key_down(cx.listener(Self::browse_key))
             .child(self.render_sidebar_search(cx))
+            .children(chip)
             .child(
                 v_flex()
                     .id("thread-list")
@@ -411,10 +415,9 @@ impl Workspace {
         let query = self.sidebar_query.as_str();
         let searching = !query.is_empty();
         let folders = self.settings.project_folders;
+        let scope = self.scoped_projects();
         let in_scope = |project: &ProjectId| {
-            self.project_scope
-                .as_ref()
-                .is_none_or(|scope| scope == project)
+            scope.is_empty() || scope.iter().any(|entry| entry.project.id == *project)
         };
         let sections = self.sections(|project, thread| {
             in_scope(&project.id)
@@ -432,6 +435,10 @@ impl Workspace {
             .filter(|(thread, _)| self.is_unsent(thread) && self.draft_row(&thread.id).is_some())
             .collect();
         drafts.sort_by_key(|(thread, _)| Reverse(thread.created_at));
+        let blank = drafts.is_empty()
+            && [&pinned, &active, &working, &snoozed].map(Vec::is_empty) == [true; 4]
+            && !searching
+            && (settled.is_empty() || !scope.is_empty());
         let mut list: Vec<Entry> = rows(drafts, "draft", RowKind::Draft).collect();
         if !list.is_empty() {
             list.push(Entry::Line);
@@ -446,13 +453,13 @@ impl Workspace {
         if folders {
             self.folder_entries(&mut list, &active);
         } else {
-            if self.projects.is_empty() {
-                list.push(Entry::Empty("Add a project to start your first chat."));
-            }
             if active.is_empty() && !searching {
                 list.push(Entry::Zone(SidebarList::Active, "Drop here to keep active"));
             }
             list.extend(rows(active, "thread", RowKind::Card));
+        }
+        if blank && !list.iter().any(|entry| matches!(entry, Entry::Folder(_))) {
+            list.push(Entry::Blank(!settled.is_empty()));
         }
 
         if !working.is_empty() {
@@ -603,7 +610,9 @@ impl Workspace {
         cx.notify();
     }
 
-    fn push_chats(&self, rows: &mut Vec<AnyElement>, cx: &mut Context<Self>) {
+    /// Whether the list says that there is nothing at work.
+    fn push_chats(&self, rows: &mut Vec<AnyElement>, cx: &mut Context<Self>) -> bool {
+        let mut blank = false;
         let mut number = 0;
         let layout = RowLayout::resolve(&self.settings.sidebar_row_layout);
         for entry in self.sidebar_entries() {
@@ -650,6 +659,10 @@ impl Workspace {
                     })
                 }
                 Entry::Empty(text) => self.empty_line(text, cx),
+                Entry::Blank(settled) => {
+                    blank = true;
+                    self.render_blank_list(settled, cx)
+                }
                 Entry::Zone(list, label) => match self.drop_zone(list, label, cx) {
                     Some(zone) => zone,
                     None => continue,
@@ -668,6 +681,7 @@ impl Workspace {
                     .into_any_element(),
             });
         }
+        blank
     }
 
     /// The key that opens the `number`th chat, shown while the modifier is held.
@@ -728,22 +742,8 @@ impl Workspace {
             .into_any_element()
     }
 
-    /// Search, then the project filter, "add project" and "new chat".
+    /// Search, then the project filter and "new chat".
     fn render_sidebar_search(&self, cx: &mut Context<Self>) -> AnyElement {
-        let owner = cx.entity().downgrade();
-        let projects: Vec<_> = self
-            .projects
-            .iter()
-            .map(|entry| {
-                (
-                    entry.project.clone(),
-                    entry.repos.clone(),
-                    entry.meta.clone(),
-                )
-            })
-            .collect();
-        let scope = self.project_scope.clone();
-        let scoped = scope.is_some();
         h_flex()
             .flex_none()
             .px_2()
@@ -767,70 +767,9 @@ impl Workspace {
                     ),
                 ),
             )
-            .child(
-                icon_button("project-scope", IconName::ListFilter)
-                    .toggled(scoped)
-                    .selected(scoped)
-                    .accessibility_label("Filter by project")
-                    .tooltip("Filter by project")
-                    .dropdown_menu_with_anchor(
-                        gpui_kit::Anchor::TopRight,
-                        move |menu, window, cx| {
-                            let pick = |id: Option<ProjectId>| {
-                                let owner = owner.clone();
-                                move |_: &gpui_kit::ClickEvent, _: &mut Window, cx: &mut App| {
-                                    let _ = owner.update(cx, |this, cx| {
-                                        this.project_scope = id.clone();
-                                        cx.notify();
-                                    });
-                                }
-                            };
-                            let menu = menu
-                                .item(
-                                    PopupMenuItem::new("All projects")
-                                        .checked(scope.is_none())
-                                        .on_click(pick(None)),
-                                )
-                                .separator();
-                            let listed = projects.iter().filter(|(_, _, meta)| !meta.archived);
-                            let menu = listed.fold(menu, |menu, (project, ..)| {
-                                menu.item(
-                                    PopupMenuItem::new(project.name.clone())
-                                        .checked(scope.as_ref() == Some(&project.id))
-                                        .on_click(pick(Some(project.id.clone()))),
-                                )
-                            });
-                            let (owner, projects) = (owner.clone(), projects.clone());
-                            menu.separator().submenu(
-                                "Manage projects",
-                                window,
-                                cx,
-                                move |menu, window, cx| {
-                                    projects.iter().fold(menu, |menu, (project, repos, meta)| {
-                                        let (owner, item) = (owner.clone(), project.clone());
-                                        let (repos, meta) = (repos.clone(), meta.clone());
-                                        let label = if meta.archived {
-                                            format!("{} (archived)", project.name)
-                                        } else {
-                                            project.name.clone()
-                                        };
-                                        menu.submenu(label, window, cx, move |menu, _, _| {
-                                            Self::project_menu(menu, &owner, &item, &repos, &meta)
-                                        })
-                                    })
-                                },
-                            )
-                        },
-                    ),
-            )
-            .child(
-                icon_button("add-project", IconName::FolderPlus)
-                    .accessibility_label("Add project")
-                    .tooltip("Add project…")
-                    .on_click(
-                        cx.listener(|this, _, window, cx| this.open_add_project(None, window, cx)),
-                    ),
-            )
+            .when(!self.projects.is_empty(), |line| {
+                line.child(self.render_project_filter(cx))
+            })
             .when(self.sidebar_open, |this| {
                 this.child(self.new_chat_button(cx))
             })
@@ -2132,9 +2071,9 @@ mod tests {
 
                 view.open_thread(&second.id, window, cx);
                 view.visited_before = vec![first.id.clone(), second.id.clone(), doomed.id.clone()];
-                view.project_scope = Some(gone.id.clone());
+                view.set_project_scope(vec![gone.id.clone()], cx);
                 view.remove_project(gone.id.clone(), window, cx);
-                assert_eq!(view.project_scope, None);
+                assert!(view.scoped_projects().is_empty());
                 view.visit_history(true, window, cx);
                 assert_eq!(view.open.as_ref().unwrap().thread.id, first.id);
             });

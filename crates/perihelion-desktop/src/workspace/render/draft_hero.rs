@@ -34,6 +34,8 @@ struct Pick {
     project: Choice,
     name: SharedString,
     icon: Option<perihelion_engine::ProjectIcon>,
+    pinned: bool,
+    owner: WeakEntity<Workspace>,
 }
 
 impl SearchableListItem for Pick {
@@ -48,7 +50,29 @@ impl SearchableListItem for Pick {
     }
 
     fn render(&self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+        let pin = match &self.project {
+            Choice::Project(id) => {
+                let (id, pinned, owner) = (id.clone(), self.pinned, self.owner.clone());
+                Some(
+                    project_filter::pin_button(
+                        SharedString::from(format!("draft-pin-{id}")),
+                        &self.name,
+                        pinned,
+                        pinned,
+                    )
+                    .group_hover("draft-pick", |pin| pin.visible())
+                    .on_click(move |_, _, cx| {
+                        cx.stop_propagation();
+                        let _ =
+                            owner.update(cx, |this, cx| this.set_project_pinned(&id, !pinned, cx));
+                    }),
+                )
+            }
+            Choice::Add => None,
+        };
         h_flex()
+            .group("draft-pick")
+            .w_full()
             .min_w_0()
             .gap_2()
             .child(match self.project {
@@ -58,7 +82,8 @@ impl SearchableListItem for Pick {
                 }
                 Choice::Add => Icon::new(IconName::FolderPlus).small().into_any_element(),
             })
-            .child(div().min_w_0().truncate().child(self.name.clone()))
+            .child(div().flex_1().min_w_0().truncate().child(self.name.clone()))
+            .children(pin)
     }
 
     fn matches(&self, query: &str) -> bool {
@@ -133,6 +158,8 @@ impl Workspace {
                 project: Choice::Project(entry.project.id.clone()),
                 name: entry.project.name.clone().into(),
                 icon: entry.meta.icon.clone(),
+                pinned: entry.meta.pinned,
+                owner: cx.weak_entity(),
             })
             .collect();
         let current = Choice::Project(open.project.id.clone());
@@ -141,6 +168,8 @@ impl Workspace {
             project: Choice::Add,
             name: "Add project".into(),
             icon: None,
+            pinned: false,
+            owner: cx.weak_entity(),
         });
         self.project_picker.one_line = one_line;
         if self.project_picker.listed == picks {
