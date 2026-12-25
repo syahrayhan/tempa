@@ -20,6 +20,8 @@ pub struct ProjectDefaults {
     pub shell: Option<ProjectShell>,
     /// Permission mode of new chats; None inherits the one from Settings.
     pub runtime_mode: Option<RuntimeMode>,
+    /// Whether agents may use the browser here; None inherits Settings.
+    pub agent_browser_access: Option<bool>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -208,6 +210,7 @@ mod tests {
         }
         let choose = |account: &crate::ProviderAccount, model: &str| ProjectDefaults {
             runtime_mode: None,
+            agent_browser_access: None,
             chat: Some(ProjectChatDefault {
                 provider: "codex".into(),
                 account_id: account.id.clone(),
@@ -279,6 +282,7 @@ mod tests {
         let project = engine.add_project(dir.path()).unwrap();
         let defaults = ProjectDefaults {
             runtime_mode: None,
+            agent_browser_access: None,
             chat: Some(ProjectChatDefault {
                 provider: "codex".into(),
                 account_id: "missing-id".into(),
@@ -299,6 +303,7 @@ mod tests {
             .unwrap();
         let unsupported = ProjectDefaults {
             runtime_mode: None,
+            agent_browser_access: None,
             chat: Some(ProjectChatDefault {
                 provider: "antigravity".into(),
                 account_id: agy.id,

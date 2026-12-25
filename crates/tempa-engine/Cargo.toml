@@ -20,6 +20,8 @@ log.workspace = true
 toml = "0.8"
 async-channel.workspace = true
 jiff.workspace = true
+# Already built for tempa-desktop; checks the addresses agents may open.
+url = "2"
 # Already built for tempa-store; reads OpenCode and Antigravity histories.
 rusqlite = { version = "0.43", features = ["bundled"] }
 uuid.workspace = true

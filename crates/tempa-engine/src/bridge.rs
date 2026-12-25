@@ -393,7 +393,14 @@ mod tests {
 
         let socket = session.socket.clone();
         drop(session);
-        let after = call(&socket, &token, &chat, "echo", &json!({}), Duration::from_secs(2));
+        let after = call(
+            &socket,
+            &token,
+            &chat,
+            "echo",
+            &json!({}),
+            Duration::from_secs(2),
+        );
         assert!(refused(after).contains("may not"));
     }
 
@@ -418,7 +425,10 @@ mod tests {
         let _ = raw.write_all(&vec![b'x'; MAX_REQUEST as usize + 10]);
         let mut answer = String::new();
         let _ = raw.read_to_string(&mut answer);
-        assert!(answer.is_empty() || answer.contains("too large"), "{answer}");
+        assert!(
+            answer.is_empty() || answer.contains("too large"),
+            "{answer}"
+        );
 
         let gone = call(
             &data.path().join("bridge/none.sock"),
@@ -451,7 +461,14 @@ mod tests {
             .map(|_| calls.recv_blocking().unwrap())
             .collect();
         let wait = Duration::from_secs(1);
-        let one_more = call(&session.socket, &session.token, &chat, "t", &json!({}), wait);
+        let one_more = call(
+            &session.socket,
+            &session.token,
+            &chat,
+            "t",
+            &json!({}),
+            wait,
+        );
         assert!(one_more.unwrap_err().contains("Too many"));
         // The app going away ends what waits.
         drop(held);

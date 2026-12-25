@@ -644,6 +644,10 @@ pub struct AppSettings {
     /// the query. Kept when another engine is chosen.
     pub browser_search_url: String,
     pub browser_viewport: crate::browser::BrowserViewport,
+    /// Whether agents may drive Tempa's browser; a project can override it.
+    pub agent_browser_access: bool,
+    /// Float a browser an agent opens, and the panel's browser as it closes.
+    pub browser_auto_float: bool,
     /// Desktop action ID → portable chord. A null value unassigns; absent uses the default.
     pub keybindings: BTreeMap<String, Option<String>>,
     pub show_slash_menu: bool,
@@ -833,6 +837,8 @@ impl Default for AppSettings {
             browser_search_engine: BrowserSearchEngine::default(),
             browser_search_url: String::new(),
             browser_viewport: Default::default(),
+            agent_browser_access: true,
+            browser_auto_float: true,
             keybindings: BTreeMap::new(),
             show_slash_menu: true,
             queue_follow_ups: true,
