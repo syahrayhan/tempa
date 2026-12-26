@@ -961,10 +961,13 @@ impl DeviceView {
                             .child(div().text_sm().child("Allow agent control")),
                     )
                     .child(note(
-                        "Leave this off to keep manual device controls without giving agents \
-                         access. Agents cannot drive devices in this version yet; your choice is \
-                         kept."
-                            .into(),
+                        format!(
+                            "Leave this off to keep manual device controls without giving agents \
+                             access. With it on, the first use downloads agent-device {} from npm, \
+                             and it applies when an agent session next starts.",
+                            perihelion_engine::AGENT_DEVICE_VERSION
+                        )
+                        .into(),
                     ))
                     .child(
                         Button::new("device-setup-done")

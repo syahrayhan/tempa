@@ -226,6 +226,13 @@ impl Workspace {
         for (view, _) in self.devices.views.values() {
             view.update(cx, |view, cx| view.apply_settings(settings, cx));
         }
+        let agents = |s: &AppSettings| s.use_devices && s.agent_device_access;
+        if agents(&self.settings) && !agents(settings) {
+            // What agents hold ends now, not with their next session.
+            let devices = self.engine.devices();
+            cx.background_spawn(async move { devices.end_agents() })
+                .detach();
+        }
         if self.settings.use_devices && !settings.use_devices {
             let floating: Vec<ThreadId> = self.devices.floating.keys().cloned().collect();
             for chat in floating {
@@ -292,6 +299,21 @@ mod tests {
         settings.use_devices = false;
         cx.update(|app| owner.update(app, |view, cx| view.apply_settings(settings, cx)));
         assert_eq!(devices.access(), None);
+    }
+
+    #[gpui_kit::test]
+    fn turning_agent_access_off_keeps_the_devices_and_the_hub(cx: &mut TestAppContext) {
+        let (owner, _window, _ids, _dirs) = window_with_chats(cx, &["One"]);
+        let devices = cx.read(|app| owner.read(app).engine.devices());
+        let mut settings = cx.read(|app| owner.read(app).settings.clone());
+        settings.use_devices = true;
+        settings.agent_device_access = true;
+        cx.update(|app| owner.update(app, |view, cx| view.apply_settings(settings.clone(), cx)));
+        devices.attach(1, "secret");
+        settings.agent_device_access = false;
+        cx.update(|app| owner.update(app, |view, cx| view.apply_settings(settings, cx)));
+        cx.run_until_parked();
+        assert!(devices.access().is_some());
     }
 
     #[gpui_kit::test]
