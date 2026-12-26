@@ -74,6 +74,7 @@ impl Engine {
             }
         };
         let launch = mcp.get_or_insert_with(|| self.mcp_launch());
+        self.offer_gateway(launch, thread_id, choice, workdir);
         self.offer_forge_tools(&mut launch.servers, thread_id);
         self.offer_browser_tools(launch, thread_id);
         self.offer_html_render(&mut launch.servers);

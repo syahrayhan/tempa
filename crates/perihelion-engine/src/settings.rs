@@ -309,6 +309,9 @@ pub struct McpServerConfig {
     pub sse: bool,
     #[serde(default)]
     pub headers: Vec<crate::EnvVar>,
+    /// A command server starts with every session, not at its first use.
+    #[serde(default)]
+    pub eager: bool,
 }
 
 /// A user-defined workflow: a named prompt fired by a trigger (for example a

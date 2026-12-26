@@ -568,6 +568,7 @@ impl Workspace {
                         Default::default()
                     };
                     if opens {
+                        engine.offer_gateway(&mut mcp, &planned, &turn_choice, &agent_dir);
                         engine.offer_forge_tools(&mut mcp.servers, &planned);
                         engine.offer_browser_tools(&mut mcp, &planned);
                         engine.offer_html_render(&mut mcp.servers);

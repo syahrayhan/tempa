@@ -5,6 +5,7 @@ use std::cell::RefCell;
 use std::collections::{BTreeSet, HashMap};
 
 use perihelion_acp::McpServerSpec;
+use perihelion_core::ProjectId;
 
 use crate::engine::Engine;
 use crate::error::{Error, Result};
@@ -221,6 +222,8 @@ impl Engine {
             };
         }
         let old = servers.iter().find(|m| m.id == server.id);
+        // Set by its own switch, not by the form that replaces a server.
+        server.eager = old.is_some_and(|m| m.eager);
         // A saved secret was entered for one destination; never send it to another.
         let moved = old.is_some_and(|m| {
             (&m.url, &m.command, &m.args) != (&server.url, &server.command, &server.args)
@@ -281,6 +284,21 @@ impl Engine {
                 server.enabled = on;
             }
         })
+    }
+
+    /// Starts a command server with every session, or at its first use.
+    pub fn set_mcp_eager(&self, id: &str, eager: bool) -> Result<AppSettings> {
+        self.update_settings(|s| {
+            if let Some(server) = s.mcp_servers.iter_mut().find(|m| m.id == id) {
+                server.eager = eager;
+            }
+        })
+    }
+
+    /// The servers `project`'s sessions are given.
+    pub(crate) fn mcp_servers_of(&self, _project: &ProjectId) -> Vec<McpServerConfig> {
+        self.settings()
+            .map_or_else(|_| Vec::new(), |s| s.mcp_servers)
     }
 
     /// Removes the server and its saved secrets.

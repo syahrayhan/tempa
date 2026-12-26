@@ -78,6 +78,7 @@ mod linked;
 pub mod markdown_depth;
 pub mod math;
 mod mcp_config;
+mod mcp_gateway;
 mod mcp_import;
 mod mcp_server;
 mod memory;
@@ -164,6 +165,7 @@ pub use deep_link::{
     DeepLink, LINK_PROMPT_MAX, LINK_SCHEME, LinkedPrompt, parse_deep_link, reads_as_it_is,
 };
 pub use mcp_config::{McpLaunch, replaced_by};
+pub use mcp_gateway::run_relay_from_env;
 pub use mcp_import::FoundMcpServer;
 pub use outside_agents::{
     AGENT_MCP_ENV, ClientTier, OUTSIDE_TOKEN_ENV, OutsideClient, OutsideStep, serve_outside_mcp,

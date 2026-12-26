@@ -114,6 +114,7 @@ impl SettingsView {
             },
             sse: self.mcp.transport == Transport::Sse,
             headers: self.mcp.headers.read(cx),
+            eager: false,
         }
     }
 
@@ -426,6 +427,41 @@ impl SettingsView {
                 let id = server.id.clone();
                 let toggle_id = id.clone();
                 let hidden = server.env.len() + server.headers.len();
+                let startup = server.url.is_empty().then(|| {
+                    let id = server.id.clone();
+                    h_flex()
+                        .pt_1()
+                        .gap_2()
+                        .items_center()
+                        .child(
+                            Switch::new(SharedString::from(format!("mcp-eager-{id}")))
+                                .accessibility_label(format!(
+                                    "Start {} with every session",
+                                    server.name
+                                ))
+                                .checked(server.eager)
+                                .on_click(cx.listener(move |this, checked: &bool, window, cx| {
+                                    let (id, on) = (id.clone(), *checked);
+                                    this.change_mcp(
+                                        window,
+                                        cx,
+                                        move |engine| engine.set_mcp_eager(&id, on),
+                                        |_, _, _| {},
+                                    );
+                                })),
+                        )
+                        .child(
+                            v_flex()
+                                .flex_1()
+                                .min_w_0()
+                                .child(div().text_xs().child("Start with every session"))
+                                .child(div().text_xs().text_color(muted).child(
+                                    "Agents otherwise start it when they first use one of its \
+                                     tools. Turn this on for a server that watches files or \
+                                     opens a port.",
+                                )),
+                        )
+                });
                 h_flex()
                     .px_4()
                     .py_3()
@@ -453,7 +489,8 @@ impl SettingsView {
                                         "header(s)"
                                     }
                                 )))
-                            }),
+                            })
+                            .children(startup),
                     )
                     .child(
                         Switch::new(SharedString::from(format!("mcp-on-{id}")))
