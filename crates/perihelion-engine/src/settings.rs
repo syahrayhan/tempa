@@ -536,7 +536,11 @@ pub fn merge_settings(
     for (key, value) in our_map {
         // Only the engine's own methods write these, together with their
         // secrets: a whole copy would bring back what was removed meanwhile.
-        if key == "mcp_servers" || key == "provider_env" || key == "text_generators" {
+        if key == "mcp_servers"
+            || key == "provider_env"
+            || key == "text_generators"
+            || key == "github_tokens"
+        {
             continue;
         }
         if base_map.get(&key) != Some(&value) {
@@ -852,6 +856,8 @@ pub struct AppSettings {
     pub provider_overrides: Vec<ProviderOverride>,
     /// Environment variables per provider id; see [`Engine::set_provider_env`].
     pub provider_env: BTreeMap<String, Vec<crate::EnvVar>>,
+    /// One row per GitHub host with a saved token; see [`Engine::set_github_token`].
+    pub github_tokens: Vec<crate::EnvVar>,
     /// Per provider scope; see [`Engine::set_instance`].
     pub instances: BTreeMap<String, InstanceSettings>,
     /// Model ids the user added per provider id.
@@ -1014,6 +1020,7 @@ impl Default for AppSettings {
             cleanup: Default::default(),
             provider_overrides: Vec::new(),
             provider_env: BTreeMap::new(),
+            github_tokens: Vec::new(),
             instances: BTreeMap::new(),
             custom_models: BTreeMap::new(),
             claude_auto_compact_window: None,

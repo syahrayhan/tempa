@@ -207,6 +207,7 @@ impl Engine {
         }
         crate::text_generation::sweep_runs(data_dir);
         engine.sweep_kept_files();
+        engine.apply_github_accounts();
         Ok(engine)
     }
 

@@ -60,6 +60,7 @@ pub(super) enum Group {
     ScheduledTasks,
     Workflows,
     Git,
+    Github,
     Repositories,
     Writing,
     Trackers,
@@ -359,6 +360,11 @@ impl Group {
                 "Workflows",
                 "slash command trigger schedule automation prompt run",
             ),
+            Self::Github => (
+                SettingsTab::SourceControl,
+                "GitHub",
+                "token account login sign in enterprise gh rescan GH_TOKEN keychain",
+            ),
             Self::Git => (
                 SettingsTab::SourceControl,
                 "Command line tools",
@@ -577,6 +583,7 @@ impl Group {
             ],
             Self::Wifi => &["Pair", "Connect"],
             Self::Titles => &["Text generation model", "Thread title instructions"],
+            Self::Github => &["GitHub token", "GitHub account"],
             Self::Trackers => &["Linear", "Jira Cloud"],
             Self::Repositories => &["Automatically pull", "Default merge method"],
             Self::Writing => &[
@@ -743,6 +750,7 @@ impl Group {
         Self::ScheduledTasks,
         Self::Workflows,
         Self::Git,
+        Self::Github,
         Self::Repositories,
         Self::Writing,
         Self::Trackers,

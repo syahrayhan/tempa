@@ -193,3 +193,48 @@ fn a_hidden_navigation_entry_leaves_the_sidebar(cx: &mut TestAppContext) {
         assert!(window.try_find("open-pull-requests").is_some());
     });
 }
+
+// Nothing here reaches `gh`: the status is not read in tests and removing a token asks nothing.
+#[gpui_kit::test]
+fn a_saved_github_token_is_listed_and_removed(cx: &mut TestAppContext) {
+    let (owner, window, _ids, _dirs) = window_with_chats(cx, &["One"]);
+    frame(window, cx, |_, app| {
+        let row = perihelion_engine::EnvVar {
+            name: "github.com".into(),
+            sensitive: true,
+            ..Default::default()
+        };
+        owner
+            .read(app)
+            .engine
+            .update_settings(|s| s.github_tokens = vec![row])
+            .unwrap();
+    });
+    frame(window, cx, |w, app| w.press(&key(","), app));
+    frame(window, cx, |w, app| w.press("/", app));
+    frame(window, cx, |w, app| w.input("github token", app));
+    frame(window, cx, |w, app| w.press("enter", app));
+    frame(window, cx, |w, app| {
+        assert!(w.try_find("github-rescan").is_some());
+        w.click("github-remove-github.com", app);
+    });
+    frame(window, cx, |w, app| {
+        assert!(w.try_find("github-remove-github.com").is_none());
+        let engine = &owner.read(app).engine;
+        assert!(engine.github_token_hosts().unwrap().is_empty());
+        w.click("github-add-token", app);
+    });
+    frame(window, cx, |w, app| {
+        assert!(
+            w.try_find("github-token-save").is_some(),
+            "dialog did not open"
+        );
+        w.click("github-token-save", app);
+    });
+    // An empty token keeps the dialog and saves nothing.
+    frame(window, cx, |w, app| {
+        assert!(w.try_find("github-token-save").is_some());
+        let engine = &owner.read(app).engine;
+        assert!(engine.github_token_hosts().unwrap().is_empty());
+    });
+}
