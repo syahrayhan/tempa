@@ -330,13 +330,14 @@ fn manage_tools() -> Vec<Value> {
     vec![
         json!({
             "name": "create_chat",
-            "description": "Starts a new Perihelion chat in this project and sends it a first message. By default it gets a worktree and branch of its own. The Perihelion app runs the turn while it is open; follow up with wait_for_chat or chat_status.",
+            "description": "Starts a new Perihelion chat in this project, or the one `projectId` names, and sends it a first message. By default it gets a worktree and branch of its own. The Perihelion app runs the turn while it is open; follow up with wait_for_chat or chat_status.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "title": {"type": "string", "description": "Short title of the chat."},
                     "message": {"type": "string", "description": "The first message: the whole task, since the new chat sees nothing of this one."},
                     "agent": agent,
+                    "projectId": {"type": "string", "description": "Another project, from project_list. Default: this one."},
                     "worktree": {"type": "boolean", "description": "Give the chat its own worktree and branch (default true); false shares the project checkout."}
                 },
                 "required": ["title", "message"]
@@ -494,21 +495,7 @@ fn call_tool(
             mcp_read::list(engine, cwd, args, access.read)
         }
         "list_chats" => list_chats(engine, cwd, limit(15, 50), access.read),
-        "create_chat" => {
-            let worktree = args
-                .get("worktree")
-                .and_then(Value::as_bool)
-                .unwrap_or(true);
-            create_chat(
-                engine,
-                cwd,
-                caller,
-                &text("title"),
-                &text("message"),
-                Some(text("agent")).filter(|a| !a.is_empty()),
-                worktree,
-            )
-        }
+        "create_chat" => create_chat(engine, cwd, caller, args),
         "send_message" => send_message(
             engine,
             cwd,
@@ -519,12 +506,12 @@ fn call_tool(
             &args["outputSchema"],
         ),
         "chat_status" => {
-            let id = own_chat(engine, cwd, &text("chat_id"))?;
+            let id = followed_chat(engine, cwd, caller, &text("chat_id"))?;
             let progress = engine.chat_progress(&id).map_err(|e| e.to_string())?;
             Ok(with_output(engine, &id, &progress))
         }
         "wait_for_chat" => {
-            let id = own_chat(engine, cwd, &text("chat_id"))?;
+            let id = followed_chat(engine, cwd, caller, &text("chat_id"))?;
             let secs = args
                 .get("timeout_secs")
                 .and_then(Value::as_u64)
@@ -695,6 +682,28 @@ fn own_chat(engine: &Engine, cwd: &Path, id: &str) -> Result<ThreadId, String> {
     }
 }
 
+/// Store key of a chat started in another project, naming who started it.
+fn across_key(chat: &ThreadId) -> String {
+    format!("started_across:{chat}")
+}
+
+/// [`own_chat`], or a chat the caller started in another project.
+fn followed_chat(
+    engine: &Engine,
+    cwd: &Path,
+    caller: Option<&ThreadId>,
+    id: &str,
+) -> Result<ThreadId, String> {
+    own_chat(engine, cwd, id).or_else(|refused| {
+        let chat = ThreadId::from(id.to_owned());
+        let starter = engine.store().get_setting(&across_key(&chat));
+        match (caller, starter) {
+            (Some(caller), Ok(Some(starter))) if starter == caller.as_str() => Ok(chat),
+            _ => Err(refused),
+        }
+    })
+}
+
 pub(crate) fn check_queue(engine: &Engine) -> Result<(), String> {
     let queued = engine
         .pending_agent_requests()
@@ -713,11 +722,12 @@ fn create_chat(
     engine: &Engine,
     cwd: &Path,
     caller: Option<&ThreadId>,
-    title: &str,
-    message: &str,
-    agent: Option<String>,
-    worktree: bool,
+    args: &Value,
 ) -> Result<String, String> {
+    let text = |key: &str| args[key].as_str().map(str::trim).unwrap_or("");
+    let (title, message, project_id) = (text("title"), text("message"), text("projectId"));
+    let agent = Some(text("agent")).filter(|agent| !agent.is_empty());
+    let worktree = args["worktree"].as_bool().unwrap_or(true);
     if title.is_empty() || message.is_empty() {
         return Err("title and message are required".into());
     }
@@ -728,7 +738,26 @@ fn create_chat(
     {
         return Err(refusal);
     }
-    let project = own_project(engine, cwd)?;
+    let own = own_project(engine, cwd);
+    let elsewhere = match project_id {
+        "" => None,
+        id if own.as_ref().is_ok_and(|own| own.id.as_str() == id) => None,
+        id => Some(
+            engine
+                .project_of(&perihelion_core::ProjectId::from(id.to_owned()))
+                .map_err(|_| format!("Project {id} was not found."))?,
+        ),
+    };
+    // The other project's own mode, never looser than the caller's.
+    let mut mode = engine.caller_runtime_mode(caller);
+    if let Some(project) = &elsewhere {
+        mode = mode.min(engine.default_runtime_mode(&project.id));
+    }
+    let across = elsewhere.is_some();
+    let project = match elsewhere {
+        Some(project) => project,
+        None => own?,
+    };
     // A chat with no turn of its own is not one that can be stopped.
     let turn = match caller {
         Some(caller) => engine.live_run(caller)?,
@@ -753,11 +782,17 @@ fn create_chat(
             if ended {
                 return Err(ENDED.to_owned());
             }
+            if let Some(caller) = caller.filter(|_| across) {
+                engine
+                    .store()
+                    .set_setting(&across_key(&thread.id), caller.as_str())
+                    .map_err(|e| e.to_string())?;
+            }
             engine
-                .set_chat_runtime_mode(&thread.id, engine.caller_runtime_mode(caller))
+                .set_chat_runtime_mode(&thread.id, mode)
                 .map_err(|e| format!("Couldn't start the chat: {e}"))?;
             engine
-                .request_turn(&thread.id, message, agent.as_deref(), caller)
+                .request_turn(&thread.id, message, agent, caller)
                 .map_err(|e| e.to_string())
         });
     drop(stops);
@@ -768,6 +803,10 @@ fn create_chat(
     let place = match &thread.branch {
         Some(branch) if thread.worktree_path.is_some() => format!(" on its own branch {branch}"),
         _ => " in the project checkout".to_owned(),
+    };
+    let place = match across {
+        true => format!(" in the project {}{place}", project.name),
+        false => place,
     };
     Ok(format!(
         "Started the chat \"{}\"{place}, chat_id={}. The Perihelion app sends it the message while \
@@ -1186,8 +1225,14 @@ mod tests {
         std::fs::write(&hook, script).unwrap();
         std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
         let error = std::thread::scope(|scope| {
-            let made =
-                scope.spawn(|| create_chat(&engine, &dir, Some(&caller), "t", "m", None, true));
+            let made = scope.spawn(|| {
+                create_chat(
+                    &engine,
+                    &dir,
+                    Some(&caller),
+                    &json!({"title": "t", "message": "m"}),
+                )
+            });
             for _ in 0..400 {
                 if at.exists() {
                     break;

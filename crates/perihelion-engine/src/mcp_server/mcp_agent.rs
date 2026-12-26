@@ -52,7 +52,11 @@ pub(super) fn call(
         return Err(NO_APP.into());
     };
     let ask = |name: &str, args: &Value| {
-        crate::bridge::call(&link.socket, &link.token, chat, name, args, ANSWER)
+        let wait = match name {
+            "project_clone" => crate::project_tools::CLONE_WAIT,
+            _ => ANSWER,
+        };
+        crate::bridge::call(&link.socket, &link.token, chat, name, args, wait)
     };
     let answer = ask(name, args)?;
     if name == "delegate_task" && args["mode"] == "wait" {
@@ -278,6 +282,62 @@ fn all() -> Vec<Value> {
             "Delete a scheduled task now. To pause, use `schedule_task` with `enabled=false`.",
             json!({"scheduledTaskId": id()}),
             &["scheduledTaskId"],
+        ),
+        tool(
+            "project_list",
+            true,
+            "List projects. Pages can shift.",
+            json!({
+                "cursor": {"type": "integer", "minimum": 0},
+                "limit": {"type": "integer", "minimum": 1, "maximum": 100},
+            }),
+            &[],
+        ),
+        tool(
+            "project_read",
+            true,
+            "Read one project: workspace, settings and the scripts of its perihelion.json.",
+            json!({"projectId": id()}),
+            &["projectId"],
+        ),
+        tool(
+            "project_create",
+            false,
+            "Register a project folder. `createWorkspaceRootIfMissing` creates it; a registered folder is rejected. No `workspaceRoot`: makes a git repo from `title` with README and first commit (`commitError` on failure; project still exists). Clone first with `project_clone` if needed.",
+            json!({
+                "title": id(),
+                "workspaceRoot": text("Absolute path."),
+                "createWorkspaceRootIfMissing": {"type": "boolean"},
+            }),
+            &["title"],
+        ),
+        tool(
+            "project_update",
+            false,
+            "Update one project's settings. Omitted fields are unchanged.",
+            json!({
+                "projectId": id(), "title": id(), "workspaceRoot": id(),
+                "autoPull": {"type": "boolean"},
+                "projectIcon": {"type": ["object", "null"], "description": "{kind:'emoji',emoji} or {kind:'monogram',text}; null is automatic."},
+                "defaultThreadEnvMode": {"type": ["string", "null"], "enum": ["local", "worktree", null]},
+                "pinned": {"type": "boolean"},
+                "archived": {"type": "boolean", "description": "Chats and files are kept."},
+            }),
+            &["projectId"],
+        ),
+        tool(
+            "project_delete",
+            false,
+            "Delete one project. Nonempty needs `force: true`. Folder on disk stays.",
+            json!({"projectId": id(), "force": {"type": "boolean"}}),
+            &["projectId"],
+        ),
+        tool(
+            "project_clone",
+            false,
+            "Clone a repository (`destinationPath` new or empty). Register after with `project_create`.",
+            json!({"remoteUrl": id(), "destinationPath": text("Absolute path.")}),
+            &["remoteUrl", "destinationPath"],
         ),
         tool(
             "worktree_status",

@@ -107,6 +107,7 @@ impl BridgeCall {
 fn limit(tool: &str) -> Duration {
     match tool {
         "device_open" => DEVICE_WAIT,
+        "project_clone" => crate::project_tools::CLONE_WAIT,
         // A secret card waits for a person.
         REQUEST_SECRET_TOOL => crate::secret_requests::MAX_WAIT + READ_LIMIT + READ_LIMIT,
         _ => MAX_WAIT,

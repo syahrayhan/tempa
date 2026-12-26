@@ -20,6 +20,19 @@ impl Workspace {
         if call.tool == perihelion_engine::HTML_PREVIEW_TOOL {
             return self.on_html_preview(call, window, cx);
         }
+        // git runs until it ends or the turn is stopped.
+        if call.tool == "project_clone" {
+            let engine = self.engine.clone();
+            cx.background_spawn(async move {
+                let stop = call.stop_flag();
+                let reply = engine.clone_for_agent(&call.chat, &call.args, &stop);
+                call.answer(
+                    reply.map(|reply| vec![json!({"type": "text", "text": reply.to_string()})]),
+                );
+            })
+            .detach();
+            return;
+        }
         let target = (call.args["chat_id"].as_str())
             .map(|id| ThreadId::from(id.to_owned()))
             .unwrap_or_else(|| call.chat.clone());
@@ -50,6 +63,16 @@ impl Workspace {
         let mut reply = answer.reply;
         for effect in answer.effects {
             match effect {
+                AgentEffect::RemoveProject(project) => {
+                    self.remove_project(project.clone(), window, cx);
+                    if self
+                        .projects
+                        .iter()
+                        .any(|entry| entry.project.id == project)
+                    {
+                        return Err("Stop the agents before removing this project.".into());
+                    }
+                }
                 AgentEffect::Queue { chat, args } => {
                     reply = self.agent_queue(caller, &chat, &args, window, cx)?;
                 }

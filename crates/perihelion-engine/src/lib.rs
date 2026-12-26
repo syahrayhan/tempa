@@ -120,6 +120,7 @@ mod project_agents;
 mod project_defaults;
 mod project_meta;
 mod project_settings;
+mod project_tools;
 mod projects;
 mod provider_auto_update;
 mod provider_instance;
