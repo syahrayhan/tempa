@@ -92,7 +92,7 @@ impl Workspace {
             return;
         }
         let busy = self.git_busy.clone();
-        self.notice = Some(format!("Switching to {branch}…").into());
+        self.progress(format!("Switching to {branch}…"));
         cx.notify();
         cx.spawn(async move |this, cx| {
             let result = cx
@@ -124,7 +124,7 @@ impl Workspace {
         let engine = self.engine.clone();
         let thread_id = open.thread.id.clone();
         let named = self.main_repository_prefix();
-        self.notice = Some("Pushing…".into());
+        self.progress("Pushing…");
         cx.notify();
         cx.spawn(async move |this, cx| {
             let result = cx
@@ -171,7 +171,7 @@ impl Workspace {
         let thread_id = open.thread.id.clone();
         let revision = self.revision;
         self.branch_bar_open = false;
-        self.notice = Some(format!("Creating {name}…").into());
+        self.progress(format!("Creating {name}…"));
         cx.notify();
         cx.spawn(async move |this, cx| {
             let result = cx
@@ -202,7 +202,7 @@ impl Workspace {
         let engine = self.engine.clone();
         let thread_id = open.thread.id.clone();
         let revision = self.revision;
-        self.notice = Some("Fetching origin…".into());
+        self.progress("Fetching origin…");
         cx.notify();
         cx.spawn(async move |this, cx| {
             let result = cx
@@ -266,7 +266,7 @@ impl Workspace {
             cx.notify();
             busy.insert(open_workdir.clone())
         });
-        self.notice = Some("Publishing the branch…".into());
+        self.progress("Publishing the branch…");
         cx.notify();
         let saves = commit.then(|| save_pending(&open_workdir, cx));
         let (busy, claimed) = (self.git_busy.clone(), open_workdir);

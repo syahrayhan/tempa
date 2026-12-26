@@ -463,7 +463,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let progress = SharedString::from(format!("Creating {name}…"));
-        self.notice = Some(progress.clone());
+        self.progress(progress.clone());
         cx.notify();
         let engine = self.engine.clone();
         let task = cx.background_spawn(async move {

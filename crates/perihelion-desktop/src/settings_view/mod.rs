@@ -599,6 +599,8 @@ pub struct SettingsView {
     notice: Option<SharedString>,
     /// Neutral confirmation text.
     status: Option<SharedString>,
+    /// The status that says something was started, whose toast spins.
+    pub(crate) busy: Option<SharedString>,
     /// Shows only the provider sign-in (agents, accounts and the auth
     /// terminal), for the onboarding's sign-in step.
     sign_in_only: bool,
@@ -892,6 +894,7 @@ impl SettingsView {
             auth_starting: None,
             notice: None,
             status: None,
+            busy: None,
             sign_in_only: false,
             show_permission_rules: false,
             show_quick_auth: false,
@@ -1235,6 +1238,20 @@ impl SettingsView {
     }
 
     /// What went wrong and what happened, which the window shows as toasts.
+    /// A status saying something was started. Whoever starts it also ends it:
+    /// with the next status, or with [`Self::end_status`].
+    fn start_status(&mut self, said: &'static str) {
+        self.busy = Some(said.into());
+        self.status = self.busy.clone();
+    }
+
+    /// Ends the status `own` started, and no other.
+    fn end_status(&mut self, own: &str) {
+        if self.status.as_deref() == Some(own) {
+            self.status = None;
+        }
+    }
+
     pub(crate) fn toast_lines(&mut self) -> [&mut Option<SharedString>; 2] {
         [&mut self.notice, &mut self.status]
     }

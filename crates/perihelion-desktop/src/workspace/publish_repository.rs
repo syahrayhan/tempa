@@ -181,7 +181,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.notice = Some(format!("Publishing {name}…").into());
+        self.progress(format!("Publishing {name}…"));
         cx.notify();
         let task = cx.background_spawn(async move {
             perihelion_git::publish_repository(Path::new(&dir), &name, private, "gh")

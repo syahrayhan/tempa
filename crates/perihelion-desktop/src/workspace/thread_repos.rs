@@ -29,7 +29,7 @@ impl Workspace {
                 let pending = this.update(cx, |this, cx| {
                     let running = this.engine.submodules_running();
                     if running && this.notice.is_none() {
-                        this.notice = Some(SUBMODULES_NOTICE.into());
+                        this.progress(SUBMODULES_NOTICE);
                         cx.notify();
                     } else if !running && this.notice.as_deref() == Some(SUBMODULES_NOTICE) {
                         this.notice = None;

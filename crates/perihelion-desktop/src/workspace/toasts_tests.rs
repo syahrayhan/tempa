@@ -80,6 +80,11 @@ impl Fixture {
         self.draw(cx, |_, _| ());
     }
 
+    fn start(&self, cx: &mut TestAppContext, line: &str) {
+        self.with(cx, |view, _, _| view.progress(line.to_owned()));
+        self.draw(cx, |_, _| ());
+    }
+
     /// The words of the toasts on screen, the front one first.
     fn toasts(&self, cx: &mut TestAppContext) -> Vec<String> {
         self.draw(cx, |_, _| ());
@@ -109,7 +114,7 @@ const SECOND: Duration = Duration::from_secs(1);
 fn a_new_toast_goes_in_front_and_none_takes_back_only_its_own(cx: &mut TestAppContext) {
     let t = Fixture::new(cx);
     t.say(cx, Some("First"));
-    t.say(cx, Some("Second…"));
+    t.start(cx, "Second…");
     assert_eq!(t.toasts(cx), ["Second…", "First"]);
     let notice = t.with(cx, |view, _, _| view.notice.clone());
     assert_eq!(notice.as_deref(), Some("Second…"));
@@ -118,7 +123,7 @@ fn a_new_toast_goes_in_front_and_none_takes_back_only_its_own(cx: &mut TestAppCo
     assert_eq!(t.toasts(cx), ["First"]);
 
     // Progress gives way to what comes of it.
-    t.say(cx, Some("Pushing…"));
+    t.start(cx, "Pushing…");
     t.say(cx, Some("Pushed."));
     assert_eq!(t.toasts(cx), ["Pushed.", "First"]);
     // Said again, it comes to the front instead of standing twice.
@@ -255,7 +260,7 @@ fn a_toast_about_one_chat_is_not_shown_in_another(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn a_toast_with_something_to_press_stays(cx: &mut TestAppContext) {
     let t = Fixture::new(cx);
-    t.say(cx, Some(super::super::thread_repos::SUBMODULES_NOTICE));
+    t.start(cx, super::super::thread_repos::SUBMODULES_NOTICE);
     t.pass(cx, SECOND * 60);
     assert_eq!(t.toasts(cx).len(), 1);
     t.draw(cx, |window, _| {
@@ -317,7 +322,7 @@ fn what_settings_says_is_a_toast(cx: &mut TestAppContext) {
 #[test]
 fn a_line_says_its_own_kind() {
     assert_eq!(kind_of("Couldn't save the setting: no"), Kind::Error);
-    assert_eq!(kind_of("Fetching origin…"), Kind::Loading);
+    assert_eq!(kind_of("Fetching origin…"), Kind::Info);
     assert_eq!(kind_of("Not sent: the agent is at work."), Kind::Warning);
     assert_eq!(kind_of("Goal cleared."), Kind::Info);
     assert_eq!(parts_of(Kind::Info, "Goal: ship it"), None);
@@ -354,7 +359,7 @@ fn the_app_waits_for_the_next_end_only_while_time_runs(cx: &mut TestAppContext) 
         t.draw(cx, |_, _| ());
         cx.update(|app| t.owner.read(app).toasts.waits_on_time())
     };
-    t.say(cx, Some("Fetching origin…"));
+    t.start(cx, "Fetching origin…");
     t.pass(cx, SECOND);
     assert!(!waits(cx), "nothing to wait for");
     t.say(cx, Some("Saved to project memory"));
@@ -423,7 +428,7 @@ fn the_same_words_about_another_chat_are_another_toast(cx: &mut TestAppContext) 
 #[gpui_kit::test]
 fn an_action_takes_back_only_its_own_progress(cx: &mut TestAppContext) {
     let t = Fixture::new(cx);
-    t.say(cx, Some("Preparing worktree…"));
+    t.start(cx, "Preparing worktree…");
     t.with(cx, |view, _, _| {
         view.fail_and_keep("Couldn't push", "rejected")
     });
@@ -496,7 +501,7 @@ fn only_a_toast_that_goes_by_itself_hides_a_maximized_page(cx: &mut TestAppConte
         view.fail_and_keep("Couldn't push", "rejected")
     });
     assert!(!t.over_page(cx));
-    t.say(cx, Some("Fetching origin…"));
+    t.start(cx, "Fetching origin…");
     assert!(!t.over_page(cx));
     t.say(cx, Some("Saved to project memory"));
     assert!(t.over_page(cx));
@@ -553,4 +558,15 @@ fn what_cannot_be_opened_is_an_error(cx: &mut TestAppContext) {
     });
     assert!(said.starts_with("Can't open "), "{said}");
     assert_eq!(kind, Kind::Error);
+}
+
+#[gpui_kit::test]
+fn only_what_was_started_spins(cx: &mut TestAppContext) {
+    let t = Fixture::new(cx);
+    t.say(cx, Some("Goal set: finish the rest…"));
+    t.pass(cx, SECOND * 7);
+    assert!(t.toasts(cx).is_empty());
+    t.with(cx, |view, _, _| view.progress("Pushing…"));
+    t.pass(cx, SECOND * 60);
+    assert_eq!(t.toasts(cx), ["Pushing…"]);
 }

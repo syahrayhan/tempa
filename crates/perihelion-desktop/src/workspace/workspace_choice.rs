@@ -60,7 +60,7 @@ impl Workspace {
             .making
             .insert(thread_id.clone(), (stop.clone(), root.clone()));
         self.preparing.insert(thread_id.clone());
-        self.notice = Some(PREPARING.into());
+        self.progress(PREPARING);
         self.watch_submodules(cx);
         // The saved draft keeps the message until it is sent or back in the
         // composer: the composer is cleared now, and quitting warns.

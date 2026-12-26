@@ -207,7 +207,13 @@ impl Toasts {
 
     /// Takes in what `source` says now. A new line makes a toast and returns
     /// true; `None` takes back the progress the line before made.
-    fn hear(&mut self, source: Source, line: Option<&SharedString>, cx: &mut App) -> bool {
+    fn hear(
+        &mut self,
+        source: Source,
+        line: Option<&SharedString>,
+        progress: bool,
+        cx: &mut App,
+    ) -> bool {
         let told = (source == Source::Window)
             .then(|| self.told.take())
             .flatten()
@@ -225,9 +231,8 @@ impl Toasts {
         let Some(said) = line.cloned() else {
             // What came of something stays: an action clearing its own
             // progress must not take another's error with it.
-            if let Some((old, id)) = before
-                && (old == super::thread_repos::SUBMODULES_NOTICE
-                    || self.manager.get(&id).map(|t| t.kind) == Some(Kind::Loading))
+            if let Some((_, id)) = before
+                && self.manager.get(&id).map(|t| t.kind) == Some(Kind::Loading)
             {
                 self.dismiss(id, now);
             }
@@ -236,8 +241,8 @@ impl Toasts {
         // Progress is replaced by what comes of it, and a line that grew is
         // the same line.
         if let Some((old, id)) = &before {
-            let progress = self.manager.get(id).map(|t| t.kind) == Some(Kind::Loading);
-            if progress || !other_chat && said.contains(old.as_ref()) {
+            let started = self.manager.get(id).map(|t| t.kind) == Some(Kind::Loading);
+            if started || !other_chat && said.contains(old.as_ref()) {
                 self.dismiss(*id, now);
             }
         }
@@ -264,6 +269,7 @@ impl Toasts {
                     }
                     (_, kind) => kind,
                 };
+                let kind = if progress { Kind::Loading } else { kind };
                 (kind, None, false, None)
             }
         };
@@ -276,8 +282,7 @@ impl Toasts {
         let waits = stays
             || said.starts_with(SETTINGS_UNREAD)
             || kind == Kind::Loading
-            || notice_button(&said, cx).is_some()
-            || said == super::thread_repos::SUBMODULES_NOTICE;
+            || notice_button(&said, cx).is_some();
         self.next += 1;
         let toast = Toast {
             kind,
@@ -327,9 +332,7 @@ fn kind_of(said: &str) -> Kind {
         "Failed ",
         SETTINGS_UNREAD,
     ];
-    if said.ends_with('…') {
-        Kind::Loading
-    } else if FAILED.iter().any(|start| said.starts_with(start)) {
+    if FAILED.iter().any(|start| said.starts_with(start)) {
         Kind::Error
     } else if said.starts_with("Not sent") {
         Kind::Warning
@@ -390,6 +393,20 @@ impl Workspace {
         self.notice = Some(said);
     }
 
+    /// A line saying something was started: it spins until another line
+    /// replaces it or `None` takes it back, so whoever starts also ends.
+    pub(super) fn progress(&mut self, said: impl Into<SharedString>) {
+        let said = said.into();
+        self.toasts.told = Some(Told {
+            said: said.clone(),
+            kind: Kind::Loading,
+            parts: None,
+            stays: false,
+            thread: None,
+        });
+        self.notice = Some(said);
+    }
+
     /// A line about a git step that worked.
     pub(super) fn succeed(&mut self, said: impl Into<SharedString>) {
         let said = said.into();
@@ -439,8 +456,14 @@ impl Workspace {
     /// Before each frame: hears every line, and keeps count of the time.
     pub(super) fn sync_toasts(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let mut lines = vec![(Source::Window, self.notice.clone())];
+        let mut started = Vec::new();
         for (sources, view) in self.settings_panels(cx) {
-            let said = view.update(cx, |view, _| view.toast_lines().map(|l| l.clone()));
+            let (said, busy) = view.update(cx, |view, _| {
+                (view.toast_lines().map(|l| l.clone()), view.busy.clone())
+            });
+            if busy.is_some() && said[1] == busy {
+                started.push(sources[1]);
+            }
             lines.extend(sources.into_iter().zip(said));
         }
         if let Some((view, _)) = &self.onboarding {
@@ -466,7 +489,8 @@ impl Workspace {
         }
         self.toasts.heard.retain(|source, _| there(source));
         for (source, line) in lines {
-            self.toasts.hear(source, line.as_ref(), cx);
+            let progress = started.contains(&source);
+            self.toasts.hear(source, line.as_ref(), progress, cx);
         }
         self.count_toasts(window, cx);
         let native = self.surface().is_some_and(Surface::is_native);
