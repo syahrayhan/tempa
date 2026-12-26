@@ -156,13 +156,15 @@ impl Workspace {
                 {
                     self.open_thread(&open, window, cx);
                 }
-                self.notice =
-                    Some(warning.map_or_else(|| "Thread workspace updated.".into(), Into::into));
+                match warning {
+                    Some(warning) => self.keep_line(super::toasts::Kind::Warning, warning),
+                    None => self.notice = Some("Thread workspace updated.".into()),
+                }
             }
             Err(error) => {
                 self.send_queued_in_place(chats, window, cx);
                 // After the send, which clears the notice.
-                self.fail("Could not change the workspace", error);
+                self.fail_and_keep("Could not change the workspace", error);
             }
         }
         cx.notify();

@@ -264,7 +264,7 @@ impl Workspace {
     fn run_command(&mut self, command: &str, window: &mut Window, cx: &mut Context<Self>) {
         let folder = self.terminal_dir();
         if !folder.is_dir() {
-            self.notice = Some(format!("The folder {} is missing.", folder.display()).into());
+            self.error_line(format!("The folder {} is missing.", folder.display()));
             cx.notify();
             return;
         }
