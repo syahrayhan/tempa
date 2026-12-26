@@ -872,7 +872,10 @@ mod tests {
             content(&form, &[("db", &["pg"], Some("pg\n\nAttached file"))]),
             Some(json!({"db": "pg\n\nAttached file"}))
         );
-        assert_eq!(content(&form, &[("db", &["pg"], None)]), Some(json!({"db": "pg"})));
+        assert_eq!(
+            content(&form, &[("db", &["pg"], None)]),
+            Some(json!({"db": "pg"}))
+        );
     }
 
     #[test]

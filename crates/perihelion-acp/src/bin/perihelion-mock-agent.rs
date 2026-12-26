@@ -718,7 +718,8 @@ impl Mock {
             );
         }
         if let Some(asked) = [
-            "askone", "askmany", "askform", "asklink", "askdone", "askback", "askbad", "asktwo", "askelse",
+            "askone", "askmany", "askform", "asklink", "askdone", "askback", "askbad", "asktwo",
+            "askelse",
         ]
         .into_iter()
         .find(|word| has_word(text, word))

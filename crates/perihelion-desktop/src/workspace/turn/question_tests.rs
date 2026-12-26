@@ -298,7 +298,15 @@ fn a_folder_is_refused_in_words(cx: &mut TestAppContext) {
     cx.write_to_clipboard(gpui_kit::ClipboardItem {
         entries: vec![gpui_kit::ClipboardEntry::ExternalPaths(paths)],
     });
-    press(&fake, cx, if cfg!(target_os = "macos") { "cmd-v" } else { "ctrl-v" });
+    press(
+        &fake,
+        cx,
+        if cfg!(target_os = "macos") {
+            "cmd-v"
+        } else {
+            "ctrl-v"
+        },
+    );
     fake.wait(cx, |ws| ws.cards.len() == 1);
     cx.run_until_parked();
     fake.act(cx, |ws, _, cx| {

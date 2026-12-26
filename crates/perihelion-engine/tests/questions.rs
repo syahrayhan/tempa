@@ -285,7 +285,12 @@ fn a_fork_and_a_merge_keep_their_own_copies_of_answer_files() {
     engine.merge_back(&fork.id).unwrap();
     let (_, merged) = question_of(&asked.thread.id);
     assert_ne!(merged, forked);
-    assert!(merged.to_str().unwrap().contains(&asked.thread.id.to_string()));
+    assert!(
+        merged
+            .to_str()
+            .unwrap()
+            .contains(&asked.thread.id.to_string())
+    );
 
     engine.delete_thread(&fork.id, false).unwrap();
     assert!(!forked.exists());

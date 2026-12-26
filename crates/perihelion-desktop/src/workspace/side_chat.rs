@@ -1112,7 +1112,9 @@ mod tests {
                 };
                 ws.on_side_event(&ids[0], generation, question, cx);
                 assert_eq!(ws.side_cards(&ids[0]).len(), 1);
-                let auth = AgentEvent::AuthRequired { methods: Vec::new() };
+                let auth = AgentEvent::AuthRequired {
+                    methods: Vec::new(),
+                };
                 ws.on_side_event(&ids[0], generation, auth, cx);
                 assert!(ws.side_cards(&ids[0]).is_empty());
             });

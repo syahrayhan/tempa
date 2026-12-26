@@ -47,23 +47,28 @@ impl Workspace {
             .text_sm()
             .child(head)
             .when(expanded, |this| {
-                let entries = record.entries.iter().enumerate().map(|(ix, entry)| {
-                    v_flex()
-                        .gap_1()
-                        .child(
-                            TextView::markdown(
-                                SharedString::from(format!("question-{}-{ix}", item.id)),
-                                crate::math::shown(&entry.question, cx).into_owned(),
+                let entries = record
+                    .entries
+                    .iter()
+                    .enumerate()
+                    .map(|(ix, entry)| {
+                        v_flex()
+                            .gap_1()
+                            .child(
+                                TextView::markdown(
+                                    SharedString::from(format!("question-{}-{ix}", item.id)),
+                                    crate::math::shown(&entry.question, cx).into_owned(),
+                                )
+                                .selectable(true),
                             )
-                            .selectable(true),
-                        )
-                        .children(entry.answer.as_ref().map(|answer| {
-                            div()
-                                .text_color(palette.text_secondary)
-                                .child(format!("Answer: {answer}"))
-                        }))
-                        .child(self.answer_chips(item, ix, &entry.files, cx))
-                }).collect::<Vec<_>>();
+                            .children(entry.answer.as_ref().map(|answer| {
+                                div()
+                                    .text_color(palette.text_secondary)
+                                    .child(format!("Answer: {answer}"))
+                            }))
+                            .child(self.answer_chips(item, ix, &entry.files, cx))
+                    })
+                    .collect::<Vec<_>>();
                 this.child(
                     v_flex()
                         .ml(px(28.))
@@ -105,20 +110,18 @@ impl Workspace {
                     IconName::FileText
                 };
                 let (id, created_at, path) = (item.id.clone(), item.created_at, path.clone());
-                Button::new(SharedString::from(format!(
-                    "answer-file-{id}-{entry}-{ix}"
-                )))
-                .ghost()
-                .small()
-                .icon(icon)
-                .max_w(px(260.))
-                .min_w_0()
-                .accessibility_label(format!("Preview sent attachment {name}"))
-                .tooltip(format!("Preview {name} from this message"))
-                .child(div().min_w_0().truncate().text_xs().child(name))
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    this.open_answer_file(&id, created_at, path.clone(), window, cx);
-                }))
+                Button::new(SharedString::from(format!("answer-file-{id}-{entry}-{ix}")))
+                    .ghost()
+                    .small()
+                    .icon(icon)
+                    .max_w(px(260.))
+                    .min_w_0()
+                    .accessibility_label(format!("Preview sent attachment {name}"))
+                    .tooltip(format!("Preview {name} from this message"))
+                    .child(div().min_w_0().truncate().text_xs().child(name))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.open_answer_file(&id, created_at, path.clone(), window, cx);
+                    }))
             }))
     }
 }
