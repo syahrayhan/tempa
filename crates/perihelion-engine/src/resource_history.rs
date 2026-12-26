@@ -17,6 +17,8 @@ const GAP_MS: i64 = 10_000;
 const LISTED: usize = 20;
 /// The processes kept of one sample: so many of the most CPU, memory and disk
 /// traffic. Its totals count all of them.
+/// shortcut: with hundreds of busy processes a steady one below the first ten
+/// is not listed; keep a sum per process and bar if that ever matters.
 const KEPT: [usize; 3] = [10, 10, 5];
 
 /// A period of the history, and the length of one bar in it.

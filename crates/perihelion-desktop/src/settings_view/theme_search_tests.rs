@@ -283,7 +283,11 @@ fn an_icon_is_drawn_as_one_small_still_picture() {
     let drawn = image::load_from_memory_with_format(&icon.bytes, image::ImageFormat::Png)
         .expect("a PNG, which holds no animation here");
     assert_eq!((drawn.width(), drawn.height()), (80, 80));
-    // A side past the limit, an SVG and what is no picture have no icon.
+    // A side past the limit, a side of 0, an SVG, another kind of picture and
+    // what is no picture have no icon.
+    let empty = b"GIF89a\0\0\x10\0\x80\0\0\0\0\0\xff\xff\xff,\0\0\0\0\0\0\x10\0\0\x02\x01\x2c\0;";
+    assert!(icon_of(empty).is_none());
+    assert!(icon_of(b"farbfeld\0\0\0\x01\0\0\0\x01\0\0\0\0\0\0\xff\xff").is_none());
     assert!(icon_of(&animated(2049, 1)).is_none());
     assert!(icon_of(br#"<svg xmlns="http://www.w3.org/2000/svg" width="1e9"/>"#).is_none());
     assert!(icon_of(b"not a picture").is_none());

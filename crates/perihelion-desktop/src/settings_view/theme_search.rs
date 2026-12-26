@@ -79,16 +79,20 @@ fn icon_of(bytes: &[u8]) -> Option<Arc<Image>> {
     let mut reader = image::ImageReader::new(std::io::Cursor::new(bytes))
         .with_guessed_format()
         .ok()?;
+    use image::ImageFormat::{Gif, Jpeg, Png, WebP};
+    if !matches!(reader.format(), Some(Png | Jpeg | WebP | Gif)) {
+        return None;
+    }
     let mut limits = image::Limits::default();
     limits.max_image_width = Some(ICON_MAX_SIDE);
     limits.max_image_height = Some(ICON_MAX_SIDE);
     limits.max_alloc = Some(64 * 1024 * 1024);
     reader.limits(limits);
-    let still = reader.decode().ok()?.resize_to_fill(
-        ICON_SIDE,
-        ICON_SIDE,
-        image::imageops::FilterType::Triangle,
-    );
+    let picture = reader.decode().ok()?;
+    if picture.width() == 0 || picture.height() == 0 {
+        return None;
+    }
+    let still = picture.resize_to_fill(ICON_SIDE, ICON_SIDE, image::imageops::FilterType::Triangle);
     let mut png = Vec::new();
     still
         .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
