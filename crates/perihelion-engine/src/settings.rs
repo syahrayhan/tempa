@@ -309,6 +309,26 @@ pub struct McpServerConfig {
     pub sse: bool,
     #[serde(default)]
     pub headers: Vec<crate::EnvVar>,
+    /// A command server starts with every session, not at its first use.
+    #[serde(default)]
+    pub eager: bool,
+    /// The user's own client for a server's OAuth sign-in.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub oauth: Option<McpOauthClient>,
+    /// The id of the one project that gets this server; `None` for every project.
+    pub project: Option<String>,
+}
+
+/// A client the user registered with a server themselves.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct McpOauthClient {
+    pub client_id: String,
+    /// At most one row, `client_secret`, kept as other secrets are.
+    pub client_secret: Vec<crate::EnvVar>,
+    /// Where it may sign in, if not the server's own.
+    pub issuer: String,
+    pub token_endpoint: String,
 }
 
 /// A user-defined workflow: a named prompt fired by a trigger (for example a
@@ -549,7 +569,12 @@ pub fn merge_settings(
     for (key, value) in our_map {
         // Only the engine's own methods write these, together with their
         // secrets: a whole copy would bring back what was removed meanwhile.
-        if key == "mcp_servers" || key == "provider_env" || key == "text_generators" {
+        if key == "mcp_servers"
+            || key == "provider_env"
+            || key == "text_generators"
+            || key == "github_tokens"
+            || key == "github_logins"
+        {
             continue;
         }
         if base_map.get(&key) != Some(&value) {
@@ -895,6 +920,10 @@ pub struct AppSettings {
     pub provider_overrides: Vec<ProviderOverride>,
     /// Environment variables per provider id; see [`Engine::set_provider_env`].
     pub provider_env: BTreeMap<String, Vec<crate::EnvVar>>,
+    /// One row per GitHub host with a saved token; see [`Engine::set_github_token`].
+    pub github_tokens: Vec<crate::EnvVar>,
+    /// The `gh` logins chosen per host; see [`Engine::set_github_login`].
+    pub github_logins: BTreeMap<String, perihelion_git::HostLogins>,
     /// Per provider scope; see [`Engine::set_instance`].
     pub instances: BTreeMap<String, InstanceSettings>,
     /// Model ids the user added per provider id.
@@ -904,7 +933,11 @@ pub struct AppSettings {
     pub claude_auto_compact_window: Option<u32>,
     /// Skill names left out of the pickers.
     pub hidden_skills: Vec<String>,
+    /// Skills switched off for Claude, Codex and OpenCode, by their exact name.
+    pub disabled_skills: Vec<String>,
     pub mcp_servers: Vec<McpServerConfig>,
+    /// MCP servers whose sign-in notice the user closed.
+    pub dismissed_mcp_sign_ins: Vec<String>,
     /// Hand agents Perihelion's own MCP server, which searches and reads earlier
     /// Perihelion chats in every project. Off unless the user turns it on, since
     /// an agent in one project could then read chats from another.
@@ -1065,11 +1098,15 @@ impl Default for AppSettings {
             cleanup: Default::default(),
             provider_overrides: Vec::new(),
             provider_env: BTreeMap::new(),
+            github_tokens: Vec::new(),
+            github_logins: BTreeMap::new(),
             instances: BTreeMap::new(),
             custom_models: BTreeMap::new(),
             claude_auto_compact_window: None,
             hidden_skills: Vec::new(),
+            disabled_skills: Vec::new(),
             mcp_servers: Vec::new(),
+            dismissed_mcp_sign_ins: Vec::new(),
             share_chats_with_agents: false,
             agents_manage_chats: false,
             workflows: Vec::new(),

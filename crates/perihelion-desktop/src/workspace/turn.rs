@@ -387,13 +387,14 @@ impl Workspace {
         if fresh {
             self.end_thread_agents(&thread_id);
         }
-        // OpenCode takes a stricter mode only by starting again.
+        // OpenCode takes a stricter mode only by starting again, and Claude a changed GitHub
+        // account.
         let chat_mode = self.engine.chat_runtime_mode(&thread_id);
-        if self
-            .live
-            .get(&key)
-            .is_some_and(|live| plan_hold::acts_unasked(live, chat_mode))
-            && let Some(live) = self.live.remove(&key)
+        if self.live.get(&key).is_some_and(|live| {
+            plan_hold::acts_unasked(live, chat_mode)
+                || (live.recorder.is_none()
+                    && self.engine.github_login_changed(live.connection.pid()))
+        }) && let Some(live) = self.live.remove(&key)
         {
             live.connection.shutdown();
         }
@@ -587,11 +588,12 @@ impl Workspace {
                     // secrets happens here, off the UI thread.
                     let opens = needs_connection || plan.needs_new_native_session || !native_alive;
                     let mut mcp = if opens {
-                        mcp.unwrap_or_else(|| engine.mcp_launch())
+                        mcp.unwrap_or_else(|| engine.mcp_launch_of_chat(&planned))
                     } else {
                         Default::default()
                     };
                     if opens {
+                        engine.offer_gateway(&mut mcp, &planned, &turn_choice, &agent_dir);
                         engine.offer_forge_tools(&mut mcp.servers, &planned);
                         engine.offer_browser_tools(&mut mcp, &planned);
                         engine.offer_html_render(&mut mcp.servers);

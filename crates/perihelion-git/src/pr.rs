@@ -257,7 +257,7 @@ pub(crate) fn run_cli_input(
     input: Option<String>,
     timeout: Duration,
 ) -> Result<Option<CliOutput>> {
-    let mut cmd = cli_command(dir, program, args);
+    let mut cmd = cli_command(dir, program, args)?;
     let input = input.map(String::into_bytes);
     cli_output(
         limited(
@@ -270,7 +270,7 @@ pub(crate) fn run_cli_input(
 
 /// [`run_cli_with_timeout`] keeping stdout as printed, for diffs whose trailing spaces count.
 pub(crate) fn run_cli_raw(dir: &Path, program: &str, args: &[String]) -> Result<Option<CliOutput>> {
-    let mut cmd = cli_command(dir, program, args);
+    let mut cmd = cli_command(dir, program, args)?;
     cli_output(
         limited(
             program,
@@ -299,7 +299,7 @@ pub(crate) fn run_cli_tail(
     args: &[String],
     timeout: Duration,
 ) -> Result<Option<CliOutput>> {
-    let mut cmd = cli_command(dir, program, args);
+    let mut cmd = cli_command(dir, program, args)?;
     cli_output(run_keeping_tail(&mut cmd, timeout, CLI_OUTPUT_LIMIT), true)
 }
 
@@ -311,7 +311,7 @@ pub(crate) fn run_cli_on_chosen_host(
     args: &[String],
     timeout: Duration,
 ) -> Result<Option<CliOutput>> {
-    let mut cmd = cli_command(dir, program, args);
+    let mut cmd = cli_command(dir, program, args)?;
     if let Some(host) = std::env::var_os("GH_HOST") {
         cmd.env("GH_HOST", host);
     }
@@ -332,7 +332,9 @@ const REDIRECTS: [&str; 10] = [
     "GIT_REMOTE_URL_VAR",
 ];
 
-fn cli_command(dir: &Path, program: &str, args: &[String]) -> Command {
+/// Every `gh` and `glab` call is built here, so the account a `gh` call uses is decided in one
+/// place.
+fn cli_command(dir: &Path, program: &str, args: &[String]) -> Result<Command> {
     let mut cmd = Command::new(program);
     cmd.args(args)
         .current_dir(dir)
@@ -348,7 +350,10 @@ fn cli_command(dir: &Path, program: &str, args: &[String]) -> Command {
     {
         cmd.env_remove(var);
     }
-    cmd
+    if program == "gh" {
+        cmd.envs(crate::gh_auth::gh_env(dir, args)?);
+    }
+    Ok(cmd)
 }
 
 fn cli_output(

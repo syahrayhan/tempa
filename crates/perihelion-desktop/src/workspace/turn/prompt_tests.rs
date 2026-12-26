@@ -845,3 +845,29 @@ fn a_clear_during_a_turn_waits_in_the_queue(cx: &mut gpui_kit::TestAppContext) {
         assert!(queued.contains(&("start over", true)), "{queued:?}");
     });
 }
+
+#[gpui_kit::test]
+fn a_changed_github_account_starts_claude_again(cx: &mut gpui_kit::TestAppContext) {
+    let mut fake = Fake::new(cx);
+    fake.choice.provider = "claude-code".into();
+    fake.key = live_key(&fake.thread, &fake.choice);
+    let turn = |fake: &Fake, cx: &mut gpui_kit::TestAppContext, prompts: usize| {
+        fake.send(cx, TurnMessage::Typed("hello".into()));
+        fake.wait(cx, |ws| fake.prompts().len() == prompts && fake.idle(ws));
+    };
+    turn(&fake, cx, 1);
+    turn(&fake, cx, 2);
+    assert_eq!(fake.requests("initialize").len(), 1);
+    // A host no repository of any other test is on: the choice is shared by the whole process.
+    let choose = |fake: &Fake, cx: &mut gpui_kit::TestAppContext, login: Option<&str>| {
+        fake.act(cx, |ws, _, _| {
+            let host = "perihelion-test.ghe.com";
+            let scope = perihelion_engine::LoginScope::Host;
+            ws.engine.set_github_login(host, scope, login).unwrap();
+        });
+    };
+    choose(&fake, cx, Some("work"));
+    turn(&fake, cx, 3);
+    assert_eq!(fake.requests("initialize").len(), 2);
+    choose(&fake, cx, None);
+}
