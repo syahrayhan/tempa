@@ -514,7 +514,10 @@ fn pruned_tool_output_is_gone_from_the_row_and_from_search() {
     assert_eq!(pruned.tool_calls, 3);
     assert_eq!((found("zyzzyva"), found("quokka")), (0, 0));
     let left = format!("{:?}", items());
-    assert!(!left.contains("zyzzyva") && !left.contains("quokka"), "{left}");
+    assert!(
+        !left.contains("zyzzyva") && !left.contains("quokka"),
+        "{left}"
+    );
     for line in ["print the list", "cat <<'END'", "read the notes"] {
         assert!(left.contains(line), "{line}");
     }

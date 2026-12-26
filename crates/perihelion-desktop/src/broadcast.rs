@@ -201,8 +201,8 @@ pub(crate) fn uncovered(font: Font) -> Font {
 mod tests {
     use std::time::{Duration, Instant};
 
-    use gpui_kit::{AppContext as _, TestAppContext};
     use gpui_kit::component::input::TextareaState;
+    use gpui_kit::{AppContext as _, TestAppContext};
 
     use super::{Seen, apply, install, seen};
 
@@ -269,7 +269,10 @@ mod tests {
         let mut seen = Seen::default();
         seen.covered("The key is ghp_abcdefgh12345678 as before.");
         assert_eq!(hidden(&mut seen, "The key is ghp_abcd"), ["ghp_abcd"]);
-        assert_eq!(hidden(&mut seen, "efgh12345678 as before."), ["efgh12345678"]);
+        assert_eq!(
+            hidden(&mut seen, "efgh12345678 as before."),
+            ["efgh12345678"]
+        );
     }
 
     #[test]

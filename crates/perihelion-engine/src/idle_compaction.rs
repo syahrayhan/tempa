@@ -145,8 +145,7 @@ impl Engine {
             choice.account_id(),
         )?;
         Ok(session.is_some_and(|session| {
-            session.native_session_id.is_some()
-                && session.last_completed_run_ordinal >= run.ordinal
+            session.native_session_id.is_some() && session.last_completed_run_ordinal >= run.ordinal
         }))
     }
 
