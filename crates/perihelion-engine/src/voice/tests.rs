@@ -191,6 +191,8 @@ fn request(kind: CloudKind, translate: bool, terms: &[String]) -> Request<'_> {
         key: "sk-secret",
         language: "de",
         translate,
+        keep_fillers: false,
+        silence_filtering: true,
         terms,
     }
 }
@@ -216,6 +218,20 @@ fn each_service_gets_its_own_fields() {
     for part in ["model_id", "language_code", "keyterms", "tag_audio_events"] {
         assert!(body.contains(part), "{part}");
     }
+    let (url, _, body) = text(CloudKind::Xai, false);
+    assert_eq!(url, "https://api.x.ai/v1/stt");
+    for part in ["grok-voice-transcribe-2.0", "keyterm", "name=\"format\""] {
+        assert!(body.contains(part), "{part}");
+    }
+    assert!(body.contains("name=\"filler_words\"\r\n\r\nfalse"));
+    assert!(!body.contains("vad_threshold"));
+    // Nothing follows the file: Grok would not read it.
+    assert!(body.rfind("filename=\"audio.wav\"") > body.rfind("name=\"filler_words\""));
+    let mut keeping = request(CloudKind::Xai, false, &terms);
+    (keeping.keep_fillers, keeping.silence_filtering) = (true, false);
+    let body = String::from_utf8(keeping.parts(b"RIFF").2).unwrap();
+    assert!(body.contains("name=\"filler_words\"\r\n\r\ntrue"));
+    assert!(body.contains("name=\"vad_threshold\"\r\n\r\n0"));
     let (url, content, body) = text(CloudKind::OpenRouter, false);
     assert_eq!(url, "https://openrouter.ai/api/v1/audio/transcriptions");
     assert_eq!(content, "application/json");

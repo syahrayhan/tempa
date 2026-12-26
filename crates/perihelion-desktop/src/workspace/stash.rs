@@ -43,9 +43,10 @@ fn preview(prompt: &StashedPrompt) -> String {
         1 => format!("1 {one}"),
         n => format!("{n} {one}s"),
     };
-    if let Some(line) = prompt
-        .draft
-        .text
+    let references: Vec<_> = (prompt.references.iter())
+        .filter_map(|value| serde_json::from_value(value.clone()).ok())
+        .collect();
+    if let Some(line) = cite::written_out(&prompt.draft.text, &references)
         .lines()
         .find(|line| !line.trim().is_empty())
     {
@@ -655,6 +656,37 @@ mod tests {
             });
         })
         .unwrap();
+    }
+
+    #[test]
+    fn rows_read_a_quote_where_its_marker_is() {
+        let cite = ChatReference::cite(
+            "a".into(),
+            super::super::cite::Citation {
+                id: "assistant-quote-1".into(),
+                message: "m".into(),
+                text: "that".into(),
+                comment: String::new(),
+            },
+        );
+        let draft = ComposerDraft {
+            text: "why [assistant-quote-1]".into(),
+            references: vec![cite.clone()],
+            ..ComposerDraft::default()
+        };
+        assert_eq!(draft.label().unwrap(), "why that");
+        let stashed = StashedPrompt {
+            draft: super::super::drafts::saved_form(&"a".into(), &draft),
+            references: vec![serde_json::to_value(&cite).unwrap()],
+            ..StashedPrompt::default()
+        };
+        assert_eq!(preview(&stashed), "why that");
+        let queued = super::super::queue::QueuedPrompt {
+            id: 1,
+            thread_id: "a".into(),
+            draft,
+        };
+        assert_eq!(queued.preview(), "why that");
     }
 
     #[test]

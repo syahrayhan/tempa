@@ -3,6 +3,7 @@
 
 use super::header::icon_button;
 use super::*;
+use crate::find_bar::menu_search;
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{ElementExt as _, popover::Popover};
 use gpui_kit::{ClickEvent, KeyDownEvent, MouseDownEvent, Point};
@@ -477,7 +478,8 @@ impl Workspace {
                     this.pin_filter_row(id, window, cx);
                 }
             }))
-            .child(Input::new(&self.project_filter.search).small())
+            // Inside the menu's own 4 px.
+            .child(menu_search(&self.project_filter.search, cx).px_2().pt_1p5())
             .child(
                 v_flex()
                     .id("project-filter-rows")

@@ -12,6 +12,7 @@ mod dialogs;
 mod dock_badge;
 pub mod file_clipboard;
 mod file_explorer;
+mod find_bar;
 mod keybindings;
 mod later;
 mod links;

@@ -578,12 +578,23 @@ impl AppSettings {
     /// The chosen terminal shell, when it names an installed executable. A
     /// relative path is refused: the terminal would run it from its own folder.
     pub fn terminal_shell_program(&self) -> Option<PathBuf> {
-        let name = self.terminal_shell.trim();
-        (!name.is_empty())
-            .then(|| perihelion_acp::resolve_program_nowait(name))
-            .flatten()
-            .filter(|path| path.is_absolute())
+        installed_shell(&self.terminal_shell)
     }
+
+    /// The shell of a new terminal whose project names none: "Terminal shell",
+    /// else `environment` (`PERIHELION_TERMINAL_SHELL`), else the login shell.
+    pub fn new_terminal_shell(&self, environment: Option<&str>) -> Option<PathBuf> {
+        self.terminal_shell_program()
+            .or_else(|| installed_shell(environment?))
+    }
+}
+
+fn installed_shell(name: &str) -> Option<PathBuf> {
+    let name = name.trim();
+    (!name.is_empty())
+        .then(|| perihelion_acp::resolve_program_nowait(name))
+        .flatten()
+        .filter(|path| path.is_absolute())
 }
 
 /// Which releases of Perihelion to be told about.
@@ -634,6 +645,8 @@ pub struct AppSettings {
     pub chat_width: u16,
     /// Keep the workspace and branch line under the composer of a started thread.
     pub composer_context: bool,
+    /// The effort in the composer as bars rather than its name.
+    pub effort_bars: bool,
     pub default_diff_layout: DiffLayout,
     pub diff_view: DiffView,
     pub file_view: FileViewSettings,
@@ -681,6 +694,16 @@ pub struct AppSettings {
     /// the query. Kept when another engine is chosen.
     pub browser_search_url: String,
     pub browser_viewport: crate::browser::BrowserViewport,
+    /// Profiles the user added beside Default and Incognito.
+    pub browser_profiles: Vec<crate::BrowserProfile>,
+    /// The profile new pages open in.
+    pub browser_default_profile: String,
+    /// Most frames a second a browser recording takes: 30 or 60.
+    pub browser_recording_frame_rate: u16,
+    /// Draw pressed keys into new recordings.
+    pub browser_recording_show_keys: bool,
+    /// Draw mouse presses into new recordings.
+    pub browser_recording_show_mouse: bool,
     /// Whether agents may drive Perihelion's browser; a project can override it.
     pub agent_browser_access: bool,
     /// Float a browser an agent opens, and the panel's browser as it closes.
@@ -688,6 +711,14 @@ pub struct AppSettings {
     /// Desktop action ID → portable chord. A null value unassigns; absent uses the default.
     pub keybindings: BTreeMap<String, Option<String>>,
     pub show_slash_menu: bool,
+    /// "Open file links in": the side panel, else a dialog over the chat.
+    pub open_file_links_in_panel: bool,
+    /// Offer skills in the `/` menu too; `$` always does.
+    pub show_skills_in_slash_menu: bool,
+    /// Scale attached pictures to at most 2000px on the longest edge.
+    pub resize_image_attachments: bool,
+    /// "Follow-up behavior": a message sent while the agent works waits for
+    /// the turn ("Queue"), else it stops the turn and goes now ("Steer").
     pub queue_follow_ups: bool,
     /// Ask an agent that can predict the next message to do so after a turn.
     pub suggest_next_prompt: bool,
@@ -892,6 +923,7 @@ impl Default for AppSettings {
             panel_animation_ms: 0,
             chat_width: 736,
             composer_context: false,
+            effort_bars: false,
             default_diff_layout: DiffLayout::default(),
             diff_view: DiffView::default(),
             file_view: FileViewSettings::default(),
@@ -920,11 +952,19 @@ impl Default for AppSettings {
             browser_search_engine: BrowserSearchEngine::default(),
             browser_search_url: String::new(),
             browser_viewport: Default::default(),
+            browser_profiles: Vec::new(),
+            browser_default_profile: crate::DEFAULT_PROFILE.into(),
+            browser_recording_frame_rate: 30,
+            browser_recording_show_keys: false,
+            browser_recording_show_mouse: false,
             agent_browser_access: true,
             browser_auto_float: true,
             keybindings: BTreeMap::new(),
             show_slash_menu: true,
-            queue_follow_ups: true,
+            open_file_links_in_panel: false,
+            show_skills_in_slash_menu: true,
+            resize_image_attachments: true,
+            queue_follow_ups: false,
             suggest_next_prompt: true,
             rich_text_composer: true,
             recover_composer_drafts: false,
@@ -1101,6 +1141,11 @@ impl Engine {
                 // could be followed keep the mode they chose.
                 if !raw.contains("\"follow_system_appearance\"") {
                     settings.follow_system_appearance = false;
+                }
+                // New installs steer; settings saved before the choice existed
+                // queued.
+                if !raw.contains("\"queue_follow_ups\"") {
+                    settings.queue_follow_ups = true;
                 }
                 // Saved before the choice could be left open: only "local"
                 // was one the user made.
@@ -1997,7 +2042,7 @@ mod tests {
         assert!(!s.render_math);
         assert_eq!((s.theme_light, s.theme_dark), (None, None));
         assert_eq!(s.chat_width, 736);
-        assert!(s.default_worktree.is_none() && s.show_slash_menu && s.queue_follow_ups);
+        assert!(s.default_worktree.is_none() && s.show_slash_menu);
         assert!(s.confirm_delete && s.confirm_terminal_close && !s.confirm_archive);
         assert!(s.desktop_notifications && s.notification_sound && s.open_pr_in_browser);
         assert_eq!(s.auto_fetch_secs, None);
@@ -2006,6 +2051,20 @@ mod tests {
         let d = AppSettings::default();
         assert_eq!(d.theme_preset, "perihelion");
         assert!(d.dark_mode && !d.onboarding_completed);
+    }
+
+    #[test]
+    fn only_new_installs_steer_follow_ups() {
+        let dir = tempfile::tempdir().unwrap();
+        let engine = Engine::in_memory(dir.path()).unwrap();
+        assert!(!engine.settings().unwrap().queue_follow_ups);
+        let queues = |saved: &str| {
+            engine.inner.store.set_setting(SETTINGS_KEY, saved).unwrap();
+            engine.settings().unwrap().queue_follow_ups
+        };
+        assert!(queues(r#"{"dark_mode":true}"#), "saved before the choice");
+        assert!(queues(r#"{"queue_follow_ups":true}"#));
+        assert!(!queues(r#"{"queue_follow_ups":false}"#));
     }
 
     #[test]
@@ -2217,7 +2276,11 @@ mod tests {
             streaming_mode: StreamingMode::OnFinish,
             quit_shortcut: QuitShortcut::DoublePress,
             show_slash_menu: false,
-            queue_follow_ups: false,
+            open_file_links_in_panel: true,
+            effort_bars: true,
+            show_skills_in_slash_menu: false,
+            resize_image_attachments: false,
+            queue_follow_ups: true,
             suggest_next_prompt: false,
             rich_text_composer: false,
             recover_composer_drafts: true,
@@ -2464,6 +2527,18 @@ mod tests {
         s.desktop_notifications = false;
         engine.save_settings(&s).unwrap();
         engine.notify_desktop("title", "body with \" and ' quotes");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_environment_names_the_shell_when_the_setting_does_not() {
+        let mut settings = AppSettings::default();
+        let shell = |s: &AppSettings, env| s.new_terminal_shell(env);
+        assert_eq!(shell(&settings, None), None);
+        assert_eq!(shell(&settings, Some(" /bin/sh ")), Some("/bin/sh".into()));
+        assert_eq!(shell(&settings, Some("/bin/sh -c ls")), None);
+        settings.terminal_shell = "/bin/cat".into();
+        assert_eq!(shell(&settings, Some("/bin/sh")), Some("/bin/cat".into()));
     }
 
     #[cfg(unix)]

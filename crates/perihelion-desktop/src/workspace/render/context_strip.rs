@@ -5,6 +5,7 @@ use std::cell::Cell;
 use std::path::Path;
 
 use super::*;
+use crate::find_bar::menu_search;
 use crate::menus;
 use gpui_kit::component::{popover::Popover, switch::Switch, tooltip::Tooltip};
 use gpui_kit::{
@@ -516,7 +517,10 @@ impl Workspace {
                     .text_color(muted)
                     .child("Workspace")
                     .into_any_element(),
-                StripMenu::Branch => Input::new(&self.strip.search).small().into_any_element(),
+                StripMenu::Branch => menu_search(&self.strip.search, cx)
+                    .px_2()
+                    .pt_1p5()
+                    .into_any_element(),
             })
             .child(
                 v_flex()

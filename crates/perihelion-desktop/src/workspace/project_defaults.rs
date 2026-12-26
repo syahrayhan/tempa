@@ -218,6 +218,7 @@ impl Editor {
             .flex_wrap()
             .justify_end()
             .gap_2()
+            .children(crate::dialogs::form_error(self.error.clone(), cx))
             .child(
                 Button::new("cancel-project-defaults")
                     .outline()
@@ -451,8 +452,7 @@ impl Render for Editor {
                                     });
                                 }))
                             })
-                    })))
-            .when_some(self.error.clone(), |el, error| el.child(div().text_xs().text_color(muted).child(error)));
+                    })));
 
         options.into_any_element()
     }

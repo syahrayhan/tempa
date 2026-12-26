@@ -44,7 +44,7 @@ impl Workspace {
     ) -> impl Fn(&SharedString, &ClickEvent, &mut Window, &mut App) + Send + Sync + 'static {
         let this = cx.weak_entity();
         crate::links::on_click(
-            Self::link_opener(cx),
+            Self::chat_link_opener(cx),
             Arc::new(move |url, at, window, cx| {
                 let _ = this.update(cx, |this, cx| this.show_link_menu(url, at, window, cx));
             }),
@@ -54,7 +54,7 @@ impl Workspace {
     /// The file `url` names, seen from the chat's folder, and the place in it.
     // shortcut: a link in a side or split chat is read from the focused chat's
     // folder, pass the thread's folder if those ever differ in practice.
-    fn file_of_link(&self, url: &str) -> Option<(PathBuf, Option<(u32, u32)>)> {
+    pub(super) fn file_of_link(&self, url: &str) -> Option<(PathBuf, Option<(u32, u32)>)> {
         let root = &self.open.as_ref()?.workdir;
         let link = perihelion_engine::parse_file_link(url)?;
         let path = tidy(&root.join(perihelion_engine::expand_home(&link.path)));
@@ -116,7 +116,7 @@ impl Workspace {
             return Vec::new();
         };
         let mut rows = vec![act("Open", |this, url, window, cx| {
-            this.open_file_link(url, window, cx);
+            this.open_chat_file(url, window, cx);
         })];
         let shown = path.clone();
         rows.push(Entry::new(REVEAL_LABEL).run(move |_, cx| cx.reveal_path(&shown)));

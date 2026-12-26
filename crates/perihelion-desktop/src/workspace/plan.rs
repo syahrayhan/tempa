@@ -104,17 +104,19 @@ impl Workspace {
         let title = format!("{} (build)", open.thread.title);
         let parent = open.thread.id.clone();
         let notes = self.take_plan_notes(window, cx);
+        let cites = self.take_cites(&notes);
         match self.engine.fork_thread(&parent, None, &title) {
             Ok(child) => {
                 self.set_interaction_mode(InteractionMode::Default, cx);
                 self.reload_projects();
                 self.open_thread(&child.id, window, cx);
-                self.composer.update(cx, |state, cx| {
-                    state.set_value(build_prompt(&notes), window, cx)
-                });
+                self.write_with_cites(build_prompt(&notes), cites, window, cx);
                 self.send(window, cx);
             }
-            Err(error) => self.fail("Couldn't start the build thread", error),
+            Err(error) => {
+                self.write_with_cites(notes, cites, window, cx);
+                self.fail("Couldn't start the build thread", error);
+            }
         }
         cx.notify();
     }

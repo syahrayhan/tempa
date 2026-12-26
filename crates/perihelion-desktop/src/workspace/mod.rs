@@ -105,7 +105,8 @@ gpui_kit::actions!(
         ToggleSideChat,
         MinimizeWindow,
         ZoomWindow,
-        CloseWindow
+        CloseWindow,
+        CiteSelection
     ]
 );
 
@@ -157,6 +158,8 @@ pub fn init_with_settings(settings: &AppSettings, cx: &mut App) {
     usage_page::init(cx);
     crate::review_view::init(cx);
     app_menu::init(cx);
+    #[cfg(target_os = "macos")]
+    crate::browser_view::finish_recordings_on_quit(cx);
     cx.bind_keys([KeyBinding::new(
         crate::keybindings::quit_key(),
         QuitApp,
@@ -646,6 +649,12 @@ pub struct Workspace {
     creating: bool,
     notice: Option<SharedString>,
     link_menu: Option<file_links::LinkMenu>,
+    file_dialog: Option<file_dialog::FileDialog>,
+    /// Cites of this run, so a pasted marker brings its chip.
+    cites_made: Vec<references::ChatReference>,
+    cite_comment: Option<cite::CiteComment>,
+    /// The reply and words last drawn as selected, for the cite shortcut.
+    citable: std::cell::RefCell<Option<(ItemId, String)>>,
     /// A popover, menu, list or dialog is open, as of the frame being drawn;
     /// `None` before the first one. See [`Self::note_popups`].
     popup_open: Option<bool>,
@@ -790,6 +799,10 @@ mod background_activity;
 pub(crate) use background_activity::background_work;
 mod board;
 mod browser;
+#[cfg(target_os = "macos")]
+mod browser_cleanup;
+#[cfg(target_os = "macos")]
+mod browser_recording;
 mod checks;
 mod ci;
 mod clone_jobs;
@@ -805,11 +818,14 @@ mod conflicts;
 mod cross_review;
 mod devices;
 pub use devices::stop_devices_on_quit;
+mod cite;
 mod dictation;
 mod discover;
 mod drafts;
 mod drag;
 mod edit_from_here;
+mod effort_bars;
+mod file_dialog;
 mod file_links;
 mod file_tabs;
 mod focus;
@@ -1077,6 +1093,7 @@ impl Workspace {
                     // The slash and `@` menus follow the text.
                     InputEvent::Change => {
                         this.composer_word_changed(cx);
+                        this.sync_cites(cx);
                         this.schedule_composer_draft_save(cx);
                         cx.notify()
                     }
@@ -1318,8 +1335,15 @@ impl Workspace {
             _auto_fetch: gpui_kit::Task::ready(()),
             archiving_merged: HashSet::new(),
             creating: false,
+            #[cfg(target_os = "macos")]
+            notice: browser_recording::left_notice(cx).or(startup_notice),
+            #[cfg(not(target_os = "macos"))]
             notice: startup_notice,
             link_menu: None,
+            file_dialog: None,
+            cites_made: Vec::new(),
+            cite_comment: None,
+            citable: Default::default(),
             popup_open: None,
             revision: 0,
             window_handle: window.window_handle(),
@@ -1419,6 +1443,7 @@ impl Workspace {
         this.start_agent_browser(window, cx);
         this.start_shortcuts(window, cx);
         cx.observe_self(Self::leave_theme_editor).detach();
+        cx.observe_self(Self::leave_welcome).detach();
         this.watch_window_title(window, cx);
         this.start_snooze_watch(window, cx);
         this.start_keep_awake(cx);
@@ -1427,6 +1452,8 @@ impl Workspace {
         this.start_cleanup(cx);
         this.ensure_model_list(cx);
         this.watch_updates(cx);
+        #[cfg(target_os = "macos")]
+        this.remove_left_stores(cx);
         cx.spawn(async move |this, cx| {
             cx.background_spawn(async {
                 read_local_offset();
@@ -1829,6 +1856,12 @@ impl Workspace {
                     open.changes = changes.clone();
                     open.repository = Some(repository);
                     open.linked_repositories = linked;
+                }
+                if let Some(dialog) = &this.file_dialog {
+                    dialog.view.update(cx, |view, cx| {
+                        view.set_changes(changes.clone(), cx);
+                        view.refresh(cx);
+                    });
                 }
                 if let Some((explorer, _)) = &this.file_explorer {
                     explorer.update(cx, |explorer, cx| explorer.set_changes(changes, cx));

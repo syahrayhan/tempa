@@ -394,6 +394,15 @@ pub enum AgentEvent {
         session_id: String,
         preview: Option<perihelion_core::assistant_image::PreviewPixels>,
     },
+    /// The pictures a tool call returned, beside its update.
+    ToolImages {
+        /// Session the call belongs to.
+        session_id: String,
+        /// Id of the call.
+        tool_call_id: String,
+        /// At most [`perihelion_core::assistant_image::TOOL_IMAGES`].
+        images: Vec<perihelion_core::assistant_image::ToolImage>,
+    },
     /// A chunk of the agent's reasoning text.
     ThoughtChunk {
         /// Session the chunk belongs to.

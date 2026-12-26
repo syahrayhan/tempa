@@ -211,6 +211,8 @@ impl Writer {
 #[derive(Clone, Copy)]
 struct Purpose<'a> {
     source_control: bool,
+    /// Tidying a dictated transcript, which may have a model of its own.
+    cleanup: bool,
     thread: Option<&'a ThreadId>,
 }
 
@@ -283,10 +285,10 @@ impl Engine {
     /// the chat's agent. Text never goes to anyone else.
     fn writers(&self, purpose: Purpose) -> Result<Vec<Writer>> {
         let settings = self.settings()?;
-        let selection = if purpose.source_control {
-            settings.text_generation.source_control()
-        } else {
-            &settings.text_generation.model
+        let selection = match &settings.voice.cleanup_model {
+            Some(model) if purpose.cleanup => model,
+            _ if purpose.source_control => settings.text_generation.source_control(),
+            _ => &settings.text_generation.model,
         };
         // A provider the project turned off writes nothing for it.
         let off = match purpose.thread {
@@ -423,6 +425,7 @@ impl Engine {
         };
         let purpose = Purpose {
             source_control: false,
+            cleanup: true,
             thread,
         };
         Ok(self
@@ -447,6 +450,7 @@ impl Engine {
         );
         let purpose = Purpose {
             source_control: false,
+            cleanup: false,
             thread: Some(thread_id),
         };
         Ok(self
@@ -458,6 +462,7 @@ impl Engine {
     pub fn write_title(&self, thread_id: &ThreadId, message: &str) -> Result<Option<String>> {
         let purpose = Purpose {
             source_control: false,
+            cleanup: false,
             thread: Some(thread_id),
         };
         if self.writers(purpose)?.is_empty() {
@@ -484,6 +489,7 @@ impl Engine {
         }
         let purpose = Purpose {
             source_control: false,
+            cleanup: false,
             thread: Some(thread_id),
         };
         if self.writers(purpose)?.is_empty() {
@@ -553,6 +559,7 @@ impl Engine {
         let text = &settings.text_generation;
         let purpose = Purpose {
             source_control: true,
+            cleanup: false,
             thread: Some(thread_id),
         };
         if self.writers(purpose)?.is_empty() {
@@ -665,6 +672,7 @@ impl Engine {
     ) -> Result<Option<String>> {
         let purpose = Purpose {
             source_control: true,
+            cleanup: false,
             thread,
         };
         let writers = self.writers(purpose)?;
@@ -748,6 +756,7 @@ impl Engine {
     ) -> Result<Option<(String, String)>> {
         let purpose = Purpose {
             source_control: true,
+            cleanup: false,
             thread,
         };
         let writers = self.writers(purpose)?;
@@ -884,6 +893,9 @@ impl Engine {
             }
             if text.source_control_model.as_ref().is_some_and(names) {
                 text.source_control_model = Some(TextModel::Off);
+            }
+            if s.voice.cleanup_model.as_ref().is_some_and(names) {
+                s.voice.cleanup_model = Some(TextModel::Off);
             }
         })
     }

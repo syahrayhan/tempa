@@ -38,6 +38,8 @@ pub(super) struct Chrome {
     pub auto_edit: bool,
     /// The user asked for this file, so its editor takes the keyboard.
     pub want_focus: bool,
+    /// Shown in a dialog over the chat: no tree and no preview browser.
+    pub dialog: bool,
     /// All the lines of a file too large for the editor, when the user asked for them.
     pub whole: Option<(FileKey, Arc<Vec<SharedString>>)>,
     /// Some of those lines are too long to lay out and were cut.
@@ -56,6 +58,15 @@ enum Look {
 }
 
 impl FileExplorerView {
+    pub(crate) fn set_in_dialog(&mut self) {
+        self.chrome.dialog = true;
+    }
+
+    /// The file on show, as the view takes it.
+    pub(crate) fn selected(&self) -> Option<&str> {
+        self.selected.as_deref()
+    }
+
     pub(crate) fn set_prefs(&mut self, prefs: FileViewSettings, cx: &mut Context<Self>) {
         self.chrome.prefs = prefs;
         cx.notify();
@@ -132,6 +143,15 @@ impl FileExplorerView {
     /// drawn view of this file.
     pub(super) fn prepare(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let auto = std::mem::take(&mut self.chrome.auto_edit);
+        if let Some((key, file, text)) = self.fresh.take()
+            && let Some((editor, _)) = self.editors.get(&key)
+            && self.unwritten_editor(&key, cx).is_none()
+            && !editor.read(cx).is(&text)
+        {
+            editor
+                .clone()
+                .update(cx, |editor, cx| editor.take(file, text, window, cx));
+        }
         let Some(rel) = self.selected.clone() else {
             self.chrome.rendered = None;
             return;
@@ -245,7 +265,7 @@ impl FileExplorerView {
             .child(body)
             .into_any_element();
         // A file from elsewhere has no place in this folder's tree.
-        let split = if self.chrome.prefs.explorer_open && !outside(rel) {
+        let split = if self.chrome.prefs.explorer_open && !outside(rel) && !self.chrome.dialog {
             let tree = self.render_tree(cx);
             let owner = cx.entity().downgrade();
             h_resizable("file-split")
@@ -394,7 +414,13 @@ impl FileExplorerView {
     }
 
     /// A pick in a breadcrumb menu: a file opens, a folder is shown in the tree.
-    fn go_to(&mut self, rel: &str, is_dir: bool, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn go_to(
+        &mut self,
+        rel: &str,
+        is_dir: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if !is_dir {
             return self.pick_file(rel, false, window, cx);
         }
@@ -403,7 +429,12 @@ impl FileExplorerView {
         self.rows_changed();
         self.load_dirs(vec![rel.to_string()], cx);
         self.reveal = Some(rel.to_string());
-        if !self.chrome.prefs.explorer_open {
+        if self.chrome.dialog {
+            cx.emit(FileExplorerEvent::Open {
+                rel: rel.to_string(),
+                kept: false,
+            });
+        } else if !self.chrome.prefs.explorer_open {
             self.edit_prefs(|prefs| prefs.explorer_open = true, cx);
         }
         cx.notify();
@@ -531,6 +562,7 @@ impl FileExplorerView {
         // The browser would load what lies beside an HTML file, so only the folder's own.
         if cfg!(target_os = "macos")
             && !outside(rel)
+            && !self.chrome.dialog
             && matches!(kind, PreviewKind::Html | PreviewKind::Pdf)
         {
             let file = self.root.join(rel);
@@ -580,6 +612,9 @@ impl FileExplorerView {
                         .child("Read only"),
                 )
                 .into_any_element();
+        }
+        if self.chrome.dialog {
+            return bar.into_any_element();
         }
         let shown = self.chrome.prefs.explorer_open;
         let label = if shown {

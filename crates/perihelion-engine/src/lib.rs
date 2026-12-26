@@ -42,8 +42,11 @@ mod auto_pull;
 mod background;
 mod bridge;
 mod browser;
+mod browser_import;
+mod browser_profiles;
 mod check;
 mod ci_fix;
+mod claude_chrome;
 mod cleanup;
 mod cli_path;
 mod code_workspace;
@@ -84,6 +87,7 @@ mod memory;
 mod mentionable;
 mod merged;
 mod multitask;
+mod open_vsx;
 mod opencode_rules;
 mod outside_agents;
 pub mod palette_search;
@@ -109,6 +113,7 @@ mod references;
 mod registry;
 mod repos;
 mod reset_credits;
+mod resource_history;
 mod resume;
 mod review_feedback;
 mod rewind;
@@ -132,6 +137,7 @@ mod stash;
 mod task_clock;
 mod task_results;
 mod text_generation;
+pub use open_vsx::{ThemeExtension, ThemeRegistry, ThemeSort};
 mod theme_color;
 mod theme_file;
 mod theme_palettes;
@@ -145,6 +151,7 @@ mod turn;
 mod untrusted;
 mod usage;
 mod voice;
+mod vsix;
 mod watch;
 mod window_state;
 mod workspace_choice;
@@ -210,8 +217,16 @@ pub use auto_pull::Checkout;
 pub use background::{Background, HostPower, host_power};
 pub use browser::{
     BROWSER_ZOOM_LEVELS, BrowserViewport, RESPONSIVE_VIEWPORT, VIEWPORT_MIN_SIDE, VIEWPORT_PRESETS,
-    ViewportPreset, address_or_search, fit_viewport, is_search_template, link_opens_in_app,
-    step_zoom,
+    ViewportPreset, address_or_search, drag_viewport, fit_viewport, is_search_template,
+    link_opens_in_app, resize_viewport, step_zoom,
+};
+pub use browser_import::{
+    ImportEngine, ImportSource, ImportedCookie, ImportedCookies, SourceProfile,
+    browser_keychain_secret, import_sources, read_browser_cookies,
+};
+pub use browser_profiles::{
+    BROWSER_PROFILE_NAME_MAX, BrowserProfile, DEFAULT_PROFILE, INCOGNITO_PROFILE,
+    MAX_BROWSER_PROFILES, profile_store_id,
 };
 pub use check::{CHECK_TIMEOUT, CheckOutcome, CheckProblem, Severity, run_check_script};
 pub use ci_fix::{CiFix, CiWatch, MAX_CI_FIX_ATTEMPTS, ci_fix_prompt, issue_prompt};
@@ -298,6 +313,9 @@ pub use registry::{
 };
 pub use repos::{LinkedRepo, ThreadRepo, repos_note};
 pub use reset_credits::{ResetDone, ResetOutcome, ResetTarget};
+pub use resource_history::{
+    RESOURCE_WINDOWS, ResourceBucket, ResourceHistory, ResourceProcess, ResourceWindow,
+};
 pub use resume::RESTORE_TIMEOUT;
 pub use review_feedback::{FeedbackBatch, review_prompt};
 pub use rewind::Rewind;

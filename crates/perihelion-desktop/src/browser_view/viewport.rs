@@ -4,17 +4,80 @@ use gpui_kit::component::{
     ActiveTheme as _, Sizable as _, button::ButtonVariants as _, h_flex, input::Input, v_flex,
 };
 use gpui_kit::{
-    AnyElement, Context, InteractiveElement as _, IntoElement, ParentElement as _, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Window, canvas, div, px,
+    AnyElement, Context, CursorStyle, InteractiveElement as _, IntoElement, KeyDownEvent,
+    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement as _, Pixels, Point,
+    SharedString, StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, Window,
+    canvas, div, px,
 };
 use gpui_kit::{assets::IconName, prelude::FluentBuilder as _};
-use perihelion_engine::{BrowserViewport, RESPONSIVE_VIEWPORT, VIEWPORT_PRESETS, fit_viewport};
+use perihelion_engine::{
+    BrowserViewport, RESPONSIVE_VIEWPORT, VIEWPORT_PRESETS, drag_viewport, fit_viewport,
+    resize_viewport,
+};
 
 use super::BrowserView;
 use crate::motion::Button;
 
-/// Space around a sized page.
+/// Space around a sized page, where its resize handles are: the native page draws over
+/// whatever GPUI puts inside it.
 const MARGIN: f32 = 8.;
+
+/// An edge or corner of a sized page to pull it by.
+struct Handle {
+    id: &'static str,
+    label: &'static str,
+    /// -1 for the left edge, 1 for the right one.
+    across: i8,
+    down: bool,
+    cursor: CursorStyle,
+}
+
+const HANDLES: [Handle; 5] = [
+    Handle {
+        id: "browser-resize-left",
+        label: "Resize browser viewport from left edge. Use arrow keys to resize.",
+        across: -1,
+        down: false,
+        cursor: CursorStyle::ResizeLeftRight,
+    },
+    Handle {
+        id: "browser-resize-right",
+        label: "Resize browser viewport from right edge. Use arrow keys to resize.",
+        across: 1,
+        down: false,
+        cursor: CursorStyle::ResizeLeftRight,
+    },
+    Handle {
+        id: "browser-resize-bottom",
+        label: "Resize browser viewport from bottom edge. Use arrow keys to resize.",
+        across: 0,
+        down: true,
+        cursor: CursorStyle::ResizeUpDown,
+    },
+    Handle {
+        id: "browser-resize-bottom-left",
+        label: "Resize browser viewport from bottom-left corner. Use arrow keys to resize.",
+        across: -1,
+        down: true,
+        cursor: CursorStyle::ResizeUpRightDownLeft,
+    },
+    Handle {
+        id: "browser-resize-bottom-right",
+        label: "Resize browser viewport from bottom-right corner. Use arrow keys to resize.",
+        across: 1,
+        down: true,
+        cursor: CursorStyle::ResizeUpLeftDownRight,
+    },
+];
+
+/// A handle being dragged, with the page as it was when pressed.
+#[derive(Clone, Copy)]
+pub(super) struct Drag {
+    handle: (i8, bool),
+    from: Point<Pixels>,
+    size: (u16, u16),
+    scale: f32,
+}
 
 impl BrowserView {
     pub(super) fn set_viewport(&mut self, viewport: BrowserViewport, cx: &mut Context<Self>) {
@@ -75,6 +138,134 @@ impl BrowserView {
         )
     }
 
+    fn start_drag(&mut self, handle: (i8, bool), from: Point<Pixels>) {
+        if let Some(size) = self.viewport.size() {
+            let scale = fit_viewport(self.available(), size, self.layout_zoom()).2;
+            self.resizing = Some(Drag {
+                handle,
+                from,
+                size,
+                scale,
+            });
+        }
+    }
+
+    fn drag_to(&mut self, to: Point<Pixels>, cx: &mut Context<Self>) {
+        let Some(drag) = self.resizing else { return };
+        let moved = to - drag.from;
+        let size = drag_viewport(
+            drag.size,
+            (moved.x.into(), moved.y.into()),
+            self.available(),
+            drag.scale,
+            drag.handle,
+        );
+        self.resize_to(size, cx);
+    }
+
+    /// A size pulled to is no longer the preset's.
+    fn resize_to(&mut self, (width, height): (u16, u16), cx: &mut Context<Self>) {
+        if self.viewport.size() != Some((width, height))
+            && let Some(viewport) = BrowserViewport::freeform(width, height)
+        {
+            self.set_viewport(viewport, cx);
+        }
+    }
+
+    /// The arrows of a handle's own edges move it, by 10 pixels or 50 with Shift.
+    fn resize_key(&mut self, handle: (i8, bool), event: &KeyDownEvent, cx: &mut Context<Self>) {
+        let step = if event.keystroke.modifiers.shift {
+            50.
+        } else {
+            10.
+        };
+        let across = f32::from(handle.0) * step;
+        let down = if handle.1 { step } else { 0. };
+        let moved = match event.keystroke.key.as_str() {
+            "left" if handle.0 != 0 => (-across, 0.),
+            "right" if handle.0 != 0 => (across, 0.),
+            "up" if handle.1 => (0., -down),
+            "down" if handle.1 => (0., down),
+            _ => return,
+        };
+        cx.stop_propagation();
+        if let Some(size) = self.viewport.size() {
+            self.resize_to(resize_viewport(size, moved), cx);
+        }
+    }
+
+    fn resize_handle(handle: &'static Handle, cx: &mut Context<Self>) -> AnyElement {
+        let edges = (handle.across, handle.down);
+        let grip = div()
+            .rounded_full()
+            .bg(cx.theme().muted_foreground.opacity(0.55));
+        let grip = match edges {
+            (0, _) => grip.w(px(32.)).h(px(3.)),
+            (_, false) => grip.w(px(3.)).h(px(32.)),
+            _ => grip.size(px(6.)),
+        };
+        let side = px(-MARGIN);
+        div()
+            .id(handle.id)
+            .test_support()
+            .focusable()
+            .tab_index(0)
+            .aria_label(handle.label)
+            .absolute()
+            .flex()
+            .items_center()
+            .justify_center()
+            .cursor(handle.cursor)
+            .focus_visible(|this| this.bg(cx.theme().ring.opacity(0.3)))
+            .map(|this| match handle.across {
+                -1 => this.left(side).w(px(MARGIN)),
+                1 => this.right(side).w(px(MARGIN)),
+                _ => this.left_0().right_0(),
+            })
+            .map(|this| match handle.down {
+                true => this.bottom(side).h(px(MARGIN)),
+                false => this.top_0().bottom_0(),
+            })
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, event: &MouseDownEvent, _, _| {
+                    this.start_drag(edges, event.position);
+                }),
+            )
+            .on_key_down(cx.listener(move |this, event, _, cx| this.resize_key(edges, event, cx)))
+            .child(grip)
+            .into_any_element()
+    }
+
+    /// Follows the pointer wherever it goes while a handle is held, over the page too.
+    fn follow_drag(cx: &mut Context<Self>) -> impl IntoElement {
+        let view = cx.weak_entity();
+        canvas(
+            |_, _, _| {},
+            move |_, _, window, _| {
+                let moved = view.clone();
+                window.on_mouse_event(move |event: &MouseMoveEvent, phase, _, cx| {
+                    if phase.capture() {
+                        let _ = moved.update(cx, |this, cx| {
+                            // A release that never came ends it too.
+                            if event.pressed_button == Some(MouseButton::Left) {
+                                this.drag_to(event.position, cx);
+                            } else {
+                                this.resizing = None;
+                            }
+                        });
+                    }
+                });
+                window.on_mouse_event(move |_: &MouseUpEvent, phase, _, cx| {
+                    if phase.capture() {
+                        let _ = view.update(cx, |this, _| this.resizing = None);
+                    }
+                });
+            },
+        )
+        .absolute()
+    }
+
     /// The page filling the pane, or centred at its viewport's size.
     pub(super) fn frame_page(&self, page: impl IntoElement, cx: &mut Context<Self>) -> AnyElement {
         let area = self.area.clone();
@@ -97,7 +288,17 @@ impl BrowserView {
         let frame = match self.layout_size() {
             Some(device) => {
                 let (width, height, _) = fit_viewport(self.available(), device, self.layout_zoom());
-                frame.w(px(width)).h(px(height))
+                // A floating page has a size of its own, not one to pull.
+                let handles = self
+                    .viewport
+                    .size()
+                    .filter(|_| !self.floating)
+                    .map(|_| HANDLES.iter().map(|handle| Self::resize_handle(handle, cx)));
+                frame
+                    .relative()
+                    .w(px(width))
+                    .h(px(height))
+                    .children(handles.into_iter().flatten())
             }
             None => frame.size_full(),
         };
@@ -112,6 +313,7 @@ impl BrowserView {
             })
             .child(measure)
             .child(frame)
+            .child(Self::follow_drag(cx))
             .into_any_element()
     }
 
@@ -299,5 +501,45 @@ mod tests {
             assert_eq!(view.viewport.size(), Some((1200, 1200)));
             crate::zoom::set_factor(1.);
         });
+    }
+
+    #[gpui_kit::test]
+    fn handles_resize_a_sized_page_by_drag_and_by_keys(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let mut owner = None;
+        let frame = cx.open_window(size(px(900.), px(700.)), |window, app| {
+            let view = app.new(|cx| BrowserView::new(window, cx));
+            owner = Some(view.clone());
+            Root::new(view, window, app)
+        });
+        let view = owner.unwrap();
+        cx.update_window(frame.into(), |_, window, app| {
+            window.render_frame(app);
+            view.update(app, |view, cx| {
+                view.area.set((900., 600.));
+                view.set_viewport(BrowserViewport::freeform(400, 300).unwrap(), cx);
+                view.start_drag((1, true), gpui_kit::point(px(0.), px(0.)));
+                view.drag_to(gpui_kit::point(px(50.), px(20.)), cx);
+                // Each move counts from the press, not from the move before.
+                view.drag_to(gpui_kit::point(px(30.), px(20.)), cx);
+                assert_eq!(view.viewport.size(), Some((460, 340)));
+                view.resizing = None;
+            });
+            fn press(key: &'static str) -> KeyDownEvent {
+                KeyDownEvent {
+                    keystroke: gpui_kit::Keystroke::parse(key).unwrap(),
+                    is_held: false,
+                    prefer_character_input: false,
+                }
+            }
+            view.update(app, |view, cx| {
+                view.resize_key((-1, false), &press("left"), cx);
+                view.resize_key((-1, false), &press("down"), cx);
+                assert_eq!(view.viewport.size(), Some((470, 340)));
+                view.resize_key((0, true), &press("shift-down"), cx);
+                assert_eq!(view.viewport.size(), Some((470, 390)));
+            });
+        })
+        .unwrap();
     }
 }

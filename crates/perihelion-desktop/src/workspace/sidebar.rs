@@ -1300,7 +1300,7 @@ impl Workspace {
                 .tooltip(label)
         };
         let (settle_icon, settle_label) = if flags.settled {
-            (IconName::Undo2, "Bring back")
+            (IconName::Undo2, "Un-settle")
         } else {
             (IconName::Check, "Settle")
         };

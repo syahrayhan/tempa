@@ -60,6 +60,7 @@ impl PublishForm {
             .flex_wrap()
             .justify_end()
             .gap_2()
+            .children(crate::dialogs::form_error(self.error.clone(), cx))
             .child(
                 Button::new("publish-cancel")
                     .outline()
@@ -108,11 +109,6 @@ impl Render for PublishForm {
                     } else {
                         "Anyone on the web"
                     })),
-            )
-            .children(
-                self.error
-                    .clone()
-                    .map(|error| div().text_xs().text_color(cx.theme().danger).child(error)),
             )
     }
 }

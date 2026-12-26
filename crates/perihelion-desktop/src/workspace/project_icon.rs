@@ -196,6 +196,7 @@ impl IconEditor {
             .flex_wrap()
             .justify_end()
             .gap_2()
+            .children(crate::dialogs::form_error(self.error.clone(), cx))
             .when(self.chosen, |row| {
                 row.child(
                     Button::new("icon-reset")
@@ -257,11 +258,6 @@ impl Render for IconEditor {
                     .child(self.tab("icon-tab-image", "Image", Tab::Image, cx)),
             )
             .child(body)
-            .children(
-                self.error
-                    .clone()
-                    .map(|error| div().text_xs().text_color(cx.theme().danger).child(error)),
-            )
     }
 }
 

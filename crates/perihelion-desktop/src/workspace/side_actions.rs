@@ -31,6 +31,8 @@ impl Workspace {
         Some(
             div()
                 .flex()
+                .gap_1()
+                .child(self.cite_button(item, &selected, cx))
                 // Pressing the button must not drop the selection it quotes.
                 .keep_text_selection("keep-reply-selection")
                 .child(

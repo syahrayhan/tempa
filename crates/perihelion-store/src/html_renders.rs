@@ -88,8 +88,8 @@ impl Store {
         })
     }
 
-    /// Gives a copy of an item the page of the original. Does nothing for an
-    /// item without one.
+    /// Gives a copy of an item what is kept beside the original: its page or
+    /// its tool call's pictures. Does nothing for an item with neither.
     pub fn copy_html_page(&self, from: &ItemId, to: &ItemId) -> Result<()> {
         self.with_conn(|conn| copy_page_row(conn, from, to).map_err(StoreError::from))
     }
@@ -105,5 +105,5 @@ pub(crate) fn copy_page_row(
          SELECT ?2, html FROM html_pages WHERE item_id = ?1",
         [from.as_str(), to.as_str()],
     )?;
-    Ok(())
+    crate::tool_images::copy_tool_image_rows(conn, from, to)
 }

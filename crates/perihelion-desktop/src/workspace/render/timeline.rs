@@ -190,7 +190,7 @@ impl Workspace {
                     gpui_kit::component::clipboard::Clipboard::new(element_id("copy-prompt"))
                         .accessibility_label("Copy message")
                         .tooltip("Copy message")
-                        .value(item.text.clone()),
+                        .value(perihelion_core::plain_citations(&item.text).into_owned()),
                 )
         };
         let (beside, below) = if roomy {
@@ -416,6 +416,7 @@ impl Workspace {
         item: &Item,
         expanded: bool,
         toggle: impl Fn(&gpui_kit::ClickEvent, &mut Window, &mut App) + 'static,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let element_id = |prefix: &str| SharedString::from(format!("{prefix}-{}", item.id));
@@ -479,13 +480,15 @@ impl Workspace {
                 }
                 .plain(cx)
             }
-            _ => TraceLine {
-                icon: tool_icon(title),
-                verb: if running { "Using" } else { "Used" },
-                subject: Some(title.to_owned().into()),
-                failed,
+            _ => {
+                let line = TraceLine {
+                    icon: tool_icon(title),
+                    verb: if running { "Using" } else { "Used" },
+                    subject: Some(title.to_owned().into()),
+                    failed,
+                };
+                self.render_tool_step(line, item, expanded, toggle, window, cx)
             }
-            .plain(cx),
         }
     }
 
