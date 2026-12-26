@@ -568,7 +568,16 @@ mod notification_tests {
     #[gpui_kit::test]
     fn notification_switches_save_independently_without_posting(cx: &mut gpui_kit::TestAppContext) {
         let data = tempfile::tempdir().unwrap();
-        let engine = Engine::open(data.path()).unwrap();
+        let engine = Engine::in_memory(data.path()).unwrap();
+        engine
+            .update_settings(|s| {
+                s.desktop_notifications = true;
+                // The switches of older versions show only to undo what was chosen there.
+                s.notify_on_approval = false;
+                s.notify_on_failed = false;
+                s.notify_only_in_background = true;
+            })
+            .unwrap();
         cx.update(gpui_kit::init);
         let mut settings = None;
         let handle = cx.open_window(gpui_kit::size(px(1200.), px(1050.)), |window, cx| {
@@ -585,23 +594,26 @@ mod notification_tests {
         cx.update_window(handle.into(), |_, window, app| {
             window.render_frame(app);
             for id in [
-                "notify-completed",
+                "notify-needed",
                 "notify-approval",
                 "notify-failed",
-                "notify-background-only",
+                "notify-background",
+                "notify-in-app",
             ] {
                 window.click(id, app);
                 window.render_frame(app);
             }
             let prefs = engine.settings().unwrap();
-            assert!(prefs.desktop_notifications && prefs.notification_sound);
+            assert!(prefs.desktop_notifications && !prefs.notification_sound);
             assert!(
-                !prefs.notify_on_completed && !prefs.notify_on_approval && !prefs.notify_on_failed
+                !prefs.notify_on_completed && prefs.notify_on_approval && prefs.notify_on_failed
             );
-            assert!(prefs.notify_only_in_background);
-            window.click("notify-desktop", app);
-            assert!(!engine.settings().unwrap().desktop_notifications);
-            assert!(settings.read(app).settings.notify_only_in_background);
+            assert!(!prefs.notify_only_in_background);
+            for id in ["notify-approval", "notify-failed", "notify-background"] {
+                assert!(window.try_find(id).is_none(), "{id}");
+            }
+            assert!(prefs.in_app_notifications);
+            assert!(settings.read(app).settings.in_app_notifications);
         })
         .unwrap();
     }

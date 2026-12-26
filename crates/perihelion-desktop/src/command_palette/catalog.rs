@@ -656,6 +656,21 @@ fn actions(engine: &Engine, context: &PaletteContext, current: Option<&Project>)
             &["run"],
         );
     }
+    // It runs in a chat without a project.
+    if engine.scratch_available() {
+        let row = Row::new(
+            "Triage an issue",
+            IconName::Bug,
+            emit(PaletteEvent::TriageIssue),
+        )
+        .detail("An agent investigates a Perihelion problem and helps file an issue");
+        out.push(Item::new(
+            row,
+            &[
+                "triage", "bug", "issue", "report", "broken", "debug", "help", "support",
+            ],
+        ));
+    }
     out
 }
 

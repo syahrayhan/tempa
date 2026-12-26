@@ -410,7 +410,16 @@ impl PrView {
         })
     }
 
-    fn toggle_viewed(&mut self, path: &str, cx: &mut Context<Self>) {
+    /// Marked viewed, but its diff reads differently since.
+    pub(super) fn changed_since_viewed(&self, number: u64, path: &str, cx: &App) -> bool {
+        self.shared.get(&number).is_some_and(|(shared, _)| {
+            let mark = self.code.shown.marks.get(path);
+            let seen = shared.read(cx).viewed.get(path);
+            mark.is_some() && seen.is_some() && seen != mark
+        })
+    }
+
+    pub(super) fn toggle_viewed(&mut self, path: &str, cx: &mut Context<Self>) {
         let (Some(number), Some(mark)) = (self.shown_number(), self.code.shown.marks.get(path))
         else {
             return;
@@ -762,6 +771,7 @@ impl PrView {
             if diff.omitted.iter().any(|left| left.path == path));
         let is_held = !omitted && change.is_some_and(|c| held(c, &view.code.loaded));
         let viewed = view.is_viewed(number, &path, cx);
+        let changed = view.changed_since_viewed(number, &path, cx);
         let threads = match &view.activity {
             Load::Ready(activity) => activity.threads.iter().filter(|t| t.path == path).count(),
             _ => 0,
@@ -838,6 +848,14 @@ impl PrView {
                             .text_color(palette.removed)
                             .child(format!("-{deletions}")),
                     )
+                    .when(changed, |this| {
+                        this.child(
+                            div()
+                                .flex_none()
+                                .text_color(palette.warning)
+                                .child("Changed"),
+                        )
+                    })
                     .child(
                         Button::new(SharedString::from(format!("pr-viewed:{path}")))
                             .ghost()

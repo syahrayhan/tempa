@@ -1616,6 +1616,16 @@ impl Workspace {
     }
 }
 
+impl Workspace {
+    /// Whether the open chat's panel is out with `surface` in front.
+    pub(super) fn chat_panel_shows(&self, surface: Surface) -> bool {
+        self.open
+            .as_ref()
+            .and_then(|open| self.right.tabs.get(&open.thread.id))
+            .is_some_and(|tabs| tabs.open && tabs.active == Some(surface))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::shortcuts::tests::window_with_chats;

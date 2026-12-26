@@ -432,6 +432,37 @@ impl Workspace {
         cx.notify();
     }
 
+    /// [`Self::toggle_pin`], asking first when "Unpin confirmation" is on.
+    pub(super) fn request_toggle_pin(
+        &mut self,
+        thread_id: &ThreadId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let pinned = self
+            .settings
+            .pinned_threads
+            .iter()
+            .any(|id| id == thread_id.as_str());
+        if !pinned || !self.settings.confirm_unpin {
+            return self.toggle_pin(thread_id, cx);
+        }
+        let title = self.thread_title(thread_id);
+        let (owner, id) = (cx.weak_entity(), thread_id.clone());
+        crate::dialogs::alert(window, cx, move |alert, _, _| {
+            let (owner, id) = (owner.clone(), id.clone());
+            alert
+                .title(format!("Unpin thread \"{title}\"?"))
+                .description("This will move the thread out of your pinned section.")
+                .ok_text("Unpin")
+                .confirm()
+                .on_ok(move |_, _, cx| {
+                    let _ = owner.update(cx, |this, cx| this.toggle_pin(&id, cx));
+                    true
+                })
+        });
+    }
+
     pub(super) fn toggle_pin(&mut self, thread_id: &ThreadId, cx: &mut Context<Self>) {
         let before = self.settings.placement(thread_id.as_str());
         match self.engine.toggle_pin_thread(thread_id.as_str()) {

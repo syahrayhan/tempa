@@ -150,7 +150,7 @@ impl Workspace {
                     if let Some((kind, what)) = notification {
                         this.notify_thread(&thread_id, kind, what, cx);
                     }
-                    this.mark_unseen(&thread_id);
+                    this.mark_unseen(&thread_id, cx);
                 }
                 this.reload_projects();
                 this.redraw_task_page(cx);

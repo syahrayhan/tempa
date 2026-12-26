@@ -490,7 +490,7 @@ impl Workspace {
     }
 
     /// Does `then` in an empty chat without a project, made when there is none.
-    fn in_scratch_chat(
+    pub(super) fn in_scratch_chat(
         &mut self,
         window: &mut Window,
         cx: &mut Context<Self>,

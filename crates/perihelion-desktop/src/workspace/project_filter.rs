@@ -5,8 +5,8 @@ use super::header::icon_button;
 use super::*;
 use crate::find_bar::menu_search;
 use gpui_kit::base::TestSupportExt as _;
-use gpui_kit::component::{ElementExt as _, popover::Popover};
-use gpui_kit::{ClickEvent, KeyDownEvent, MouseDownEvent, Point};
+use gpui_kit::component::{ElementExt as _, button::ButtonCustomVariant, popover::Popover};
+use gpui_kit::{ClickEvent, Hsla, KeyDownEvent, MouseDownEvent, Point};
 
 const SCOPE_KEY: &str = "sidebar_project_scope";
 /// The height of a row's buttons, which every row keeps room for.
@@ -564,9 +564,7 @@ impl Workspace {
                 .px_4()
                 .pb_2()
                 .child(
-                    Button::new("show-all-projects")
-                        .outline()
-                        .xsmall()
+                    chip("show-all-projects", cx)
                         .max_w_full()
                         .accessibility_label(format!("Show all projects, now {names}"))
                         .tooltip("Show all projects")
@@ -598,13 +596,7 @@ impl Workspace {
             (_, true) => "No active chats in these projects".into(),
             (_, false) => "No chats in these projects yet".into(),
         };
-        let button = |id: &'static str, label: &'static str| {
-            Button::new(id)
-                .outline()
-                .xsmall()
-                .text_color(cx.theme().muted_foreground)
-                .label(label)
-        };
+        let button = |id: &'static str, label: &'static str| chip(id, cx).label(label);
         let act = if self.projects.is_empty() {
             Some(
                 button("add-project", "Add project")
@@ -630,11 +622,37 @@ impl Workspace {
             .py_6()
             .text_center()
             .text_xs()
-            .text_color(cx.theme().muted_foreground.opacity(0.8))
+            .text_color(theme::palette(cx).sidebar_muted.opacity(0.8))
             .child(text)
             .children(act)
             .into_any_element()
     }
+}
+
+fn chip(id: &'static str, cx: &App) -> Button {
+    filled(Button::new(id).xsmall(), cx)
+}
+
+/// A filled button on the sidebar. It has the page's surface, solid also under
+/// the pointer, and so the page's text colours: the sidebar can be dark in a
+/// light theme, and the reverse. The kit's outline lets the sidebar through.
+pub(super) fn filled(button: Button, cx: &App) -> Button {
+    let [rest, hover, active] = fills(cx);
+    button
+        .custom(
+            ButtonCustomVariant::new(cx)
+                .color(cx.theme().input)
+                .hover(hover)
+                .active(active),
+        )
+        .bg(rest)
+        .border_1()
+}
+
+/// A filled button's surface at rest, under the pointer and pressed.
+fn fills(cx: &App) -> [Hsla; 3] {
+    let theme = cx.theme();
+    [0., 0.5, 0.7].map(|wash| theme.popover.blend(theme.input.opacity(wash)))
 }
 
 fn names(projects: &[&ProjectEntry]) -> String {
@@ -647,6 +665,18 @@ mod tests {
     use super::super::shortcuts::tests::window_with_chats;
     use super::*;
     use gpui_kit::{TestAppContext, test::TestWindowExt as _};
+
+    /// See-through fills would put the page's text on the sidebar's colour.
+    #[gpui_kit::test]
+    fn filled_buttons_let_no_sidebar_through(cx: &mut TestAppContext) {
+        let _window = window_with_chats(cx, &["One"]);
+        for mode in [ThemeMode::Light, ThemeMode::Dark] {
+            cx.update(|cx| {
+                theme::set_mode(mode, None, cx);
+                assert!(fills(cx).iter().all(|fill| fill.a >= 1.), "{mode:?}");
+            });
+        }
+    }
 
     #[gpui_kit::test]
     fn the_menu_picks_one_project_or_several(cx: &mut TestAppContext) {

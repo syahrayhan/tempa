@@ -92,6 +92,8 @@ struct Toast {
     source: Source,
     /// Shown only while this chat is on screen.
     thread: Option<ThreadId>,
+    /// News of another chat: its "Open thread" button goes there.
+    open: Option<ThreadId>,
     focus: FocusHandle,
     expanded: Cell<bool>,
     copied: Cell<Option<Instant>>,
@@ -298,6 +300,7 @@ impl Toasts {
             said: said.clone(),
             source,
             thread,
+            open: None,
             focus: cx.focus_handle().tab_stop(true),
             expanded: Cell::new(false),
             copied: Cell::new(None),
@@ -312,9 +315,15 @@ impl Toasts {
         };
         // The time is counted here: the kit can only pause every toast at once.
         toast.left.set((!waits).then_some(time));
+        self.heard.insert(source, (said, self.next));
+        self.add(toast, now);
+        true
+    }
+
+    /// Puts `toast` in front of the stack.
+    fn add(&mut self, toast: Toast, now: Instant) {
         self.manager
             .push(self.next, toast, ToastOptions::default(), now);
-        self.heard.insert(source, (said, self.next));
 
         // A burst must not take minutes to pass: the oldest of those that
         // go by themselves are dropped, and never one that stays.
@@ -332,7 +341,42 @@ impl Toasts {
             }
             self.dismiss(*id, now);
         }
-        true
+    }
+
+    /// News of another chat, in place of what was last told about it.
+    fn alert(&mut self, kind: Kind, title: &str, detail: String, open: ThreadId, cx: &mut App) {
+        let now = cx.background_executor().now();
+        let older: Vec<u64> = self
+            .manager
+            .iter()
+            .filter(|(_, toast, _)| toast.open.as_ref() == Some(&open))
+            .map(|(id, ..)| *id)
+            .collect();
+        for id in older {
+            self.dismiss(id, now);
+        }
+        self.next += 1;
+        let time = match kind {
+            Kind::Success => SUCCESS_STAYS_FOR,
+            _ => STAYS_FOR,
+        };
+        let toast = Toast {
+            kind,
+            title: title.to_owned().into(),
+            said: detail.clone().into(),
+            description: Some(detail.into()),
+            source: Source::Window,
+            thread: None,
+            open: Some(open),
+            focus: cx.focus_handle().tab_stop(true),
+            expanded: Cell::new(false),
+            copied: Cell::new(None),
+            left: Cell::new(Some(time)),
+            unseen: Cell::new(false),
+            running: Cell::new(false),
+            moving: Cell::new(Some(now + MOTION)),
+        };
+        self.add(toast, now);
     }
 }
 
@@ -382,6 +426,24 @@ fn parts_of(kind: Kind, said: &str) -> Option<(SharedString, SharedString)> {
 }
 
 impl Workspace {
+    /// An in-app notification about another chat.
+    pub(super) fn alert_thread(
+        &mut self,
+        thread: &ThreadId,
+        kind: NoticeKind,
+        title: &str,
+        detail: String,
+        cx: &mut Context<Self>,
+    ) {
+        let kind = match kind {
+            NoticeKind::Completed => Kind::Success,
+            NoticeKind::Failed => Kind::Error,
+            NoticeKind::Approval | NoticeKind::Other => Kind::Warning,
+        };
+        self.toasts.alert(kind, title, detail, thread.clone(), cx);
+        cx.notify();
+    }
+
     /// An error: what failed as the title and why under it.
     pub(super) fn fail(&mut self, context: &str, error: impl std::fmt::Display) {
         self.tell_error(context, error.to_string(), false, None);
@@ -600,8 +662,13 @@ impl Workspace {
                     .left
                     .set(toast.left.get().map(|l| l.saturating_sub(ran)));
             }
+            // Opening the chat a notification is about reads it.
             let gone = toast.left.get() == Some(Duration::ZERO)
-                || toast.thread.as_ref().is_some_and(|chat| !listed(chat));
+                || toast.thread.as_ref().is_some_and(|chat| !listed(chat))
+                || toast
+                    .open
+                    .as_ref()
+                    .is_some_and(|chat| on_screen.contains(chat) || !listed(chat));
             if gone && status != ToastTransitionStatus::Ending {
                 over.push(*id);
             }
@@ -893,12 +960,23 @@ impl Workspace {
         let foreground = theme.foreground;
 
         let said = toast.said.clone();
+        let open_thread = toast.open.clone().map(|thread| {
+            Button::new(SharedString::from(format!("toast-open-{id}")))
+                .small()
+                .label("Open thread")
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.dismiss_toast(id, cx);
+                    this.open_thread(&thread, window, cx);
+                }))
+                .into_any_element()
+        });
         let actions: Vec<AnyElement> = notice_button(&said, cx)
             .map(IntoElement::into_any_element)
             .into_iter()
             .chain(self.stop_submodules_button(&said, cx))
+            .chain(open_thread)
             .collect();
-        let copy = error.then(|| {
+        let copy = (error && toast.open.is_none()).then(|| {
             let text = toast.body().to_string();
             let copied = toast.copied.get().is_some();
             let label = if copied { "Copied error" } else { "Copy error" };
