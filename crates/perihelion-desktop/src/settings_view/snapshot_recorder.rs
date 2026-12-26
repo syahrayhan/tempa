@@ -319,8 +319,8 @@ mod tests {
             keybindings_file::load(&engine, app);
             let key = |chord, app: &App| keybindings::keystroke(chord, app).unwrap();
             assert_eq!(used_by(&key("mod-shift-y", app), app), Some("Diff: Toggle"));
-            // Its default went with the rule.
-            assert_eq!(used_by(&key("mod-d", app), app), None);
+            // Its default went with the rule and is left to the terminal.
+            assert_eq!(used_by(&key("mod-d", app), app), Some("Terminal: Split"));
         });
     }
 }
