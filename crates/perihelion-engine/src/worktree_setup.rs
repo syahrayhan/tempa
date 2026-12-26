@@ -18,6 +18,9 @@
 //! }
 //! ```
 //!
+//! `scripts` may also be a list of actions, as `t3.json` has it, which Settings
+//! offers to import; `iconPath` names a picture for the project.
+//!
 //! Scripts run through the user's login shell in the thread's working
 //! directory with the variables of [`Engine::worktree_env`].
 
@@ -35,6 +38,7 @@ use serde::{Deserialize, Serialize};
 use crate::engine::{AgentChoice, Engine};
 use crate::error::{Error, Result};
 use crate::layout::WorktreeLayout;
+use crate::project_actions::{ProjectAction, read_actions};
 use crate::settings::RuntimeMode;
 
 /// Name of the per-project configuration file at the project root.
@@ -91,11 +95,13 @@ pub struct ProjectConfig {
     /// The project's own commands to make and remove a chat's worktrees.
     #[serde(deserialize_with = "crate::settings::or_default")]
     pub worktree_layout: Option<WorktreeLayout>,
+    /// A picture for the project, relative to its root.
+    #[serde(deserialize_with = "crate::settings::or_default")]
+    pub icon_path: Option<String>,
 }
 
 /// Shell commands of a project.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
 pub struct ProjectScripts {
     /// Runs once in a new worktree, for example to install dependencies.
     pub setup: Option<String>,
@@ -104,6 +110,45 @@ pub struct ProjectScripts {
     /// Checks the work, for example the tests, after a turn that changed
     /// files and in goal mode.
     pub check: Option<String>,
+    /// The list form: actions to import, none of which runs from here.
+    #[serde(skip)]
+    pub actions: Vec<ProjectAction>,
+    /// The entries of the list that were left out, and why.
+    #[serde(skip)]
+    pub problems: Vec<String>,
+}
+
+/// `scripts` is an object with `setup`, `run` and `check`, or T3 Code's list.
+impl<'de> Deserialize<'de> for ProjectScripts {
+    fn deserialize<D: serde::Deserializer<'de>>(from: D) -> std::result::Result<Self, D::Error> {
+        #[derive(Default, Deserialize)]
+        #[serde(default)]
+        struct Named {
+            setup: Option<String>,
+            run: Option<String>,
+            check: Option<String>,
+        }
+        Ok(match serde_json::Value::deserialize(from)? {
+            serde_json::Value::Array(list) => {
+                let (actions, problems) = read_actions(list);
+                Self {
+                    actions,
+                    problems,
+                    ..Self::default()
+                }
+            }
+            object => {
+                let Named { setup, run, check } =
+                    serde_json::from_value(object).map_err(serde::de::Error::custom)?;
+                Self {
+                    setup,
+                    run,
+                    check,
+                    ..Self::default()
+                }
+            }
+        })
+    }
 }
 
 /// Everything the UI needs to run a thread's scripts.

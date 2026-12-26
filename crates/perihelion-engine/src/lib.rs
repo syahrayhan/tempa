@@ -111,6 +111,7 @@ mod pr_timeline;
 mod pr_views;
 mod preview;
 mod processes;
+mod project_actions;
 mod project_agents;
 mod project_defaults;
 mod project_meta;
@@ -351,6 +352,7 @@ pub use preview::{
     default_preview_url, expand_vars, find_local_url, local_endpoint, normalize_address, same_page,
 };
 pub use processes::ProcessOwner;
+pub use project_actions::{ActionIcon, MAX_ACTIONS, ProjectAction};
 pub use project_defaults::{ProjectChatDefault, ProjectDefaults, ProjectShell};
 pub use project_meta::{ProjectIcon, ProjectMeta};
 pub use projects::{NewProject, default_clone_destination, expand_home, project_folder_name};
