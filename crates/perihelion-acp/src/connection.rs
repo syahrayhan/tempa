@@ -290,7 +290,7 @@ fn read_line(reader: &mut impl BufRead) -> Option<String> {
 
 /// Bound memory without treating the remainder of an oversized line as a
 /// fresh JSON-RPC message. Never expose discarded bytes as stderr or logs.
-fn read_rpc_line(reader: &mut impl BufRead, limit: usize) -> Option<String> {
+pub(crate) fn read_rpc_line(reader: &mut impl BufRead, limit: usize) -> Option<String> {
     let mut line = Vec::new();
     let mut overflow = false;
     loop {

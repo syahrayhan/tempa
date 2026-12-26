@@ -242,7 +242,7 @@ impl Capture {
 /// Kill every process of the group `pgid`. Uses `kill(1)` to stay free of a
 /// libc dependency.
 #[cfg(unix)]
-fn kill_group(pgid: u32) {
+pub(crate) fn kill_group(pgid: u32) {
     let _ = Command::new("kill")
         .args(["-KILL", "--", &format!("-{pgid}")])
         .stdin(Stdio::null())

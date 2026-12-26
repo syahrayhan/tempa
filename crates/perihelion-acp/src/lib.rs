@@ -41,6 +41,7 @@ mod error;
 mod event;
 mod fsops;
 mod launch;
+pub mod muse;
 pub mod processes;
 pub mod provider_release;
 mod shell_env;
