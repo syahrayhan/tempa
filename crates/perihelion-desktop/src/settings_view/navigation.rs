@@ -388,7 +388,7 @@ impl Group {
             Self::Hosts => (
                 SettingsTab::SourceControl,
                 "Source control providers",
-                "host github gitlab forgejo gitea codeberg fj gt glab gh switch off rescan sign in",
+                "host github gitlab forgejo gitea codeberg bitbucket atlassian data center token email server fj gt glab gh switch off rescan sign in",
             ),
             Self::Github => (
                 SettingsTab::SourceControl,
@@ -640,7 +640,16 @@ impl Group {
             Self::Wifi => &["Pair", "Connect"],
             Self::Titles => &["Text generation model", "Thread title instructions"],
             Self::Github => &["GitHub token", "GitHub account"],
-            Self::Hosts => &["Sign-ins", "GitHub", "GitLab", "Forgejo / Gitea"],
+            Self::Hosts => &[
+                "Sign-ins",
+                "GitHub",
+                "GitLab",
+                "Forgejo / Gitea",
+                "Bitbucket",
+                "Bitbucket access token",
+                "Atlassian email and API token",
+                "Bitbucket Data Center",
+            ],
             Self::Trackers => &["Linear", "Jira Cloud"],
             Self::Repositories => &["Automatically pull", "Default merge method"],
             Self::Writing => &[

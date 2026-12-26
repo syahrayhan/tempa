@@ -2,7 +2,7 @@
 //! stay with `gh` and `glab` in their own code; every public call asks [`forge`] first.
 
 use std::path::Path;
-use std::sync::{PoisonError, RwLock};
+use std::sync::{Arc, PoisonError, RwLock};
 
 use crate::issues::{IssueAction, IssueChoices, IssueDetail, IssueFilter, IssueInfo, IssueState};
 use crate::pr::run_cli;
@@ -12,15 +12,59 @@ use crate::pr_activity::PrActivity;
 use crate::pr_detail::{PrDetail, PrLabel, RepoId};
 use crate::pr_diff::PrDiff;
 use crate::pr_list::PrRow;
-use crate::pr_review::ReviewSubmission;
+use crate::pr_review::{Posted, ReviewResult, ReviewSubmission};
 use crate::reactions::IssueReactions;
 use crate::{Error, NewIssue, Result};
 
 /// What Settings say about the source hosts.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default)]
 pub struct SourceHosts {
     /// Hosts switched off: their remotes are read as no host at all.
     pub off: Vec<PrHost>,
+    pub bitbucket: BitbucketAccounts,
+}
+
+/// Which saved Bitbucket token is asked for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BitbucketToken {
+    /// A Cloud access token.
+    Access,
+    /// An Atlassian API token, which goes with the email.
+    Api,
+    /// The Data Center server's HTTP access token.
+    Server,
+}
+
+/// Reads a saved token when a call needs it; empty when none is saved.
+pub type ReadBitbucketToken =
+    Arc<dyn Fn(BitbucketToken) -> std::result::Result<String, String> + Send + Sync>;
+
+#[derive(Clone, Default)]
+pub struct BitbucketAccounts {
+    /// The Data Center server's address, which may have a path; empty without one.
+    pub server: String,
+    /// The Atlassian account the API token is of.
+    pub email: String,
+    pub read_token: Option<ReadBitbucketToken>,
+    /// Another address for Cloud's API, which only tests set.
+    pub cloud_api: String,
+}
+
+impl std::fmt::Debug for BitbucketAccounts {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("BitbucketAccounts")
+            .field("server", &self.server)
+            .finish_non_exhaustive()
+    }
+}
+
+impl BitbucketAccounts {
+    pub(crate) fn token(&self, which: BitbucketToken) -> Result<String> {
+        match &self.read_token {
+            Some(read) => read(which).map_err(Error::InvalidInput),
+            None => Ok(String::new()),
+        }
+    }
 }
 
 static HOSTS: RwLock<Option<SourceHosts>> = RwLock::new(None);
@@ -43,12 +87,20 @@ pub(crate) fn is_off(host: PrHost) -> bool {
 
 /// The host of a server whose name says nothing, by the sign-ins that name it.
 pub(crate) fn host_of_server(domain: &str) -> Option<PrHost> {
-    source_hosts()?;
+    let hosts = source_hosts()?;
+    if crate::bitbucket_dc::serves(&hosts.bitbucket.server, domain) {
+        return Some(PrHost::Bitbucket);
+    }
     crate::forgejo::knows_server(domain).then_some(PrHost::Forgejo)
 }
 
 /// The hosts that can be read today, in the order Settings shows them.
-pub const SOURCE_HOSTS: [PrHost; 3] = [PrHost::GitHub, PrHost::GitLab, PrHost::Forgejo];
+pub const SOURCE_HOSTS: [PrHost; 4] = [
+    PrHost::GitHub,
+    PrHost::GitLab,
+    PrHost::Forgejo,
+    PrHost::Bitbucket,
+];
 
 /// Whether the program a host is read through is there, and who it is signed in as.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -89,7 +141,34 @@ pub fn host_sign_in(host: PrHost) -> HostSignIn {
             Err(error) => HostSignIn::Unknown(error.to_string()),
         },
         PrHost::Forgejo => crate::forgejo::sign_in(),
+        PrHost::Bitbucket => bitbucket_sign_in(),
         _ => HostSignIn::Missing,
+    }
+}
+
+/// Asks Cloud and the saved server who the saved tokens belong to.
+fn bitbucket_sign_in() -> HostSignIn {
+    let Some(saved) = source_hosts().map(|hosts| hosts.bitbucket) else {
+        return HostSignIn::SignedOut;
+    };
+    let has = |which| saved.token(which).is_ok_and(|token| !token.is_empty());
+    let mut accounts = Vec::new();
+    let mut failed = None;
+    let mut add = |found: Result<String>, on: &str| match found {
+        Ok(name) if name.is_empty() => accounts.push(on.to_owned()),
+        Ok(name) => accounts.push(format!("{name} on {on}")),
+        Err(error) => failed = Some(error.to_string()),
+    };
+    if has(BitbucketToken::Access) || (!saved.email.is_empty() && has(BitbucketToken::Api)) {
+        add(crate::bitbucket::cloud_viewer(), "bitbucket.org");
+    }
+    if !saved.server.is_empty() && has(BitbucketToken::Server) {
+        add(crate::bitbucket_dc::viewer_of(&saved.server), &saved.server);
+    }
+    match failed {
+        Some(why) => HostSignIn::Unknown(why),
+        None if accounts.is_empty() => HostSignIn::SignedOut,
+        None => HostSignIn::SignedIn(accounts),
     }
 }
 
@@ -141,13 +220,21 @@ pub(crate) trait Forge: Sync {
     /// Who the host is read and written as.
     fn viewer(&self, dir: &Path, repo: &RepoId) -> Result<String>;
     fn change(&self, dir: &Path, repo: &RepoId, number: u64, action: &PrAction) -> Result<()>;
+    /// Fills `result` with what the host took, and tells `posted` as it does.
     fn review(
         &self,
         dir: &Path,
         repo: &RepoId,
         number: u64,
         review: &ReviewSubmission,
+        result: &mut ReviewResult,
+        posted: &mut dyn FnMut(Posted),
     ) -> Result<()>;
+    /// Where a fork's head is fetched from: the fork's path when it is not the repository
+    /// itself, and the ref.
+    fn fork_head(&self, _repo: &RepoId, number: u64) -> Result<(Option<String>, String)> {
+        Ok((None, format!("refs/pull/{number}/head")))
+    }
     fn reply(
         &self,
         _dir: &Path,
@@ -195,7 +282,18 @@ pub(crate) trait Forge: Sync {
 pub(crate) fn forge(host: PrHost) -> Option<&'static dyn Forge> {
     match host {
         PrHost::Forgejo => Some(&crate::forgejo::Forgejo),
+        PrHost::Bitbucket => Some(&crate::bitbucket::Cloud),
         _ => None,
+    }
+}
+
+/// [`forge`] for the server `repo` is on: Bitbucket has two editions.
+pub(crate) fn forge_for(repo: &RepoId) -> Option<&'static dyn Forge> {
+    match repo.host {
+        PrHost::Bitbucket if repo.domain != "bitbucket.org" => {
+            Some(&crate::bitbucket_dc::DataCenter)
+        }
+        host => forge(host),
     }
 }
 

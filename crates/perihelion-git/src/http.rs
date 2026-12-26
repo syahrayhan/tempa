@@ -18,12 +18,16 @@ pub(crate) const ANSWER_BYTES: u64 = 16 * 1024 * 1024;
 pub(crate) enum Auth<'a> {
     /// `Authorization: token …`, as Forgejo and Gitea take it.
     Token(&'a str),
+    /// `Authorization: Bearer …`.
+    Bearer(&'a str),
+    /// A name and a secret; curl encodes them.
+    Basic(&'a str, &'a str),
 }
 
 impl Auth<'_> {
     pub(crate) fn secret(&self) -> &str {
         match self {
-            Self::Token(token) => token,
+            Self::Token(token) | Self::Bearer(token) | Self::Basic(_, token) => token,
         }
     }
 }
@@ -34,6 +38,10 @@ pub(crate) struct Reply {
     pub body: String,
     /// The `Link` header, which says whether a list goes on.
     pub link: String,
+    /// Where a redirect points; only the same server is ever asked there.
+    pub location: String,
+    /// Bitbucket Data Center's `X-AUSERNAME`: who the token belongs to.
+    pub user: String,
 }
 
 /// Why there is no answer.
@@ -53,6 +61,7 @@ pub(crate) fn request(
     method: &str,
     url: &str,
     auth: Auth<'_>,
+    accept: &str,
     body: Option<&str>,
 ) -> Result<std::result::Result<Reply, NoReply>> {
     let protocol = if url.starts_with("https://") {
@@ -63,8 +72,12 @@ pub(crate) fn request(
         return Err(Error::InvalidInput("not a web address".to_owned()));
     };
     let secret = auth.secret();
+    let user = match auth {
+        Auth::Basic(user, _) => user,
+        _ => "",
+    };
     // A line break would end its config line.
-    if [url, secret, method]
+    if [url, secret, user, method, accept]
         .into_iter()
         .chain(body)
         .any(|value| value.chars().any(char::is_control))
@@ -78,9 +91,11 @@ pub(crate) fn request(
         config.push_str(&format!("{name} = {}\n", quoted(value)));
     };
     line("request", method);
-    line("header", "Accept: application/json");
+    line("header", &format!("Accept: {accept}"));
     match auth {
         Auth::Token(token) => line("header", &format!("Authorization: token {token}")),
+        Auth::Bearer(token) => line("header", &format!("Authorization: Bearer {token}")),
+        Auth::Basic(user, secret) => line("user", &format!("{user}:{secret}")),
     }
     if let Some(body) = body {
         line("header", "Content-Type: application/json");
@@ -98,7 +113,10 @@ pub(crate) fn request(
     command.args(["--noproxy", "localhost,127.0.0.1,::1"]);
     command.args(["--max-time", &TIMEOUT.as_secs().to_string()]);
     command.args(["--max-filesize", &ANSWER_BYTES.to_string()]);
-    command.args(["--write-out", "\n%{http_code} %header{link}"]);
+    command.args([
+        "--write-out",
+        "\n%{http_code}\n%header{location}\n%header{link}\n%header{x-ausername}",
+    ]);
     let out = run_with_input(
         &mut command,
         Some(config.into_bytes()),
@@ -138,11 +156,15 @@ pub(crate) fn request(
         }));
     }
     let text = String::from_utf8_lossy(&out.stdout);
-    let (body, tail) = text.rsplit_once('\n').unwrap_or(("", &text));
-    let (status, link) = tail.split_once(' ').unwrap_or((tail, ""));
+    // Header values hold no line break, so the last four lines are what `--write-out` added.
+    let mut parts = text.rsplitn(5, '\n');
+    let mut next = || parts.next().unwrap_or_default().to_owned();
+    let (user, link, location, status) = (next(), next(), next(), next());
     Ok(Ok(Reply {
         status: status.parse().unwrap_or(0),
-        body: body.to_owned(),
-        link: link.to_owned(),
+        body: next(),
+        link,
+        location,
+        user,
     }))
 }

@@ -322,6 +322,44 @@ fn a_source_host_is_switched_off_and_on_in_settings(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn bitbuckets_server_is_removed_in_settings_and_an_empty_form_saves_nothing(
+    cx: &mut TestAppContext,
+) {
+    use perihelion_engine::BitbucketField;
+
+    let (owner, window, _ids, _dirs) = window_with_chats(cx, &["One"]);
+    frame(window, cx, |_, app| {
+        owner
+            .read(app)
+            .engine
+            .set_bitbucket(&[(BitbucketField::Server, "code.example".into())])
+            .unwrap();
+    });
+    frame(window, cx, |w, app| w.press(&key(","), app));
+    frame(window, cx, |w, app| w.press("/", app));
+    frame(window, cx, |w, app| w.input("data center", app));
+    frame(window, cx, |w, app| w.press("enter", app));
+    frame(window, cx, |w, app| {
+        w.click("bitbucket-access-set", app);
+    });
+    frame(window, cx, |w, app| {
+        w.click("sign-in-save", app);
+    });
+    frame(window, cx, |w, app| {
+        assert!(w.try_find("sign-in-save").is_some(), "the dialog closed");
+        w.click("sign-in-cancel", app);
+    });
+    frame(window, cx, |w, app| {
+        w.click("bitbucket-server-remove", app);
+    });
+    frame(window, cx, |w, app| {
+        let engine = &owner.read(app).engine;
+        assert!(engine.bitbucket_saved().unwrap().is_empty());
+        assert!(w.try_find("bitbucket-server-remove").is_none());
+    });
+}
+
+#[gpui_kit::test]
 fn a_page_of_every_project_trades_the_links_for_back(cx: &mut TestAppContext) {
     let (owner, window, _ids, _dirs) = window_with_chats(cx, &["One"]);
     frame(window, cx, |window, app| {

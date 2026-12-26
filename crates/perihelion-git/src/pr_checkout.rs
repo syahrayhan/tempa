@@ -66,6 +66,23 @@ fn safe(path: &str) -> bool {
         })
 }
 
+/// The address of `fork`, written as `remote`'s own address is.
+fn fork_url(dir: &Path, remote: &str, repo: &RepoId, fork: &str) -> Result<String> {
+    let url = Git::new(dir, ["remote", "get-url"])
+        .arg(remote)
+        .run()?
+        .text();
+    let url = url.trim().trim_end_matches('/');
+    let url = url.strip_suffix(".git").unwrap_or(url);
+    let tail = url.len().checked_sub(repo.path.len());
+    match tail.and_then(|at| url.split_at_checked(at)) {
+        Some((before, path)) if path.eq_ignore_ascii_case(&repo.path) => {
+            Ok(format!("{before}{fork}.git"))
+        }
+        _ => Ok(format!("https://{}/{fork}.git", repo.domain)),
+    }
+}
+
 /// Checks out pull request `number` of `repo` with git alone, for a host without a program
 /// that does: the branch itself when it is the repository's own, `pulls/N` for a fork's.
 ///
@@ -91,13 +108,17 @@ pub(crate) fn checkout_head(
     let (local, head) = if own {
         (branch.clone(), format!("refs/heads/{branch}"))
     } else {
-        (
-            format!("pulls/{number}"),
-            format!("refs/pull/{number}/head"),
-        )
+        (format!("pulls/{number}"), String::new())
+    };
+    let (remote_of_head, head) = match own {
+        true => (remote.clone(), head),
+        false => match forge.fork_head(repo, number)? {
+            (None, head) => (remote.clone(), head),
+            (Some(fork), head) => (fork_url(dir, &remote, repo, &fork)?, head),
+        },
     };
     Git::new(dir, ["fetch", "--no-tags", "--"])
-        .arg(&remote)
+        .arg(&remote_of_head)
         .arg(&head)
         .timeout(NETWORK_TIMEOUT)
         .run()?;

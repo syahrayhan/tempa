@@ -463,14 +463,9 @@ pub fn submit_review(
         return Err(invalid("the review is empty"));
     }
     let mut result = ReviewResult::default();
-    if let Some(forge) = crate::forge::forge(repository.host) {
-        match forge.review(&dir, repository, number, review) {
-            Ok(()) => {
-                result.posted = review.comments.iter().map(|c| c.id).collect();
-                result.body_posted = true;
-            }
-            Err(error) => result.error = Some(failure(error)),
-        }
+    if let Some(forge) = crate::forge::forge_for(repository) {
+        let sent = forge.review(&dir, repository, number, review, &mut result, posted);
+        result.error = sent.err().map(failure);
         return Ok(result);
     }
     let sent = match repository.host {
@@ -526,7 +521,7 @@ pub fn reply_to_thread(
     body: &str,
 ) -> Result<()> {
     let dir = absolute(dir)?;
-    if let Some(forge) = crate::forge::forge(repository.host) {
+    if let Some(forge) = crate::forge::forge_for(repository) {
         return forge.reply(&dir, repository, number, thread, body);
     }
     let call = reply_command(repository, number, thread, body)?;
@@ -569,7 +564,7 @@ fn first_page(dir: &Path, repo: &RepoId, github: &str, gitlab: &str) -> Result<(
 /// # Errors
 /// [`Error::InvalidInput`] when the CLI is missing or the host refuses.
 pub fn pr_collaborators(dir: &Path, repository: &RepoId) -> Result<(Vec<String>, bool)> {
-    if let Some(forge) = crate::forge::forge(repository.host) {
+    if let Some(forge) = crate::forge::forge_for(repository) {
         return forge.collaborators(&absolute(dir)?, repository);
     }
     let (items, more) = first_page(dir, repository, "collaborators", "members/all")?;
@@ -591,7 +586,7 @@ pub fn pr_collaborators(dir: &Path, repository: &RepoId) -> Result<(Vec<String>,
 /// # Errors
 /// [`Error::InvalidInput`] when the CLI is missing or the host refuses.
 pub fn pr_labels(dir: &Path, repository: &RepoId) -> Result<(Vec<PrLabel>, bool)> {
-    if let Some(forge) = crate::forge::forge(repository.host) {
+    if let Some(forge) = crate::forge::forge_for(repository) {
         return forge.labels(&absolute(dir)?, repository);
     }
     let (items, more) = first_page(dir, repository, "labels", "labels")?;

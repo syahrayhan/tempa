@@ -578,7 +578,7 @@ impl PrView {
         };
         let host = detail.repository.host;
         let host_name = host.name();
-        let caps = perihelion_git::host_caps(host);
+        let caps = perihelion_git::repo_caps(&detail.repository);
         let open = matches!(detail.state, PrState::Open | PrState::Draft);
         let change = can_change(&detail);
         let control = primary_control(&detail);

@@ -715,7 +715,7 @@ pub fn run_pr_change_with(
 ) -> Result<()> {
     let dir = absolute(dir)?;
     // Agent credits are taken out on GitHub and GitLab only.
-    if let Some(forge) = crate::forge::forge(repository.host) {
+    if let Some(forge) = crate::forge::forge_for(repository) {
         return forge.change(&dir, repository, number, action);
     }
     let github = repository.host == PrHost::GitHub;

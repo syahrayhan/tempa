@@ -30,7 +30,7 @@ use crate::pr_detail::{
 };
 use crate::pr_diff::PrDiff;
 use crate::pr_list::PrRow;
-use crate::pr_review::{ReviewSubmission, Verdict};
+use crate::pr_review::{Posted, ReviewResult, ReviewSubmission, Verdict};
 use crate::reactions::{IssueReactions, Reactable, Reaction, ReactionCount};
 use crate::{Assignee, Error, NewIssue, Result};
 
@@ -401,6 +401,8 @@ fn gt_reply(out: CliOutput) -> Reply {
         status,
         body: out.stdout,
         link,
+        location: String::new(),
+        user: String::new(),
     }
 }
 
@@ -423,7 +425,13 @@ impl Server<'_> {
         };
         let reply = match self.login.cli {
             Cli::Fj => {
-                match http::request(method, &url, Auth::Token(&self.token), body.as_deref())? {
+                match http::request(
+                    method,
+                    &url,
+                    Auth::Token(&self.token),
+                    "application/json",
+                    body.as_deref(),
+                )? {
                     Ok(reply) => reply,
                     Err(none) if none.sent => return Err(lost(none.message)),
                     Err(none) => return Err(Error::InvalidInput(none.message)),
@@ -1452,6 +1460,8 @@ impl Forge for Forgejo {
         repo: &RepoId,
         number: u64,
         review: &ReviewSubmission,
+        result: &mut ReviewResult,
+        _posted: &mut dyn FnMut(Posted),
     ) -> Result<()> {
         if review.verdict == Verdict::RequestChanges && review.body.trim().is_empty() {
             return Err(unsupported(
@@ -1494,7 +1504,11 @@ impl Forge for Forgejo {
             "POST",
             &format!("{}/pulls/{number}/reviews", server.repo),
             Some(body),
-        )
+        )?;
+        // One request holds the whole review.
+        result.posted = review.comments.iter().map(|c| c.id).collect();
+        result.body_posted = true;
+        Ok(())
     }
 
     fn collaborators(&self, dir: &Path, repo: &RepoId) -> Result<(Vec<String>, bool)> {

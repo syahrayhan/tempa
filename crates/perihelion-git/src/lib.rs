@@ -12,6 +12,8 @@
 //!
 //! Free functions such as [`status`] take any directory inside the work tree they operate on.
 
+mod bitbucket;
+mod bitbucket_dc;
 mod branch;
 mod carry;
 mod changes;
@@ -20,6 +22,8 @@ mod ci;
 mod clone;
 mod commit;
 mod error;
+#[cfg(test)]
+mod fake_server;
 mod feedback;
 mod forge;
 mod forgejo;
@@ -47,6 +51,7 @@ mod publish;
 mod push_hooks;
 mod reactions;
 mod repo;
+mod rest;
 mod safety;
 mod search;
 mod setup;
@@ -82,7 +87,10 @@ pub use commit::{
 };
 pub use error::{Error, Result};
 pub use feedback::{FeedbackItem, FeedbackKind, parse_github_feedback, pr_feedback};
-pub use forge::{HostSignIn, SOURCE_HOSTS, SourceHosts, host_sign_in, set_source_hosts};
+pub use forge::{
+    BitbucketAccounts, BitbucketToken, HostSignIn, ReadBitbucketToken, SOURCE_HOSTS, SourceHosts,
+    host_sign_in, set_source_hosts,
+};
 pub use gh_auth::{
     GhAccounts, GhLogin, HostLogins, ReadToken, check_github_token, env_token_variable,
     gh_account_key, gh_agent_choices, gh_agent_token, gh_logins, gh_repository, is_github_dot_com,
@@ -92,7 +100,7 @@ pub use git::head_branch;
 pub use git::{
     cancellable, cancelled, ignored_paths, is_git_available, is_ignored, run_with_input,
 };
-pub use hosts::{HostCaps, host_caps};
+pub use hosts::{HostCaps, host_caps, repo_caps};
 pub use issues::{
     Assignee, IssueAction, IssueChoices, IssueComment, IssueDetail, IssueFacts, IssueFilter,
     IssueInfo, IssueState, Mine, NewIssue, Person, change_issue, create_issue, issue_choices,

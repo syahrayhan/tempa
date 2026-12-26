@@ -2,6 +2,7 @@
 //! and the agent's tools ask here, so that nothing a host lacks is offered.
 
 use crate::pr::PrHost;
+use crate::pr_detail::RepoId;
 
 /// The abilities that differ between hosts; what every host with pull requests does
 /// (read, comment, merge, close) is not listed.
@@ -73,7 +74,33 @@ pub fn host_caps(host: PrHost) -> HostCaps {
             stacks: false,
             ..all
         },
-        PrHost::Bitbucket | PrHost::AzureDevOps | PrHost::Other => HostCaps::default(),
+        // Cloud's words; [`repo_caps`] adds what a Data Center server does beyond them.
+        PrHost::Bitbucket => HostCaps {
+            issues: false,
+            reactions: false,
+            membership: false,
+            reopen: false,
+            revert: false,
+            delete_branch: false,
+            feedback: false,
+            artifacts: false,
+            stacks: false,
+            ..all
+        },
+        PrHost::AzureDevOps | PrHost::Other => HostCaps::default(),
+    }
+}
+
+/// [`host_caps`] for the server `repo` is on: Bitbucket has two editions.
+pub fn repo_caps(repo: &RepoId) -> HostCaps {
+    let caps = host_caps(repo.host);
+    match repo.host {
+        PrHost::Bitbucket if repo.domain != "bitbucket.org" => HostCaps {
+            reopen: true,
+            delete_branch: true,
+            ..caps
+        },
+        _ => caps,
     }
 }
 

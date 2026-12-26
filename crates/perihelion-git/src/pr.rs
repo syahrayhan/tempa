@@ -8,7 +8,7 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::forge::{NewPull, forge};
+use crate::forge::{NewPull, forge, forge_for};
 use crate::git::{Git, absolute, run_keeping_tail, run_with_input};
 use crate::pr_detail::RepoId;
 use crate::{Error, Result};
@@ -465,7 +465,9 @@ pub fn current_pr(dir: &Path) -> Result<Option<PullRequestInfo>> {
     let host = detect_pr_host(&dir);
     if let Some(forge) = forge(host) {
         return match (crate::origin_repo(&dir), crate::git::head_branch(&dir)?) {
-            (Some(repo), Some(branch)) => forge.branch_pr(&dir, &repo, &branch),
+            (Some(repo), Some(branch)) => forge_for(&repo)
+                .unwrap_or(forge)
+                .branch_pr(&dir, &repo, &branch),
             _ => Ok(None),
         };
     }
@@ -481,7 +483,7 @@ pub fn current_pr(dir: &Path) -> Result<Option<PullRequestInfo>> {
 pub fn branch_pr_in(dir: &Path, repo: &RepoId) -> Result<Option<PullRequestInfo>> {
     let dir = absolute(dir)?;
     let branch = checked_out(&dir)?;
-    if let Some(forge) = forge(repo.host) {
+    if let Some(forge) = forge_for(repo) {
         return forge.branch_pr(&dir, repo, &branch);
     }
     let target = if repo.host == PrHost::GitHub {
@@ -557,7 +559,7 @@ pub fn push_for_pull_request(dir: &Path, repo: &RepoId, refused: &[&str]) -> Res
 /// When the CLI is missing or the host does not say.
 pub fn default_branch_of(dir: &Path, repo: &RepoId) -> Result<String> {
     let dir = absolute(dir)?;
-    if let Some(forge) = forge(repo.host) {
+    if let Some(forge) = forge_for(repo) {
         return forge.default_branch(&dir, repo);
     }
     let (program, path) = if repo.host == PrHost::GitHub {
@@ -622,7 +624,7 @@ fn view_pr(dir: &Path, host: PrHost, target: &[&str]) -> Result<Option<PullReque
 /// Pull request `number` of `repo`, `None` when the host has no CLI here.
 pub fn pr_of_number(dir: &Path, repo: &RepoId, number: u64) -> Result<Option<PullRequestInfo>> {
     let dir = absolute(dir)?;
-    if let Some(forge) = forge(repo.host) {
+    if let Some(forge) = forge_for(repo) {
         return forge.pr_info(&dir, repo, number).map(Some);
     }
     let slug = format!("{}/{}", repo.domain, repo.path);
@@ -738,7 +740,7 @@ pub fn search_prs(
     recently_updated: bool,
 ) -> Result<Vec<PullRequestInfo>> {
     let dir = absolute(dir)?;
-    if let Some(forge) = forge(repo.host) {
+    if let Some(forge) = forge_for(repo) {
         let rows = forge.rows(&dir, repo, state, query, limit)?;
         return Ok(rows.into_iter().map(|row| row.info).collect());
     }
@@ -812,7 +814,7 @@ pub fn create_pr_in(
     body: &str,
     draft: bool,
 ) -> Result<String> {
-    if let Some(forge) = forge(repo.host) {
+    if let Some(forge) = forge_for(repo) {
         let new = NewPull {
             from: repo,
             head,
@@ -866,7 +868,7 @@ pub fn create_pr_from(
             format!("Perihelion could not tell which repository `{remote}` pushes to.")
         }))
     })?;
-    if let Some(forge) = forge(repo.host) {
+    if let Some(forge) = forge_for(repo) {
         let new = NewPull {
             from: &from,
             head: pushed,
@@ -1009,7 +1011,7 @@ fn create_with(
 /// [`Error::InvalidInput`] when the host is unsupported, the CLI is missing, or it fails
 /// (for example with a dirty working tree).
 pub fn checkout_pr(dir: &Path, repo: &RepoId, number: u64) -> Result<String> {
-    if let Some(forge) = forge(repo.host) {
+    if let Some(forge) = forge_for(repo) {
         return crate::pr_checkout::checkout_head(&absolute(dir)?, forge, repo, number);
     }
     let n = number.to_string();
@@ -1034,7 +1036,9 @@ pub fn pr_comment(dir: &Path, number: u64, body: &str) -> Result<String> {
     let host = detect_pr_host(&dir);
     if let (Some(forge), Some(repo)) = (forge(host), crate::origin_repo(&dir)) {
         let comment = crate::PrAction::Comment(body.to_owned());
-        forge.change(&dir, &repo, number, &comment)?;
+        forge_for(&repo)
+            .unwrap_or(forge)
+            .change(&dir, &repo, number, &comment)?;
         return Ok(String::new());
     }
     let call = crate::pr_actions::comment_command(host, number, body)?;
@@ -1047,7 +1051,9 @@ pub fn pr_comment(dir: &Path, number: u64, body: &str) -> Result<String> {
 pub fn pr_number_from_url(url: &str) -> Option<u64> {
     let path = url.trim().split(['?', '#']).next()?.trim_end_matches('/');
     let (rest, last) = path.rsplit_once('/')?;
-    (rest.ends_with("/pull") || rest.ends_with("/pulls") || rest.ends_with("/merge_requests"))
+    ["/pull", "/pulls", "/pull-requests", "/merge_requests"]
+        .iter()
+        .any(|word| rest.ends_with(word))
         .then(|| last.parse().ok())
         .flatten()
 }

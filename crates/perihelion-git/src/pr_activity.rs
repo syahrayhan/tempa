@@ -254,7 +254,7 @@ fn add_gitlab_discussions(
 /// [`Error::PrNotFound`], or [`Error::InvalidInput`] when the CLI is missing or fails.
 pub fn pr_activity(dir: &Path, repository: &RepoId, number: u64) -> Result<PrActivity> {
     let dir = absolute(dir)?;
-    if let Some(forge) = crate::forge::forge(repository.host) {
+    if let Some(forge) = crate::forge::forge_for(repository) {
         return forge.activity(&dir, repository, number);
     }
     let read = |program: &str, args: &[&str]| read_cli(&dir, program, args, number);

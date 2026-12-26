@@ -47,11 +47,14 @@ impl RepoId {
             ("/-/merge_requests/", PrHost::GitLab),
             ("/pull/", PrHost::GitHub),
             ("/pulls/", PrHost::Forgejo),
+            ("/pull-requests/", PrHost::Bitbucket),
         ]
         .into_iter()
         .find_map(|(marker, host)| {
             let (path, number) = path.rsplit_once(marker)?;
-            number.trim_end_matches('/').parse::<u64>().ok()?;
+            // Data Center's pages end in `/overview`.
+            let number = number.trim_end_matches('/');
+            number.trim_end_matches("/overview").parse::<u64>().ok()?;
             Some((path, host))
         })?;
         // `github.com/o/r/pulls/1` is not an address of GitHub's, and no Forgejo lives there.
@@ -63,7 +66,24 @@ impl RepoId {
         {
             return None;
         }
+        // A Data Center page is `[mount/]projects/KEY/repos/slug`, or `users/name/repos/slug`.
+        let data_center = (host == PrHost::Bitbucket)
+            .then(|| {
+                let parts: Vec<&str> = path.split('/').collect();
+                match parts.as_slice() {
+                    [.., "projects", key, "repos", slug] => Some(format!("{key}/{slug}")),
+                    [.., "users", name, "repos", slug] => Some(format!("~{name}/{slug}")),
+                    _ => None,
+                }
+            })
+            .flatten();
+        let path = data_center.as_deref().unwrap_or(path);
         let safe = |part: &str| {
+            // A personal project's key is `~name`.
+            let part = match host {
+                PrHost::Bitbucket => part.strip_prefix('~').unwrap_or(part),
+                _ => part,
+            };
             !part.is_empty()
                 && !part.starts_with('-')
                 && part != "."
@@ -852,7 +872,9 @@ pub fn pr_detail_in(dir: &Path, other: Option<&RepoId>, number: u64) -> Result<P
             .cloned()
             .or_else(|| crate::origin_repo(&dir))
             .ok_or_else(|| Error::InvalidInput("`origin` names no repository".to_owned()))?;
-        return forge.detail(&dir, &repo, number);
+        return crate::forge::forge_for(&repo)
+            .unwrap_or(forge)
+            .detail(&dir, &repo, number);
     }
     let n = number.to_string();
     let read = |program: &str, args: &[&str]| read_cli(&dir, program, args, number);

@@ -141,6 +141,7 @@ mod skills;
 pub mod snapshots;
 mod snooze;
 mod source_hosts;
+pub use source_hosts::BitbucketField;
 mod spec;
 mod spotlight;
 mod stash;

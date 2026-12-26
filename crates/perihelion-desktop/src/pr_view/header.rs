@@ -74,7 +74,24 @@ fn checkout_command(detail: &PrDetail) -> String {
                 "git fetch '{url}' refs/pull/{number}/head && git checkout -B pulls/{number} FETCH_HEAD"
             )
         }
+        PrHost::Bitbucket => bitbucket_checkout(detail),
         _ => format!("gh pr checkout {number}"),
+    }
+}
+
+/// Empty for a fork on Cloud, whose branch is in a repository no address here names.
+fn bitbucket_checkout(detail: &PrDetail) -> String {
+    let number = detail.info.number;
+    let branch = detail.info.head_branch.replace('\'', "'\\''");
+    if !detail.is_fork {
+        format!("git fetch origin '{branch}' && git switch '{branch}'")
+    } else if detail.repository.domain != "bitbucket.org" {
+        format!(
+            "git fetch origin refs/pull-requests/{number}/from && \
+             git checkout -B pulls/{number} FETCH_HEAD"
+        )
+    } else {
+        String::new()
     }
 }
 
@@ -460,7 +477,7 @@ impl PrView {
             .child("·")
             .child(div().flex_none().child(commit_count(detail)))
             .child(div().flex_1())
-            .child(
+            .children((!command.is_empty()).then(|| {
                 Button::new("pr-copy-checkout")
                     .ghost()
                     .xsmall()
@@ -485,8 +502,8 @@ impl PrView {
                     })
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.copy("pr-copy-checkout", command.clone(), cx)
-                    })),
-            )
+                    }))
+            }))
             .into_any_element()
     }
 

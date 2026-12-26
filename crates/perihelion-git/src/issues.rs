@@ -214,7 +214,7 @@ pub fn list_issues_in(
     let dir = &absolute(dir)?;
     let host = repo.host;
     let query = query.trim();
-    if let Some(forge) = crate::forge::forge(host) {
+    if let Some(forge) = crate::forge::forge_for(repo) {
         return forge.issues(dir, repo, state, query, filter, limit);
     }
     if host == PrHost::GitLab {
@@ -470,7 +470,7 @@ fn issue_from_api(repo: &RepoId, v: &Value) -> Result<IssueInfo> {
 /// Issue `number` of `repo` with its comments.
 pub fn issue_detail(dir: &Path, repo: &RepoId, number: u64) -> Result<IssueDetail> {
     let dir = absolute(dir)?;
-    if let Some(forge) = crate::forge::forge(repo.host) {
+    if let Some(forge) = crate::forge::forge_for(repo) {
         return forge.issue(&dir, repo, number);
     }
     let github = repo.host == PrHost::GitHub;
@@ -551,7 +551,7 @@ fn issue_call(repo: &RepoId, number: u64, action: &IssueAction) -> Result<CliCal
 /// Applies `action` to issue `number` of `repo`. Never retried.
 pub fn change_issue(dir: &Path, repo: &RepoId, number: u64, action: &IssueAction) -> Result<()> {
     let dir = absolute(dir)?;
-    if let Some(forge) = crate::forge::forge(repo.host) {
+    if let Some(forge) = crate::forge::forge_for(repo) {
         return forge.change_issue(&dir, repo, number, action);
     }
     let call = issue_call(repo, number, action)?;
@@ -639,7 +639,7 @@ fn members(dir: &Path, repo: &RepoId) -> Result<Vec<Value>> {
 /// The labels and people of `repo`.
 pub fn issue_choices(dir: &Path, repo: &RepoId) -> Result<IssueChoices> {
     let dir = &absolute(dir)?;
-    if let Some(forge) = crate::forge::forge(repo.host) {
+    if let Some(forge) = crate::forge::forge_for(repo) {
         return forge.issue_choices(dir, repo);
     }
     let github = repo.host == PrHost::GitHub;
@@ -687,7 +687,7 @@ fn gitlab_ids(dir: &Path, repo: &RepoId, names: &[String]) -> Result<Vec<u64>> {
 pub fn create_issue(dir: &Path, repo: &RepoId, issue: &NewIssue) -> Result<IssueInfo> {
     issue.check()?;
     let dir = absolute(dir)?;
-    if let Some(forge) = crate::forge::forge(repo.host) {
+    if let Some(forge) = crate::forge::forge_for(repo) {
         return forge.create_issue(&dir, repo, issue);
     }
     let body = if repo.host == PrHost::GitHub {

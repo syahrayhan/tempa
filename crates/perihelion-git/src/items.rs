@@ -25,6 +25,7 @@ impl ItemRef {
     /// Reads `…/pull/N`, `…/-/merge_requests/N`, `…/issues/N` and `…/-/issues/N`.
     pub fn parse(url: &str) -> Option<Self> {
         let url = url.trim().split(['?', '#']).next()?.trim_end_matches('/');
+        let url = url.strip_suffix("/overview").unwrap_or(url);
         let (base, number) = url.rsplit_once('/')?;
         let number: u64 = number.parse().ok()?;
         let (issue, as_pull) = if let Some(base) = base.strip_suffix("/-/issues") {
@@ -42,10 +43,17 @@ impl ItemRef {
     }
 
     pub fn url(repo: &RepoId, number: u64, issue: bool) -> String {
+        if repo.host == PrHost::Bitbucket && repo.domain != "bitbucket.org" {
+            let server = crate::forge::source_hosts()
+                .map(|hosts| hosts.bitbucket.server)
+                .unwrap_or_default();
+            return crate::bitbucket_dc::web_url(&server, repo, number);
+        }
         let kind = match (repo.host, issue) {
             (PrHost::GitLab, true) => "-/issues",
             (PrHost::GitLab, false) => "-/merge_requests",
             (PrHost::Forgejo, false) => "pulls",
+            (PrHost::Bitbucket, false) => "pull-requests",
             (_, true) => "issues",
             (_, false) => "pull",
         };
@@ -53,12 +61,12 @@ impl ItemRef {
     }
 }
 
-/// `pulls` for a Forgejo or Gitea server, else `pull`.
+/// The word a pull request's page has in its address on the server of `base`.
 fn pull_word(base: &str) -> &'static str {
-    if host_of_web(base) == PrHost::Forgejo {
-        "pulls"
-    } else {
-        "pull"
+    match host_of_web(base) {
+        PrHost::Forgejo => "pulls",
+        PrHost::Bitbucket => "pull-requests",
+        _ => "pull",
     }
 }
 
@@ -238,9 +246,18 @@ pub fn repo_of_remote(remote: &str) -> Option<RepoId> {
     };
     let path = path.trim_matches('/');
     let path = path.strip_suffix(".git").unwrap_or(path);
+    let (domain, path) = if host == PrHost::Bitbucket && domain != "bitbucket.org" {
+        let server = crate::forge::source_hosts()
+            .map(|hosts| hosts.bitbucket.server)
+            .unwrap_or_default();
+        crate::bitbucket_dc::address(&server, &domain, path)?
+    } else {
+        (domain, path.to_owned())
+    };
     let kind = match host {
         PrHost::GitLab => "-/merge_requests",
         PrHost::Forgejo => "pulls",
+        PrHost::Bitbucket => "pull-requests",
         _ => "pull",
     };
     let mut repo = RepoId::from_pr_url(&format!("https://{domain}/{path}/{kind}/1"))?;
