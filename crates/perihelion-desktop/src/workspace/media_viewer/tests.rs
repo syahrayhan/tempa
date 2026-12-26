@@ -379,3 +379,33 @@ fn a_question_opened_over_the_viewer_can_be_answered(cx: &mut TestAppContext) {
         assert!(w.try_find("media-viewer").is_none());
     });
 }
+
+#[gpui_kit::test]
+fn keep_drawing_keeps_the_label_being_typed(cx: &mut TestAppContext) {
+    let fixture = open(cx);
+    frame(cx, &fixture, |w, app| w.click("preview-attachment-0", app));
+    frame(cx, &fixture, |w, app| w.click("media-draw", app));
+    frame(cx, &fixture, |w, app| w.press("t", app));
+    frame(cx, &fixture, |w, app| {
+        let at = w.find("attachment-preview-image").bounds().origin;
+        let at = at + gpui_kit::point(px(30.), px(30.));
+        w.drag(at, at, app);
+    });
+    frame(cx, &fixture, |w, app| w.input("Look", app));
+    // Escape answers the question as the button does.
+    let answers: [fn(&mut Window, &mut App); 2] = [
+        |w, app| w.click("media-draw-keep", app),
+        |w, app| w.press("escape", app),
+    ];
+    for answer in answers {
+        frame(cx, &fixture, |w, app| {
+            let allowed = fixture.workspace.update(app, |ws, cx| ws.may_close(w, cx));
+            assert!(!allowed);
+        });
+        frame(cx, &fixture, answer);
+        frame(cx, &fixture, |w, _| {
+            assert!(w.try_find("media-draw-question").is_none());
+            assert!(w.find("media-text-label").visible());
+        });
+    }
+}

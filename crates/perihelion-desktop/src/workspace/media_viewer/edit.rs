@@ -192,7 +192,7 @@ impl MediaViewer {
         }
     }
 
-    /// Escape while drawing: the label, then the question, then the drawing.
+    /// Escape while drawing: the question, then the label, then the drawing.
     pub(super) fn step_back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(edit) = &mut self.edit else {
             return;
@@ -200,15 +200,20 @@ impl MediaViewer {
         if edit.saving {
             return;
         }
-        if edit.label.take().is_some() {
-        } else if edit.asking {
+        let mut typing = None;
+        if edit.asking {
             edit.asking = false;
+            typing = edit.label.as_ref().map(|label| label.input.clone());
+        } else if edit.label.take().is_some() {
         } else if edit.marks.is_empty() {
             self.edit = None;
         } else {
             edit.asking = true;
         }
-        window.focus(&self.focus, cx);
+        match typing {
+            Some(input) => input.update(cx, |input, cx| input.focus(window, cx)),
+            None => window.focus(&self.focus, cx),
+        }
         cx.notify();
     }
 
