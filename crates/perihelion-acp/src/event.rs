@@ -287,6 +287,17 @@ pub struct TerminalAuth {
     pub env: Vec<(String, String)>,
 }
 
+/// How an agent's own subagent stands (`subagent_update.state`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SubagentState {
+    Running,
+    RequiresAction,
+    /// Done, with the stop reason when the agent gives one.
+    Idle(Option<String>),
+    /// The agent can no longer see it.
+    Unknown,
+}
+
 /// Everything the connection reports to the GUI.
 ///
 /// Money a session has spent so far, as the agent reports it in a usage
@@ -443,6 +454,26 @@ pub enum AgentEvent {
         content_text: Option<String>,
         /// First diff of the update, if any.
         diff: Option<ToolDiff>,
+    },
+    /// The agent started one of its own subagents, or reports on one. Only
+    /// sent to a client that declared it shows them; the subagent's messages
+    /// and tool calls then come as events of its own session.
+    Subagent {
+        /// The session that runs it.
+        session_id: String,
+        /// The subagent's session.
+        subagent_id: String,
+        title: Option<String>,
+        description: Option<String>,
+        state: Option<SubagentState>,
+    },
+    /// A message between a session and one of its subagents.
+    SessionMessage {
+        /// The session whose history it belongs to.
+        session_id: String,
+        sender: Option<String>,
+        recipient: Option<String>,
+        text: String,
     },
     /// The agent's plan changed.
     Plan {

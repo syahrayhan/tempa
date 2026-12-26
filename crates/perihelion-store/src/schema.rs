@@ -13,6 +13,8 @@ pub(crate) const MIGRATIONS: &[&str] = &[
     MIGRATION_6,
     MIGRATION_7,
     MIGRATION_8,
+    MIGRATION_9,
+    MIGRATION_10,
 ];
 
 const MIGRATION_1: &str = r#"
@@ -230,5 +232,33 @@ CREATE TABLE tool_images (
     mime    TEXT NOT NULL,
     bytes   BLOB NOT NULL,
     PRIMARY KEY (item_id, ix)
+);
+"#;
+
+/// Which chats are an agent's own subagents, and how each stands.
+const MIGRATION_9: &str = r#"
+CREATE TABLE subagents (
+    thread_id     TEXT PRIMARY KEY REFERENCES threads(id) ON DELETE CASCADE,
+    agent_session TEXT NOT NULL,
+    description   TEXT,
+    model         TEXT,
+    status        TEXT NOT NULL,
+    started_at    INTEGER NOT NULL,
+    ended_at      INTEGER
+);
+"#;
+
+/// Thread groups: named sets of chats listed together in the sidebar. A chat is
+/// in at most one, and being in one changes neither its project nor its folder.
+const MIGRATION_10: &str = r#"
+CREATE TABLE thread_groups (
+    id         TEXT PRIMARY KEY,
+    name       TEXT NOT NULL,
+    created_at INTEGER NOT NULL
+);
+CREATE TABLE thread_group_members (
+    thread_id TEXT PRIMARY KEY REFERENCES threads(id) ON DELETE CASCADE,
+    group_id  TEXT NOT NULL REFERENCES thread_groups(id) ON DELETE CASCADE,
+    joined_at INTEGER NOT NULL
 );
 "#;

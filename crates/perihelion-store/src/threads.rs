@@ -10,10 +10,10 @@ use perihelion_core::{
 use rusqlite::{Connection, OptionalExtension, Row, params};
 use std::collections::HashSet;
 
-const THREAD_COLS: &str = "id, project_id, title, worktree_path, branch, parent_thread_id, \
+pub(crate) const THREAD_COLS: &str = "id, project_id, title, worktree_path, branch, parent_thread_id, \
      forked_from_item_id, active_session_id, status, created_at, updated_at";
 
-fn thread_from_row(row: &Row<'_>) -> rusqlite::Result<Thread> {
+pub(crate) fn thread_from_row(row: &Row<'_>) -> rusqlite::Result<Thread> {
     Ok(Thread {
         id: row.get::<_, String>(0)?.into(),
         project_id: row.get::<_, String>(1)?.into(),
@@ -232,12 +232,19 @@ impl Store {
         })
     }
 
-    /// Puts the thread in another project, at that project's root.
+    /// Puts the thread, with its agent's own subagents, in another project, at
+    /// that project's root.
     pub fn move_thread(&self, id: &ThreadId, project_id: &ProjectId) -> Result<()> {
         self.with_conn(|conn| {
             let changed = conn.execute(
-                "UPDATE threads SET project_id = ?2, worktree_path = NULL, branch = NULL
-                 WHERE id = ?1",
+                "WITH RECURSIVE moved(id) AS (
+                     SELECT ?1
+                     UNION
+                     SELECT s.thread_id FROM subagents s
+                     JOIN threads t ON t.id = s.thread_id
+                     JOIN moved ON t.parent_thread_id = moved.id)
+                 UPDATE threads SET project_id = ?2, worktree_path = NULL, branch = NULL
+                 WHERE id IN (SELECT id FROM moved)",
                 params![id.as_str(), project_id.as_str()],
             )?;
             expect_changed(changed, "thread", id.as_str())
@@ -292,37 +299,16 @@ impl Store {
     /// handoffs. Forks of the thread survive; their `parent_thread_id`
     /// becomes `None`. Returns whether a thread was deleted.
     pub fn delete_thread(&self, id: &ThreadId) -> Result<bool> {
+        self.with_tx(|tx| delete_rows(tx, id))
+    }
+
+    /// [`Self::delete_thread`] for many, in one transaction.
+    pub fn delete_threads(&self, ids: &[ThreadId]) -> Result<()> {
         self.with_tx(|tx| {
-            let key = format!("{}{id}", crate::drafts::DRAFT_PREFIX);
-            tx.execute("DELETE FROM kv WHERE key = ?1", [&key])?;
-            tx.execute(
-                "DELETE FROM kv WHERE key = ?1",
-                [format!("{}{id}", crate::drafts::SPARES_PREFIX)],
-            )?;
-            tx.execute(
-                "DELETE FROM kv WHERE key = ?1",
-                [format!("thread_folder.{id}")],
-            )?;
-            tx.execute(
-                "DELETE FROM kv WHERE key = ?1",
-                [format!("thread_moved.{id}")],
-            )?;
-            tx.execute(
-                "DELETE FROM kv WHERE key = ?1",
-                [format!("thread_unread.{id}")],
-            )?;
-            // The chat's permission and plan mode: nothing may run under them now.
-            tx.execute(
-                "DELETE FROM kv WHERE key IN (?1, ?2, ?3, ?4)",
-                [
-                    format!("chat_mode:{id}"),
-                    format!("chat_interaction:{id}"),
-                    format!("context_from:{id}"),
-                    format!("fresh_armed:{id}"),
-                ],
-            )?;
-            let changed = tx.execute("DELETE FROM threads WHERE id = ?1", [id.as_str()])?;
-            Ok(changed > 0)
+            for id in ids {
+                delete_rows(tx, id)?;
+            }
+            Ok(())
         })
     }
 
@@ -515,4 +501,37 @@ impl Store {
                 .optional()?)
         })
     }
+}
+
+fn delete_rows(tx: &rusqlite::Transaction<'_>, id: &ThreadId) -> Result<bool> {
+    let key = format!("{}{id}", crate::drafts::DRAFT_PREFIX);
+    tx.execute("DELETE FROM kv WHERE key = ?1", [&key])?;
+    tx.execute(
+        "DELETE FROM kv WHERE key = ?1",
+        [format!("{}{id}", crate::drafts::SPARES_PREFIX)],
+    )?;
+    tx.execute(
+        "DELETE FROM kv WHERE key = ?1",
+        [format!("thread_folder.{id}")],
+    )?;
+    tx.execute(
+        "DELETE FROM kv WHERE key = ?1",
+        [format!("thread_moved.{id}")],
+    )?;
+    tx.execute(
+        "DELETE FROM kv WHERE key = ?1",
+        [format!("thread_unread.{id}")],
+    )?;
+    // The chat's permission and plan mode: nothing may run under them now.
+    tx.execute(
+        "DELETE FROM kv WHERE key IN (?1, ?2, ?3, ?4)",
+        [
+            format!("chat_mode:{id}"),
+            format!("chat_interaction:{id}"),
+            format!("context_from:{id}"),
+            format!("fresh_armed:{id}"),
+        ],
+    )?;
+    let changed = tx.execute("DELETE FROM threads WHERE id = ?1", [id.as_str()])?;
+    Ok(changed > 0)
 }

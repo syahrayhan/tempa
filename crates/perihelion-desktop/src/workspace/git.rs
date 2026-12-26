@@ -233,7 +233,7 @@ impl Workspace {
             || self.projects.iter().any(|entry| {
                 entry.project.id == open.project.id
                     && entry.threads.iter().any(|thread| {
-                        thread.worktree_path == open.thread.worktree_path
+                        thread.worktree_path.as_deref() == open.worktree()
                             && matches!(
                                 thread.status,
                                 ThreadStatus::Running | ThreadStatus::NeedsApproval

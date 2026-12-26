@@ -21,7 +21,36 @@ impl SettingsView {
     pub(super) fn labs_page(&self, cx: &mut Context<Self>) -> Sections {
         let look = self.look(cx);
         let s = &self.settings;
+        // A row under the switch it belongs to.
+        let under = |row| {
+            div()
+                .ml_4()
+                .border_l_2()
+                .border_color(look.border)
+                .child(row)
+                .into_any_element()
+        };
         let mut rows = vec![self.switch_row(
+            &look,
+            "thread-groups",
+            "Thread groups",
+            "In the sidebar, choose Add to group… or Move to group… (under Organize if shown). Forks and agent-started threads join automatically. Subagents stay separate.",
+            s.thread_groups_enabled,
+            |s, v| s.thread_groups_enabled = v,
+            cx,
+        )];
+        if s.thread_groups_enabled {
+            rows.push(under(self.switch_row(
+                &look,
+                "thread-group-tint",
+                "Group color background",
+                "Tint a thread group and its threads with the group's color.",
+                s.thread_group_tint,
+                |s, v| s.thread_group_tint = v,
+                cx,
+            )));
+        }
+        rows.push(self.switch_row(
             &look,
             "project-folders",
             "Group threads by project",
@@ -29,9 +58,9 @@ impl SettingsView {
             s.project_folders,
             |s, v| s.project_folders = v,
             cx,
-        )];
+        ));
         if s.project_folders {
-            let row = self.switch_row(
+            rows.push(under(self.switch_row(
                 &look,
                 "two-line-folder-rows",
                 "Two-line folder rows",
@@ -39,16 +68,7 @@ impl SettingsView {
                 s.two_line_folder_rows,
                 |s, v| s.two_line_folder_rows = v,
                 cx,
-            );
-            // Indented under the switch it belongs to.
-            rows.push(
-                div()
-                    .ml_4()
-                    .border_l_2()
-                    .border_color(look.border)
-                    .child(row)
-                    .into_any_element(),
-            );
+            )));
         }
         if cfg!(target_os = "macos") {
             rows.push(self.switch_row(

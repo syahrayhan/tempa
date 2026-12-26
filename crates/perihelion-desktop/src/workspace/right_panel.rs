@@ -37,6 +37,8 @@ pub(super) enum Surface {
     Device(u8),
     Subagents,
     SideChat,
+    /// One subagent's or helper's chat: a tab of [`Tabs::threads`].
+    Thread(u32),
     /// A tab the chat's agent drives, by its slot.
     AgentBrowser(u8),
 }
@@ -75,6 +77,7 @@ impl Surface {
             Self::Device(_) => "Device",
             Self::Subagents => "Subagents",
             Self::SideChat => "Side chat",
+            Self::Thread(_) => "Subagent",
             Self::AgentBrowser(_) => "Browser",
         }
     }
@@ -88,7 +91,7 @@ impl Surface {
             Self::Diff => IconName::FileDiff,
             Self::PullRequest => IconName::GitPullRequest,
             Self::Device(_) => IconName::Smartphone,
-            Self::Subagents => IconName::Bot,
+            Self::Subagents | Self::Thread(_) => IconName::Bot,
             Self::SideChat => IconName::MessagesSquare,
             Self::AgentBrowser(_) => IconName::Globe,
         }
@@ -100,7 +103,7 @@ impl Surface {
             Self::Browser => "B",
             Self::Terminal => "T",
             Self::Files => "F",
-            Self::File(_) | Self::AgentBrowser(_) => "",
+            Self::File(_) | Self::AgentBrowser(_) | Self::Thread(_) => "",
             Self::Diff => "D",
             Self::PullRequest => "P",
             Self::Device(_) => "M",
@@ -112,6 +115,7 @@ impl Surface {
     pub(super) fn id(self) -> SharedString {
         match self {
             Self::File(id) => format!("file-{id}").into(),
+            Self::Thread(id) => format!("thread-{id}").into(),
             Self::AgentBrowser(slot) => format!("agent-browser-{slot}").into(),
             Self::Device(slot) if slot > 1 => format!("device-{slot}").into(),
             _ => self.label().to_lowercase().replace(' ', "-").into(),
@@ -134,6 +138,9 @@ pub(super) struct Tabs {
     /// The file of each [`Surface::File`] tab.
     pub(super) files: HashMap<u32, file_tabs::FileTab>,
     pub(super) next_file: u32,
+    /// The chat of each [`Surface::Thread`] tab.
+    pub(super) threads: HashMap<u32, ThreadId>,
+    next_thread: u32,
     /// What was on show when the chat was opened or its turn began.
     seen: (bool, Option<Surface>),
     /// The user changed the panel since then, and the agent after them.
@@ -163,6 +170,20 @@ impl Tabs {
         self.active = Some(surface);
         self.open = true;
         surface
+    }
+
+    /// The tab that shows `chat`, made if there is none.
+    pub(super) fn thread_tab(&mut self, chat: &ThreadId) -> Surface {
+        let known = self.threads.iter().find(|(_, id)| *id == chat);
+        let slot = match known {
+            Some((slot, _)) => *slot,
+            None => {
+                self.next_thread += 1;
+                self.threads.insert(self.next_thread, chat.clone());
+                self.next_thread
+            }
+        };
+        Surface::Thread(slot)
     }
 
     /// The slot for one more Device tab; the last one when all are taken.
@@ -219,7 +240,7 @@ struct OpenMenu {
 
 /// The panels of all chats, and what the one on screen needs to draw.
 pub(super) struct RightPanel {
-    tabs: HashMap<ThreadId, Tabs>,
+    pub(super) tabs: HashMap<ThreadId, Tabs>,
     menu: Option<OpenMenu>,
     strip: ScrollHandle,
     /// Where the menu of the "+" button opens: below it.
@@ -350,7 +371,14 @@ impl Workspace {
             {
                 Some("Available for Git repositories.")
             }
-            Surface::Subagents if open.thread.parent_thread_id.is_none() && !children() => {
+            Surface::Subagents
+                if open.thread.parent_thread_id.is_none()
+                    && !children()
+                    && self
+                        .engine
+                        .subagents_of(&open.thread.id)
+                        .is_ok_and(|natives| natives.is_empty()) =>
+            {
                 Some("No subagents in this thread yet.")
             }
             Surface::SideChat if open.items.is_empty() => {
@@ -523,7 +551,9 @@ impl Workspace {
             Some(Surface::Diff) => self.ensure_review(window, cx),
             Some(Surface::PullRequest) => self.ensure_prs(window, cx),
             Some(Surface::Device(slot)) => self.ensure_devices(slot, window, cx),
-            Some(Surface::Subagents | Surface::SideChat | Surface::AgentBrowser(_)) | None => {}
+            Some(Surface::Subagents) => self.refresh_subagent_list(),
+            Some(Surface::Thread(slot)) => self.ensure_thread_tab(slot),
+            Some(Surface::SideChat | Surface::AgentBrowser(_)) | None => {}
         }
         self.sync_browser_visibility(cx);
     }
@@ -603,6 +633,11 @@ impl Workspace {
             .map(|tab| {
                 let file = match tab {
                     Surface::File(id) => tabs.files.remove(&id).map(|file| file.path),
+                    // Nothing to reopen: the chat stays where it is listed.
+                    Surface::Thread(id) => {
+                        tabs.threads.remove(&id);
+                        None
+                    }
                     _ => None,
                 };
                 (tab, file)
@@ -634,7 +669,7 @@ impl Workspace {
         self.keys.closed.extend(
             closed
                 .into_iter()
-                .filter(|(tab, _)| !matches!(tab, Surface::AgentBrowser(_)))
+                .filter(|(tab, _)| !matches!(tab, Surface::AgentBrowser(_) | Surface::Thread(_)))
                 .map(|(tab, file)| (thread.clone(), tab, file)),
         );
         self.ensure_surface(window, cx);
@@ -821,6 +856,7 @@ impl Workspace {
                 .and_then(|open| self.agent_browsers.view(&(open.thread.id.clone(), slot)))
                 .and_then(|view| view.read(cx).url())
                 .and_then(crate::browser_view::host),
+            Surface::Thread(slot) => self.thread_tab_title(slot),
             _ => None,
         };
         named.unwrap_or_else(|| surface.label().into())
@@ -915,7 +951,8 @@ impl Workspace {
                     .and_then(|open| self.agent_browsers.view(&(open.thread.id.clone(), slot)))
                     .map(|view| view.clone().into_any_element()),
             ),
-            Some(Surface::Subagents) => self.render_subagents(cx),
+            Some(Surface::Subagents) => self.render_subagents_panel(cx),
+            Some(Surface::Thread(slot)) => view(self.render_thread_tab(slot, cx)),
             Some(Surface::SideChat) => view(self.render_side_chat(cx)),
         };
         let strip = self.render_tab_strip(tabs, cx).into_any_element();

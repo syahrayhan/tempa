@@ -733,7 +733,7 @@ mod tests {
         cx.update(gpui_kit::init);
         let mut opened = None;
         let mut preset = String::new();
-        let handle = cx.open_window(gpui_kit::size(px(1200.), px(3400.)), |window, app| {
+        let handle = cx.open_window(gpui_kit::size(px(1200.), px(3700.)), |window, app| {
             let view = app.new(|cx| {
                 let mut view = SettingsView::new_unprobed(engine.clone(), None, window, cx);
                 view.open_group(Group::Portable, window, cx);

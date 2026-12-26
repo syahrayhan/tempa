@@ -8,6 +8,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- An agent's own subagents show as read-only chats, and their approval requests appear in the parent with their name.
+- A Subagents tab in the right panel, and "Open subagents and side chats in" under Settings, Chat.
+- Running servers, other repositories and lineage on the thread details card, and "Thread details" under Settings, Appearance.
+- Thread groups in the sidebar (Labs).
 - Agents can hand tasks to other agents and are woken when those finish. A child agent never gets more permissions than its parent.
 - Agents can interrupt, configure, organize and rename chats, queue messages in them, and answer the questions other chats ask.
 - Agents can schedule tasks, move their chat to a new worktree, show you a message while they work, and return data.

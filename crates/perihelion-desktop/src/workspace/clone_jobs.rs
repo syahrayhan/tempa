@@ -280,6 +280,9 @@ mod tests {
         let into = tempfile::tempdir().unwrap();
         let parent = into.path().join("made");
         let (owner, window, _, _dirs) = window_with_chats(cx, &["One"]);
+        // Quitting blocks for a random number of steps in tests, which may be
+        // too few to start the clone at all.
+        cx.executor().set_block_on_ticks(1000..=1000);
         let to = parent.join("copy").to_string_lossy().into_owned();
         cx.update(|app| {
             owner.update(app, |view, cx| {

@@ -561,12 +561,32 @@ impl SettingsView {
             |this, v, _, cx| this.set(cx, |s| s.open_file_links_in_panel = v),
             cx,
         );
-        let file_links = vec![setting_row(
+        let side = self.segmented(
+            "side-thread-open-target",
+            "Open subagents and side chats in",
+            &[("Side panel", false), ("Main view", true)],
+            s.open_side_threads_in_main,
+            |this, v, _, cx| this.set(cx, |s| s.open_side_threads_in_main = v),
+            cx,
+        );
+        let side_hint = if cfg!(target_os = "macos") {
+            "Where a click opens a subagent or a side chat. ⌘-click or middle-click opens it in the other place."
+        } else {
+            "Where a click opens a subagent or a side chat. Ctrl-click or middle-click opens it in the other place."
+        };
+        let side = setting_row(
+            &look,
+            "Open subagents and side chats in",
+            Some(side_hint.into()),
+            side,
+        );
+        let mut file_links = vec![setting_row(
             &look,
             "Open file links in",
             Some("Where a click on a file in the chat opens it. The dialog leaves the side panel as it is.".into()),
             target,
         )];
+        file_links.push(side);
         let calls = ToolCallVisibility::ALL.map(|mode| (mode.label(), mode));
         let calls = self.segmented(
             "tool-calls",
