@@ -8,6 +8,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- New Claude chats start with Claude in Chrome on when its extension is installed.
+- On the Welcome page, an installed agent goes straight to its sign-in.
+- Pictures returned by tool calls show in the chat, open larger and can be saved.
+- Voice: Grok Voice Transcribe, "Test model" and a separate "Cleanup model".
+- `PERIHELION_TERMINAL_SHELL` chooses the shell for new terminals.
 - Attached pictures are resized (can be turned off); skills in the slash menu can be hidden.
 - Follow-ups can Queue or Steer; new installs steer.
 - File links open in a dialog or the side panel.
