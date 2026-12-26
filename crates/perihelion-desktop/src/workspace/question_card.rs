@@ -111,6 +111,8 @@ pub(super) struct QuestionCard {
     sent: bool,
     /// The user pressed the link of a link question.
     opened: bool,
+    /// The agent said it was through with a link the user never opened.
+    pub(super) ended_by_agent: bool,
 }
 
 impl EventEmitter<CardEvent> for QuestionCard {}
@@ -146,6 +148,7 @@ impl QuestionCard {
             advance: None,
             sent: false,
             opened: false,
+            ended_by_agent: false,
         }
     }
 

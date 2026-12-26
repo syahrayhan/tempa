@@ -72,6 +72,8 @@ pub enum QuestionOutcome<'a> {
     Dismissed,
     /// The agent no longer waits.
     Withdrawn,
+    /// The agent said it was through with a link the user never opened.
+    Completed,
 }
 
 /// What is known about a tool call.
@@ -259,6 +261,10 @@ impl TurnRecorder {
             }
             QuestionOutcome::Dismissed => {
                 record.state = QuestionState::Dismissed;
+                ItemStatus::Completed
+            }
+            QuestionOutcome::Completed => {
+                record.state = QuestionState::Completed;
                 ItemStatus::Completed
             }
             QuestionOutcome::Withdrawn => {

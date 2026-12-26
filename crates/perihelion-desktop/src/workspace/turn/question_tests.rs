@@ -334,3 +334,30 @@ fn a_file_dropped_beside_a_card_stays_out_of_the_hidden_draft(cx: &mut TestAppCo
         assert_eq!(note, Some("This question takes no files."));
     });
 }
+
+#[gpui_kit::test]
+fn a_link_the_agent_finishes_unopened_is_recorded_as_its_doing(cx: &mut TestAppContext) {
+    let agent = ASKS_LINK.replace(
+        r#""elicitationId":"v1"}}' ;;"#,
+        r#""elicitationId":"v1"}}'
+  printf '%s\n' '{"jsonrpc":"2.0","method":"elicitation/complete","params":{"elicitationId":"v1"}}' ;;"#,
+    );
+    let fake = Fake::with_agent(cx, &agent);
+    cx.update(crate::workspace::init);
+    let target = TurnTarget {
+        thread_id: fake.thread.clone(),
+        workdir: fake.folder.path().into(),
+        model: None,
+        options: Vec::new(),
+    };
+    let choice = fake.choice.clone();
+    fake.act(cx, |ws, w, cx| {
+        let message = TurnMessage::Typed("go".into());
+        assert!(ws.launch_turn(target, choice, message, Vec::new(), w, cx));
+    });
+    fake.wait(cx, |ws| !fake.answers().is_empty() && fake.idle(ws));
+    fake.act(cx, |ws, _, _| {
+        let text = &question_item(ws).text;
+        assert!(text.starts_with("Completed by the agent"), "{text}");
+    });
+}

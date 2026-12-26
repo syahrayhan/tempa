@@ -104,6 +104,9 @@ impl Workspace {
             return;
         };
         let opened = card.read(cx).opened();
+        if !opened {
+            card.update(cx, |card, _| card.ended_by_agent = true);
+        }
         self.answer_question(asker, request, opened.then(Default::default), cx);
     }
 
@@ -264,6 +267,9 @@ impl Workspace {
             }
             return self.answer_failed(asker, request, &error.to_string(), cx);
         }
+        let ended_by_agent = self
+            .card(asker, request)
+            .is_some_and(|card| card.read(cx).ended_by_agent);
         match asker {
             Asker::Turn(key, _) => {
                 // Removed first, so its words do not move to the composer.
@@ -278,13 +284,23 @@ impl Workspace {
                 };
                 let outcome = match &reply {
                     Some((answers, files)) => QuestionOutcome::Answered { answers, files },
+                    None if ended_by_agent => QuestionOutcome::Completed,
                     None => QuestionOutcome::Dismissed,
                 };
                 let changes = recorder.close_question(request, outcome);
                 self.show_changes(&thread, changes);
                 self.reload_projects();
             }
-            Asker::Side(thread) => self.close_side_question(thread, request, reply.is_some()),
+            Asker::Side(thread) => {
+                let note = if reply.is_some() {
+                    "You answered the agent's question."
+                } else if ended_by_agent {
+                    "The agent finished the link before you opened it."
+                } else {
+                    "You dismissed the agent's question."
+                };
+                self.close_side_question(thread, request, note);
+            }
         }
         cx.notify();
     }

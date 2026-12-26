@@ -29,6 +29,8 @@ pub enum QuestionState {
     Dismissed,
     /// The turn ended, or the agent took it back, before an answer.
     Withdrawn,
+    /// The agent said a link's visit was over before the user opened it.
+    Completed,
 }
 
 impl QuestionState {
@@ -39,6 +41,7 @@ impl QuestionState {
             Self::Answered => "Answered questions",
             Self::Dismissed => "Question dismissed",
             Self::Withdrawn => "Question not answered",
+            Self::Completed => "Completed by the agent",
         }
     }
 }

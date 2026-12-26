@@ -685,14 +685,10 @@ impl Workspace {
     }
 
     /// The side agent's question has its answer; the panel says which way.
-    pub(super) fn close_side_question(&mut self, thread: &ThreadId, request: &str, answered: bool) {
+    pub(super) fn close_side_question(&mut self, thread: &ThreadId, request: &str, note: &str) {
         if let Some(chat) = self.side_chats.get_mut(thread) {
             chat.cards.retain(|card| card.request != request);
-            chat.note(if answered {
-                "You answered the agent's question."
-            } else {
-                "You dismissed the agent's question."
-            });
+            chat.note(note);
         }
     }
 
