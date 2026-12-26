@@ -1480,26 +1480,37 @@ impl Workspace {
 
     /// Posts an automatic system notification without changing in-app state.
     pub(super) fn notify_thread(
-        &self,
+        &mut self,
         thread_id: &ThreadId,
         kind: NoticeKind,
         what: &str,
         cx: &mut Context<Self>,
     ) {
-        if !crate::notifications::allows_automatic(cx, &self.settings, kind) {
-            return;
-        }
         let title = self
             .projects
             .iter()
             .flat_map(|entry| entry.threads.iter())
             .find(|thread| thread.id == *thread_id)
-            .map(|thread| thread.title.as_str())
-            .unwrap_or(UNTITLED);
+            .map(|thread| thread.title.clone())
+            .unwrap_or_else(|| UNTITLED.to_owned());
         let body = format!("{title} {what}");
         let foreground = crate::notifications::app_in_foreground(cx);
-        crate::dock_badge::add(thread_id, foreground, cx);
-        crate::notifications::post(cx, &self.engine, &self.settings, &body);
+        // T3 tells of the other chats inside the app while it has the focus.
+        if let Some(heading) = kind.heading()
+            && self.settings.in_app_notifications
+            && foreground
+            && !self.chats_on_screen().contains(thread_id)
+        {
+            let detail = if kind == NoticeKind::Failed {
+                body.clone()
+            } else {
+                title
+            };
+            self.alert_thread(thread_id, kind, heading, detail, cx);
+        }
+        if crate::notifications::deliver(cx, &self.engine, &self.settings, kind, &body) {
+            crate::dock_badge::add(thread_id, foreground, cx);
+        }
     }
 
     /// Re-reads the open thread's record, items and sessions from the store.

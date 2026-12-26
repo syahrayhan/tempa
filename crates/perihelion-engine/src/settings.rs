@@ -881,12 +881,14 @@ pub struct AppSettings {
     /// [`crate::parse_permission_rules`].
     pub permission_rules: String,
     // Notifications & power
+    /// "Thread notifications": system notifications, and/or a sound.
     pub desktop_notifications: bool,
     pub notify_on_completed: bool,
     pub notify_on_approval: bool,
     pub notify_on_failed: bool,
-    pub notify_only_in_background: bool,
     pub notification_sound: bool,
+    /// "In-app notifications": a toast about another chat while the app has focus.
+    pub in_app_notifications: bool,
     pub power_profile: PowerProfile,
     /// Advanced background choices; `None` is the power profile's. See
     /// [`crate::Background`].
@@ -1063,12 +1065,12 @@ impl Default for AppSettings {
             thread_popout_windows: false,
             archive_merged_chats: false,
             permission_rules: String::new(),
-            desktop_notifications: true,
+            desktop_notifications: false,
             notify_on_completed: true,
             notify_on_approval: true,
             notify_on_failed: true,
-            notify_only_in_background: false,
-            notification_sound: true,
+            notification_sound: false,
+            in_app_notifications: false,
             power_profile: PowerProfile::default(),
             check_provider_releases: true,
             auto_update_providers: false,
@@ -1192,6 +1194,17 @@ impl Engine {
                 // Saved before there was a choice: the keys quit at once.
                 if !raw.contains("\"quit_shortcut\"") {
                     settings.quit_shortcut = QuitShortcut::Direct;
+                }
+                // Saved before "In-app notifications": system notifications
+                // were on unless turned off, and off meant no sound either.
+                if !raw.contains("\"in_app_notifications\"") {
+                    if !raw.contains("\"desktop_notifications\"") {
+                        settings.desktop_notifications = true;
+                    }
+                    if !raw.contains("\"notification_sound\"") {
+                        settings.notification_sound = true;
+                    }
+                    settings.notification_sound &= settings.desktop_notifications;
                 }
                 // Saved before the choice could be left open: only "local"
                 // was one the user made.
@@ -2090,7 +2103,9 @@ mod tests {
         assert_eq!(s.chat_width, 736);
         assert!(s.default_worktree.is_none() && s.show_slash_menu);
         assert!(s.confirm_delete && s.confirm_terminal_close && !s.confirm_archive);
-        assert!(s.desktop_notifications && s.notification_sound && s.open_pr_in_browser);
+        // What an older version saved is upgraded on load; see
+        // `notifications_start_off_and_older_choices_keep_their_meaning`.
+        assert!(!s.desktop_notifications && !s.notification_sound && s.open_pr_in_browser);
         assert_eq!(s.auto_fetch_secs, None);
         let empty: AppSettings = serde_json::from_str("{}").unwrap();
         assert_eq!(empty, AppSettings::default());
@@ -2129,6 +2144,37 @@ mod tests {
         ] {
             engine.inner.store.set_setting(SETTINGS_KEY, saved).unwrap();
             assert_eq!(engine.settings().unwrap().quit_shortcut, mode, "{saved}");
+        }
+    }
+
+    #[test]
+    fn notifications_start_off_and_older_choices_keep_their_meaning() {
+        let dir = tempfile::tempdir().unwrap();
+        let engine = Engine::in_memory(dir.path()).unwrap();
+        let read = || {
+            let s = engine.settings().unwrap();
+            (s.desktop_notifications, s.notification_sound)
+        };
+        assert_eq!(read(), (false, false));
+        for (saved, mode) in [
+            (r#"{"dark_mode":true}"#, (true, true)),
+            (
+                r#"{"desktop_notifications":true,"notification_sound":false}"#,
+                (true, false),
+            ),
+            // Off meant no sound.
+            (
+                r#"{"desktop_notifications":false,"notification_sound":true}"#,
+                (false, false),
+            ),
+            // "Sound only", chosen since.
+            (
+                r#"{"desktop_notifications":false,"notification_sound":true,"in_app_notifications":false}"#,
+                (false, true),
+            ),
+        ] {
+            engine.inner.store.set_setting(SETTINGS_KEY, saved).unwrap();
+            assert_eq!(read(), mode, "{saved}");
         }
     }
 
@@ -2235,7 +2281,7 @@ mod tests {
                 .unwrap();
         assert!(!legacy.desktop_notifications && !legacy.notification_sound);
         assert!(legacy.notify_on_completed && legacy.notify_on_approval && legacy.notify_on_failed);
-        assert!(!legacy.notify_only_in_background);
+        assert!(!legacy.in_app_notifications);
 
         let base = AppSettings::default();
         let ours = AppSettings {
@@ -2245,7 +2291,7 @@ mod tests {
         };
         let current = AppSettings {
             notify_on_failed: false,
-            notify_only_in_background: true,
+            in_app_notifications: true,
             ..base.clone()
         };
         let combined = merge_settings(&base, &ours, &current);
@@ -2256,8 +2302,8 @@ mod tests {
         let engine = Engine::open(data.path()).unwrap();
         let read = engine.settings().unwrap();
         assert!(!read.notify_on_completed && !read.notify_on_approval && !read.notify_on_failed);
-        assert!(read.notify_only_in_background);
-        assert!(read.desktop_notifications && read.notification_sound);
+        assert!(read.in_app_notifications);
+        assert!(!read.desktop_notifications && !read.notification_sound);
     }
 
     #[test]

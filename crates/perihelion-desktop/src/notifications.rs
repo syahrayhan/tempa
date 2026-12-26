@@ -23,41 +23,61 @@ impl NoticeKind {
         }
     }
 
-    fn allowed(self, settings: &AppSettings, foreground: bool) -> bool {
-        settings.desktop_notifications
-            && (!settings.notify_only_in_background || !foreground)
-            && match self {
-                Self::Completed => settings.notify_on_completed,
-                Self::Approval => settings.notify_on_approval,
-                Self::Failed => settings.notify_on_failed,
-                Self::Other => true,
-            }
+    /// Whether the settings want a system notification or a sound for it.
+    pub(crate) fn alerts(self, settings: &AppSettings) -> bool {
+        match self {
+            // "Only when a thread needs you" turns this off.
+            Self::Completed => settings.notify_on_completed,
+            Self::Approval => settings.notify_on_approval,
+            Self::Failed => settings.notify_on_failed,
+            Self::Other => true,
+        }
+    }
+
+    /// The title of its in-app notification; informational notices have none.
+    pub(crate) fn heading(self) -> Option<&'static str> {
+        match self {
+            Self::Completed => Some("Thread completed"),
+            Self::Approval => Some("Approval needed"),
+            Self::Failed => Some("Thread failed"),
+            Self::Other => None,
+        }
     }
 }
 
 pub(crate) fn app_in_foreground(cx: &App) -> bool {
     // AppKit's mainWindow can still be set after another application has focus.
-    #[cfg(target_os = "macos")]
+    #[cfg(all(target_os = "macos", not(test)))]
     {
         let _ = cx;
         objc2_app_kit::NSRunningApplication::currentApplication().isActive()
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(any(not(target_os = "macos"), test))]
     {
         cx.active_window().is_some()
     }
 }
 
-pub(crate) fn allows_automatic(cx: &App, settings: &AppSettings, kind: NoticeKind) -> bool {
-    kind.allowed(
-        settings,
-        settings.notify_only_in_background && app_in_foreground(cx),
-    )
-}
-
-pub(crate) fn post(cx: &mut App, engine: &Engine, settings: &AppSettings, body: &str) {
-    // Keep the bundle icon, platform transport and sound behavior.
-    crate::notify_desktop(cx, engine, "Perihelion", body, settings.notification_sound);
+/// A system notification while Perihelion is in the background, and a sound
+/// wherever it is, as "Thread notifications" asks. `true` when one was posted.
+pub(crate) fn deliver(
+    cx: &mut App,
+    engine: &Engine,
+    settings: &AppSettings,
+    kind: NoticeKind,
+    body: &str,
+) -> bool {
+    if !kind.alerts(settings) {
+        return false;
+    }
+    let post = settings.desktop_notifications && !app_in_foreground(cx);
+    if post {
+        // Keep the bundle icon, platform transport and sound behavior.
+        crate::notify_desktop(cx, engine, "Perihelion", body, settings.notification_sound);
+    } else if settings.notification_sound {
+        crate::play_notification_sound();
+    }
+    post
 }
 
 #[cfg(test)]
@@ -65,7 +85,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn defaults_and_each_event_filter_are_independent() {
+    fn each_event_filter_is_independent() {
         let settings = AppSettings::default();
         type Disable = fn(&mut AppSettings);
         let cases: [(NoticeKind, Disable); 3] = [
@@ -82,34 +102,10 @@ mod tests {
                 NoticeKind::Failed,
                 NoticeKind::Other,
             ] {
-                assert!(kind.allowed(&settings, true));
-                for foreground in [false, true] {
-                    assert_eq!(kind.allowed(&preferences, foreground), kind != disabled);
-                }
+                assert!(kind.alerts(&settings));
+                assert_eq!(kind.alerts(&preferences), kind != disabled);
             }
         }
-    }
-
-    #[test]
-    fn master_and_background_rule_cover_every_automatic_notice() {
-        let mut settings = AppSettings {
-            notify_only_in_background: true,
-            ..AppSettings::default()
-        };
-        for kind in [
-            NoticeKind::Completed,
-            NoticeKind::Approval,
-            NoticeKind::Failed,
-            NoticeKind::Other,
-        ] {
-            assert!(kind.allowed(&settings, false));
-            assert!(!kind.allowed(&settings, true));
-            let mut muted = settings.clone();
-            muted.desktop_notifications = false;
-            assert!(!kind.allowed(&muted, false));
-        }
-        settings.notify_on_approval = false;
-        assert!(!NoticeKind::Approval.allowed(&settings, false));
     }
 
     #[test]

@@ -188,7 +188,6 @@ mod tests {
         let notify = |cx: &mut TestAppContext| {
             owner.update(cx, |view, cx| {
                 view.settings.desktop_notifications = true;
-                view.settings.notify_only_in_background = false;
                 view.settings.notification_sound = false;
                 view.notify_thread(&ids[0], NoticeKind::Other, "waits", cx);
             });
@@ -203,6 +202,9 @@ mod tests {
             .unwrap();
         cx.run_until_parked();
         assert_eq!(cx.read(crate::dock_badge::count), 0);
+        // In front, nothing is posted, so nothing is counted.
+        assert_eq!(notify(cx), 0);
+        gpui_kit::VisualTestContext::from_window(window, cx).deactivate_window();
         assert_eq!(notify(cx), 1);
         owner.update(cx, |view, cx| {
             let mut off = view.settings.clone();

@@ -52,6 +52,12 @@ macro_rules! portable {
 }
 
 portable! {
+    desktop_notifications: bool => "System notifications", on_off;
+    notification_sound: bool => "Notification sound", on_off;
+    notify_on_completed: bool => "Finished thread alerts", on_off;
+    notify_on_approval: bool => "Approval alerts", on_off;
+    notify_on_failed: bool => "Failure alerts", on_off;
+    in_app_notifications: bool => "In-app notifications", on_off;
     confirm_unpin: bool => "Unpin confirmation", on_off;
     quit_shortcut: QuitShortcut => "Quit shortcut", |v| v.label().to_owned();
     time_format: TimeFormat => "Time format", |v| v.label().to_owned();

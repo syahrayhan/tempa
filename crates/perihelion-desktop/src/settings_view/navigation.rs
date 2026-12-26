@@ -93,7 +93,7 @@ impl Group {
             Self::System => (
                 SettingsTab::General,
                 "Notifications",
-                "desktop notification alert completed approval failed background focus sound",
+                "desktop notification alert completed approval failed sound toast in-app off",
             ),
             Self::Sidebar => (
                 SettingsTab::General,
@@ -453,12 +453,11 @@ impl Group {
     fn rows(self) -> &'static [&'static str] {
         match self {
             Self::System => &[
-                "Desktop notifications",
-                "Completed",
+                "Thread notifications",
+                "Only when a thread needs you",
+                "In-app notifications",
                 "Approval needed",
                 "Failed",
-                "Only when Perihelion is in the background",
-                "Notification sound",
             ],
             Self::Sidebar => &[
                 "Navigation entries",
@@ -662,7 +661,7 @@ impl Group {
         match row {
             "Approval needed" => "needs approval",
             "perihelion command" => "cli terminal shell path install command line tool",
-            "Completed" => "task completed",
+            "Only when a thread needs you" => "task completed finished quiet",
             "Failed" => "task failed",
             "Group threads by project" => "group chats by project",
             "Separate fonts" => "prompt font code font terminal font",
@@ -796,12 +795,12 @@ impl Group {
         }
         match self {
             Self::System => restore! {
-                desktop_notifications => "Desktop notifications",
-                notify_on_completed => "Completed",
+                desktop_notifications => "Thread notifications",
+                notification_sound => "Notification sound",
+                notify_on_completed => "Only when a thread needs you",
+                in_app_notifications => "In-app notifications",
                 notify_on_approval => "Approval needed",
                 notify_on_failed => "Failed",
-                notify_only_in_background => "Only when Perihelion is in the background",
-                notification_sound => "Notification sound",
             },
             Self::Sidebar => restore! {
                 hidden_navigation => "Navigation entries",

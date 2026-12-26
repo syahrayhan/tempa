@@ -9,10 +9,11 @@ use crate::theme;
 use crate::workspace::project_overrides::{MERGE_METHOD_NOTE, MERGE_METHODS};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
-    ActiveTheme as _, Sizable as _,
+    ActiveTheme as _, Disableable as _, Sizable as _,
     button::ButtonVariants as _,
     h_flex,
     input::{Input, Textarea},
+    switch::Switch,
     v_flex,
 };
 use gpui_kit::{
@@ -177,7 +178,26 @@ impl SettingsView {
     fn general_page(&self, cx: &mut Context<Self>) -> Sections {
         let look = self.look(cx);
         let s = &self.settings;
-        let desktop = h_flex()
+        let mode = self.choice(
+            "notify-mode",
+            "Thread notifications",
+            [
+                ("Off", (false, false)),
+                ("Notifications only", (true, false)),
+                ("Sound only", (false, true)),
+                ("Notifications with sound", (true, true)),
+            ]
+            .map(|(label, mode)| (label.into(), mode))
+            .into(),
+            (s.desktop_notifications, s.notification_sound),
+            |s, (desktop, sound)| {
+                s.desktop_notifications = desktop;
+                s.notification_sound = sound;
+            },
+            cx,
+        );
+        let off = !s.desktop_notifications && !s.notification_sound;
+        let thread_notifications = h_flex()
             .gap_2()
             .items_center()
             .child(
@@ -186,48 +206,53 @@ impl SettingsView {
                     .small()
                     .label("Test")
                     .on_click(cx.listener(|this, _, _, cx| {
-                        if this.settings.desktop_notifications {
-                            crate::notify_desktop(
-                                cx,
-                                &this.engine,
-                                "Perihelion",
-                                "Notifications are working.",
-                                this.settings.notification_sound,
-                            );
-                            this.status = Some("Test notification sent.".into());
+                        let s = &this.settings;
+                        this.status = Some(if s.desktop_notifications {
+                            let sound = s.notification_sound;
+                            let body = "Notifications are working.";
+                            crate::notify_desktop(cx, &this.engine, "Perihelion", body, sound);
+                            "Test notification sent.".into()
+                        } else if s.notification_sound {
+                            crate::play_notification_sound();
+                            "Test sound played.".into()
                         } else {
-                            this.status = Some("Turn on desktop notifications first.".into());
-                        }
+                            "Turn on thread notifications first.".into()
+                        });
                         cx.notify();
                     })),
             )
-            .child(self.toggle(
-                "notify-desktop",
-                "Desktop notifications",
-                s.desktop_notifications,
-                |s, v| s.desktop_notifications = v,
-                cx,
-            ));
+            .child(mode);
         let notifications = vec![
             setting_row(
                 &look,
-                "Desktop notifications",
-                Some("System alerts when a thread finishes, fails, or needs approval. Status and approval prompts inside Perihelion always show.".into()),
-                desktop,
+                "Thread notifications",
+                Some("System alerts when a thread finishes, fails, or needs input or approval. Applies to this device while Perihelion is open.".into()),
+                thread_notifications,
             ),
-            self.switch_row(&look, "notify-completed", "Completed", "", s.notify_on_completed, |s, v| s.notify_on_completed = v, cx),
-            self.switch_row(&look, "notify-approval", "Approval needed", "", s.notify_on_approval, |s, v| s.notify_on_approval = v, cx),
-            self.switch_row(&look, "notify-failed", "Failed", "", s.notify_on_failed, |s, v| s.notify_on_failed = v, cx),
+            setting_row(
+                &look,
+                "Only when a thread needs you",
+                Some("Approvals, questions and failures. Finished turns stay quiet.".into()),
+                Switch::new("notify-needed")
+                    .accessibility_label("Only when a thread needs you")
+                    .checked(!s.notify_on_completed)
+                    .disabled(off)
+                    .on_click(cx.listener(|this, needed: &bool, _, cx| {
+                        let needed = *needed;
+                        this.set(cx, |s| s.notify_on_completed = !needed);
+                    })),
+            ),
             self.switch_row(
                 &look,
-                "notify-background-only",
-                "Only when Perihelion is in the background",
-                "Mutes automatic alerts while Perihelion is in front. Does not apply to Test.",
-                s.notify_only_in_background,
-                |s, v| s.notify_only_in_background = v,
+                "notify-in-app",
+                "In-app notifications",
+                "Show a toast when another thread finishes, fails, or needs input or approval while this app has focus.",
+                s.in_app_notifications,
+                |s, v| s.in_app_notifications = v,
                 cx,
             ),
-            self.switch_row(&look, "notify-sound", "Notification sound", "", s.notification_sound, |s, v| s.notification_sound = v, cx),
+            self.switch_row(&look, "notify-approval", "Approval needed", "", s.notify_on_approval, |s, v| s.notify_on_approval = v, cx),
+            self.switch_row(&look, "notify-failed", "Failed", "", s.notify_on_failed, |s, v| s.notify_on_failed = v, cx),
         ];
 
         let order = self.segmented(
