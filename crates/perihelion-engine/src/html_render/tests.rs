@@ -43,7 +43,8 @@ fn local_images_are_copied_into_the_page() {
         "<p>{dot} isn't \"one\"</p><img alt=\"{dot}\" src=\"{dot}\"><img src=\"//host/a.png\">\
          <style>a{{background:url({dot})}}</style><script>i.src = \"file://{dot}\";</script>"
     );
-    let done = inline_local_images(page.clone(), true).unwrap();
+    let (done, missing) = inline_local_images(page.clone(), true).unwrap();
+    assert!(missing.is_empty());
     assert_eq!(
         done.matches("data:image/png;base64,iVBORw0KGgpmb29iYXI=")
             .count(),
@@ -57,4 +58,12 @@ fn local_images_are_copied_into_the_page() {
             .unwrap_err()
             .contains("full-access")
     );
+}
+
+#[test]
+fn a_preview_names_what_it_cannot_read_and_keeps_within_bounds() {
+    let (page, missing) =
+        inline_local_images("<img src=\"/no/such/dot.png\">".to_owned(), true).unwrap();
+    assert_eq!(missing, ["/no/such/dot.png"]);
+    assert!(page.contains("/no/such/dot.png"));
 }

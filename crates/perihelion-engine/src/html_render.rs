@@ -17,10 +17,18 @@ mod proxy;
 mod sandbox;
 
 pub use proxy::public_proxy_port;
-pub use sandbox::{PageEvent, browser_document, content_rules, page_event, visual_document};
+pub use sandbox::{
+    PageEvent, browser_document, content_rules, page_event, preview_document, visual_document,
+};
 
 /// The tool agents publish with.
 pub const HTML_RENDER_TOOL: &str = "html_render";
+/// The tool agents look at a page with before they publish it.
+pub const HTML_PREVIEW_TOOL: &str = "html_preview";
+/// The page is drawn this wide when the agent names none.
+const COLUMN_WIDTH: u64 = 728;
+/// The narrowest and the widest preview.
+const PREVIEW_WIDTHS: (u64, u64) = (240, 1600);
 pub const HTML_RENDER_MIN_HEIGHT: u32 = 80;
 pub const HTML_RENDER_MAX_HEIGHT: u32 = 2000;
 const MAX_TITLE: usize = 200;
@@ -45,13 +53,22 @@ const THEME_GUIDE: &str = "Use theme CSS variables on :root, not fixed colors: -
     matching -foreground; accent, destructive and warning also have -surface), --chart-1 to \
     --chart-6, --radius, --font-sans, --font-mono. The base sheet sets background, text and font.";
 
-/// What `tools/list` says about [`HTML_RENDER_TOOL`].
-pub(crate) fn tool() -> Value {
+/// What `tools/list` says about [`HTML_RENDER_TOOL`]; `preview` when
+/// [`HTML_PREVIEW_TOOL`] is offered too.
+pub(crate) fn tool(preview: bool) -> Value {
+    let (check, height) = if preview {
+        (
+            " Check it with html_preview first.",
+            " Use the contentHeight from html_preview.",
+        )
+    } else {
+        ("", "")
+    };
     json!({
         "name": HTML_RENDER_TOOL,
         "description": format!(
             "Show a finished HTML page (chart, diagram, mockup) inline in this chat, above your \
-             final reply. Do not announce or restate the page. {PAGE_RULES} {LAYOUT_GUIDE} \
+             final reply. Do not announce or restate the page.{check} {PAGE_RULES} {LAYOUT_GUIDE} \
              {THEME_GUIDE}"
         ),
         "inputSchema": {
@@ -61,13 +78,48 @@ pub(crate) fn tool() -> Value {
                 "html": {"type": "string", "minLength": 1, "maxLength": MAX_HTML_ARGUMENT},
                 "title": {"type": "string", "minLength": 1, "maxLength": MAX_TITLE},
                 "height": {"type": "integer", "description": format!(
-                    "Frame height in CSS pixels, {HTML_RENDER_MIN_HEIGHT} to {HTML_RENDER_MAX_HEIGHT}."
+                    "Frame height in CSS pixels, {HTML_RENDER_MIN_HEIGHT} to {HTML_RENDER_MAX_HEIGHT}.{height}"
                 )}
             },
             "required": ["title", "height"]
         },
         "annotations": {"readOnlyHint": true, "openWorldHint": true}
     })
+}
+
+/// What `tools/list` says about [`HTML_PREVIEW_TOOL`].
+pub(crate) fn preview_tool() -> Value {
+    json!({
+        "name": HTML_PREVIEW_TOOL,
+        "description": format!(
+            "Check HTML before html_render. Returns PNG, contentHeight, and console output. \
+             {PAGE_RULES} Theme and layout rules are in html_render."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "path": {"type": "string", "description": "Absolute path to a full HTML document, not a fragment. Full-access chats only."},
+                "html": {"type": "string", "minLength": 1, "maxLength": MAX_HTML_ARGUMENT},
+                "width": {"type": "integer", "description": format!(
+                    "CSS pixels, {} to {}. Default {COLUMN_WIDTH}. Use about 390 for phones.",
+                    PREVIEW_WIDTHS.0, PREVIEW_WIDTHS.1
+                )},
+                "appearance": {"type": "string", "enum": ["dark", "light"], "description": "Override viewer mode."}
+            }
+        },
+        "annotations": {"readOnlyHint": true, "openWorldHint": true}
+    })
+}
+
+/// A checked page to draw for [`HTML_PREVIEW_TOOL`].
+#[derive(Debug)]
+pub struct HtmlPreview {
+    pub page: String,
+    /// Local images that could not be read.
+    pub missing: Vec<String>,
+    pub width: u32,
+    /// `None` for the mode the user sees.
+    pub dark: Option<bool>,
 }
 
 /// A published page, as its chat item names it.
@@ -192,6 +244,37 @@ impl Engine {
         let Some(height) = args["height"].as_u64() else {
             return Err("height is required, in CSS pixels.".into());
         };
+        let (html, missing) = self.page_source(caller, args)?;
+        if !missing.is_empty() {
+            return Err(format!(
+                "These local images could not be read: {}. Use absolute paths to existing image \
+                 files, or remove them.",
+                missing.join(", ")
+            ));
+        }
+        let height = clamp_height(height);
+        let seen = markup::visible_text(&html, MAX_TEXT);
+        let text = format!("Visual: {title}\n{seen}");
+        let detail = json!({HTML_RENDER_DETAIL: {"title": title, "height": height}});
+        let item = self
+            .store()
+            .insert_html_render(caller, text.trim_end(), detail, &html)
+            .map_err(|_| "The page could not be saved.".to_owned())?
+            .ok_or("A page can only be shown while the chat's turn is running.")?;
+        Ok(json!({
+            "htmlRender": {"attachmentId": item.id.to_string(), "title": title, "height": height},
+            "message": "Shown to the reader above your reply. Don't mention or describe the \
+                        page; reply with only what it doesn't already say.",
+        }))
+    }
+
+    /// The page `args` names, checked as for publishing, with its local images
+    /// copied in and those that could not be read.
+    fn page_source(
+        &self,
+        caller: &ThreadId,
+        args: &Value,
+    ) -> Result<(String, Vec<String>), String> {
         let full_access = self.chat_runtime_mode(caller) == RuntimeMode::FullAccess;
         let html = match (args["html"].as_str(), args["path"].as_str()) {
             (Some(html), None) if !html.is_empty() => {
@@ -219,24 +302,35 @@ impl Engine {
                  content set the height, or use fixed pixel heights."
             ));
         }
-        let html = checks::inline_local_images(html, full_access)?;
+        let (html, missing) = checks::inline_local_images(html, full_access)?;
         if html.len() > MAX_PAGE_BYTES {
             return Err(too_large());
         }
-        let height = clamp_height(height);
-        let seen = markup::visible_text(&html, MAX_TEXT);
-        let text = format!("Visual: {title}\n{seen}");
-        let detail = json!({HTML_RENDER_DETAIL: {"title": title, "height": height}});
-        let item = self
-            .store()
-            .insert_html_render(caller, text.trim_end(), detail, &html)
-            .map_err(|_| "The page could not be saved.".to_owned())?
-            .ok_or("A page can only be shown while the chat's turn is running.")?;
-        Ok(json!({
-            "htmlRender": {"attachmentId": item.id.to_string(), "title": title, "height": height},
-            "message": "Shown to the reader above your reply. Don't mention or describe the \
-                        page; reply with only what it doesn't already say.",
-        }))
+        Ok((html, missing))
+    }
+
+    /// The page `caller`'s agent wants to look at with [`HTML_PREVIEW_TOOL`].
+    /// Nothing is stored.
+    pub fn html_preview_page(
+        &self,
+        caller: &ThreadId,
+        args: &Value,
+    ) -> Result<HtmlPreview, String> {
+        self.check_agent_call(caller, HTML_PREVIEW_TOOL)?;
+        let (page, missing) = self.page_source(caller, args)?;
+        let width = args["width"].as_u64().unwrap_or(COLUMN_WIDTH);
+        let width = width.clamp(PREVIEW_WIDTHS.0, PREVIEW_WIDTHS.1) as u32;
+        let dark = match args["appearance"].as_str() {
+            Some("dark") => Some(true),
+            Some("light") => Some(false),
+            _ => None,
+        };
+        Ok(HtmlPreview {
+            page,
+            missing,
+            width,
+            dark,
+        })
     }
 
     /// The published page of `item`.

@@ -247,14 +247,7 @@ pub(super) fn title_from(text: &str) -> String {
     }
 }
 
-/// An `@path` reference; a path with whitespace is quoted as `@"path"`.
-pub(super) fn mention_ref(path: &str) -> String {
-    if path.contains(char::is_whitespace) {
-        format!("@\"{path}\"")
-    } else {
-        format!("@{path}")
-    }
-}
+pub(super) use perihelion_core::mention_ref;
 
 /// `text` behind a line of `@path` references for the attached files.
 pub(super) fn with_attachments(text: &str, files: &[String]) -> String {

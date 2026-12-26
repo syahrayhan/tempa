@@ -52,7 +52,11 @@ pub(super) fn call(
         return Err(NO_APP.into());
     };
     let ask = |name: &str, args: &Value| {
-        crate::bridge::call(&link.socket, &link.token, chat, name, args, ANSWER)
+        let wait = match name {
+            "project_clone" => crate::project_tools::CLONE_WAIT,
+            _ => ANSWER,
+        };
+        crate::bridge::call(&link.socket, &link.token, chat, name, args, wait)
     };
     let answer = ask(name, args)?;
     if name == "delegate_task" && args["mode"] == "wait" {
@@ -243,6 +247,28 @@ fn all() -> Vec<Value> {
             &["action"],
         ),
         tool(
+            "chat_transfer",
+            false,
+            "Move context between chats. Omit `chat_id` for this chat. fork: copy it up to its latest finished turn into a new chat with the same setup; no turn runs yet. merge_back: merge a fork into the chat it came from; while either has a turn running, it waits for the end (`mergesWhenTurnEnds`).",
+            json!({
+                "action": {"type": "string", "enum": ["fork", "merge_back"]},
+                "chat_id": id(), "target_chat_id": id(), "title": id(),
+            }),
+            &["action"],
+        ),
+        tool(
+            "chat_send_attachments",
+            false,
+            "Send files to another chat of this project within your mode limits. `attachments` are absolute paths; the chat reads them where they are. Retry with the same `clientRequestId`.",
+            json!({
+                "chat_id": id(),
+                "message": {"type": "string", "maxLength": 120000},
+                "attachments": {"type": "array", "items": id(), "minItems": 1, "maxItems": 8},
+                "clientRequestId": request_id(),
+            }),
+            &["chat_id", "attachments"],
+        ),
+        tool(
             "schedule_task",
             false,
             "Only if the user asks to schedule; to watch and report back, wait in this session. Needs `prompt`, object `schedule`. A run waits for a busy turn; `sendMode=auto` steers. `scheduledTaskId` updates only given fields; `enabled=false` pauses. Report the next run.",
@@ -278,6 +304,111 @@ fn all() -> Vec<Value> {
             "Delete a scheduled task now. To pause, use `schedule_task` with `enabled=false`.",
             json!({"scheduledTaskId": id()}),
             &["scheduledTaskId"],
+        ),
+        tool(
+            "project_list",
+            true,
+            "List projects. Pages can shift.",
+            json!({
+                "cursor": {"type": "integer", "minimum": 0},
+                "limit": {"type": "integer", "minimum": 1, "maximum": 100},
+            }),
+            &[],
+        ),
+        tool(
+            "project_read",
+            true,
+            "Read one project: workspace, settings and the scripts of its perihelion.json.",
+            json!({"projectId": id()}),
+            &["projectId"],
+        ),
+        tool(
+            "project_create",
+            false,
+            "Register a project folder. `createWorkspaceRootIfMissing` creates it; a registered folder is rejected. No `workspaceRoot`: makes a git repo from `title` with README and first commit (`commitError` on failure; project still exists). Clone first with `project_clone` if needed.",
+            json!({
+                "title": id(),
+                "workspaceRoot": text("Absolute path."),
+                "createWorkspaceRootIfMissing": {"type": "boolean"},
+            }),
+            &["title"],
+        ),
+        tool(
+            "project_update",
+            false,
+            "Update one project's settings. Omitted fields are unchanged.",
+            json!({
+                "projectId": id(), "title": id(), "workspaceRoot": id(),
+                "autoPull": {"type": "boolean"},
+                "projectIcon": {"type": ["object", "null"], "description": "{kind:'emoji',emoji} or {kind:'monogram',text}; null is automatic."},
+                "defaultThreadEnvMode": {"type": ["string", "null"], "enum": ["local", "worktree", null]},
+                "pinned": {"type": "boolean"},
+                "archived": {"type": "boolean", "description": "Chats and files are kept."},
+            }),
+            &["projectId"],
+        ),
+        tool(
+            "project_delete",
+            false,
+            "Delete one project. Nonempty needs `force: true`. Folder on disk stays.",
+            json!({"projectId": id(), "force": {"type": "boolean"}}),
+            &["projectId"],
+        ),
+        tool(
+            "project_clone",
+            false,
+            "Clone a repository (`destinationPath` new or empty). Register after with `project_create`.",
+            json!({"remoteUrl": id(), "destinationPath": text("Absolute path.")}),
+            &["remoteUrl", "destinationPath"],
+        ),
+        tool(
+            "theme_read",
+            true,
+            "Read Perihelion's own themes, sidebar row layout, and the guide to change them. Call before `theme_set`.",
+            json!({"themeId": text("Also return this theme's file.")}),
+            &[],
+        ),
+        tool(
+            "theme_set",
+            false,
+            "Restyle Perihelion itself, only when the user asks. With `theme`, publish it as `themeId` (same id updates it) and switch to it. Without `theme`, switch to a built-in or published `themeId`. `appearance` sets light, dark, or system mode. `sidebarRowLayout` arranges chat rows in the sidebar; see `theme_read`'s guide. Live full-access caller chat only.",
+            json!({
+                "themeId": id(),
+                "theme": {"type": "object"},
+                "appearance": {"type": "string", "enum": ["light", "dark", "system"]},
+                "sidebarRowLayout": {"type": "object", "additionalProperties": {"type": "array", "items": id()}},
+            }),
+            &[],
+        ),
+        tool(
+            "environment_read",
+            true,
+            "Read this machine's version, preferences and CPU count. Providers and models: `orchestrator_capabilities`.",
+            json!({}),
+            &[],
+        ),
+        tool(
+            "mcp_servers_read",
+            true,
+            "List the MCP servers of every project, or with `projectId` that project's own. A secret shows as `{ stored }`.",
+            json!({"projectId": id()}),
+            &[],
+        ),
+        tool(
+            "mcp_server_update",
+            false,
+            "Add, replace or remove (`server: null`) an MCP server. Live full-access caller only. `command` (+ `args`, `env`) or `url` (+ `headers`, `oauth` for a client the user registered). `eager`: start `command` with every session, not on first use. A secret is `${ENV_VAR}`, `{ secretFile, prefix? }` with a path from `request_secret`, or `{ stored: true }` to keep one. With `projectId`, that project's; `{ enabled }` alone switches the one of every project there.",
+            json!({
+                "projectId": id(),
+                "name": id(),
+                "server": {"type": ["object", "null"], "properties": {
+                    "enabled": {"type": "boolean"}, "command": id(),
+                    "args": {"type": "array", "items": id()}, "eager": {"type": "boolean"},
+                    "env": {"type": "object"}, "url": id(), "headers": {"type": "object"},
+                    "oauth": {"type": "object", "properties": {"clientId": id(), "clientSecret": {}}},
+                }},
+            }),
+            &["name", "server"],
         ),
         tool(
             "worktree_status",

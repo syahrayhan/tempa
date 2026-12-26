@@ -40,6 +40,11 @@ impl Workspace {
                     if let Err(error) = guides.settle_delegated_tasks() {
                         log::warn!("couldn't wake a chat for its delegated tasks: {error}");
                     }
+                    // Before a fork that was to close after its merge is archived.
+                    let merged = guides.merge_finished_forks().unwrap_or_else(|error| {
+                        log::warn!("couldn't merge a fork at its turn's end: {error}");
+                        Vec::new()
+                    });
                     let closed = guides.close_finished_chats().unwrap_or_else(|error| {
                         log::warn!("couldn't close a chat at its turn's end: {error}");
                         false
@@ -59,13 +64,14 @@ impl Workspace {
                             (chat.thread, scripts)
                         })
                         .collect();
-                    (closed, moved)
+                    (merged, closed, moved)
                 });
-                let (closed, moved) = closed.await;
-                if (closed || !moved.is_empty())
+                let (merged, closed, moved) = closed.await;
+                if (closed || !merged.is_empty() || !moved.is_empty())
                     && this
                         .update_in(cx, |this, window, cx| {
                             this.reload_after_agent();
+                            this.after_merges(merged);
                             this.after_handoffs(moved, window, cx);
                         })
                         .is_err()

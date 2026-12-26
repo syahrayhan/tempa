@@ -1133,6 +1133,11 @@ impl Engine {
         let pr = perihelion_git::current_pr(&dir)?;
         if let Some(pr) = &pr {
             self.auto_link_branch(thread_id, &pr.url, &pr.title);
+            // The link is under its plain address.
+            if let Some(item) = perihelion_git::ItemRef::parse(&pr.url) {
+                let url = perihelion_git::ItemRef::url(&item.repo, item.number, false);
+                self.note_pull(thread_id, &url, |seen| seen.take_info(pr));
+            }
         }
         Ok(pr)
     }

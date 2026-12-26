@@ -30,6 +30,7 @@ pub(super) struct Visuals {
     /// Newest last.
     waiting: Vec<Want>,
     drawing: Option<(ItemId, Look, Task<()>)>,
+    pub(super) previews: super::html_preview::Previews,
     pub(super) full: Option<FullScreen>,
     clock: Cell<u64>,
 }
@@ -164,8 +165,8 @@ pub(super) struct FullPage {
 }
 
 /// The theme's variables, as T3 Code names them.
-fn root_css(cx: &App) -> String {
-    let (theme, palette) = (cx.theme(), theme::palette(cx));
+pub(super) fn root_css(dark: bool, cx: &App) -> String {
+    let (theme, palette) = theme::of_mode(dark, cx);
     let dark = theme.is_dark();
     let mut css = format!(
         ":root{{color-scheme:{};",
@@ -257,7 +258,7 @@ async fn document(
 }
 
 #[cfg(target_os = "macos")]
-mod native {
+pub(super) mod native {
     use super::*;
     use crate::browser_view::visual_page::{self, VisualMessage};
     use futures_lite::future::or;
@@ -267,13 +268,14 @@ mod native {
     use std::rc::Rc;
 
     /// A page that has not loaded, or does not answer, for this long is stopped.
-    const LIMIT: Duration = Duration::from_secs(10);
+    pub(in crate::workspace) const LIMIT: Duration = Duration::from_secs(10);
     /// For the page to lay out again at its own height.
-    const SETTLE: Duration = Duration::from_millis(250);
-    const LATE: &str = "Stopped: the page did not finish in 10 seconds.";
+    pub(in crate::workspace) const SETTLE: Duration = Duration::from_millis(250);
+    pub(in crate::workspace) const LATE: &str = "Stopped: the page did not finish in 10 seconds.";
     const SILENT: &str = "Stopped: the page did not answer for 10 seconds.";
-    const CRASHED: &str = "Stopped: the page's process ended. It may use too much memory.";
-    const FAILED: &str = "The visual could not be drawn.";
+    pub(in crate::workspace) const CRASHED: &str =
+        "Stopped: the page's process ended. It may use too much memory.";
+    pub(in crate::workspace) const FAILED: &str = "The visual could not be drawn.";
     /// An app that has said nothing for this long has drawn what it loaded.
     const QUIET: Duration = Duration::from_millis(800);
 
@@ -309,7 +311,7 @@ mod native {
         page
     }
 
-    async fn timeout<T>(
+    pub(in crate::workspace) async fn timeout<T>(
         time: Duration,
         work: impl Future<Output = T>,
         cx: &mut gpui_kit::AsyncWindowContext,
@@ -320,6 +322,37 @@ mod native {
             None
         })
         .await
+    }
+
+    pub(in crate::workspace) fn out_of_sight(width: u32, height: u32) -> wry::Rect {
+        wry::Rect {
+            position: wry::dpi::LogicalPosition::new(-20_000., 0.).into(),
+            size: wry::dpi::LogicalSize::new(f64::from(width), f64::from(height)).into(),
+        }
+    }
+
+    /// A hardened web view out of sight that loads `document`; dropping what it
+    /// returns ends the page.
+    pub(in crate::workspace) fn load(
+        document: String,
+        width: u32,
+        dark: bool,
+        messages: async_channel::Sender<VisualMessage>,
+        cx: &mut gpui_kit::AsyncWindowContext,
+    ) -> Result<(Rc<wry::WebView>, visual_page::Hardened), &'static str> {
+        cx.update(|window, _| {
+            let page = visual_page::builder(messages)
+                .with_bounds(out_of_sight(width, 600))
+                .build_as_child(&*window)
+                .map_err(|error| {
+                    log::warn!("building a visual's web view: {error}");
+                    FAILED
+                })?;
+            let page = Rc::new(page);
+            let held = visual_page::harden(page.clone(), owned, dark, document)?;
+            Ok::<_, &'static str>((page, held))
+        })
+        .map_err(|_| FAILED)?
     }
 
     /// Loads the page out of sight, at the chat's width, and takes its picture.
@@ -334,24 +367,7 @@ mod native {
     ) -> Result<(Arc<RenderImage>, f32), &'static str> {
         let document = document(engine.clone(), item.clone(), css, app.is_some(), cx).await?;
         let (messages, heard) = async_channel::bounded(64);
-        let bounds = |height: f64| wry::Rect {
-            position: wry::dpi::LogicalPosition::new(-20_000., 0.).into(),
-            size: wry::dpi::LogicalSize::new(f64::from(width), height).into(),
-        };
-        let (page, _held) = cx
-            .update(|window, _| {
-                let page = visual_page::builder(messages)
-                    .with_bounds(bounds(600.))
-                    .build_as_child(&*window)
-                    .map_err(|error| {
-                        log::warn!("building a visual's web view: {error}");
-                        FAILED
-                    })?;
-                let page = Rc::new(page);
-                let held = visual_page::harden(page.clone(), owned, dark, document)?;
-                Ok::<_, &'static str>((page, held))
-            })
-            .map_err(|_| FAILED)??;
+        let (page, _held) = load(document, width, dark, messages, cx)?;
         let started = std::time::Instant::now();
         let (mut ready, mut said) = (None, None);
         loop {
@@ -378,7 +394,7 @@ mod native {
             .or(ready)
             .ok_or(LATE)?
             .clamp(HTML_RENDER_MIN_HEIGHT, HTML_RENDER_MAX_HEIGHT);
-        let _ = page.set_bounds(bounds(f64::from(height)));
+        let _ = page.set_bounds(out_of_sight(width, height));
         cx.background_executor().timer(SETTLE).await;
         let shot = visual_page::snapshot(&page, f64::from(width));
         let shot = timeout(LIMIT, shot.recv(), cx)
@@ -486,7 +502,7 @@ mod native {
                                 });
                             }
                         }
-                        PageEvent::Ready(_) | PageEvent::Size(_) => {}
+                        PageEvent::Ready(_) | PageEvent::Size(_) | PageEvent::Console { .. } => {}
                     }
                 }
                 Some(Ok(VisualMessage::Crashed) | Err(_)) => return stop(CRASHED, cx),
@@ -556,7 +572,7 @@ impl Workspace {
     ) -> AnyElement {
         let palette = theme::palette(cx);
         let id = |prefix: &str| SharedString::from(format!("{prefix}-{}", item.id));
-        let css = root_css(cx);
+        let css = root_css(cx.theme().is_dark(), cx);
         let (theme_hash, dark) = (hash(&css), cx.theme().is_dark());
         let drawn = self.visuals.drawn.get(&item.id);
         if let Some(drawn) = drawn {
@@ -808,7 +824,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let (css, dark) = (root_css(cx), cx.theme().is_dark());
+        let (css, dark) = (root_css(cx.theme().is_dark(), cx), cx.theme().is_dark());
         let engine = self.engine.clone();
         let before = window.focused(cx);
         let focus = cx.focus_handle();
@@ -1075,7 +1091,7 @@ impl Workspace {
         title: SharedString,
         cx: &mut Context<Self>,
     ) {
-        let (engine, css) = (self.engine.clone(), root_css(cx));
+        let (engine, css) = (self.engine.clone(), root_css(cx.theme().is_dark(), cx));
         cx.spawn(async move |this, cx| {
             let file = cx
                 .background_spawn(async move {

@@ -17,6 +17,22 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if call.tool == perihelion_engine::HTML_PREVIEW_TOOL {
+            return self.on_html_preview(call, window, cx);
+        }
+        // git runs until it ends or the turn is stopped.
+        if call.tool == "project_clone" {
+            let engine = self.engine.clone();
+            cx.background_spawn(async move {
+                let stop = call.stop_flag();
+                let reply = engine.clone_for_agent(&call.chat, &call.args, &stop);
+                call.answer(
+                    reply.map(|reply| vec![json!({"type": "text", "text": reply.to_string()})]),
+                );
+            })
+            .detach();
+            return;
+        }
         let target = (call.args["chat_id"].as_str())
             .map(|id| ThreadId::from(id.to_owned()))
             .unwrap_or_else(|| call.chat.clone());
@@ -47,6 +63,22 @@ impl Workspace {
         let mut reply = answer.reply;
         for effect in answer.effects {
             match effect {
+                AgentEffect::Notice(said) => {
+                    self.keep_line(super::toasts::Kind::Warning, said);
+                }
+                AgentEffect::Theme { tool, args } => {
+                    reply = self.agent_theme(&tool, &args, window, cx)?;
+                }
+                AgentEffect::RemoveProject(project) => {
+                    self.remove_project(project.clone(), window, cx);
+                    if self
+                        .projects
+                        .iter()
+                        .any(|entry| entry.project.id == project)
+                    {
+                        return Err("Stop the agents before removing this project.".into());
+                    }
+                }
                 AgentEffect::Queue { chat, args } => {
                     reply = self.agent_queue(caller, &chat, &args, window, cx)?;
                 }
@@ -71,6 +103,22 @@ impl Workspace {
         }
         cx.notify();
         Ok(vec![json!({"type": "text", "text": reply.to_string()})])
+    }
+
+    /// Shows what forks brought into the open chat, and which could not.
+    pub(super) fn after_merges(&mut self, merged: Vec<perihelion_engine::MergedFork>) {
+        for fork in merged {
+            if self
+                .open
+                .as_ref()
+                .is_some_and(|open| open.thread.id == fork.into)
+            {
+                self.reload_open_thread();
+            }
+            if let Some(failure) = fork.failure {
+                self.keep_line(super::toasts::Kind::Warning, failure);
+            }
+        }
     }
 
     /// Shows the chats that moved to a worktree where they now are, runs

@@ -1428,3 +1428,24 @@ fn a_failed_start_shows_though_the_message_behind_it_is_taken_back() {
     let status = setup.tool("task_status", json!({"taskId": task})).unwrap();
     assert_eq!(status["status"], "failed");
 }
+
+#[test]
+fn a_preview_is_checked_as_a_published_page_and_stored_nowhere() {
+    let s = Setup::new();
+    let look = |args| s.fx.engine.html_preview_page(&s.parent.id, &args);
+    let preview = look(json!({"html": "<p>x</p>", "width": 90, "appearance": "light"})).unwrap();
+    assert_eq!((preview.width, preview.dark), (240, Some(false)));
+    let preview = look(json!({"html": "<p>x</p>"})).unwrap();
+    assert_eq!((preview.width, preview.dark), (728, None));
+    let tall = look(json!({"html": "<div style=\"height:100vh\"></div>"}));
+    assert!(tall.unwrap_err().contains("viewport height unit"));
+    assert!(look(json!({})).unwrap_err().contains("exactly one"));
+    let items = s.fx.engine.thread_view(&s.parent.id).unwrap().items;
+    assert!(items.iter().all(|item| !item.text.starts_with("Visual:")));
+    let idle = s.fx.thread("Idle", Isolation::ProjectRoot);
+    assert!(
+        s.fx.engine
+            .html_preview_page(&idle.id, &json!({"html": "<p>x</p>"}))
+            .is_err()
+    );
+}

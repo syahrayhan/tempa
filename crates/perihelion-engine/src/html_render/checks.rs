@@ -312,10 +312,14 @@ fn read_image(path: &str) -> Result<Option<Vec<u8>>, String> {
 
 /// The page with its local images as `data:` URIs. Only a full-access chat may
 /// name one.
-pub(super) fn inline_local_images(html: String, full_access: bool) -> Result<String, String> {
+/// The page with its local images copied in, and those that could not be read.
+pub(super) fn inline_local_images(
+    html: String,
+    full_access: bool,
+) -> Result<(String, Vec<String>), String> {
     let found = references(&html);
     if found.is_empty() {
-        return Ok(html);
+        return Ok((html, Vec::new()));
     }
     let listed = |paths: &[&str]| paths.join(", ");
     if !full_access {
@@ -344,18 +348,12 @@ pub(super) fn inline_local_images(html: String, full_access: bool) -> Result<Str
             }
         }
     }
-    let missing: Vec<&str> = uris
+    let mut missing: Vec<String> = uris
         .iter()
         .filter(|(_, uri)| uri.is_none())
-        .map(|(path, _)| *path)
+        .map(|(path, _)| (*path).to_owned())
         .collect();
-    if !missing.is_empty() {
-        return Err(format!(
-            "These local images could not be read: {}. Use absolute paths to existing image \
-             files, or remove them.",
-            listed(&missing)
-        ));
-    }
+    missing.sort();
     let mut out = String::with_capacity(total);
     let mut from = 0;
     for reference in &found {
@@ -366,7 +364,7 @@ pub(super) fn inline_local_images(html: String, full_access: bool) -> Result<Str
         }
     }
     out.push_str(&html[from..]);
-    Ok(out)
+    Ok((out, missing))
 }
 
 fn base64(bytes: &[u8]) -> String {

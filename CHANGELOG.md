@@ -11,6 +11,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Project actions in Settings → Projects: add, edit, reorder and delete them, give them a shortcut, and import them from `perihelion.json`.
 - An action can run on a new worktree (the agent can wait for it) or when a chat settles, stop when the chat settles, and open a preview.
 - `perihelion.json` accepts `scripts` as a list of actions, and `iconPath`.
+- Agents can look at an HTML page before they show it in the chat (macOS).
+- Agents can list, add, clone, change and remove projects, and start a chat in another project.
+- Agents can change Perihelion's theme and sidebar rows when you ask.
+- Agents can read and change MCP servers, and read basic facts about this computer.
+- Agents can fork a chat, merge a fork back and send files to another chat.
+- Linked items tab in the right panel: a chat's pull requests and issues, stacked by branch, with sort, watch, link and unlink.
+- A chat with several repositories shows the changes of a turn by repository, and the diff panel has an "All repositories" view.
 - An agent's own subagents show as read-only chats, and their approval requests appear in the parent with their name.
 - A Subagents tab in the right panel, and "Open subagents and side chats in" under Settings, Chat.
 - Running servers, other repositories and lineage on the thread details card, and "Thread details" under Settings, Appearance.

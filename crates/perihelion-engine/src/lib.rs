@@ -88,6 +88,7 @@ mod licenses;
 mod limit_sources;
 mod limits;
 mod linked;
+mod linked_lines;
 pub mod markdown_depth;
 pub use find::visible_markdown;
 mod managed_policy;
@@ -97,6 +98,7 @@ mod mcp_gateway;
 mod mcp_import;
 mod mcp_oauth;
 mod mcp_server;
+mod mcp_tools;
 mod memory;
 mod mentionable;
 mod merged;
@@ -121,6 +123,7 @@ mod project_agents;
 mod project_defaults;
 mod project_meta;
 mod project_settings;
+mod project_tools;
 mod projects;
 mod provider_auto_update;
 mod provider_instance;
@@ -171,6 +174,7 @@ pub use open_vsx::{ThemeExtension, ThemeRegistry, ThemeSort};
 mod theme_color;
 mod theme_file;
 mod theme_palettes;
+mod theme_tools;
 mod theme_vscode;
 mod threads;
 mod tool_approvals;
@@ -180,6 +184,7 @@ mod tour;
 mod trackers;
 mod triage;
 mod turn;
+mod turn_changes;
 mod untrusted;
 mod usage;
 mod voice;
@@ -282,6 +287,7 @@ pub use browser_profiles::{
     BROWSER_PROFILE_NAME_MAX, BrowserProfile, DEFAULT_PROFILE, INCOGNITO_PROFILE,
     MAX_BROWSER_PROFILES, profile_store_id,
 };
+pub use chat_tools::MergedFork;
 pub use check::{CHECK_TIMEOUT, CheckOutcome, CheckProblem, Severity, run_check_script};
 pub use ci_fix::{CiFix, CiWatch, MAX_CI_FIX_ATTEMPTS, ci_fix_prompt, issue_prompt};
 pub use cleanup::{
@@ -328,9 +334,9 @@ pub use history_swipe::{
     HistorySwipe, SwipeDirection, SwipePhase, SwipeProgress, is_momentum_tail,
 };
 pub use html_render::{
-    HTML_RENDER_MAX_HEIGHT, HTML_RENDER_MIN_HEIGHT, HTML_RENDER_TOOL, HtmlRender, PageEvent,
-    browser_document, content_rules, html_render_of, page_event, public_proxy_port,
-    visual_document,
+    HTML_PREVIEW_TOOL, HTML_RENDER_MAX_HEIGHT, HTML_RENDER_MIN_HEIGHT, HTML_RENDER_TOOL,
+    HtmlPreview, HtmlRender, PageEvent, browser_document, content_rules, html_render_of,
+    page_event, preview_document, public_proxy_port, visual_document,
 };
 pub use idle_compaction::{
     COMPACT_COMMAND, IDLE_COMPACTION_DETAIL_KEY, IDLE_COMPACTION_MIN_TOKENS, IdleCheck,
@@ -351,6 +357,7 @@ pub use limit_sources::{
 };
 pub use limits::{LimitHit, limit_hit, resume_at};
 pub use linked::LinkedItem;
+pub use linked_lines::{LinkedLine, LinkedList, LinkedSort, PullSeen};
 pub use mcp_server::{MCP_SERVER_ARG, MCP_SERVER_NAME, serve_mcp, serve_mcp_as};
 pub use memory::{ContextPreamble, UsedMemory};
 pub use mentionable::{rank_chats, rank_models, rank_projects, rank_pulls};
@@ -407,6 +414,7 @@ pub use review_feedback::{FeedbackBatch, review_prompt};
 pub use rewind::Rewind;
 pub use row_layout::{
     RowForm, RowItem, RowLayout, RowLine, RowPlace, RowToken, ShownLines, StoredRowLayout,
+    row_layout_problem,
 };
 pub use runs::{ListedRun, RUNS_LISTED};
 pub use schedule::{
@@ -467,6 +475,7 @@ pub use theme_palettes::{
     EMBER_DARK, EMBER_LIGHT, GROVE_DARK, GROVE_LIGHT, IRIS_DARK, IRIS_LIGHT, OCEAN_DARK,
     OCEAN_LIGHT, ORCHID_DARK, ORCHID_LIGHT, STANDARD_DARK, STANDARD_LIGHT, THEME_COLOR_ROLES,
 };
+pub use theme_tools::theme_guide;
 pub use thread_groups::{ThreadGroup, thread_group_name};
 pub use threads::{Isolation, ThreadReadChunk, ThreadView};
 pub use tool_approvals::{ApprovedTracker, McpRequest, ToolApproval};
@@ -475,6 +484,7 @@ pub use tool_pruning::{PrunePass, PruneReport};
 pub use tour::tour_prompt;
 pub use triage::TRIAGE_PLAYBOOK_NAME;
 pub use turn::{TurnPlan, UserMessageContext};
+pub use turn_changes::RepoTurnChanges;
 pub use watch::{WATCH_FAILURE_LIMIT, WATCH_WAKE_LIMIT, WatchWake};
 pub use window_state::{SavedWindow, clamp_zoom_steps, zoom_factor};
 pub use workspace_choice::{MadeWorkspace, WorkspaceChoice};
