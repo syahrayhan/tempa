@@ -339,3 +339,43 @@ fn a_drawing_is_dropped_only_after_asking(cx: &mut TestAppContext) {
     frame(cx, &fixture, |w, app| assert!(!w.has_active_dialog(app)));
     assert_eq!(files(cx, &fixture)[0], "red.png");
 }
+
+/// With a message still on its way, closing and quitting ask. The question lies over the viewer.
+#[gpui_kit::test]
+fn a_question_opened_over_the_viewer_can_be_answered(cx: &mut TestAppContext) {
+    let fixture = open(cx);
+    frame(cx, &fixture, |w, app| w.click("preview-attachment-0", app));
+    fixture.workspace.update(cx, |ws, _| {
+        let thread = ws.open.as_ref().unwrap().thread.id.clone();
+        ws.sending_draft.insert(thread);
+    });
+    let asks: [fn(&mut Workspace, &mut Window, &mut Context<Workspace>); 2] = [
+        |ws, w, cx| assert!(!ws.may_close(w, cx)),
+        Workspace::quit_when_safe,
+    ];
+    for ask in asks {
+        frame(cx, &fixture, |w, app| {
+            fixture.workspace.update(app, |ws, cx| ask(ws, w, cx));
+        });
+        // Nothing below the question takes a press.
+        frame(cx, &fixture, |w, app| {
+            w.click("close-attachment-preview", app)
+        });
+        frame(cx, &fixture, |w, app| w.click("media-draw", app));
+        frame(cx, &fixture, |w, app| {
+            assert!(w.try_find("media-draw-cancel").is_none());
+            w.click("cancel", app);
+        });
+        frame(cx, &fixture, |w, _| {
+            assert!(w.try_find("cancel").is_none());
+            assert!(w.find("media-viewer").visible());
+        });
+    }
+    frame(cx, &fixture, |w, app| {
+        w.click("close-attachment-preview", app)
+    });
+    frame(cx, &fixture, |w, app| {
+        assert!(!w.has_active_dialog(app));
+        assert!(w.try_find("media-viewer").is_none());
+    });
+}

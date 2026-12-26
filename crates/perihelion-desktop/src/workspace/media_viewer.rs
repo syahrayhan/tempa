@@ -18,7 +18,7 @@ use gpui_kit::{
     component::{
         WindowExt as _, button::ButtonCustomVariant, dialog::DialogEntrance, dialog::DialogId,
     },
-    deferred, point,
+    point,
 };
 
 use super::snapshot_card::{Shown, data_view, details};
@@ -106,6 +106,8 @@ pub(super) struct MediaViewer {
     /// A press that began on the empty area: released there too, it closes.
     empty_press: bool,
     pub(super) closed: bool,
+    /// The dialog that holds the viewer.
+    dialog: Option<DialogId>,
 }
 
 /// What a picture of `bytes` decodes to, within the preview limits.
@@ -186,6 +188,7 @@ pub(super) fn show(
             data: false,
             empty_press: false,
             closed: false,
+            dialog: None,
         };
         viewer.load(window, cx);
         viewer
@@ -193,7 +196,9 @@ pub(super) fn show(
     let (shown, focus) = (viewer.clone(), viewer.read(cx).focus.clone());
     let id = window.open_dialog(cx, move |dialog, _, _| {
         let (cancel, closed, shown) = (shown.clone(), shown.clone(), shown.clone());
-        // The surface has no size: the viewer draws over the window itself.
+        // The surface has no size: the viewer draws over the window itself. It is the footer,
+        // which the surface does not clip, so it needs no layer of its own, and a question
+        // opened later lies over it.
         dialog
             .title("Expanded image preview")
             .w(px(0.))
@@ -207,8 +212,9 @@ pub(super) fn show(
             .entrance(DialogEntrance::None)
             .on_cancel(move |_, window, cx| cancel.update(cx, |v, cx| v.escape(window, cx)))
             .on_close(move |_, _, cx| closed.update(cx, |v, _| v.closed = true))
-            .child(deferred(anchored().position(point(px(0.), px(0.))).child(shown)).priority(1))
+            .footer(anchored().position(point(px(0.), px(0.))).child(shown))
     });
+    viewer.update(cx, |v, _| v.dialog = Some(id));
     window.defer(cx, move |window, cx| window.focus(&focus, cx));
     (id, viewer)
 }
@@ -253,9 +259,10 @@ impl MediaViewer {
     }
 
     fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.closed {
+        if let Some(id) = self.dialog.take() {
+            // The kit calls `on_close` only for its own dismissals.
             self.closed = true;
-            window.close_dialog(cx);
+            window.close_dialog_by_id(id, cx);
         }
     }
 
