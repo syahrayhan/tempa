@@ -1,12 +1,13 @@
 //! "Publish repository": puts a project's repository on a source host, with T3 Code's choice
 //! of host, path and visibility. Nothing is created until the user presses "Publish" here.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::{ElementId, Task};
 use perihelion_git::{
     HostSignIn, PrHost, Publication, PublishHost, PublishProtocol, Published, host_sign_in,
+    publish_server,
 };
 
 use super::*;
@@ -29,9 +30,13 @@ struct PublishForm {
     private: bool,
     protocol: PublishProtocol,
     advanced: bool,
-    /// The user picked the host or typed a name, which a finished scan must not replace.
-    chosen: bool,
+    /// The user used the form, after which a finished scan keeps their host.
+    touched: bool,
     typed: bool,
+    /// The server the chosen host creates on, or why that can't be told; `None` when it was
+    /// not asked.
+    server: Option<Result<String, String>>,
+    asking: bool,
     off: Vec<PrHost>,
     /// Empty while the hosts' programs are asked.
     found: Vec<(PrHost, HostSignIn)>,
@@ -39,6 +44,7 @@ struct PublishForm {
     error: Option<SharedString>,
     _subscriptions: Vec<Subscription>,
     _scan: Option<Task<()>>,
+    _asking: Option<Task<()>>,
 }
 
 /// The accounts of `to` among what its host said: Bitbucket has two editions.
@@ -71,38 +77,31 @@ fn setup_needed(to: PublishHost, found: Option<&HostSignIn>) -> Option<String> {
     }
 }
 
-/// The server the path is below, and the account that owns new repositories there.
-fn destination(to: PublishHost, found: Option<&HostSignIn>) -> (String, String) {
-    let first = match found {
-        Some(HostSignIn::SignedIn(accounts)) => accounts_of(to, accounts).first().copied(),
-        _ => None,
-    };
-    let (account, server) = match first.map(|first| first.split_once(" on ").ok_or(first)) {
-        Some(Ok((account, server))) => (account, server),
-        Some(Err(server)) => ("", server),
-        None => ("", ""),
-    };
-    let server = server.split_once("://").map_or(server, |(_, rest)| rest);
-    let server = match to {
-        PublishHost::Bitbucket => "bitbucket.org".to_owned(),
-        PublishHost::AzureDevOps => "dev.azure.com".to_owned(),
-        PublishHost::GitCafe => "git.cafe".to_owned(),
-        PublishHost::TanStackSource => "source.tanstack.com".to_owned(),
-        PublishHost::CursorOrigin => "origin.cursor.com".to_owned(),
-        PublishHost::GitHub => std::env::var("GH_HOST").unwrap_or_else(|_| "github.com".to_owned()),
-        _ => server.trim_end_matches('/').to_owned(),
-    };
+/// The account that owns new repositories on `server`.
+fn account_on(to: PublishHost, found: Option<&HostSignIn>, server: &str) -> String {
     // A Bitbucket or Azure account is not a workspace or a project.
-    let account = match to {
+    if !matches!(
+        to,
         PublishHost::GitHub
-        | PublishHost::GitLab
-        | PublishHost::Forgejo
-        | PublishHost::GitCafe
-        | PublishHost::TanStackSource
-        | PublishHost::CursorOrigin => account.to_owned(),
-        _ => String::new(),
+            | PublishHost::GitLab
+            | PublishHost::Forgejo
+            | PublishHost::GitCafe
+            | PublishHost::TanStackSource
+            | PublishHost::CursorOrigin
+    ) {
+        return String::new();
+    }
+    let Some(HostSignIn::SignedIn(accounts)) = found else {
+        return String::new();
     };
-    (server, account)
+    let there = accounts_of(to, accounts).into_iter().find_map(|account| {
+        let (account, at) = account.split_once(" on ")?;
+        let at = at.split_once("://").map_or(at, |(_, rest)| rest);
+        at.trim_end_matches('/')
+            .eq_ignore_ascii_case(server)
+            .then(|| account.to_owned())
+    });
+    there.unwrap_or_default()
 }
 
 impl PublishForm {
@@ -129,13 +128,79 @@ impl PublishForm {
         if self.typed {
             return;
         }
-        let account = destination(self.to, self.found(self.to)).1;
+        let account = match &self.server {
+            Some(Ok(server)) => account_on(self.to, self.found(self.to), server),
+            _ => String::new(),
+        };
         let value = match account.as_str() {
             "" => self.folder.clone(),
             account => format!("{account}/{}", self.folder),
         };
         self.name
             .update(cx, |input, cx| input.set_value(value, window, cx));
+    }
+
+    /// Reads which server the chosen host creates on, for the dialog to show.
+    fn ask_server(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // Tests must not reach the user's programs.
+        if cfg!(test) {
+            return;
+        }
+        self.server = None;
+        self.asking = true;
+        let to = self.to;
+        // Replacing the task drops the answer about another host.
+        self._asking = Some(cx.spawn_in(window, async move |this, cx| {
+            let server = cx
+                .background_spawn(async move { publish_server(to).map_err(|why| why.to_string()) })
+                .await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.server = Some(server);
+                this.asking = false;
+                if matches!(this.stage, Stage::Editing) {
+                    this.suggest(window, cx);
+                }
+                cx.notify();
+            });
+        }));
+    }
+
+    /// Changes the host. What was picked for the last one, a public repository above all, is
+    /// not carried over.
+    fn choose_host(&mut self, to: PublishHost, window: &mut Window, cx: &mut Context<Self>) {
+        if self.to != to {
+            self.to = to;
+            self.private = true;
+            self.server = None;
+            self.ask_server(window, cx);
+        }
+        self.suggest(window, cx);
+    }
+
+    /// Takes what the hosts said of their sign-ins.
+    fn scanned(
+        &mut self,
+        found: Vec<(PrHost, HostSignIn)>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.found = found;
+        if matches!(self.stage, Stage::Editing) {
+            let ready = |to: &PublishHost| setup_needed(*to, self.found(*to)).is_none();
+            let first = match self.touched || ready(&self.to) {
+                true => None,
+                false => self.offered().into_iter().find(ready),
+            };
+            match first {
+                Some(first) => self.choose_host(first, window, cx),
+                // The sign-ins may have changed which server it is.
+                None => {
+                    self.ask_server(window, cx);
+                    self.suggest(window, cx);
+                }
+            }
+        }
+        cx.notify();
     }
 
     fn scan(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -155,18 +220,7 @@ impl PublishForm {
                         .collect()
                 })
                 .await;
-            let _ = this.update_in(cx, |this, window, cx| {
-                this.found = found;
-                let ready = |to: &PublishHost| setup_needed(*to, this.found(*to)).is_none();
-                if !this.chosen
-                    && !ready(&this.to)
-                    && let Some(first) = this.offered().into_iter().find(ready)
-                {
-                    this.to = first;
-                }
-                this.suggest(window, cx);
-                cx.notify();
-            });
+            let _ = this.update_in(cx, |this, window, cx| this.scanned(found, window, cx));
         }));
     }
 
@@ -186,6 +240,30 @@ impl PublishForm {
             cx.notify();
             return;
         }
+        // A full address names its own server.
+        let server = match &self.server {
+            _ if name.contains("://") => None,
+            _ if self.asking => {
+                self.error = Some("Still finding the server. Try again in a moment.".into());
+                cx.notify();
+                return;
+            }
+            Some(Err(why)) => {
+                self.error = Some(why.clone().into());
+                cx.notify();
+                return;
+            }
+            server => server.clone().and_then(Result::ok),
+        };
+        let running = self
+            .owner
+            .upgrade()
+            .is_some_and(|owner| owner.read(cx).publishing_repositories.contains(&self.dir));
+        if running {
+            self.error = Some("This project is already being published.".into());
+            cx.notify();
+            return;
+        }
         self.stage = Stage::Publishing;
         self.error = None;
         cx.notify();
@@ -196,6 +274,7 @@ impl PublishForm {
             // Where the choice is not shown, what was picked for another host is not sent.
             private: self.private || !self.to.has_visibility(),
             protocol: self.protocol,
+            server,
             remote: if remote.is_empty() {
                 "origin".to_owned()
             } else {
@@ -238,10 +317,9 @@ impl PublishForm {
                 None => self
                     .choice(id, to.label(), self.to == to)
                     .on_click(cx.listener(move |this, _, window, cx| {
-                        this.to = to;
-                        this.chosen = true;
+                        this.touched = true;
                         this.error = None;
-                        this.suggest(window, cx);
+                        this.choose_host(to, window, cx);
                         cx.notify();
                     }))
                     .into_any_element(),
@@ -298,7 +376,9 @@ impl PublishForm {
                         "Publish"
                     })
                     .accessibility_label("Publish")
-                    .disabled(busy || setup_needed(self.to, self.found(self.to)).is_some())
+                    .disabled(
+                        busy || self.asking || setup_needed(self.to, self.found(self.to)).is_some(),
+                    )
                     .on_click(cx.listener(|this, _, window, cx| this.submit(window, cx))),
             )
     }
@@ -350,7 +430,13 @@ impl Render for PublishForm {
         let muted = cx.theme().muted_foreground;
         let title = |text: &'static str| div().text_sm().font_medium().child(text);
         let note = |text: SharedString| div().text_xs().text_color(muted).child(text);
-        let server = destination(self.to, self.found(self.to)).0;
+        let hint: SharedString = match &self.server {
+            Some(Ok(server)) => format!("{server}/{}", self.to.path_hint()).into(),
+            Some(Err(why)) => why.clone().into(),
+            None => format!("{}, on {}.", self.to.path_hint(), self.to.label()).into(),
+        };
+        // A full address says itself where it goes.
+        let hint = (!self.name.read(cx).value().contains("://")).then(|| note(hint));
         let advanced = self.advanced.then(|| {
             v_flex()
                 .gap_2()
@@ -372,6 +458,7 @@ impl Render for PublishForm {
                                 )
                                 .on_click(cx.listener(
                                     |this, _, _, cx| {
+                                        this.touched = true;
                                         this.protocol = PublishProtocol::Ssh;
                                         cx.notify();
                                     },
@@ -385,6 +472,7 @@ impl Render for PublishForm {
                                 )
                                 .on_click(cx.listener(
                                     |this, _, _, cx| {
+                                        this.touched = true;
                                         this.protocol = PublishProtocol::Https;
                                         cx.notify();
                                     },
@@ -408,6 +496,7 @@ impl Render for PublishForm {
                         .child(
                             self.choice("publish-private", "Private", self.private)
                                 .on_click(cx.listener(|this, _, _, cx| {
+                                    this.touched = true;
                                     this.private = true;
                                     cx.notify();
                                 })),
@@ -415,6 +504,7 @@ impl Render for PublishForm {
                         .child(
                             self.choice("publish-public", "Public", !self.private)
                                 .on_click(cx.listener(|this, _, _, cx| {
+                                    this.touched = true;
                                     this.private = false;
                                     cx.notify();
                                 })),
@@ -444,10 +534,7 @@ impl Render for PublishForm {
                             .id("publish-name")
                             .aria_label("Repository"),
                     )
-                    .child(note(match server.as_str() {
-                        "" => format!("{}, on {}.", self.to.path_hint(), self.to.label()).into(),
-                        server => format!("{server}/{}", self.to.path_hint()).into(),
-                    })),
+                    .children(hint),
             )
             .child(
                 v_flex()
@@ -487,6 +574,8 @@ struct Request {
     private: bool,
     protocol: PublishProtocol,
     remote: String,
+    /// The server the dialog showed.
+    server: Option<String>,
 }
 
 impl Workspace {
@@ -496,7 +585,23 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let dir = PathBuf::from(root_path);
+        let form = self.publish_form(Path::new(root_path), window, cx);
+        crate::dialogs::form(window, cx, move |dialog, _, cx| {
+            dialog
+                .title("Publish repository")
+                .width(px(448.))
+                .child(form.clone())
+                .footer(form.update(cx, |view, cx| view.buttons(cx)))
+        });
+    }
+
+    fn publish_form(
+        &mut self,
+        dir: &Path,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Entity<PublishForm> {
+        let dir = dir.to_path_buf();
         let folder = dir
             .file_name()
             .map(|name| name.to_string_lossy().replace(' ', "-"))
@@ -515,7 +620,7 @@ impl Workspace {
             state.set_value("origin", window, cx);
             state
         });
-        let form = cx.new(|cx| {
+        cx.new(|cx| {
             let subscriptions = [&name, &remote]
                 .map(|input| {
                     cx.subscribe_in(
@@ -525,6 +630,7 @@ impl Workspace {
                         {
                             InputEvent::PressEnter { .. } => this.submit(window, cx),
                             InputEvent::Change => {
+                                this.touched = true;
                                 this.typed |= *input == this.name;
                                 this.error = None;
                                 cx.notify();
@@ -544,31 +650,26 @@ impl Workspace {
                 private: true,
                 protocol: PublishProtocol::Ssh,
                 advanced: false,
-                chosen: false,
+                touched: false,
                 typed: false,
+                server: None,
+                asking: false,
                 off,
                 found: Vec::new(),
                 stage: Stage::Editing,
                 error: None,
                 _subscriptions: subscriptions,
                 _scan: None,
+                _asking: None,
             };
             if let Some(first) = form.offered().first() {
                 form.to = *first;
             }
+            form.ask_server(window, cx);
             form.suggest(window, cx);
-            // Filling the field in is not the user's typing.
-            form.typed = false;
             form.scan(window, cx);
             form
-        });
-        crate::dialogs::form(window, cx, move |dialog, _, cx| {
-            dialog
-                .title("Publish repository")
-                .width(px(448.))
-                .child(form.clone())
-                .footer(form.update(cx, |view, cx| view.buttons(cx)))
-        });
+        })
     }
 
     /// Publishes the project of the chat on screen.
@@ -597,6 +698,8 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let dir = request.dir.clone();
+        self.publishing_repositories.insert(dir.clone());
         self.progress(format!("Publishing {}\u{2026}", request.name));
         cx.notify();
         let task = cx.background_spawn(async move {
@@ -606,12 +709,14 @@ impl Workspace {
                 private: request.private,
                 protocol: Some(request.protocol),
                 remote: &request.remote,
+                server: request.server.as_deref(),
             };
             perihelion_git::publish(&request.dir, &publication, "gh")
         });
         cx.spawn_in(window, async move |this, cx| {
             let published = task.await;
             let _ = this.update(cx, |this, cx| {
+                this.publishing_repositories.remove(&dir);
                 match &published {
                     Ok(published) if published.branch.is_some() => {
                         this.succeed("Repository published.")
@@ -630,8 +735,8 @@ impl Workspace {
 #[cfg(test)]
 mod tests {
     use super::super::shortcuts::tests::window_with_chats;
-    use super::{HostSignIn, PublishHost, accounts_of, destination, setup_needed};
-    use gpui_kit::{AppContext as _, TestAppContext, test::TestWindowExt as _};
+    use super::{HostSignIn, PrHost, PublishHost, Stage, account_on, accounts_of, setup_needed};
+    use gpui_kit::{App, AppContext as _, TestAppContext, Window, test::TestWindowExt as _};
 
     #[test]
     fn a_host_is_ready_only_with_an_account_of_its_own() {
@@ -649,17 +754,18 @@ mod tests {
         );
         let unknown = HostSignIn::Unknown("offline".into());
         assert_eq!(setup_needed(PublishHost::Forgejo, Some(&unknown)), None);
+        // The account on the server shown, not the first one signed in.
+        let two = HostSignIn::SignedIn(vec![
+            "ana on gitlab.example".to_owned(),
+            "bo on https://gitlab.com/".to_owned(),
+        ]);
+        let on = |server| account_on(PublishHost::GitLab, Some(&two), server);
+        assert_eq!(on("gitlab.com"), "bo");
+        assert_eq!(on("gitlab.example"), "ana");
+        assert_eq!(on("gitlab.other"), "");
         assert_eq!(
-            destination(PublishHost::GitLab, Some(&one("ana on gitlab.example"))),
-            ("gitlab.example".to_owned(), "ana".to_owned())
-        );
-        assert_eq!(
-            destination(PublishHost::Forgejo, Some(&one("codeberg.org"))),
-            ("codeberg.org".to_owned(), String::new())
-        );
-        assert_eq!(
-            destination(PublishHost::Bitbucket, Some(&cloud)),
-            ("bitbucket.org".to_owned(), String::new())
+            account_on(PublishHost::Bitbucket, Some(&cloud), "bitbucket.org"),
+            ""
         );
     }
 
@@ -687,5 +793,65 @@ mod tests {
             let notice = owner.notice.clone().unwrap_or_default();
             assert!(notice.contains("already has an origin remote"), "{notice}");
         });
+    }
+
+    #[gpui_kit::test]
+    fn a_late_scan_keeps_the_host_of_a_used_form(cx: &mut TestAppContext) {
+        let (owner, window, _, _dirs) = window_with_chats(cx, &["One"]);
+        let repo = tempfile::tempdir().unwrap();
+        cx.update_window(window, |_, window, app| {
+            let form = |window: &mut Window, app: &mut App| {
+                owner.update(app, |owner, cx| owner.publish_form(repo.path(), window, cx))
+            };
+            // GitHub is not set up, GitLab is.
+            let found = vec![
+                (PrHost::GitHub, HostSignIn::Missing),
+                (
+                    PrHost::GitLab,
+                    HostSignIn::SignedIn(vec!["ana on gitlab.com".to_owned()]),
+                ),
+            ];
+            let fresh = form(window, app);
+            fresh.update(app, |form, cx| {
+                form.private = false;
+                form.scanned(found.clone(), window, cx);
+                assert_ne!(form.to, PublishHost::GitHub);
+                assert!(form.private);
+            });
+            for stage in [Stage::Editing, Stage::Publishing] {
+                let used = form(window, app);
+                used.update(app, |form, cx| {
+                    form.to = PublishHost::GitHub;
+                    form.private = false;
+                    form.touched = matches!(stage, Stage::Editing);
+                    form.stage = stage;
+                    form.scanned(found.clone(), window, cx);
+                    assert_eq!(form.to, PublishHost::GitHub);
+                    assert!(!form.private);
+                });
+            }
+        })
+        .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn a_project_is_published_once_at_a_time(cx: &mut TestAppContext) {
+        let (owner, window, _, _dirs) = window_with_chats(cx, &["One"]);
+        let repo = tempfile::tempdir().unwrap();
+        cx.update_window(window, |_, window, app| {
+            let form = owner.update(app, |owner, cx| {
+                owner.publishing_repositories.insert(repo.path().into());
+                owner.publish_form(repo.path(), window, cx)
+            });
+            form.update(app, |form, cx| {
+                form.name
+                    .update(cx, |input, cx| input.set_value("harbor", window, cx));
+                form.submit(window, cx);
+                assert!(matches!(form.stage, Stage::Editing));
+                let error = form.error.clone().unwrap_or_default();
+                assert!(error.contains("already being published"), "{error}");
+            });
+        })
+        .unwrap();
     }
 }

@@ -31,6 +31,11 @@ pub(crate) fn in_child(test: &str, programs: &[(&str, &str)]) -> Option<std::pat
         .env_remove("CAFE_HOST")
         .env_remove("SRC_TOKEN")
         .env_remove("SRC_HOST")
+        .env_remove("GH_HOST")
+        .env_remove("GITLAB_HOST")
+        .env_remove("GITLAB_TOKEN")
+        .env_remove("GITLAB_ACCESS_TOKEN")
+        .env_remove("OAUTH_TOKEN")
         .env("PATH", format!("{}:/usr/bin:/bin", tmp.path().display()))
         .status()
         .unwrap();

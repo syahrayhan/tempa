@@ -516,15 +516,21 @@ fn same_head(held: &Value, head: &str, number: u64) -> Result<()> {
     }
 }
 
+/// The saved server, which a new repository is created on.
+pub(crate) fn publish_server() -> Result<String> {
+    let server = accounts()?.server;
+    if server.is_empty() {
+        return Err(unsupported(
+            "Add the Bitbucket Data Center server's address in Settings \u{2192} Source \
+             control.",
+        ));
+    }
+    Ok(server)
+}
+
 impl Forge for DataCenter {
     fn create_repository(&self, _dir: &Path, name: &str, private: bool) -> Result<NewRepository> {
-        let server = accounts()?.server;
-        if server.is_empty() {
-            return Err(unsupported(
-                "Add the Bitbucket Data Center server's address in Settings \u{2192} Source \
-                 control.",
-            ));
-        }
+        let server = publish_server()?;
         let (project, slug) = name
             .split_once('/')
             .ok_or_else(|| unsupported("Use PROJECT/repository."))?;

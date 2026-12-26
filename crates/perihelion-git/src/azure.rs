@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 
 use crate::forge::{Forge, HostSignIn, NewPull, unsupported};
 use crate::issues::{IssueAction, IssueChoices, IssueDetail, IssueFilter, IssueInfo, IssueState};
-use crate::pr::{PrHost, PullRequestInfo, opt_str, run_cli_input};
+use crate::pr::{PrHost, PullRequestInfo, opt_str, run_cli, run_cli_input};
 use crate::pr_actions::{PrAction, encode};
 use crate::pr_activity::{PrActivity, PrNote, PrReview, PrThread};
 use crate::pr_detail::{
@@ -637,6 +637,45 @@ pub(crate) fn sign_in() -> HostSignIn {
         }
         Ok(Some(_)) => HostSignIn::SignedOut,
         Err(error) => HostSignIn::Unknown(error.to_string()),
+    }
+}
+
+/// The organization of `az devops configure`, which a `project/repository` is created in.
+pub(crate) fn publish_server() -> Result<String> {
+    let args = ["devops", "configure", "--list"].map(str::to_owned);
+    let out = run_cli(&std::env::temp_dir(), "az", &args)?
+        .filter(|out| out.code == Some(0))
+        .ok_or_else(|| unsupported(INSTALL))?;
+    let organization = out
+        .stdout
+        .lines()
+        .filter_map(|line| line.split_once('='))
+        .find(|(key, _)| key.trim() == "organization")
+        .map(|(_, value)| value.trim().trim_end_matches('/'))
+        .filter(|url| organization_url(url));
+    organization.map(str::to_owned).ok_or_else(|| {
+        unsupported(
+            "Give the repository's full address, or set your organization with `az devops \
+             configure --defaults organization=https://dev.azure.com/<organization>`.",
+        )
+    })
+}
+
+/// `https://dev.azure.com/<organization>` or `https://<organization>.visualstudio.com`.
+fn organization_url(url: &str) -> bool {
+    let Some(rest) = url.strip_prefix("https://") else {
+        return false;
+    };
+    let plain = |part: &str| {
+        !part.is_empty()
+            && part
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+    };
+    match rest.split_once('/') {
+        Some(("dev.azure.com", organization)) => plain(organization),
+        None => rest.ends_with(".visualstudio.com") && plain(rest),
+        _ => false,
     }
 }
 

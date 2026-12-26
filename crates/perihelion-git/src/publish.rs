@@ -4,7 +4,9 @@ use std::path::Path;
 
 use crate::forge::{Forge as _, forge, unsupported};
 use crate::git::{Git, LONG_TIMEOUT, NETWORK_TIMEOUT, head_sha};
-use crate::pr::{CliOutput, PrHost, cli_failed, run_cli_on_chosen_host, write_failed};
+use crate::pr::{
+    CliOutput, PrHost, cli_failed, run_cli_on_chosen_host, run_cli_on_host, write_failed,
+};
 use crate::{Error, Result};
 
 /// `git init` in `dir`, on the user's `init.defaultBranch`, else `main`.
@@ -203,6 +205,8 @@ pub struct Publication<'a> {
     /// `None` leaves GitHub's remote as `gh` set it up.
     pub protocol: Option<PublishProtocol>,
     pub remote: &'a str,
+    /// The server [`publish_server`] said and the user saw; `None` when they saw none.
+    pub server: Option<&'a str>,
 }
 
 /// What became of it.
@@ -281,6 +285,130 @@ fn look_first(error: Error, host: PublishHost) -> Error {
     }
 }
 
+/// The server a new repository on `to` is created on: its host, with the path it is served
+/// under. The dialog shows this, and [`publish`] creates there or nowhere. It asks the host's
+/// program, so not on the UI thread.
+///
+/// # Errors
+/// When the host is switched off, or which server it would be can't be told.
+pub fn publish_server(to: PublishHost) -> Result<String> {
+    server_address(to).map(|server| bare(&server).to_owned())
+}
+
+/// `server` without its scheme and last `/`.
+fn bare(server: &str) -> &str {
+    let server = server.split_once("://").map_or(server, |(_, rest)| rest);
+    server.trim_end_matches('/')
+}
+
+/// The one server of [`publish_server`], with its scheme where the host's sign-in has one.
+fn server_address(to: PublishHost) -> Result<String> {
+    if crate::forge::is_off(to.host()) {
+        return Err(switched_off(to));
+    }
+    match to {
+        PublishHost::GitHub => github_server(),
+        PublishHost::GitLab => gitlab_server(),
+        PublishHost::Forgejo => crate::forgejo::publish_server(),
+        PublishHost::Bitbucket => Ok("bitbucket.org".into()),
+        PublishHost::BitbucketDataCenter => crate::bitbucket_dc::publish_server(),
+        PublishHost::AzureDevOps => crate::azure::publish_server(),
+        PublishHost::GitCafe => Ok(crate::gitcafe::DOMAINS[0].into()),
+        PublishHost::TanStackSource => Ok(crate::tanstack::DOMAIN.into()),
+        PublishHost::CursorOrigin => Ok("origin.cursor.com".into()),
+    }
+}
+
+fn switched_off(to: PublishHost) -> Error {
+    Error::InvalidInput(format!(
+        "{} is switched off in Settings \u{2192} Source control.",
+        to.host().name()
+    ))
+}
+
+/// The server the user named in `gh`'s or `glab`'s own variable.
+fn named_by(var: &str) -> Option<String> {
+    let value = std::env::var(var).ok()?;
+    Some(value.trim().to_owned()).filter(|value| !value.is_empty())
+}
+
+/// As `gh` picks it: `GH_HOST`, else the only server signed in to, else github.com.
+fn github_server() -> Result<String> {
+    if let Some(host) = named_by("GH_HOST") {
+        return Ok(host.to_ascii_lowercase());
+    }
+    let logins = crate::gh_logins()?.ok_or_else(|| {
+        Error::InvalidInput(
+            "The GitHub CLI (gh) isn't installed. Install it and run gh auth login.".into(),
+        )
+    })?;
+    let mut hosts: Vec<String> = logins.into_iter().map(|login| login.host).collect();
+    hosts.sort();
+    hosts.dedup();
+    match hosts.as_slice() {
+        [one] => Ok(one.clone()),
+        [] => Err(Error::InvalidInput(
+            "Not signed in. Run gh auth login.".into(),
+        )),
+        _ if hosts.iter().any(|host| host == "github.com") => Ok("github.com".into()),
+        _ => Err(Error::InvalidInput(
+            "Several GitHub servers are signed in. Set GH_HOST to the one to publish to.".into(),
+        )),
+    }
+}
+
+/// `GITLAB_HOST`, else the only server signed in to, else `glab`'s default when that one is
+/// signed in. A token from the environment belongs to the default server only.
+fn gitlab_server() -> Result<String> {
+    if let Some(host) = named_by("GITLAB_HOST") {
+        return Ok(host);
+    }
+    let accounts = match crate::host_sign_in(PrHost::GitLab) {
+        crate::HostSignIn::SignedIn(accounts) => accounts,
+        crate::HostSignIn::Missing => return Err(no_glab()),
+        crate::HostSignIn::SignedOut => {
+            return Err(Error::InvalidInput(
+                "Not signed in. Run glab auth login.".into(),
+            ));
+        }
+        crate::HostSignIn::Unknown(why) => return Err(Error::InvalidInput(why)),
+    };
+    let mut hosts: Vec<&str> = accounts
+        .iter()
+        .filter_map(|account| Some(account.split_once(" on ")?.1))
+        .collect();
+    hosts.sort_unstable();
+    hosts.dedup();
+    let env_token = ["GITLAB_TOKEN", "GITLAB_ACCESS_TOKEN", "OAUTH_TOKEN"]
+        .iter()
+        .any(|var| named_by(var).is_some());
+    if let [one] = hosts.as_slice()
+        && !env_token
+    {
+        return Ok((*one).to_owned());
+    }
+    let args = ["config", "get", "host"].map(str::to_owned);
+    let out = run_cli_on_chosen_host(&std::env::temp_dir(), "glab", &args, NETWORK_TIMEOUT)?
+        .ok_or_else(no_glab)?;
+    let default = match bare(out.stdout.trim()) {
+        "" => "gitlab.com",
+        default => default,
+    };
+    match hosts.iter().find(|host| host.eq_ignore_ascii_case(default)) {
+        Some(host) => Ok((*host).to_owned()),
+        None => Err(Error::InvalidInput(format!(
+            "Perihelion can't tell which GitLab server to use: `glab`'s default, {default}, isn't \
+             signed in. Run glab auth login, or set GITLAB_HOST."
+        ))),
+    }
+}
+
+fn no_glab() -> Error {
+    Error::InvalidInput(
+        "The GitLab CLI (glab) isn't installed. Install it and run glab auth login.".into(),
+    )
+}
+
 /// Creates the GitHub repository `name` from the repository at `dir` with the `gh` program,
 /// adds it as `origin` and pushes the current branch.
 ///
@@ -293,6 +421,7 @@ pub fn publish_repository(dir: &Path, name: &str, private: bool, gh: &str) -> Re
         private,
         protocol: None,
         remote: "origin",
+        server: None,
     };
     publish(dir, &publication, gh).map(drop)
 }
@@ -312,16 +441,14 @@ pub fn publish(dir: &Path, publication: &Publication<'_>, gh: &str) -> Result<Pu
         private,
         protocol,
         remote,
+        server: shown,
     } = *publication;
     to.check(name)?;
     if !valid_part(remote, false) {
         return Err(Error::InvalidInput("That is not a remote's name.".into()));
     }
     if crate::forge::is_off(to.host()) {
-        return Err(Error::InvalidInput(format!(
-            "{} is switched off in Settings \u{2192} Source control.",
-            to.host().name()
-        )));
+        return Err(switched_off(to));
     }
     let url_of = |remote: &str| Git::new(dir, ["remote", "get-url", remote]).run();
     if url_of(remote).is_ok() {
@@ -341,14 +468,45 @@ pub fn publish(dir: &Path, publication: &Publication<'_>, gh: &str) -> Result<Pu
     let head_ref = head.text();
     let commits = head_sha(dir)?.is_some();
 
+    // The server is settled before anything is made, and is the one that was shown. A full
+    // address names its own. With nothing shown on GitHub, `gh` picks as it does for itself.
+    let full =
+        matches!(to, PublishHost::Forgejo | PublishHost::AzureDevOps) && name.contains("://");
+    let server = match (to, shown) {
+        _ if full => None,
+        (PublishHost::GitHub, None) => None,
+        _ => {
+            let server = server_address(to)?;
+            if let Some(shown) = shown
+                && !shown.eq_ignore_ascii_case(bare(&server))
+            {
+                return Err(Error::InvalidInput(format!(
+                    "The server changed from {shown} to {}, so nothing was created. Open \
+                     Publish repository again.",
+                    bare(&server)
+                )));
+            }
+            Some(server)
+        }
+    };
+    // These drivers pick a server of their own unless the address names it.
+    let address = match (to, &server, name.split_once('/')) {
+        (PublishHost::Forgejo, Some(server), _) => format!("{server}/{name}"),
+        (PublishHost::AzureDevOps, Some(server), Some((project, repository))) => {
+            format!("{server}/{project}/_git/{repository}")
+        }
+        _ => name.to_owned(),
+    };
+    let server = server.as_deref();
+
     let mut new = match to {
-        PublishHost::GitHub => create_on_github(dir, name, private, remote, gh),
-        PublishHost::GitLab => create_on_gitlab(name, private),
+        PublishHost::GitHub => create_on_github(dir, name, private, remote, gh, server),
+        PublishHost::GitLab => create_on_gitlab(name, private, server.unwrap_or_default()),
         PublishHost::BitbucketDataCenter => {
             crate::bitbucket_dc::DataCenter.create_repository(dir, name, private)
         }
         _ => match forge(to.host()) {
-            Some(forge) => forge.create_repository(dir, name, private),
+            Some(forge) => forge.create_repository(dir, &address, private),
             None => Err(unsupported("This host cannot create repositories.")),
         },
     }
@@ -419,6 +577,7 @@ fn create_on_github(
     private: bool,
     remote: &str,
     gh: &str,
+    server: Option<&str>,
 ) -> Result<NewRepository> {
     let visibility = if private { "--private" } else { "--public" };
     let args = [
@@ -430,7 +589,15 @@ fn create_on_github(
         &format!("--remote={remote}"),
     ]
     .map(str::to_owned);
-    let out = match run_cli_on_chosen_host(dir, gh, &args, NETWORK_TIMEOUT) {
+    // Whose token goes along is decided by the same server.
+    let _acting = server.map(|server| {
+        crate::gh_auth::acting_on(&crate::RepoId {
+            host: PrHost::GitHub,
+            domain: server.to_owned(),
+            path: name.to_owned(),
+        })
+    });
+    let out = match run_cli_on_host(dir, gh, &args, NETWORK_TIMEOUT, server) {
         Ok(out) => out,
         Err(error @ Error::Io(_)) => return Err(Error::Unsure(error.to_string())),
         Err(error) => return Err(error),
@@ -455,16 +622,19 @@ fn create_on_github(
     })
 }
 
-/// T3 Code's two calls: the group's id, then the project. On `glab`'s default server.
-fn create_on_gitlab(name: &str, private: bool) -> Result<NewRepository> {
+/// T3 Code's two calls: the group's id, then the project, both on `server`.
+fn create_on_gitlab(name: &str, private: bool, server: &str) -> Result<NewRepository> {
     // Outside any checkout: `glab` would take the server of a remote there.
     let dir = std::env::temp_dir();
-    let run = |args: &[String]| match run_cli_on_chosen_host(&dir, "glab", args, NETWORK_TIMEOUT) {
-        Ok(Some(out)) => Ok(out),
-        Ok(None) => Err(Error::InvalidInput(
-            "The GitLab CLI (glab) isn't installed. Install it and run glab auth login.".into(),
-        )),
-        Err(error) => Err(error),
+    // `glab` takes no port in `--hostname`, only in its variable.
+    let by_variable = server.contains(':');
+    let run = |args: &[String]| {
+        let mut args = args.to_vec();
+        if !by_variable {
+            args.splice(1..1, ["--hostname".to_owned(), server.to_owned()]);
+        }
+        let host = by_variable.then_some(server);
+        run_cli_on_host(&dir, "glab", &args, NETWORK_TIMEOUT, host)?.ok_or_else(no_glab)
     };
     let json = |out: &CliOutput| {
         serde_json::from_str::<serde_json::Value>(&out.stdout)
@@ -597,6 +767,7 @@ mod tests {
             private: true,
             protocol: Some(PublishProtocol::Https),
             remote: "origin",
+            server: None,
         }
     }
 
@@ -629,8 +800,9 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn publishing_on_gitlab_asks_for_the_group_and_creates_once() {
-        let glab = r#"echo "$*" >> "$HOME/calls"
-case "$2" in
+        let glab = r#"[ "$1" = auth ] && echo "Logged in to gitlab.example as ana" && exit 0
+echo "$*" >> "$HOME/calls"
+case "$4" in
   namespaces/*) echo '{"id":7}';;
   *) echo '{"web_url":"https://gitlab.example/g/s/harbor","ssh_url_to_repo":"git@gitlab.example:g/s/harbor.git","http_url_to_repo":"https://gitlab.example/g/s/harbor.git"}';;
 esac"#;
@@ -651,9 +823,9 @@ esac"#;
         assert_eq!(
             calls.lines().collect::<Vec<_>>(),
             [
-                "api namespaces/g%2Fs",
-                "api --method POST projects --raw-field path=harbor --raw-field name=harbor \
-                 --raw-field visibility=private --raw-field namespace_id=7"
+                "api --hostname gitlab.example namespaces/g%2Fs",
+                "api --hostname gitlab.example --method POST projects --raw-field path=harbor \
+                 --raw-field name=harbor --raw-field visibility=private --raw-field namespace_id=7"
             ]
         );
         // The remote that is there now is kept, and nothing is asked.
@@ -800,7 +972,8 @@ esac"#;
     #[test]
     fn publishing_on_azure_names_the_project_and_adds_a_remote_without_a_commit() {
         let name = "publish::tests::publishing_on_azure_names_the_project_and_adds_a_remote_without_a_commit";
-        let az = r#"echo "$*" >> "$HOME/calls"
+        let az = r#"[ "$1" = devops ] && printf '[defaults]\norganization = https://dev.azure.com/o/\n' && exit 0
+echo "$*" >> "$HOME/calls"
 echo '{"name":"harbor","webUrl":"https://dev.azure.com/o/My%20Project/_git/harbor","remoteUrl":"https://o@dev.azure.com/o/My%20Project/_git/harbor","sshUrl":"git@ssh.dev.azure.com:v3/o/My%20Project/harbor"}'"#;
         let Some(home) = crate::fake_server::in_child(name, &[("az", az)]) else {
             return;
@@ -817,9 +990,136 @@ echo '{"name":"harbor","webUrl":"https://dev.azure.com/o/My%20Project/_git/harbo
         );
         assert_eq!(
             std::fs::read_to_string(home.join("calls")).unwrap().trim(),
-            "repos create --detect true --name=harbor --project=My Project --only-show-errors \
-             --output json"
+            "repos create --detect true --name=harbor --project=My Project --organization \
+             https://dev.azure.com/o --only-show-errors --output json"
         );
+    }
+
+    /// Nothing is created for a server other than the one the user was shown.
+    #[cfg(unix)]
+    #[test]
+    fn gitlab_creates_on_the_server_it_shows() {
+        let glab = r#"case "$1 $2" in
+  "auth status") printf 'Logged in to gitlab.example as ana\nLogged in to gitlab.com as ana\n'; exit 0;;
+  "config get") cat "$HOME/default"; exit 0;;
+esac
+echo "$*" >> "$HOME/calls"
+case "$4" in
+  namespaces/*) echo '{"id":7}';;
+  *) echo '{"web_url":"https://gitlab.com/g/harbor","http_url_to_repo":"https://gitlab.com/g/harbor.git"}';;
+esac"#;
+        let name = "publish::tests::gitlab_creates_on_the_server_it_shows";
+        let Some(home) = crate::fake_server::in_child(name, &[("glab", glab)]) else {
+            return;
+        };
+        std::fs::write(home.join("default"), "gitlab.com\n").unwrap();
+        assert_eq!(publish_server(PublishHost::GitLab).unwrap(), "gitlab.com");
+        let work = home.join("work");
+        std::fs::create_dir(&work).unwrap();
+        git(&work, &["init", "-q", "-b", "main"]);
+        let shown = |server| Publication {
+            server: Some(server),
+            ..to(PublishHost::GitLab, "g/harbor")
+        };
+        let other = publish(&work, &shown("gitlab.example"), "gh").unwrap_err();
+        assert!(other.to_string().contains("nothing was created"), "{other}");
+        assert!(!home.join("calls").exists());
+        publish(&work, &shown("gitlab.com"), "gh").unwrap();
+        let calls = std::fs::read_to_string(home.join("calls")).unwrap();
+        assert_eq!(calls.lines().count(), 2);
+        for call in calls.lines() {
+            assert!(call.starts_with("api --hostname gitlab.com "), "{call}");
+        }
+        // A default that isn't signed in can't be confirmed.
+        std::fs::write(home.join("default"), "gitlab.other\n").unwrap();
+        assert!(publish_server(PublishHost::GitLab).is_err());
+    }
+
+    /// `gt`'s account comes first in the list of sign-ins, `fj`'s server is what creates.
+    #[cfg(unix)]
+    #[test]
+    fn forgejo_creates_on_the_server_it_shows() {
+        let gt = r#"case "$1 $2" in
+  "auth status") echo '[{"host":"https://alpha.example","user":"0na","active":true}]';;
+  "config get") echo "https://alpha.example";;
+  *) echo "$*" >> "$HOME/gt-calls";;
+esac"#;
+        let name = "publish::tests::forgejo_creates_on_the_server_it_shows";
+        let Some(home) = crate::fake_server::in_child(name, &[("fj", "true"), ("gt", gt)]) else {
+            return;
+        };
+        let (at, got) = crate::fake_server::serve(|line| {
+            let body = if line.starts_with("GET /api/v1/user") {
+                r#"{"login":"ana"}"#
+            } else {
+                r#"{"html_url":"https://forge.example/team/harbor",
+                    "clone_url":"https://forge.example/team/harbor.git"}"#
+            };
+            (200, String::new(), body.to_owned())
+        });
+        for data in [
+            "Library/Application Support/forgejo-cli.forgejo-cli",
+            ".local/share/forgejo-cli",
+        ] {
+            let dir = home.join(data);
+            std::fs::create_dir_all(&dir).unwrap();
+            let keys =
+                format!(r#"{{"hosts":{{"{at}":{{"type":"Application","token":"sekret"}}}}}}"#);
+            std::fs::write(dir.join("keys.json"), keys).unwrap();
+        }
+        crate::set_source_hosts(Some(crate::SourceHosts::default()));
+        let crate::HostSignIn::SignedIn(accounts) = crate::host_sign_in(PrHost::Forgejo) else {
+            panic!("not signed in");
+        };
+        assert_eq!(accounts[0], "0na on alpha.example");
+        assert_eq!(publish_server(PublishHost::Forgejo).unwrap(), at);
+        let (work, _bare) = checkout(&home, "https://forge.example/team/harbor.git");
+        // A remote over plain HTTP, so the fake server is reached that way.
+        git(
+            &work,
+            &[
+                "remote",
+                "add",
+                "upstream",
+                &format!("http://{at}/team/o.git"),
+            ],
+        );
+        let shown = |server| Publication {
+            server: Some(server),
+            ..to(PublishHost::Forgejo, "team/harbor")
+        };
+        assert!(publish(&work, &shown("alpha.example"), "gh").is_err());
+        assert!(got.lock().unwrap().is_empty());
+        publish(&work, &shown(&at), "gh").unwrap();
+        assert_eq!(got.lock().unwrap()[1].line, "POST /api/v1/orgs/team/repos");
+        assert!(!home.join("gt-calls").exists());
+    }
+
+    /// With only an Enterprise sign-in, `gh` creates there and not on github.com.
+    #[cfg(unix)]
+    #[test]
+    fn github_creates_on_the_server_it_shows() {
+        let gh = r#"[ "$1" = auth ] && echo '{"hosts":{"ghe.example":[{"state":"success","active":true,"host":"ghe.example","login":"ana"}]}}' && exit 0
+echo "$GH_HOST" > "$HOME/host"
+git remote add origin "$HOME/bare.git""#;
+        let name = "publish::tests::github_creates_on_the_server_it_shows";
+        let Some(home) = crate::fake_server::in_child(name, &[("gh", gh)]) else {
+            return;
+        };
+        let shown = publish_server(PublishHost::GitHub).unwrap();
+        assert_eq!(shown, "ghe.example");
+        let work = home.join("work");
+        std::fs::create_dir(&work).unwrap();
+        git(&work, &["init", "-q", "-b", "main"]);
+        git(&home, &["init", "-q", "--bare", "bare.git"]);
+        let publication = Publication {
+            server: Some(&shown),
+            protocol: None,
+            ..to(PublishHost::GitHub, "harbor")
+        };
+        publish(&work, &publication, "gh").unwrap();
+        let host = std::fs::read_to_string(home.join("host")).unwrap();
+        assert_eq!(host.trim(), "ghe.example");
     }
 
     #[cfg(unix)]

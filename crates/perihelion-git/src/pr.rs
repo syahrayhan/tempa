@@ -341,6 +341,26 @@ pub(crate) fn run_cli_on_chosen_host(
     cli_output(run_keeping_tail(&mut cmd, timeout, CLI_OUTPUT_LIMIT), true)
 }
 
+/// [`run_cli_on_chosen_host`] on `host`, when the caller has settled which server it is.
+pub(crate) fn run_cli_on_host(
+    dir: &Path,
+    program: &str,
+    args: &[String],
+    timeout: Duration,
+    host: Option<&str>,
+) -> Result<Option<CliOutput>> {
+    let Some(host) = host else {
+        return run_cli_on_chosen_host(dir, program, args, timeout);
+    };
+    let mut cmd = cli_command(dir, program, args)?;
+    let var = match program {
+        "glab" => "GITLAB_HOST",
+        _ => "GH_HOST",
+    };
+    cmd.env(var, host);
+    cli_output(run_keeping_tail(&mut cmd, timeout, CLI_OUTPUT_LIMIT), true)
+}
+
 /// Variables that would send `gh` or `glab` to another repository or host than the one asked.
 const REDIRECTS: [&str; 10] = [
     "GH_REPO",

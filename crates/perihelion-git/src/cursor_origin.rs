@@ -470,16 +470,21 @@ impl Forge for CursorOrigin {
             let asked = api
                 .send("PATCH", &path, Some(&body))
                 .and_then(|reply| api.value(&reply));
-            match asked {
-                Ok(made) => break made,
-                Err(_) if tries < 3 => std::thread::sleep(RETRY),
-                Err(error) => {
-                    return Err(Error::Unsure(format!(
-                        "Created {owner}/{repo}, but could not make it private, so your Cursor \
-                         team can still see it. Set it to private on cursor.com. {error}"
-                    )));
+            let why = match asked {
+                Ok(made) if made["visibility"] == "private" => break made,
+                Ok(_) => String::new(),
+                Err(_) if tries < 3 => {
+                    std::thread::sleep(RETRY);
+                    continue;
                 }
-            }
+                Err(error) => format!(" {error}"),
+            };
+            // Nothing is pushed to a repository that was not said to be private.
+            return Err(Error::Unsure(format!(
+                "Created {owner}/{repo}, but Cursor Origin did not say it is private, so it may \
+                 be public or open to your whole team. Nothing was pushed. Set it to private on \
+                 cursor.com.{why}"
+            )));
         };
         // HTTPS only: `origin auth login` sets up git's credential helper for it.
         let clone = Some(opt_str(&made, "cloneUrl"))

@@ -149,7 +149,7 @@ pub use pr_stack::{
 };
 pub use publish::{
     Publication, PublishHost, PublishProtocol, Published, init_repository, publish,
-    publish_repository, scaffold_repository,
+    publish_repository, publish_server, scaffold_repository,
 };
 pub use push_hooks::{asks_to_push, pre_push_hook};
 pub use reactions::{

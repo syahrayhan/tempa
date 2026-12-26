@@ -1114,35 +1114,61 @@ fn made(v: &Value) -> NewRepository {
     }
 }
 
-/// The repository `name` stands for: a full address names its server, `owner/name` goes to
-/// the only server signed in to, `fj`'s first, else `gt`'s default.
-fn target(logins: &[Login], fj: bool, default: &str, name: &str) -> Result<RepoId> {
+/// The sign-in a repository named without its server goes to: the only server signed in to,
+/// `fj`'s first, else `gt`'s default.
+fn only_login<'a>(logins: &'a [Login], fj: bool, default: &str) -> Result<&'a Login> {
     let server = |url: &str| url.trim_end_matches('/').to_ascii_lowercase();
+    let by = |cli: Cli| -> Vec<&Login> { logins.iter().filter(|l| l.cli == cli).collect() };
+    let mut found = if fj { by(Cli::Fj) } else { Vec::new() };
+    if found.is_empty() {
+        found = by(Cli::Gt);
+        if found.iter().any(|l| server(&l.url) == server(default)) {
+            found.retain(|l| server(&l.url) == server(default));
+        }
+    }
+    let mut servers: Vec<String> = found.iter().map(|l| server(&l.url)).collect();
+    servers.sort();
+    servers.dedup();
+    if servers.len() != 1 {
+        return Err(unsupported(if servers.is_empty() {
+            "Sign in with `fj --host <server> auth add-token` or `gt auth login`."
+        } else {
+            "Several servers are signed in. Name the server, such as \
+             https://your-server/owner/repo, or choose one with `gt config set \
+             default_host <server-url>`."
+        }));
+    }
+    Ok(found[0])
+}
+
+/// The sign-ins, whether `fj`'s are usable, and `gt`'s default server.
+fn creation_logins(dir: &Path) -> (Vec<Login>, bool, String) {
+    let logins = logins();
+    let fj = logins.iter().any(|login| login.cli == Cli::Fj) && installed("fj");
+    let args = ["config", "get", "default_host"].map(str::to_owned);
+    let default = run_cli(dir, "gt", &args)
+        .ok()
+        .flatten()
+        .filter(|out| out.code == Some(0))
+        .map(|out| out.stdout)
+        .unwrap_or_default();
+    (logins, fj, default)
+}
+
+/// The address of the server a new `owner/name` is created on.
+pub(crate) fn publish_server() -> Result<String> {
+    let (logins, fj, default) = creation_logins(&std::env::temp_dir());
+    Ok(only_login(&logins, fj, &default)?.url.clone())
+}
+
+/// The repository `name` stands for: a full address names its server, `owner/name` goes to
+/// [`only_login`]'s.
+fn target(logins: &[Login], fj: bool, default: &str, name: &str) -> Result<RepoId> {
     let (domain, path) = if name.contains("://") {
         let (domain, path) = address(name);
         (domain.to_owned(), path.trim_end_matches(".git").to_owned())
     } else {
-        let by = |cli: Cli| -> Vec<&Login> { logins.iter().filter(|l| l.cli == cli).collect() };
-        let mut found = if fj { by(Cli::Fj) } else { Vec::new() };
-        if found.is_empty() {
-            found = by(Cli::Gt);
-            if found.iter().any(|l| server(&l.url) == server(default)) {
-                found.retain(|l| server(&l.url) == server(default));
-            }
-        }
-        let mut servers: Vec<String> = found.iter().map(|l| server(&l.url)).collect();
-        servers.sort();
-        servers.dedup();
-        if servers.len() != 1 {
-            return Err(unsupported(if servers.is_empty() {
-                "Sign in with `fj --host <server> auth add-token` or `gt auth login`."
-            } else {
-                "Several servers are signed in. Name the server, such as \
-                 https://your-server/owner/repo, or choose one with `gt config set \
-                 default_host <server-url>`."
-            }));
-        }
-        let (domain, mount) = address(&found[0].url);
+        let (domain, mount) = address(&only_login(logins, fj, default)?.url);
         let path = match mount {
             "" => name.to_owned(),
             mount => format!("{mount}/{name}"),
@@ -1158,19 +1184,7 @@ fn target(logins: &[Login], fj: bool, default: &str, name: &str) -> Result<RepoI
 
 impl Forge for Forgejo {
     fn create_repository(&self, dir: &Path, name: &str, private: bool) -> Result<NewRepository> {
-        let logins = logins();
-        let fj = logins.iter().any(|login| login.cli == Cli::Fj) && installed("fj");
-        let default = if name.contains("://") {
-            String::new()
-        } else {
-            let args = ["config", "get", "default_host"].map(str::to_owned);
-            run_cli(&std::env::temp_dir(), "gt", &args)
-                .ok()
-                .flatten()
-                .filter(|out| out.code == Some(0))
-                .map(|out| out.stdout)
-                .unwrap_or_default()
-        };
+        let (logins, fj, default) = creation_logins(&std::env::temp_dir());
         let repo = target(&logins, fj, &default, name)?;
         let server = open(dir, &repo)?;
         let (owner, name) = server
