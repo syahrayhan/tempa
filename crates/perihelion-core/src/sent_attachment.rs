@@ -61,6 +61,18 @@ pub struct SentAttachments {
 }
 
 impl SentAttachments {
+    /// Drops the text and icons of captured windows from an item's detail.
+    pub fn forget_sources(detail: &mut serde_json::Value) {
+        let entries = detail
+            .get_mut(SENT_ATTACHMENTS_DETAIL_KEY)
+            .and_then(|sent| sent.get_mut("entries"))
+            .and_then(|entries| entries.as_array_mut());
+        for entry in entries.into_iter().flatten() {
+            let captured = entry.get_mut("captured").and_then(|c| c.as_object_mut());
+            captured.map(|captured| captured.remove("source"));
+        }
+    }
+
     /// Copied/forked history is visible text only. Neither a copied item nor
     /// an assistant/tool message has authority to open the original files.
     pub fn from_item(item: &Item, thread: &ThreadId) -> Option<Self> {

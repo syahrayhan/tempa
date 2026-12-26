@@ -8,7 +8,7 @@ use base64::{Engine as _, engine::general_purpose::STANDARD};
 use gpui_kit::{Image, ImageFormat};
 
 const PREFIX: &str = "data:image/png;base64,";
-const EDGE: u32 = 64;
+pub(super) const EDGE: u32 = 64;
 const MAX_CHARS: usize = 100_000;
 
 /// `picture` made into the data URL a source keeps.
@@ -21,13 +21,16 @@ pub(crate) fn data_url(picture: &[u8]) -> Option<String> {
 }
 
 /// The icon to draw. A saved source is not trusted: only a PNG data URL within
-/// the limit is one.
+/// the limits is one, and few bytes can say to be a huge picture.
 pub(crate) fn image(url: &str) -> Option<Arc<Image>> {
     if url.len() > MAX_CHARS {
         return None;
     }
     let png = STANDARD.decode(url.strip_prefix(PREFIX)?).ok()?;
-    png.starts_with(b"\x89PNG")
+    // Its first chunk is always the header, with the width and the height.
+    let side = |at: usize| Some(u32::from_be_bytes(png.get(at..at + 4)?.try_into().ok()?));
+    let small = side(16)? <= EDGE && side(20)? <= EDGE;
+    (small && png.starts_with(b"\x89PNG") && png.get(12..16) == Some(b"IHDR"))
         .then(|| Arc::new(Image::from_bytes(ImageFormat::Png, png)))
 }
 
@@ -50,5 +53,11 @@ mod tests {
         assert!(image("https://example.com/icon.png").is_none());
         assert!(image("data:image/png;base64,PHN2Zz4=").is_none());
         assert!(image(&format!("{url}{}", "A".repeat(MAX_CHARS))).is_none());
+        let mut wide = Cursor::new(Vec::new());
+        image::DynamicImage::new_luma8(EDGE + 1, 1)
+            .write_to(&mut wide, image::ImageFormat::Png)
+            .unwrap();
+        let wide = format!("{PREFIX}{}", STANDARD.encode(wide.into_inner()));
+        assert!(super::image(&wide).is_none());
     }
 }

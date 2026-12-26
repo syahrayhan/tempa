@@ -18,6 +18,7 @@ use gpui_kit::{
 use perihelion_core::{
     SENT_ATTACHMENTS_LIMIT, SentAttachment, SentAttachmentLocator, SentAttachments,
 };
+use perihelion_engine::snapshots::SnapShotSource;
 use std::cell::{Cell, RefCell};
 use std::path::Path;
 use std::sync::Arc;
@@ -135,12 +136,20 @@ fn captured_label(app: &str, title: &str) -> String {
 
 const THUMB_LIMIT: usize = 12;
 
+/// A capture, and its app's icon when it has one.
+type CardIcon = (Arc<SnapShotSource>, Option<Arc<gpui_kit::Image>>);
+
 #[derive(Default)]
 pub(super) struct DraftAttachmentPreviews {
     scope: Option<(ThreadId, Vec<String>)>,
     thumbnails: HashMap<String, PreviewResult<Picture>>,
     thumbnail_load: Option<Task<()>>,
     viewer: Option<ActiveViewer>,
+    /// The sources of the chat's sent captures, each read once: a card is drawn
+    /// in every frame.
+    sent: RefCell<HashMap<(ItemId, usize), Arc<SnapShotSource>>>,
+    /// The icons of the captures on screen.
+    pub(super) icons: RefCell<Vec<CardIcon>>,
     pub(super) copied: Option<Copied>,
     pub(super) copied_mark: Rc<RefCell<Option<SharedString>>>,
 }
@@ -286,6 +295,10 @@ impl Workspace {
             .as_ref()
             .zip(scope.as_ref())
             .is_some_and(|(old, new)| old.0 == new.0);
+        if !same_thread {
+            previews.sent.borrow_mut().clear();
+            previews.icons.borrow_mut().clear();
+        }
         previews.thumbnail_load = None;
         previews.thumbnails.retain(|file, result| {
             let keep = same_thread
@@ -475,7 +488,12 @@ impl Workspace {
                 captured_label(&from.app_name, &from.window_title)
             });
             let tag = SharedString::from(format!("sent-attachment-{}-{ix}", item.id));
-            if let Some(source) = entry.captured.as_ref().map(sent_source) {
+            if let Some(from) = &entry.captured {
+                let mut read = self.attachment_previews.sent.borrow_mut();
+                let source = (read.entry((item.id.clone(), ix)))
+                    .or_insert_with(|| Arc::new(sent_source(from)))
+                    .clone();
+                drop(read);
                 let key = format!("{}-{ix}", item.id);
                 let picture = match &entry.locator {
                     Some(locator) => {
@@ -507,7 +525,7 @@ impl Workspace {
                 };
                 let at = (entry.locator.clone())
                     .map(|locator| PictureAt::Sent(locator, open.workdir.clone()));
-                let shown = self.snapshot_shown(Arc::new(source), at, cx);
+                let shown = self.snapshot_shown(source, at, cx);
                 return snapshot_card(&key, picture, &shown, cx).into_any_element();
             }
             let Some(locator) = entry.locator else {

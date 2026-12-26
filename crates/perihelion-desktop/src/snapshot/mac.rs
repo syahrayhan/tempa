@@ -8,11 +8,14 @@ use std::sync::{Mutex, OnceLock, PoisonError};
 
 use async_channel::Sender;
 
-use objc2::rc::Retained;
+use objc2::rc::{Retained, autoreleasepool};
 use objc2::runtime::AnyObject;
-use objc2::{Message, class, msg_send};
-use objc2_app_kit::{NSRunningApplication, NSWorkspace};
-use objc2_foundation::{NSArray, NSDictionary, NSNumber, NSString};
+use objc2::{AllocAnyThread as _, Message, class, msg_send};
+use objc2_app_kit::{
+    NSBitmapImageFileType, NSBitmapImageRep, NSDeviceRGBColorSpace, NSGraphicsContext, NSImage,
+    NSRunningApplication, NSWorkspace,
+};
+use objc2_foundation::{NSArray, NSDictionary, NSNumber, NSPoint, NSRect, NSSize, NSString};
 use perihelion_engine::snapshots::{
     Accessibility, Bounds, CaptureError, Chord, Element, ElementState, FrontApp, READ_TIMEOUT,
     SCREENCAPTURE, WALK_TIME, Window, find_window, most_of, read, read_apart, screenshot,
@@ -385,6 +388,44 @@ fn windows(pid: i32) -> Vec<Window> {
         .collect()
 }
 
+/// `image` drawn `edge` pixels wide and high, as a PNG. Its own TIFF would be all
+/// of its sizes, 70 MB and more, in samples that `image` can't read.
+fn small_png(image: &NSImage, edge: u32) -> Option<Vec<u8>> {
+    autoreleasepool(|_| {
+        // SAFETY: no planes are given, so the object makes and owns its memory.
+        let bitmap = unsafe {
+            NSBitmapImageRep::initWithBitmapDataPlanes_pixelsWide_pixelsHigh_bitsPerSample_samplesPerPixel_hasAlpha_isPlanar_colorSpaceName_bytesPerRow_bitsPerPixel(
+                NSBitmapImageRep::alloc(),
+                std::ptr::null_mut(),
+                edge as isize,
+                edge as isize,
+                8,
+                4,
+                true,
+                false,
+                NSDeviceRGBColorSpace,
+                0,
+                0,
+            )
+        }?;
+        let context = NSGraphicsContext::graphicsContextWithBitmapImageRep(&bitmap)?;
+        // The current context belongs to this thread alone.
+        NSGraphicsContext::saveGraphicsState_class();
+        NSGraphicsContext::setCurrentContext(Some(&context));
+        let side = f64::from(edge);
+        image.drawInRect(NSRect::new(NSPoint::new(0., 0.), NSSize::new(side, side)));
+        NSGraphicsContext::restoreGraphicsState_class();
+        // SAFETY: no properties are given.
+        let png = unsafe {
+            bitmap.representationUsingType_properties(
+                NSBitmapImageFileType::PNG,
+                &NSDictionary::new(),
+            )
+        }?;
+        Some(png.to_vec())
+    })
+}
+
 pub(super) struct Mac;
 
 impl System for Mac {
@@ -412,7 +453,7 @@ impl System for Mac {
         let app: Option<Retained<NSRunningApplication>> = unsafe {
             msg_send![class!(NSRunningApplication), runningApplicationWithProcessIdentifier: pid]
         };
-        Some(app?.icon()?.TIFFRepresentation()?.to_vec())
+        small_png(&*app?.icon()?, super::icon::EDGE)
     }
 
     fn scale_factor(&self, bounds: &Bounds) -> f64 {
@@ -547,5 +588,23 @@ impl System for Mac {
                 unsafe { AXIsProcessTrustedWithOptions(options.cast()) };
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Reading an icon needs no permission and shows nothing.
+    #[test]
+    fn a_real_icon_is_made_into_the_url_a_card_draws() {
+        let icon = NSWorkspace::sharedWorkspace().iconForFile(&NSString::from_str("/"));
+        let png = small_png(&icon, super::super::icon::EDGE).expect("a PNG");
+        let picture = image::load_from_memory(&png).unwrap().to_rgba8();
+        let edge = super::super::icon::EDGE;
+        assert_eq!(picture.dimensions(), (edge, edge));
+        assert!(picture.pixels().any(|pixel| pixel[3] == 255), "it is empty");
+        let url = super::super::icon::data_url(&png).unwrap();
+        assert!(super::super::icon::image(&url).is_some());
     }
 }

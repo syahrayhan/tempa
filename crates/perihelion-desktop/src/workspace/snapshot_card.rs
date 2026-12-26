@@ -55,6 +55,8 @@ pub(super) struct Copied {
 #[derive(Clone)]
 pub(super) struct Shown {
     pub(super) source: Arc<SnapShotSource>,
+    /// The app's icon, read from the source once.
+    icon: Option<Arc<Image>>,
     /// None when there is no file to copy.
     pub(super) picture: Option<PictureAt>,
     pub(super) workspace: WeakEntity<Workspace>,
@@ -203,8 +205,19 @@ impl Workspace {
         picture: Option<PictureAt>,
         cx: &mut Context<Self>,
     ) -> Shown {
+        let mut icons = self.attachment_previews.icons.borrow_mut();
+        let known = icons.iter().find(|(of, _)| Arc::ptr_eq(of, &source));
+        let icon = match known {
+            Some((_, icon)) => icon.clone(),
+            None => {
+                let icon = (source.app_icon.as_deref()).and_then(crate::snapshot::icon::image);
+                icons.push((source.clone(), icon.clone()));
+                icon
+            }
+        };
         Shown {
             source,
+            icon,
             picture,
             workspace: cx.weak_entity(),
             copied: self.attachment_previews.copied_mark.clone(),
@@ -306,11 +319,7 @@ pub(super) fn snapshot_card(key: &str, picture: AnyElement, shown: &Shown, cx: &
         title
     };
     let white = gpui_kit::white();
-    let icon = source
-        .app_icon
-        .as_deref()
-        .and_then(crate::snapshot::icon::image);
-    let icon = match icon {
+    let icon = match shown.icon.clone() {
         Some(icon) => div()
             .id(SharedString::from(format!("snapshot-icon-{key}")))
             .test_support()
