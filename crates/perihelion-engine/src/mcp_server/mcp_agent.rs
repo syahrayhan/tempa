@@ -340,6 +340,25 @@ fn all() -> Vec<Value> {
             &["remoteUrl", "destinationPath"],
         ),
         tool(
+            "theme_read",
+            true,
+            "Read Perihelion's own themes, sidebar row layout, and the guide to change them. Call before `theme_set`.",
+            json!({"themeId": text("Also return this theme's file.")}),
+            &[],
+        ),
+        tool(
+            "theme_set",
+            false,
+            "Restyle Perihelion itself, only when the user asks. With `theme`, publish it as `themeId` (same id updates it) and switch to it. Without `theme`, switch to a built-in or published `themeId`. `appearance` sets light, dark, or system mode. `sidebarRowLayout` arranges chat rows in the sidebar; see `theme_read`'s guide. Live full-access caller chat only.",
+            json!({
+                "themeId": id(),
+                "theme": {"type": "object"},
+                "appearance": {"type": "string", "enum": ["light", "dark", "system"]},
+                "sidebarRowLayout": {"type": "object", "additionalProperties": {"type": "array", "items": id()}},
+            }),
+            &[],
+        ),
+        tool(
             "worktree_status",
             true,
             "Report this chat's worktree: attached or not, path, branch, project root, and the `startFromOrigin` default. Check before `worktree_handoff`.",

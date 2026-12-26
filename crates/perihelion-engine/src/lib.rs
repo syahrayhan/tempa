@@ -167,6 +167,7 @@ pub use open_vsx::{ThemeExtension, ThemeRegistry, ThemeSort};
 mod theme_color;
 mod theme_file;
 mod theme_palettes;
+mod theme_tools;
 mod theme_vscode;
 mod threads;
 mod tool_approvals;
@@ -395,6 +396,7 @@ pub use review_feedback::{FeedbackBatch, review_prompt};
 pub use rewind::Rewind;
 pub use row_layout::{
     RowForm, RowItem, RowLayout, RowLine, RowPlace, RowToken, ShownLines, StoredRowLayout,
+    row_layout_problem,
 };
 pub use runs::{ListedRun, RUNS_LISTED};
 pub use schedule::{
@@ -453,6 +455,7 @@ pub use theme_palettes::{
     EMBER_DARK, EMBER_LIGHT, GROVE_DARK, GROVE_LIGHT, IRIS_DARK, IRIS_LIGHT, OCEAN_DARK,
     OCEAN_LIGHT, ORCHID_DARK, ORCHID_LIGHT, STANDARD_DARK, STANDARD_LIGHT, THEME_COLOR_ROLES,
 };
+pub use theme_tools::theme_guide;
 pub use threads::{Isolation, ThreadReadChunk, ThreadView};
 pub use tool_approvals::{ApprovedTracker, McpRequest, ToolApproval};
 pub use tool_calls::{ToolCallVisibility, hidden_items};

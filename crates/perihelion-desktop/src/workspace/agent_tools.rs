@@ -63,6 +63,9 @@ impl Workspace {
         let mut reply = answer.reply;
         for effect in answer.effects {
             match effect {
+                AgentEffect::Theme { tool, args } => {
+                    reply = self.agent_theme(&tool, &args, window, cx)?;
+                }
                 AgentEffect::RemoveProject(project) => {
                     self.remove_project(project.clone(), window, cx);
                     if self
