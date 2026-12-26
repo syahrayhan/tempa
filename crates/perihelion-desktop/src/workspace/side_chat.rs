@@ -634,7 +634,10 @@ impl Workspace {
                 chat.note(message);
             }
             AgentEvent::AuthRequired { .. } => {
+                let mut gone = Vec::new();
                 if chat.supported.is_some() {
+                    // Nothing can answer a card once the agent is gone.
+                    gone = std::mem::take(&mut chat.cards);
                     chat.pending = None;
                     chat.connection = None;
                     chat.native = None;
@@ -646,6 +649,10 @@ impl Workspace {
                     "{} needs you to sign in. Send a message in the chat first.",
                     chat.agent_label
                 ));
+                chat.profile_use = None;
+                chat.scroll.scroll_to_bottom();
+                self.keep_drafts(thread_id, &gone, cx);
+                return cx.notify();
             }
             AgentEvent::Exited { .. } => {
                 chat.cards.clear();
@@ -1084,6 +1091,37 @@ mod tests {
             });
         });
         ran.unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn a_side_agent_that_asks_to_sign_in_takes_its_card_along(cx: &mut gpui_kit::TestAppContext) {
+        let (view, window, ids, dirs) =
+            crate::workspace::shortcuts::tests::window_with_chats(cx, &["One"]);
+        cx.update_window(window, |_, _, app| {
+            view.update(app, |ws, cx| {
+                let mut chat = listening(dirs[0].path());
+                chat.supported = Some(ws.agents[0].clone());
+                let generation = chat.generation;
+                ws.side_chats.insert(ids[0].clone(), chat);
+                let link = perihelion_acp::Elicitation::Link(perihelion_acp::Link {
+                    id: "v1".into(),
+                    url: "https://example.com/".into(),
+                    host: "example.com".into(),
+                });
+                let question = AgentEvent::Question {
+                    request_id: "ask-1".into(),
+                    session_id: Some("s".into()),
+                    message: "Sign in".into(),
+                    elicitation: Box::new(link),
+                };
+                ws.on_side_event(&ids[0], generation, question, cx);
+                assert_eq!(ws.side_cards(&ids[0]).len(), 1);
+                let auth = AgentEvent::AuthRequired { methods: Vec::new() };
+                ws.on_side_event(&ids[0], generation, auth, cx);
+                assert!(ws.side_cards(&ids[0]).is_empty());
+            });
+        })
+        .unwrap();
     }
 
     #[gpui_kit::test]
