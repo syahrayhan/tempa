@@ -156,6 +156,7 @@ pub fn init_with_settings(settings: &AppSettings, cx: &mut App) {
     render::permission_menu::init(cx);
     clone_jobs::init(cx);
     usage_page::init(cx);
+    toasts::init(cx);
     crate::review_view::init(cx);
     app_menu::init(cx);
     #[cfg(target_os = "macos")]
@@ -446,7 +447,6 @@ struct WorkspaceMotion {
     split: motion::Surface<()>,
     palette: motion::Surface<()>,
     model_picker: motion::Surface<()>,
-    notice: motion::Surface<SharedString>,
     permission: motion::Surface<(ThreadId, String)>,
 }
 
@@ -647,7 +647,9 @@ pub struct Workspace {
     archiving_merged: HashSet<ThreadId>,
     /// A chat is being created.
     creating: bool,
+    /// What the last action said. Heard by [`Self::toasts`] each frame.
     notice: Option<SharedString>,
+    toasts: toasts::Toasts,
     link_menu: Option<file_links::LinkMenu>,
     file_dialog: Option<file_dialog::FileDialog>,
     /// Cites of this run, so a pasted marker brings its chip.
@@ -924,6 +926,7 @@ mod thread_menu;
 mod thread_repos;
 pub(crate) mod thread_row;
 mod threads;
+mod toasts;
 mod transcript;
 mod turn;
 mod undo;
@@ -1335,10 +1338,8 @@ impl Workspace {
             _auto_fetch: gpui_kit::Task::ready(()),
             archiving_merged: HashSet::new(),
             creating: false,
-            #[cfg(target_os = "macos")]
-            notice: browser_recording::left_notice(cx).or(startup_notice),
-            #[cfg(not(target_os = "macos"))]
             notice: startup_notice,
+            toasts: toasts::Toasts::new(cx),
             link_menu: None,
             file_dialog: None,
             cites_made: Vec::new(),
@@ -1424,6 +1425,10 @@ impl Workspace {
             undo: Default::default(),
             _subscriptions: subscriptions,
         };
+        #[cfg(target_os = "macos")]
+        if let Some(written) = browser_recording::left_recording(cx) {
+            this.say_recording(&written);
+        }
         this.reload_projects();
         this.load_saved_drafts();
         if home {
@@ -1464,10 +1469,6 @@ impl Workspace {
         })
         .detach();
         this
-    }
-
-    fn fail(&mut self, context: &str, error: impl std::fmt::Display) {
-        self.notice = Some(format!("{context}: {error}").into());
     }
 
     fn latest_thread_id(&self) -> Option<ThreadId> {

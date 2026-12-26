@@ -720,7 +720,7 @@ impl Workspace {
         self.draw_next_visual(window, cx);
     }
 
-    fn open_full_visual(
+    pub(super) fn open_full_visual(
         &mut self,
         chat: ThreadId,
         item: ItemId,
@@ -794,6 +794,22 @@ impl Workspace {
             || window.focused(cx).is_some() && !full.focus.contains_focused(window, cx);
         if elsewhere {
             self.take_full_visual(cx);
+        }
+    }
+
+    /// Takes the full-screen page out of the way, or puts it back.
+    pub(super) fn show_full_visual(&self, shown: bool, cx: &mut Context<Self>) {
+        if let Some(page) = self
+            .visuals
+            .full
+            .as_ref()
+            .and_then(|full| full.page.as_ref())
+        {
+            page.view.update(cx, |view, _| {
+                if view.visible() != shown {
+                    if shown { view.show() } else { view.hide() }
+                }
+            });
         }
     }
 

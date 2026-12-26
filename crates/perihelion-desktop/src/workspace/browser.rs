@@ -205,7 +205,7 @@ impl Workspace {
                         this.attached_files.push(shown);
                         this.append_to_composer(&text, window, cx);
                     }
-                    Err(error) => this.fail("Couldn't save the annotation", error),
+                    Err(error) => this.fail_and_keep("Couldn't save the annotation", error),
                 }
                 cx.notify();
             });
@@ -301,6 +301,7 @@ impl Workspace {
             || self.right.covers_browser()
             || self.popup_open == Some(true)
             || self.visuals.full.is_some()
+            || self.toasts.over_page
     }
 
     /// Looks for an open popover, menu, list or dialog, once before each frame.

@@ -231,7 +231,10 @@ impl Workspace {
         } else {
             " Turn on Recover unsent drafts in Settings to keep the message after Perihelion closes."
         };
-        self.notice = Some(format!("\u{201c}{}\u{201d}: {reason}{kept}", thread.title).into());
+        self.keep_line(
+            super::toasts::Kind::Warning,
+            format!("\u{201c}{}\u{201d}: {reason}{kept}", thread.title),
+        );
     }
 
     /// The usable agent an asking agent named, by provider or label: "claude"

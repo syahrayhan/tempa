@@ -68,6 +68,13 @@ pub(super) fn open_workspace(
     (frame.into(), view.unwrap())
 }
 
+/// Draws the toast and lets it slide in.
+fn land_toast(window: AnyWindowHandle, cx: &mut TestAppContext) {
+    cx.update_window(window, |_, window, app| window.render_frame(app))
+        .unwrap();
+    cx.executor().advance_clock(Duration::from_millis(500));
+}
+
 #[gpui_kit::test]
 fn a_conflicted_edit_survives_a_new_review_and_a_chat_switch(cx: &mut TestAppContext) {
     let chats = two_chats();
@@ -352,6 +359,7 @@ fn recovered_edits_of_a_missing_file_can_be_copied_and_deleted(cx: &mut TestAppC
         .unwrap();
         cx.run_until_parked();
     };
+    land_toast(window, cx);
     click("notice-recovered", cx);
     click("recovered-copy-00000000000000000001-1-0.txt", cx);
     let copied = cx.read_from_clipboard().and_then(|item| item.text());
@@ -385,6 +393,7 @@ fn a_double_click_on_delete_removes_one_recovered_text(cx: &mut TestAppContext) 
         .unwrap();
         cx.run_until_parked();
     };
+    land_toast(window, cx);
     click("notice-recovered", cx);
     for _ in 0..2 {
         click("recovered-delete-00000000000000000001-1-0.txt", cx);
@@ -413,6 +422,7 @@ fn a_half_written_copy_on_its_own_can_still_be_deleted(cx: &mut TestAppContext) 
         let notice = ws.notice.clone().unwrap();
         assert!(notice.contains("did not finish keeping"), "{notice}");
     });
+    land_toast(window, cx);
     for id in [
         "notice-recovered",
         "recovered-delete-00000000000000000001-1-0.part",

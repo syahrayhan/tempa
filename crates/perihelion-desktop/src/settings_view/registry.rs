@@ -341,7 +341,9 @@ impl SettingsView {
                 if active.view != source {
                     return;
                 }
-                if active.cancelling {
+                let cancelled = active.cancelling;
+                this.end_sign_in_status();
+                if cancelled {
                     this.auth_terminal = None;
                     this.show_auth_terminal = false;
                     this.registry.sign_in.insert(

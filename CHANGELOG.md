@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 - Right-click menus for the terminal, picture and video previews, a pull request's number, an archived chat, a branch and the workspace path.
+- F6 reaches the toasts.
 - Browser profiles: separate cookies and logins, a default and an Incognito profile, and cookie import from Chromium browsers, Safari, Firefox and Zen.
 - Record the browser pane to a video, with optional key and mouse press overlays.
 - Resize the browser viewport by dragging its edges and corners.
@@ -216,6 +217,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 - Menus have T3 Code's rows, order, icons and shortcuts; the app's further actions are under "More".
+- Notices are now toasts at the top right. They stack, time out, pause under the pointer, and close with ×, Escape or a swipe.
+- Errors show a title and reason, with "Copy error" and "Show more". Failed git steps stay until dismissed.
 - Restore defaults now resets "Start from remote".
 - Find in thread floats at the top right of the chat instead of pushing it down, and shows which match is selected.
 - Dialogs have T3 Code's backdrop, corners, large title and button bar. Buttons that delete or stop are solid red.

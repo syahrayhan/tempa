@@ -96,9 +96,9 @@ impl SettingsView {
         });
     }
 
-    fn prune_worktrees(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn prune_worktrees(&mut self, cx: &mut Context<Self>) {
         self.cleaning = true;
-        self.status = Some("Removing unused worktrees…".into());
+        self.start_status(super::storage::REMOVING);
         cx.emit(SettingsEvent::RemoveUnused);
         cx.notify();
     }
@@ -108,7 +108,7 @@ impl SettingsView {
             return;
         }
         self.pruning = true;
-        self.status = Some("Clearing screenshots…".into());
+        self.start_status("Clearing screenshots…");
         let engine = self.engine.clone();
         self._prune_task = cx.spawn(async move |this, cx| {
             let result = cx

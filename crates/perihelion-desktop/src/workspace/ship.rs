@@ -158,7 +158,7 @@ impl Workspace {
         .detach();
     }
 
-    fn apply_ship_step(
+    pub(super) fn apply_ship_step(
         &mut self,
         thread_id: &ThreadId,
         step: ShipStep,
@@ -246,8 +246,7 @@ impl Workspace {
                     "stopped shipping and needs you",
                     cx,
                 );
-                self.notice =
-                    Some(format!("Stopped shipping \u{201c}{title}\u{201d}: {why}").into());
+                self.fail_and_keep(&format!("Stopped shipping \u{201c}{title}\u{201d}"), why);
             }
         }
     }
