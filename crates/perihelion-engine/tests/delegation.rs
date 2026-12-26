@@ -1132,3 +1132,32 @@ fn an_archived_chat_no_longer_counts_as_working() {
     );
     assert!(carried_on(&setup, &child).is_err());
 }
+
+#[test]
+fn only_the_cancelled_request_is_refused_not_words_that_hold_it() {
+    let setup = Setup::new();
+    let engine = &setup.fx.engine;
+    let cancelled = |task: &str| {
+        let (id, child) = setup.delegate(task);
+        let request = engine.pending_agent_requests().unwrap().remove(0);
+        engine.claim_agent_request(&request).unwrap();
+        setup.tool("task_cancel", json!({"taskId": id})).unwrap();
+        (child, request.text)
+    };
+
+    let (child, text) = cancelled("fix it");
+    let longer = format!("please {text} now");
+    engine
+        .begin_turn(&child, &setup.fx.a, &longer, false)
+        .unwrap();
+
+    // What the app put around it does not hide the request.
+    let (child, text) = cancelled("fix that");
+    let context = perihelion_engine::UserMessageContext::default().answering(text.clone());
+    let sent = format!("Plan first.\n{text}");
+    let why = engine
+        .begin_turn_with_context(&child, &setup.fx.a, &sent, false, context)
+        .unwrap_err()
+        .to_string();
+    assert!(why.contains("cancelled"), "{why}");
+}

@@ -273,8 +273,7 @@ impl Engine {
             return Ok(());
         };
         store.delete_setting(&cancelled_key(chat))?;
-        // The app may have put a prefix on the message.
-        if text.contains(&cancelled) {
+        if text == cancelled {
             return Err(Error::Invalid(
                 "That task was cancelled, so Perihelion did not start it.".to_owned(),
             ));
