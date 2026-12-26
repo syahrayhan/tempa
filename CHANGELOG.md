@@ -14,6 +14,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Settings → Secrets lists the saved secrets by name and the 1Password account.
 - Administrators can lock settings and limit agents with a policy file.
 - Local diagnostics can be exported to your own OpenTelemetry receiver.
+- Select several chats in the sidebar: `Cmd`-click (`Ctrl`-click on Linux and Windows) adds or removes one, `Shift`-click takes a range, Escape clears.
+- Right-click the selection to unpin, snooze, settle, mark unread, regenerate titles or delete the chats together, with one question and one Undo.
 - Settings → Appearance: contrast, sizes for the prompt, code and terminal fonts, chat width, HTML preview width, and one panel width for all threads.
 - Settings → General: time format (system, 12-hour, 24-hour), usage consumed instead of what is left, ask before unpinning, and a quit shortcut that is held, pressed twice or quits at once.
 - Notifications can be limited to threads that need you, and shown inside the app.
