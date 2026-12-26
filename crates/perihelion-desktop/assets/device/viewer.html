@@ -7,6 +7,9 @@
   #screen { position: fixed; inset: 8px; outline: none; touch-action: none; }
   canvas, img { position: absolute; left: 50%; top: 50%; border-radius: 12px; -webkit-user-drag: none; }
   [hidden] { display: none; }
+  #frames { position: absolute; pointer-events: none; }
+  #frames div { position: absolute; box-sizing: border-box; border: 1px solid rgb(59 130 246 / 80%); background: rgb(59 130 246 / 10%); }
+  #frames span { position: absolute; left: 0; top: -14px; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: 0 4px; border-radius: 2px; background: rgb(59 130 246); color: white; font-size: 10px; line-height: 14px; }
   #status { position: fixed; inset: auto 0 16px 0; text-align: center; pointer-events: none; }
   #status span { display: inline-block; max-width: 80%; padding: 4px 10px; border-radius: 6px; background: rgb(0 0 0 / 70%); color: white; }
   #status button { pointer-events: auto; margin-left: 8px; font: inherit; }
@@ -14,6 +17,7 @@
 <div id="screen" tabindex="0" role="application" aria-label="Device screen">
   <canvas></canvas>
   <img alt="" hidden>
+  <div id="frames" aria-hidden="true"></div>
 </div>
 <div id="status" role="status" hidden><span><b></b><button type="button" hidden>Reconnect</button></span></div>
 <script>
@@ -34,6 +38,7 @@ const area = document.getElementById("screen");
 const canvas = area.querySelector("canvas");
 const image = area.querySelector("img");
 const statusBox = document.getElementById("status");
+const framesBox = document.getElementById("frames");
 const encoder = new TextEncoder();
 document.body.style.background = config.bg;
 document.body.style.color = config.fg;
@@ -89,6 +94,16 @@ function layout() {
     element.style.height = `${frame.height * scale}px`;
     element.style.transform = `translate(-50%, -50%) rotate(${degrees}deg)`;
   }
+  placeFrames();
+}
+// The element frames are parts of the screen as it is shown, turned included.
+function placeFrames() {
+  const box = (mjpeg ? image : canvas).getBoundingClientRect();
+  const origin = area.getBoundingClientRect();
+  framesBox.style.left = `${box.left - origin.left}px`;
+  framesBox.style.top = `${box.top - origin.top}px`;
+  framesBox.style.width = `${box.width}px`;
+  framesBox.style.height = `${box.height}px`;
 }
 function sized(width, height) {
   if (width === frame.width && height === frame.height) return;
@@ -501,6 +516,22 @@ const ORIENTATIONS = ["portrait", "landscape_left", "portrait_upside_down", "lan
 window.perihelion = {
   start,
   stop,
+  // Accessibility elements, each a part of the screen from 0 to 1.
+  frames(elements) {
+    placeFrames();
+    framesBox.replaceChildren(...elements.map((element) => {
+      const frame = document.createElement("div");
+      for (const [side, value] of [["left", element.x], ["top", element.y], ["width", element.width], ["height", element.height]]) {
+        frame.style[side] = `${value * 100}%`;
+      }
+      if (element.label) {
+        const label = document.createElement("span");
+        label.textContent = element.label;
+        frame.append(label);
+      }
+      return frame;
+    }));
+  },
   // "home", "back" or "recents"; Home twice opens the app switcher.
   button(name) {
     const now = Date.now();

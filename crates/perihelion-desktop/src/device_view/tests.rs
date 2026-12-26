@@ -91,13 +91,24 @@ struct Harness {
 fn harness(cx: &mut TestAppContext, set_up: bool) -> Harness {
     let data = tempfile::tempdir().unwrap();
     let engine = Engine::open(data.path()).unwrap();
+    let env = fake_xcrun(data.path());
+    build(cx, data, engine, env, set_up)
+}
+
+fn build(
+    cx: &mut TestAppContext,
+    data: tempfile::TempDir,
+    engine: Engine,
+    env: DeviceEnv,
+    set_up: bool,
+) -> Harness {
     if set_up {
         let mut settings = engine.settings().unwrap();
         settings.use_devices = true;
         settings.devices_set_up = true;
         engine.save_settings(&settings).unwrap();
     }
-    let devices = Arc::new(Devices::with_env(data.path(), fake_xcrun(data.path())));
+    let devices = Arc::new(Devices::with_env(data.path(), env));
     let (port, seen) = fake_hub();
     devices.attach(port, "secret");
     cx.update(gpui_kit::init);
@@ -323,4 +334,92 @@ fn device_action_status_follows_the_real_clear_without_replaying(cx: &mut TestAp
         })
         .unwrap();
     }
+}
+
+/// `xcrun` of a simulator that keeps its appearance, and whose contrast cannot
+/// be turned on. It writes every call to `calls`.
+const SIMULATOR: &str = r#"#!/bin/sh
+here="$(dirname "$0")"
+echo "$*" >> "$here/calls"
+case "$*" in
+"simctl ui AAA appearance") cat "$here/appearance" 2>/dev/null || echo dark ;;
+"simctl ui AAA appearance "*) echo "$5" > "$here/appearance" ;;
+"simctl ui AAA content_size") cat "$here/size" 2>/dev/null || echo large ;;
+"simctl ui AAA content_size "*) echo "$5" > "$here/size" ;;
+"simctl ui AAA increase_contrast") echo disabled ;;
+"simctl ui AAA increase_contrast enabled") echo "not on this runtime" >&2; exit 1 ;;
+esac
+"#;
+
+#[gpui_kit::test]
+fn the_tools_drawer_shows_what_the_device_has(cx: &mut TestAppContext) {
+    let data = tempfile::tempdir().unwrap();
+    let env = fake_xcrun(data.path());
+    let bin = data.path().join("bin");
+    std::fs::write(bin.join("xcrun"), SIMULATOR).unwrap();
+    let engine = Engine::in_memory(data.path()).unwrap();
+    let h = build(cx, data, engine, env, true);
+    h.view.update(cx, |view, cx| view.refresh(cx));
+    cx.run_until_parked();
+    h.click(cx, ("device-open", 0usize));
+    let detail = |cx: &mut TestAppContext| {
+        h.view.read_with(cx, |view, _| {
+            let drawer = view.drawer.as_ref().unwrap();
+            assert!(!drawer.pending);
+            (
+                drawer.detail.clone().unwrap().settings,
+                drawer.error.clone(),
+            )
+        })
+    };
+
+    h.click(cx, "device-tools-toggle");
+    let (read, error) = detail(cx);
+    assert_eq!(
+        (read.dark, read.increase_contrast),
+        (Some(true), Some(false))
+    );
+    // What the hub's helper would say is not guessed without it.
+    assert_eq!((read.voice_over, error), (None, None));
+    h.render(cx);
+    cx.run_until_parked();
+    h.click(cx, "device-light");
+    assert_eq!(detail(cx).0.dark, Some(false));
+    h.click(cx, "device-text-size");
+    h.click(cx, ("device-text-size", 2usize));
+    assert_eq!(
+        detail(cx).0.text_size,
+        Some(perihelion_engine::DeviceTextSize::Large)
+    );
+
+    // A change that failed says why, and the switch shows the device again.
+    h.click(cx, "device-contrast");
+    let (read, error) = detail(cx);
+    assert_eq!(read.increase_contrast, Some(false));
+    assert_eq!(
+        error.as_deref(),
+        Some("Device action failed: not on this runtime")
+    );
+    h.click(cx, "device-tools-close");
+    assert!(h.view.read_with(cx, |view, _| view.drawer.is_none()));
+    h.click(cx, "device-tools-toggle");
+
+    // The tab closes while a change waits: it is told to end, and never runs.
+    let cancel = h
+        .view
+        .read_with(cx, |view, _| view.drawer.as_ref().unwrap().cancel.clone());
+    let calls = || std::fs::read_to_string(bin.join("calls")).unwrap();
+    std::fs::remove_file(bin.join("calls")).unwrap();
+    cx.update_window(h.frame.into(), |_, w, app| {
+        w.render_frame(app);
+        w.click("device-dark", app);
+        w.remove_window();
+    })
+    .unwrap();
+    let Harness { view, _data, .. } = h;
+    drop(view);
+    cx.update(|_| {});
+    cx.run_until_parked();
+    assert!(cancel.load(std::sync::atomic::Ordering::SeqCst));
+    assert!(!std::fs::exists(bin.join("calls")).unwrap(), "{}", calls());
 }

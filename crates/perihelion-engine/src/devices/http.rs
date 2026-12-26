@@ -3,7 +3,7 @@
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// A hub answer is a device list or a screenshot; never more than this.
 const MAX_BODY: u64 = 64 * 1024 * 1024;
@@ -22,11 +22,23 @@ pub(super) fn request(
     body: Option<&str>,
     timeout: Duration,
 ) -> Result<Response, String> {
-    let address = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
     let fail = |e: std::io::Error| format!("The device hub did not answer: {e}");
-    let mut stream = TcpStream::connect_timeout(&address, Duration::from_secs(5)).map_err(fail)?;
-    stream.set_read_timeout(Some(timeout)).map_err(fail)?;
-    stream.set_write_timeout(Some(timeout)).map_err(fail)?;
+    let stream = send(port, method, path, token, body, timeout).map_err(fail)?;
+    read_response(&mut BufReader::new(stream)).map_err(fail)
+}
+
+fn send(
+    port: u16,
+    method: &str,
+    path: &str,
+    token: Option<&str>,
+    body: Option<&str>,
+    timeout: Duration,
+) -> std::io::Result<TcpStream> {
+    let address = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
+    let mut stream = TcpStream::connect_timeout(&address, Duration::from_secs(5))?;
+    stream.set_read_timeout(Some(timeout))?;
+    stream.set_write_timeout(Some(timeout))?;
     let mut head =
         format!("{method} {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n");
     if let Some(token) = token {
@@ -37,8 +49,27 @@ pub(super) fn request(
     }
     let body = body.unwrap_or_default();
     head.push_str(&format!("Content-Length: {}\r\n\r\n{body}", body.len()));
-    stream.write_all(head.as_bytes()).map_err(fail)?;
-    read_response(&mut BufReader::new(stream)).map_err(fail)
+    stream.write_all(head.as_bytes())?;
+    Ok(stream)
+}
+
+/// The data of the first event of an event stream, `None` when none came within
+/// `timeout`. The stream is closed after it.
+pub(super) fn first_event(port: u16, path: &str, token: &str, timeout: Duration) -> Option<String> {
+    let deadline = Instant::now() + timeout;
+    let stream = send(port, "GET", path, Some(token), None, timeout).ok()?;
+    let mut reader = BufReader::new(stream).take(MAX_BODY);
+    let mut line = String::new();
+    while Instant::now() < deadline {
+        line.clear();
+        if reader.read_line(&mut line).ok()? == 0 {
+            break;
+        }
+        if let Some(data) = line.strip_prefix("data:") {
+            return Some(data.trim().to_owned());
+        }
+    }
+    None
 }
 
 fn read_response(reader: &mut impl BufRead) -> std::io::Result<Response> {

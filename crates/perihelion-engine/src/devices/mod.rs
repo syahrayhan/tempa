@@ -9,6 +9,7 @@ mod http;
 mod list;
 mod process;
 mod toolchain;
+mod tools;
 
 #[cfg(test)]
 mod tests;
@@ -27,6 +28,10 @@ use serde_json::json;
 pub use capture::clear_screenshot_files;
 pub use host::{AndroidSdk, Env, HostReport};
 pub use toolchain::{DEVICE_HUB_PACKAGE, DEVICE_HUB_VERSION, ToolVersions};
+pub use tools::{
+    ColorFilter, Decision, DeviceAction, DeviceDetail, DeviceEventLine, DeviceSettings,
+    Orientation, Permission, ScreenFrame, TextSize, Toggle,
+};
 
 const READY_TIMEOUT: Duration = Duration::from_secs(30);
 const STOP_GRACE: Duration = Duration::from_secs(5);

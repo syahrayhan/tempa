@@ -11,7 +11,7 @@ use async_channel::Sender;
 use gpui_kit::assets::IconName;
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{
-    ActiveTheme as _, Disableable as _, Sizable as _, StyledExt as _,
+    ActiveTheme as _, Disableable as _, Selectable as _, Sizable as _, StyledExt as _,
     button::{Button as KitButton, ButtonVariants as _},
     h_flex,
     live_region::LiveRegion,
@@ -20,7 +20,7 @@ use gpui_kit::component::{
     v_flex,
 };
 use gpui_kit::{
-    AnyElement, AppContext as _, Context, EventEmitter, Image, ImageFormat,
+    AnyElement, App, AppContext as _, Context, EventEmitter, Image, ImageFormat,
     InteractiveElement as _, IntoElement, ObjectFit, ParentElement as _, Render, SharedString,
     StatefulInteractiveElement as _, Styled as _, StyledImage as _, Task, Window, div, img,
     prelude::FluentBuilder as _, px,
@@ -32,6 +32,8 @@ use perihelion_engine::{
 
 use crate::motion::{Button, Surface};
 use crate::theme;
+
+mod tools;
 
 /// The video page. It gets the hub's address and token from an init script.
 #[cfg(target_os = "macos")]
@@ -83,6 +85,13 @@ pub struct DeviceView {
     #[cfg(target_os = "macos")]
     page: Option<gpui_kit::Entity<gpui_webview::WebView>>,
     page_error: Option<SharedString>,
+    /// The Tools drawer, while it is open.
+    drawer: Option<tools::Drawer>,
+    /// Wide enough for the drawer to stand beside the screen.
+    wide: bool,
+    /// Element frames are drawn over the screen.
+    frames_on: bool,
+    frames_poll: Task<()>,
     /// The page asked for a new connection.
     reconnects: Sender<()>,
     _listen: Task<()>,
@@ -139,6 +148,10 @@ impl DeviceView {
             #[cfg(target_os = "macos")]
             page: None,
             page_error: None,
+            drawer: None,
+            wide: false,
+            frames_on: false,
+            frames_poll: Task::ready(()),
             reconnects,
             _listen: listen,
             _task: Task::ready(()),
@@ -212,6 +225,7 @@ impl DeviceView {
             self.device = None;
             self.busy = None;
             self._task = Task::ready(());
+            self.close_tools();
             self.drop_page();
         } else if !was_set_up && self.set_up() {
             self.refresh(cx);
@@ -318,6 +332,7 @@ impl DeviceView {
             },
             |this, device, cx| {
                 cx.emit(DeviceEvent::Opened(device.id.clone()));
+                this.close_tools();
                 this.drop_page();
                 this.shot = None;
                 this.landscape = false;
@@ -338,6 +353,7 @@ impl DeviceView {
             |this, listing, cx| {
                 this.listing = listing;
                 if this.device.take().is_some() {
+                    this.close_tools();
                     this.drop_page();
                     cx.emit(DeviceEvent::Close);
                 }
@@ -442,6 +458,13 @@ impl DeviceView {
         }
         #[cfg(not(target_os = "macos"))]
         let _ = (script, cx);
+    }
+
+    /// Closes the drawer and ends what it was waiting for.
+    fn close_tools(&mut self) {
+        self.drawer = None;
+        self.frames_on = false;
+        self.frames_poll = Task::ready(());
     }
 
     fn drop_page(&mut self) {
@@ -562,14 +585,18 @@ impl DeviceView {
         on_click: fn(&mut Self, &mut Context<Self>),
         cx: &mut Context<Self>,
     ) -> KitButton {
+        self.tool_button(id, icon, label)
+            .disabled(!enabled)
+            .on_click(cx.listener(move |this, _, _, cx| on_click(this, cx)))
+    }
+
+    fn tool_button(&self, id: &'static str, icon: IconName, label: &'static str) -> KitButton {
         KitButton::new(id)
             .ghost()
             .small()
             .icon(icon)
             .tooltip(label)
             .accessibility_label(label)
-            .disabled(!enabled)
-            .on_click(cx.listener(move |this, _, _, cx| on_click(this, cx)))
     }
 
     fn render_header(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -661,6 +688,11 @@ impl DeviceView {
                 Self::rotate,
                 cx,
             ))
+            .child(
+                self.tool_button("device-tools-toggle", IconName::Settings2, "Device tools")
+                    .selected(self.drawer.is_some())
+                    .on_click(cx.listener(|this, _, window, cx| this.toggle_tools(window, cx))),
+            )
             .child(self.tool(
                 "device-shot",
                 IconName::Camera,
@@ -942,7 +974,7 @@ impl DeviceView {
 
     fn render_screen(&self, cx: &mut Context<Self>) -> AnyElement {
         let palette = theme::palette(cx);
-        let body = div().flex_1().min_h_0().flex().flex_col();
+        let body = div().flex_1().min_w_0().min_h_0().flex().flex_col();
         #[cfg(target_os = "macos")]
         if let Some(page) = &self.page
             && self.devices.access().is_some()
@@ -1014,7 +1046,8 @@ impl Render for DeviceView {
         let body = if !self.set_up() {
             self.render_setup(cx)
         } else if self.device.is_some() {
-            self.render_screen(cx)
+            let screen = self.render_screen(cx);
+            self.with_tools(screen, cx)
         } else {
             self.render_list(cx)
         };

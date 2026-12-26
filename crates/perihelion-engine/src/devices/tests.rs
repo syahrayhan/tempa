@@ -1,6 +1,7 @@
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{Ipv4Addr, TcpListener};
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -725,5 +726,295 @@ fn says_why_a_phone_cannot_be_used() {
             "R5C: Unlock this Android device, approve USB debugging, then refresh.",
             "X1: Reconnect the device or start its emulator, then refresh.",
         ]
+    );
+}
+
+/// A tool that writes every call to `log`, one argument a line in brackets.
+fn recorder(path: &Path, log: &Path, then: &str) {
+    script(
+        path,
+        &format!(
+            "for a; do printf '[%s]' \"$a\"; done >> '{log}'; echo >> '{log}'\n{then}",
+            log = log.display()
+        ),
+    );
+}
+
+fn calls(log: &Path) -> Vec<String> {
+    let text = std::fs::read_to_string(log).unwrap_or_default();
+    let _ = std::fs::remove_file(log);
+    text.lines().map(str::to_owned).collect()
+}
+
+fn android() -> Device {
+    Device {
+        id: "emulator-5554".into(),
+        name: "Pixel".into(),
+        version: "Android 16".into(),
+        platform: Platform::Android,
+        booted: true,
+        physical: false,
+    }
+}
+
+const IOS_TOOL: &str = r#"case "$*" in
+*"appearance") echo dark ;;
+*"content_size") echo accessibility-medium ;;
+*"increase_contrast") echo unsupported ;;
+*"ax-settings status") echo '{"reduce-motion":"on","voiceover":"off","liquid-glass":"tinted","color-filter":"grayscale","show-borders":"?"}' ;;
+*" push "*) cat >> "$(dirname "$0")/push.json" ;;
+*"privacy"*"camera com.broken") printf 'An error occurred:\n\nno such app\n' >&2; exit 2 ;;
+esac"#;
+
+#[test]
+fn simulator_tools_take_each_value_as_one_argument() {
+    let dir = tempfile::tempdir().unwrap();
+    let log = dir.path().join("xcrun.log");
+    recorder(&dir.path().join("bin/xcrun"), &log, IOS_TOOL);
+    recorder(
+        &dir.path().join("bin/node"),
+        &dir.path().join("node.log"),
+        "",
+    );
+    let dist = dir.path().join(
+        "devices/tools/expo-device-hub/0.26.1/node_modules/expo-device-hub/vendor/serve-sim/dist",
+    );
+    let devices = Devices::with_env(dir.path(), env(dir.path()));
+    let device = ios(true);
+    let go = AtomicBool::new(false);
+    let act = |action: DeviceAction| devices.act(&device, &action, &go);
+
+    // The accessibility tool comes with the hub, and is not there yet.
+    let voice = DeviceAction::Toggle(Toggle::VoiceOver, true);
+    assert!(act(voice.clone()).unwrap_err().contains("helper"));
+    script(&dist.join("simax/serve-sim-ax-settings"), "");
+    script(&dist.join("serve-sim.js"), "");
+
+    act(DeviceAction::Appearance { dark: false }).unwrap();
+    act(DeviceAction::TextSize(TextSize::Default)).unwrap();
+    act(voice).unwrap();
+    act(DeviceAction::Toggle(Toggle::IncreaseContrast, true)).unwrap();
+    act(DeviceAction::SetLocation {
+        latitude: 59.3,
+        longitude: -18.,
+    })
+    .unwrap();
+    act(DeviceAction::OpenUrl("  myapp://a b;reboot  ".into())).unwrap();
+    act(DeviceAction::SendPush {
+        app: "com.app".into(),
+        text: "Say \"hi\"".into(),
+    })
+    .unwrap();
+    let done = calls(&log);
+    assert_eq!(done[0], "[simctl][ui][AAA][appearance][light]");
+    assert_eq!(done[1], "[simctl][ui][AAA][content_size][large]");
+    assert!(done[2].ends_with("serve-sim-ax-settings][set][voiceover][on]"));
+    assert_eq!(done[3], "[simctl][ui][AAA][increase_contrast][enabled]");
+    assert_eq!(done[4], "[simctl][location][AAA][set][59.3,-18]");
+    assert_eq!(done[5], "[simctl][openurl][AAA][myapp://a b;reboot]");
+    assert_eq!(done[6], "[simctl][push][AAA][com.app][-]");
+    assert_eq!(
+        std::fs::read_to_string(dir.path().join("bin/push.json")).unwrap(),
+        r#"{"aps":{"alert":"Say \"hi\""}}"#
+    );
+
+    act(DeviceAction::Permission {
+        app: "com.app".into(),
+        permission: Permission::Notifications,
+        decision: Decision::Grant,
+    })
+    .unwrap();
+    assert!(
+        calls(&dir.path().join("node.log"))[0]
+            .ends_with("serve-sim.js][permissions][grant][notifications][com.app][-d][AAA]")
+    );
+    let refused = DeviceAction::Permission {
+        app: "com.broken".into(),
+        permission: Permission::Camera,
+        decision: Decision::Reset,
+    };
+    assert_eq!(act(refused).unwrap_err(), "An error occurred: no such app");
+
+    calls(&log);
+    for bad in [
+        DeviceAction::Launch("--help".into()),
+        DeviceAction::Terminate("  ".into()),
+        DeviceAction::SetLocation {
+            latitude: 91.,
+            longitude: 0.,
+        },
+        DeviceAction::SetLocation {
+            latitude: f64::NAN,
+            longitude: 0.,
+        },
+        DeviceAction::Orientation(Orientation::Portrait),
+        DeviceAction::Toggle(Toggle::Network, false),
+    ] {
+        assert!(act(bad.clone()).is_err(), "{bad:?}");
+    }
+    assert!(calls(&log).is_empty(), "nothing refused may run");
+
+    let settings = devices.detail(&device, &go).settings;
+    assert_eq!(
+        settings,
+        DeviceSettings {
+            dark: Some(true),
+            text_size: Some(TextSize::ExtraLarge),
+            reduce_motion: Some(true),
+            voice_over: Some(false),
+            tinted_glass: Some(true),
+            color_filter: Some(ColorFilter::Grayscale),
+            ..DeviceSettings::default()
+        }
+    );
+}
+
+const ADB_TOOL: &str = r#"case "$*" in
+*"uimode night") echo "Night mode: no" ;;
+*"font_scale") echo 1.15 ;;
+*"animator_duration_scale") echo 0.0 ;;
+*"wifi_on") echo null ;;
+*"dumpsys window") printf '  mCurrentFocus=null\n  mFocusedApp=ActivityRecord{1a2 u0 com.app/.Main t12}\n' ;;
+*"wm size") echo "Physical size: 2560x1600" ;;
+*"READ_EXTERNAL_STORAGE"*) echo "not declared" >&2; exit 255 ;;
+*"CAMERA"*) echo "no camera here" >&2; exit 255 ;;
+*"geo fix"*) echo "KO: not an emulator" ;;
+esac"#;
+
+#[test]
+fn android_tools_quote_for_the_devices_shell_and_report_refusals() {
+    let dir = tempfile::tempdir().unwrap();
+    let log = dir.path().join("adb.log");
+    let adb = dir
+        .path()
+        .join("home/Library/Android/sdk/platform-tools/adb");
+    recorder(&adb, &log, ADB_TOOL);
+    let devices = Devices::with_env(dir.path(), env(dir.path()));
+    let device = android();
+    let go = AtomicBool::new(false);
+    let act = |action: DeviceAction| devices.act(&device, &action, &go);
+
+    act(DeviceAction::OpenUrl("app://x?a=1&b=it's $(reboot)".into())).unwrap();
+    assert_eq!(
+        calls(&log),
+        [concat!(
+            "[-s][emulator-5554][shell][am][start][-a][android.intent.action.VIEW][-d]",
+            r"['app://x?a=1&b=it'\''s $(reboot)']"
+        )]
+    );
+    act(DeviceAction::Orientation(Orientation::Portrait)).unwrap();
+    // A landscape-native tablet turns a quarter further for portrait.
+    assert!(
+        calls(&log)
+            .last()
+            .unwrap()
+            .ends_with("[emu][sensor][set][acceleration][-9.81:0:0]")
+    );
+    // Photos asks for the old permission too; one of the two is enough.
+    let grant = |permission| DeviceAction::Permission {
+        app: "com.app".into(),
+        permission,
+        decision: Decision::Grant,
+    };
+    act(grant(Permission::Photos)).unwrap();
+    assert_eq!(
+        act(grant(Permission::Camera)).unwrap_err(),
+        "no camera here"
+    );
+    assert!(act(grant(Permission::FaceId)).is_err());
+    let at = DeviceAction::SetLocation {
+        latitude: 1.,
+        longitude: 2.,
+    };
+    assert_eq!(act(at).unwrap_err(), "KO: not an emulator");
+    assert_eq!(
+        calls(&log).last().unwrap(),
+        "[-s][emulator-5554][emu][geo][fix][2][1]"
+    );
+
+    let detail = devices.detail(&device, &go);
+    assert_eq!(detail.foreground.as_deref(), Some("com.app"));
+    assert_eq!(
+        detail.settings,
+        DeviceSettings {
+            dark: Some(false),
+            text_size: Some(TextSize::Large),
+            reduce_motion: Some(true),
+            ..DeviceSettings::default()
+        }
+    );
+    assert!(Permission::on(Platform::Android).all(|p| p != Permission::Reminders));
+    assert_eq!(Permission::on(Platform::Ios).count(), 11);
+}
+
+#[test]
+fn a_cancelled_or_turned_off_request_ends_the_command_that_waits() {
+    let dir = tempfile::tempdir().unwrap();
+    script(&dir.path().join("bin/xcrun"), "sleep 30");
+    let devices = Arc::new(Devices::with_env(dir.path(), env(dir.path())));
+    for turn_off in [false, true] {
+        let cancel = Arc::new(AtomicBool::new(false));
+        let (waiting, asked) = (devices.clone(), cancel.clone());
+        let started = Instant::now();
+        let work = std::thread::spawn(move || {
+            waiting.act(&ios(true), &DeviceAction::ClearLocation, &asked)
+        });
+        std::thread::sleep(Duration::from_millis(200));
+        if turn_off {
+            devices.stop();
+        } else {
+            cancel.store(true, Ordering::SeqCst);
+        }
+        assert!(work.join().unwrap().unwrap_err().contains("cancelled"));
+        assert!(started.elapsed() < Duration::from_secs(10));
+    }
+}
+
+#[test]
+fn reads_the_app_in_front_the_frames_and_the_events_from_the_hub() {
+    let dir = tempfile::tempdir().unwrap();
+    let devices = Devices::with_env(dir.path(), env(dir.path()));
+    let (port, seen) = fake_hub(|request| {
+        let body = if request.contains("/appstate") {
+            ":\n\ndata: {\"bundleId\":\"com.app\",\"pid\":1}\n\n"
+        } else if request.contains("/helper/AAA/ax") {
+            r#"[{"frame":{"x":0,"y":0,"width":400,"height":800},"children":[
+                {"frame":{"x":100,"y":200,"width":200,"height":80},"AXLabel":"Go"}]}]"#
+        } else if request.contains("/api/accessibility") {
+            r#"{"nodes":[{"bounds":{"left":0,"top":0,"right":100,"bottom":200}},
+                {"bounds":{"left":0,"top":0,"right":100,"bottom":200},"text":"whole"},
+                {"bounds":{"left":10,"top":20,"right":60,"bottom":40},"clickable":true},
+                {"bounds":{"left":1,"top":1,"right":2,"bottom":2}}]}"#
+        } else {
+            r#"{"events":[{"timestamp":"2026-12-26T10:11:12.5Z","msg":"tap"}]}"#
+        };
+        (200, body.to_owned())
+    });
+    devices.attach(port, "secret");
+    assert_eq!(devices.foreground(&ios(true)).as_deref(), Some("com.app"));
+    let go = devices.frames(&ios(true)).unwrap();
+    assert_eq!(go.len(), 1);
+    assert_eq!(
+        (go[0].label.as_str(), go[0].x, go[0].y, go[0].width),
+        ("Go", 0.25, 0.25, 0.5)
+    );
+    let clickable = devices.frames(&android()).unwrap();
+    assert_eq!(clickable.len(), 1);
+    assert_eq!((clickable[0].x, clickable[0].height), (0.1, 0.1));
+    let events = devices.event_log(&ios(true)).unwrap();
+    assert_eq!(
+        (events[0].time.as_str(), events[0].summary.as_str()),
+        ("10:11:12", "tap")
+    );
+    let odd = Device {
+        id: "../x".into(),
+        ..ios(true)
+    };
+    assert!(devices.frames(&odd).is_err());
+    assert!(
+        seen.lock()
+            .unwrap()
+            .iter()
+            .all(|request| request.ends_with("|auth") && request.starts_with("GET "))
     );
 }
