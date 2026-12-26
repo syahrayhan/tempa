@@ -673,7 +673,7 @@ impl Workspace {
                         .flex_none()
                         .mx_0p5()
                         .when(first, |this| this.mt_auto())
-                        .text_color(cx.theme().muted_foreground)
+                        .text_color(theme::palette(cx).sidebar_muted)
                         .child(self.section_header(id, label, count, open, at, cx))
                         .when(id == "settled", |this| {
                             this.drag_over::<drag::DraggedThread>(move |style, _, _, _| {
@@ -769,7 +769,7 @@ impl Workspace {
                     .gap_2p5()
                     .items_center()
                     .text_sm()
-                    .text_color(cx.theme().muted_foreground)
+                    .text_color(theme::palette(cx).sidebar_muted)
                     .child(Icon::new(icon).small())
                     .child(label),
             )
@@ -1424,7 +1424,7 @@ impl Workspace {
                 let button = button("settle", settle_icon, settle_label)
                     .when(kind == RowKind::Card && !flags.settled, |this| {
                         this.label(settle_label)
-                            .text_color(cx.theme().muted_foreground)
+                            .text_color(theme::palette(cx).sidebar_muted)
                             .mr(px(-2.))
                     })
                     .on_click(cx.listener(move |this, _, _, cx| {
@@ -1463,7 +1463,7 @@ impl Workspace {
                     .min_w_0()
                     .truncate()
                     .text_sm()
-                    .text_color(theme::palette(cx).text_secondary)
+                    .text_color(theme::palette(cx).sidebar_secondary)
                     .child(thread.title.clone()),
             )
             .child(

@@ -152,6 +152,8 @@ struct Look {
     surface: Hsla,
     fg: Hsla,
     muted: Hsla,
+    sidebar_fg: Hsla,
+    sidebar_muted: Hsla,
     accent: Hsla,
     active: Hsla,
     /// The open page in the navigation.
@@ -175,6 +177,8 @@ impl Look {
             surface: palette.surface,
             fg: theme.foreground,
             muted: theme.muted_foreground,
+            sidebar_fg: theme.sidebar_foreground,
+            sidebar_muted: palette.sidebar_muted,
             accent: palette.accent,
             active: theme.list_active,
             row: palette.row_active,
@@ -1306,7 +1310,7 @@ impl SettingsView {
                 .py_6()
                 .text_center()
                 .text_xs()
-                .text_color(look.muted)
+                .text_color(look.sidebar_muted)
                 .child("No settings found")
                 .into_any_element();
         }
@@ -1334,18 +1338,23 @@ impl SettingsView {
                             .min_w_0()
                             .gap_2()
                             .items_center()
-                            .child(Icon::new(tab.icon()).small().text_color(look.muted))
+                            .child(Icon::new(tab.icon()).small().text_color(look.sidebar_muted))
                             .child(
                                 v_flex()
                                     .flex_1()
                                     .min_w_0()
                                     .child(
-                                        div().text_sm().font_medium().truncate().child(found.title),
+                                        div()
+                                            .text_sm()
+                                            .font_medium()
+                                            .text_color(look.sidebar_fg)
+                                            .truncate()
+                                            .child(found.title),
                                     )
                                     .child(
                                         div()
                                             .text_size(px(11.))
-                                            .text_color(look.muted)
+                                            .text_color(look.sidebar_muted)
                                             .truncate()
                                             .child(tab.label()),
                                     ),
@@ -1368,8 +1377,13 @@ impl SettingsView {
                     Input::new(&self.search)
                         .appearance(false)
                         .cleanable(true)
+                        .text_color(look.sidebar_fg)
                         .aria_label("Search settings")
-                        .prefix(Icon::new(IconName::Search).small().text_color(look.muted)),
+                        .prefix(
+                            Icon::new(IconName::Search)
+                                .small()
+                                .text_color(look.sidebar_muted),
+                        ),
                 ),
             )
             .when(!searching, |row| {
@@ -1381,7 +1395,7 @@ impl SettingsView {
                         .border_1()
                         .border_color(look.border)
                         .text_xs()
-                        .text_color(look.muted)
+                        .text_color(look.sidebar_muted)
                         .child("/"),
                 )
             });
@@ -1407,7 +1421,7 @@ impl SettingsView {
                                     .px_2()
                                     .text_xs()
                                     .font_medium()
-                                    .text_color(look.muted)
+                                    .text_color(look.sidebar_muted)
                                     .child(heading),
                             )
                         })
@@ -1435,7 +1449,11 @@ impl SettingsView {
 
     fn render_nav_item(&self, tab: SettingsTab, look: &Look, cx: &mut Context<Self>) -> Button {
         let selected = self.tab == tab;
-        let color = if selected { look.fg } else { look.muted };
+        let color = if selected {
+            look.sidebar_fg
+        } else {
+            look.sidebar_muted
+        };
         Button::new(SharedString::from(format!("tab-{}", tab.label())))
             .ghost()
             .accessibility_label(tab.label())

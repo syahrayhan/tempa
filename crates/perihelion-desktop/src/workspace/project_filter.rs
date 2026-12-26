@@ -555,7 +555,7 @@ impl Workspace {
         if scoped.is_empty() {
             return None;
         }
-        let muted = cx.theme().muted_foreground;
+        let muted = theme::palette(cx).sidebar_muted;
         let icon = move |icon| Icon::new(icon).size(px(12.)).text_color(muted);
         let names = names(&scoped);
         Some(
@@ -602,7 +602,7 @@ impl Workspace {
             Button::new(id)
                 .outline()
                 .xsmall()
-                .text_color(cx.theme().muted_foreground)
+                .text_color(theme::palette(cx).sidebar_muted)
                 .label(label)
         };
         let act = if self.projects.is_empty() {
@@ -630,7 +630,7 @@ impl Workspace {
             .py_6()
             .text_center()
             .text_xs()
-            .text_color(cx.theme().muted_foreground.opacity(0.8))
+            .text_color(theme::palette(cx).sidebar_muted.opacity(0.8))
             .child(text)
             .children(act)
             .into_any_element()

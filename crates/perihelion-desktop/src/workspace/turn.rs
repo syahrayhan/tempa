@@ -1449,7 +1449,7 @@ impl Workspace {
                 if let Some((kind, what)) = notification {
                     self.notify_thread(&thread_id, kind, what, cx);
                 }
-                self.mark_unseen(&thread_id);
+                self.mark_unseen(&thread_id, cx);
             }
             if let Some(ordinal) = finished_turn {
                 self.open_changes_after_turn(&thread_id, ordinal, cx);

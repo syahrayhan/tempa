@@ -156,7 +156,7 @@ impl Workspace {
                 .justify_end()
                 .gap_1()
                 .text_size(px(11.))
-                .text_color(cx.theme().muted_foreground)
+                .text_color(theme::palette(cx).sidebar_muted)
                 .child(div().min_w_0().truncate().child(self.undo.short()))
                 .child(
                     div()
@@ -167,7 +167,7 @@ impl Workspace {
                         .tab_index(0)
                         .role(gpui_kit::Role::Button)
                         .aria_label(format!("Undo: {}", self.undo.summary()))
-                        .text_color(cx.theme().foreground)
+                        .text_color(cx.theme().sidebar_foreground)
                         .hover(|style| style.underline())
                         .focus_visible(|style| style.underline())
                         .child(label)
