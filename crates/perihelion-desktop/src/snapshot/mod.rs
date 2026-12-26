@@ -295,8 +295,8 @@ pub(crate) fn discard(path: &Path) {
     }
 }
 
-/// Writes the picture in a folder of its own that only this user can read.
-fn store(png: &[u8]) -> std::io::Result<PathBuf> {
+/// Writes `bytes` as `name` in a folder of its own that only this user can read.
+pub(crate) fn store_private(name: &str, bytes: &[u8]) -> std::io::Result<PathBuf> {
     use std::io::Write as _;
     let dir = crate::attachment_preview::pasted_root().join(ItemId::generate().to_string());
     let mut builder = std::fs::DirBuilder::new();
@@ -310,9 +310,13 @@ fn store(png: &[u8]) -> std::io::Result<PathBuf> {
         options.mode(0o600);
     }
     builder.create(&dir)?;
-    let path = dir.join(format!("window-{}.png", perihelion_core::now_ms()));
-    options.open(&path)?.write_all(png)?;
+    let path = dir.join(name);
+    options.open(&path)?.write_all(bytes)?;
     Ok(path)
+}
+
+fn store(png: &[u8]) -> std::io::Result<PathBuf> {
+    store_private(&format!("window-{}.png", perihelion_core::now_ms()), png)
 }
 
 #[cfg(test)]
