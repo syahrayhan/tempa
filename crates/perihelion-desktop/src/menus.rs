@@ -128,9 +128,7 @@ pub(crate) fn fill(
         };
         let icon = column.then(|| icon_of(entry.icon, muted));
         if entry.children.is_empty() || entry.disabled {
-            let item = item(entry, column)
-                .disabled(entry.disabled)
-                .checked(entry.checked);
+            let item = item(entry, column);
             return menu.item(item.when_some(icon, |item, icon| item.icon(icon)));
         }
         let children = entry.children.clone();
@@ -150,6 +148,11 @@ fn icon_of(icon: Option<IconName>, color: Hsla) -> Icon {
         None => Icon::empty(),
     }
     .size_4()
+}
+
+/// The row of `entry` without its submenu, in a menu that has no icons.
+pub(crate) fn row(entry: &Entry) -> PopupMenuItem {
+    item(entry, false)
 }
 
 /// The row of `entry`; `column` when the menu has a column of icons.
@@ -193,6 +196,8 @@ fn item(entry: &Entry, column: bool) -> PopupMenuItem {
             })
     })
     .accessibility_label(name)
+    .disabled(entry.disabled)
+    .checked(entry.checked)
     .on_click(move |_, window, cx| {
         if let Some(run) = &run {
             run(window, cx);
@@ -203,7 +208,7 @@ fn item(entry: &Entry, column: bool) -> PopupMenuItem {
 /// A plain row.
 #[cfg(test)]
 pub(crate) fn command(label: impl Into<SharedString>) -> PopupMenuItem {
-    item(&Entry::new(label), false)
+    row(&Entry::new(label))
 }
 
 /// The rows as text, for tests: `---` for a line, `More > Fork thread` for a submenu's row,

@@ -102,7 +102,13 @@ impl FileExplorerView {
             .filter(|_| !self.preview_over_edits)
     }
 
-    fn set_drawn(&mut self, rel: &str, drawn: bool, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn set_drawn(
+        &mut self,
+        rel: &str,
+        drawn: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         match detect_preview_kind(Path::new(rel)) {
             PreviewKind::Markdown => self.edit_prefs(|prefs| prefs.render_markdown = drawn, cx),
             PreviewKind::Html => self.edit_prefs(|prefs| prefs.render_html = drawn, cx),
@@ -206,7 +212,7 @@ impl FileExplorerView {
         cx.notify();
     }
 
-    fn open_in_editor(&mut self, app: PathBuf, rel: &str, cx: &mut Context<Self>) {
+    pub(super) fn open_in_editor(&mut self, app: PathBuf, rel: &str, cx: &mut Context<Self>) {
         let file = self.root.join(rel);
         cx.spawn(async move |this, cx| {
             let opened = cx
