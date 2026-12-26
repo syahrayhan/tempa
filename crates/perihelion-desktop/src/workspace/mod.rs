@@ -626,6 +626,8 @@ pub struct Workspace {
     /// Which of them share the screen, and where the open group is scrolled to.
     terminal_groups: HashMap<PathBuf, terminal_groups::Groups<gpui_kit::EntityId>>,
     terminal_scroll: ScrollHandle,
+    /// The active pane when the group was last drawn: it scrolls to a new one.
+    terminal_shown: std::cell::Cell<Option<gpui_kit::EntityId>>,
     terminal_open: bool,
     memories: Vec<Memory>,
     live: HashMap<String, Live>,
@@ -1357,6 +1359,7 @@ impl Workspace {
             active_terminal: HashMap::new(),
             terminal_groups: HashMap::new(),
             terminal_scroll: ScrollHandle::new(),
+            terminal_shown: Default::default(),
             terminal_open: false,
             memories: Vec::new(),
             live: HashMap::new(),

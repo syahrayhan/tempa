@@ -216,7 +216,9 @@ impl Workspace {
     ) -> AnyElement {
         let shells = self.terminals.get(&self.terminal_dir());
         let stacked = group.stacked;
-        if let Some(at) = group.ids.iter().position(|id| *id == active) {
+        if self.terminal_shown.replace(Some(active)) != Some(active)
+            && let Some(at) = group.ids.iter().position(|id| *id == active)
+        {
             self.terminal_scroll.scroll_to_item(at);
         }
         let border = cx.theme().border;
@@ -347,8 +349,8 @@ impl Workspace {
             .into_any_element()
     }
 
-    /// One shell in the list: its icon, which closes it under the pointer, and
-    /// its name.
+    /// One shell in the list: its icon, which closes it under the pointer or
+    /// the keyboard, and its name.
     fn render_terminal_row(
         &self,
         ix: usize,
@@ -369,6 +371,11 @@ impl Workspace {
             close.tooltip(close_label)
         };
         let hover = SharedString::from(format!("terminal-row-{ix}"));
+        let under = if is_active {
+            cx.theme().accent
+        } else {
+            theme::palette(cx).terminal
+        };
         h_flex()
             .group(hover.clone())
             .h_6()
@@ -393,6 +400,7 @@ impl Workspace {
                     )
                     .child(
                         div()
+                            .id(SharedString::from(format!("terminal-row-close-{ix}")))
                             .absolute()
                             .size_full()
                             .flex()
@@ -400,6 +408,9 @@ impl Workspace {
                             .justify_center()
                             .opacity(0.)
                             .group_hover(hover, |button| button.opacity(1.))
+                            // The keyboard reaches it too, over the icon.
+                            .focusable()
+                            .in_focus(move |button| button.opacity(1.).bg(under))
                             .child(close.on_click(cx.listener(move |this, _, window, cx| {
                                 this.ask_close_terminal(ix, window, cx)
                             }))),
@@ -593,6 +604,54 @@ mod tests {
         // In the panel the keys work as in the drawer.
         let split = press(cx, &owner, window, &mod_key("d"));
         assert_eq!(split, (vec![(vec![0, 2, 1], false)], 2, true));
+    }
+
+    #[gpui_kit::test]
+    fn f6_comes_back_to_the_active_pane(cx: &mut TestAppContext) {
+        let (owner, window, _ids, _dirs) = window_with_cat(cx);
+        press(cx, &owner, window, &mod_key("d"));
+        let click = |cx: &mut TestAppContext, id: &'static str| {
+            cx.update_window(window, |_, window, app| {
+                window.render_frame(app);
+                window.click(id, app);
+                window.render_frame(app);
+            })
+            .unwrap();
+        };
+        for in_panel in [false, true] {
+            if in_panel {
+                cx.update_window(window, |_, window, app| {
+                    owner.update(app, |view, cx| {
+                        view.open_surface(Surface::Terminal, window, cx)
+                    });
+                })
+                .unwrap();
+            }
+            click(cx, "terminal-pane-0");
+            assert!(!press(cx, &owner, window, "f6").2);
+            click(cx, "terminal-pane-1");
+            cx.update_window(window, |_, window, app| {
+                owner.update(app, |view, cx| view.focus_content(window, cx));
+            })
+            .unwrap();
+            // Round the areas until the shells have the keyboard again.
+            let back = (0..6).any(|_| {
+                press(cx, &owner, window, "f6");
+                cx.update_window(window, |_, window, app| {
+                    let area = owner.read(app).focused_area(window, app);
+                    area.is_some_and(|area| owner.read(app).shows_shells(area))
+                })
+                .unwrap()
+            });
+            assert!(back);
+            let now =
+                cx.update_window(window, |_, window, app| state(owner.read(app), window, app));
+            assert_eq!(now.unwrap(), (vec![(vec![0, 1], false)], 1, true));
+        }
+        assert_eq!(
+            press(cx, &owner, window, &mod_key("w")),
+            (vec![(vec![0], false)], 0, true)
+        );
     }
 
     #[gpui_kit::test]

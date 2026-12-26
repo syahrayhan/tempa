@@ -25,6 +25,8 @@ pub(super) struct Areas {
     pub(super) terminal: FocusHandle,
     /// What had the focus in each area when F6 left it, by [`Area`].
     last: [Option<FocusHandle>; 6],
+    /// The active shell when F6 left the shells.
+    last_shell: Option<gpui_kit::EntityId>,
     /// Each line of the sidebar's list by element id, with its place there.
     rows: RefCell<HashMap<SharedString, (FocusHandle, usize)>>,
     /// The line the keyboard is on, itself or through one of its buttons.
@@ -40,6 +42,7 @@ impl Areas {
             dock: cx.focus_handle(),
             terminal: cx.focus_handle(),
             last: Default::default(),
+            last_shell: None,
             rows: Default::default(),
             keyboard_row: None,
             list_scroll: ScrollHandle::new(),
@@ -166,6 +169,9 @@ impl Workspace {
         let from = self.focused_area(window, cx);
         if let Some(from) = from {
             self.areas.last[from as usize] = window.focused(cx);
+            if self.shows_shells(from) {
+                self.areas.last_shell = self.active_terminal_view().map(Entity::entity_id);
+            }
         }
         let len = areas.len();
         let ix = match from.and_then(|from| areas.iter().position(|area| *area == from)) {
@@ -178,10 +184,23 @@ impl Workspace {
         cx.notify();
     }
 
+    pub(super) fn shows_shells(&self, area: Area) -> bool {
+        area == Area::Terminal || area == Area::Dock && self.surface() == Some(Surface::Terminal)
+    }
+
     /// Focuses what `area` last had, or its main control.
     fn focus_area(&mut self, area: Area, window: &mut Window, cx: &mut Context<Self>) {
         let handle = self.area_handle(area, cx);
-        if let Some(last) = &self.areas.last[area as usize]
+        let shell = self
+            .active_terminal_view()
+            .filter(|_| self.shows_shells(area))
+            .cloned();
+        // Another pane may be the active one by now: keys go to that one.
+        let moved = shell
+            .as_ref()
+            .is_some_and(|shell| self.areas.last_shell != Some(shell.entity_id()));
+        if !moved
+            && let Some(last) = &self.areas.last[area as usize]
             && handle.contains(last, window)
         {
             last.clone().focus(window, cx);
@@ -193,9 +212,7 @@ impl Workspace {
             self.areas.focus_row(&row, window, cx);
             return;
         }
-        if area == Area::Terminal
-            && let Some(terminal) = self.active_terminal_view()
-        {
+        if let Some(terminal) = shell {
             terminal.read(cx).focus_handle().focus(window, cx);
             return;
         }

@@ -26,8 +26,9 @@ impl<T> Default for Groups<T> {
 }
 
 impl<T: Copy + PartialEq> Groups<T> {
-    /// The groups of the shells `all`: what is gone is left out, an emptied
-    /// group with it, and what is in none follows as a group of its own.
+    /// The groups of the shells `all`, the group with the oldest shell first:
+    /// what is gone is left out, an emptied group with it, and what is in none
+    /// is a group of its own.
     pub fn of(&self, all: &[T]) -> Vec<Group<T>> {
         let mut groups: Vec<Group<T>> = self
             .0
@@ -53,6 +54,7 @@ impl<T: Copy + PartialEq> Groups<T> {
             })
             .collect();
         groups.extend(alone);
+        groups.sort_by_key(|group| all.iter().position(|id| group.ids.contains(id)));
         groups
     }
 
@@ -99,15 +101,10 @@ impl<T: Copy + PartialEq> Groups<T> {
     }
 
     /// The shells in the order Next and Previous go through them: group by
-    /// group, the group with the oldest shell first.
+    /// group.
     pub fn order(&self, all: &[T]) -> Vec<T> {
-        let mut groups = self.of(all);
-        groups.sort_by_key(|group| {
-            all.iter()
-                .position(|id| group.ids.contains(id))
-                .unwrap_or(usize::MAX)
-        });
-        groups.into_iter().flat_map(|group| group.ids).collect()
+        let groups = self.of(all).into_iter();
+        groups.flat_map(|group| group.ids).collect()
     }
 
     /// The shell to show once `closed`, the active one, goes: the next of its
