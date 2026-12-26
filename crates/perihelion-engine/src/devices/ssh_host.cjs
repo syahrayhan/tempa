@@ -1,6 +1,6 @@
 // Runs on the device host over SSH with nothing but Node.js, read from stdin.
 // Adapted from T3 Code's sshDevice.raw.cjs (MIT, Copyright (c) 2026 T3 Tools Inc.).
-// `owner`, `mode`, `holder`, `hubVersion` and `stopSource` are prepended.
+// `owner`, `mode`, `holder`, `hubVersion`, `claimMs` and `stopSource` are prepended.
 const fs = require("node:fs");
 const path = require("node:path");
 const os = require("node:os");
@@ -310,6 +310,12 @@ async function install() {
       }),
     );
   } finally {
+    // The connection may be gone before its tunnel is up: nothing else would end the hub.
+    if (read(path.join(state, "hub.json")))
+      spawn(process.execPath, [path.join(state, "stop.cjs"), holder, String(claimMs)], {
+        detached: true,
+        stdio: "ignore",
+      }).unref();
     releaseHost();
   }
 })().catch((error) => {

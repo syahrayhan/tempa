@@ -3,6 +3,8 @@
 //! `SimlockDeviceHostEditor`.
 
 use std::collections::HashSet;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
@@ -213,7 +215,9 @@ impl SettingsView {
             return;
         }
         let (engine, id, label) = (self.engine.clone(), source.id.clone(), source.label.clone());
-        let work = cx.background_spawn(async move { engine.test_device_source(source, None) });
+        let work = cx.background_spawn(async move {
+            engine.test_device_source(source, None, &AtomicBool::new(false))
+        });
         cx.spawn(async move |this, cx| {
             let result = work.await;
             let _ = this.update(cx, |this, cx| {
@@ -258,6 +262,8 @@ pub(super) struct SourceEditor {
     /// What "Test connection" found, for the values it tested.
     checked: Option<(Tested, Result<DeviceSourceState, String>)>,
     check: Task<()>,
+    /// Ends the test under way, set when the dialog closes.
+    cancel: Arc<AtomicBool>,
     error: Option<SharedString>,
 }
 
@@ -302,6 +308,8 @@ impl SourceEditor {
             }
         }
         let [label, address, identity, port, max_leases, max_minutes] = values;
+        cx.on_release(|this: &mut Self, _| this.cancel.store(true, Ordering::SeqCst))
+            .detach();
         let mut input = |placeholder: &'static str, value: String, secret: bool| {
             let input = cx.new(|cx| {
                 InputState::new(window, cx)
@@ -336,6 +344,7 @@ impl SourceEditor {
             checking: false,
             checked: None,
             check: Task::ready(()),
+            cancel: Arc::default(),
             error: None,
         }
     }
@@ -398,8 +407,12 @@ impl SourceEditor {
         let tested = (source.kind.clone(), token.clone());
         self.checking = true;
         self.checked = None;
-        let work =
-            cx.background_spawn(async move { engine.test_device_source(source, token.as_deref()) });
+        self.cancel.store(true, Ordering::SeqCst);
+        self.cancel = Arc::default();
+        let cancel = self.cancel.clone();
+        let work = cx.background_spawn(async move {
+            engine.test_device_source(source, token.as_deref(), &cancel)
+        });
         self.check = cx.spawn(async move |this, cx| {
             let result = work.await;
             let _ = this.update(cx, |this, cx| {
@@ -702,5 +715,41 @@ mod tests {
             assert!(!format!("{saved:?}").contains("agent-token"));
         })
         .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn closing_the_dialog_ends_the_connection_test(cx: &mut TestAppContext) {
+        let data = tempfile::tempdir().unwrap();
+        // "Use devices" stays off, so nothing is connected to.
+        let engine = Engine::in_memory(data.path()).unwrap();
+        cx.update(gpui_kit::init);
+        let mut view = None;
+        let handle = cx.open_window(size(px(900.), px(900.)), |window, app| {
+            let entity = app.new(|cx| SettingsView::new_unprobed(engine.clone(), None, window, cx));
+            view = Some(entity.clone());
+            Root::new(entity, window, app)
+        });
+        let view = view.unwrap();
+        let cancel = cx
+            .update_window(handle.into(), |_, window, app| {
+                let owner = view.downgrade();
+                let editor = app.new(|cx| SourceEditor::new(owner, false, None, window, cx));
+                let shown = editor.clone();
+                crate::dialogs::form(window, app, move |form, _, _| form.child(shown.clone()));
+                editor.update(app, |editor, cx| {
+                    type_in(&editor.address.clone(), "me@mini", window, cx);
+                    type_in(&editor.name.clone(), "Mac mini", window, cx);
+                    editor.test(cx);
+                    // The test itself waits in the background, which never runs here.
+                    editor.cancel.clone()
+                })
+            })
+            .unwrap();
+        assert!(!cancel.load(Ordering::SeqCst));
+        cx.update_window(handle.into(), |_, window, app| window.close_dialog(app))
+            .unwrap();
+        cx.update_window(handle.into(), |_, window, app| window.render_frame(app))
+            .unwrap();
+        assert!(cancel.load(Ordering::SeqCst));
     }
 }

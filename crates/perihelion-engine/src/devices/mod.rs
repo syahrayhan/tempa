@@ -137,6 +137,8 @@ pub struct Devices {
     closed: Arc<AtomicBool>,
     page: Mutex<Option<u16>>,
     remotes: Mutex<Vec<(String, Arc<dyn sources::Remote>)>>,
+    /// "Test connection" runs under way, by the id of the source tested.
+    testing: Mutex<Vec<(String, Arc<ssh::Link>)>>,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -156,14 +158,21 @@ impl Devices {
             closed: Arc::default(),
             page: Mutex::new(None),
             remotes: Mutex::default(),
+            testing: Mutex::default(),
         }
     }
 
     /// Looks tools up in `env` instead of the process environment.
     pub fn with_env(data_dir: &Path, env: Env) -> Self {
         let devices = Self::new(data_dir);
-        let _ = devices.env.set(env);
+        devices.use_env(env);
         devices
+    }
+
+    /// [`Devices::with_env`] for the devices an engine already has, for tests.
+    #[doc(hidden)]
+    pub fn use_env(&self, env: Env) {
+        let _ = self.env.set(env);
     }
 
     fn env(&self) -> &Env {
@@ -276,6 +285,9 @@ impl Devices {
     /// touched by it, so that part may run in the background.
     pub fn begin_stop(&self) -> impl FnOnce() + Send + use<> {
         self.stops.fetch_add(1, Ordering::SeqCst);
+        for (_, link) in lock(&self.testing).iter() {
+            link.cancel();
+        }
         let spawned = lock(&self.spawned).take();
         // Its own statement: `access` must not wait for the hub to end.
         let child = lock(&self.hub).take().and_then(|hub| hub.child);

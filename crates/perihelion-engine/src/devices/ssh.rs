@@ -35,7 +35,15 @@ const FORWARD_TIMEOUT: Duration = Duration::from_secs(15);
 const HEARTBEAT: Duration = Duration::from_secs(10);
 /// For the host to see the tunnel close and end its hub.
 const CLOSE_GRACE: Duration = Duration::from_millis(500);
+/// The most a command on the host may print, and the most a screenshot may weigh.
+const ANSWER_BYTES: usize = 4 * 1024 * 1024;
+const SCREENSHOT_BYTES: usize = 64 * 1024 * 1024;
+/// What the tunnel may print before it says that it holds.
+const MARKER_BYTES: u64 = 64 * 1024;
 const FORWARDS_HELD: &str = "perihelion-device-forwards-held";
+/// How long the host keeps a hub no tunnel claimed, counted from its answer:
+/// more than the three tries at a tunnel take.
+const CLAIM_GRACE: Duration = Duration::from_secs(90);
 
 /// Finds Node.js, the Android SDK and Java where a non-interactive shell does not.
 const ENVIRONMENT: &str = r#"export PATH="$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"
@@ -62,7 +70,7 @@ pub(crate) struct Target {
 }
 
 /// What it takes to run something on the host.
-struct Link {
+pub(super) struct Link {
     target: Target,
     /// Names Perihelion's folder on the host; letters, digits, `_` and `-`.
     owner: String,
@@ -74,6 +82,16 @@ struct Link {
 }
 
 impl Link {
+    pub(super) fn new(target: Target, owner: String, env: Arc<OnceLock<Env>>) -> Self {
+        Self {
+            target,
+            owner,
+            env,
+            stops: AtomicU64::new(0),
+            running: Mutex::default(),
+        }
+    }
+
     fn command(&self) -> Result<Command, String> {
         let ssh = self
             .env
@@ -85,6 +103,13 @@ impl Link {
         command.args(["-o", "BatchMode=yes", "-o", "ConnectTimeout=10"]);
         // A host alias's own command or terminal must not take the session over.
         command.args(["-o", "RemoteCommand=none", "-o", "RequestTTY=no"]);
+        // A lost line ends ssh by itself, also one that nothing waits for.
+        command.args([
+            "-o",
+            "ServerAliveInterval=10",
+            "-o",
+            "ServerAliveCountMax=3",
+        ]);
         if let Some(port) = self.target.port {
             command.args(["-p", &port.to_string()]);
         }
@@ -99,6 +124,7 @@ impl Link {
         &self,
         script: &str,
         input: Option<&str>,
+        limit: usize,
         deadline: Duration,
         cancelled: &dyn Fn() -> bool,
     ) -> Result<Output, String> {
@@ -110,11 +136,15 @@ impl Link {
             &quote(&format!("{ENVIRONMENT}{script}")),
         ]);
         let stops = self.stops.load(Ordering::SeqCst);
+        if cancelled() {
+            return Err(super::OFF.into());
+        }
         let pid = AtomicU64::new(0);
         let out = process::run_group(
             command,
             input,
             deadline,
+            limit,
             &|started| {
                 pid.store(u64::from(started), Ordering::SeqCst);
                 lock(&self.running).push(started);
@@ -141,20 +171,12 @@ impl Link {
         deadline: Duration,
         cancelled: &dyn Fn() -> bool,
     ) -> Result<T, String> {
-        let text = |value: &str| serde_json::Value::from(value).to_string();
-        let script = format!(
-            "const owner={};\nconst mode={};\nconst holder={};\nconst hubVersion={};\n\
-             const stopSource={};\n{HOST_SCRIPT}",
-            text(&self.owner),
-            text(mode),
-            text(holder),
-            text(DEVICE_HUB_VERSION),
-            text(STOP_SCRIPT),
-        );
+        let script = host_script(&self.owner, mode, holder, CLAIM_GRACE);
         let out = self.sh(
             "command -v node >/dev/null 2>&1 || \
              { echo \"Node is missing from the non-interactive SSH PATH\" >&2; exit 1; }; exec node",
             Some(&script),
+            ANSWER_BYTES,
             deadline,
             cancelled,
         )?;
@@ -173,12 +195,41 @@ impl Link {
     }
 
     /// Ends what runs, without waiting.
-    fn cancel(&self) {
+    pub(super) fn cancel(&self) {
         self.stops.fetch_add(1, Ordering::SeqCst);
         for pid in lock(&self.running).drain(..) {
             process::signal_group(pid, "KILL");
         }
     }
+}
+
+/// The script `node` runs on the host.
+pub(super) fn host_script(owner: &str, mode: &str, holder: &str, claim: Duration) -> String {
+    let text = |value: &str| serde_json::Value::from(value).to_string();
+    format!(
+        "const owner={};\nconst mode={};\nconst holder={};\nconst hubVersion={};\n\
+         const claimMs={};\nconst stopSource={};\n{HOST_SCRIPT}",
+        text(owner),
+        text(mode),
+        text(holder),
+        text(DEVICE_HUB_VERSION),
+        claim.as_millis(),
+        text(STOP_SCRIPT),
+    )
+}
+
+/// What the tunnel's session runs: it claims the hub, then counts the ticks
+/// without a line from here, and ends the hub and its own connection after six:
+/// a silently lost link gives the host no end.
+pub(super) fn hold_script(owner: &str, holder: &str) -> String {
+    let folder = format!("$HOME/.perihelion/device/hosts/{owner}");
+    let stop = format!("node \"{folder}/stop.cjs\" {holder}");
+    format!(
+        "{ENVIRONMENT}trap n=0 USR1; n=0; printf %s {holder} > \"{folder}/claimed\"; \
+         echo {FORWARDS_HELD}; exec 3<&0 >/dev/null 2>&1; \
+         (while read -r _ <&3; do kill -USR1 $$; done; {stop}; kill $$) & \
+         while [ $n -lt 6 ]; do sleep 10; n=$((n+1)); done; kill $!; {stop}; kill $PPID"
+    )
 }
 
 #[derive(Deserialize)]
@@ -248,15 +299,11 @@ struct Started {
 }
 
 /// What "Test connection" shows: the checks passed, with what each platform has.
-pub(super) fn test(target: Target, env: Arc<OnceLock<Env>>) -> Result<SourceState, String> {
-    let link = Link {
-        target,
-        owner: "test".into(),
-        env,
-        stops: AtomicU64::new(0),
-        running: Mutex::default(),
-    };
-    let probe: Probe = link.ask("probe", "", PROBE_TIMEOUT, &|| false)?;
+/// Ends when `link` is cancelled, or `cancelled` says so.
+pub(super) fn test(link: &Link, cancelled: &dyn Fn() -> bool) -> Result<SourceState, String> {
+    // A test link runs once, so one cancelled before it began never starts.
+    let cancelled = || cancelled() || link.stops.load(Ordering::SeqCst) != 0;
+    let probe: Probe = link.ask("probe", "", PROBE_TIMEOUT, &cancelled)?;
     Ok(SourceState {
         status: Some(SourceStatus::Ready),
         platforms: probe.platforms(),
@@ -309,13 +356,7 @@ impl Ssh {
         may_connect: Arc<dyn Fn() -> bool + Send + Sync>,
     ) -> Self {
         Self {
-            link: Arc::new(Link {
-                target,
-                owner: source.id.clone(),
-                env,
-                stops: AtomicU64::new(0),
-                running: Mutex::default(),
-            }),
+            link: Arc::new(Link::new(target, source.id.clone(), env)),
             source,
             may_connect,
             retired: AtomicBool::new(false),
@@ -409,7 +450,9 @@ impl Ssh {
                 "node \"$HOME/.perihelion/device/hosts/{}/stop.cjs\" {holder}",
                 self.link.owner
             );
-            let _ = self.link.sh(&stop, None, PROBE_TIMEOUT, &|| false);
+            let _ = self
+                .link
+                .sh(&stop, None, ANSWER_BYTES, PROBE_TIMEOUT, &|| false);
         }
         Err(last)
     }
@@ -426,15 +469,7 @@ impl Ssh {
             .and_then(|listener| listener.local_addr())
             .map_err(|e| format!("Could not reserve a port: {e}"))?
             .port();
-        // Counts the ticks without a line from here, and ends the hub and its own
-        // connection after six: a silently lost link gives the host no end.
-        let owner = &self.link.owner;
-        let stop = format!("node \"$HOME/.perihelion/device/hosts/{owner}/stop.cjs\" {holder}");
-        let hold = format!(
-            "{ENVIRONMENT}trap n=0 USR1; n=0; echo {FORWARDS_HELD}; exec 3<&0 >/dev/null 2>&1; \
-             (while read -r _ <&3; do kill -USR1 $$; done; {stop}; kill $$) & \
-             while [ $n -lt 6 ]; do sleep 10; n=$((n+1)); done; kill $!; {stop}; kill $PPID"
-        );
+        let hold = hold_script(&self.link.owner, holder);
         let mut command = self.link.command()?;
         for option in [
             "ExitOnForwardFailure=yes",
@@ -444,8 +479,6 @@ impl Ssh {
             "ControlMaster=no",
             "ControlPath=none",
             "ControlPersist=no",
-            "ServerAliveInterval=10",
-            "ServerAliveCountMax=3",
         ] {
             command.args(["-o", option]);
         }
@@ -494,9 +527,15 @@ impl Ssh {
         let (held, marker) = mpsc::channel();
         if let Some(stdout) = child.stdout.take() {
             std::thread::spawn(move || {
-                let mut lines = BufReader::new(stdout).lines();
-                if lines.any(|line| line.is_ok_and(|line| line == FORWARDS_HELD)) {
-                    let _ = held.send(());
+                // Bounded, so a host that never ends a line can't fill the memory.
+                let mut said = BufReader::new(stdout.take(MARKER_BYTES));
+                let found = (&mut said)
+                    .lines()
+                    .any(|line| line.is_ok_and(|line| line == FORWARDS_HELD));
+                if found {
+                    let _ = held.send(Ok(()));
+                } else if said.into_inner().limit() == 0 {
+                    let _ = held.send(Err("The device host printed too much.".to_owned()));
                 }
             });
         }
@@ -524,7 +563,10 @@ impl Ssh {
         let deadline = Instant::now() + FORWARD_TIMEOUT;
         let mut held = false;
         while Instant::now() < deadline && !stopped() {
-            held = held || marker.try_recv().is_ok();
+            if let Ok(said) = marker.try_recv() {
+                said?;
+                held = true;
+            }
             let answers = held
                 && http::request(
                     port,
@@ -685,8 +727,8 @@ impl Tools for SshTools {
         };
         let words: Vec<String> = args.iter().map(|arg| word(arg)).collect();
         let script = format!("exec {program} {}", words.join(" "));
-        self.0
-            .sh(&script, input, deadline + CONNECT_EXTRA, cancelled)
+        let deadline = deadline + CONNECT_EXTRA;
+        self.0.sh(&script, input, ANSWER_BYTES, deadline, cancelled)
     }
 
     fn helper(&self, _root: &Path, helper: Helper) -> Option<String> {
@@ -709,9 +751,10 @@ impl Tools for SshTools {
             ),
             Platform::Android => format!("exec adb -s {id} exec-out screencap -p"),
         };
+        let deadline = Duration::from_secs(30);
         let out = self
             .0
-            .sh(&script, None, Duration::from_secs(30), &|| false)?;
+            .sh(&script, None, SCREENSHOT_BYTES, deadline, &|| false)?;
         if !out.status.success() {
             return Err("The device host could not take a screenshot.".into());
         }

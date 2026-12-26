@@ -496,6 +496,7 @@ impl Shared {
             command,
             None,
             timeout,
+            usize::MAX,
             &|started| {
                 pid.store(u64::from(started), Ordering::SeqCst);
                 lock(&self.running).push(started);

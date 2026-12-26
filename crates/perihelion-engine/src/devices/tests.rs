@@ -1,6 +1,7 @@
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{Ipv4Addr, TcpListener, TcpStream};
 use std::path::Path;
+use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
@@ -1210,6 +1211,7 @@ for argument; do
 done
 if [ -n "$forward" ]; then
   echo "$forward" > "$dir/forward.new"; mv "$dir/forward.new" "$dir/forward"
+  if [ -f "$dir/babble" ]; then exec tr '\0' x < /dev/zero; fi
   while [ ! -f "$dir/bound" ]; do sleep 0.05; done
   echo perihelion-device-forwards-held
   cat > /dev/null
@@ -1217,7 +1219,10 @@ if [ -n "$forward" ]; then
   exit 0
 fi
 platforms='[{"platform":"ios","available":true},{"platform":"android","available":false,"reason":"No SDK."}]'
+if [ -f "$dir/flood" ]; then echo $$ > "$dir/flooding"; exec yes; fi
+if [ -f "$dir/hang" ]; then echo $$ > "$dir/hanging"; exec sleep 30; fi
 case "$last" in
+  *screencap*) head -c 6000000 /dev/zero ;;
   *"exec node"*)
     case "$(cat)" in
       *'const mode="probe"'*) echo "{\"platforms\":$platforms,\"installed\":[]}" ;;
@@ -1226,6 +1231,8 @@ case "$last" in
         echo "{\"platforms\":$platforms,\"installed\":[\"0.26.1\"],\"hubPort\":4000,\"hubToken\":\"secret\"}" ;;
     esac ;;
 esac"#;
+
+static NEVER: AtomicBool = AtomicBool::new(false);
 
 fn wait_for(what: &str, done: impl Fn() -> bool) {
     let deadline = Instant::now() + Duration::from_secs(10);
@@ -1269,15 +1276,22 @@ fn a_machine_over_ssh_is_reached_only_while_devices_are_on_and_ends_with_them() 
     // Off: nothing is connected to, not even to test.
     let (_, listing) = devices.list_all(&|_| {}).unwrap();
     assert_eq!(listing.sources[0].error.as_deref(), Some(OFF));
-    assert!(engine.test_device_source(source.clone(), None).is_err());
+    assert!(
+        engine
+            .test_device_source(source.clone(), None, &NEVER)
+            .is_err()
+    );
     assert!(!log.exists());
 
     use_devices(&engine, true);
-    let state = engine.test_device_source(source.clone(), None).unwrap();
+    let state = engine
+        .test_device_source(source.clone(), None, &NEVER)
+        .unwrap();
     assert_eq!(state.platforms[0].reason, None);
     assert_eq!(state.platforms[1].reason.as_deref(), Some("No SDK."));
     let ran = std::fs::read_to_string(&log).unwrap();
     assert!(ran.contains("-o BatchMode=yes"), "{ran}");
+    assert!(ran.contains("-o ServerAliveInterval=10"), "{ran}");
     assert!(ran.contains("-p 2222 -- user@mini sh -c "), "{ran}");
     assert!(!ran.contains("StrictHostKeyChecking"), "{ran}");
 
@@ -1375,7 +1389,9 @@ fn ssh_refusals_are_explained_and_bad_targets_are_not_saved() {
         ),
     ] {
         std::fs::write(dir.path().join("refuse"), format!("{said}\n")).unwrap();
-        let why = engine.test_device_source(source.clone(), None).unwrap_err();
+        let why = engine
+            .test_device_source(source.clone(), None, &NEVER)
+            .unwrap_err();
         assert!(why.contains(explained), "{why}");
     }
 
@@ -1398,6 +1414,182 @@ fn ssh_refusals_are_explained_and_bad_targets_are_not_saved() {
         assert!(engine.save_device_source(bad, None).is_err());
     }
     assert_eq!(engine.device_sources().unwrap(), [source]);
+}
+
+/// The process a fake `ssh` named in `file`, once it has.
+fn named(file: &Path) -> String {
+    wait_for("process", || {
+        std::fs::read_to_string(file).is_ok_and(|pid| pid.ends_with('\n'))
+    });
+    let pid = std::fs::read_to_string(file).unwrap().trim().to_owned();
+    std::fs::remove_file(file).unwrap();
+    pid
+}
+
+#[test]
+fn what_the_host_prints_has_a_limit() {
+    let dir = tempfile::tempdir().unwrap();
+    let (engine, source) = ssh_engine(dir.path());
+    use_devices(&engine, true);
+    std::fs::write(dir.path().join("flood"), "").unwrap();
+    let why = engine
+        .test_device_source(source.clone(), None, &NEVER)
+        .unwrap_err();
+    assert!(why.contains("printed more than"), "{why}");
+    let pid = named(&dir.path().join("flooding"));
+    wait_for("end of ssh", || !process_alive(&pid));
+    std::fs::remove_file(dir.path().join("flood")).unwrap();
+
+    // A screenshot may weigh more than an answer.
+    let devices = engine.devices();
+    let phone = Device {
+        source: source.id.clone(),
+        ..android()
+    };
+    let shot = devices.screenshot(&phone, dir.path()).unwrap();
+    assert_eq!(std::fs::metadata(shot).unwrap().len(), 6_000_000);
+
+    // A tunnel that never ends a line.
+    std::fs::write(dir.path().join("babble"), "").unwrap();
+    let (_, listing) = devices.list_all(&|_| {}).unwrap();
+    let why = listing.sources[0].error.clone().unwrap();
+    assert_eq!(why, "The device host printed too much.");
+}
+
+#[test]
+fn a_connection_test_ends_with_its_dialog_devices_source_and_the_app() {
+    let dir = tempfile::tempdir().unwrap();
+    let (engine, source) = ssh_engine(dir.path());
+    use_devices(&engine, true);
+    std::fs::write(dir.path().join("hang"), "").unwrap();
+    let devices = engine.devices();
+    let ends = |end: &dyn Fn(&AtomicBool)| {
+        let cancel = Arc::new(AtomicBool::new(false));
+        let test = {
+            let (engine, source, cancel) = (engine.clone(), source.clone(), cancel.clone());
+            std::thread::spawn(move || engine.test_device_source(source, None, &cancel))
+        };
+        let pid = named(&dir.path().join("hanging"));
+        let asked = Instant::now();
+        end(&cancel);
+        assert!(test.join().unwrap().is_err());
+        assert!(asked.elapsed() < Duration::from_secs(5));
+        wait_for("end of ssh", || !process_alive(&pid));
+    };
+    ends(&|cancel| cancel.store(true, Ordering::SeqCst));
+    ends(&|_| devices.stop());
+    ends(&|_| engine.remove_device_source(&source.id).unwrap());
+    engine.save_device_source(source.clone(), None).unwrap();
+    ends(&|_| devices.close());
+}
+
+/// Runs the host script with the real Node.js, in a home of its own, with a hub
+/// that only answers and an Android SDK that only exists. Gives what to run it
+/// with and the hub's process.
+fn host_start(dir: &Path, node: &Path, holder: &str, claim: Duration) -> String {
+    let home = dir.join("home");
+    let entry = home.join(format!(
+        ".perihelion/device/tools/expo-device-hub@{DEVICE_HUB_VERSION}"
+    ));
+    let server = entry.join("node_modules/expo-device-hub/dist/server");
+    std::fs::create_dir_all(&server).unwrap();
+    std::fs::write(entry.join(".install-complete"), DEVICE_HUB_VERSION).unwrap();
+    // Slower to listen than the claim is short: the wait counts from the answer.
+    std::fs::write(
+        server.join("cli.mjs"),
+        r#"import http from "node:http";
+const port = process.argv[process.argv.indexOf("--port") + 1];
+console.log("http://localhost:" + port + "/?token=secret");
+setTimeout(() => http.createServer((q, r) => r.end("ok")).listen(port, "127.0.0.1"), 2500);
+"#,
+    )
+    .unwrap();
+    for tool in [
+        "bin/npm",
+        "bin/xcrun",
+        "sdk/platform-tools/adb",
+        "sdk/emulator/emulator",
+        "sdk/cmdline-tools/latest/bin/avdmanager",
+    ] {
+        script(&dir.join(tool), "exit 0");
+    }
+    let mut command = host_command(dir, node);
+    command
+        .args(["-c", "exec node"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let mut child = command.spawn().unwrap();
+    let input = ssh::host_script("mine", "start", holder, claim);
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(input.as_bytes())
+        .unwrap();
+    let out = child.wait_with_output().unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let record = home.join(".perihelion/device/hosts/mine/hub.json");
+    let record: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(record).unwrap()).unwrap();
+    record["pid"].to_string()
+}
+
+/// `sh` as the host would run it, with only the fakes and Node.js in reach.
+fn host_command(dir: &Path, node: &Path) -> Command {
+    let path = [
+        dir.join("bin"),
+        node.parent().unwrap().into(),
+        "/bin".into(),
+        "/usr/bin".into(),
+    ];
+    let mut command = Command::new("/bin/sh");
+    command
+        .env_clear()
+        .env("HOME", dir.join("home"))
+        .env("PATH", std::env::join_paths(path).unwrap())
+        .env("ANDROID_HOME", dir.join("sdk"))
+        // Or the shell setup looks for the Java of this computer.
+        .env("JAVA_HOME", dir.join("java"));
+    command
+}
+
+#[test]
+fn the_host_ends_a_hub_no_tunnel_claims_and_keeps_a_claimed_one() {
+    let Some(node) = Env::process().program("node") else {
+        eprintln!("skipped: no Node.js");
+        return;
+    };
+    let claim = Duration::from_secs(2);
+
+    let lost = tempfile::tempdir().unwrap();
+    let hub = host_start(lost.path(), &node, "gone", claim);
+    assert!(process_alive(&hub));
+    wait_for("end of the unclaimed hub", || !process_alive(&hub));
+
+    let kept = tempfile::tempdir().unwrap();
+    let hub = host_start(kept.path(), &node, "held", claim);
+    let mut tunnel = host_command(kept.path(), &node)
+        .args(["-c", &ssh::hold_script("mine", "held")])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut line = String::new();
+    BufReader::new(tunnel.stdout.take().unwrap())
+        .read_line(&mut line)
+        .unwrap();
+    assert_eq!(line, "perihelion-device-forwards-held\n");
+    std::thread::sleep(claim + Duration::from_secs(1));
+    assert!(process_alive(&hub));
+    // The tunnel's end still ends it.
+    drop(tunnel.stdin.take());
+    wait_for("end of the hub", || !process_alive(&hub));
+    let _ = tunnel.wait();
 }
 
 /// Node for the pool: its version, the stream proxy, and `agent-device`.
@@ -1571,7 +1763,8 @@ fn a_pool_s_token_goes_only_to_its_gateway() {
     use_devices(&engine, true);
     let (port, seen) = pool_gateway(Arc::default());
     let source = pool_source(port, 2);
-    let test = |source: &DeviceSource, token| engine.test_device_source(source.clone(), token);
+    let test =
+        |source: &DeviceSource, token| engine.test_device_source(source.clone(), token, &NEVER);
     assert_eq!(
         test(&source, None).unwrap_err(),
         "Add an agent token for Lab in Settings."
@@ -1601,7 +1794,26 @@ fn a_pool_s_token_goes_only_to_its_gateway() {
         .unwrap();
     assert!(test(&source, None).is_ok());
     // Another gateway never gets the saved token, not even by saving it there.
+    let wiring = engine.device_wiring();
+    let saved_for = |port: u16| {
+        let gateway = format!("http://127.0.0.1:{port}");
+        (wiring.token)(&source.id, &gateway).unwrap()
+    };
+    assert_eq!(saved_for(port).as_deref(), Some(TOKEN));
     let (other, _) = pool_gateway(Arc::default());
+    // A pool set up before the move asks for its own gateway's token, so it
+    // never reads the new one.
+    let mut there = pool_source(other, 2);
+    there.id.clone_from(&source.id);
+    engine
+        .save_device_source(there, Some("for-the-other"))
+        .unwrap();
+    assert_eq!(saved_for(port), None);
+    assert_eq!(saved_for(other).as_deref(), Some("for-the-other"));
+    engine
+        .save_device_source(source.clone(), Some(TOKEN))
+        .unwrap();
+    assert_eq!(saved_for(other), None);
     let mut moved = pool_source(other, 2);
     moved.id.clone_from(&source.id);
     assert!(test(&moved, None).is_err());
