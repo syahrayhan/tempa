@@ -12,8 +12,6 @@ pub(super) struct Fixture {
     pub(super) workspace: Entity<Workspace>,
     pub(super) window: gpui_kit::AnyWindowHandle,
     pub(super) checkout: PathBuf,
-    pub(super) thread: ThreadId,
-    pub(super) engine: Engine,
     _dirs: (tempfile::TempDir, tempfile::TempDir),
 }
 
@@ -60,8 +58,6 @@ pub(super) fn open(cx: &mut TestAppContext) -> Fixture {
         workspace,
         window: window.into(),
         checkout,
-        thread,
-        engine,
         _dirs: (data, folder),
     }
 }

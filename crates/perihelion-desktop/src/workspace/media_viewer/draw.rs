@@ -88,7 +88,7 @@ pub(super) fn arrow(from: Point, to: Point, width: f32, image: Point) -> Option<
     let fraction = 1f32
         .min(reach(dx, from.0, image.0))
         .min(reach(dy, from.1, image.1));
-    (dx.hypot(dy) * fraction >= width).then(|| (from.0 + dx * fraction, from.1 + dy * fraction))
+    (dx.hypot(dy) * fraction >= width).then_some((from.0 + dx * fraction, from.1 + dy * fraction))
 }
 
 /// The shaft and the two sides of the head of an arrow.

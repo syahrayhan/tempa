@@ -404,7 +404,12 @@ impl MediaViewer {
                     .absolute()
                     .left(px(-camera.x))
                     .top(px(-camera.y))
-                    .child(img(frame).w(px(content.0)).h(px(content.1))),
+                    .child(
+                        img(frame)
+                            .w(px(content.0))
+                            .h(px(content.1))
+                            .when(camera.zoom <= 1., |this| this.rounded_lg()),
+                    ),
             )
             .child(
                 gpui_kit::canvas(

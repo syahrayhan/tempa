@@ -596,14 +596,23 @@ impl MediaViewer {
         let Some(edit) = &self.edit else {
             return gpui_kit::Empty.into_any_element();
         };
+        let row = |bar: gpui_kit::Div| {
+            h_flex()
+                .h(px(HEADER))
+                .w_full()
+                .justify_center()
+                .child(bar)
+                .into_any_element()
+        };
         let bar = h_flex()
-            .h(px(HEADER))
-            .w_full()
+            .h_full()
+            .px_2()
             .gap_1()
-            .justify_center()
+            .rounded_lg()
+            .bg(gpui_kit::black().opacity(0.9))
             .text_color(gpui_kit::white());
         if edit.asking {
-            return bar
+            let bar = bar
                 .gap_2()
                 .child(
                     div()
@@ -628,8 +637,8 @@ impl MediaViewer {
                         .on_click(
                             cx.listener(|this, _, window, cx| this.discard_drawing(window, cx)),
                         ),
-                )
-                .into_any_element();
+                );
+            return row(bar);
         }
         let (tool, color, saving) = (edit.tool, edit.color, edit.saving);
         let undo = edit.history.is_empty() && edit.label.is_none();
@@ -661,16 +670,24 @@ impl MediaViewer {
             .enumerate()
             .map(|(ix, name)| {
                 let swatch: gpui_kit::Hsla = gpui_kit::rgb(self.ink(ix, cx).0).into();
-                chosen(ix == color).p_0p5().child(
+                // The dot is a child: the kit dims a button's own fill.
+                let dot = div()
+                    .size(px(16.))
+                    .rounded_full()
+                    .border_1()
+                    .border_color(gpui_kit::white().opacity(0.3))
+                    .bg(swatch);
+                let clear = gpui_kit::transparent_black();
+                chosen(ix == color).child(
                     Button::new(("media-draw-color", ix))
                         .custom(
                             ButtonCustomVariant::new(cx)
-                                .color(swatch)
-                                .hover(swatch)
-                                .active(swatch),
+                                .color(clear)
+                                .hover(gpui_kit::white().opacity(0.15))
+                                .active(clear),
                         )
-                        .size(px(16.))
-                        .rounded_full()
+                        .small()
+                        .child(dot)
                         .accessibility_label(name)
                         .tooltip(name)
                         .selected(ix == color)
@@ -686,7 +703,8 @@ impl MediaViewer {
                 )
             })
             .collect();
-        bar.children(tools)
+        let bar = bar
+            .children(tools)
             .children(colors)
             .child(
                 media_button("media-draw-undo", IconName::Undo2, "Undo", cx)
@@ -706,8 +724,8 @@ impl MediaViewer {
                 media_button("media-draw-cancel", IconName::X, "Cancel drawing", cx)
                     .small()
                     .on_click(cx.listener(|this, _, window, cx| this.cancel_drawing(window, cx))),
-            )
-            .into_any_element()
+            );
+        row(bar)
     }
 
     /// Why Done did nothing.
