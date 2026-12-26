@@ -27,6 +27,7 @@ mod mcp_agent;
 mod mcp_browser;
 mod mcp_device;
 mod mcp_forge;
+mod mcp_read;
 pub(crate) use mcp_forge::{is_forge_tool, is_issue_tool};
 
 /// The name agents see the server under.
@@ -305,7 +306,10 @@ fn list_chats_tool() -> Value {
         "inputSchema": {
             "type": "object",
             "properties": {
-                "limit": {"type": "integer", "minimum": 1, "maximum": 50, "description": "Most chats, default 15."}
+                "limit": {"type": "integer", "minimum": 1, "maximum": 50, "description": "Most chats, default 15."},
+                "allProjects": {"type": "boolean", "description": "Chats of every project."},
+                "titleContains": {"type": "string"},
+                "cursor": {"type": "integer", "minimum": 0, "description": "nextCursor of the page before."}
             }
         },
         "annotations": {"readOnlyHint": true}
@@ -391,7 +395,10 @@ fn read_tools() -> Vec<Value> {
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "limit": {"type": "integer", "minimum": 1, "maximum": 50, "description": "Most chats, default 15."}
+                    "limit": {"type": "integer", "minimum": 1, "maximum": 50, "description": "Most chats, default 15."},
+                "allProjects": {"type": "boolean", "description": "Chats of every project."},
+                "titleContains": {"type": "string"},
+                "cursor": {"type": "integer", "minimum": 0, "description": "nextCursor of the page before."}
                 }
             },
             "annotations": {"readOnlyHint": true}
@@ -403,7 +410,12 @@ fn read_tools() -> Vec<Value> {
                 "type": "object",
                 "properties": {
                     "chat_id": {"type": "string", "description": "An id from search_chats or list_chats."},
-                    "offset": {"type": "integer", "minimum": 0, "description": "Character offset from the previous page's note, default 0."}
+                    "offset": {"type": "integer", "minimum": 0, "description": "Character offset from the previous page's note, default 0."},
+                    "view": {"type": "string", "enum": ["messages", "activity"], "description": "activity adds tool calls and commands. Asking for it, a position or a limit answers by item, newest first."},
+                    "afterPosition": {"type": "integer", "minimum": -1, "description": "-1 starts from the first item, then nextPosition."},
+                    "beforePosition": {"type": "integer", "minimum": 0, "description": "earlierPosition of the page before, for older items."},
+                    "limit": {"type": "integer", "minimum": 1, "maximum": 100},
+                    "maxCharsPerItem": {"type": "integer", "minimum": 1, "maximum": 20000}
                 },
                 "required": ["chat_id"]
             },
@@ -468,6 +480,9 @@ fn call_tool(
             }
             search_chats(engine, query, limit(8, 20))
         }
+        "list_chats" if mcp_read::pages_list(args) => {
+            mcp_read::list(engine, cwd, args, access.read)
+        }
         "list_chats" => list_chats(engine, cwd, limit(15, 50), access.read),
         "create_chat" => {
             let worktree = args
@@ -514,6 +529,9 @@ fn call_tool(
                 .trim();
             if id.is_empty() {
                 return Err("chat_id is required".into());
+            }
+            if mcp_read::pages_read(args) {
+                return mcp_read::read(engine, &ThreadId::from(id.to_owned()), args);
             }
             let offset = args.get("offset").and_then(Value::as_u64).unwrap_or(0) as usize;
             read_chat(engine, &ThreadId::from(id.to_owned()), offset)

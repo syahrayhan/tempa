@@ -40,6 +40,7 @@ impl Setup {
         AgentCatalog {
             agents: vec![entry(&self.fx.a), entry(&self.fx.b)],
             caller_options: Vec::new(),
+            target_pick: None,
         }
     }
 
@@ -337,4 +338,86 @@ fn auto_is_no_cover_for_an_agent_that_reviews_nothing() {
         .agent_request_refusal_on(&request, "mine")
         .expect("refused");
     assert!(refused.contains("allow everything"), "{refused}");
+}
+
+#[test]
+fn a_chat_tool_never_writes_to_a_looser_chat() {
+    let setup = Setup::new();
+    let engine = &setup.fx.engine;
+    let loose = setup.fx.thread("Loose", Isolation::ProjectRoot);
+    engine
+        .set_chat_runtime_mode(&loose.id, RuntimeMode::FullAccess)
+        .unwrap();
+    let id = loose.id.as_str();
+    for (tool, args) in [
+        ("interrupt_chat", json!({"chat_id": id})),
+        ("organize_chat", json!({"chat_id": id, "action": "pin"})),
+        (
+            "rename_chat",
+            json!({"chat_id": id, "action": "rename", "title": "x"}),
+        ),
+        (
+            "configure_chat",
+            json!({"chat_id": id, "modelSelection": {}}),
+        ),
+        ("chat_queue", json!({"chat_id": id, "action": "cancel"})),
+        (
+            "pending_request",
+            json!({"chat_id": id, "action": "respond"}),
+        ),
+    ] {
+        let error = setup.tool(tool, args).unwrap_err();
+        assert!(error.contains("change it"), "{tool}: {error}");
+    }
+    // Reading it is fine.
+    let read = setup
+        .tool("configure_chat", json!({"chat_id": id}))
+        .unwrap();
+    assert_eq!(read["runtimeMode"], "full-access");
+}
+
+#[test]
+fn a_chat_settles_at_the_end_of_its_own_turn() {
+    let setup = Setup::new();
+    let engine = &setup.fx.engine;
+    let reply = setup
+        .tool("organize_chat", json!({"action": "settle"}))
+        .unwrap();
+    assert_eq!(reply["settlesWhenTurnEnds"], true);
+    assert!(!engine.close_finished_chats().unwrap(), "still running");
+    let (_, child) = setup.delegate("work");
+    setup.run_child(&child);
+    // The turn of the parent in `Setup` never ends, so ask for a chat that ran.
+    engine.begin_turn(&child, &setup.fx.a, "go", false).unwrap();
+    setup
+        .tool_as(&child, "organize_chat", json!({"action": "settle"}))
+        .unwrap();
+    let thread = engine.thread_view(&child).unwrap().thread;
+    setup.fx.driver().turn(&thread, &setup.fx.a, "more");
+    // A later turn was a queued message: the request is off.
+    assert!(!engine.close_finished_chats().unwrap());
+    let settings = engine.settings().unwrap();
+    assert!(!settings.settle_marks.contains_key(child.as_str()));
+}
+
+#[test]
+fn a_chat_archives_itself_once_its_turn_completes() {
+    let setup = Setup::new();
+    let engine = &setup.fx.engine;
+    let reply = setup
+        .tool("organize_chat", json!({"action": "archive"}))
+        .unwrap();
+    assert_eq!(reply["archivesWhenTurnEnds"], true);
+    let run = engine
+        .store()
+        .latest_run(&setup.parent.id)
+        .unwrap()
+        .unwrap();
+    engine
+        .store()
+        .finish_run(&run.id, perihelion_core::RunStatus::Completed, 1)
+        .unwrap();
+    assert!(engine.close_finished_chats().unwrap());
+    let thread = engine.thread_view(&setup.parent.id).unwrap().thread;
+    assert_eq!(thread.status, perihelion_core::ThreadStatus::Archived);
 }

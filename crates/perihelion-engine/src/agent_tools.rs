@@ -24,6 +24,8 @@ pub(crate) fn tool_kind(name: &str) -> Option<ToolKind> {
         "delegate_task" | "task_status" | "task_cancel" | "orchestrator_capabilities" => {
             Some(ToolKind::Manage)
         }
+        "interrupt_chat" | "configure_chat" | "organize_chat" | "rename_chat" | "chat_queue"
+        | "pending_request" => Some(ToolKind::Manage),
         _ => None,
     }
 }
@@ -36,8 +38,25 @@ pub fn is_agent_tool(name: &str) -> bool {
 /// What the app has to do besides answering.
 #[derive(Debug)]
 pub enum AgentEffect {
-    /// Stop the turn of this chat.
+    /// Stop the turn of this chat and hold its queue.
     Stop(ThreadId),
+    /// Stop the turn of this chat; what waits still follows.
+    Interrupt(ThreadId),
+    /// Mark this chat unread.
+    Unread(ThreadId),
+    /// Write this chat a new title.
+    Regenerate(ThreadId),
+    /// Keep this agent, model and options for the chat.
+    Configure {
+        chat: ThreadId,
+        agent: String,
+        model: Option<String>,
+        options: Vec<(String, String)>,
+    },
+    /// Do a `chat_queue` action on this chat's queue and answer with it.
+    Queue { chat: ThreadId, args: Value },
+    /// Do a `pending_request` action on this chat's questions and answer with it.
+    Question { chat: ThreadId, args: Value },
     /// Chats changed: read them again.
     Reload,
 }
@@ -113,6 +132,8 @@ impl Engine {
             "orchestrator_capabilities" => self
                 .capabilities(caller, text("search"), catalog)
                 .map(AgentAnswer::said),
+            "interrupt_chat" | "configure_chat" | "organize_chat" | "rename_chat"
+            | "chat_queue" | "pending_request" => self.chat_tool(caller, tool, args, catalog),
             other => Err(format!("unknown tool: {other}")),
         }
     }

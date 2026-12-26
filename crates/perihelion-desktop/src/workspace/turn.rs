@@ -196,6 +196,15 @@ impl Workspace {
             return;
         };
         let workdir = open.workdir.clone();
+        let held = (item.agent.as_ref())
+            .and_then(|agent| self.engine.agent_write_refusal(agent, &thread_id));
+        if let Some(reason) = held {
+            self.notice = Some(reason.into());
+            self.queue.put_back(item);
+            self.queue.pause(thread_id);
+            cx.notify();
+            return;
+        }
         if !self.check_reply_draft(&item.draft, cx) {
             self.queue.put_back(item);
             self.queue.pause(thread_id);
@@ -1947,6 +1956,11 @@ impl Workspace {
             return;
         };
         let choice = self.composer_pick();
+        self.keep_chat_pick(thread_id, choice);
+    }
+
+    /// Keeps `choice` as `thread_id`'s pick, in memory and in the store.
+    pub(super) fn keep_chat_pick(&mut self, thread_id: ThreadId, choice: ChatModelChoice) {
         if let Err(error) = self
             .engine
             .store()

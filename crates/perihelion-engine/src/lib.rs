@@ -45,6 +45,7 @@ mod bridge;
 mod browser;
 mod browser_import;
 mod browser_profiles;
+mod chat_tools;
 mod check;
 mod ci_fix;
 mod claude_chrome;
@@ -284,7 +285,9 @@ pub use composer_text::{
     new_line as composer_new_line, styles as composer_styles,
 };
 pub use conflicts::{BaseUpdate, conflict_prompt};
-pub use delegation::{AgentCatalog, AgentEntry, DelegatedTask, MAX_ACTIVE_TASKS, MAX_TASK_DEPTH};
+pub use delegation::{
+    AgentCatalog, AgentEntry, ChatPick, DelegatedTask, MAX_ACTIVE_TASKS, MAX_TASK_DEPTH,
+};
 pub use devices::{
     AGENT_DEVICE_VERSION, AndroidSdk, ColorFilter as DeviceColorFilter, DEVICE_HUB_PACKAGE,
     DEVICE_HUB_VERSION, Decision as PermissionDecision, Device, DeviceAction, DeviceContext,

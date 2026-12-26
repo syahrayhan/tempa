@@ -806,6 +806,7 @@ mod agent_browser;
 mod agent_commands;
 mod agent_devices;
 mod agent_images;
+mod agent_queue;
 mod agent_requests;
 mod agent_tools;
 mod announcer;

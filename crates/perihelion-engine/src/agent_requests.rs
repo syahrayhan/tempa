@@ -232,6 +232,31 @@ impl Engine {
         })
     }
 
+    /// Why words `caller` wrote may not go to `chat` now.
+    pub fn agent_write_refusal(&self, caller: &ThreadId, chat: &ThreadId) -> Option<String> {
+        self.caller_refusal(Some(caller), chat)
+    }
+
+    /// Puts the words of `caller` in a message that still waits. It is then
+    /// held to that chat's permissions.
+    pub fn edit_agent_request(
+        &self,
+        mut request: AgentRequest,
+        text: &str,
+        caller: &ThreadId,
+    ) -> Result<()> {
+        if !self.claim_agent_request(&request)? {
+            return Err(Error::Invalid(
+                "The queued message was not found.".to_owned(),
+            ));
+        }
+        request.text = text.to_owned();
+        request.caller = Some(caller.clone());
+        request.user = false;
+        request.wake = false;
+        self.save_agent_request(&request)
+    }
+
     /// Notes that the turn an agent asked for could not start, so whoever
     /// waits for it stops waiting.
     pub fn agent_turn_failed(&self, thread_id: &ThreadId, reason: &str) {

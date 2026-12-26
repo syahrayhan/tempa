@@ -66,6 +66,16 @@ pub struct AgentCatalog {
     pub agents: Vec<AgentEntry>,
     /// The options the calling chat picked.
     pub caller_options: Vec<(String, String)>,
+    /// What the chat named by `configure_chat` runs with next.
+    pub target_pick: Option<ChatPick>,
+}
+
+/// The agent, model and options a chat is set to.
+#[derive(Clone, Debug)]
+pub struct ChatPick {
+    pub agent: String,
+    pub model: Option<String>,
+    pub options: Vec<(String, String)>,
 }
 
 impl AgentCatalog {
@@ -552,7 +562,7 @@ impl Engine {
 
     /// An agent's own mode can skip the approvals a runtime mode asks for, so
     /// only a full-access caller may pick one, as T3 Code has it.
-    fn check_options(
+    pub(crate) fn check_options(
         &self,
         caller: &ThreadId,
         agent: &AgentEntry,
@@ -653,7 +663,7 @@ impl Engine {
         Ok(stop)
     }
 
-    fn drop_requests_for(&self, chat: &ThreadId) -> Result<(), String> {
+    pub(crate) fn drop_requests_for(&self, chat: &ThreadId) -> Result<(), String> {
         for request in self.pending_agent_requests().map_err(|e| e.to_string())? {
             if request.thread_id == *chat {
                 self.claim_agent_request(&request)

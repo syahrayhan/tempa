@@ -33,15 +33,25 @@ impl Workspace {
                     .await;
                 // Guides have their own switch, not the one for managing chats.
                 let guides = engine.clone();
-                cx.background_spawn(async move {
+                let closed = cx.background_spawn(async move {
                     if let Err(error) = guides.start_requested_guides() {
                         log::warn!("couldn't start a review guide: {error}");
                     }
                     if let Err(error) = guides.settle_delegated_tasks() {
                         log::warn!("couldn't wake a chat for its delegated tasks: {error}");
                     }
-                })
-                .await;
+                    guides.close_finished_chats().unwrap_or_else(|error| {
+                        log::warn!("couldn't close a chat at its turn's end: {error}");
+                        false
+                    })
+                });
+                if closed.await
+                    && this
+                        .update(cx, |this, _| this.reload_after_agent())
+                        .is_err()
+                {
+                    break;
+                }
                 let Ok(enabled) = this.update(cx, |this, cx| {
                     this.show_mcp_notices(cx);
                     this.settings.agents_manage_chats

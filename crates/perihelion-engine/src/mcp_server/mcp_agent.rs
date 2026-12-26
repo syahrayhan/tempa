@@ -157,5 +157,66 @@ fn all() -> Vec<Value> {
             json!({"taskId": id(), "reason": id(), "clientRequestId": request_id()}),
             &["taskId"],
         ),
+        tool(
+            "interrupt_chat",
+            false,
+            "Interrupt a chat's running turn. No effect when idle. `stop` also holds its queued messages and stops the tasks it delegated. For a delegate, use `task_cancel`.",
+            json!({"chat_id": id(), "reason": id(), "stop": {"type": "boolean"}}),
+            &["chat_id"],
+        ),
+        tool(
+            "configure_chat",
+            false,
+            "Read a chat's provider, model, and modes, or set its provider, model, and options with `modelSelection`. Omit `chat_id` for this chat. Permission modes stay. Values from `orchestrator_capabilities`.",
+            json!({"chat_id": id(), "modelSelection": {"type": "object", "properties": {
+                "instanceId": id(), "model": id(),
+                "options": {"type": "array", "items": {"type": "object", "properties": {"id": id(), "value": id()}}},
+            }}}),
+            &[],
+        ),
+        tool(
+            "organize_chat",
+            false,
+            "Pin, snooze, settle, archive, or mark a chat unread. Omit `chat_id` for this chat, `snoozedUntil` to never wake. This chat settles or archives at turn end; a failed turn or queued message cancels it.",
+            json!({
+                "chat_id": id(),
+                "action": {"type": "string", "enum": ["pin", "unpin", "snooze", "unsnooze", "settle", "unsettle", "archive", "unarchive", "mark_unread"]},
+                "snoozedUntil": text("ISO date and time."),
+            }),
+            &["action"],
+        ),
+        tool(
+            "rename_chat",
+            false,
+            "Rename a chat (`action:'rename'` with `title`) or regenerate its title. Omit `chat_id` for this chat.",
+            json!({"chat_id": id(), "action": {"type": "string", "enum": ["rename", "regenerate_title"]}, "title": id()}),
+            &["action"],
+        ),
+        tool(
+            "chat_queue",
+            false,
+            "Manage a chat's queued messages. Omit `chat_id` for this chat. list: send order, paged by `cursor` and `limit`. read: up to 16,000 chars of one. edit: replace its `text`; attachments stay. cancel. reorder: before `beforeRunId` (null: end). promote_to_steer: stop the running turn and send it now. Writes fail after it leaves the queue.",
+            json!({
+                "action": {"type": "string", "enum": ["list", "read", "edit", "cancel", "reorder", "promote_to_steer"]},
+                "chat_id": id(), "queuedRunId": id(),
+                "text": {"type": "string", "maxLength": 100000},
+                "beforeRunId": {"type": ["string", "null"]},
+                "targetRunId": id(),
+                "cursor": {"type": "integer", "minimum": 0},
+                "limit": {"type": "integer", "minimum": 1, "maximum": 100},
+            }),
+            &["action"],
+        ),
+        tool(
+            "pending_request",
+            false,
+            "Pending user questions in a chat. Omit `chat_id` for this chat. list: their ids; approvals are not listed. read: one by `requestId`. respond: answer one with `answers`; this cannot approve a permission request.",
+            json!({
+                "action": {"type": "string", "enum": ["list", "read", "respond"]},
+                "chat_id": id(), "requestId": id(),
+                "answers": {"type": "object", "description": "Question id to an option's label or your own words; a list picks several."},
+            }),
+            &["action"],
+        ),
     ]
 }

@@ -2,7 +2,8 @@
 //! [`perihelion_engine::Engine::agent_tool`]) with what only the app has: the
 //! list of agents and the turns that run.
 
-use perihelion_engine::{AgentAnswer, AgentCatalog, AgentEffect, AgentEntry, BridgeCall};
+use perihelion_engine::{AgentAnswer, AgentCatalog, AgentEffect, AgentEntry, BridgeCall, ChatPick};
+use serde_json::{Value, json};
 
 use super::turn::catalog_scope;
 use super::*;
@@ -14,7 +15,10 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let catalog = self.agent_catalog(&call.chat);
+        let target = (call.args["chat_id"].as_str())
+            .map(|id| ThreadId::from(id.to_owned()))
+            .unwrap_or_else(|| call.chat.clone());
+        let catalog = self.agent_catalog(&call.chat, &target);
         let engine = self.engine.clone();
         let (chat, tool, args) = (call.chat.clone(), call.tool.clone(), call.args.clone());
         let work =
@@ -22,40 +26,90 @@ impl Workspace {
         cx.spawn_in(window, async move |this, cx| {
             let reply = work.await;
             let reply = this.update_in(cx, |this, window, cx| {
-                reply.map(|answer| this.apply_agent_answer(answer, window, cx))
+                reply.and_then(|answer| this.apply_agent_answer(&call.chat, answer, window, cx))
             });
             call.answer(reply.unwrap_or_else(|_| Err("The window is gone.".into())));
         })
         .detach();
     }
 
+    /// Does what the answer asks for. A queue or question action is answered
+    /// here, with what only the app holds.
     fn apply_agent_answer(
         &mut self,
+        caller: &ThreadId,
         answer: AgentAnswer,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> Vec<serde_json::Value> {
+    ) -> Result<Vec<Value>, String> {
+        let mut reply = answer.reply;
         for effect in answer.effects {
-            self.apply_agent_effect(effect, window, cx);
+            match effect {
+                AgentEffect::Queue { chat, args } => {
+                    reply = self.agent_queue(caller, &chat, &args, window, cx)?;
+                }
+                AgentEffect::Question { chat, args } => {
+                    reply = self.agent_questions(&chat, &args, cx)?;
+                }
+                AgentEffect::Stop(chat) => self.stop_chat_turn(&chat, cx),
+                AgentEffect::Interrupt(chat) => self.cancel_chat_turn(&chat, cx),
+                AgentEffect::Reload => self.reload_after_agent(),
+                AgentEffect::Unread(chat) => {
+                    self.unseen.insert(chat);
+                }
+                AgentEffect::Regenerate(chat) => self.regenerate_title(chat, cx),
+                AgentEffect::Configure {
+                    chat,
+                    agent,
+                    model,
+                    options,
+                } => self.configure_chat_pick(chat, agent, model, options, cx),
+            }
         }
         cx.notify();
-        vec![serde_json::json!({"type": "text", "text": answer.reply.to_string()})]
+        Ok(vec![json!({"type": "text", "text": reply.to_string()})])
     }
 
-    fn apply_agent_effect(
+    /// Settings and chats as the engine now has them.
+    pub(super) fn reload_after_agent(&mut self) {
+        if let Ok(settings) = self.engine.settings() {
+            self.settings = settings;
+        }
+        self.reload_projects();
+    }
+
+    /// Keeps the agent, model and options an agent set for `chat`.
+    fn configure_chat_pick(
         &mut self,
-        effect: AgentEffect,
-        _window: &mut Window,
+        chat: ThreadId,
+        agent: String,
+        model: Option<String>,
+        options: Vec<(String, String)>,
         cx: &mut Context<Self>,
     ) {
-        match effect {
-            AgentEffect::Stop(chat) => self.stop_chat_turn(&chat, cx),
-            AgentEffect::Reload => self.reload_projects(),
+        let choice = ChatModelChoice {
+            agent_id: agent,
+            model,
+            options: options.into_iter().collect(),
+        };
+        if self
+            .open
+            .as_ref()
+            .is_some_and(|open| open.thread.id == chat)
+            && let Some(ix) = self
+                .agents
+                .iter()
+                .position(|a| a.provider_scope() == choice.agent_id)
+        {
+            self.select_agent(ix, cx);
+            self.selected_model = choice.model.clone();
+            self.selected_options = choice.options.clone();
         }
+        self.keep_chat_pick(chat, choice);
     }
 
     /// What `orchestrator_capabilities` and `delegate_task` know of the agents.
-    fn agent_catalog(&mut self, caller: &ThreadId) -> AgentCatalog {
+    fn agent_catalog(&mut self, caller: &ThreadId, target: &ThreadId) -> AgentCatalog {
         for index in 0..self.agents.len() {
             self.load_kept_models(index);
         }
@@ -77,9 +131,15 @@ impl Workspace {
             .saved_chat_pick(caller)
             .map(|pick| pick.options.into_iter().collect())
             .unwrap_or_default();
+        let target_pick = self.saved_chat_pick(target).map(|pick| ChatPick {
+            agent: pick.agent_id,
+            model: pick.model,
+            options: pick.options.into_iter().collect(),
+        });
         AgentCatalog {
             agents,
             caller_options,
+            target_pick,
         }
     }
 
@@ -94,6 +154,18 @@ impl Workspace {
         }
         self.queue.pause(chat.clone());
         self.engine.unwatch_all(chat);
+        self.cancel_chat_turn(chat, cx);
+    }
+
+    /// Cancels the turn of `chat` alone: what waits in its queue still follows.
+    fn cancel_chat_turn(&mut self, chat: &ThreadId, cx: &mut Context<Self>) {
+        if self
+            .open
+            .as_ref()
+            .is_some_and(|open| open.thread.id == *chat)
+        {
+            return self.stop_turn(cx);
+        }
         self.engine.stop_browser_requests(chat);
         for live in self.live.values_mut() {
             if live.thread_id != *chat || live.recorder.is_none() {
@@ -138,7 +210,7 @@ mod tests {
         let (owner, window, ids, _dirs) = window_with_chats(cx, &["One"]);
         cx.update_window(window, |_, _, app| {
             owner.update(app, |this, _| {
-                let catalog = this.agent_catalog(&ids[0]);
+                let catalog = this.agent_catalog(&ids[0], &ids[0]);
                 assert_eq!(catalog.agents.len(), this.agents.len());
                 assert!(catalog.agents.iter().all(|a| !a.id.is_empty()));
             });
@@ -168,6 +240,7 @@ mod tests {
                         options: Vec::new(),
                     }],
                     caller_options: Vec::new(),
+                    target_pick: None,
                 };
                 this.engine
                     .agent_tool(
