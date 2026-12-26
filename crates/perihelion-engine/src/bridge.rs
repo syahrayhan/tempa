@@ -22,9 +22,13 @@ use perihelion_core::ThreadId;
 use serde_json::{Value, json};
 
 use crate::mcp_gateway::Route;
+use crate::secret_requests::REQUEST_SECRET_TOOL;
 
 /// Environment of the MCP server that names the socket.
 pub(crate) const SOCKET_ENV: &str = "PERIHELION_BRIDGE_SOCKET";
+/// Set on the MCP server of a session without browser access, which gets the
+/// bridge for secret cards alone.
+pub(crate) const NO_BROWSER_ENV: &str = "PERIHELION_BRIDGE_NO_BROWSER";
 /// Environment of the MCP server that carries the session's token.
 pub(crate) const TOKEN_ENV: &str = "PERIHELION_BRIDGE_TOKEN";
 
@@ -40,6 +44,13 @@ const MAX_CONNECTIONS: usize = 32;
 const MAX_RELAYS: usize = 32;
 /// The longest a request may wait for its answer.
 const MAX_WAIT: Duration = Duration::from_secs(75);
+/// How long the app may take to answer `tool` at the most: a secret card waits for a person.
+fn max_wait(tool: &str) -> Duration {
+    match tool {
+        REQUEST_SECRET_TOOL => crate::secret_requests::MAX_WAIT + READ_LIMIT + READ_LIMIT,
+        _ => MAX_WAIT,
+    }
+}
 /// The longest a client may take to send its request.
 const READ_LIMIT: Duration = Duration::from_secs(5);
 /// Bytes a socket's path may have, the shortest of the systems'.
@@ -218,6 +229,16 @@ impl BridgeSession {
         if let Some(grant) = lock(&self.registry).tokens.get_mut(&self.token) {
             grant.routes.insert(route.spec.name.clone(), route);
         }
+    }
+
+    /// Names the bridge to `server`, an own server without the browser tools.
+    pub(crate) fn name_for_secrets(&self, server: &mut perihelion_acp::McpServerSpec) {
+        server.env.push((
+            SOCKET_ENV.to_owned(),
+            self.socket.to_string_lossy().into_owned(),
+        ));
+        server.env.push((TOKEN_ENV.to_owned(), self.token.clone()));
+        server.env.push((NO_BROWSER_ENV.to_owned(), "1".to_owned()));
     }
 
     /// Adds the browser tools to what the session's token opens.
@@ -471,7 +492,7 @@ fn handle(line: &[u8], registry: &Shared) -> BridgeReply {
         .get("timeout_ms")
         .and_then(Value::as_u64)
         .map_or(MAX_WAIT, Duration::from_millis)
-        .min(MAX_WAIT);
+        .min(max_wait(&tool));
     let token = text("token").to_owned();
     let stopped = Arc::new(AtomicBool::new(false));
     let (reply, answer) = sync_channel(1);
@@ -480,7 +501,10 @@ fn handle(line: &[u8], registry: &Shared) -> BridgeReply {
         if !registry
             .tokens
             .get(&token)
-            .is_some_and(|grant| grant.browser && grant.chat == chat)
+            // Every session may ask the user for a secret, the browser only some.
+            .is_some_and(|grant| {
+                grant.chat == chat && (grant.browser || tool == REQUEST_SECRET_TOOL)
+            })
         {
             return Err(
                 "This agent session may not use the browser. Start a new session of this chat."
@@ -527,7 +551,10 @@ pub(crate) fn call(
     args: &Value,
     wait: Duration,
 ) -> BridgeReply {
-    let gone = || "The Perihelion app isn't running, so its browser can't be used.".to_owned();
+    let gone = || match tool {
+        REQUEST_SECRET_TOOL => "The Perihelion app isn't running, so it can't ask.".to_owned(),
+        _ => "The Perihelion app isn't running, so its browser can't be used.".to_owned(),
+    };
     let mut stream = std::os::unix::net::UnixStream::connect(socket).map_err(|_| gone())?;
     let mut line = json!({
         "token": token,
@@ -542,7 +569,7 @@ pub(crate) fn call(
     }
     line.push('\n');
     // The app's own limit answers first.
-    let _ = stream.set_read_timeout(Some(wait.min(MAX_WAIT) + READ_LIMIT));
+    let _ = stream.set_read_timeout(Some(wait.min(max_wait(tool)) + READ_LIMIT));
     let _ = stream.set_write_timeout(Some(READ_LIMIT));
     stream.write_all(line.as_bytes()).map_err(|_| gone())?;
     let mut answer = Vec::new();

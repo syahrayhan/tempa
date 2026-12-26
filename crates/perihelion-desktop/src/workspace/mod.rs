@@ -507,6 +507,7 @@ pub struct Workspace {
     devices: devices::DeviceTabs,
     /// The browser tabs agents drive.
     agent_browsers: agent_browser::AgentBrowsers,
+    secret_cards: secret_cards::SecretCards,
     visuals: visuals::Visuals,
     /// The browser pane beside the chat, created when first opened.
     browser: Option<(Entity<BrowserView>, Subscription)>,
@@ -911,6 +912,7 @@ mod scheduled_tasks;
 mod scratch;
 mod scripts;
 mod scroll;
+mod secret_cards;
 mod send_keys;
 #[cfg(test)]
 mod settings_tests;
@@ -1260,6 +1262,7 @@ impl Workspace {
             pull_requests: Vec::new(),
             devices: Default::default(),
             agent_browsers: Default::default(),
+            secret_cards: Default::default(),
             visuals: Default::default(),
             browser: None,
             right: right_panel::RightPanel::new(cx),

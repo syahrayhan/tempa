@@ -20,6 +20,7 @@ use serde_json::{Value, json};
 use crate::agent_requests::ChatProgress;
 use crate::engine::Engine;
 use crate::permission_modes::CALLER_CHAT_ENV;
+use crate::secret_requests::REQUEST_SECRET_TOOL;
 use crate::threads::Isolation;
 
 mod mcp_browser;
@@ -61,6 +62,8 @@ struct Access {
     browser: bool,
     /// Show a page in the caller's own chat.
     visual: bool,
+    /// Ask the user for a secret in the caller's own chat.
+    secrets: bool,
 }
 
 impl Access {
@@ -81,8 +84,9 @@ impl Access {
             manage,
             forge: mcp_forge::origin(engine, cwd, caller).is_ok(),
             tracker: mcp_forge::tracks(engine, caller),
-            browser: caller.is_some() && link.is_some(),
+            browser: caller.is_some() && link.is_some_and(|link| link.browser),
             visual: caller.is_some(),
+            secrets: caller.is_some() && link.is_some(),
         }
     }
 }
@@ -166,7 +170,10 @@ fn handle(
                 "protocolVersion": version,
                 "capabilities": {"tools": {}},
                 "serverInfo": {"name": MCP_SERVER_NAME, "version": env!("CARGO_PKG_VERSION")},
-                "instructions": instructions(link.is_some()),
+                "instructions": instructions(
+                    link.is_some_and(|link| link.browser),
+                    caller.is_some() && link.is_some(),
+                ),
             })
         }
         "ping" => json!({}),
@@ -174,7 +181,12 @@ fn handle(
         "tools/call" => {
             let name = params.get("name").and_then(Value::as_str).unwrap_or("");
             let args = params.get("arguments").cloned().unwrap_or(json!({}));
-            let answer = if mcp_browser::is_browser_tool(name) {
+            let answer = if name == REQUEST_SECRET_TOOL {
+                match (caller, link) {
+                    (Some(chat), Some(link)) => link.request_secret(chat, &args),
+                    _ => Err("Only the agent of a chat in the Perihelion app can ask.".into()),
+                }
+            } else if mcp_browser::is_browser_tool(name) {
                 mcp_browser::call(engine, caller, link, name, &args)
             } else {
                 call_tool(engine, cwd, caller, name, &args)
@@ -196,7 +208,7 @@ fn handle(
 }
 
 /// What the server tells every agent about its tools.
-fn instructions(browser: bool) -> String {
+fn instructions(browser: bool, secrets: bool) -> String {
     let mut said = String::from(
         "Search and read the user's earlier Perihelion chats, including chats with other coding \
          agents and in other projects. Use it when the user refers to earlier work or a \
@@ -209,6 +221,12 @@ fn instructions(browser: bool) -> String {
     );
     if browser {
         said.push_str(mcp_browser::INSTRUCTIONS);
+    }
+    if secrets {
+        said.push_str(
+            " A password, key or token only the user has: call request_secret, never ask for it \
+             in the chat.",
+        );
     }
     said
 }
@@ -234,6 +252,9 @@ fn tools(access: Access) -> Value {
     if access.visual {
         tools.push(crate::html_render::tool());
     }
+    if access.secrets {
+        tools.push(crate::secret_requests::tool());
+    }
     Value::Array(tools)
 }
 
@@ -246,6 +267,7 @@ pub(crate) fn is_tool(name: &str) -> bool {
         tracker: false,
         browser: true,
         visual: true,
+        secrets: true,
     };
     tools(all)
         .as_array()
@@ -963,6 +985,29 @@ mod tests {
         );
         assert!(text(2).contains("User:\nwhy does the tokenizer"));
         assert!(text(2).contains("Assistant:\nthe tokenizer splits"));
+    }
+
+    #[test]
+    fn a_session_with_the_bridge_can_ask_for_a_secret_and_no_browser() {
+        let tmp = tempfile::tempdir().unwrap();
+        let access = |link: Option<&mcp_browser::Link>, caller: Option<&ThreadId>| {
+            let engine = Engine::in_memory(&tmp.path().join("data")).unwrap();
+            let access = Access::of(&engine, tmp.path(), caller, link);
+            tools(access)
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|t| t["name"].as_str().unwrap().to_owned())
+                .collect::<Vec<_>>()
+        };
+        let chat = ThreadId::from("a".to_owned());
+        let link = mcp_browser::Link::without_browser();
+        let names = access(Some(&link), Some(&chat));
+        assert!(names.contains(&"request_secret".to_owned()), "{names:?}");
+        assert!(!names.iter().any(|n| n.starts_with("preview_")));
+        assert!(!access(None, Some(&chat)).contains(&"request_secret".to_owned()));
+        assert!(!access(Some(&link), None).contains(&"request_secret".to_owned()));
+        assert!(is_tool("request_secret"));
     }
 
     #[test]

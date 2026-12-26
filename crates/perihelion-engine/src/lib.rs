@@ -128,6 +128,7 @@ mod runs;
 mod schedule;
 mod scheduled_tasks;
 mod scratch;
+mod secret_requests;
 mod secrets;
 mod settings;
 mod settle;
@@ -209,6 +210,7 @@ pub use provider_instance::{
     EnvMerge, account_denied, literal_args, merge_env_rows, scope_provider,
 };
 pub use references::{ChatExcerpt, ChatReferencePreview, REFERENCE_DIVIDER};
+pub use secret_requests::{REQUEST_SECRET_TOOL, SecretAsk, SecretField, Unsaved as SecretUnsaved};
 pub use secrets::EnvVar;
 pub use settle::PullNow;
 pub use skills::{Skill, skill_instructions};

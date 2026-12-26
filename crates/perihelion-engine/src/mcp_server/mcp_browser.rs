@@ -8,8 +8,9 @@ use perihelion_core::ThreadId;
 use serde_json::{Value, json};
 
 use crate::agent_browser::parse_browser_request;
-use crate::bridge::{SOCKET_ENV, TOKEN_ENV};
+use crate::bridge::{NO_BROWSER_ENV, SOCKET_ENV, TOKEN_ENV};
 use crate::engine::Engine;
+use crate::secret_requests::{REQUEST_SECRET_TOOL, SecretAsk};
 
 /// Added to the server's instructions for a session with browser tools.
 pub(super) const INSTRUCTIONS: &str = " The preview_* tools drive tabs of Perihelion's browser that \
@@ -30,6 +31,8 @@ const MARGIN: Duration = Duration::from_secs(10);
 pub(super) struct Link {
     socket: PathBuf,
     token: String,
+    /// Whether the session's token drives the browser, too.
+    pub(super) browser: bool,
 }
 
 impl Link {
@@ -38,7 +41,35 @@ impl Link {
         Some(Self {
             socket: std::env::var_os(SOCKET_ENV)?.into(),
             token,
+            browser: std::env::var_os(NO_BROWSER_ENV).is_none(),
         })
+    }
+
+    #[cfg(test)]
+    pub(super) fn without_browser() -> Self {
+        Self {
+            socket: "/nowhere".into(),
+            token: "t".into(),
+            browser: false,
+        }
+    }
+
+    /// Opens a secret card in the app and waits for what the user did with it.
+    pub(super) fn request_secret(
+        &self,
+        chat: &ThreadId,
+        args: &Value,
+    ) -> Result<Vec<Value>, String> {
+        // Refused here too, so a bad request never reaches the app.
+        let ask = SecretAsk::parse(args)?;
+        crate::bridge::call(
+            &self.socket,
+            &self.token,
+            chat,
+            REQUEST_SECRET_TOOL,
+            args,
+            ask.wait + MARGIN,
+        )
     }
 }
 
@@ -56,7 +87,7 @@ pub(super) fn call(
     if !cfg!(any(target_os = "macos", test)) {
         return Err("Perihelion's browser tools are not supported on this system yet.".into());
     }
-    let (Some(chat), Some(link)) = (caller, link) else {
+    let (Some(chat), Some(link)) = (caller, link.filter(|link| link.browser)) else {
         return Err(NOT_GIVEN.into());
     };
     let request = parse_browser_request(name, args)?;
@@ -215,6 +246,7 @@ mod tests {
         let link = Link {
             socket: session.socket.clone(),
             token: session.token.clone(),
+            browser: true,
         };
         let app = std::thread::spawn(move || {
             let call = calls.recv_blocking().unwrap();
