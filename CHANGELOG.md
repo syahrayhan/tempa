@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- "Triage an issue" in the command palette opens a chat without a project, with a playbook attached, so your own agent can look into a Perihelion problem and help report it.
 - Settings → Devices takes a machine over SSH as a source; its simulators, emulators and phones appear in the device panel.
 - Settings → Devices takes a Simlock pool; its devices can be leased and returned.
 - The device list shows each source's devices, and a source that fails does not hide the others.
