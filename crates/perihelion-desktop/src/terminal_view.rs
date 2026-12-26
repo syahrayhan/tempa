@@ -14,6 +14,7 @@ use std::time::Duration;
 
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::input as edit;
+use gpui_kit::component::menu::ContextMenuExt as _;
 use gpui_kit::*;
 use perihelion_terminal::{
     Modifiers as KeyModifiers, Row, Screen, StyledRun, TermColor, Terminal, TerminalConfig,
@@ -21,6 +22,7 @@ use perihelion_terminal::{
 };
 
 use crate::links::LinkOpener;
+use crate::menus::{self, Entry};
 use crate::theme::{Palette, palette};
 
 actions!(
@@ -853,6 +855,36 @@ impl TerminalView {
         }
     }
 
+    /// T3 Code's terminal menu, without "Add to chat": a terminal selection has no way
+    /// into the composer yet.
+    fn menu_entries(&self, owner: &WeakEntity<Self>) -> Vec<Entry> {
+        let selected = self.all_selected
+            || self
+                .selection
+                .is_some_and(|sel| !extract_selection(&self.screen.rows, sel).is_empty());
+        let act = |label: &'static str, run: fn(&mut Self, &mut Window, &mut Context<Self>)| {
+            let owner = owner.clone();
+            Entry::new(label).run(move |window, cx| {
+                let _ = owner.update(cx, |this, cx| run(this, window, cx));
+            })
+        };
+        vec![
+            act("Copy", |this, window, cx| {
+                this.copy_screen(&CopyScreen, window, cx)
+            })
+            .disabled(!selected),
+            act("Paste", |this, window, cx| {
+                this.paste(&PasteClipboard, window, cx)
+            })
+            .disabled(!matches!(self.status, Status::Running)),
+            act("Select all", |this, _, cx| this.select_all(cx)),
+            act("Jump to latest", |this, _, cx| {
+                this.scroll_to_bottom();
+                cx.notify();
+            }),
+        ]
+    }
+
     /// The line shown over the bottom of the view when there is no live child.
     fn notice(&self) -> Option<SharedString> {
         match &self.status {
@@ -1586,6 +1618,16 @@ impl Render for TerminalView {
                     .children(outline)
                     .children(notice),
             )
+            .context_menu({
+                let view = cx.entity().downgrade();
+                move |menu, window, cx| {
+                    let Some(entries) = view.upgrade().map(|it| it.read(cx).menu_entries(&view))
+                    else {
+                        return menu;
+                    };
+                    menus::fill(menu, &entries, window, cx)
+                }
+            })
     }
 }
 
@@ -1912,6 +1954,39 @@ mod tests {
         if !cfg!(target_os = "macos") {
             wait(cx, "^[[1;6H^[[1;6F");
         }
+    }
+
+    #[cfg(unix)]
+    #[gpui_kit::test]
+    fn the_menu_has_t3_codes_rows_and_copies_only_a_selection(cx: &mut gpui_kit::TestAppContext) {
+        use gpui_kit::AppContext as _;
+        use gpui_kit::base::Root;
+
+        use super::TerminalView;
+
+        cx.executor().allow_parking();
+        cx.update(gpui_kit::init);
+        let dir = tempfile::tempdir().unwrap();
+        let mut owner = None;
+        let frame = cx.add_window(|window, app| {
+            let view = app.new(|cx| {
+                TerminalView::with_command(dir.path().into(), "/bin/cat", &[], window, cx)
+            });
+            owner = Some(view.clone());
+            Root::new(view, window, app)
+        });
+        let view = owner.unwrap();
+        cx.update_window(frame.into(), |_, window, app| {
+            let weak = view.downgrade();
+            let rows = view.read(app).menu_entries(&weak);
+            assert_eq!(
+                crate::menus::outline(&rows),
+                ["Copy (off)", "Paste", "Select all", "Jump to latest"]
+            );
+            (rows[2].run.clone().unwrap())(window, app);
+            assert!(!view.read(app).menu_entries(&weak)[0].disabled);
+        })
+        .unwrap();
     }
 
     #[cfg(unix)]
