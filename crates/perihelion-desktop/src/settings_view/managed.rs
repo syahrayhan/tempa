@@ -69,7 +69,7 @@ mod tests {
         std::fs::write(
             &path,
             r#"{"schemaVersion":1,"organization":"Example Corp","supportUrl":"https://it.example.com",
-                "settings":{"desktop_notifications":{"value":false,"locked":true}}}"#,
+                "settings":{"in_app_notifications":{"value":false,"locked":true}}}"#,
         )
         .unwrap();
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
@@ -85,10 +85,10 @@ mod tests {
         cx.update_window(window.into(), |_, window, app| {
             window.render_frame(app);
             assert!(window.try_find("managed-policy-support").is_some());
-            window.click("notify-desktop", app);
+            window.click("notify-in-app", app);
         })
         .unwrap();
         cx.run_until_parked();
-        assert!(!engine.settings().unwrap().desktop_notifications);
+        assert!(!engine.settings().unwrap().in_app_notifications);
     }
 }
