@@ -16,6 +16,7 @@ use gpui_kit::{Context, Task};
 use objc2::runtime::AnyObject;
 use objc2_app_kit::NSImage;
 use objc2_foundation::NSError;
+use perihelion_core::ThreadId;
 use perihelion_engine::AppSettings;
 use wry::WebViewExtMacOS as _;
 
@@ -51,7 +52,6 @@ impl Default for Options {
 
 pub(super) struct Recording {
     frames: SyncSender<Frame>,
-    result: async_channel::Receiver<Result<PathBuf, String>>,
     /// No pictures until the page is dressed again, so no secret shows meanwhile.
     dressed: Rc<Cell<bool>>,
     capture: Task<()>,
@@ -139,11 +139,11 @@ impl BrowserView {
         let capture = self.capture_frames(frames.clone(), dressed.clone(), rate, cx);
         self.recording = Some(Recording {
             frames,
-            result,
             dressed,
             capture,
         });
-        cx.emit(BrowserEvent::RecordingStarted);
+        // The owner waits for the file, however the recording ends.
+        cx.emit(BrowserEvent::RecordingStarted(result));
         cx.notify();
     }
 
@@ -161,6 +161,16 @@ impl BrowserView {
             let asked: Rc<Cell<Option<Instant>>> = Rc::default();
             while started.elapsed() < LIMIT {
                 cx.background_executor().timer(step).await;
+                // A closed or minimised window is not one the user watches.
+                let seen = this.update(cx, |this, cx| {
+                    this.page.as_ref().is_some_and(|page| {
+                        let window = page.read(cx).raw().webview().window();
+                        window.is_some_and(|window| window.isVisible())
+                    })
+                });
+                if !matches!(seen, Ok(true)) {
+                    break;
+                }
                 if !dressed.get() || asked.get().is_some_and(|at| at.elapsed() < STUCK) {
                     continue;
                 }
@@ -212,11 +222,10 @@ impl BrowserView {
         }
     }
 
-    /// Ends the recording, and tells the owner where it is once written.
+    /// Ends the recording; its file then reaches whoever was told it began.
     pub(crate) fn stop_recording(&mut self, cx: &mut Context<Self>) {
         let Some(Recording {
             frames,
-            result,
             capture,
             dressed,
         }) = self.recording.take()
@@ -228,13 +237,15 @@ impl BrowserView {
         drop(capture);
         drop(frames);
         self.dress(false, cx, |_| {});
-        cx.spawn(async move |this, cx| {
-            let Ok(written) = result.recv().await else {
-                return;
-            };
-            let _ = this.update(cx, |_, cx| cx.emit(BrowserEvent::Recorded(written)));
-        })
-        .detach();
         cx.notify();
+    }
+
+    /// The chat whose pane this is on screen for. A recording ends when that changes: the pane
+    /// left the screen, or another chat took it.
+    pub(crate) fn follow_screen(&mut self, chat: Option<ThreadId>, cx: &mut Context<Self>) {
+        if self.on_screen_for != chat {
+            self.on_screen_for = chat;
+            self.stop_recording(cx);
+        }
     }
 }

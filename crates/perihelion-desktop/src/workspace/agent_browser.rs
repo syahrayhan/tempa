@@ -713,13 +713,11 @@ impl Workspace {
         let subscription = cx.subscribe_in(
             &view,
             window,
-            |this, view, event: &BrowserEvent, window, cx| {
+            |this, _, event: &BrowserEvent, window, cx| {
                 match event {
                     #[cfg(target_os = "macos")]
-                    BrowserEvent::RecordingStarted => this.recording_started(view.entity_id()),
-                    #[cfg(target_os = "macos")]
-                    BrowserEvent::Recorded(written) => {
-                        this.recording_ended(view.entity_id(), written, cx);
+                    BrowserEvent::RecordingStarted(written) => {
+                        this.recording_started(written.clone(), cx);
                     }
                     BrowserEvent::SendToChat(text) => this.append_to_composer(text, window, cx),
                     BrowserEvent::Refused(reason) => this.notice = Some(reason.clone().into()),
@@ -847,8 +845,12 @@ impl Workspace {
                     true => float_uncovered,
                     false => uncovered && surface == Some(Surface::AgentBrowser(*slot)),
                 };
+            #[cfg(target_os = "macos")]
+            let full = self.full_pane_for(Surface::AgentBrowser(*slot), chat, floated);
             view.update(cx, |view, cx| {
                 view.apply_settings(&self.settings, cx);
+                #[cfg(target_os = "macos")]
+                view.follow_screen(full, cx);
                 view.set_floating(floated, cx);
                 view.set_shown(shown, cx);
             });

@@ -492,9 +492,6 @@ pub struct Workspace {
     devices: devices::DeviceTabs,
     /// The browser tabs agents drive.
     agent_browsers: agent_browser::AgentBrowsers,
-    /// The thread each recording browser pane was started in.
-    #[cfg(target_os = "macos")]
-    recording_threads: std::collections::HashMap<gpui_kit::EntityId, ThreadId>,
     visuals: visuals::Visuals,
     /// The browser pane beside the chat, created when first opened.
     browser: Option<(Entity<BrowserView>, Subscription)>,
@@ -1220,8 +1217,6 @@ impl Workspace {
             pull_requests: Vec::new(),
             devices: Default::default(),
             agent_browsers: Default::default(),
-            #[cfg(target_os = "macos")]
-            recording_threads: Default::default(),
             visuals: Default::default(),
             browser: None,
             right: right_panel::RightPanel::new(cx),
@@ -1306,6 +1301,9 @@ impl Workspace {
             _auto_fetch: gpui_kit::Task::ready(()),
             archiving_merged: HashSet::new(),
             creating: false,
+            #[cfg(target_os = "macos")]
+            notice: browser_recording::left_notice(cx).or(startup_notice),
+            #[cfg(not(target_os = "macos"))]
             notice: startup_notice,
             link_menu: None,
             popup_open: None,

@@ -138,10 +138,7 @@ pub enum BrowserEvent {
         text: String,
     },
     #[cfg(target_os = "macos")]
-    RecordingStarted,
-    /// The recording's file, or why there is none.
-    #[cfg(target_os = "macos")]
-    Recorded(Result<PathBuf, String>),
+    RecordingStarted(async_channel::Receiver<Result<PathBuf, String>>),
     /// Go back to the worktree's own app.
     Home,
     /// The user took or released an agent's tab.
@@ -249,6 +246,9 @@ pub struct BrowserView {
     record_options: record::Options,
     #[cfg(target_os = "macos")]
     recording: Option<record::Recording>,
+    /// The chat this pane is on screen for, as its owner last said.
+    #[cfg(target_os = "macos")]
+    on_screen_for: Option<ThreadId>,
     /// The pane's own focus, so its shortcuts work after a toolbar click.
     focus_handle: FocusHandle,
     #[cfg(target_os = "macos")]
@@ -340,6 +340,8 @@ impl BrowserView {
             record_options: record::Options::default(),
             #[cfg(target_os = "macos")]
             recording: None,
+            #[cfg(target_os = "macos")]
+            on_screen_for: None,
             focus_handle: cx.focus_handle(),
             #[cfg(target_os = "macos")]
             find: None,
