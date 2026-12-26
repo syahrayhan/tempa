@@ -534,9 +534,11 @@ impl MediaViewer {
         self.attaching = true;
         let written =
             cx.background_spawn(async move { crate::snapshot::store_private(&name, &bytes) });
-        cx.spawn(async move |this, cx| {
+        // The result belongs to the chat's draft, so closing the viewer must not drop it.
+        let this = cx.entity();
+        cx.spawn(async move |_, cx| {
             let written = written.await;
-            let _ = this.update(cx, |this, cx| {
+            this.update(cx, |this, cx| {
                 this.attaching = false;
                 match written {
                     Ok(path) => {

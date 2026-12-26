@@ -246,5 +246,17 @@ mod tests {
         assert!(copy.ends_with("image.png"));
         assert_eq!(image::open(&copy).unwrap().into_rgb8().dimensions(), (4, 4));
         std::fs::remove_dir_all(copy.parent().unwrap()).unwrap();
+
+        // Closing the viewer while the copy is written keeps it.
+        frame(cx, &|w, app| {
+            w.click("media-add-to-chat", app);
+            w.click("close-attachment-preview", app);
+        });
+        frame(cx, &|w, _| assert!(w.try_find("media-viewer").is_none()));
+        cx.run_until_parked();
+        let attached = cx.update(|app| view.read(app).attached_files.clone());
+        assert_eq!(attached.len(), 2);
+        let copy = PathBuf::from(&attached[1]);
+        std::fs::remove_dir_all(copy.parent().unwrap()).unwrap();
     }
 }
