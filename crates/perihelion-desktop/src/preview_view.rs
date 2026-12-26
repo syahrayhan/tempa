@@ -10,6 +10,7 @@ mod static_svg;
 mod zip_directory;
 
 mod native;
+pub(crate) use native::{play_video, video_seconds};
 #[cfg(target_os = "macos")]
 mod wav;
 #[cfg(all(test, target_os = "macos"))]

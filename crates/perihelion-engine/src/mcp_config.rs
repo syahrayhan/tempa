@@ -338,6 +338,16 @@ impl Engine {
         if let Some(oauth) = &mut server.oauth {
             oauth.client_secret.clone_from(&new_secret);
         }
+        // A new or renamed server of one project does not take over the switch
+        // the project set for a global server of that name.
+        let added = (old.is_none_or(|m| m.name != server.name))
+            .then(|| {
+                Some((
+                    ProjectId::from(server.project.clone()?),
+                    server.name.clone(),
+                ))
+            })
+            .flatten();
         // A sign-in is for one address.
         let left_behind = old.filter(|m| !m.url.is_empty() && m.url != server.url);
         let saved = self.update_settings(|s| {
@@ -353,11 +363,17 @@ impl Engine {
                 return Err(error);
             }
         };
+        if let Some((project, name)) = added
+            && let Ok(mut own) = self.project_defaults(&project)
+            && own.mcp_enabled.remove(&name).is_some()
+        {
+            self.save_project_defaults(&project, &own)?;
+        }
         self.drop_secrets(&env_scope, &old_env, &new_env);
         self.drop_secrets(&header_scope, &old_headers, &new_headers);
         self.drop_secrets(&oauth_scope, &old_secret, &new_secret);
         if let Some(old) = left_behind
-            && let Err(error) = self.sign_out_mcp(old)
+            && let Err(error) = self.forget_sign_in(old)
         {
             log::warn!("{error}");
         }
@@ -434,13 +450,67 @@ impl Engine {
             if let Some(oauth) = &old.oauth {
                 self.drop_secrets(&oauth_scope(id), &oauth.client_secret, &[]);
             }
-            if !old.url.is_empty()
-                && let Err(error) = self.sign_out_mcp(&old)
-            {
+            if let Err(error) = self.forget_sign_in(&old) {
                 log::warn!("{error}");
             }
         }
         Ok(settings)
+    }
+
+    /// Signs out of a server that is gone, unless another one shares its
+    /// sign-in, which goes by name and address.
+    fn forget_sign_in(&self, old: &McpServerConfig) -> std::result::Result<(), String> {
+        let shares = |s: &McpServerConfig| s.id != old.id && s.name == old.name && s.url == old.url;
+        let shared = || {
+            self.settings()
+                .is_ok_and(|s| s.mcp_servers.iter().any(shares))
+        };
+        if old.url.is_empty() || shared() {
+            return Ok(());
+        }
+        self.sign_out_mcp(old)
+    }
+
+    /// Switches off the servers a removed project added.
+    pub(crate) fn stop_project_servers(&self, project: &ProjectId) -> Result<()> {
+        self.update_settings(|s| {
+            let own = |m: &&mut McpServerConfig| m.project.as_deref() == Some(project.as_str());
+            for server in s.mcp_servers.iter_mut().filter(own) {
+                server.enabled = false;
+            }
+        })?;
+        Ok(())
+    }
+
+    /// Removes the servers a removed project added, with their secrets. One
+    /// whose secret cannot be removed stays listed, switched off, as the note
+    /// of what is left: removing it there tries again. Blocking: it waits for
+    /// a sign-in that is being renewed.
+    pub fn forget_project_servers(&self, project: &ProjectId) -> Result<()> {
+        let own = |s: &McpServerConfig| s.project.as_deref() == Some(project.as_str());
+        let mut servers = self.settings()?.mcp_servers;
+        servers.retain(own);
+        // Before the lock, which a save of any secret needs too.
+        let signed_out: Vec<_> = servers.iter().map(|s| self.forget_sign_in(s)).collect();
+        let _secrets = self.secrets_write();
+        let mut gone = Vec::new();
+        for (server, signed_out) in servers.iter().zip(signed_out) {
+            let oauth = server.oauth.as_ref().map(|o| &o.client_secret[..]);
+            let removed = self
+                .delete_secrets(&env_scope(&server.id), &server.env)
+                .and_then(|()| self.delete_secrets(&header_scope(&server.id), &server.headers))
+                .and_then(|()| {
+                    self.delete_secrets(&oauth_scope(&server.id), oauth.unwrap_or_default())
+                })
+                .map_err(|error| error.to_string())
+                .and(signed_out);
+            match removed {
+                Ok(()) => gone.push(server.id.clone()),
+                Err(error) => log::warn!("MCP server {} stays listed: {error}", server.name),
+            }
+        }
+        self.update_settings(|s| s.mcp_servers.retain(|m| !gone.contains(&m.id)))?;
+        Ok(())
     }
 
     /// `server` as saved, its secrets read; references are not filled in yet.

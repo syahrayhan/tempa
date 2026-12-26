@@ -1,8 +1,10 @@
 //! Copy/paste an ID, review and select concrete excerpts, then attach them to
 //! this draft only. The preview and attachments never start a turn on their own.
 use super::pull_mentions::PullPick;
+use super::terminal_context::TerminalExcerpt;
 use super::*;
 use gpui_kit::base::TestSupportExt as _;
+use gpui_kit::component::tooltip::Tooltip;
 use perihelion_engine::{ChatExcerpt, ChatReferencePreview, REFERENCE_DIVIDER};
 
 const MAX_REFERENCES: usize = 3;
@@ -30,6 +32,9 @@ pub(super) struct ChatReference {
     /// Set for words cited from a reply of `source`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) quote: Option<cite::Citation>,
+    /// Set for lines taken from a terminal.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) terminal: Option<TerminalExcerpt>,
 }
 
 impl ChatReference {
@@ -40,6 +45,18 @@ impl ChatReference {
             messages: Vec::new(),
             pull: None,
             quote: Some(quote),
+            terminal: None,
+        }
+    }
+
+    pub(super) fn terminal(excerpt: TerminalExcerpt) -> Self {
+        Self {
+            source: ThreadId::from(String::new()),
+            title: excerpt.label(),
+            messages: Vec::new(),
+            pull: None,
+            quote: None,
+            terminal: Some(excerpt),
         }
     }
 
@@ -57,6 +74,9 @@ impl ChatReference {
             // One marker stands for one quote, whatever its comment says by now.
             return (self.quote.as_ref().zip(other.quote.as_ref()))
                 .is_some_and(|(a, b)| a.id == b.id);
+        }
+        if self.terminal.is_some() || other.terminal.is_some() {
+            return self.terminal == other.terminal;
         }
         if self.pull.is_some() != other.pull.is_some() {
             return false;
@@ -107,6 +127,16 @@ impl ChatReference {
 enum Sent {
     Pull(SentPull),
     Chat(SentChat),
+    Terminal(SentTerminal),
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SentTerminal {
+    terminal: String,
+    line_start: usize,
+    line_end: usize,
+    output: String,
 }
 
 #[derive(serde::Deserialize)]
@@ -145,10 +175,18 @@ enum Speaker {
     Assistant,
 }
 
-impl From<Sent> for ChatReference {
-    fn from(sent: Sent) -> Self {
-        match sent {
-            Sent::Pull(sent) => Self {
+impl Sent {
+    /// `None` for what Perihelion did not write.
+    fn read(self) -> Option<ChatReference> {
+        Some(match self {
+            Sent::Terminal(sent) => ChatReference::terminal(TerminalExcerpt::from_numbered(
+                sent.terminal,
+                sent.line_start,
+                sent.line_end,
+                &sent.output,
+            )?),
+            Sent::Pull(sent) => ChatReference {
+                terminal: None,
                 source: ThreadId::from(sent.pull_request.clone()),
                 title: sent.title.clone(),
                 messages: Vec::new(),
@@ -163,7 +201,8 @@ impl From<Sent> for ChatReference {
                     base: sent.base_branch,
                 }),
             },
-            Sent::Chat(sent) => Self {
+            Sent::Chat(sent) => ChatReference {
+                terminal: None,
                 source: ThreadId::from(sent.source_chat_id),
                 title: if sent.title.is_empty() {
                     "Thread".into()
@@ -183,7 +222,7 @@ impl From<Sent> for ChatReference {
                 pull: None,
                 quote: None,
             },
-        }
+        })
     }
 }
 
@@ -215,7 +254,7 @@ fn split_chats(prompt: &str) -> (&str, Vec<ChatReference>) {
                 .unwrap_or(rest)
         })
         .and_then(|json| serde_json::from_str::<Vec<Sent>>(json).ok())
-        .map(|sent| sent.into_iter().map(ChatReference::from).collect());
+        .and_then(|sent| sent.into_iter().map(Sent::read).collect());
     match references {
         Some(references) if !references.is_empty() => (body.trim_end(), references),
         _ => none,
@@ -260,6 +299,14 @@ pub(super) fn with_references(mut prompt: String, references: &[ChatReference]) 
         return prompt;
     }
     let context: Vec<_> = references.iter().map(|reference| {
+        if let Some(terminal) = &reference.terminal {
+            return serde_json::json!({
+                "terminal": terminal.name,
+                "line_start": terminal.line_start,
+                "line_end": terminal.line_end,
+                "output": terminal.numbered(),
+            });
+        }
         if let Some(pull) = &reference.pull {
             return serde_json::json!({
                 "pull_request": reference.source.as_str(),
@@ -290,7 +337,7 @@ pub(super) fn with_references(mut prompt: String, references: &[ChatReference]) 
     prompt.push_str(HEADER);
     if references
         .iter()
-        .any(|r| r.is_pointer() && r.pull.is_none())
+        .any(|r| r.is_pointer() && r.pull.is_none() && r.terminal.is_none())
     {
         prompt.push_str(READ_CHAT);
     }
@@ -329,6 +376,7 @@ impl Workspace {
                 messages: Vec::new(),
                 pull: None,
                 quote: None,
+                terminal: None,
             },
             cx,
         )
@@ -343,6 +391,7 @@ impl Workspace {
                 messages: Vec::new(),
                 pull: Some(pull),
                 quote: None,
+                terminal: None,
             },
             cx,
         )
@@ -375,7 +424,8 @@ impl Workspace {
         let (id, project) = (open.thread.id.clone(), open.project.id.clone());
         let mut notice = None;
         self.attached_references.retain(|reference| {
-            if reference.pull.is_some() || reference.quote.is_some() {
+            if reference.pull.is_some() || reference.quote.is_some() || reference.terminal.is_some()
+            {
                 return true;
             }
             if reference.source == id {
@@ -439,6 +489,7 @@ impl Workspace {
             title: picker.preview.title.clone(),
             pull: None,
             quote: None,
+            terminal: None,
             messages: picker
                 .preview
                 .messages
@@ -501,6 +552,22 @@ impl Workspace {
                         .text_color(cx.theme().muted_foreground)
                         .child(quotes),
                 )
+                .into_any_element();
+        }
+        if let Some(terminal) = &reference.terminal {
+            // As high as the buttons of the other chips.
+            return h_flex()
+                .id(SharedString::from(format!("terminal-chip-{ix}")))
+                .h_5()
+                .px_1()
+                .gap_1()
+                .min_w_0()
+                .child(Icon::new(IconName::SquareTerminal).size_3())
+                .child(div().max_w(px(230.)).min_w_0().truncate().child(title))
+                .tooltip({
+                    let preview = SharedString::from(terminal.preview());
+                    move |window, cx| Tooltip::new(preview.clone()).build(window, cx)
+                })
                 .into_any_element();
         }
         let source = reference.source.clone();
@@ -1042,6 +1109,7 @@ mod tests {
             messages: Vec::new(),
             pull: None,
             quote: None,
+            terminal: None,
         };
         let quoted = ChatReference {
             source: ThreadId::generate(),
@@ -1053,6 +1121,7 @@ mod tests {
             }],
             pull: None,
             quote: None,
+            terminal: None,
         };
         let mut picked = pull(7, "https://github.com/up/r/pull/7");
         picked.title = "Pull 7".into();
@@ -1062,6 +1131,7 @@ mod tests {
             messages: Vec::new(),
             pull: Some(picked),
             quote: None,
+            terminal: None,
         };
         let all = vec![pointer, quoted, pulled];
         let sent = with_references("Compare".into(), &all);

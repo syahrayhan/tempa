@@ -48,9 +48,9 @@ pub(super) struct McpPanel {
     /// The ids of the servers Perihelion holds a sign-in for.
     signed_in: HashSet<String>,
     /// The one project the new server is for; every project when `None`.
-    only: Option<String>,
+    pub(super) only: Option<String>,
     /// The skills there are, for their switches.
-    skills: Vec<String>,
+    pub(super) skills: Vec<String>,
 }
 
 impl McpPanel {
@@ -107,7 +107,7 @@ impl McpPanel {
 }
 
 /// The server's command line or address. Never its values.
-fn summary(server: &McpServerConfig) -> String {
+pub(super) fn summary(server: &McpServerConfig) -> String {
     if !server.url.is_empty() {
         let kind = if server.sse { "SSE" } else { "HTTP" };
         return format!("{kind} · {}", server.url);
@@ -144,7 +144,7 @@ impl SettingsView {
             headers: self.mcp.headers.read(cx),
             eager: false,
             oauth: self.mcp_oauth_draft(cx),
-            project: self.mcp.only.clone(),
+            project: (self.scoped().map(ToString::to_string)).or_else(|| self.mcp.only.clone()),
         }
     }
 
@@ -205,7 +205,7 @@ impl SettingsView {
 
     /// Which projects the new server is for.
     fn render_mcp_scope(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        if self.projects.is_empty() {
+        if self.projects.is_empty() || self.scoped().is_some() {
             return None;
         }
         let options = std::iter::once(("All projects".into(), None))
@@ -289,7 +289,9 @@ impl SettingsView {
         let root = self
             .projects
             .iter()
-            .find(|project| Some(&project.id) == self.current_project.as_ref())
+            .find(|project| {
+                Some(&project.id) == (self.scope.project.as_ref()).or(self.current_project.as_ref())
+            })
             .map(|project| std::path::PathBuf::from(&project.root_path));
         cx.spawn(async move |this, cx| {
             let (signed_in, skills) = cx
@@ -314,7 +316,7 @@ impl SettingsView {
     }
 
     /// "Sign in" or "Sign out" for a server reached over HTTP with no key of its own.
-    fn render_mcp_sign_in_row(
+    pub(super) fn render_mcp_sign_in_row(
         &self,
         server: &McpServerConfig,
         look: &Look,
@@ -411,7 +413,7 @@ impl SettingsView {
         );
     }
 
-    fn reset_mcp_form(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn reset_mcp_form(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         for input in [&self.mcp.name, &self.mcp.command, &self.mcp.url]
             .into_iter()
             .chain(&self.mcp.oauth)
@@ -428,7 +430,7 @@ impl SettingsView {
     }
 
     /// Puts a found server in the form, to be checked and completed there.
-    fn fill_mcp_form(
+    pub(super) fn fill_mcp_form(
         &mut self,
         server: &McpServerConfig,
         window: &mut Window,
@@ -484,7 +486,7 @@ impl SettingsView {
         cx.notify();
     }
 
-    fn render_mcp_form(&self, look: &Look, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn render_mcp_form(&self, look: &Look, cx: &mut Context<Self>) -> AnyElement {
         let transport = self.mcp.transport;
         let choices = [
             (Transport::Command, "mcp-transport-command", "Command"),

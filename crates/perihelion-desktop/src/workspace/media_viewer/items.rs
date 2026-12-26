@@ -52,7 +52,7 @@ impl Workspace {
         }
     }
 
-    fn show_media(
+    pub(super) fn show_media(
         &mut self,
         items: Vec<MediaItem>,
         index: usize,

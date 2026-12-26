@@ -145,6 +145,37 @@ impl Workspace {
     /// agents to pick from goes through it.
     pub(super) fn off_here(&self, agent: &AgentChoice) -> bool {
         self.off_providers.contains(&agent.provider)
+            || !self.engine.policy_allows_provider(&agent.provider)
+    }
+
+    /// The composer's agents as a chat of `project` may use them. The list
+    /// itself holds what the open project turned on, so a chat that need not
+    /// be the open one asks here.
+    pub(super) fn agents_for(&self, project: &ProjectId) -> Vec<AgentChoice> {
+        self.engine.agents_for(project, self.agents.clone())
+    }
+
+    /// The agents Settings turns off and the open project turns on.
+    pub(super) fn turn_on_for_project(&self, agents: &mut [AgentChoice]) {
+        for agent in agents {
+            if !agent.enabled
+                && self.project_agents.contains(&agent.provider)
+                && self.engine.policy_allows_provider(&agent.provider)
+            {
+                agent.enabled = true;
+                agent.available = perihelion_acp::is_available(&agent.launch);
+            }
+        }
+    }
+
+    /// Takes the agents `project` turns on for itself, and lets go of those
+    /// of the project left.
+    pub(super) fn sync_project_agents(&mut self, project: &ProjectId) {
+        let on = self.engine.project_agents_on(project);
+        if on != self.project_agents {
+            self.project_agents = on;
+            self.set_agents(self.engine.workspace_agents());
+        }
     }
 
     pub(super) fn reload_off_providers(&mut self) {
@@ -600,6 +631,100 @@ mod tests {
     use perihelion_acp::ModelOption;
 
     use crate::settings_view::choose_menu_item;
+
+    #[gpui_kit::test]
+    fn a_project_that_turns_an_agent_on_offers_it_until_another_is_open(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        let (view, window, _ids, _dirs) =
+            crate::workspace::shortcuts::tests::window_with_chats(cx, &["One"]);
+        cx.update_window(window, |_, _, app| {
+            view.update(app, |ws, _| {
+                let project = ws.open.as_ref().unwrap().project.id.clone();
+                ws.engine.set_instance_enabled("codex", false).unwrap();
+                ws.engine
+                    .set_project_agent(&project, "codex", true)
+                    .unwrap();
+                let codex = |ws: &Workspace| {
+                    (ws.agents.iter())
+                        .find(|agent| agent.provider == "codex")
+                        .is_some_and(|agent| agent.enabled)
+                };
+                ws.reload_agents();
+                assert!(codex(ws));
+                ws.sync_project_agents(&ProjectId::generate());
+                assert!(!codex(ws));
+                // A chat of another project: an agent on there is found while
+                // this list does not have it, and one on here stays here.
+                let folder = tempfile::tempdir().unwrap();
+                let other = ws.engine.add_project(folder.path()).unwrap().id;
+                let mine = ws
+                    .engine
+                    .add_custom_provider(perihelion_engine::CustomProviderConfig {
+                        id: String::new(),
+                        label: "Mine".into(),
+                        program: "/bin/sh".into(),
+                        args: Vec::new(),
+                        env: Vec::new(),
+                        default_model: "m".into(),
+                        enabled: false,
+                        registry: None,
+                    })
+                    .unwrap();
+                ws.engine.set_project_agent(&other, &mine, true).unwrap();
+                ws.reload_agents();
+                let hint = || Some((mine.clone(), String::new()));
+                assert!(ws.agent_for(&other, hint()).is_some());
+                assert!(ws.agent_named(&other, "Mine").is_some());
+                assert!(ws.agent_for(&project, hint()).is_none());
+                ws.sync_project_agents(&other);
+                assert!(ws.agent_for(&other, hint()).is_some());
+                assert!(ws.agent_for(&project, hint()).is_none());
+                assert!(ws.agent_named(&project, "Mine").is_none());
+            });
+        })
+        .unwrap();
+    }
+
+    #[cfg(unix)]
+    #[gpui_kit::test]
+    fn a_provider_a_policy_refuses_is_not_offered(cx: &mut gpui_kit::TestAppContext) {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+
+        let (view, window, _ids, _dirs) =
+            crate::workspace::shortcuts::tests::window_with_chats(cx, &["One"]);
+        let data = tempfile::tempdir().unwrap();
+        let path = data.path().join("policy.json");
+        std::fs::write(
+            &path,
+            r#"{"schemaVersion":1,"organization":"Example Corp",
+                "limits":{"providers":{"allowedDrivers":["claudeAgent"]}}}"#,
+        )
+        .unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+        std::fs::set_permissions(data.path(), std::fs::Permissions::from_mode(0o755)).unwrap();
+        let owner = std::fs::metadata(&path).unwrap().uid();
+        cx.update_window(window, |_, _, app| {
+            view.update(app, |ws, _| {
+                let project = ws.open.as_ref().unwrap().project.id.clone();
+                ws.engine.set_instance_enabled("codex", false).unwrap();
+                ws.engine
+                    .set_project_agent(&project, "codex", true)
+                    .unwrap();
+                ws.engine.load_managed_policy(&path, owner).unwrap();
+                ws.reload_agents();
+                let ix = (ws.agents.iter())
+                    .position(|agent| agent.provider == "codex")
+                    .unwrap();
+                assert!(!ws.agents[ix].enabled);
+                assert!(ws.off_here(&ws.agents[ix]));
+                // Not even as the chat's own pick.
+                ws.agent_ix = ix;
+                assert!(!ws.pickable_agents().contains(&ix));
+            });
+        })
+        .unwrap();
+    }
 
     #[gpui_kit::test]
     fn the_project_dialog_renames_on_enter_and_refuses_an_empty_name(

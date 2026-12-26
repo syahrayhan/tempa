@@ -1073,6 +1073,7 @@ impl SettingsView {
             self.prune_worktrees_button(cx),
         )];
         clean.extend(self.unused_result_rows(&look));
+        clean.extend(self.project_cleanup_row(&look, cx));
         clean.extend(self.cleanup_rule_rows(&look, cx));
         vec![
             self.section(&look, Group::NewWorktrees, creation),

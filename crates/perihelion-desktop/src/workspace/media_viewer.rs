@@ -5,6 +5,7 @@
 mod draw;
 mod edit;
 mod items;
+mod video;
 mod zoom;
 
 use std::cell::Cell;
@@ -44,6 +45,8 @@ pub(super) enum Content {
     Picture(Read),
     /// A diagram with its own zoom and pan.
     Diagram(AnyView),
+    /// Makes the copy the player is given.
+    Video(video::Copying),
 }
 
 pub(super) struct MediaItem {
@@ -86,6 +89,8 @@ pub(super) struct MediaViewer {
     scope: Option<MediaScope>,
     focus: FocusHandle,
     loaded: Option<PreviewResult<Loaded>>,
+    /// The copy of the video on show, once it is made.
+    video: Option<Result<video::Video, SharedString>>,
     load: Task<()>,
     camera: Camera,
     /// The window the camera was set for: another size fits the picture again.
@@ -176,6 +181,7 @@ pub(super) fn show(
             scope,
             focus: cx.focus_handle(),
             loaded: None,
+            video: None,
             load: Task::ready(()),
             camera: Camera::default(),
             fitted_for: (0., 0.),
@@ -194,13 +200,17 @@ pub(super) fn show(
         viewer
     });
     let (shown, focus) = (viewer.clone(), viewer.read(cx).focus.clone());
+    let title = match viewer.read(cx).video_on_show() {
+        true => "Expanded video preview",
+        false => "Expanded image preview",
+    };
     let id = window.open_dialog(cx, move |dialog, _, _| {
         let (cancel, closed, shown) = (shown.clone(), shown.clone(), shown.clone());
         // The surface has no size: the viewer draws over the window itself. It is the footer,
         // which the surface does not clip, so it needs no layer of its own, and a question
         // opened later lies over it.
         dialog
-            .title("Expanded image preview")
+            .title(title)
             .w(px(0.))
             .p_0()
             .border_0()
@@ -234,12 +244,18 @@ impl MediaViewer {
         self.frame = None;
         self.drag = None;
         self.edit = None;
-        let Some(Content::Picture(read)) = self.items.get(self.index).map(|item| &item.content)
-        else {
-            self.load = Task::ready(());
-            return;
+        self.video = None;
+        let read = match self.items.get(self.index).map(|item| &item.content) {
+            Some(Content::Picture(read)) => read.clone(),
+            Some(Content::Video(copying)) => {
+                let copying = copying.clone();
+                return self.load_video(copying, window, cx);
+            }
+            _ => {
+                self.load = Task::ready(());
+                return;
+            }
         };
-        let read = read.clone();
         self.load = cx.spawn_in(window, async move |this, cx| {
             let loaded = cx.background_spawn(async move { read_loaded(&read) }).await;
             let _ = this.update(cx, |this, cx| {
@@ -521,6 +537,9 @@ impl MediaViewer {
 
     /// Puts a copy of a sent or received picture into the chat's draft.
     fn add_to_chat(&mut self, cx: &mut Context<Self>) {
+        if self.video_on_show() {
+            return self.add_video_to_chat(cx);
+        }
         let (Some(Ok(loaded)), Some(scope)) = (&self.loaded, &self.scope) else {
             return;
         };
@@ -692,8 +711,10 @@ impl MediaViewer {
                     .on_click(cx.listener(|this, _, _, cx| this.save(cx))),
             );
         }
+        let video = self.video_on_show();
         if item.draft.is_none() && self.scope.is_some() {
-            let able = !self.attaching && matches!(self.loaded, Some(Ok(_)));
+            let able = !self.attaching
+                && (matches!(self.loaded, Some(Ok(_))) || matches!(self.video, Some(Ok(_))));
             bar = bar.child(
                 media_button(
                     "media-add-to-chat",
@@ -705,7 +726,7 @@ impl MediaViewer {
                 .on_click(cx.listener(|this, _, _, cx| this.add_to_chat(cx))),
             );
         }
-        if item.draft.is_some() {
+        if item.draft.is_some() && !video {
             let able = self.can_draw();
             bar = bar.child(
                 media_button("media-draw", IconName::Pencil, "Draw on image", cx)
@@ -717,7 +738,11 @@ impl MediaViewer {
             media_button(
                 "close-attachment-preview",
                 IconName::X,
-                "Close image preview",
+                if video {
+                    "Close video preview"
+                } else {
+                    "Close image preview"
+                },
                 cx,
             )
             .on_click(cx.listener(|this, _, window, cx| this.close(window, cx))),
@@ -732,6 +757,9 @@ impl MediaViewer {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> (AnyElement, f32) {
+        if self.video_on_show() {
+            return self.video_body(max, cx);
+        }
         let item = &self.items[self.index];
         if let Content::Diagram(view) = &item.content {
             let card = div()

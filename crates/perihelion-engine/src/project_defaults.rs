@@ -1,7 +1,9 @@
 //! Personal project defaults. These settings belong to the local Perihelion
 //! database, not to worktree files or other users of the repository.
 
+use std::collections::BTreeSet;
 use std::path::Path;
+use std::sync::Mutex;
 
 use perihelion_core::{ProjectId, Thread, ThreadId};
 use serde::{Deserialize, Serialize};
@@ -100,7 +102,46 @@ impl ProjectShell {
     }
 }
 
-fn project_key(id: &ProjectId) -> String {
+/// Whether `what` was not asked about before.
+fn first_time(what: String) -> bool {
+    static SEEN: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
+    (SEEN
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner))
+    .insert(what)
+}
+
+/// Reads each saved entry alone, so that a damaged one, or one of a newer
+/// Perihelion, does not take the others with it. Those it could not read come
+/// back too. `None` when the text is no object.
+fn saved_entries(
+    text: &str,
+) -> Option<(ProjectDefaults, serde_json::Map<String, serde_json::Value>)> {
+    let serde_json::Value::Object(saved) = serde_json::from_str(text).ok()? else {
+        return None;
+    };
+    let known = serde_json::to_value(ProjectDefaults::default()).ok()?;
+    let mut read = serde_json::Map::new();
+    let mut kept = serde_json::Map::new();
+    for (name, value) in saved {
+        let mut alone = serde_json::Map::new();
+        alone.insert(name.clone(), value.clone());
+        if known.get(&name).is_some()
+            && serde_json::from_value::<ProjectDefaults>(alone.into()).is_ok()
+        {
+            read.insert(name, value);
+        } else {
+            // Read on every use: said once.
+            if first_time(format!("{name}\0{text}")) {
+                log::warn!("a saved project default could not be read: {name}");
+            }
+            kept.insert(name, value);
+        }
+    }
+    Some((serde_json::from_value(read.into()).ok()?, kept))
+}
+
+pub(crate) fn project_key(id: &ProjectId) -> String {
     format!("project_defaults:{id}")
 }
 
@@ -123,13 +164,11 @@ impl Engine {
     fn stored_project_defaults(&self, id: &ProjectId) -> Result<ProjectDefaults> {
         self.project_of(id)?;
         let value = self.store().get_setting(&project_key(id))?;
-        Ok(value
-            .map(|v| {
-                serde_json::from_str(&v)
-                    .map_err(|_| Error::Invalid("Invalid saved project defaults".into()))
-            })
-            .transpose()?
-            .unwrap_or_default())
+        value.map_or(Ok(ProjectDefaults::default()), |v| {
+            saved_entries(&v)
+                .map(|(defaults, _)| defaults)
+                .ok_or_else(|| Error::Invalid("Invalid saved project defaults".into()))
+        })
     }
 
     /// Stores local defaults only. A new chat default requires a scoped
@@ -140,6 +179,17 @@ impl Engine {
         // lifted.
         let mut defaults = defaults.clone();
         crate::managed_policy::copy_fields(&mut defaults, &previous, &self.locked_overrides());
+        let mut shown = previous.clone();
+        self.drop_locked_overrides(&mut shown);
+        if defaults.cleanup == shown.cleanup {
+            defaults.cleanup = previous.cleanup;
+        } else if let Some(own) = previous.cleanup {
+            let rules = match own {
+                crate::ProjectCleanup::Off => crate::CleanupRules::default(),
+                crate::ProjectCleanup::Custom(rules) => rules,
+            };
+            self.keep_locked_rules(&mut defaults.cleanup, &rules);
+        }
         if let Some(chat) = &defaults.chat
             && previous.chat.as_ref() != Some(chat)
         {
@@ -161,12 +211,29 @@ impl Engine {
         {
             return Err(Error::Invalid("That shell is not installed".into()));
         }
-        if defaults == ProjectDefaults::default() {
+        // What this Perihelion cannot read (a newer one's) is left as it was,
+        // unless the same setting was chosen again.
+        let kept = self
+            .store()
+            .get_setting(&project_key(id))?
+            .and_then(|v| saved_entries(&v))
+            .map(|(_, kept)| kept)
+            .unwrap_or_default();
+        if defaults == ProjectDefaults::default() && kept.is_empty() {
             self.store().delete_setting(&project_key(id))?;
         } else {
-            let value = serde_json::to_string(&defaults)
-                .map_err(|_| Error::Invalid("Couldn't serialize project defaults".into()))?;
-            self.store().set_setting(&project_key(id), &value)?;
+            let failed = |_| Error::Invalid("Couldn't serialize project defaults".into());
+            let mut value = serde_json::to_value(&defaults).map_err(failed)?;
+            let unset = serde_json::to_value(ProjectDefaults::default()).map_err(failed)?;
+            if let Some(entries) = value.as_object_mut() {
+                for (name, saved) in kept {
+                    if entries.get(&name) == unset.get(&name) {
+                        entries.insert(name, saved);
+                    }
+                }
+            }
+            self.store()
+                .set_setting(&project_key(id), &value.to_string())?;
         }
         Ok(())
     }
@@ -308,6 +375,36 @@ mod tests {
     }
 
     #[test]
+    fn a_damaged_saved_entry_is_dropped_alone_and_kept_on_disk() {
+        let dir = tempfile::tempdir().unwrap();
+        let engine = Engine::in_memory(&dir.path().join("data")).unwrap();
+        let project = engine.add_project(dir.path()).unwrap();
+        let raw = r#"{"new_worktree":false,"runtime_mode":"from-the-future","later":[1]}"#;
+        engine
+            .store()
+            .set_setting(&project_key(&project.id), raw)
+            .unwrap();
+        let read = engine.project_defaults(&project.id).unwrap();
+        assert_eq!(read.new_worktree, Some(false));
+        assert_eq!(read.runtime_mode, None);
+        engine
+            .save_project_defaults(&project.id, &ProjectDefaults::default())
+            .unwrap();
+        let saved = engine.store().get_setting(&project_key(&project.id));
+        let saved: serde_json::Value = serde_json::from_str(&saved.unwrap().unwrap()).unwrap();
+        assert_eq!(saved["runtime_mode"], "from-the-future");
+        assert_eq!(saved["later"][0], 1);
+        assert!(saved["new_worktree"].is_null());
+        // A choice made again replaces what could not be read.
+        let own = ProjectDefaults {
+            runtime_mode: Some(RuntimeMode::default()),
+            ..Default::default()
+        };
+        engine.save_project_defaults(&project.id, &own).unwrap();
+        assert_eq!(engine.project_defaults(&project.id).unwrap(), own);
+    }
+
+    #[test]
     fn shell_and_named_scope_inputs_are_not_commands() {
         assert!(serde_json::from_str::<ProjectShell>("\"/tmp/anything\"").is_err());
         assert!(!valid_model_id("bad\nmodel"));
@@ -350,5 +447,11 @@ mod tests {
             engine.project_defaults(&project.id).unwrap(),
             ProjectDefaults::default()
         );
+    }
+
+    #[test]
+    fn a_damaged_entry_is_warned_about_once() {
+        assert!(first_time("warned-once-test".into()));
+        assert!(!first_time("warned-once-test".into()));
     }
 }

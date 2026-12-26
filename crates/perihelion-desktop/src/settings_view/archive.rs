@@ -78,7 +78,10 @@ impl SettingsView {
 
     pub(super) fn archive_page(&self, cx: &mut Context<Self>) -> Sections {
         let look = self.look(cx);
-        let groups = matching(&self.archive.chats, &self.archive.search.read(cx).value());
+        let mut groups = matching(&self.archive.chats, &self.archive.search.read(cx).value());
+        if let Some(picked) = self.scoped() {
+            groups.retain(|(project, _)| project.id == *picked);
+        }
         let mut body = v_flex().gap_3();
         if !self.archive.chats.is_empty() {
             body = body.child(

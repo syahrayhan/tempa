@@ -686,6 +686,7 @@ impl Group {
             Self::NewWorktrees => &["Worktree location", "Start from remote", "Submodules"],
             Self::Branches => &["Worktree branch naming"],
             Self::Cleanup => &[
+                "Automatic worktree cleanup",
                 "Unused worktrees",
                 "Delete worktrees with deleted threads",
                 "Delete merged worktrees",

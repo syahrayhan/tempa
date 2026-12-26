@@ -452,3 +452,105 @@ fn enter_at_the_discard_question_saves_nothing(cx: &mut TestAppContext) {
     });
     assert_eq!(files(cx, &fixture)[0], "red.png");
 }
+
+/// Silent: Play is shown and never pressed.
+#[cfg(target_os = "macos")]
+#[gpui_kit::test]
+fn a_video_plays_from_a_private_copy_that_add_to_chat_keeps(cx: &mut TestAppContext) {
+    use perihelion_core::{
+        Item, ItemKind, ItemStatus, SENT_ATTACHMENTS_DETAIL_KEY, SentAttachment, SentAttachments,
+    };
+    use std::os::unix::fs::PermissionsExt as _;
+
+    const CLIP: &[u8] = include_bytes!("../../preview_view/native/tests/fixtures/color.mp4");
+    let fixture = open(cx);
+    let checkout = fixture.checkout.clone();
+    std::fs::write(checkout.join("clip.mp4"), CLIP).unwrap();
+    let shown = |cx: &mut TestAppContext| {
+        cx.run_until_parked();
+        cx.update(|app| {
+            let ws = fixture.workspace.read(app);
+            let viewer = ws.attachment_previews.media_viewer()?;
+            viewer.read(app).video_path()
+        })
+    };
+
+    // Sent: the file is read through its locator, never by the path of the chat.
+    let id = ItemId::generate();
+    let locator =
+        crate::attachment_preview::PickedAttachment::local(&checkout.join("clip.mp4"), &checkout)
+            .and_then(|picked| crate::attachment_preview::record_attachment(&picked, &checkout));
+    cx.update(|app| {
+        fixture.workspace.update(app, |ws, cx| {
+            let thread = ws.open.as_ref().unwrap().thread.id.clone();
+            let detail = serde_json::json!({
+                (SENT_ATTACHMENTS_DETAIL_KEY): SentAttachments {
+                    thread_id: thread.clone(),
+                    message_id: id.clone(),
+                    entries: vec![SentAttachment {
+                        name: "clip.mp4".into(),
+                        locator,
+                        captured: None,
+                    }],
+                    more: 0,
+                }
+            });
+            ws.engine
+                .store()
+                .insert_item(&Item {
+                    id: id.clone(),
+                    thread_id: thread,
+                    run_id: None,
+                    run_ordinal: 0,
+                    session_id: None,
+                    kind: ItemKind::UserMessage,
+                    text: "Video fixture".into(),
+                    status: ItemStatus::Completed,
+                    detail: Some(detail),
+                    run_status: None,
+                    created_at: 1,
+                })
+                .unwrap();
+            ws.reload_open_thread();
+            cx.notify();
+        })
+    });
+    frame(cx, &fixture, |w, app| {
+        w.click(SharedString::from(format!("sent-attachment-{id}-0")), app)
+    });
+    let copy = shown(cx).expect("the video is read");
+    assert_ne!(copy, checkout.join("clip.mp4"));
+    assert_eq!(std::fs::read(&copy).unwrap(), CLIP);
+    let mode = std::fs::metadata(&copy).unwrap().permissions().mode();
+    assert_eq!(mode & 0o777, 0o600);
+    frame(cx, &fixture, |w, _| {
+        assert!(w.find("media-video").visible());
+        assert!(w.find("media-play-video").visible());
+        assert!(w.try_find("media-draw").is_none());
+    });
+    frame(cx, &fixture, |w, app| w.press("escape", app));
+    frame(cx, &fixture, |_, _| {});
+    assert!(!copy.exists(), "closing removes the copy");
+
+    frame(cx, &fixture, |w, app| {
+        w.click(SharedString::from(format!("sent-attachment-{id}-0")), app)
+    });
+    let copy = shown(cx).expect("the video is read again");
+    frame(cx, &fixture, |w, app| w.click("media-add-to-chat", app));
+    frame(cx, &fixture, |w, app| w.press("escape", app));
+    frame(cx, &fixture, |_, _| {});
+    assert!(files(cx, &fixture).iter().any(|f| f.ends_with("clip.mp4")));
+    assert_eq!(std::fs::read(&copy).unwrap(), CLIP);
+
+    // In the draft it is read the same way, and can't be drawn on.
+    frame(cx, &fixture, |w, app| w.click("preview-attachment-3", app));
+    let drafted = shown(cx).expect("the draft's video is read");
+    assert_ne!(drafted, copy);
+    frame(cx, &fixture, |w, app| {
+        assert!(w.find("media-play-video").visible());
+        assert!(w.try_find("media-draw").is_none());
+        assert!(w.try_find("media-add-to-chat").is_none());
+        w.press("escape", app);
+    });
+    std::fs::remove_file(copy).unwrap();
+}

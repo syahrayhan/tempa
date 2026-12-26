@@ -47,6 +47,17 @@ const DROP_DOWNS: &[(&str, &[&str])] = &[
     ("order", &["project_order"]),
     ("outside-tier", &[]),
     ("power", &["power_profile"]),
+    (
+        "project-cleanup-mode",
+        &[
+            "cleanup.worktree_on_delete",
+            "cleanup.worktree_on_merge",
+            "cleanup.worktree_after_days",
+            "cleanup.worktree_settled_after_days",
+            "cleanup.worktree_unchanged",
+            "cleanup.keep_when",
+        ],
+    ),
     ("prompt-font-size", &["prompt_font_size"]),
     ("provider-health", &["provider_health_secs"]),
     ("quit", &["quit_shortcut"]),

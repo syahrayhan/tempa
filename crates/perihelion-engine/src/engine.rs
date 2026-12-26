@@ -534,7 +534,8 @@ impl Engine {
 
     /// Removes a project from Perihelion. Its threads, items and memories are
     /// deleted from the database; nothing on disk (the project directory or
-    /// any thread worktree) is touched.
+    /// any thread worktree) is touched. Its own MCP servers are switched off;
+    /// [`Engine::forget_project_servers`] removes them, off the UI thread.
     pub fn remove_project(&self, project_id: &ProjectId) -> Result<()> {
         // While the project is still known: what its chats half made goes.
         let mut chats = Vec::new();
@@ -550,6 +551,7 @@ impl Engine {
             self.forget_project_meta(project_id)?;
             let approval = crate::worktree_setup::trust_key(project_id);
             self.inner.store.delete_setting(&approval)?;
+            self.forget_project_choices(project_id)?;
             self.sweep_kept_files();
             Ok(())
         } else {
@@ -873,7 +875,9 @@ impl Engine {
             }
             self.ensure_current_account(choice)?;
             // Read now: the choice may be older than the switch.
-            if self.settings()?.is_off(&choice.provider_scope()) || !choice.enabled {
+            let off = self.settings()?.is_off(&choice.provider_scope())
+                && !project.is_some_and(|p| self.project_agents_on(p).contains(&choice.provider));
+            if off || !choice.enabled {
                 return Err(Error::Invalid(disabled_message(&choice.label)));
             }
             if choice.needs_account {
