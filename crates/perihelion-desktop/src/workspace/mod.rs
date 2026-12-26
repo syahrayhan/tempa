@@ -62,7 +62,9 @@ use crate::review_view::{
     ANOTHER_GIT_STEP, GitBusy, ReviewEvent, ReviewView, ViewChange, git_busy, release_git,
 };
 use crate::settings_view::{SettingsEvent, SettingsView};
-use crate::terminal_view::{NextTerminal, PreviousTerminal, TerminalView};
+use crate::terminal_view::{
+    NextTerminal, PreviousTerminal, SplitTerminal, SplitTerminalVertical, TerminalView,
+};
 use crate::theme;
 use crate::working_copy::{Recovery, init_recovery, save_pending};
 
@@ -621,6 +623,9 @@ pub struct Workspace {
     /// Shells per working directory, kept while their thread is off screen.
     terminals: HashMap<PathBuf, Vec<Entity<TerminalView>>>,
     active_terminal: HashMap<PathBuf, usize>,
+    /// Which of them share the screen, and where the open group is scrolled to.
+    terminal_groups: HashMap<PathBuf, terminal_groups::Groups<gpui_kit::EntityId>>,
+    terminal_scroll: ScrollHandle,
     terminal_open: bool,
     memories: Vec<Memory>,
     live: HashMap<String, Live>,
@@ -947,6 +952,7 @@ mod stash;
 mod storage_cleanup;
 mod suggestions;
 mod terminal_groups;
+mod terminal_panes;
 mod thread_find;
 mod thread_menu;
 mod thread_repos;
@@ -1346,6 +1352,8 @@ impl Workspace {
             interaction_mode: settings.interaction_mode,
             terminals: HashMap::new(),
             active_terminal: HashMap::new(),
+            terminal_groups: HashMap::new(),
+            terminal_scroll: ScrollHandle::new(),
             terminal_open: false,
             memories: Vec::new(),
             live: HashMap::new(),

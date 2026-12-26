@@ -1,0 +1,513 @@
+//! The shells on screen, as T3 Code's terminal drawer: the open group side by
+//! side or stacked, the list of groups from two shells on, and their buttons.
+
+use super::terminal_groups::{Group, MAX_PER_GROUP};
+use super::*;
+use crate::terminal_view::KEY_CONTEXT as TERMINAL_CONTEXT;
+use gpui_kit::EntityId;
+use gpui_kit::base::TestSupportExt as _;
+
+/// The narrowest and lowest a pane gets; a group that needs more room scrolls
+/// to its active pane.
+const PANE_MIN_W: f32 = 120.;
+const PANE_MIN_H: f32 = 56.;
+const LIST_W: f32 = 144.;
+const LIST_BAR_H: f32 = 24.;
+
+/// One button of the terminal's bar.
+fn action(id: &'static str, icon: IconName, label: &'static str) -> Button {
+    Button::new(id)
+        .ghost()
+        .xsmall()
+        .icon(icon)
+        .accessibility_label(label)
+}
+
+/// A list row's content, from the left edge: a button centres its own label.
+fn row_text(content: gpui_kit::Div) -> gpui_kit::Div {
+    content.flex_1().min_w_0().text_left()
+}
+
+impl Workspace {
+    fn terminal_ids(&self, cwd: &std::path::Path) -> Vec<EntityId> {
+        let shells = self.terminals.get(cwd).into_iter().flatten();
+        shells.map(Entity::entity_id).collect()
+    }
+
+    /// Starts a shell beside the active one, or under it when `stacked`.
+    /// False when there is none to split or its group is full.
+    pub(super) fn split_terminal(
+        &mut self,
+        stacked: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let cwd = self.terminal_dir();
+        let Some(anchor) = self.active_terminal_view().map(Entity::entity_id) else {
+            return false;
+        };
+        let mut ids = self.terminal_ids(&cwd);
+        let groups = self.terminal_groups.get(&cwd).cloned().unwrap_or_default();
+        if groups.full(&ids, anchor) {
+            return false;
+        }
+        self.push_terminal(cwd.clone(), window, cx);
+        // No new shell: push_terminal said why.
+        let Some(&new) = self.terminal_ids(&cwd).get(ids.len()) else {
+            return true;
+        };
+        ids.push(new);
+        let groups = self.terminal_groups.entry(cwd).or_default();
+        groups.split(&ids, anchor, new, stacked);
+        self.focus_terminal(window, cx);
+        cx.notify();
+        true
+    }
+
+    /// Shows the shell `step` places from the active one, wrapping around.
+    /// False when there is no other.
+    pub(super) fn cycle_terminal_tab(
+        &mut self,
+        step: isize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let cwd = self.terminal_dir();
+        let ids = self.terminal_ids(&cwd);
+        let Some(active) = self.active_terminal_view().map(Entity::entity_id) else {
+            return false;
+        };
+        let groups = self.terminal_groups.get(&cwd).cloned().unwrap_or_default();
+        let order = groups.order(&ids);
+        let Some(at) = order.iter().position(|id| *id == active) else {
+            return false;
+        };
+        if order.len() < 2 {
+            return false;
+        }
+        let next = order[(at as isize + step).rem_euclid(order.len() as isize) as usize];
+        if let Some(ix) = ids.iter().position(|id| *id == next) {
+            self.select_terminal_tab(ix, window, cx);
+        }
+        true
+    }
+
+    /// The buttons T3 has, then the ones for this shell that are Perihelion's own.
+    fn terminal_actions(&self, full: bool, cx: &mut Context<Self>) -> [Vec<Button>; 2] {
+        let split = |id, icon, label: &'static str, keys: &dyn gpui_kit::Action| {
+            let button = action(id, icon, label).disabled(full);
+            if full {
+                button.tooltip(format!("{label} (max {MAX_PER_GROUP} per group)"))
+            } else {
+                button.tooltip_with_action(label, keys, Some(TERMINAL_CONTEXT))
+            }
+        };
+        let mut layout = vec![
+            split(
+                "terminal-split",
+                IconName::SquareSplitHorizontal,
+                "Split Terminal Horizontally",
+                &SplitTerminal,
+            )
+            .on_click(cx.listener(|this, _, window, cx| {
+                this.split_terminal(false, window, cx);
+            })),
+            split(
+                "terminal-split-vertical",
+                IconName::SquareSplitVertical,
+                "Split Terminal Vertically",
+                &SplitTerminalVertical,
+            )
+            .on_click(cx.listener(|this, _, window, cx| {
+                this.split_terminal(true, window, cx);
+            })),
+            action("terminal-add", IconName::Plus, "New Terminal")
+                .tooltip_with_action("New Terminal", &NewTerminalTab, Some(TERMINAL_CONTEXT))
+                .on_click(cx.listener(|this, _, window, cx| this.add_terminal_tab(window, cx))),
+            action("terminal-trash", IconName::Trash, "Close Terminal")
+                .tooltip_with_action("Close Terminal", &CloseTerminalTab, Some(TERMINAL_CONTEXT))
+                .on_click(
+                    cx.listener(|this, _, window, cx| this.close_active_terminal(window, cx)),
+                ),
+        ];
+        // The panel's tab is what closes it there.
+        if self.terminal_open {
+            layout.push(
+                action("terminal-close", IconName::X, "Hide Terminal")
+                    .tooltip_with_action("Hide Terminal", &ToggleTerminal, Some(super::KEY_CONTEXT))
+                    .on_click(cx.listener(|this, _, window, cx| this.toggle_terminal(window, cx))),
+            );
+        }
+        let folder = short_path(&self.terminal_dir());
+        let shell = vec![
+            action("terminal-to-chat", IconName::MessageSquare, "Send to chat")
+                .tooltip("Put this shell's recent output in the message box")
+                .on_click(cx.listener(|this, _, window, cx| this.terminal_to_chat(window, cx))),
+            action("terminal-clear", IconName::Eraser, "Clear")
+                .tooltip("Clear the screen")
+                .on_click(cx.listener(|this, _, _, cx| {
+                    if let Some(terminal) = this.active_terminal_view().cloned() {
+                        terminal.update(cx, |terminal, cx| terminal.clear(cx));
+                    }
+                })),
+            action("terminal-restart", IconName::RefreshCw, "Restart shell")
+                .tooltip(format!("Restart this shell in {folder}"))
+                .on_click(cx.listener(|this, _, _, cx| {
+                    if let Some(terminal) = this.active_terminal_view().cloned() {
+                        terminal.update(cx, |terminal, cx| terminal.restart_shell(cx));
+                    }
+                })),
+        ];
+        [layout, shell]
+    }
+
+    pub(super) fn render_terminal(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let cwd = self.terminal_dir();
+        let active = self.active_terminal_view()?.entity_id();
+        let ids = self.terminal_ids(&cwd);
+        let groups = self.terminal_groups.get(&cwd).cloned().unwrap_or_default();
+        let groups = groups.of(&ids);
+        let group = groups.iter().find(|group| group.ids.contains(&active))?;
+        let several = ids.len() > 1;
+        let actions = self.terminal_actions(group.ids.len() >= MAX_PER_GROUP, cx);
+        let palette = theme::palette(cx);
+        let panes = div()
+            .relative()
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .child(self.render_terminal_panes(group, active, cx));
+        let body = h_flex()
+            .size_full()
+            .when(self.terminal_open, |this| this.border_t_1())
+            .border_color(cx.theme().border)
+            .bg(palette.terminal);
+        Some(if several {
+            body.child(panes)
+                .child(self.render_terminal_list(&cwd, &groups, active, actions, cx))
+                .into_any_element()
+        } else {
+            let [layout, shell] = actions;
+            let rule = || div().w(px(1.)).h_4().bg(cx.theme().border);
+            let bar = h_flex()
+                .absolute()
+                .top_1()
+                .right_2()
+                .gap_0p5()
+                .p_0p5()
+                .rounded(crate::theme::layout::radius_lg())
+                .border_1()
+                .border_color(cx.theme().border)
+                .bg(palette.terminal)
+                .occlude()
+                .children(shell)
+                .child(rule())
+                .children(layout);
+            body.child(panes.child(bar)).into_any_element()
+        })
+    }
+
+    /// The panes of the open group, T3's lines between them.
+    fn render_terminal_panes(
+        &self,
+        group: &Group<EntityId>,
+        active: EntityId,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let shells = self.terminals.get(&self.terminal_dir());
+        let stacked = group.stacked;
+        if let Some(at) = group.ids.iter().position(|id| *id == active) {
+            self.terminal_scroll.scroll_to_item(at);
+        }
+        let border = cx.theme().border;
+        let panes = group.ids.iter().enumerate().filter_map(|(at, &id)| {
+            let shells = shells?;
+            let ix = shells.iter().position(|shell| shell.entity_id() == id)?;
+            Some(
+                div()
+                    .id(SharedString::from(format!("terminal-pane-{at}")))
+                    .flex_1()
+                    .map(|pane| {
+                        if stacked {
+                            pane.min_h(px(PANE_MIN_H))
+                                .w_full()
+                                .when(at > 0, |pane| pane.border_t_1())
+                        } else {
+                            pane.min_w(px(PANE_MIN_W))
+                                .h_full()
+                                .when(at > 0, |pane| pane.border_l_1())
+                        }
+                    })
+                    .border_color(if id == active {
+                        border
+                    } else {
+                        border.opacity(0.7)
+                    })
+                    .px_2()
+                    .py_1()
+                    // Any press moves the focus here. In the active pane it stays
+                    // where it is, such as in the find field.
+                    .when(id != active, |pane| {
+                        pane.capture_any_mouse_down(cx.listener(move |this, _, window, cx| {
+                            this.select_terminal_tab(ix, window, cx)
+                        }))
+                    })
+                    .child(shells[ix].clone())
+                    .test_support(),
+            )
+        });
+        div()
+            .id("terminal-panes")
+            .size_full()
+            .flex()
+            .when(stacked, |this| this.flex_col())
+            .overflow_scroll()
+            .on_scroll(scrolls_sideways)
+            .track_scroll(&self.terminal_scroll)
+            .children(panes)
+            .into_any_element()
+    }
+
+    /// The column at the side: the buttons, then every group with its shells.
+    fn render_terminal_list(
+        &self,
+        cwd: &std::path::Path,
+        groups: &[Group<EntityId>],
+        active: EntityId,
+        actions: [Vec<Button>; 2],
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let border = cx.theme().border;
+        let bar = |buttons: Vec<Button>| {
+            h_flex()
+                .h(px(LIST_BAR_H))
+                .flex_none()
+                .justify_end()
+                .px_0p5()
+                .border_b_1()
+                .border_color(border)
+                .children(buttons)
+        };
+        let shells = self.terminals.get(cwd);
+        let mut rows: Vec<AnyElement> = Vec::new();
+        for (group_ix, group) in groups.iter().enumerate() {
+            let here = group.ids.contains(&active);
+            let (icon, name) = match (group.ids.len(), group.stacked) {
+                (1, _) => (IconName::Square, "Single"),
+                (_, true) => (IconName::SquareSplitVertical, "Stacked"),
+                (_, false) => (IconName::SquareSplitHorizontal, "Side by side"),
+            };
+            let Some(shells) = shells else { break };
+            let index = |id: EntityId| shells.iter().position(|shell| shell.entity_id() == id);
+            let first = if here { active } else { group.ids[0] };
+            let Some(first) = index(first) else { continue };
+            rows.push(
+                Button::new(SharedString::from(format!("terminal-group-{group_ix}")))
+                    .ghost()
+                    .xsmall()
+                    .w_full()
+                    .accessibility_label(name)
+                    .child(row_text(
+                        h_flex()
+                            .gap_1()
+                            .child(Icon::new(icon).xsmall())
+                            .child(div().flex_1().child(name))
+                            .child(group.ids.len().to_string()),
+                    ))
+                    .selected(here)
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.select_terminal_tab(first, window, cx)
+                    }))
+                    .into_any_element(),
+            );
+            for &id in &group.ids {
+                let Some(ix) = index(id) else { continue };
+                rows.push(self.render_terminal_row(ix, &shells[ix], id == active, cx));
+            }
+        }
+        let [layout, shell] = actions;
+        v_flex()
+            .w(px(LIST_W))
+            .h_full()
+            .flex_none()
+            .border_l_1()
+            .border_color(border)
+            .child(bar(layout))
+            .child(bar(shell))
+            .child(
+                v_flex()
+                    .id("terminal-list")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .p_1()
+                    .gap_0p5()
+                    .children(rows),
+            )
+            .into_any_element()
+    }
+
+    /// One shell in the list: its icon, which closes it under the pointer, and
+    /// its name.
+    fn render_terminal_row(
+        &self,
+        ix: usize,
+        shell: &Entity<TerminalView>,
+        is_active: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let label = self.terminal_label(ix, shell, cx);
+        let close_label = format!("Close {label}");
+        let close = Button::new(SharedString::from(format!("terminal-tab-close-{ix}")))
+            .ghost()
+            .xsmall()
+            .icon(IconName::X)
+            .accessibility_label(close_label.clone());
+        let close = if is_active {
+            close.tooltip_with_action(close_label, &CloseTerminalTab, Some(TERMINAL_CONTEXT))
+        } else {
+            close.tooltip(close_label)
+        };
+        let hover = SharedString::from(format!("terminal-row-{ix}"));
+        h_flex()
+            .group(hover.clone())
+            .h_6()
+            .flex_none()
+            .w_full()
+            .rounded(crate::theme::layout::radius_lg())
+            .when(is_active, |row| row.bg(cx.theme().accent))
+            .child(
+                div()
+                    .relative()
+                    .size_6()
+                    .flex_none()
+                    .child(
+                        div()
+                            .absolute()
+                            .size_full()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .group_hover(hover.clone(), |icon| icon.opacity(0.))
+                            .child(Icon::new(IconName::SquareTerminal).xsmall()),
+                    )
+                    .child(
+                        div()
+                            .absolute()
+                            .size_full()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .opacity(0.)
+                            .group_hover(hover, |button| button.opacity(1.))
+                            .child(close.on_click(cx.listener(move |this, _, window, cx| {
+                                this.ask_close_terminal(ix, window, cx)
+                            }))),
+                    ),
+            )
+            .child(
+                div().flex_1().min_w_0().child(
+                    Button::new(SharedString::from(format!("terminal-tab-{ix}")))
+                        .ghost()
+                        .xsmall()
+                        .w_full()
+                        .accessibility_label(label.clone())
+                        .child(row_text(div().truncate().child(label)))
+                        .toggled(is_active)
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.select_terminal_tab(ix, window, cx)
+                        })),
+                ),
+            )
+            .into_any_element()
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use gpui_kit::test::TestWindowExt as _;
+    use gpui_kit::{AnyWindowHandle, TestAppContext};
+    use std::os::unix::fs::PermissionsExt as _;
+
+    /// A workspace with a chat whose shells are `cat`, so nothing a test types
+    /// reaches a shell of this machine.
+    fn window_with_cat(
+        cx: &mut TestAppContext,
+    ) -> (
+        Entity<Workspace>,
+        AnyWindowHandle,
+        Vec<ThreadId>,
+        [tempfile::TempDir; 3],
+    ) {
+        cx.executor().allow_parking();
+        let (owner, window, ids, [data, folder]) =
+            super::super::shortcuts::tests::window_with_chats(cx, &["One"]);
+        let bin = tempfile::tempdir().unwrap();
+        let shell = bin.path().join("cat-shell");
+        std::fs::write(&shell, "#!/bin/sh\nexec cat\n").unwrap();
+        std::fs::set_permissions(&shell, std::fs::Permissions::from_mode(0o755)).unwrap();
+        cx.update_window(window, |_, window, app| {
+            owner.update(app, |view, cx| {
+                view.settings.terminal_shell = shell.display().to_string();
+                view.settings.confirm_terminal_close = false;
+                view.open_thread(&ids[0], window, cx);
+                view.toggle_terminal(window, cx);
+            });
+        })
+        .unwrap();
+        cx.run_until_parked();
+        (owner, window, ids, [data, folder, bin])
+    }
+
+    /// The groups as indexes into the folder's shells, the active one, and
+    /// whether it holds the focus.
+    fn state(
+        view: &Workspace,
+        window: &Window,
+        cx: &App,
+    ) -> (Vec<(Vec<usize>, bool)>, usize, bool) {
+        let cwd = view.terminal_dir();
+        let ids = view.terminal_ids(&cwd);
+        let at = |id: &EntityId| ids.iter().position(|other| other == id).unwrap();
+        let groups = view.terminal_groups.get(&cwd).cloned().unwrap_or_default();
+        let groups = groups
+            .of(&ids)
+            .iter()
+            .map(|group| (group.ids.iter().map(at).collect(), group.stacked))
+            .collect();
+        let active = view.active_terminal_view();
+        let focused = active.is_some_and(|it| it.read(cx).focus_handle().is_focused(window));
+        let active = active.map_or(0, |it| at(&it.entity_id()));
+        (groups, active, focused)
+    }
+
+    #[gpui_kit::test]
+    fn the_list_shows_from_two_shells_on(cx: &mut TestAppContext) {
+        let (owner, window, _ids, _dirs) = window_with_cat(cx);
+        cx.update_window(window, |_, window, app| {
+            window.render_frame(app);
+            assert!(window.try_find("terminal-split").is_some());
+            assert!(window.try_find("terminal-tab-0").is_none());
+            window.click("terminal-split", app);
+            window.render_frame(app);
+            assert!(window.try_find("terminal-group-0").is_some());
+            assert!(window.try_find("terminal-tab-1").is_some());
+            window.click("terminal-add", app);
+            window.render_frame(app);
+            window.click("terminal-tab-0", app);
+            window.render_frame(app);
+            assert_eq!(
+                state(owner.read(app), window, app),
+                (vec![(vec![0, 1], false), (vec![2], false)], 0, true)
+            );
+            window.click("terminal-group-1", app);
+            window.render_frame(app);
+            assert_eq!(state(owner.read(app), window, app).1, 2);
+            window.click("terminal-trash", app);
+            window.render_frame(app);
+            assert_eq!(state(owner.read(app), window, app).0.len(), 1);
+        })
+        .unwrap();
+    }
+}

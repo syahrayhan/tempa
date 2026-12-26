@@ -129,7 +129,7 @@ impl Workspace {
             .map(|open| open.thread.id.clone())
     }
 
-    fn close_active_terminal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn close_active_terminal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let ix = self.active_terminal.get(&self.terminal_dir()).copied();
         self.ask_close_terminal(ix.unwrap_or(0), window, cx);
     }

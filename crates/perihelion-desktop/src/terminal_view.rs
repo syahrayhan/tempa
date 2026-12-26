@@ -41,12 +41,14 @@ actions!(
         ScrollToLatest,
         // Their keys are in the shortcut list.
         NextTerminal,
-        PreviousTerminal
+        PreviousTerminal,
+        SplitTerminal,
+        SplitTerminalVertical
     ]
 );
 
 /// Key context of the terminal's focused region.
-const KEY_CONTEXT: &str = "PerihelionTerminal";
+pub(crate) const KEY_CONTEXT: &str = "PerihelionTerminal";
 
 /// Line height as a multiple of the font's ascent plus descent.
 const LINE_SPACING: f32 = 1.15;
