@@ -254,7 +254,10 @@ impl Workspace {
                 .map(|file| {
                     let path = workdir.join(file);
                     let fleeting = self.may_not_last(&path, &workdir);
-                    self.engine.draft_file(path, fleeting)
+                    let mut saved = self.engine.draft_file(path, fleeting);
+                    saved.snap = (draft.attachment_origins.get(file))
+                        .and_then(|origin| serde_json::to_string(origin.snap.as_deref()?).ok());
+                    saved
                 })
                 .collect();
         }
@@ -286,6 +289,12 @@ impl Workspace {
                     &file.path,
                     &workdir,
                     file.path.starts_with(&pasted),
+                );
+                composer_attachments::set_source(
+                    &mut draft.attachment_origins,
+                    &file.path,
+                    &workdir,
+                    file.snap.as_deref(),
                 );
             }
         }

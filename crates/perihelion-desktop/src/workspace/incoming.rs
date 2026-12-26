@@ -29,6 +29,8 @@ pub enum Incoming {
     Folder(PathBuf),
     /// The command line changed chats or projects.
     Changed,
+    /// A SnapShot, or why there is none.
+    SnapShot(Result<Box<crate::snapshot::Captured>, String>),
 }
 
 /// The window it goes to, and what arrived before there was one.
@@ -55,7 +57,8 @@ pub fn opening_failed(cx: &mut App) {
 /// Hands `what` to the app's window, or keeps it until there is one. True when there is
 /// none, neither here nor on its way: the caller opens one.
 pub fn receive(what: Incoming, cx: &mut App) -> bool {
-    let none = cx.windows().is_empty();
+    // The window that shows a capture's flash is not one to take anything.
+    let none = (cx.windows().iter()).all(|window| crate::snapshot::is_overlay(*window));
     let inbox = cx.default_global::<Inbox>();
     // The browser shows one page, so a later one takes an earlier one's place.
     if matches!(what, Incoming::Page(_)) {
@@ -65,6 +68,12 @@ pub fn receive(what: Incoming, cx: &mut App) -> bool {
     let wanted = none && !inbox.opening;
     cx.defer(flush);
     wanted
+}
+
+/// The window that takes what comes in, once there is one.
+pub(crate) fn incoming_window(cx: &App) -> Option<AnyWindowHandle> {
+    let inbox = cx.try_global::<Inbox>()?;
+    inbox.window.as_ref().map(|(window, _)| *window)
 }
 
 /// `view`'s window takes what comes in from now on.
@@ -91,7 +100,7 @@ fn flush(cx: &mut App) {
         let mut to_front = false;
         for what in std::mem::take(&mut cx.default_global::<Inbox>().pending) {
             // A script's own commands do not take the focus from its terminal.
-            to_front |= !matches!(what, Incoming::Changed);
+            to_front |= !matches!(what, Incoming::Changed | Incoming::SnapShot(Err(_)));
             view.update(cx, |view, cx| view.take(what, window, cx));
         }
         if to_front {
@@ -119,6 +128,7 @@ impl Workspace {
                 self.add_linked_folder(folder, LinkAsk::default(), window, cx)
             }
             Incoming::Changed => self.reload_projects(),
+            Incoming::SnapShot(captured) => self.take_snapshot(captured, window, cx),
         }
         cx.notify();
     }
@@ -343,7 +353,7 @@ impl Workspace {
     }
 
     /// Makes a chat in `project`, shows it and does `then` with it.
-    fn new_chat_then(
+    pub(super) fn new_chat_then(
         &mut self,
         project: ProjectId,
         window: &mut Window,
