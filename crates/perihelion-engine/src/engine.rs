@@ -54,6 +54,7 @@ pub(crate) struct Inner {
     pub(crate) onepassword: Mutex<crate::secret_provider::OnePassword>,
     pub(crate) secrets: crate::secrets::Secrets,
     /// Stand-ins for the CLIs that write text, in tests.
+    pub(crate) policy: OnceLock<crate::ManagedPolicy>,
     pub(crate) writer_clis: Mutex<HashMap<&'static str, PathBuf>>,
     /// Review guides being written or that failed.
     pub(crate) guides: Mutex<HashMap<String, crate::text_generation::guide::Job>>,
@@ -211,6 +212,7 @@ impl Engine {
             .map_err(|e| Error::io(format!("creating {}", data_dir.display()), e))?;
         let store = Store::open(database_path(data_dir))?;
         let engine = Engine::with_store(store, data_dir, Secrets::Keychain);
+        engine.load_managed_policy(Path::new(crate::POLICY_PATH), 0)?;
         engine.recover_interrupted_runs()?;
         engine.write_chat_modes()?;
         if let Err(error) = engine.move_workflow_schedules(&crate::local_now()) {
@@ -327,7 +329,9 @@ impl Engine {
     /// runs the app may still be recording alone.
     pub fn open_for_helper(data_dir: &Path) -> Result<Engine> {
         let store = Store::open(database_path(data_dir))?;
-        Ok(Engine::with_store(store, data_dir, Secrets::Keychain))
+        let engine = Engine::with_store(store, data_dir, Secrets::Keychain);
+        engine.load_managed_policy(Path::new(crate::POLICY_PATH), 0)?;
+        Ok(engine)
     }
 
     /// Sets how agents start Perihelion's own MCP server (see
@@ -388,6 +392,7 @@ impl Engine {
                     Secrets::Memory(_) => Default::default(),
                 }),
                 secrets,
+                policy: OnceLock::new(),
                 writer_clis: Mutex::default(),
                 task_owner: OnceLock::new(),
                 writing: Default::default(),
@@ -665,6 +670,7 @@ impl Engine {
             }
         }
         self.add_custom_models(&mut choices);
+        self.drop_refused_providers(&mut choices);
         choices
     }
 
@@ -819,6 +825,7 @@ impl Engine {
             }
         }
         self.add_custom_models(&mut choices);
+        self.drop_refused_providers(&mut choices);
         choices
     }
 
@@ -848,6 +855,9 @@ impl Engine {
         use crate::diagnostics::{Operation, Outcome};
         let watch = self.diagnostic_start();
         let result = (|| {
+            if !self.policy_allows_provider(&choice.provider) {
+                return Err(self.refused_by_policy(&choice.label));
+            }
             self.ensure_current_account(choice)?;
             // Read now: the choice may be older than the switch.
             if self.settings()?.is_off(&choice.provider_scope()) || !choice.enabled {

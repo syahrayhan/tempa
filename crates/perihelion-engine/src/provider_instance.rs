@@ -73,6 +73,9 @@ impl AppSettings {
 
     /// The binary path and arguments `scope` starts with.
     pub fn override_of(&self, scope: &str) -> Option<&ProviderOverride> {
+        if self.managed_launch {
+            return None;
+        }
         let of = |id: &str| self.provider_overrides.iter().find(|o| o.provider_id == id);
         of(scope).or_else(|| of(scope_provider(scope)))
     }
@@ -80,6 +83,9 @@ impl AppSettings {
     /// The variables of `scope`, and the scope they are saved under, which
     /// names their secrets.
     pub fn env_of<'a>(&'a self, scope: &'a str) -> (&'a str, &'a [EnvVar]) {
+        if self.managed_launch {
+            return (scope, &[]);
+        }
         let owner = if self.provider_env.contains_key(scope) {
             scope
         } else {
@@ -179,6 +185,9 @@ impl Engine {
     ) -> Result<AppSettings> {
         // The Keychain work comes first: it may wait on a prompt, and settings
         // changed meanwhile must not be overwritten.
+        if self.policy_caps_modes() {
+            return Err(self.refused_by_policy("changing what an agent starts with"));
+        }
         let _secrets = self.secrets_write();
         self.check_instance(instance)?;
         let settings = self.settings()?;

@@ -116,13 +116,15 @@ impl Engine {
     pub fn project_defaults(&self, id: &ProjectId) -> Result<ProjectDefaults> {
         self.project_of(id)?;
         let value = self.store().get_setting(&project_key(id))?;
-        value
+        let mut defaults: ProjectDefaults = value
             .map(|v| {
                 serde_json::from_str(&v)
                     .map_err(|_| Error::Invalid("Invalid saved project defaults".into()))
             })
-            .transpose()
-            .map(Option::unwrap_or_default)
+            .transpose()?
+            .unwrap_or_default();
+        self.drop_locked_overrides(&mut defaults);
+        Ok(defaults)
     }
 
     /// Stores local defaults only. A new chat default requires a scoped

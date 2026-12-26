@@ -82,6 +82,7 @@ mod limits;
 mod linked;
 pub mod markdown_depth;
 pub use find::visible_markdown;
+mod managed_policy;
 pub mod math;
 mod mcp_config;
 mod mcp_gateway;
@@ -180,6 +181,7 @@ pub use deep_link::{
     DeepLink, LINK_PROMPT_MAX, LINK_SCHEME, LinkedPrompt, parse_deep_link, reads_as_it_is,
 };
 pub use github_accounts::{GithubHost, GithubProjectAccount, GithubStatus, LoginScope};
+pub use managed_policy::{ManagedPolicy, POLICY_PATH};
 pub use mcp_config::{McpLaunch, replaced_by};
 pub use mcp_gateway::apps::{
     MCP_APP_HEIGHT, McpApp, McpAppCall, McpAppDone, McpAppRequest, McpAppStep, mcp_app_document,

@@ -925,6 +925,9 @@ pub struct AppSettings {
     pub github_tokens: Vec<crate::EnvVar>,
     /// The 1Password account `op://` references are read from.
     pub secret_provider: Option<crate::SecretProvider>,
+    /// The managed policy keeps provider launch settings out; never saved.
+    #[serde(skip)]
+    pub managed_launch: bool,
     /// The `gh` logins chosen per host; see [`Engine::set_github_login`].
     pub github_logins: BTreeMap<String, perihelion_git::HostLogins>,
     /// Per provider scope; see [`Engine::set_instance`].
@@ -1103,6 +1106,7 @@ impl Default for AppSettings {
             provider_env: BTreeMap::new(),
             github_tokens: Vec::new(),
             secret_provider: None,
+            managed_launch: false,
             github_logins: BTreeMap::new(),
             instances: BTreeMap::new(),
             custom_models: BTreeMap::new(),
@@ -1197,6 +1201,11 @@ impl Engine {
     /// Reads the saved application settings, falling back to defaults when
     /// absent or unreadable.
     pub fn settings(&self) -> Result<AppSettings> {
+        Ok(self.apply_policy(self.stored_settings()?))
+    }
+
+    /// The settings as saved, without the managed policy over them.
+    fn stored_settings(&self) -> Result<AppSettings> {
         let raw = self.inner.store.get_setting(SETTINGS_KEY)?;
         let Some(raw) = raw else {
             return Ok(AppSettings::default());
@@ -1256,6 +1265,13 @@ impl Engine {
     }
 
     pub(crate) fn write_settings(&self, settings: &AppSettings) -> Result<()> {
+        let kept;
+        let settings = if self.managed_policy().is_some() {
+            kept = self.keep_under_policy(settings, &self.stored_settings().unwrap_or_default())?;
+            &kept
+        } else {
+            settings
+        };
         let json = serde_json::to_string(settings)
             .map_err(|e| crate::error::Error::Invalid(format!("serializing settings: {e}")))?;
         #[cfg(test)]
@@ -1513,6 +1529,15 @@ impl Engine {
         self.update_settings(|s| s.onboarding_completed = false)
     }
 
+    /// What to hand back after writing `settings`: under a managed policy,
+    /// what reads back.
+    fn saved(&self, settings: AppSettings) -> Result<AppSettings> {
+        match self.managed_policy() {
+            Some(_) => self.settings(),
+            None => Ok(settings),
+        }
+    }
+
     /// Re-reads the settings, applies `change` and saves them, under one lock
     /// so no other change is lost. Do slow work before calling, not in `change`.
     pub fn update_settings(&self, change: impl FnOnce(&mut AppSettings)) -> Result<AppSettings> {
@@ -1520,7 +1545,7 @@ impl Engine {
         let mut settings = self.settings()?;
         change(&mut settings);
         self.write_settings(&settings)?;
-        Ok(settings)
+        self.saved(settings)
     }
 
     /// [`Engine::update_settings`] for what is kept per instance: refused, under
@@ -1535,7 +1560,7 @@ impl Engine {
         let mut settings = self.settings()?;
         change(&mut settings);
         self.write_settings(&settings)?;
-        Ok(settings)
+        self.saved(settings)
     }
 
     /// [`Engine::check_provider`] for an instance: its account must exist too.

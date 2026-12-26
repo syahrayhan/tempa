@@ -13,6 +13,7 @@ mod diagnostics;
 mod keyboard;
 mod licenses;
 mod maintenance;
+mod managed;
 mod mcp;
 mod navigation;
 mod navigation_entries;
@@ -63,7 +64,7 @@ use std::{
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
-    ActiveTheme as _, ElementExt as _, Icon, Sizable as _, StyledExt as _,
+    ActiveTheme as _, Disableable as _, ElementExt as _, Icon, Sizable as _, StyledExt as _,
     button::{ButtonVariant, ButtonVariants as _},
     h_flex,
     input::{Input, InputEvent, InputState, MoveDown, MoveUp, TextareaState},
@@ -1243,6 +1244,7 @@ impl SettingsView {
         Switch::new(id)
             .accessibility_label(label)
             .checked(on)
+            .disabled(self.managed_by(on, apply).is_some())
             .on_click(cx.listener(move |this, checked: &bool, _, cx| {
                 let checked = *checked;
                 this.set(cx, |s| apply(s, checked));
@@ -1567,6 +1569,7 @@ impl Render for SettingsView {
                                     .pt_6()
                                     .pb_12()
                                     .gap_6()
+                                    .children(self.policy_banner(&look))
                                     .children(body),
                             ),
                     ),

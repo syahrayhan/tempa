@@ -986,7 +986,10 @@ impl SettingsView {
         apply: fn(&mut perihelion_engine::AppSettings, bool),
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let note = (!note.is_empty()).then(|| note.into());
+        let mut note: Option<SharedString> = (!note.is_empty()).then(|| note.into());
+        if let Some(by) = self.managed_by(on, apply) {
+            note = Some(format!("Managed by {by}.").into());
+        }
         setting_row(look, title, note, self.toggle(id, title, on, apply, cx))
     }
 }
