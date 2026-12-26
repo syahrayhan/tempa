@@ -371,7 +371,7 @@ impl PrView {
         }
 
         let host = detail.repository.host;
-        let github = host == PrHost::GitHub;
+        let github = perihelion_git::host_caps(host).feedback;
         // Sending keeps a record on the chat, and a page has none; "Fix" still works there.
         let ours = github && self.is_branch_pr() && self.layout == PrLayout::Panel;
         let auto_send = self.auto_send.filter(|_| ours);
@@ -772,14 +772,17 @@ impl PrView {
                     .child(age(&note.at)),
             )
             // GitLab does not say who belongs to the project.
-            .when(host == PrHost::GitHub && !note.trusted, |this| {
-                this.child(
-                    div()
-                        .flex_none()
-                        .text_color(palette.warning)
-                        .child("Outside the team"),
-                )
-            })
+            .when(
+                perihelion_git::host_caps(host).membership && !note.trusted,
+                |this| {
+                    this.child(
+                        div()
+                            .flex_none()
+                            .text_color(palette.warning)
+                            .child("Outside the team"),
+                    )
+                },
+            )
     }
 
     pub(super) fn conversation_actions(

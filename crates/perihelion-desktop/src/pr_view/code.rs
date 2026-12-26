@@ -29,7 +29,7 @@ use gpui_kit::{
 };
 use perihelion_engine::chat_lines_prompt;
 use perihelion_git::{
-    ChangeKind, DraftComment, FileChange, OmittedPatch, PrDetail, PrDiff, PrHost, PrThread,
+    ChangeKind, DraftComment, FileChange, OmittedPatch, PrDetail, PrDiff, PrThread,
     changes_from_patch, is_test_path, line_draft, parse_patch, split_patch_sections,
     without_whitespace_changes,
 };
@@ -1508,11 +1508,7 @@ impl PrView {
                 let error = error.clone();
                 let large = too_large(&error);
                 let url = detail.info.url.clone();
-                let host = if detail.repository.host == PrHost::GitLab {
-                    "GitLab"
-                } else {
-                    "GitHub"
-                };
+                let host = detail.repository.host.name();
                 return column
                     .child(
                         centered()

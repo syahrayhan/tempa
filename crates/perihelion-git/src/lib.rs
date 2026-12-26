@@ -23,6 +23,7 @@ mod error;
 mod feedback;
 mod gh_auth;
 mod git;
+mod hosts;
 mod issues;
 mod items;
 mod log;
@@ -87,6 +88,7 @@ pub use git::head_branch;
 pub use git::{
     cancellable, cancelled, ignored_paths, is_git_available, is_ignored, run_with_input,
 };
+pub use hosts::{HostCaps, host_caps};
 pub use issues::{
     Assignee, IssueAction, IssueChoices, IssueComment, IssueDetail, IssueFacts, IssueFilter,
     IssueInfo, IssueState, Mine, NewIssue, Person, change_issue, create_issue, issue_choices,
