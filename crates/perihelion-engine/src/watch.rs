@@ -1,7 +1,7 @@
 //! Watching a linked pull request: while a person has the switch on, a failed or passed check,
-//! a comment or review, a conflict, a merge or a close wakes the chat's agent. Watches live in
-//! memory, so quitting Perihelion ends them. An event wakes one chat once, whichever watch (or the
-//! CI auto-fix and review auto-send) sees it first.
+//! a comment or review, a conflict, a merge or a close wakes the chat's agent. A watch is saved
+//! with what its chat has been told, so a restart carries on. An event wakes one chat once,
+//! whichever watch (or the CI auto-fix and review auto-send) sees it first.
 
 use std::collections::HashSet;
 use std::path::Path;
@@ -11,6 +11,7 @@ use perihelion_git::{
     CheckStatus, DetailCheck, ItemRef, Mergeability, PrActivity, PrDetail, PrState, pr_activity,
     pr_detail_in,
 };
+use serde::{Deserialize, Serialize};
 
 use crate::engine::Engine;
 use crate::error::{Error, Result};
@@ -26,7 +27,11 @@ const RATE_LIMIT_PAUSE_MS: TimestampMs = 15 * 60_000;
 const LISTED_REMARKS: usize = 10;
 const REMARK_CHARS: usize = 1_000;
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+/// The setting every watch is saved in.
+const WATCHES_KEY: &str = "pr_watches";
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 struct WatchState {
     /// The pull request has been read once.
     seeded: bool,
@@ -44,13 +49,28 @@ struct Watch {
     id: u64,
     /// Over by its own wake; kept until that is delivered, unless the user removes it.
     ended: bool,
+    /// Its end needs no delivery, or has had it: it is not saved.
+    done: bool,
     thread: ThreadId,
+    url: String,
+    state: WatchState,
+    /// What is saved: `state` as far as the chat has been told, so that a wake lost to a
+    /// restart is found again.
+    saved: WatchState,
+}
+
+/// One saved watch.
+#[derive(Serialize, Deserialize)]
+struct Saved {
+    thread: String,
     url: String,
     state: WatchState,
 }
 
 #[derive(Default)]
 pub(crate) struct Watches {
+    /// The saved ones have been read.
+    loaded: bool,
     list: Vec<Watch>,
     last_id: u64,
     /// Events that have woken a chat.
@@ -308,10 +328,69 @@ fn rate_limited(error: &str) -> bool {
 
 impl Engine {
     fn watches(&self) -> std::sync::MutexGuard<'_, Watches> {
-        self.inner
+        let mut watches = self
+            .inner
             .watches
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if !watches.loaded {
+            watches.loaded = true;
+            for saved in self.saved_watches() {
+                watches.last_id += 1;
+                let id = watches.last_id;
+                watches.list.push(Watch {
+                    id,
+                    ended: false,
+                    done: false,
+                    thread: ThreadId::from(saved.thread),
+                    url: saved.url,
+                    saved: saved.state.clone(),
+                    state: saved.state,
+                });
+            }
+        }
+        watches
+    }
+
+    fn saved_watches(&self) -> Vec<Saved> {
+        let read = self.inner.store.get_setting(WATCHES_KEY);
+        match read.map(|text| text.map(|text| serde_json::from_str(&text))) {
+            Ok(Some(Ok(saved))) => saved,
+            Ok(None) => Vec::new(),
+            Ok(Some(Err(error))) => {
+                log::warn!("could not read the saved watches: {error}");
+                Vec::new()
+            }
+            Err(error) => {
+                log::warn!("could not read the saved watches: {error}");
+                Vec::new()
+            }
+        }
+    }
+
+    /// Writes the watches down. Called with the lock held, so two writes keep their order.
+    fn save_watches(&self, watches: &Watches) {
+        let saved: Vec<Saved> = watches
+            .list
+            .iter()
+            .filter(|w| !w.done)
+            .map(|w| Saved {
+                thread: w.thread.to_string(),
+                url: w.url.clone(),
+                state: w.saved.clone(),
+            })
+            .collect();
+        let written = serde_json::to_string(&saved)
+            .map_err(|error| error.to_string())
+            .and_then(|text| {
+                self.inner
+                    .store
+                    .set_setting(WATCHES_KEY, &text)
+                    .map_err(|error| error.to_string())
+            });
+        if let Err(error) = written {
+            log::warn!("could not save the watches: {error}");
+        }
     }
 
     /// Watches the pull request at `url` for `thread_id`. It must be linked to the chat.
@@ -334,23 +413,33 @@ impl Engine {
             watches.list.push(Watch {
                 id,
                 ended: false,
+                done: false,
                 thread: thread_id.clone(),
                 url: url.to_owned(),
                 state: WatchState::default(),
+                saved: WatchState::default(),
             });
+            self.save_watches(&watches);
         }
         Ok(())
     }
 
     pub fn unwatch(&self, thread_id: &ThreadId, url: &str) {
-        self.watches()
+        let mut watches = self.watches();
+        watches
             .list
             .retain(|w| !(w.thread == *thread_id && w.url == url));
+        self.save_watches(&watches);
     }
 
     /// Ends every watch of a chat: it was stopped, settled, archived or deleted.
     pub fn unwatch_all(&self, thread_id: &ThreadId) {
-        self.watches().list.retain(|w| w.thread != *thread_id);
+        let mut watches = self.watches();
+        let had = watches.list.len();
+        watches.list.retain(|w| w.thread != *thread_id);
+        if watches.list.len() != had {
+            self.save_watches(&watches);
+        }
     }
 
     pub fn watching(&self, thread_id: &ThreadId, url: &str) -> bool {
@@ -514,8 +603,15 @@ impl Engine {
         } else {
             list[at].state = next;
         }
-        if changes.is_empty() && ended.is_none() {
-            return None;
+        if changes.is_empty() {
+            // Nothing to tell, so what was read is saved as it is.
+            list[at].done = ended.is_some();
+            let dirty = list[at].done || list[at].saved != list[at].state;
+            list[at].saved = list[at].state.clone();
+            if dirty {
+                self.save_watches(&watches);
+            }
+            ended.as_ref()?;
         }
         let prompt =
             (!changes.is_empty()).then(|| wake_prompt(url, &now.head, &changes, ended.as_deref()));
@@ -542,10 +638,14 @@ impl Engine {
             .iter()
             .position(|w| !w.ended && w.thread == *thread_id && w.url == url)?;
         watches.list[at].state.failures += 1;
-        if watches.list[at].state.failures < WATCH_FAILURE_LIMIT {
+        watches.list[at].saved.failures = watches.list[at].state.failures;
+        let over = watches.list[at].state.failures >= WATCH_FAILURE_LIMIT;
+        watches.list[at].ended = over;
+        watches.list[at].done = over;
+        self.save_watches(&watches);
+        if !over {
             return None;
         }
-        watches.list[at].ended = true;
         let (watch, before) = (watches.list[at].id, watches.list[at].state.clone());
         Some(WatchWake {
             thread: thread_id.clone(),
@@ -568,16 +668,27 @@ impl Engine {
 
     /// Counts the conflict of `thread_id`'s pull requests as told: Ship it sent it.
     pub(crate) fn mark_conflict_told(&self, thread_id: &ThreadId) {
-        for watch in &mut self.watches().list {
+        let mut watches = self.watches();
+        for watch in &mut watches.list {
             if watch.thread == *thread_id {
                 watch.state.conflicting = true;
+                watch.saved.conflicting = true;
             }
         }
+        self.save_watches(&watches);
     }
 
     /// Saves what a delivered wake told the chat where auto-fix and the review comments keep
     /// what they sent, so neither sends it again after a restart.
     pub fn wake_delivered(&self, wake: &WatchWake) -> Result<()> {
+        {
+            let mut watches = self.watches();
+            if let Some(watch) = watches.list.iter_mut().find(|w| w.id == wake.watch) {
+                watch.done = wake.ended.is_some();
+                watch.saved = watch.state.clone();
+                self.save_watches(&watches);
+            }
+        }
         let remarks: Vec<String> = wake
             .claimed
             .iter()
@@ -613,8 +724,10 @@ impl Engine {
                 for key in &wake.claimed {
                     watch.forget(key);
                 }
+                watch.saved = watch.state.clone();
             }
         }
+        self.save_watches(&watches);
     }
 }
 
@@ -707,6 +820,63 @@ mod tests {
         assert_eq!(state.wakes, WATCH_WAKE_LIMIT);
         now.head = "a2".into();
         assert_eq!(evaluate(&state, &now).1.wakes, 0);
+    }
+
+    #[test]
+    fn a_watch_goes_on_after_a_restart() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("db");
+        let start = || Engine::on_file(dir.path(), &db).unwrap();
+        let (url, id) = (
+            "https://github.com/o/r/pull/1",
+            ThreadId::from("one".to_owned()),
+        );
+        let engine = start();
+        engine.auto_link(&id, url, "");
+        engine.watch_item(&id, url).unwrap();
+        assert!(engine.apply_read(&id, url, open()).is_none());
+        drop(engine);
+
+        // Nothing changed while the app was shut: nobody is woken.
+        let engine = start();
+        assert!(engine.watching(&id, url));
+        assert!(engine.apply_read(&id, url, open()).is_none());
+        let mut failed = open();
+        failed.failed = vec!["test".into()];
+        let wake = engine.apply_read(&id, url, failed.clone()).unwrap();
+        assert!(wake.prompt.is_some());
+        drop(engine);
+
+        // It was never delivered, so it is found again; delivered, it is not.
+        let engine = start();
+        let wake = engine.apply_read(&id, url, failed.clone()).unwrap();
+        engine.wake_delivered(&wake).unwrap();
+        drop(engine);
+        let engine = start();
+        assert!(engine.apply_read(&id, url, failed.clone()).is_none());
+
+        // Both limits count across restarts.
+        for n in 0..WATCH_WAKE_LIMIT {
+            failed.remarks.push(remark(&format!("r{n}"), "bot"));
+            let engine = start();
+            let wake = engine.apply_read(&id, url, failed.clone()).unwrap();
+            engine.wake_delivered(&wake).unwrap();
+            assert_eq!(wake.ended.is_some(), n + 1 == WATCH_WAKE_LIMIT);
+        }
+        let engine = start();
+        assert!(!engine.watching(&id, url), "its end was delivered");
+        engine.watch_item(&id, url).unwrap();
+        for _ in 1..WATCH_FAILURE_LIMIT {
+            assert!(start().apply_failure(&id, url, "offline").is_none());
+        }
+        assert!(start().apply_failure(&id, url, "offline").is_some());
+        assert!(!start().watching(&id, url));
+
+        // Ending a chat's watches lasts too.
+        let engine = start();
+        engine.watch_item(&id, url).unwrap();
+        engine.unwatch_all(&id);
+        assert!(!start().watching(&id, url));
     }
 
     #[test]

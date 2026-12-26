@@ -259,6 +259,9 @@ impl Form {
             .p_0()
             .gap_0()
             .border_color(theme::dialog_line(cx))
+            // Enter in a field would close the form and drop what it holds; its own buttons
+            // and fields say when it is done.
+            .on_ok(|_, _, _| false)
             .title(
                 v_flex()
                     .p(PADDING)

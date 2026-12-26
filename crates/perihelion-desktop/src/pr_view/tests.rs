@@ -58,6 +58,7 @@ fn detail(number: u64, head: &str) -> PrDetail {
         decision: None,
         mergeable: Mergeability::Mergeable,
         behind_base: false,
+        workflows_waiting: 0,
         checks: vec![DetailCheck {
             name: "build".into(),
             status: CheckStatus::Success,
@@ -1209,6 +1210,24 @@ fn a_box_opened_on_one_commit_never_goes_into_the_review(cx: &mut TestAppContext
     });
 }
 
+#[gpui_kit::test]
+fn a_viewed_file_reads_as_changed_once_its_diff_moves(cx: &mut TestAppContext) {
+    let (view, window, _data) = open(cx);
+    update(window, cx, |_, app| {
+        deliver(&view, loaded(Load::Ready(detail(NUMBER, "a")), None), app);
+        view.update(app, |view, cx| {
+            show_diff(view, false, cx);
+            view.toggle_viewed("src/a.rs", cx);
+            assert!(!view.changed_since_viewed(NUMBER, "src/a.rs", cx));
+            // A push rewrites the file.
+            let pushed = PATCH.replace("+b", "+c");
+            let prepared = code::prepare(&pushed, false, false, &HashSet::new());
+            view.install_diff(prepared, cx);
+            assert!(view.changed_since_viewed(NUMBER, "src/a.rs", cx));
+        });
+    });
+}
+
 /// After new commits, what still has its line moves to the new head; the rest stays behind, and
 /// an approval goes with the head on screen.
 #[gpui_kit::test]
@@ -1408,6 +1427,154 @@ fn discarding_every_line_comment_asks_first(cx: &mut TestAppContext) {
     });
     cx.run_until_parked();
     cx.update(|app| assert!(shared_of(&view, app).read(app).drafts.comments.is_empty()));
+}
+
+/// Running a fork's code is asked about first, and only offered while runs wait.
+#[gpui_kit::test]
+fn waiting_workflows_are_approved_only_after_a_question(cx: &mut TestAppContext) {
+    let (view, window, _data) = open(cx);
+    update(window, cx, |window, app| {
+        let mut waiting = detail(NUMBER, "a");
+        waiting.workflows_waiting = 2;
+        deliver(&view, loaded(Load::Ready(waiting), None), app);
+        window.render_frame(app);
+        window.click("pr-approve-workflows", app);
+    });
+    cx.run_until_parked();
+    update(window, cx, |window, app| {
+        window.render_frame(app);
+        window.click("cancel", app);
+    });
+    cx.run_until_parked();
+    cx.update(|app| assert!(view.read(app).pending.is_none()));
+}
+
+#[gpui_kit::test]
+fn an_edited_comment_keeps_its_text_when_the_host_refuses(cx: &mut TestAppContext) {
+    let (view, window, _data) = open(cx);
+    update(window, cx, |_, app| {
+        deliver(&view, loaded(Load::Ready(detail(NUMBER, "a")), None), app);
+    });
+    cx.run_until_parked();
+    let note = |id: &str| perihelion_git::PrNote {
+        id: id.into(),
+        author: "me".into(),
+        is_bot: false,
+        trusted: true,
+        body: "As it was".into(),
+        url: String::new(),
+        at: String::new(),
+    };
+    let edit = PrAction::EditComment {
+        id: "IC_1".into(),
+        line: false,
+        body: "As it is".into(),
+    };
+    update(window, cx, |window, app| {
+        view.update(app, |view, cx| {
+            let read = perihelion_git::IssueReactions {
+                comments: [("IC_1", true), ("IC_2", false)]
+                    .map(|(id, editable)| {
+                        let on = perihelion_git::Reactable {
+                            id: id.into(),
+                            editable,
+                            ..Default::default()
+                        };
+                        (id.to_string(), on)
+                    })
+                    .into(),
+                ..Default::default()
+            };
+            view.reactions = (detail(NUMBER, "a").info.url, read);
+            let activity = perihelion_git::PrActivity {
+                comments: vec![note("IC_1"), note("IC_2")],
+                ..Default::default()
+            };
+            view.show_activity(Load::Ready(activity), cx);
+        });
+        window.render_frame(app);
+        // Only the reader's own.
+        assert!(window.try_find("pr-edit-note-IC_2").is_none());
+        window.click("pr-edit-note-IC_1", app);
+    });
+    cx.run_until_parked();
+    update(window, cx, |window, app| {
+        view.update(app, |view, cx| {
+            let state = view.note_editors["IC_1"].state.clone();
+            state.update(cx, |state, cx| state.set_value("As it is", window, cx));
+            assert!(view.has_unsaved_text(cx));
+            fail(view, edit.clone(), cx);
+            assert_eq!(state.read(cx).value(), "As it is");
+            assert!(view.note_editors.contains_key("IC_1"));
+            assert!(matches!(view.status, Some((_, true, _))));
+            view.finish(NUMBER, vec![edit.clone()], None, cx);
+            assert!(view.note_editors.is_empty());
+        });
+    });
+}
+
+/// The tab comes only with artifacts, and HTML is drawn only when asked.
+#[gpui_kit::test]
+fn an_html_artifact_opens_as_source_and_is_drawn_when_asked(cx: &mut TestAppContext) {
+    let (view, window, _data) = open(cx);
+    update(window, cx, |_, app| {
+        deliver(&view, loaded(Load::Ready(detail(NUMBER, "a")), None), app);
+    });
+    cx.run_until_parked();
+    update(window, cx, |window, app| {
+        view.update(app, |view, cx| {
+            assert!(view.artifacts_of(&detail(NUMBER, "a")).is_none());
+            let read = perihelion_git::PrArtifacts {
+                items: vec![perihelion_git::PrArtifact {
+                    number: 1,
+                    name: "report".into(),
+                    author: "ci".into(),
+                    commit: "abc1234".into(),
+                    content: perihelion_git::ArtifactContent::Html(
+                        "<p>ok</p><script>alert(1)</script>".into(),
+                    ),
+                }],
+                has_next: false,
+            };
+            view.show_artifacts(1, Ok(read), cx);
+            assert!(view.artifacts_of(&detail(NUMBER, "a")).is_some());
+            // Another head has artifacts of its own.
+            assert!(view.artifacts_of(&detail(NUMBER, "b")).is_none());
+            view.reading.tab = DetailTab::Artifacts;
+            cx.notify();
+        });
+        window.render_frame(app);
+        window.click("pr-artifact-1", app);
+    });
+    cx.run_until_parked();
+    update(window, cx, |window, app| {
+        window.render_frame(app);
+        window.click("pr-artifact-preview", app);
+    });
+    update(window, cx, |_, app| {
+        // Hostile HTML takes seconds, so it is not read on the UI thread.
+        assert!(view.read(app).artifacts.preview.is_none());
+    });
+    cx.run_until_parked();
+    update(window, cx, |window, app| {
+        assert!(view.read(app).artifacts.preview.is_some());
+        window.render_frame(app);
+        window.click("pr-artifact-source", app);
+    });
+    cx.run_until_parked();
+    update(window, cx, |window, app| {
+        assert!(view.read(app).artifacts.preview.is_none());
+        // One that is closed meanwhile is not drawn.
+        window.render_frame(app);
+        window.click("pr-artifact-preview", app);
+    });
+    update(window, cx, |_, app| {
+        view.update(app, |view, cx| view.toggle_artifact(1, cx));
+    });
+    cx.run_until_parked();
+    update(window, cx, |_, app| {
+        assert!(view.read(app).artifacts.preview.is_none());
+    });
 }
 
 #[gpui_kit::test]
