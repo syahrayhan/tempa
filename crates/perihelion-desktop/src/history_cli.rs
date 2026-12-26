@@ -14,6 +14,7 @@ Export reads the current PERIHELION_DATA_DIR or default profile. This plaintext 
 includes completed user and assistant messages, project names, and chat titles.
 They can contain secrets. Save it somewhere private. File paths, attachments,
 tool logs, accounts, providers, sessions, and settings are not restored.
+The chats of an agent's subagents are left out.
 Inspect validates the file and prints counts only. Restore creates a new,
 detached profile outside the current and default profile directories.
 It never opens the desktop or starts an agent and cannot overwrite an existing path.";

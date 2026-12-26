@@ -153,3 +153,40 @@ fn symlinks_and_existing_folders_are_not_followed_or_replaced() {
     std::os::unix::fs::symlink(&archive, &file_link).unwrap();
     assert!(matches!(inspect(&file_link), Err(HistoryError::NotFile)));
 }
+
+#[test]
+fn the_chats_of_subagents_are_left_out() {
+    let temp = tempfile::tempdir().unwrap();
+    let source = temp.path().join("source.db");
+    let store = Store::open(&source).unwrap();
+    store
+        .with_conn(|conn| {
+            conn.execute_batch(
+                "INSERT INTO projects VALUES ('p','Project','/root',1);
+                 INSERT INTO threads (id, project_id, title, status, created_at, updated_at)
+                 VALUES ('chat','p','Chat','idle',1,1), ('helper','p','Explore','idle',2,2);
+                 INSERT INTO subagents (thread_id, agent_session, status, started_at)
+                 VALUES ('helper','a','completed',2);
+                 INSERT INTO items (id,thread_id,kind,text,status,created_at)
+                 VALUES ('one','chat','user_message','Ask','completed',1),
+                        ('two','helper','assistant_message','Looking','completed',2);",
+            )?;
+            Ok(())
+        })
+        .unwrap();
+    let counts = HistoryCounts {
+        projects: 1,
+        chats: 1,
+        messages: 1,
+    };
+    assert_eq!(
+        export(&source, &temp.path().join("new.json")).unwrap(),
+        counts
+    );
+    // A profile the new app has not opened yet has no such table.
+    store
+        .with_conn(|conn| Ok(conn.execute_batch("DROP TABLE subagents")?))
+        .unwrap();
+    let older = export(&source, &temp.path().join("old.json")).unwrap();
+    assert_eq!(older.chats, 2);
+}

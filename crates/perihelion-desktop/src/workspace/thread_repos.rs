@@ -17,6 +17,17 @@ pub(super) struct Linked {
     left_out: BTreeSet<String>,
 }
 
+impl Linked {
+    /// Name and folder of each linked repository the chat works in.
+    pub(super) fn included(&self) -> Vec<(String, String)> {
+        let repos = self.repos.iter();
+        repos
+            .filter(|repo| !self.left_out.contains(&repo.root_path))
+            .map(|repo| (repo.name.clone(), repo.root_path.clone()))
+            .collect()
+    }
+}
+
 impl Workspace {
     /// Call when a step that may check out submodules starts: while git is at
     /// it, a notice offers to stop, as a server can leave it waiting.

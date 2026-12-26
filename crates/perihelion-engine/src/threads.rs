@@ -1,6 +1,7 @@
 //! Threads: creation with optional worktree isolation, listing, renaming,
 //! archiving, the combined thread view and paged item reads.
 
+use std::borrow::Cow;
 use std::path::{Path, PathBuf};
 
 use perihelion_core::{
@@ -101,6 +102,9 @@ impl Engine {
         let (thread, _) =
             self.create_thread_inner(project_id, title, isolation, false, None, from)?;
         self.hold_agent_worktree(&thread, from)?;
+        if let Some(from) = from {
+            self.group_started_thread(from, &thread.id);
+        }
         Ok(thread)
     }
 
@@ -343,7 +347,7 @@ impl Engine {
         Ok(self
             .inner
             .store
-            .list_threads(project_id)?
+            .list_chat_threads(project_id)?
             .into_iter()
             .filter(|t| t.status != ThreadStatus::Archived)
             .collect())
@@ -368,6 +372,12 @@ impl Engine {
     /// something that exists only there. The thread is not archived then.
     pub fn archive_thread(&self, thread_id: &ThreadId, remove_worktree: bool) -> Result<()> {
         let thread = self.thread_of(thread_id)?;
+        if self.has_running_tasks(thread_id) {
+            return Err(Error::Invalid(format!(
+                "Thread {thread_id} has running delegated tasks. Wait for them or cancel them \
+                 before archiving."
+            )));
+        }
         self.end_spotlight_of(&thread)?;
         if remove_worktree
             && let Some(main) = &thread.worktree_path
@@ -381,6 +391,10 @@ impl Engine {
             self.remove_linked_worktrees(&thread.project_id, main);
         }
         self.unwatch_all(thread_id);
+        {
+            let _stops = crate::delegation::stop_lock();
+            self.end_plans(thread_id)?;
+        }
         // Removing the worktree takes a while; the row may have changed.
         self.inner.store.modify_thread(thread_id, |thread| {
             thread.status = ThreadStatus::Archived;
@@ -418,7 +432,7 @@ impl Engine {
         Ok(self
             .inner
             .store
-            .list_threads(project_id)?
+            .list_chat_threads(project_id)?
             .into_iter()
             .filter(|t| t.status == ThreadStatus::Archived)
             .collect())
@@ -435,8 +449,28 @@ impl Engine {
         remove_worktree: bool,
     ) -> Result<Vec<PathBuf>> {
         let thread = self.thread_of(thread_id)?;
+        // Its subagents' histories are part of it. They have no worktree,
+        // checkpoint or watch of their own, so all go in one write.
+        let mut below = Vec::new();
+        let mut above = vec![thread_id.clone()];
+        while let Some(parent) = above.pop() {
+            for subagent in self.inner.store.subagents_of(&parent)? {
+                above.push(subagent.thread_id.clone());
+                below.push(subagent.thread_id);
+            }
+        }
+        if !below.is_empty() {
+            self.inner.store.delete_threads(&below)?;
+            for id in &below {
+                self.forget_answer_files(id);
+            }
+        }
         self.end_spotlight_of(&thread)?;
         self.unwatch_all(thread_id);
+        // The app stops their turns; here they are only taken off the queue.
+        if let Err(error) = self.stop_delegated_tasks(thread_id) {
+            log::warn!("couldn't stop the delegated tasks of {thread_id}: {error}");
+        }
         self.release_devices_of(vec![thread_id.clone()]);
         self.inner
             .store
@@ -499,7 +533,7 @@ impl Engine {
             return Ok(false);
         }
         for project in self.inner.store.list_projects()? {
-            for other in self.inner.store.list_threads(&project.id)? {
+            for other in self.inner.store.list_chat_threads(&project.id)? {
                 if other.id == *thread_id || other.status == ThreadStatus::Archived {
                     continue;
                 }
@@ -548,9 +582,23 @@ impl Engine {
         Ok(())
     }
 
+    /// The chat whose folder `thread` works in: itself, or for a subagent the
+    /// first one above it that is no subagent. A subagent keeps no folder of
+    /// its own, so it follows that chat and never counts as using it.
+    pub fn folder_owner<'a>(&self, thread: &'a Thread) -> Result<Cow<'a, Thread>> {
+        let mut owner = Cow::Borrowed(thread);
+        while let Some(parent) = owner.parent_thread_id.clone()
+            && self.inner.store.subagent(&owner.id)?.is_some()
+        {
+            owner = Cow::Owned(self.thread_of(&parent)?);
+        }
+        Ok(owner)
+    }
+
     /// The directory the thread works in: its worktree, its own folder, or
     /// the project root.
     pub fn workdir(&self, thread: &Thread) -> Result<PathBuf> {
+        let thread = self.folder_owner(thread)?;
         if let Some(path) = &thread.worktree_path {
             return Ok(PathBuf::from(path));
         }

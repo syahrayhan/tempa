@@ -216,6 +216,8 @@ impl Workspace {
             .iter()
             .filter(|thread| {
                 self.is_unsent(thread)
+                    // One started in a group is that group's.
+                    && self.group_of(&thread.id).is_none()
                     && Some(&thread.id) != open
                     && self.waiting_draft(&thread.id).is_none()
                     && !self.dictates_in(&thread.id)
@@ -339,6 +341,8 @@ impl Workspace {
         let title = format!("{} (fork)", open.thread.title);
         match self.engine.fork_thread(&open.thread.id, from_item, &title) {
             Ok(thread) => {
+                self.engine
+                    .group_started_thread(&open.thread.id, &thread.id);
                 self.reload_projects();
                 self.open_thread(&thread.id, window, cx);
             }
@@ -882,13 +886,19 @@ impl Workspace {
             .as_ref()
             .is_some_and(|open| open.thread.id == thread_id);
         Ok(cx.spawn_in(window, async move |this, cx| {
-            let (before, note, warned, result) = cx
+            let (before, note, warned, stopped, result) = cx
                 .background_spawn(async move {
                     // What an undone archive puts back.
                     let before = engine.store().get_thread(&target).ok().flatten();
                     let note = delete
                         .then(|| sidebar::local_only_note(&engine, &target))
                         .flatten();
+                    // Ahead of the delete, which would leave their turns unnamed.
+                    let stopped = if delete {
+                        engine.stop_delegated_tasks(&target)
+                    } else {
+                        Ok(Vec::new())
+                    };
                     let result = if delete {
                         engine.delete_thread(&target, takes_folder)
                     } else {
@@ -900,13 +910,14 @@ impl Workspace {
                         .filter(|_| delete)
                         .and_then(|thread| thread.worktree_path.as_ref())
                         .and_then(|dir| engine.take_worktree_warning(std::path::Path::new(dir)));
-                    (before, note, warned, result)
+                    (before, note, warned, stopped, result)
                 })
                 .await;
             if let Some(hold) = hold {
                 hold.release(cx);
             }
             this.update_in(cx, |this, window, cx| {
+                this.stop_children(&thread_id, stopped, cx);
                 let outcome = match result {
                     Ok(kept) => {
                         this.thread_removed(&thread_id, window, cx);

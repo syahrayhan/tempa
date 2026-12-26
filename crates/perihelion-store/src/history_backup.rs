@@ -158,7 +158,19 @@ fn snapshot(path: &Path) -> Result<History> {
     connection.pragma_update(None, "query_only", true)?;
     connection.pragma_update(None, "trusted_schema", false)?;
     let transaction = connection.transaction_with_behavior(TransactionBehavior::Deferred)?;
-    let mut statement = transaction.prepare(
+    // An agent's subagents are left out: each would count as a chat of its own
+    // and come back as one. A profile from before them has no table to ask.
+    let subagents: bool = transaction.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE name = 'subagents')",
+        [],
+        |row| row.get(0),
+    )?;
+    let chats_only = if subagents {
+        "AND t.id NOT IN (SELECT thread_id FROM subagents)"
+    } else {
+        ""
+    };
+    let mut statement = transaction.prepare(&format!(
         "SELECT p.id, t.id,
                 CASE WHEN length(CAST(p.name AS BLOB)) <= ?1 THEN p.name END,
                 CASE WHEN length(CAST(t.title AS BLOB)) <= ?1 THEN t.title END,
@@ -172,9 +184,10 @@ fn snapshot(path: &Path) -> Result<History> {
          WHERE i.kind IN ('user_message', 'assistant_message')
            AND i.status = 'completed'
            AND (i.run_id IS NULL OR r.status = 'completed')
+           {chats_only}
          ORDER BY p.created_at, p.id, t.created_at, t.id, i.created_at, i.seq
-         LIMIT ?3",
-    )?;
+         LIMIT ?3"
+    ))?;
     let mut rows = statement.query(params![
         TITLE_LIMIT as i64,
         MESSAGE_LIMIT as i64,

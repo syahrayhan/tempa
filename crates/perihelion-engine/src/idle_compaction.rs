@@ -149,6 +149,16 @@ impl Engine {
         }))
     }
 
+    /// The latest turn of `chat` somebody asked for: its result stands, also
+    /// after Perihelion compacted the idle chat.
+    pub(crate) fn latest_asked_run(
+        &self,
+        chat: &ThreadId,
+    ) -> perihelion_store::Result<Option<perihelion_core::Run>> {
+        self.store()
+            .latest_run_without(chat, IDLE_COMPACTION_DETAIL_KEY)
+    }
+
     /// The chat as a candidate: a Claude session over the limit whose last
     /// turn completed and was not itself a compaction, with no merge-back or
     /// `/clear` waiting for the next message.
@@ -496,7 +506,13 @@ mod tests {
                 .as_agent_command();
             engine.begin_turn_with_context(&id, choice, COMPACT_COMMAND, alive, context)
         };
-        finish(engine.begin_turn(&id, &choice, "hello", true).unwrap());
+        let schema = serde_json::json!({"type": "object"});
+        engine.expect_output(&id, &schema).unwrap();
+        let first = engine.begin_turn(&id, &choice, "hello", true).unwrap();
+        let output = serde_json::json!({"json": "{\"count\":3}"});
+        let answer = engine.output_tool(&id, "submit_output", &output);
+        assert!(answer.is_ok());
+        finish(first);
         let rows = || engine.store().list_items(&id).unwrap().len();
         let before = rows();
 
@@ -513,6 +529,9 @@ mod tests {
         let plan = compact(&choice, true).unwrap();
         assert_eq!(plan.prompt_text, COMPACT_COMMAND);
         assert!(plan.handoff.is_none());
+        finish(plan);
+        let output = engine.output_of(&id);
+        assert_eq!(output.as_deref(), Some("{\"count\":3}"), "it still stands");
     }
 
     #[test]

@@ -12,6 +12,7 @@ use super::folders::{Folder, folder_key, more_key};
 use super::header::icon_button;
 use super::run_actions::Actions;
 use super::settle_sweep::{SweepAction, SweepFrom};
+use super::thread_groups::{GroupHead, GroupList};
 use super::thread_row::{ChatRow, RowKind, RowStatus};
 use super::*;
 use crate::menus;
@@ -207,6 +208,7 @@ enum Target {
     Thread(SharedString, ThreadId),
     Section(SharedString, &'static str),
     Folder(SharedString, ProjectId),
+    Group(SharedString, GroupList, String),
     More(SharedString),
 }
 
@@ -216,6 +218,7 @@ impl Target {
             Self::Thread(key, _)
             | Self::Section(key, _)
             | Self::Folder(key, _)
+            | Self::Group(key, ..)
             | Self::More(key) => key,
         }
     }
@@ -228,6 +231,8 @@ pub(super) enum Entry<'a> {
     /// A section's id, name, size and whether it is open.
     Header(&'static str, &'static str, usize, bool),
     Folder(Folder<'a>),
+    /// The heading of a thread group.
+    Group(GroupHead),
     /// A folder's chats beyond its preview: how many there are to show, or
     /// none left and a way back.
     FolderMore(&'a ProjectId, usize),
@@ -403,7 +408,10 @@ impl Workspace {
                     let section = section_of(
                         thread.status,
                         self.thread_flags(thread),
-                        self.settings.working_section && !folders,
+                        // A chat of a group stays with its group.
+                        self.settings.working_section
+                            && !folders
+                            && self.group_of(&thread.id).is_none(),
                     );
                     sections[section as usize].push((thread, &entry.project));
                 }
@@ -474,16 +482,33 @@ impl Workspace {
         if pinned.is_empty() {
             list.push(Entry::Zone(SidebarList::Pinned, "Drop here to pin"));
         }
-        list.extend(rows(pinned, PINNED_SECTION, RowKind::Card));
+        let pinned_list = (GroupList::Pinned, PINNED_SECTION, RowKind::Card);
+        self.groups_in_place(
+            &mut list,
+            pinned,
+            &[],
+            pinned_list.0,
+            pinned_list.1,
+            pinned_list.2,
+        );
+        if active.is_empty() && !folders {
+            list.push(Entry::Zone(SidebarList::Active, "Drop here to keep active"));
+        }
+        // Groups list above the chats without one.
+        let active = self.groups_first(
+            &mut list,
+            active,
+            GroupList::Active,
+            "thread",
+            RowKind::Card,
+        );
         if folders {
             self.folder_entries(&mut list, &active);
         } else {
-            if active.is_empty() {
-                list.push(Entry::Zone(SidebarList::Active, "Drop here to keep active"));
-            }
             list.extend(rows(active, "thread", RowKind::Card));
         }
-        if blank && !list.iter().any(|entry| matches!(entry, Entry::Folder(_))) {
+        let listed = |entry: &Entry| matches!(entry, Entry::Folder(_) | Entry::Group(_));
+        if blank && !list.iter().any(listed) {
             list.push(Entry::Blank(!settled.is_empty()));
         }
 
@@ -498,7 +523,14 @@ impl Workspace {
             let open = self.snoozed_open;
             list.push(Entry::Header("snoozed", "Snoozed", snoozed.len(), open));
             if open {
-                list.extend(rows(snoozed, "snoozed", RowKind::Slim));
+                self.groups_in_place(
+                    &mut list,
+                    snoozed,
+                    &[],
+                    GroupList::Snoozed,
+                    "snoozed",
+                    RowKind::Slim,
+                );
             }
         }
         if !settled.is_empty() || !self.projects.is_empty() {
@@ -506,8 +538,16 @@ impl Workspace {
             let count = settled.len();
             list.push(Entry::Header("settled", "Settled", count, open));
             if open {
-                let page = settled.into_iter().take(self.settled_shown).collect();
-                list.extend(rows(page, "settled", RowKind::Slim));
+                let mut page = settled;
+                let below = page.split_off(count.min(self.settled_shown));
+                self.groups_in_place(
+                    &mut list,
+                    page,
+                    &below,
+                    GroupList::Settled,
+                    "settled",
+                    RowKind::Slim,
+                );
                 if count > self.settled_shown {
                     let more = (count - self.settled_shown).min(SETTLED_PAGE);
                     list.push(Entry::ShowMore(more));
@@ -559,6 +599,7 @@ impl Workspace {
                     Some(Target::Folder(folder_key(folder.id()), folder.id().clone()))
                 }
                 Entry::FolderMore(id, _) => Some(Target::More(more_key(id))),
+                Entry::Group(head) => Some(Target::Group(head.key(), head.list, head.id)),
                 Entry::ShowMore(_) => Some(Target::More(SETTLED_MORE.into())),
                 _ => None,
             })
@@ -627,6 +668,7 @@ impl Workspace {
                             self.toggle_project_collapsed(id, cx);
                         }
                     }
+                    Some(Target::Group(_, list, id)) => self.set_group_open(*list, id, open, cx),
                     _ => return,
                 }
             }
@@ -665,7 +707,21 @@ impl Workspace {
                             .iter()
                             .any(|(of, id)| *of == section && *id == chat.0.id),
                     };
-                    self.render_thread_row(chat, place, cx)
+                    let group = (kind != RowKind::Draft)
+                        .then(|| self.group_of(&chat.0.id))
+                        .flatten()
+                        .map(|group| self.group_tint(&group.id, cx));
+                    let row = self.render_thread_row(chat, place, cx);
+                    match group {
+                        // Set in under its heading.
+                        Some(tint) => div()
+                            .flex_none()
+                            .pl_3()
+                            .when_some(tint, |this, tint| this.bg(tint))
+                            .child(row)
+                            .into_any_element(),
+                        None => row,
+                    }
                 }
                 Entry::Header(id, label, count, open) => {
                     // What waits elsewhere sits at the foot of a short list.
@@ -690,6 +746,7 @@ impl Workspace {
                         })
                         .into_any_element()
                 }
+                Entry::Group(head) => self.render_group_head(head, at, cx),
                 Entry::Folder(folder) => self.render_folder(folder, at, cx),
                 Entry::FolderMore(id, more) => {
                     let project = id.clone();
@@ -973,7 +1030,7 @@ impl Workspace {
     }
 
     /// What `thread` is up to, when that is more useful than its age.
-    fn row_status(&self, thread: &Thread, now: i64, cx: &App) -> Option<RowStatus> {
+    pub(super) fn row_status(&self, thread: &Thread, now: i64, cx: &App) -> Option<RowStatus> {
         let palette = theme::palette(cx);
         let status = |label: SharedString, icon, color| Some(RowStatus { label, icon, color });
         if thread.status == ThreadStatus::Running {
@@ -1106,7 +1163,7 @@ impl Workspace {
                 .map(Into::into),
             worktree: thread.worktree_path.is_some(),
             terminals,
-            subagents,
+            subagents: subagents + self.native_subagents.get(&thread.id).copied().unwrap_or(0),
             // A named account is `provider@profile`.
             provider: self.thread_providers.get(&thread.id).map(|scope| {
                 scope

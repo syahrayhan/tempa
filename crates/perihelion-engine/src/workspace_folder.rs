@@ -45,13 +45,14 @@ impl Engine {
     /// or a folder of its own.
     pub fn uses_project_folder(&self, thread_id: &ThreadId) -> Result<bool> {
         let thread = self.thread_of(thread_id)?;
-        Ok(thread.worktree_path.is_none() && self.thread_folder(thread_id)?.is_none())
+        let thread = self.folder_owner(&thread)?;
+        Ok(thread.worktree_path.is_none() && self.thread_folder(&thread.id)?.is_none())
     }
 
     /// The project's chats that work in its own folder.
     pub fn project_folder_chats(&self, project_id: &ProjectId) -> Result<Vec<Thread>> {
         let mut chats = Vec::new();
-        for thread in self.inner.store.list_threads(project_id)? {
+        for thread in self.inner.store.list_chat_threads(project_id)? {
             if thread.worktree_path.is_none() && self.thread_folder(&thread.id)?.is_none() {
                 chats.push(thread);
             }
@@ -180,6 +181,7 @@ impl Engine {
     }
 
     fn idle_thread(&self, thread_id: &ThreadId) -> Result<Thread> {
+        self.refuse_subagent(thread_id)?;
         let thread = self.thread_of(thread_id)?;
         if is_busy(&thread) {
             return Err(Error::Invalid(
@@ -191,6 +193,14 @@ impl Engine {
 
     /// The agent's own session is tied to the folder it started in, and so is the
     /// repository its tools were given for.
+    /// Lets go of what tied `thread` to the folder it worked in, so the next
+    /// message runs elsewhere with a fresh agent session.
+    pub(crate) fn leave_folder(&self, thread: &Thread) -> Result<()> {
+        self.end_spotlight_of(thread)?;
+        self.forget_checkpoints(thread)?;
+        self.restart_sessions(&thread.id)
+    }
+
     fn restart_sessions(&self, thread_id: &ThreadId) -> Result<()> {
         self.forget_tool_repo(thread_id)?;
         let store = &self.inner.store;

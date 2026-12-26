@@ -314,10 +314,14 @@ impl Workspace {
                 })
         };
 
+        let grouping = this.group_entries(owner, std::slice::from_ref(id));
         if !in_header {
             let organize = Entry::submenu_or_single(
                 "Organize",
-                [Some(move_to), turn].into_iter().flatten().collect(),
+                grouping
+                    .into_iter()
+                    .chain([Some(move_to), turn].into_iter().flatten())
+                    .collect(),
             );
             return menus::groups(vec![
                 [Some(pin), Some(snooze), Some(settle), mark_unread]
@@ -392,17 +396,12 @@ impl Workspace {
             .into_iter()
             .flatten()
             .collect(),
-            [
-                Some(rename),
-                Some(regenerate),
-                mark_unread,
-                Some(move_to),
-                turn,
-                Some(auto),
-            ]
-            .into_iter()
-            .flatten()
-            .collect(),
+            [Some(rename), Some(regenerate), mark_unread]
+                .into_iter()
+                .flatten()
+                .chain(grouping)
+                .chain([Some(move_to), turn, Some(auto)].into_iter().flatten())
+                .collect(),
             [Some(link), Some(copy), settings, Some(more_row)]
                 .into_iter()
                 .flatten()

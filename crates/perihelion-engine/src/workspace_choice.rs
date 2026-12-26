@@ -109,6 +109,8 @@ impl Engine {
     /// in a folder of its own, or in the project's checkout.
     pub fn create_thread_beside(&self, from: &ThreadId, title: &str) -> Result<Thread> {
         let from = self.thread_of(from)?;
+        // A new chat beside a subagent works where its owner does.
+        let from = self.folder_owner(&from)?.into_owned();
         let project_id = &from.project_id;
         let thread =
             self.create_unstarted_thread(project_id, title, Isolation::ProjectRoot, false, None)?;
@@ -271,6 +273,7 @@ impl Engine {
             });
         }
         let thread = self.thread_of(thread_id)?;
+        let thread = self.folder_owner(&thread)?.into_owned();
         Ok(match thread.worktree_path {
             Some(path) => WorkspaceChoice::Existing {
                 path,

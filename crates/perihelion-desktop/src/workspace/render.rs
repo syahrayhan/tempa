@@ -13,7 +13,7 @@ pub(super) mod draft_hero;
 mod model_picker;
 pub(super) mod permission_menu;
 mod question_row;
-mod timeline;
+pub(super) mod timeline;
 mod tool_images;
 mod transcript_actions;
 
@@ -117,6 +117,9 @@ impl Workspace {
                 Some(visual) => self.render_visual(open, item, visual, cx),
                 None => self.render_reply(open, item, row, window, cx),
             },
+            ItemKind::ToolCall if let Some(child) = subagent_view::subagent_of(item) => {
+                self.render_subagent_row(item, child, cx)
+            }
             ItemKind::Reasoning
             | ItemKind::CommandExecution
             | ItemKind::ToolCall
@@ -522,6 +525,10 @@ impl Workspace {
     ) -> Vec<AnyElement> {
         let palette = theme::palette(cx);
         let mut out: Vec<AnyElement> = Vec::new();
+        // Nothing is decided in a subagent's chat: its parent is where it asks.
+        if self.viewing_subagent(open) {
+            return out;
+        }
 
         if let Some(repos) = self.render_thread_repos(open, cx) {
             out.push(repos);
@@ -895,9 +902,10 @@ impl Workspace {
     }
 
     pub(super) fn render_chat(&self, open: &OpenThread, cx: &mut Context<Self>) -> AnyElement {
-        let child_threads = (self.surface() != Some(Surface::Subagents))
-            .then(|| self.render_child_threads(open, cx))
-            .flatten();
+        let child_threads = (self.surface() != Some(Surface::Subagents)
+            && !self.viewing_subagent(open))
+        .then(|| self.render_child_threads(open, cx))
+        .flatten();
         v_flex()
             .id("chat-drop")
             .key_context("PerihelionChat")
@@ -1028,12 +1036,14 @@ impl Workspace {
                             .when(!blank, |lane| {
                                 lane.children(self.render_composer_extras(open, cx))
                             })
-                            .child(
-                                v_flex()
-                                    .gap_1()
-                                    .child(self.render_composer(open, cx))
-                                    .children(self.render_context_strip(open, cx)),
-                            )
+                            .child(v_flex().gap_1().map(|column| {
+                                match self.render_subagent_bar(open, cx) {
+                                    Some(bar) => column.child(bar),
+                                    None => column
+                                        .child(self.render_composer(open, cx))
+                                        .children(self.render_context_strip(open, cx)),
+                                }
+                            }))
                             .when(blank, |lane| {
                                 lane.children(self.render_composer_extras(open, cx))
                             }),

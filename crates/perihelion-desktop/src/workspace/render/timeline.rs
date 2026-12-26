@@ -27,7 +27,7 @@ pub(super) fn is_roomy(width: Pixels, column: Pixels, inset: Pixels) -> bool {
 }
 
 /// `12s`, `2m 14s`, `1h 3m 5s`; tenths below ten seconds.
-pub(super) fn duration_label(ms: i64) -> String {
+pub(in crate::workspace) fn duration_label(ms: i64) -> String {
     let ms = ms.max(0);
     if ms < 1_000 {
         return format!("{}ms", ms.max(1));
@@ -161,6 +161,7 @@ impl Workspace {
         let expanded = open.expanded.contains(&item.id);
         let rewindable = item.run_id.is_some()
             && open.running.is_none()
+            && !self.viewing_subagent(open)
             && !self.preparing.contains(&open.thread.id);
         let actions = {
             let edited = item.id.clone();

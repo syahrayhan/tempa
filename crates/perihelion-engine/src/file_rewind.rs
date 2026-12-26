@@ -36,7 +36,7 @@ impl Engine {
             .collect();
         let mut peers = Vec::new();
         for project in self.inner.store.list_projects()? {
-            for other in self.inner.store.list_threads(&project.id)? {
+            for other in self.inner.store.list_chat_threads(&project.id)? {
                 let stopped_subagent = other.parent_thread_id.as_ref() == Some(&thread.id)
                     && other.forked_from_item_id.is_none()
                     && !matches!(

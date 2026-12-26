@@ -117,9 +117,11 @@ impl Workspace {
             return None;
         }
         let rec = live.recorder.as_ref()?;
-        let pending = rec.pending_permission()?;
-        if live.answered.contains(&pending.request_id)
-            || live.native.as_ref() != Some(&pending.session_id)
+        let pending = rec
+            .permissions()
+            .find(|pending| !live.answered.contains(&pending.request_id))?;
+        if live.native.as_ref() != Some(&pending.session_id)
+            && !rec.is_subagent(&pending.session_id)
         {
             return None;
         }

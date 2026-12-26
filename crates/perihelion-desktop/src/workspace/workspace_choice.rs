@@ -196,6 +196,8 @@ impl Workspace {
                             (refused, told) => this.notice = refused.or(told),
                         }
                         if !started {
+                            let why = "Perihelion could not send this message.";
+                            this.engine.agent_turn_failed(&thread_id, why);
                             this.not_sent(&thread_id, unsent, task, window, cx);
                         }
                         match after {
@@ -210,6 +212,8 @@ impl Workspace {
                     }
                     Err(error) => {
                         let task = task_of(&message);
+                        this.engine
+                            .agent_turn_failed(&thread_id, &error.to_string());
                         if stop.load(Ordering::Relaxed) {
                             this.notice = Some("Stopped. No worktree was made.".into());
                         } else {
@@ -360,7 +364,10 @@ pub(super) fn task_of(message: &TurnMessage) -> Option<Box<perihelion_engine::Ta
 pub(super) fn draft_of(message: &TurnMessage) -> ComposerDraft {
     match message {
         TurnMessage::Composer(draft) | TurnMessage::Queued(draft, _) => draft.clone(),
-        TurnMessage::Text(text) | TurnMessage::Typed(text) => ComposerDraft {
+        TurnMessage::Text(text)
+        | TurnMessage::Typed(text)
+        | TurnMessage::CarryOn(text)
+        | TurnMessage::Request { text, .. } => ComposerDraft {
             text: text.clone(),
             ..ComposerDraft::default()
         },

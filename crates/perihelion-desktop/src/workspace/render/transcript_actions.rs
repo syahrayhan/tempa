@@ -187,7 +187,10 @@ impl Workspace {
         item: &Item,
         cx: &mut Context<Self>,
     ) -> Option<Button> {
-        if item.run_status != Some(perihelion_core::RunStatus::Failed) || item.text.is_empty() {
+        if item.run_status != Some(perihelion_core::RunStatus::Failed)
+            || item.text.is_empty()
+            || self.read_only(&item.thread_id)
+        {
             return None;
         }
         let id = item.id.clone();

@@ -81,20 +81,6 @@ impl Workspace {
     }
 
     /// The same threads as a page of the right panel.
-    pub(in crate::workspace) fn render_subagents(&self, cx: &mut Context<Self>) -> AnyElement {
-        let threads = self
-            .open
-            .as_ref()
-            .and_then(|open| self.render_child_threads(open, cx));
-        div()
-            .id("subagents")
-            .size_full()
-            .overflow_y_scroll()
-            .pb_4()
-            .children(threads)
-            .into_any_element()
-    }
-
     fn open_from_child_threads(
         &mut self,
         displayed: &ThreadId,

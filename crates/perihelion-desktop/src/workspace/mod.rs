@@ -252,21 +252,21 @@ struct Live {
 impl Live {
     /// The permission request still waiting for the user, if any.
     fn permission(&self) -> Option<Permission> {
-        let pending = self.recorder.as_ref()?.pending_permission()?;
-        if self.answered.contains(&pending.request_id) {
-            return None;
-        }
+        let recorder = self.recorder.as_ref()?;
+        // Subagents ask beside each other; the card shows one at a time.
+        let pending = recorder
+            .permissions()
+            .find(|pending| !self.answered.contains(&pending.request_id))?;
+        let title = match recorder.subagent_name(&pending.session_id) {
+            Some(name) => format!("{name} (subagent): {}", pending.title),
+            None => pending.title.clone(),
+        };
         let mut options: Vec<(String, SharedString)> = pending
             .options
             .iter()
             .map(|option| (option.id.clone(), option.label.clone().into()))
             .collect();
-        if self
-            .mcp
-            .offer
-            .as_ref()
-            .is_some_and(|(request, _)| *request == pending.request_id)
-        {
+        if self.mcp.offers.contains_key(&pending.request_id) {
             options.push((ALWAYS_ALLOW.into(), "Always allow in this project".into()));
         }
         Some(Permission {
@@ -277,7 +277,7 @@ impl Live {
                 .map(|(_, rows)| rows.clone())
                 .unwrap_or_default(),
             request_id: pending.request_id.clone(),
-            title: pending.title.clone().into(),
+            title: title.into(),
             options,
         })
     }
@@ -297,8 +297,9 @@ struct McpSeen {
     replaced: bool,
     calls: HashMap<String, (String, String)>,
     approvals: HashMap<String, Option<(String, String)>>,
-    /// The waiting request that may be kept, and the Perihelion tool it is for.
-    offer: Option<(String, String)>,
+    /// The waiting requests that may be kept, each with the Perihelion tool it
+    /// is for. Subagents ask beside each other, so there can be several.
+    offers: HashMap<String, String>,
 }
 
 /// A permission decision the agent is waiting for.
@@ -570,6 +571,20 @@ pub struct Workspace {
     thread_providers: HashMap<ThreadId, String>,
     /// When the turn of each running chat started.
     working_since: HashMap<ThreadId, i64>,
+    /// How many of each chat's own agent subagents run now.
+    native_subagents: HashMap<ThreadId, usize>,
+    /// What is known of the chat on screen when it is a subagent's.
+    open_subagent: Option<perihelion_engine::Subagent>,
+    /// The chat on screen was made from a subagent's, which takes nothing back.
+    beside_subagent: bool,
+    /// The chats shown in tabs of the panel, followed like a split pane.
+    tab_panes: HashMap<ThreadId, split::SplitPane>,
+    subagent_list: subagents_panel::SubagentList,
+    details_rows: details_rows::DetailsRows,
+    thread_groups: Vec<perihelion_engine::ThreadGroup>,
+    /// Where each grouped chat is: its group's place in `thread_groups` and its
+    /// own in the group. The sidebar asks this of every chat it lists.
+    group_places: HashMap<ThreadId, (usize, usize)>,
     /// Chats visited before and after the one on screen, latest last.
     visited_before: Vec<ThreadId>,
     visited_after: Vec<ThreadId>,
@@ -821,7 +836,9 @@ mod agent_browser;
 mod agent_commands;
 mod agent_devices;
 mod agent_images;
+mod agent_queue;
 mod agent_requests;
+mod agent_tools;
 mod announcer;
 mod archive;
 mod asking;
@@ -849,6 +866,7 @@ mod composer_paste;
 mod composer_rich;
 mod conflicts;
 mod cross_review;
+pub(crate) mod details_rows;
 mod devices;
 mod snapshot_card;
 pub use devices::stop_devices_on_quit;
@@ -976,11 +994,14 @@ mod split;
 mod spotlight;
 mod stash;
 mod storage_cleanup;
+mod subagent_view;
+mod subagents_panel;
 mod suggestions;
 mod terminal_context;
 mod terminal_groups;
 mod terminal_panes;
 mod thread_find;
+mod thread_groups;
 mod thread_menu;
 mod thread_repos;
 pub(crate) mod thread_row;
@@ -1350,6 +1371,14 @@ impl Workspace {
             settled_shown: sidebar::SETTLED_PAGE,
             thread_providers: HashMap::new(),
             working_since: HashMap::new(),
+            native_subagents: HashMap::new(),
+            open_subagent: None,
+            beside_subagent: false,
+            tab_panes: HashMap::new(),
+            subagent_list: Default::default(),
+            details_rows: Default::default(),
+            thread_groups: Vec::new(),
+            group_places: HashMap::new(),
             visited_before: Vec::new(),
             visited_after: Vec::new(),
             recent: Default::default(),
@@ -1538,6 +1567,7 @@ impl Workspace {
         this.start_cleanup(cx);
         this.ensure_model_list(cx);
         this.watch_updates(cx);
+        Self::watch_servers(cx);
         #[cfg(target_os = "macos")]
         this.remove_left_stores(cx);
         cx.spawn(async move |this, cx| {
@@ -1562,6 +1592,7 @@ impl Workspace {
     }
 
     fn reload_projects(&mut self) {
+        self.load_thread_groups();
         match self.engine.projects() {
             Ok(projects) => {
                 self.archived = projects
@@ -1636,6 +1667,8 @@ impl Workspace {
         }
         self.thread_providers = providers;
         self.working_since = working;
+        self.native_subagents = self.engine.running_subagents().unwrap_or_default();
+        self.refresh_subagent_list();
         self.drop_working_order();
     }
 
@@ -1673,6 +1706,10 @@ impl Workspace {
             .workdir(&view.thread)
             .unwrap_or_else(|_| PathBuf::from(&view.project.root_path));
         self.check_folder(&view.thread.id, &workdir);
+        let subagent = |id| self.engine.subagent(id).ok().flatten();
+        self.beside_subagent = (view.thread.parent_thread_id.as_ref())
+            .is_some_and(|parent| subagent(parent).is_some());
+        self.open_subagent = subagent(&view.thread.id);
         self.refresh_repos(&view.project.id, cx);
         // A turn may have kept running while another thread was on screen.
         let running = self
@@ -1899,6 +1936,8 @@ impl Workspace {
             }
         }
         self.ensure_surface(window, cx);
+        self.refresh_subagent_list();
+        self.sample_servers(cx);
         self.right.note(thread_id);
         self.sync_browser(cx);
         self.apply_composer_draft(draft, true, window, cx);

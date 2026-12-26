@@ -287,6 +287,12 @@ impl Engine {
         Ok(self.store().set_setting(&key, value)?)
     }
 
+    /// Whether the latest turn of `chat` ran in plan mode.
+    pub(crate) fn chat_planning(&self, chat: &ThreadId) -> std::result::Result<bool, String> {
+        let ran = self.store().get_setting(&chat_plan_key(chat));
+        Ok(ran.map_err(|e| e.to_string())?.as_deref() == Some("plan"))
+    }
+
     /// Why a planning `caller` may not have `target` (`None`: a new chat) run
     /// a message now: it would work outside plan mode, and the user never
     /// started it that way. As T3's `threadAccess.ts`.
@@ -336,12 +342,17 @@ impl Engine {
         caller: Option<&ThreadId>,
         target: &ThreadId,
     ) -> Option<String> {
-        if let Some(refusal) = self
-            .gone_caller_refusal(caller)
+        self.gone_caller_refusal(caller)
             .or_else(|| self.plan_refusal(caller, Some(target)))
-        {
-            return Some(refusal);
-        }
+            .or_else(|| self.mode_refusal(caller, target))
+    }
+
+    /// Why `target` would be allowed more than `caller` is.
+    pub(crate) fn mode_refusal(
+        &self,
+        caller: Option<&ThreadId>,
+        target: &ThreadId,
+    ) -> Option<String> {
         let (limit, mode) = (
             self.caller_runtime_mode(caller),
             self.chat_runtime_mode(target),

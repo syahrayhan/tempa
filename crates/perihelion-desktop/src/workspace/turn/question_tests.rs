@@ -418,3 +418,34 @@ fn a_link_the_agent_finishes_unopened_is_recorded_as_its_doing(cx: &mut TestAppC
         assert!(text.starts_with("Completed by the agent"), "{text}");
     });
 }
+
+#[gpui_kit::test]
+fn an_agent_answers_a_question_and_nothing_else(cx: &mut TestAppContext) {
+    use serde_json::json;
+
+    let fake = asked(cx);
+    let chat = fake.thread.clone();
+    fake.act(cx, |ws, _, cx| {
+        let listed = ws
+            .agent_questions(&chat, &json!({"action": "list"}), cx)
+            .unwrap();
+        let id = listed["requestIds"][0].as_str().unwrap().to_owned();
+        let read = ws
+            .agent_questions(&chat, &json!({"action": "read", "requestId": id}), cx)
+            .unwrap();
+        assert_eq!(read["questions"][0]["id"], "store");
+        // Only a question of the list can be answered: no other request.
+        let other = json!({"action": "respond", "requestId": "99-permission", "answers": {}});
+        assert!(
+            ws.agent_questions(&chat, &other, cx)
+                .is_err_and(|e| e.contains("not found"))
+        );
+        let answer = json!({"action": "respond", "requestId": id,
+            "answers": {"store": "Redis"}});
+        ws.agent_questions(&chat, &answer, cx).unwrap();
+    });
+    fake.wait(cx, |ws| ws.cards.is_empty() && fake.idle(ws));
+    let sent = fake.answers();
+    assert_eq!(sent.len(), 1, "{sent:?}");
+    assert!(sent[0].contains("\"store\":\"r\""), "{sent:?}");
+}

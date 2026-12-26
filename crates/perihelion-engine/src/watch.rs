@@ -395,6 +395,7 @@ impl Engine {
 
     /// Watches the pull request at `url` for `thread_id`. It must be linked to the chat.
     pub fn watch_item(&self, thread_id: &ThreadId, url: &str) -> Result<()> {
+        self.refuse_subagent(thread_id)?;
         if !self
             .linked_items(thread_id)?
             .iter()

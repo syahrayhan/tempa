@@ -106,6 +106,7 @@ impl Engine {
     /// # Errors
     /// When the chat has a project already, or its folder is gone.
     pub fn turn_into_project(&self, thread_id: &ThreadId, title: Option<&str>) -> Result<Project> {
+        self.refuse_subagent(thread_id)?;
         let thread: Thread = self.thread_of(thread_id)?;
         let not_scratch = || Error::Invalid("This chat already has a project.".into());
         if !self.is_scratch_project(&self.project_of(&thread.project_id)?) {

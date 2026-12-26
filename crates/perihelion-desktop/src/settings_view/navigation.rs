@@ -166,7 +166,7 @@ impl Group {
             Self::Interface => (
                 SettingsTab::Appearance,
                 "Interface",
-                "contrast colors colours borders shared right panel width chat column html preview width effort composer context branch worktree math latex panel animations",
+                "contrast colors colours borders shared right panel width chat column html preview width effort composer context branch worktree math latex panel animations thread groups color background",
             ),
             Self::Motion => (
                 SettingsTab::Appearance,
@@ -537,6 +537,7 @@ impl Group {
                 "Render math",
                 "Panel animations",
                 "Composer context",
+                "Thread details",
             ],
             Self::Motion => &["Reduced motion"],
             Self::Type => &[
@@ -586,7 +587,7 @@ impl Group {
                 "Show skills in slash menu",
             ],
             Self::FollowUps => &["Follow-up behavior"],
-            Self::FileLinks => &["Open file links in"],
+            Self::FileLinks => &["Open file links in", "Open subagents and side chats in"],
             Self::OpeningThreads => &["Open threads at your last message"],
             Self::ChatActivity => &["Tool calls in chat"],
             Self::ScreenReader => &["Screen reader announcements", "Screen reader window title"],
@@ -726,6 +727,8 @@ impl Group {
                 "Device screenshots",
             ],
             Self::Labs => &[
+                "Thread groups",
+                "Group color background",
                 "Group threads by project",
                 "Two-line folder rows",
                 "Broadcast mode",
@@ -947,6 +950,7 @@ impl Group {
                 render_math => "Render math",
                 panel_animation_ms => "Panel animations",
                 composer_context => "Composer context",
+                hidden_details => "Thread details",
             },
             Self::Motion => restore! { always_reduce_motion => "Reduced motion" },
             Self::Type => restore! {
@@ -1020,7 +1024,10 @@ impl Group {
                 show_skills_in_slash_menu => "Show skills in slash menu",
             },
             Self::FollowUps => restore! { queue_follow_ups => "Follow-up behavior" },
-            Self::FileLinks => restore! { open_file_links_in_panel => "Open file links in" },
+            Self::FileLinks => restore! {
+                open_file_links_in_panel => "Open file links in",
+                open_side_threads_in_main => "Open subagents and side chats in",
+            },
             Self::OpeningThreads => restore! {
                 open_threads_at_last_message => "Open threads at your last message",
             },
@@ -1039,6 +1046,8 @@ impl Group {
                 pull_request_links_open_in_app => "Open pull requests in Perihelion",
             },
             Self::Labs => restore! {
+                thread_groups_enabled => "Thread groups",
+                thread_group_tint => "Group color background",
                 project_folders => "Group threads by project",
                 two_line_folder_rows => "Two-line folder rows",
                 broadcast_mode => "Broadcast mode",

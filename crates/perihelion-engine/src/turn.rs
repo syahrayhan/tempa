@@ -32,6 +32,8 @@ pub struct UserMessageContext {
     downgrade_prefix: Option<String>,
     fresh_session: bool,
     captures: Vec<SnapShotSource>,
+    asked: Option<String>,
+    carries_on: bool,
     idle_compaction: Option<crate::IdleCompaction>,
 }
 
@@ -59,6 +61,20 @@ impl UserMessageContext {
     /// only when it is the whole prompt, so nothing is put around it.
     pub fn as_agent_command(mut self) -> Self {
         self.as_typed = true;
+        self
+    }
+
+    /// The message is what was queued for the chat; `request` is its words as
+    /// they were queued, before anything was put around them.
+    pub fn answering(mut self, request: impl Into<String>) -> Self {
+        self.asked = Some(request.into());
+        self
+    }
+
+    /// The app sends the message by itself to carry the chat's work on, so it
+    /// does not begin once that work was stopped.
+    pub fn carrying_on(mut self) -> Self {
+        self.carries_on = true;
         self
     }
 
@@ -201,6 +217,7 @@ impl Engine {
     /// Makes the next turn of `thread_id` start a new agent session that is
     /// not told what was said before. The chat keeps its history on screen.
     pub fn start_fresh_context(&self, thread_id: &ThreadId) -> Result<()> {
+        self.refuse_subagent(thread_id)?;
         self.drop_native_sessions(thread_id)?;
         let from = self.next_ordinal(thread_id)?;
         Ok(self
@@ -268,6 +285,7 @@ impl Engine {
         native_alive: bool,
         context: UserMessageContext,
     ) -> Result<TurnPlan> {
+        self.refuse_subagent(thread_id)?;
         self.check_agent_on(thread_id, choice)?;
         self.ensure_current_account(choice)?;
         let _profile_use = self.use_agent_profile(choice)?;
@@ -317,6 +335,19 @@ impl Engine {
             log::warn!("couldn't forget the interrupted turn of {thread_id}: {error}");
         }
         Ok(plan)
+    }
+
+    /// Ends `plan`'s turn unsent, and says so, when it was stopped while the
+    /// rest of it was being prepared.
+    pub fn end_stopped_turn(&self, plan: &TurnPlan) -> Result<()> {
+        let chat = &plan.run.thread_id;
+        if !self.run_stopped(chat, &plan.run.id) {
+            return Ok(());
+        }
+        self.recorder(plan).finish_if_needed();
+        Err(crate::error::Error::Invalid(
+            "The turn was stopped before it was sent.".to_owned(),
+        ))
     }
 
     /// Settles what a failed [`Engine::begin_turn`] left behind.
@@ -401,7 +432,13 @@ impl Engine {
             started_at: started,
             finished_at: None,
         };
-        store.insert_run(&run)?;
+        {
+            let _stops = crate::delegation::stop_lock();
+            let asked = context.asked.as_deref().unwrap_or(user_text);
+            self.admit_turn(thread_id, asked, context.carries_on)?;
+            store.insert_run(&run)?;
+            self.claim_begun(thread_id)?;
+        }
         thread = store.modify_thread(thread_id, |thread| {
             thread.status = ThreadStatus::Running;
             thread.active_session_id = Some(session.id.clone());

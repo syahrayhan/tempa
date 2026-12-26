@@ -41,6 +41,8 @@ mod prompt_tests;
 mod question_tests;
 #[cfg(test)]
 mod send_tests;
+#[cfg(test)]
+mod subagent_tests;
 
 /// The model, options, attachments and MCP servers a turn starts with.
 type TurnInput = (
@@ -140,6 +142,14 @@ impl Workspace {
         if self.dictation_takes_send(dictation::SendAs::Submit, cx) {
             return false;
         }
+        // Workflows, commands and review comments send from outside the
+        // composer, which a subagent's chat does not show.
+        if (self.open.as_ref()).is_some_and(|open| self.viewing_subagent(open)) {
+            self.notice =
+                Some("This subagent is read-only. Message the parent thread instead.".into());
+            cx.notify();
+            return false;
+        }
         let mut draft = self.current_draft(cx);
         // A comment still being typed stays in its box.
         draft.boxes.clear();
@@ -193,13 +203,33 @@ impl Workspace {
     pub(super) fn dispatch_queued(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(open) = &self.open else { return };
         let thread_id = open.thread.id.clone();
-        if open.running.is_some() || self.preparing.contains(&thread_id) {
+        if open.running.is_some()
+            || self.preparing.contains(&thread_id)
+            // It goes out once the chat is in its worktree.
+            || self.engine.worktree_handoff_pending(&thread_id)
+        {
             return;
         }
         let Some(item) = self.queue.pop_next(&thread_id) else {
             return;
         };
         let workdir = open.workdir.clone();
+        let held = item.agent.as_ref().and_then(|agent| {
+            self.engine
+                .agent_write_refusal(agent, &thread_id)
+                .or_else(|| {
+                    let provider = &self.agents.get(self.agent_ix)?.provider;
+                    self.engine
+                        .agent_turn_refusal(Some(agent), &thread_id, provider)
+                })
+        });
+        if let Some(reason) = held {
+            self.notice = Some(reason.into());
+            self.queue.put_back(item);
+            self.queue.pause(thread_id);
+            cx.notify();
+            return;
+        }
         if !self.check_reply_draft(&item.draft, cx) {
             self.queue.put_back(item);
             self.queue.pause(thread_id);
@@ -359,6 +389,13 @@ impl Workspace {
             TurnMessage::Task(dispatch) => Some(dispatch.clone()),
             _ => None,
         };
+        // Said to the engine, which refuses what a stop has ended.
+        let mut context = perihelion_engine::UserMessageContext::default();
+        match &message {
+            TurnMessage::CarryOn(_) => context = context.carrying_on(),
+            TurnMessage::Request { asked, .. } => context = context.answering(asked.clone()),
+            _ => {}
+        }
         let compaction = match &message {
             TurnMessage::Compact(why) => Some(*why),
             _ => None,
@@ -377,6 +414,8 @@ impl Workspace {
                 .is_some_and(|resume| !resume.fired)
         {
             self.resumes.remove(&target.thread_id);
+            // Gone even if this message's turn does not start.
+            self.engine.set_continuing(&target.thread_id, false);
         }
         // A pause is over once nothing waits behind it.
         if own && !self.queue.has(&target.thread_id) {
@@ -426,7 +465,6 @@ impl Workspace {
         if editable.is_some() && !self.settings.share_chats_with_agents {
             text = references::without_chat_reading(text);
         }
-        let mut context = perihelion_engine::UserMessageContext::default();
         if fresh {
             context = context.with_fresh_session();
         }
@@ -613,6 +651,8 @@ impl Workspace {
                         )?,
                     };
                     let blocks = encode_images(&images);
+                    // Before the servers' secrets are read for nothing.
+                    engine.end_stopped_turn(&plan)?;
                     // A new session takes the MCP servers. Reading their
                     // secrets happens here, off the UI thread.
                     let opens = needs_connection || plan.needs_new_native_session || !native_alive;
@@ -632,6 +672,8 @@ impl Workspace {
                     }
                     let own_server = opens
                         .then(|| engine.hands_own_server(&turn_choice, &agent_dir, &mcp.servers));
+                    // Stop may have come while the servers were read.
+                    engine.end_stopped_turn(&plan)?;
                     // A command that carries history goes as an ordinary message.
                     let held = guarded && plan.prompt_text.starts_with(['/', '$']);
                     Ok::<_, perihelion_engine::Error>((
@@ -710,6 +752,7 @@ impl Workspace {
                     }
                     Err(error) => {
                         let reason = error.to_string();
+                        this.engine.agent_turn_failed(&thread_id, &reason);
                         this.ask_about_scripts_again(&thread_id, &error, cx);
                         this.fail_about(&thread_id, "Couldn't start the turn", error);
                         // Offer another folder when the worktree stays gone.
@@ -1073,10 +1116,12 @@ impl Workspace {
         live.mode.on_event(&event, live.session_config.as_mut());
         let in_turn = live.recorder.is_some();
         let mut changes = Vec::new();
+        let mut subagents = Vec::new();
         let mut finished = false;
         if let Some(recorder) = live.recorder.as_mut() {
             recorder.stop_requested(live.stop_requested);
             changes = recorder.apply(&event);
+            subagents = recorder.take_subagent_changes();
             finished = recorder.is_finished();
         }
         let mut notice = None;
@@ -1220,9 +1265,9 @@ impl Workspace {
                     .map(|option| PermissionDecision::Selected(option.id.clone()));
                 let opens_pr = own_tool.as_deref() == Some("pull_request_create")
                     || title.contains("pull_request_create");
-                live.mcp.offer = own_tool
-                    .filter(|_| allow_once.is_some())
-                    .map(|tool| (request_id.clone(), tool));
+                if let Some(tool) = own_tool.filter(|_| allow_once.is_some()) {
+                    live.mcp.offers.insert(request_id.clone(), tool);
+                }
                 let change = live.tool_changes.get(tool_call_id);
                 // These files are asked about whatever the mode and the
                 // allow rules say.
@@ -1414,7 +1459,7 @@ impl Workspace {
             live.tool_changes.clear();
             live.mcp.calls.clear();
             live.mcp.approvals.clear();
-            live.mcp.offer = None;
+            live.mcp.offers.clear();
             live.tool_subjects.clear();
         }
         let permission = live.permission();
@@ -1450,6 +1495,17 @@ impl Workspace {
                 }
                 self.notice_about(&thread_id, "Dismissed a question asked after its turn.");
                 cx.notify();
+            } else if let AgentEvent::PermissionRequest { request_id, .. } = &event {
+                // A subagent can outlive its turn; no card is left to show this.
+                if let Some(live) = self.live.get(key)
+                    && !live.answered.contains(request_id)
+                {
+                    let _ = live
+                        .connection
+                        .respond_permission(request_id, PermissionDecision::Cancelled);
+                    self.notice_about(&thread_id, "Refused a request asked after its turn.");
+                    cx.notify();
+                }
             } else if let AgentEvent::Error { message } = &event {
                 // A second refusal must not hide why a command was not sent.
                 let told = self.notice.as_deref().is_some_and(|notice| {
@@ -1471,6 +1527,7 @@ impl Workspace {
             return;
         }
 
+        self.show_subagents(&event, subagents);
         let mut approval_changed = false;
         for split in self.panes_of(&thread_id) {
             for change in &changes {
@@ -1633,9 +1690,11 @@ impl Workspace {
                 goal.paused = true;
             }
         }
-        // Stop also ends the chat's watches.
-        if let Some(open) = &self.open {
-            self.engine.unwatch_all(&open.thread.id);
+        // Stop also ends the chat's watches and what it delegated.
+        if let Some(chat) = self.open.as_ref().map(|open| open.thread.id.clone()) {
+            self.end_app_plans(&chat, cx);
+            self.engine.unwatch_all(&chat);
+            self.stop_delegated(&chat, cx);
         }
         self.stop_turn(cx);
     }
@@ -1682,13 +1741,9 @@ impl Workspace {
             return;
         };
         if let Some(live) = self.live.get_mut(key) {
-            let offered = live
-                .mcp
-                .offer
-                .take()
-                .filter(|(request, _)| *request == permission.request_id);
+            let offered = live.mcp.offers.remove(&permission.request_id);
             let option_id = match (option_id, offered) {
-                (Some(id), Some((_, tool))) if id == ALWAYS_ALLOW => {
+                (Some(id), Some(tool)) if id == ALWAYS_ALLOW => {
                     if let Err(error) =
                         self.engine
                             .approve_tool(&live.thread_id, &live.provider, &tool)
@@ -1698,7 +1753,11 @@ impl Workspace {
                     // Runs this call once; the agent keeps nothing of its own.
                     live.recorder
                         .as_ref()
-                        .and_then(|recorder| recorder.pending_permission())
+                        .and_then(|recorder| {
+                            recorder
+                                .permissions()
+                                .find(|pending| pending.request_id == permission.request_id)
+                        })
                         .and_then(|pending| {
                             pending
                                 .options
@@ -1722,6 +1781,8 @@ impl Workspace {
             {
                 self.notice = Some(format!("Couldn't send your answer: {error}").into());
             }
+            // Another subagent may be waiting behind the one just answered.
+            open.permission = live.permission();
         }
         cx.notify();
     }
@@ -1791,7 +1852,7 @@ impl Workspace {
     }
 
     /// The options the session under `key` last listed.
-    fn kept_options(&self, key: &str) -> Option<Vec<perihelion_acp::ConfigOption>> {
+    pub(super) fn kept_options(&self, key: &str) -> Option<Vec<perihelion_acp::ConfigOption>> {
         let known = self.known_configs.get(key).cloned().or_else(|| {
             let raw = self.engine.store().get_setting(&model_cache_key(key));
             serde_json::from_str(&raw.ok().flatten()?).ok()
@@ -1982,6 +2043,11 @@ impl Workspace {
             return;
         };
         let choice = self.composer_pick();
+        self.keep_chat_pick(thread_id, choice);
+    }
+
+    /// Keeps `choice` as `thread_id`'s pick, in memory and in the store.
+    pub(super) fn keep_chat_pick(&mut self, thread_id: ThreadId, choice: ChatModelChoice) {
         if let Err(error) = self
             .engine
             .store()
