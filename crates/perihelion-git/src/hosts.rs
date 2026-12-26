@@ -133,6 +133,17 @@ pub fn host_caps(host: PrHost) -> HostCaps {
             stacks: false,
             ..all
         },
+        // T3 Code's list. Its stacks are not read here.
+        PrHost::TanStackSource => HostCaps {
+            reactions: false,
+            membership: false,
+            revert: false,
+            delete_branch: false,
+            feedback: false,
+            artifacts: false,
+            stacks: false,
+            ..all
+        },
         PrHost::Other => HostCaps::default(),
     }
 }
@@ -160,6 +171,7 @@ impl PrHost {
             Self::Forgejo => "Forgejo",
             Self::AzureDevOps => "Azure DevOps",
             Self::GitCafe => "GitCafe",
+            Self::TanStackSource => "TanStack Source",
             Self::Other => "Git",
         }
     }

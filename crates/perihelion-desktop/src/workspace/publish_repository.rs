@@ -87,14 +87,17 @@ fn destination(to: PublishHost, found: Option<&HostSignIn>) -> (String, String) 
         PublishHost::Bitbucket => "bitbucket.org".to_owned(),
         PublishHost::AzureDevOps => "dev.azure.com".to_owned(),
         PublishHost::GitCafe => "git.cafe".to_owned(),
+        PublishHost::TanStackSource => "source.tanstack.com".to_owned(),
         PublishHost::GitHub => std::env::var("GH_HOST").unwrap_or_else(|_| "github.com".to_owned()),
         _ => server.trim_end_matches('/').to_owned(),
     };
     // A Bitbucket or Azure account is not a workspace or a project.
     let account = match to {
-        PublishHost::GitHub | PublishHost::GitLab | PublishHost::Forgejo | PublishHost::GitCafe => {
-            account.to_owned()
-        }
+        PublishHost::GitHub
+        | PublishHost::GitLab
+        | PublishHost::Forgejo
+        | PublishHost::GitCafe
+        | PublishHost::TanStackSource => account.to_owned(),
         _ => String::new(),
     };
     (server, account)
@@ -354,33 +357,38 @@ impl Render for PublishForm {
                         .id("publish-remote")
                         .aria_label("Remote"),
                 )
-                .child(title("Protocol"))
-                .child(
-                    h_flex()
-                        .gap_2()
-                        .child(
-                            self.choice(
-                                "publish-ssh",
-                                "SSH",
-                                self.protocol == PublishProtocol::Ssh,
+                .when(self.to.has_ssh(), |fields| {
+                    fields.child(title("Protocol")).child(
+                        h_flex()
+                            .gap_2()
+                            .child(
+                                self.choice(
+                                    "publish-ssh",
+                                    "SSH",
+                                    self.protocol == PublishProtocol::Ssh,
+                                )
+                                .on_click(cx.listener(
+                                    |this, _, _, cx| {
+                                        this.protocol = PublishProtocol::Ssh;
+                                        cx.notify();
+                                    },
+                                )),
                             )
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.protocol = PublishProtocol::Ssh;
-                                cx.notify();
-                            })),
-                        )
-                        .child(
-                            self.choice(
-                                "publish-https",
-                                "HTTPS",
-                                self.protocol == PublishProtocol::Https,
-                            )
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.protocol = PublishProtocol::Https;
-                                cx.notify();
-                            })),
-                        ),
-                )
+                            .child(
+                                self.choice(
+                                    "publish-https",
+                                    "HTTPS",
+                                    self.protocol == PublishProtocol::Https,
+                                )
+                                .on_click(cx.listener(
+                                    |this, _, _, cx| {
+                                        this.protocol = PublishProtocol::Https;
+                                        cx.notify();
+                                    },
+                                )),
+                            ),
+                    )
+                })
         });
         let visibility = if !self.to.has_visibility() {
             note("The project's permissions decide who can see it.".into()).into_any_element()

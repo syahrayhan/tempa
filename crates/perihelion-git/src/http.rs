@@ -42,6 +42,8 @@ pub(crate) struct Reply {
     pub location: String,
     /// Bitbucket Data Center's `X-AUSERNAME`: who the token belongs to.
     pub user: String,
+    /// TanStack Source's `X-Log-Steps`: how long the parts of a job's log are.
+    pub log_steps: String,
 }
 
 /// Why there is no answer.
@@ -115,7 +117,7 @@ pub(crate) fn request(
     command.args(["--max-filesize", &ANSWER_BYTES.to_string()]);
     command.args([
         "--write-out",
-        "\n%{http_code}\n%header{location}\n%header{link}\n%header{x-ausername}",
+        "\n%{http_code}\n%header{location}\n%header{link}\n%header{x-ausername}\n%header{x-log-steps}",
     ]);
     let out = run_with_input(
         &mut command,
@@ -156,9 +158,10 @@ pub(crate) fn request(
         }));
     }
     let text = String::from_utf8_lossy(&out.stdout);
-    // Header values hold no line break, so the last four lines are what `--write-out` added.
-    let mut parts = text.rsplitn(5, '\n');
+    // Header values hold no line break, so the last five lines are what `--write-out` added.
+    let mut parts = text.rsplitn(6, '\n');
     let mut next = || parts.next().unwrap_or_default().to_owned();
+    let log_steps = next();
     let (user, link, location, status) = (next(), next(), next(), next());
     Ok(Ok(Reply {
         status: status.parse().unwrap_or(0),
@@ -166,5 +169,6 @@ pub(crate) fn request(
         link,
         location,
         user,
+        log_steps,
     }))
 }

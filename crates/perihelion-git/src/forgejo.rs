@@ -448,6 +448,7 @@ fn gt_reply(out: CliOutput) -> Reply {
         link,
         location: String::new(),
         user: String::new(),
+        log_steps: String::new(),
     }
 }
 

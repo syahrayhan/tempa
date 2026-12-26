@@ -45,7 +45,7 @@ struct Group {
     fields: &'static [(SignInField, &'static str, &'static str, bool)],
 }
 
-const SIGN_INS: [Group; 4] = [
+const SIGN_INS: [Group; 5] = [
     Group {
         id: "bitbucket-access",
         title: "Bitbucket access token",
@@ -96,6 +96,12 @@ const SIGN_INS: [Group; 4] = [
         note: "For git.cafe, instead of CAFE_TOKEN or the cafe program's sign-in.",
         fields: &[(SignInField::GitCafeToken, "Token", "Paste the token", true)],
     },
+    Group {
+        id: "tanstack-token",
+        title: "TanStack Source token",
+        note: "For source.tanstack.com, instead of SRC_TOKEN or the src program's sign-in.",
+        fields: &[(SignInField::TanStackToken, "Token", "Paste the token", true)],
+    },
 ];
 
 /// The line under a host's name, and why publishing there needs a setup.
@@ -103,6 +109,7 @@ pub(crate) fn host_state(host: PrHost, sign_in: Option<&HostSignIn>) -> String {
     let (program, sign_in_with) = match host {
         PrHost::Bitbucket => ("curl", "Add a token below"),
         PrHost::GitCafe => ("curl", "Add a token below, or run cafe auth login"),
+        PrHost::TanStackSource => ("curl", "Add a token below, or run src auth login --web"),
         PrHost::GitHub => ("gh", "gh auth login"),
         PrHost::GitLab => ("glab", "glab auth login"),
         PrHost::AzureDevOps => (
@@ -117,7 +124,12 @@ pub(crate) fn host_state(host: PrHost, sign_in: Option<&HostSignIn>) -> String {
     match sign_in {
         None => "Checking\u{2026}".to_owned(),
         Some(HostSignIn::Missing) => format!("Not available: install {program}."),
-        Some(HostSignIn::SignedOut) if matches!(host, PrHost::Bitbucket | PrHost::GitCafe) => {
+        Some(HostSignIn::SignedOut)
+            if matches!(
+                host,
+                PrHost::Bitbucket | PrHost::GitCafe | PrHost::TanStackSource
+            ) =>
+        {
             format!("Not signed in. {sign_in_with}.")
         }
         Some(HostSignIn::SignedOut) => format!("Not signed in. Run {sign_in_with}."),
@@ -480,6 +492,10 @@ mod tests {
         assert_eq!(
             host_state(PrHost::GitCafe, Some(&HostSignIn::SignedOut)),
             "Not signed in. Add a token below, or run cafe auth login."
+        );
+        assert_eq!(
+            host_state(PrHost::TanStackSource, Some(&HostSignIn::SignedOut)),
+            "Not signed in. Add a token below, or run src auth login --web."
         );
     }
 }

@@ -60,6 +60,7 @@ mod setup;
 mod spotlight;
 mod submodules;
 mod sync;
+mod tanstack;
 mod writing;
 
 pub use branch::{

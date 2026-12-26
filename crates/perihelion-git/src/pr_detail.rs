@@ -62,7 +62,7 @@ impl RepoId {
         })?;
         // GitCafe serves both `/pull/N` and `/pulls/N`.
         let host = match crate::pr::pr_host_from_url(url) {
-            PrHost::GitCafe => PrHost::GitCafe,
+            named @ (PrHost::GitCafe | PrHost::TanStackSource) => named,
             _ => host,
         };
         // `github.com/o/r/pulls/1` is not an address of GitHub's, and no Forgejo lives there.
@@ -85,11 +85,19 @@ impl RepoId {
                 }
             })
             .flatten();
-        let path = data_center.as_deref().unwrap_or(path);
+        // TanStack Source writes `@owner` on the web, which is how the path is kept.
+        let tanstack = (host == PrHost::TanStackSource)
+            .then(|| crate::tanstack::repository(path))
+            .flatten();
+        let path = data_center
+            .as_deref()
+            .or(tanstack.as_deref())
+            .unwrap_or(path);
         let safe = |part: &str| {
             // A personal project's key is `~name`.
             let part = match host {
                 PrHost::Bitbucket => part.strip_prefix('~').unwrap_or(part),
+                PrHost::TanStackSource => part.strip_prefix('@').unwrap_or(part),
                 _ => part,
             };
             !part.is_empty()

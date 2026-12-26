@@ -79,6 +79,7 @@ fn checkout_command(detail: &PrDetail) -> String {
         PrHost::AzureDevOps if detail.is_fork => String::new(),
         PrHost::AzureDevOps => format!("az repos pr checkout --id {number}"),
         PrHost::GitCafe => format!("cafe pr checkout {number}"),
+        PrHost::TanStackSource => format!("src pr checkout {number}"),
         _ => format!("gh pr checkout {number}"),
     }
 }

@@ -25,6 +25,7 @@ pub enum SignInField {
     Server,
     ServerToken,
     GitCafeToken,
+    TanStackToken,
 }
 
 impl SignInField {
@@ -36,6 +37,7 @@ impl SignInField {
             Self::Server => "server",
             Self::ServerToken => "server_token",
             Self::GitCafeToken => "gitcafe_token",
+            Self::TanStackToken => "tanstack_token",
         }
     }
 
@@ -79,6 +81,7 @@ impl Engine {
             SignInField::Server,
             SignInField::ServerToken,
             SignInField::GitCafeToken,
+            SignInField::TanStackToken,
         ]
         .into_iter()
         .filter(|field| rows.iter().any(|row| row.name == field.name()))
@@ -209,6 +212,7 @@ impl Engine {
                 read: Some(Arc::new(move |host| {
                     let field = match host {
                         PrHost::GitCafe => SignInField::GitCafeToken,
+                        PrHost::TanStackSource => SignInField::TanStackToken,
                         _ => return Ok(String::new()),
                     };
                     tokens
@@ -271,6 +275,15 @@ mod tests {
         assert_eq!(
             engine.sign_in_secret(SignInField::GitCafeToken).unwrap(),
             "cafe-sekret"
+        );
+        engine
+            .set_sign_in(&[(SignInField::TanStackToken, "src-sekret".into())])
+            .unwrap();
+        let saved = serde_json::to_string(&engine.settings().unwrap()).unwrap();
+        assert!(!saved.contains("src-sekret"), "{saved}");
+        assert_eq!(
+            engine.sign_in_secret(SignInField::TanStackToken).unwrap(),
+            "src-sekret"
         );
         assert!(
             engine

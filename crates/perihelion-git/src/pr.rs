@@ -28,6 +28,8 @@ pub enum PrHost {
     AzureDevOps,
     /// git.cafe and its staging server.
     GitCafe,
+    /// source.tanstack.com.
+    TanStackSource,
     /// Anything else, or no `origin` remote.
     Other,
 }
@@ -73,6 +75,8 @@ pub fn pr_host_from_url(url: &str) -> PrHost {
     // These two are one server each, and their tokens go to no other name.
     if crate::gitcafe::DOMAINS.contains(&host.as_str()) {
         PrHost::GitCafe
+    } else if host == crate::tanstack::DOMAIN {
+        PrHost::TanStackSource
     } else if host.contains("gitlab") {
         PrHost::GitLab
     } else if host.contains("github") {
@@ -368,6 +372,7 @@ fn cli_command(dir: &Path, program: &str, args: &[String]) -> Result<Command> {
         .env("NO_COLOR", "1")
         .env("GH_PROMPT_DISABLED", "1")
         .env("CAFE_NO_UPDATE_CHECK", "1")
+        .env("SRC_NO_TELEMETRY", "1")
         .env("GH_NO_UPDATE_NOTIFIER", "1")
         .env("GLAB_NO_PROMPT", "1")
         .env("AZURE_CORE_NO_COLOR", "true")
@@ -379,6 +384,10 @@ fn cli_command(dir: &Path, program: &str, args: &[String]) -> Result<Command> {
         .chain(REDIRECTS)
     {
         cmd.env_remove(var);
+    }
+    if program == "src" {
+        // It would answer in place of the login asked for; it is read on its own.
+        cmd.env_remove("SRC_TOKEN");
     }
     if program == "gh" {
         cmd.envs(crate::gh_auth::gh_env(dir, args)?);

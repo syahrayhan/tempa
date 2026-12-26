@@ -670,6 +670,8 @@ impl Group {
                 "Azure DevOps",
                 "GitCafe",
                 "GitCafe token",
+                "TanStack Source",
+                "TanStack Source token",
             ],
             Self::Trackers => &["Linear", "Jira Cloud"],
             Self::Repositories => &["Automatically pull", "Default merge method"],

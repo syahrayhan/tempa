@@ -80,11 +80,12 @@ pub enum PublishHost {
     BitbucketDataCenter,
     AzureDevOps,
     GitCafe,
+    TanStackSource,
 }
 
 impl PublishHost {
     /// In T3 Code's order.
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 8] = [
         Self::GitHub,
         Self::GitLab,
         Self::Forgejo,
@@ -92,6 +93,7 @@ impl PublishHost {
         Self::BitbucketDataCenter,
         Self::AzureDevOps,
         Self::GitCafe,
+        Self::TanStackSource,
     ];
 
     /// The host Settings switch off and sign in to.
@@ -104,6 +106,7 @@ impl PublishHost {
             Self::Bitbucket | Self::BitbucketDataCenter => PrHost::Bitbucket,
             Self::AzureDevOps => PrHost::AzureDevOps,
             Self::GitCafe => PrHost::GitCafe,
+            Self::TanStackSource => PrHost::TanStackSource,
         }
     }
 
@@ -120,7 +123,7 @@ impl PublishHost {
     #[must_use]
     pub fn path_hint(self) -> &'static str {
         match self {
-            Self::GitHub | Self::Forgejo | Self::GitCafe => "owner/repo",
+            Self::GitHub | Self::Forgejo | Self::GitCafe | Self::TanStackSource => "owner/repo",
             Self::GitLab => "group/project",
             Self::Bitbucket => "workspace/repository",
             Self::BitbucketDataCenter => "PROJECT/repository",
@@ -132,6 +135,12 @@ impl PublishHost {
     #[must_use]
     pub fn has_visibility(self) -> bool {
         self != Self::AzureDevOps
+    }
+
+    /// TanStack Source serves git over HTTPS only.
+    #[must_use]
+    pub fn has_ssh(self) -> bool {
+        self != Self::TanStackSource
     }
 
     /// Refuses a path this host can't take, before anything is asked.
