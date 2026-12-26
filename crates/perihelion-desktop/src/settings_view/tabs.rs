@@ -570,7 +570,12 @@ mod notification_tests {
         let data = tempfile::tempdir().unwrap();
         let engine = Engine::in_memory(data.path()).unwrap();
         engine
-            .update_settings(|s| s.desktop_notifications = true)
+            .update_settings(|s| {
+                s.desktop_notifications = true;
+                // Their switches show only while they are off.
+                s.notify_on_approval = false;
+                s.notify_on_failed = false;
+            })
             .unwrap();
         cx.update(gpui_kit::init);
         let mut settings = None;
@@ -599,8 +604,11 @@ mod notification_tests {
             let prefs = engine.settings().unwrap();
             assert!(prefs.desktop_notifications && !prefs.notification_sound);
             assert!(
-                !prefs.notify_on_completed && !prefs.notify_on_approval && !prefs.notify_on_failed
+                !prefs.notify_on_completed && prefs.notify_on_approval && prefs.notify_on_failed
             );
+            for id in ["notify-approval", "notify-failed"] {
+                assert!(window.try_find(id).is_none(), "{id}");
+            }
             assert!(prefs.in_app_notifications);
             assert!(settings.read(app).settings.in_app_notifications);
         })

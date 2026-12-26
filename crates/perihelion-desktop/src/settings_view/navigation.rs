@@ -468,8 +468,6 @@ impl Group {
                 "Thread notifications",
                 "Only when a thread needs you",
                 "In-app notifications",
-                "Approval needed",
-                "Failed",
             ],
             Self::Sidebar => &[
                 "Navigation entries",

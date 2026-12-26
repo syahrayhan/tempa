@@ -222,7 +222,7 @@ impl SettingsView {
                     })),
             )
             .child(mode);
-        let notifications = vec![
+        let mut notifications = vec![
             setting_row(
                 &look,
                 "Thread notifications",
@@ -251,9 +251,30 @@ impl SettingsView {
                 |s, v| s.in_app_notifications = v,
                 cx,
             ),
-            self.switch_row(&look, "notify-approval", "Approval needed", "", s.notify_on_approval, |s, v| s.notify_on_approval = v, cx),
-            self.switch_row(&look, "notify-failed", "Failed", "", s.notify_on_failed, |s, v| s.notify_on_failed = v, cx),
         ];
+        // Older versions had a switch for each of these. It shows only to turn one on again.
+        if !s.notify_on_approval {
+            notifications.push(self.switch_row(
+                &look,
+                "notify-approval",
+                "Approval needed",
+                "",
+                false,
+                |s, v| s.notify_on_approval = v,
+                cx,
+            ));
+        }
+        if !s.notify_on_failed {
+            notifications.push(self.switch_row(
+                &look,
+                "notify-failed",
+                "Failed",
+                "",
+                false,
+                |s, v| s.notify_on_failed = v,
+                cx,
+            ));
+        }
 
         let order = self.segmented(
             "order",
