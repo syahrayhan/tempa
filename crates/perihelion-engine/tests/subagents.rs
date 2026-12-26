@@ -355,6 +355,8 @@ fn deleting_a_chat_deletes_its_subagents_and_a_restart_ends_them() {
     assert_eq!(s.children(&s.thread)[0].1, SubagentStatus::Ended);
     let interrupted = s.fx.engine.interrupted_turns().unwrap();
     assert_eq!(interrupted.len(), 1, "a subagent cannot be continued");
+    let store = s.fx.engine.store();
+    assert_eq!(store.subagents_of(&first.id).unwrap().len(), 1);
     s.fx.engine.delete_thread(&s.thread.id, false).unwrap();
     for gone in [&first, &deep] {
         assert!(s.fx.engine.store().get_thread(&gone.id).unwrap().is_none());
@@ -453,4 +455,148 @@ fn what_those_under_an_ended_subagent_ask_goes_with_it() {
         assert_eq!(s.recorder.permissions().count(), 0);
         assert_eq!(s.status(), ThreadStatus::Running);
     }
+}
+
+#[test]
+fn nothing_writes_into_or_sends_to_a_subagents_chat() {
+    let mut s = setup();
+    s.feed([
+        running("a"),
+        message("a", MAIN, "a", "Look."),
+        finished("end_turn"),
+    ]);
+    let child = s.children(&s.thread)[0].0.clone();
+    let before = s.texts(&child);
+    let prompt = s.items(&child)[0].clone();
+    assert_eq!(prompt.kind, ItemKind::UserMessage);
+    let engine = &s.fx.engine;
+    let refused = [
+        engine.rewind_thread(&child.id, &prompt.id, false).err(),
+        engine.arm_fresh_session(&child.id).err(),
+        engine.start_fresh_context(&child.id).err(),
+        engine.request_turn(&child.id, "go on", None, None).err(),
+        engine
+            .request_user_turn(&child.id, "go on", None, None)
+            .err(),
+        engine
+            .watch_item(&child.id, "https://example.com/pr/1")
+            .err(),
+        engine.move_thread(&child.id, None).err(),
+        engine.continue_without_project(&child.id).err(),
+        engine
+            .choose_chat_folder(&child.id, &std::env::temp_dir())
+            .err(),
+        engine.turn_into_project(&child.id, None).err(),
+    ];
+    for (nth, error) in refused.into_iter().enumerate() {
+        let error = error.expect("refused").to_string();
+        assert!(error.contains("read-only"), "{nth}: {error}");
+    }
+    assert_eq!(s.texts(&child), before);
+}
+
+#[test]
+fn a_subagent_works_where_its_parent_does_and_keeps_no_folder() {
+    let fx = Fixture::new();
+    let parent = fx.thread("Parent", Isolation::Worktree);
+    let mut s = Setup {
+        recorder: turn(&fx, &parent),
+        thread: parent,
+        fx,
+    };
+    s.feed([
+        running("a"),
+        announce("a", "a2", Some(SubagentState::Running)),
+        finished("end_turn"),
+    ]);
+    let child = s.children(&s.thread)[0].0.clone();
+    let deep = s.children(&child)[0].0.clone();
+    let engine = &s.fx.engine;
+    let parent = engine.thread_view(&s.thread.id).unwrap().thread;
+    let own = engine.workdir(&parent).unwrap();
+    assert!(parent.worktree_path.is_some());
+    for chat in [&child, &deep] {
+        assert_eq!(chat.worktree_path, None, "no folder of its own is kept");
+        assert_eq!(engine.workdir(chat).unwrap(), own);
+        assert!(!engine.uses_project_folder(&chat.id).unwrap());
+        assert_eq!(
+            engine.worktree_env(chat).unwrap(),
+            engine.worktree_env(&parent).unwrap()
+        );
+    }
+    assert!(!engine.shares_worktree(&parent).unwrap());
+    let beside = engine.create_thread_beside(&deep.id, "Beside").unwrap();
+    assert_eq!(beside.worktree_path, parent.worktree_path);
+
+    // The parent goes elsewhere, and then that folder is removed.
+    let elsewhere = own.with_file_name("elsewhere");
+    std::fs::create_dir(&elsewhere).unwrap();
+    let moved = Some(elsewhere.display().to_string());
+    engine
+        .store()
+        .modify_thread(&parent.id, |thread| thread.worktree_path = moved.clone())
+        .unwrap();
+    assert_eq!(engine.workdir(&deep).unwrap(), elsewhere);
+    std::fs::remove_dir(&elsewhere).unwrap();
+    assert_eq!(
+        engine.workdir(&deep).unwrap(),
+        elsewhere,
+        "never the checkout"
+    );
+
+    let fork = engine.fork_thread(&deep.id, None, "Fork").unwrap();
+    assert_eq!(fork.worktree_path, moved);
+}
+
+#[test]
+fn a_nested_subagent_of_an_earlier_turn_may_speak_first() {
+    let mut s = setup();
+    s.feed([
+        running("a"),
+        announce("a", "a2", Some(SubagentState::Running)),
+        finished("end_turn"),
+    ]);
+    for asks in [true, false] {
+        s.recorder = turn(&s.fx, &s.thread);
+        if asks {
+            s.feed([ask("a2", "one")]);
+            assert_eq!(s.recorder.subagent_name("a2"), Some("Agent a2"));
+        }
+        s.feed([chunk("a2", "later"), finished("end_turn")]);
+        let child = s.children(&s.thread)[0].0.clone();
+        let deep = s.children(&child)[0].0.clone();
+        let said = (ItemKind::AssistantMessage, "later".to_owned());
+        let heard = s.texts(&deep);
+        assert_eq!(
+            heard.iter().filter(|text| **text == said).count(),
+            if asks { 1 } else { 2 }
+        );
+    }
+}
+
+#[test]
+fn a_rewind_takes_its_turns_subagents_out_of_the_list() {
+    let mut s = setup();
+    s.feed([running("a"), finished("end_turn")]);
+    s.recorder = turn(&s.fx, &s.thread);
+    s.feed([running("a"), running("b"), finished("end_turn")]);
+    assert_eq!(s.children(&s.thread).len(), 2);
+    let prompts: Vec<Item> = s
+        .items(&s.thread)
+        .into_iter()
+        .filter(|item| item.kind == ItemKind::UserMessage)
+        .collect();
+    let engine = &s.fx.engine;
+    engine
+        .rewind_thread(&s.thread.id, &prompts[1].id, false)
+        .unwrap();
+    let names: Vec<_> = s.children(&s.thread);
+    assert_eq!(names.len(), 1);
+    assert_eq!(names[0].0.title, "Agent a", "it also worked before");
+    engine
+        .rewind_thread(&s.thread.id, &prompts[0].id, false)
+        .unwrap();
+    assert!(s.children(&s.thread).is_empty());
+    let kept = engine.store().subagents_of(&s.thread.id).unwrap();
+    assert_eq!(kept.len(), 2, "rewound, not deleted");
 }

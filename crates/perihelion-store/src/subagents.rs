@@ -145,6 +145,27 @@ impl Store {
         })
     }
 
+    /// [`Self::subagents_of`] without those whose every row in the parent's
+    /// history is in a rewound turn. A row names its subagent's chat in its
+    /// detail, under `key`.
+    pub fn shown_subagents_of(&self, parent: &ThreadId, key: &str) -> Result<Vec<Subagent>> {
+        self.with_conn(|conn| {
+            let mut statement = conn.prepare_cached(&format!(
+                "WITH named(child, gone) AS (
+                     SELECT json_extract(i.detail, '$.' || ?2), r.status IS 'rolled_back'
+                     FROM items i LEFT JOIN runs r ON r.id = i.run_id
+                     WHERE i.thread_id = ?1 AND i.kind = 'tool_call')
+                 SELECT {COLS} FROM subagents s JOIN threads t ON t.id = s.thread_id
+                 WHERE t.parent_thread_id = ?1 AND s.thread_id NOT IN (
+                     SELECT child FROM named WHERE child IS NOT NULL
+                     GROUP BY child HAVING min(gone) = 1)
+                 ORDER BY s.started_at, s.thread_id"
+            ))?;
+            let rows = statement.query_map([parent.as_str(), key], from_row)?;
+            Ok(rows.collect::<rusqlite::Result<_>>()?)
+        })
+    }
+
     /// How many subagents of each chat are at work.
     pub fn running_subagents(&self) -> Result<HashMap<ThreadId, usize>> {
         self.with_conn(|conn| {

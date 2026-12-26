@@ -316,6 +316,7 @@ impl Engine {
     ///
     /// Each also under `TEMPA_`, for scripts from when the app was called Tempa.
     pub fn worktree_env(&self, thread: &Thread) -> Result<Vec<(String, String)>> {
+        let thread = &*self.folder_owner(thread)?;
         let project = self.project_of(&thread.project_id)?;
         let workdir = self.workdir(thread)?;
         let port = self.workdir_port(&workdir)?;

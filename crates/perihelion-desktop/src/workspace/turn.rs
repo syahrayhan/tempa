@@ -142,6 +142,14 @@ impl Workspace {
         if self.dictation_takes_send(dictation::SendAs::Submit, cx) {
             return false;
         }
+        // Workflows, commands and review comments send from outside the
+        // composer, which a subagent's chat does not show.
+        if (self.open.as_ref()).is_some_and(|open| self.viewing_subagent(open)) {
+            self.notice =
+                Some("This subagent is read-only. Message the parent thread instead.".into());
+            cx.notify();
+            return false;
+        }
         let mut draft = self.current_draft(cx);
         // A comment still being typed stays in its box.
         draft.boxes.clear();

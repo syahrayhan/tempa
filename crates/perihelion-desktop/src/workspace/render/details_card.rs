@@ -353,7 +353,7 @@ impl Workspace {
     }
 
     fn render_workspace_row(&self, open: &OpenThread, cx: &mut Context<Self>) -> AnyElement {
-        let worktree = open.thread.worktree_path.is_some();
+        let worktree = open.worktree().is_some();
         let waiting = matches!(open.workspace, WorkspaceChoice::NewWorktree { .. });
         let folder = open.workdir.clone();
         row(
@@ -496,7 +496,7 @@ impl Workspace {
 
     /// The branch, with a menu to switch, start, fetch or push one.
     fn render_branch_row(&self, open: &OpenThread, cx: &mut Context<Self>) -> AnyElement {
-        let label = open.thread.branch.as_deref().unwrap_or("Project folder");
+        let label = open.branch().unwrap_or("Project folder");
         if open.branches.is_empty() {
             return row("branch-picker", IconName::GitBranch, label, cx)
                 .w_full()

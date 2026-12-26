@@ -39,6 +39,7 @@ impl Engine {
     /// Arms a fresh session for the next message of `thread_id`. `false`, arming nothing, when
     /// nothing was said yet: the session is fresh already.
     pub fn arm_fresh_session(&self, thread_id: &ThreadId) -> Result<bool> {
+        self.refuse_subagent(thread_id)?;
         if !has_message(&self.store().list_items(thread_id)?) {
             return Ok(false);
         }

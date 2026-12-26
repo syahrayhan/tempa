@@ -42,13 +42,14 @@ impl Engine {
             }
             None => store.list_items(&parent.id)?.pop().map(|item| item.id),
         };
+        let owner = self.folder_owner(&parent)?;
         let now = now_ms();
         let child = Thread {
             id: ThreadId::generate(),
             project_id: parent.project_id.clone(),
             title: title.to_owned(),
-            worktree_path: parent.worktree_path.clone(),
-            branch: parent.branch.clone(),
+            worktree_path: owner.worktree_path.clone(),
+            branch: owner.branch.clone(),
             parent_thread_id: Some(parent.id.clone()),
             forked_from_item_id: up_to.clone(),
             active_session_id: None,
@@ -58,8 +59,8 @@ impl Engine {
         };
         store.insert_thread(&child)?;
         // It shares the parent's worktree, and only what the parent kept of it.
-        self.leave_out_like(&child.id, &parent.id)?;
-        self.set_thread_folder(&child.id, self.thread_folder(&parent.id)?.as_deref())?;
+        self.leave_out_like(&child.id, &owner.id)?;
+        self.set_thread_folder(&child.id, self.thread_folder(&owner.id)?.as_deref())?;
         let copies = match &up_to {
             Some(item_id) => store.copy_items_for_fork(&parent.id, item_id, &child.id),
             None => Ok(Vec::new()),

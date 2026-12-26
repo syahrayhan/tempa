@@ -14,6 +14,9 @@ pub(super) enum Revert {
     /// An archived chat, whether it was the one on screen, and the status and
     /// age it had.
     Archive(ThreadId, bool, ThreadStatus, i64),
+    /// The thread group a chat was dragged out of, by id and name; `None`
+    /// when it was in none. It goes with the [`Revert::Place`] of the drag.
+    Group(ThreadId, Option<(String, String)>),
     /// The unsent message of a chat.
     Draft(ThreadId, Box<ComposerDraft>),
 }
@@ -21,7 +24,10 @@ pub(super) enum Revert {
 impl Revert {
     fn thread(&self) -> &ThreadId {
         match self {
-            Self::Place(id, _) | Self::Archive(id, ..) | Self::Draft(id, _) => id,
+            Self::Place(id, _)
+            | Self::Group(id, _)
+            | Self::Archive(id, ..)
+            | Self::Draft(id, _) => id,
         }
     }
 }
@@ -33,12 +39,17 @@ pub(super) struct UndoState {
     verb: &'static str,
     reverts: Vec<Revert>,
     /// Bumped by every change, so an older notice's timer does nothing.
-    round: u64,
+    pub(super) round: u64,
     /// The notice owns `mod+z`, even in a text field, until another key.
     pub(super) claims_undo: bool,
 }
 
 impl UndoState {
+    /// What the notice says was done.
+    pub(super) fn verb(&self) -> &'static str {
+        self.verb
+    }
+
     pub(super) fn pending(&self) -> bool {
         !self.reverts.is_empty()
     }
@@ -48,12 +59,18 @@ impl UndoState {
         self.reverts.retain(|revert| revert.thread() != id);
     }
 
+    /// How many chats the notice speaks of.
+    fn changed(&self) -> usize {
+        let extra = |revert: &&Revert| matches!(revert, Revert::Group(..));
+        self.reverts.len() - self.reverts.iter().filter(extra).count()
+    }
+
     fn summary(&self) -> String {
         let noun = match self.reverts.first() {
             Some(Revert::Draft(..)) => "draft",
             _ => "thread",
         };
-        match self.reverts.len() {
+        match self.changed() {
             1 => format!("{} 1 {noun}", self.verb),
             n => format!("{} {n} {noun}s", self.verb),
         }
@@ -61,7 +78,7 @@ impl UndoState {
 
     /// Short enough for the room beside the footer's icons.
     fn short(&self) -> String {
-        match self.reverts.len() {
+        match self.changed() {
             1 => format!("{},", self.verb),
             n => format!("{} {n},", self.verb),
         }
@@ -139,6 +156,7 @@ impl Workspace {
         for revert in reverts.into_iter().rev() {
             match revert {
                 Revert::Place(..) => {}
+                Revert::Group(id, from) => self.restore_group(&id, from, cx),
                 Revert::Draft(id, draft) => self.recover_draft(&id, *draft, window, cx),
                 Revert::Archive(id, was_open, status, updated_at) => {
                     match self.engine.undo_archive(&id, status, updated_at) {

@@ -21,6 +21,7 @@ case "$line" in
 *'"method":"session/new"'*) reply "$id" '"result":{"sessionId":"s1"}' ;;
 *'"method":"session/prompt"'*) prompt=$id
   for c in a b c d e f g h; do upd s1 "{\"sessionUpdate\":\"subagent_update\",\"sessionId\":\"$c\",\"title\":\"Agent $c\",\"state\":{\"state\":\"running\"}}"; done
+  upd a '{"sessionUpdate":"session_message","messageId":"m","senderSessionId":"s1","recipientSessionId":"a","content":[{"type":"text","text":"Look around."}]}'
   upd a '{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"Looking."}}'
   ask 101 a "run a"
   ask 102 b "run b" ;;
@@ -90,6 +91,29 @@ fn subagents_ask_in_their_parents_chat_and_open_read_only(cx: &mut TestAppContex
         assert!(ws.viewing_subagent(open));
         assert!(open.items.iter().any(|item| item.text == "Looking."));
     });
+    // Nothing on its messages writes into it, and nothing sends.
+    let button = |id: &ThreadId, name: &str, text: &str| {
+        let items = engine.thread_view(id).unwrap().items;
+        let item = items.iter().find(|item| item.text == text).unwrap();
+        SharedString::from(format!("{name}-{}", item.id))
+    };
+    let buttons = [
+        button(&child, "edit-from-here", "Look around."),
+        button(&child, "reply-action", "Looking."),
+    ];
+    cx.update_window(fake.frame, |_, window, app| {
+        window.render_frame(app);
+        for id in &buttons {
+            assert!(window.try_find(id.clone()).is_none(), "{id}");
+        }
+    })
+    .unwrap();
+    fake.act(cx, |ws, window, cx| {
+        ws.composer
+            .update(cx, |state, cx| state.set_value("go on", window, cx));
+        assert!(!ws.send(window, cx));
+        assert!(ws.notice.as_ref().unwrap().contains("read-only"));
+    });
     cx.update_window(fake.frame, |_, window, app| {
         window.render_frame(app);
         assert!(window.find("subagent-read-only").visible());
@@ -102,6 +126,18 @@ fn subagents_ask_in_their_parents_chat_and_open_read_only(cx: &mut TestAppContex
         assert_eq!(open.thread.id, fake.thread);
         assert!(!ws.viewing_subagent(open));
     });
+    // The parent's own message keeps the button.
+    let own = engine.thread_view(&fake.thread).unwrap().items;
+    let own = own
+        .into_iter()
+        .find(|item| item.kind == ItemKind::UserMessage)
+        .unwrap();
+    let edit = SharedString::from(format!("edit-from-here-{}", own.id));
+    cx.update_window(fake.frame, |_, window, app| {
+        window.render_frame(app);
+        assert!(window.try_find(edit).is_some());
+    })
+    .unwrap();
 
     // The tab lists them, six first, and a row opens in a tab of the panel.
     fake.act(cx, |ws, window, cx| {

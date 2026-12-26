@@ -161,6 +161,7 @@ impl Workspace {
         let expanded = open.expanded.contains(&item.id);
         let rewindable = item.run_id.is_some()
             && open.running.is_none()
+            && !self.viewing_subagent(open)
             && !self.preparing.contains(&open.thread.id);
         let actions = {
             let edited = item.id.clone();

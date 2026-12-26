@@ -264,6 +264,7 @@ impl Engine {
         linked: LinkedItem,
         asked: bool,
     ) -> Result<LinkedItem> {
+        self.refuse_subagent(thread_id)?;
         let url = linked.url.clone();
         let _links = links_lock();
         let mut record = self.link_record(thread_id)?;

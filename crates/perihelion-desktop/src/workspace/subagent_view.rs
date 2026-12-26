@@ -11,6 +11,28 @@ pub(super) fn subagent_of(item: &Item) -> Option<ThreadId> {
     Some(ThreadId(id.to_owned()))
 }
 
+impl OpenThread {
+    /// The worktree shown for the chat. A subagent has none of its own and
+    /// works in its parent's, which `workspace` names.
+    pub(super) fn worktree(&self) -> Option<&str> {
+        self.thread
+            .worktree_path
+            .as_deref()
+            .or(match &self.workspace {
+                WorkspaceChoice::Existing { path, .. } => Some(path),
+                _ => None,
+            })
+    }
+
+    /// The branch of [`Self::worktree`], or of the chat itself.
+    pub(super) fn branch(&self) -> Option<&str> {
+        self.thread.branch.as_deref().or(match &self.workspace {
+            WorkspaceChoice::Existing { branch, .. } => branch.as_deref(),
+            _ => None,
+        })
+    }
+}
+
 impl Workspace {
     /// Shows what `event` changed about subagents: the items their own chats
     /// gained, wherever such a chat is on screen, and how many run.
@@ -180,9 +202,14 @@ impl Workspace {
 
     /// Whether the chat on screen is a subagent's, which takes no message.
     pub(super) fn viewing_subagent(&self, open: &OpenThread) -> bool {
+        self.read_only(&open.thread.id)
+    }
+
+    /// Whether `id` is the subagent's chat on screen: nothing on it writes.
+    pub(super) fn read_only(&self, id: &ThreadId) -> bool {
         self.open_subagent
             .as_ref()
-            .is_some_and(|subagent| subagent.thread_id == open.thread.id)
+            .is_some_and(|subagent| subagent.thread_id == *id)
     }
 
     /// What stands where the composer would in a subagent's chat.

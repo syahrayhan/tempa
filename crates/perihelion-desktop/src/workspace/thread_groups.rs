@@ -566,6 +566,25 @@ impl Workspace {
         cx.notify();
     }
 
+    /// Undoes a drag between groups: `id` goes back into `from`, made anew
+    /// when the chat was the last one in it.
+    pub(super) fn restore_group(
+        &mut self,
+        id: &ThreadId,
+        from: Option<(String, String)>,
+        cx: &mut Context<Self>,
+    ) {
+        let ids = std::slice::from_ref(id);
+        let done = match from {
+            None => self.engine.leave_thread_group(ids),
+            Some((group, _)) if self.thread_groups.iter().any(|g| g.id == group) => {
+                self.engine.join_thread_group(&group, ids)
+            }
+            Some((_, name)) => self.engine.create_thread_group(&name, ids).map(drop),
+        };
+        self.after_group_change(done, cx);
+    }
+
     /// Puts `ids` in the group `group`. A chat that joins a group whose open
     /// chats are all snoozed is snoozed with them.
     pub(super) fn join_group(&mut self, group: &str, ids: &[ThreadId], cx: &mut Context<Self>) {

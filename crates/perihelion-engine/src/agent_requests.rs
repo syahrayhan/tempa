@@ -103,6 +103,7 @@ impl Engine {
         caller: Option<&ThreadId>,
         user: bool,
     ) -> Result<AgentRequest> {
+        self.refuse_subagent(thread_id)?;
         let thread = self.thread_of(thread_id)?;
         if thread.status == ThreadStatus::Archived {
             return Err(Error::Invalid(format!("chat {thread_id} is archived")));

@@ -203,8 +203,19 @@ impl Workspace {
         }
         let order = self.list_order(list);
         let order = moved_to(order, moved.as_str(), target.as_str());
+        let group = |this: &Self| {
+            this.group_of(moved)
+                .map(|group| (group.id.clone(), group.name.clone()))
+        };
+        let (from, round) = (group(self), self.undo.round);
         self.move_thread(moved, list, &order, cx);
+        let undoable = self.undo.round != round;
         self.follow_group(moved, target, cx);
+        // Undo of the move takes the chat back to its group too.
+        if undoable && group(self) != from {
+            let revert = undo::Revert::Group(moved.clone(), from);
+            self.offer_undo(self.undo.verb(), revert, cx);
+        }
     }
 
     /// Puts `thread_id` in `list`, which then reads as `order`.
@@ -372,6 +383,37 @@ mod tests {
                 assert!(view.undo.pending());
             });
         });
+    }
+
+    #[gpui_kit::test]
+    fn undo_of_a_drag_out_of_a_group_puts_the_chat_back_in_it(cx: &mut TestAppContext) {
+        // Alone in the group it is made anew, else joined again.
+        for members in [1, 2] {
+            let (owner, window, ids, _dirs) = window_with_chats(cx, &["One", "Two", "Three"]);
+            cx.update_window(window, |_, window, app| {
+                owner.update(app, |view, cx| {
+                    view.settings = view
+                        .engine
+                        .update_settings(|s| s.thread_groups_enabled = true)
+                        .unwrap();
+                    let grouped = &ids[..members];
+                    view.engine.create_thread_group("Ship", grouped).unwrap();
+                    view.load_thread_groups();
+                    // Dragged onto a pinned chat that is in no group.
+                    view.move_thread(&ids[2], SidebarList::Pinned, &[ids[2].to_string()], cx);
+                    view.drop_on_thread(&ids[0], &ids[2], cx);
+                    assert!(view.group_of(&ids[0]).is_none());
+                    view.undo_last(window, cx);
+                    assert_eq!(view.list_of(&ids[0]), Some(SidebarList::Active));
+                    let group = view.group_of(&ids[0]).unwrap();
+                    assert_eq!(
+                        (group.name.as_str(), group.members.len()),
+                        ("Ship", members)
+                    );
+                });
+            })
+            .unwrap();
+        }
     }
 
     #[gpui_kit::test]

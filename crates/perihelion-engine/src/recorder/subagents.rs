@@ -9,7 +9,7 @@ use perihelion_core::{
     Item, ItemKind, ItemStatus, ProviderSession, ProviderSessionId, Run, RunId, RunStatus,
     ThreadStatus, now_ms,
 };
-use perihelion_store::{Subagent, SubagentStatus};
+use perihelion_store::{Store, Subagent, SubagentStatus};
 use serde_json::json;
 
 use super::{ItemChange, TurnRecorder};
@@ -195,9 +195,9 @@ impl TurnRecorder {
                     Some(id) => self.forward(&id, event),
                     // A subagent an earlier turn started may speak again; any
                     // other stranger must not write into this chat.
-                    None => match self.stored_subagent(session) {
-                        Some(_) => match self.open_child(session, None, &mut changes) {
-                            Ok(()) => self.forward(session, event),
+                    None => match self.stored_holder(session) {
+                        Some(id) => match self.open_child(&id, None, &mut changes) {
+                            Ok(()) => self.forward(&id, event),
                             Err(error) => log::warn!("could not record a subagent: {error}"),
                         },
                         None => log::debug!("ignoring an event of an unknown session"),
@@ -214,6 +214,26 @@ impl TurnRecorder {
             .subagent_of_session(&self.thread_id, session)
             .ok()
             .flatten()
+    }
+
+    /// The session of this chat's own subagent that is `session`, or that an
+    /// earlier turn saw lead to it.
+    fn stored_holder(&self, session: &str) -> Option<String> {
+        fn leads_to(store: &Store, chat: &Subagent, session: &str) -> bool {
+            chat.agent_session == session
+                || store
+                    .subagents_of(&chat.thread_id)
+                    .unwrap_or_default()
+                    .iter()
+                    .any(|below| leads_to(store, below, session))
+        }
+        let store = self.engine.store();
+        store
+            .subagents_of(&self.thread_id)
+            .ok()?
+            .into_iter()
+            .find(|child| leads_to(store, child, session))
+            .map(|child| child.agent_session)
     }
 
     /// Hands an event to the subagent `id`, which keeps what it changed.
@@ -257,11 +277,12 @@ impl TurnRecorder {
         if self.is_own(session) {
             return;
         }
-        let id = match self.child_holding(session) {
-            Some(id) => id,
-            // An earlier turn's.
-            None if self.stored_subagent(session).is_some() => session.to_owned(),
-            None => return,
+        // Or an earlier turn's.
+        let Some(id) = self
+            .child_holding(session)
+            .or_else(|| self.stored_holder(session))
+        else {
+            return;
         };
         let child = self.subagents.children.get(&id);
         if child.is_none_or(|child| child.recorder.finished)

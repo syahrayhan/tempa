@@ -8,6 +8,7 @@ use perihelion_store::Subagent;
 
 use crate::engine::Engine;
 use crate::error::{Error, Result};
+use crate::recorder::SUBAGENT_DETAIL;
 
 impl Engine {
     /// What is kept of the chat `id`, when it is a subagent: read only.
@@ -15,9 +16,11 @@ impl Engine {
         Ok(self.inner.store.subagent(id)?)
     }
 
-    /// The subagents of the chat `parent`, oldest first.
+    /// The subagents of the chat `parent`, oldest first, without those only
+    /// rewound turns started.
     pub fn subagents_of(&self, parent: &ThreadId) -> Result<Vec<Subagent>> {
-        Ok(self.inner.store.subagents_of(parent)?)
+        let store = &self.inner.store;
+        Ok(store.shown_subagents_of(parent, SUBAGENT_DETAIL)?)
     }
 
     /// How many subagents of each chat are at work.

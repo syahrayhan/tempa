@@ -292,37 +292,16 @@ impl Store {
     /// handoffs. Forks of the thread survive; their `parent_thread_id`
     /// becomes `None`. Returns whether a thread was deleted.
     pub fn delete_thread(&self, id: &ThreadId) -> Result<bool> {
+        self.with_tx(|tx| delete_rows(tx, id))
+    }
+
+    /// [`Self::delete_thread`] for many, in one transaction.
+    pub fn delete_threads(&self, ids: &[ThreadId]) -> Result<()> {
         self.with_tx(|tx| {
-            let key = format!("{}{id}", crate::drafts::DRAFT_PREFIX);
-            tx.execute("DELETE FROM kv WHERE key = ?1", [&key])?;
-            tx.execute(
-                "DELETE FROM kv WHERE key = ?1",
-                [format!("{}{id}", crate::drafts::SPARES_PREFIX)],
-            )?;
-            tx.execute(
-                "DELETE FROM kv WHERE key = ?1",
-                [format!("thread_folder.{id}")],
-            )?;
-            tx.execute(
-                "DELETE FROM kv WHERE key = ?1",
-                [format!("thread_moved.{id}")],
-            )?;
-            tx.execute(
-                "DELETE FROM kv WHERE key = ?1",
-                [format!("thread_unread.{id}")],
-            )?;
-            // The chat's permission and plan mode: nothing may run under them now.
-            tx.execute(
-                "DELETE FROM kv WHERE key IN (?1, ?2, ?3, ?4)",
-                [
-                    format!("chat_mode:{id}"),
-                    format!("chat_interaction:{id}"),
-                    format!("context_from:{id}"),
-                    format!("fresh_armed:{id}"),
-                ],
-            )?;
-            let changed = tx.execute("DELETE FROM threads WHERE id = ?1", [id.as_str()])?;
-            Ok(changed > 0)
+            for id in ids {
+                delete_rows(tx, id)?;
+            }
+            Ok(())
         })
     }
 
@@ -499,4 +478,37 @@ impl Store {
                 .optional()?)
         })
     }
+}
+
+fn delete_rows(tx: &rusqlite::Transaction<'_>, id: &ThreadId) -> Result<bool> {
+    let key = format!("{}{id}", crate::drafts::DRAFT_PREFIX);
+    tx.execute("DELETE FROM kv WHERE key = ?1", [&key])?;
+    tx.execute(
+        "DELETE FROM kv WHERE key = ?1",
+        [format!("{}{id}", crate::drafts::SPARES_PREFIX)],
+    )?;
+    tx.execute(
+        "DELETE FROM kv WHERE key = ?1",
+        [format!("thread_folder.{id}")],
+    )?;
+    tx.execute(
+        "DELETE FROM kv WHERE key = ?1",
+        [format!("thread_moved.{id}")],
+    )?;
+    tx.execute(
+        "DELETE FROM kv WHERE key = ?1",
+        [format!("thread_unread.{id}")],
+    )?;
+    // The chat's permission and plan mode: nothing may run under them now.
+    tx.execute(
+        "DELETE FROM kv WHERE key IN (?1, ?2, ?3, ?4)",
+        [
+            format!("chat_mode:{id}"),
+            format!("chat_interaction:{id}"),
+            format!("context_from:{id}"),
+            format!("fresh_armed:{id}"),
+        ],
+    )?;
+    let changed = tx.execute("DELETE FROM threads WHERE id = ?1", [id.as_str()])?;
+    Ok(changed > 0)
 }
