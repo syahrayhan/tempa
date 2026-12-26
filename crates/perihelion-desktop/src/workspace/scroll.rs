@@ -34,6 +34,11 @@ pub(super) enum Destination {
         thread: ThreadId,
         source: perihelion_core::ReplyContext,
     },
+    /// A match of "Find", in a message or a plan.
+    Found {
+        thread: ThreadId,
+        id: ItemId,
+    },
 }
 
 impl Destination {
@@ -71,6 +76,9 @@ impl Destination {
             Self::Prompt { .. } => self.marker(open, rows).map(|marker| rows.markers[marker]),
             Self::Message { thread, source } if thread == &open.thread.id => {
                 source.resolve(thread, &open.items)
+            }
+            Self::Found { thread, id } if thread == &open.thread.id => {
+                open.items.iter().position(|item| item.id == *id)
             }
             _ => None,
         }
@@ -335,7 +343,9 @@ impl Workspace {
                 return true;
             }
             Destination::Tail => -bottom,
-            Destination::Prompt { .. } | Destination::Message { .. } => {
+            Destination::Prompt { .. }
+            | Destination::Message { .. }
+            | Destination::Found { .. } => {
                 let Some(open) = &self.open else { return false };
                 let rows = open.transcript.sync(open, list);
                 let Some(item) = target.item(open, &rows) else {
