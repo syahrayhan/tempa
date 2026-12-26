@@ -77,6 +77,10 @@ impl PrView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        // Where nothing can be written from here there is no button to write it.
+        if !perihelion_git::host_caps(detail.repository.host).comment {
+            return div().into_any_element();
+        }
         let number = detail.info.number;
         self.composer(number, window, cx);
         let owner = cx.entity();

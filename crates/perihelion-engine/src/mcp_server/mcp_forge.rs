@@ -58,7 +58,7 @@ fn repository(
         let kept = engine.pin_tool_repo(chat, &repo.slug()).map_err(shown)?;
         if kept.is_empty() {
             return Err(format!(
-                "This chat's tools were given when its folder had no GitHub or GitLab remote, so \
+                "This chat's tools were given when its folder had no remote on a host Perihelion reads, so \
                  Perihelion did nothing. Start a new chat to use {}.",
                 repo.slug()
             ));
@@ -91,8 +91,9 @@ pub(super) fn origin(
         .then(|| perihelion_git::origin_repo(&dir))
         .flatten()
         .ok_or_else(|| {
-            perihelion_git::origin_alias_refusal(&dir)
-                .unwrap_or_else(|| "This chat's folder has no GitHub or GitLab remote.".to_owned())
+            perihelion_git::origin_alias_refusal(&dir).unwrap_or_else(|| {
+                "This chat's folder has no remote on a host Perihelion reads.".to_owned()
+            })
         })?;
     Ok((dir, repo))
 }

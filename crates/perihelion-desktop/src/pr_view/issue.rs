@@ -170,7 +170,9 @@ impl PrView {
                         None => perihelion_git::page_repo(&dir)
                             .map_err(error_text)
                             .and_then(|repo| {
-                                repo.ok_or("This folder has no GitHub or GitLab remote.".into())
+                                repo.ok_or(
+                                    "This folder has no remote on a host Perihelion reads.".into(),
+                                )
                             }),
                     };
                     let repo = match repository {

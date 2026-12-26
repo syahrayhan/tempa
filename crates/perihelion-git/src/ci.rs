@@ -241,7 +241,11 @@ pub fn failed_check_logs(
     let mut seen_runs: HashSet<u64> = HashSet::new();
     let mut sections = Vec::new();
     for check in failed {
-        let ids = check.link.as_deref().and_then(actions_ids);
+        let ids = check
+            .link
+            .as_deref()
+            .filter(|_| repo.is_none_or(|repo| repo.host == PrHost::GitHub))
+            .and_then(actions_ids);
         let text = match ids {
             Some((run, job)) => {
                 if job.is_none() && !seen_runs.insert(run) {

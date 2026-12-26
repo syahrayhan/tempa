@@ -48,7 +48,9 @@ impl Workspace {
             let _ = this.update(cx, |this, cx| {
                 let said = match &repo {
                     Some(_) => "Prompt link copied.",
-                    None => "Prompt link copied. It names no GitHub or GitLab repository.",
+                    None => {
+                        "Prompt link copied. It names no repository on a host Perihelion reads."
+                    }
                 };
                 this.put_prompt_link(&prompt, &LinkWants { repo, ..wants }, said, cx);
             });

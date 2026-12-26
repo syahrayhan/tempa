@@ -254,14 +254,7 @@ fn author(login: &str, cx: &App) -> AnyElement {
 }
 
 pub(super) fn host_name(host: PrHost) -> &'static str {
-    match host {
-        PrHost::GitHub => "GitHub",
-        PrHost::GitLab => "GitLab",
-        PrHost::Bitbucket => "Bitbucket",
-        PrHost::Forgejo => "Forgejo",
-        PrHost::AzureDevOps => "Azure DevOps",
-        PrHost::Other => "Git",
-    }
+    host.name()
 }
 
 /// The menu of a pull request's number, as T3 Code's: copy its link or open it on its host.
