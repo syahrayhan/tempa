@@ -281,3 +281,29 @@ fn a_question_the_turn_lets_go_of_is_still_answered(cx: &mut TestAppContext) {
     fake.wait(cx, |_| !fake.answers().is_empty());
     assert!(fake.answers()[0].contains("\"action\":\"cancel\""));
 }
+
+/// Goes on to the second question, the one that takes files.
+fn to_the_typed_question(fake: &Fake, cx: &mut TestAppContext) {
+    click(fake, cx, "question-option-0");
+    cx.executor()
+        .advance_clock(std::time::Duration::from_millis(250));
+    cx.run_until_parked();
+}
+
+#[gpui_kit::test]
+fn a_folder_is_refused_in_words(cx: &mut TestAppContext) {
+    let fake = asked(cx);
+    to_the_typed_question(&fake, cx);
+    let paths = gpui_kit::ExternalPaths(vec![fake.folder.path().to_owned()].into());
+    cx.write_to_clipboard(gpui_kit::ClipboardItem {
+        entries: vec![gpui_kit::ClipboardEntry::ExternalPaths(paths)],
+    });
+    press(&fake, cx, if cfg!(target_os = "macos") { "cmd-v" } else { "ctrl-v" });
+    fake.wait(cx, |ws| ws.cards.len() == 1);
+    cx.run_until_parked();
+    fake.act(cx, |ws, _, cx| {
+        let card = ws.cards[0].view.read(cx);
+        assert_eq!(card.attached().count(), 0);
+        assert!(card.note().is_some_and(|note| note.contains("folder")));
+    });
+}

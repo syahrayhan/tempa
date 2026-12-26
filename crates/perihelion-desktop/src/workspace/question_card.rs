@@ -34,6 +34,8 @@ use crate::theme;
 /// How long a single choice shows before the card goes on.
 const ADVANCE_AFTER: Duration = Duration::from_millis(200);
 
+const NOT_A_FILE: &str = "A folder, or a file that is no longer there, can't be attached.";
+
 /// What the user did with the card.
 pub(super) enum CardEvent {
     /// Every question is answered, with the files to go with the answers.
@@ -185,6 +187,12 @@ impl QuestionCard {
     /// The files attached to any question.
     pub(super) fn attached(&self) -> impl Iterator<Item = &PathBuf> {
         self.files.iter().flatten()
+    }
+
+    /// Why something was not attached.
+    #[cfg(test)]
+    pub(super) fn note(&self) -> Option<&'static str> {
+        self.note
     }
 
     /// The words typed into questions that are not secrets, to move to the
@@ -363,20 +371,25 @@ impl QuestionCard {
         self.adding += 1;
         self.note = None;
         cx.spawn(async move |this, cx| {
-            let files = cx
+            let (files, refused) = cx
                 .background_spawn(async move {
-                    paths
+                    let (files, others): (Vec<_>, Vec<_>) =
+                        paths.into_iter().partition(|path| path.is_file());
+                    let files: Vec<_> = files
                         .into_iter()
-                        .filter(|path| path.is_file())
                         .map(|path| match image_format(&path) {
                             Some(_) => fitted(path, resize),
                             None => path,
                         })
-                        .collect::<Vec<_>>()
+                        .collect();
+                    (files, !others.is_empty())
                 })
                 .await;
             let _ = this.update(cx, |this, cx| {
                 this.adding -= 1;
+                if refused {
+                    this.note = Some(NOT_A_FILE);
+                }
                 this.place(ix, files);
                 cx.notify();
             });
