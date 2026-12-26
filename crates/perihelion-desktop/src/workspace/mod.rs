@@ -856,6 +856,7 @@ mod browser_cleanup;
 mod browser_recording;
 mod checks;
 mod ci;
+mod cli_calls;
 mod clone_jobs;
 mod close_guard;
 mod code_block;

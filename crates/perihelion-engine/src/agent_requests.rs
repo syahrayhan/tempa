@@ -80,6 +80,9 @@ pub struct AgentRequest {
     /// The agent's options to run it with.
     #[serde(default)]
     pub options: Vec<(String, String)>,
+    /// Start a new agent session for it, as `/clear` does.
+    #[serde(default)]
+    pub fresh: bool,
     pub created_at: TimestampMs,
 }
 
@@ -91,6 +94,7 @@ pub(crate) struct RequestExtras {
     pub plan: bool,
     pub user: bool,
     pub wake: bool,
+    pub fresh: bool,
 }
 
 /// Where a chat stands for an agent that started or messaged it.
@@ -169,6 +173,7 @@ impl Engine {
             wake: extras.wake,
             plan: extras.plan,
             options: extras.options,
+            fresh: extras.fresh,
             created_at,
         };
         self.save_agent_request(&request)?;

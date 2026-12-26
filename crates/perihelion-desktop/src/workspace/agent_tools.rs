@@ -156,7 +156,7 @@ impl Workspace {
     }
 
     /// Keeps the agent, model and options an agent set for `chat`.
-    fn configure_chat_pick(
+    pub(super) fn configure_chat_pick(
         &mut self,
         chat: ThreadId,
         agent: String,
@@ -186,7 +186,7 @@ impl Workspace {
     }
 
     /// What `orchestrator_capabilities` and `delegate_task` know of the agents.
-    fn agent_catalog(&mut self, caller: &ThreadId, target: &ThreadId) -> AgentCatalog {
+    pub(super) fn agent_catalog(&mut self, caller: &ThreadId, target: &ThreadId) -> AgentCatalog {
         for index in 0..self.agents.len() {
             self.load_kept_models(index);
         }

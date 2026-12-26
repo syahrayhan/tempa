@@ -535,6 +535,19 @@ pub(crate) fn head_sha(dir: &Path) -> Result<Option<String>> {
     Ok((out.code == 0).then(|| out.text()))
 }
 
+/// The full SHA of the commit that `rev` (a branch, tag or commit) names, or `None`.
+pub fn commit_of(dir: &Path, rev: &str) -> Result<Option<String>> {
+    let rev = format!("{rev}^{{commit}}");
+    let out = Git::new(
+        dir,
+        ["rev-parse", "--verify", "--quiet", "--end-of-options"],
+    )
+    .arg(rev)
+    .allow_exit(1)
+    .run()?;
+    Ok((out.code == 0).then(|| out.text()))
+}
+
 /// The branch checked out in `dir`; `None` on a detached `HEAD`.
 ///
 /// Read as the full ref: a tag of the branch's name makes git's short form `heads/name`.

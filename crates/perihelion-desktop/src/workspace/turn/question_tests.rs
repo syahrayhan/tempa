@@ -110,6 +110,24 @@ fn typed_words_of_a_stopped_question_move_to_the_composer(cx: &mut TestAppContex
     });
 }
 
+#[gpui_kit::test]
+fn a_message_from_a_terminal_answers_the_question_the_chat_waits_on(cx: &mut TestAppContext) {
+    let schema = r#"{"type":"object","properties":{"store":{"type":"string","title":"Store","oneOf":[{"const":"r","title":"Redis"},{"const":"s","title":"SQLite"}]}},"required":["store"]}"#;
+    let fake = asked_by(cx, &asks(schema));
+    fake.act(cx, |ws, _, cx| {
+        let id = fake.thread.to_string();
+        let fresh = ws.cli_send(id.clone(), "Redis", true, cx).unwrap_err();
+        assert!(fresh.contains("--fresh"), "{fresh}");
+        let done = ws.cli_send(id, "Redis", false, cx).unwrap();
+        assert_eq!(done["delivery"], "answered");
+        assert!(ws.engine.pending_agent_requests().unwrap().is_empty());
+    });
+    fake.wait(cx, |ws| ws.cards.is_empty() && fake.idle(ws));
+    let sent = fake.answers();
+    assert_eq!(sent.len(), 1, "{sent:?}");
+    assert!(sent[0].contains("\"store\":\"r\""), "{sent:?}");
+}
+
 /// Asks to open a link and ends the turn once that is settled.
 const ASKS_LINK: &str = r#"while IFS= read -r line; do
 printf '%s\n' "$line" >> "$0"

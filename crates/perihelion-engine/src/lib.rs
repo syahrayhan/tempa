@@ -383,7 +383,7 @@ pub use project_meta::{ProjectIcon, ProjectMeta};
 pub use projects::{NewProject, default_clone_destination, expand_home, project_folder_name};
 pub use provider_usage::{ProviderUsage, UsageAmount, UsageWindow, limits_cli};
 pub use questions::{
-    AnswerFiles, QuestionEntry, QuestionRecord, QuestionState, answers_with_files,
+    AnswerFiles, QuestionEntry, QuestionRecord, QuestionState, answers_with_files, message_answer,
 };
 pub use recent_threads::{
     Switcher, SwitcherEvent, SwitcherResult, recent_thread_list, record_visit, switcher_key,

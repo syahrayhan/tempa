@@ -225,6 +225,7 @@ impl Workspace {
         let message = TurnMessage::Request {
             text,
             asked: request.text.clone(),
+            fresh: request.fresh,
         };
         if !self.launch_turn(target, choice, message, Vec::new(), window, cx) {
             if let Err(error) = self.engine.requeue_agent_request(&request) {

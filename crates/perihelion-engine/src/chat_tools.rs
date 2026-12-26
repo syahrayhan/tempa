@@ -56,7 +56,7 @@ impl Engine {
             "interrupt_chat" => self.interrupt_chat(caller, &chat, args),
             "chat_transfer" => self.transfer_chat(caller, &chat, action, args),
             "chat_send_attachments" => self.send_attachments(caller, &chat, args),
-            "configure_chat" => self.configure_chat(caller, &chat, args, catalog),
+            "configure_chat" => self.configure_chat(Some(caller), &chat, args, catalog),
             "organize_chat" => self.organize_chat(caller, &chat, action, args),
             "rename_chat" => self.rename_chat(&chat, action, args),
             "chat_queue" => {
@@ -294,9 +294,27 @@ impl Engine {
         ))
     }
 
+    /// `perihelion thread configure`: the agents' `configure_chat`, with no
+    /// calling chat whose mode limits it.
+    ///
+    /// # Errors
+    /// Why the chat can't be changed so.
+    pub fn configure_named_chat(
+        &self,
+        chat: &ThreadId,
+        selection: Value,
+        catalog: &AgentCatalog,
+    ) -> Result<AgentAnswer, String> {
+        if !selection.is_null() {
+            self.refuse_subagent(chat).map_err(|e| e.to_string())?;
+        }
+        let args = json!({"modelSelection": selection});
+        self.configure_chat(None, chat, &args, catalog)
+    }
+
     fn configure_chat(
         &self,
-        caller: &ThreadId,
+        caller: Option<&ThreadId>,
         chat: &ThreadId,
         args: &Value,
         catalog: &AgentCatalog,
@@ -339,13 +357,18 @@ impl Engine {
                 ));
             }
         }
+        if pick.is_some_and(|pick| pick.agent != agent.id) && self.has_turn_running(chat)? {
+            return Err("A turn is running. Change the provider when it ends.".into());
+        }
         let held = pick
             .filter(|pick| pick.agent == agent.id)
             .map(|pick| pick.options.clone())
             .unwrap_or_default();
         let options = options_of(&selection["options"])?.unwrap_or_else(|| held.clone());
         self.check_options(caller, agent, &options, &held)?;
-        if let Some(refusal) = self.agent_turn_refusal(Some(caller), chat, &agent.provider) {
+        if let Some(caller) = caller
+            && let Some(refusal) = self.agent_turn_refusal(Some(caller), chat, &agent.provider)
+        {
             return Err(refusal.replace("run it", "change it"));
         }
         let effect = AgentEffect::Configure {

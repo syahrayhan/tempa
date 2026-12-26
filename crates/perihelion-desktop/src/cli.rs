@@ -16,11 +16,16 @@ const USAGE: &str = "Usage:
   perihelion app [FOLDER]                 Open a folder as a project in the app
   perihelion project add FOLDER           Add a project
   perihelion thread start FOLDER MESSAGE  Start a chat in a project (prints its id)
-      [--title TITLE] [--provider ID] [--model ID] [--worktree] [--wait] [--json]
-  perihelion thread send ID MESSAGE [--wait] [--json]
+      [--title TITLE] [--provider ID] [--model ID] [--option id=value]
+      [--worktree [BASE]] [--wait] [--json]
+  perihelion thread send ID MESSAGE       Send a message, or answer the waiting question
+      [--fresh] [--wait] [--json]
+  perihelion thread configure ID          Print a chat's agent, or set it
+      [--provider ID --model ID [--option id=value]] [--json]
   perihelion thread show ID [--json]
   perihelion thread list [--json]
   perihelion thread settle ID
+  perihelion thread unsettle ID
   perihelion doctor [--fix]               Check the database; --fix reclaims space
   perihelion trace summary [--limit N]    Summarize local diagnostics: counts and latency
   perihelion mcp-server                   Serve MCP to an outside agent
@@ -70,7 +75,11 @@ fn parse(
             | "--version"
             | "-V"
     ) {
-        return None;
+        // A word or option that names nothing must not start the app. A link, a path
+        // and what macOS adds (`-psn_…`) are not words of the command line.
+        let typed = command.starts_with("--")
+            || (!command.starts_with('-') && !command.contains([':', '/']));
+        return typed.then(|| Err(format!("Unknown command {command}.\n\n{USAGE}")));
     }
     Some(parse_command(command, rest, cwd, stdin))
 }
@@ -84,9 +93,20 @@ fn parse_command(
     let mut words = Vec::new();
     let mut limit = 25;
     let (mut wait, mut json, mut fix, mut worktree) = (false, false, false, false);
+    let mut fresh = false;
     let (mut title, mut provider, mut model) = (None, None, None);
-    let mut rest = rest.iter();
+    let mut options: Vec<(String, String)> = Vec::new();
+    // Where a word after `--worktree` landed: it is the base when it is one too many.
+    let mut base_at = None;
+    let mut rest = rest.iter().peekable();
     while let Some(word) = rest.next() {
+        if word == "--worktree" {
+            worktree = true;
+            if rest.peek().is_some_and(|next| !next.starts_with("--")) {
+                base_at = Some(words.len());
+            }
+            continue;
+        }
         let mut value = || {
             rest.next()
                 .cloned()
@@ -96,7 +116,19 @@ fn parse_command(
             "--wait" => wait = true,
             "--json" => json = true,
             "--fix" => fix = true,
-            "--worktree" => worktree = true,
+            "--fresh" => fresh = true,
+            "--option" => {
+                let entry = value()?;
+                let (id, value) = entry
+                    .split_once('=')
+                    .map(|(id, value)| (id.trim(), value.trim()))
+                    .filter(|(id, value)| !id.is_empty() && !value.is_empty())
+                    .ok_or_else(|| format!("--option '{entry}' is not id=value."))?;
+                if options.iter().any(|(known, _)| known == id) {
+                    return Err(format!("--option {id} is given more than once."));
+                }
+                options.push((id.to_owned(), value.to_owned()));
+            }
             "--title" => title = Some(value()?),
             "--limit" => {
                 limit = (value()?.parse().ok())
@@ -113,7 +145,9 @@ fn parse_command(
             "--provider" => provider = Some(value()?),
             "--model" => model = Some(value()?),
             "--help" | "-h" => return Ok(Parsed::Help),
-            flag if flag.starts_with("--") => return Err(format!("Unknown option {flag}.")),
+            flag if flag.starts_with("--") => {
+                return Err(format!("Unknown option {flag}.\n\n{USAGE}"));
+            }
             _ => words.push(word.as_str()),
         }
     }
@@ -132,6 +166,24 @@ fn parse_command(
         }
     };
     let id = |word: &str| word.to_owned();
+    let mut base = None;
+    if command == "thread"
+        && words.first() == Some(&"start")
+        && words.len() == 4
+        && let Some(at) = base_at.filter(|at| *at < words.len())
+    {
+        base = Some(words.remove(at).to_owned());
+    }
+    // As T3 Code: options are a model's, so both are named.
+    let sets = matches!(words.first(), Some(&"start" | &"configure"));
+    if command == "thread" && sets {
+        if !options.is_empty() && (provider.is_none() || model.is_none()) {
+            return Err("--option needs --provider and --model.".into());
+        }
+        if words.first() == Some(&"configure") && provider.is_some() != model.is_some() {
+            return Err("--provider and --model go together.".into());
+        }
+    }
     let command = match (command, words.as_slice()) {
         ("help" | "--help" | "-h", _) => return Ok(Parsed::Help),
         ("--version" | "-V", _) => return Ok(Parsed::Version),
@@ -151,15 +203,25 @@ fn parse_command(
             provider,
             model,
             worktree,
+            base,
+            options,
         },
         ("thread", ["send", chat, prompt]) => AppCommand::ThreadSend {
             id: id(chat),
             prompt: message(prompt)?,
+            fresh,
         },
+        ("thread", ["configure", chat]) => AppCommand::ThreadConfigure {
+            id: id(chat),
+            provider,
+            model,
+            options,
+        },
+        ("thread", ["unsettle", chat]) => AppCommand::ThreadUnsettle { id: id(chat) },
         ("thread", ["show", chat]) => AppCommand::ThreadShow { id: id(chat) },
         ("thread", ["list"]) => AppCommand::ThreadList,
         ("thread", ["settle", chat]) => AppCommand::ThreadSettle { id: id(chat) },
-        _ => return Err("That command is not complete. See perihelion --help.".into()),
+        _ => return Err(format!("That command is not complete.\n\n{USAGE}")),
     };
     Ok(Parsed::Send {
         command,
@@ -283,6 +345,24 @@ fn print_plain(command: &AppCommand, answer: &Value) {
                 );
             }
         }
+        AppCommand::ThreadSend { .. } if answer["delivery"] == "answered" => {
+            println!("Answered.");
+        }
+        AppCommand::ThreadSettle { .. } => println!("Settled."),
+        AppCommand::ThreadUnsettle { .. } => println!("Unsettled."),
+        AppCommand::ThreadConfigure { .. } => {
+            let mut line = format!(
+                "{}/{}",
+                answer["instanceId"]
+                    .as_str()
+                    .map_or("default".into(), plain),
+                answer["model"].as_str().map_or("default".into(), plain),
+            );
+            for option in answer["options"].as_array().into_iter().flatten() {
+                line += &format!("  {}={}", text(option, "id"), text(option, "value"));
+            }
+            println!("{line}");
+        }
         AppCommand::ThreadShow { .. } => {
             println!("# {} [{}]", text(answer, "title"), text(answer, "status"));
             for message in answer["messages"].as_array().into_iter().flatten() {
@@ -400,6 +480,8 @@ mod tests {
                     provider: Some("codex".into()),
                     model: None,
                     worktree: false,
+                    base: None,
+                    options: Vec::new(),
                 },
                 wait: true,
                 json: false,
@@ -417,9 +499,68 @@ mod tests {
             &["project", "add", "no-such-folder"],
             &["thread", "list", "--all"],
             &["thread", "send", "id", "hi", "--title"],
+            &["thread", "start", ".", "hi", "--option", "effort=high"],
+            &["thread", "configure", "id", "--model", "m"],
+            &["thread", "configure", "id", "--option", "effort"],
+            &["thred"],
+            &["--frobnicate"],
         ] {
             assert!(matches!(parsed(bad, &cwd), Some(Err(_))), "{bad:?}");
         }
+    }
+
+    #[test]
+    fn a_worktree_base_and_model_options_are_read_wherever_they_stand() {
+        let folder = tempfile::tempdir().unwrap();
+        let cwd = folder.path().canonicalize().unwrap();
+        let started = |words: &[&str]| match parsed(words, &cwd) {
+            Some(Ok(Parsed::Send {
+                command:
+                    AppCommand::ThreadStart {
+                        prompt,
+                        worktree,
+                        base,
+                        options,
+                        ..
+                    },
+                ..
+            })) => (prompt, worktree, base, options.len()),
+            other => panic!("{words:?}: {other:?}"),
+        };
+        for words in [
+            &["thread", "start", ".", "hi", "--worktree", "main"][..],
+            &["thread", "start", "--worktree", "main", ".", "hi"],
+        ] {
+            assert_eq!(started(words), ("hi".into(), true, Some("main".into()), 0));
+        }
+        for words in [
+            &["thread", "start", ".", "--worktree", "hi"][..],
+            &["thread", "start", "--worktree", ".", "hi"],
+            &["thread", "start", ".", "hi", "--worktree", "--wait"],
+        ] {
+            assert_eq!(started(words), ("hi".into(), true, None, 0));
+        }
+        let with_options = [
+            "thread",
+            "start",
+            ".",
+            "hi",
+            "--provider",
+            "codex",
+            "--model",
+            "m",
+            "--option",
+            "effort=high",
+        ];
+        assert_eq!(started(&with_options), ("hi".into(), false, None, 1));
+        for words in [
+            &["thread", "send", "id", "hi", "--fresh"][..],
+            &["thread", "configure", "id"],
+            &["thread", "unsettle", "id"],
+        ] {
+            assert!(matches!(parsed(words, &cwd), Some(Ok(_))), "{words:?}");
+        }
+        assert_eq!(parsed(&["-psn_0_1"], &cwd), None);
     }
 
     #[test]

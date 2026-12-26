@@ -7,6 +7,7 @@ use std::path::Path;
 use gpui_kit::{Global, WeakEntity};
 use perihelion_engine::{AppCall, AppCommand, DeepLink, LinkedPrompt};
 use perihelion_git::ItemRef;
+use serde_json::Value;
 
 use super::palette_extras::LinkAsk;
 use super::util::starts_like_command;
@@ -122,7 +123,7 @@ impl Workspace {
             Incoming::Call(call) => {
                 let command = call.command.clone();
                 let done = self.run_window_command(command, window, cx);
-                call.answer(done.map(|()| serde_json::Value::Null));
+                call.answer(done);
             }
             Incoming::Folder(folder) => {
                 self.add_linked_folder(folder, LinkAsk::default(), window, cx)
@@ -138,7 +139,7 @@ impl Workspace {
         command: AppCommand,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> Result<(), String> {
+    ) -> Result<Value, String> {
         match command {
             AppCommand::Activate => {}
             AppCommand::Open { link } => self.open_deep_link(&link, window, cx),
@@ -149,24 +150,20 @@ impl Workspace {
                 }
                 self.add_linked_folder(path, LinkAsk::default(), window, cx);
             }
-            AppCommand::ThreadSettle { id } => {
-                self.reload_projects();
-                let id = ThreadId::from(id);
-                let Some(thread) = self.listed(&id) else {
-                    return Err(format!("No chat has the id {id}."));
-                };
-                if matches!(
-                    thread.status,
-                    ThreadStatus::Running | ThreadStatus::NeedsApproval
-                ) || self.thread_busy(&id)
-                {
-                    return Err("That chat is still working.".into());
-                }
-                self.settle_thread(&id, true, cx);
+            AppCommand::ThreadSettle { id } => return self.cli_settle(id, true, cx),
+            AppCommand::ThreadUnsettle { id } => return self.cli_settle(id, false, cx),
+            AppCommand::ThreadSend { id, prompt, fresh } => {
+                return self.cli_send(id, &prompt, fresh, cx);
             }
+            AppCommand::ThreadConfigure {
+                id,
+                provider,
+                model,
+                options,
+            } => return self.cli_configure(id, provider, model, &options, cx),
             _ => return Err("Perihelion cannot do that here.".into()),
         }
-        Ok(())
+        Ok(Value::Null)
     }
 
     pub(super) fn open_deep_link(

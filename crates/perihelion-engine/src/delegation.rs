@@ -607,7 +607,7 @@ impl Engine {
         };
         let options = match options_of(&target["options"])? {
             Some(options) => {
-                self.check_options(caller, agent, &options, &catalog.caller_options)?;
+                self.check_options(Some(caller), agent, &options, &catalog.caller_options)?;
                 options
             }
             None if same => catalog.caller_options.clone(),
@@ -624,12 +624,15 @@ impl Engine {
     /// only a full-access caller may pick one, as T3 Code has it.
     pub(crate) fn check_options(
         &self,
-        caller: &ThreadId,
+        caller: Option<&ThreadId>,
         agent: &AgentEntry,
         picked: &[(String, String)],
         held: &[(String, String)],
     ) -> Result<(), String> {
-        let limit = self.chat_runtime_mode(caller);
+        // No calling chat: the user, whom no mode limits.
+        let limit = caller.map_or(RuntimeMode::FullAccess, |caller| {
+            self.chat_runtime_mode(caller)
+        });
         for pick in picked {
             let option = agent.options.iter().find(|o| o.id == pick.0);
             if option.is_none() && !agent.options.is_empty() {
