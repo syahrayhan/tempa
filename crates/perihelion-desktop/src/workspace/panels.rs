@@ -705,7 +705,8 @@ impl Workspace {
                         this.transcript_scroll.remeasure();
                     }
                     SettingsEvent::KeybindingsChanged(keys) => {
-                        crate::keybindings::install(keys, cx);
+                        let send = this.settings.send_shortcut;
+                        crate::keybindings::install_for(keys, send, cx);
                         this.settings.keybindings.clone_from(keys);
                     }
                     SettingsEvent::ProvidersChanged => this.reload_agents(),
@@ -745,8 +746,10 @@ impl Workspace {
         }
         let recover_changed =
             self.settings.recover_composer_drafts != settings.recover_composer_drafts;
-        if self.settings.keybindings != settings.keybindings {
-            crate::keybindings::install(&settings.keybindings, cx);
+        if self.settings.keybindings != settings.keybindings
+            || self.settings.send_shortcut != settings.send_shortcut
+        {
+            crate::keybindings::install_for(&settings.keybindings, settings.send_shortcut, cx);
         }
         let plan_changed = self.settings.interaction_mode != settings.interaction_mode;
         let enter_sends = settings.send_shortcut == SendShortcut::Enter;

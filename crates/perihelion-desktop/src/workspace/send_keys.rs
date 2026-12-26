@@ -4,6 +4,15 @@
 
 use super::*;
 
+/// The send keys that can be bound.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum SendKey {
+    Alternate,
+    Background,
+    NewThread,
+    NextThread,
+}
+
 /// What a press of Enter in the composer asks for: `Some(false)` sends,
 /// `Some(true)` is the other send chord, `None` is neither.
 fn enter_press(setting: SendShortcut, secondary: bool, shift: bool) -> Option<bool> {
@@ -23,8 +32,42 @@ impl Workspace {
     ) {
         match enter_press(self.settings.send_shortcut, secondary, shift) {
             Some(false) => self.submit(window, cx),
-            Some(true) => self.send_chord(window, cx),
+            // The send keys have this chord; it comes here when none of them took it.
+            Some(true) => {
+                // Off macOS this is also Ctrl+Enter, which sends the first queued one.
+                let queued = cfg!(not(target_os = "macos"))
+                    && self.current_draft(cx).is_empty()
+                    && self.send_first_queued(window, cx);
+                if !queued {
+                    self.submit(window, cx);
+                }
+            }
             None => {}
+        }
+    }
+
+    /// A bound send key, in T3's `when` state for it; in any other it passes
+    /// the key on.
+    pub(super) fn send_key(&mut self, key: SendKey, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(open) = &self.open else {
+            return cx.propagate();
+        };
+        let (running, draft) = (open.running.is_some(), open.items.is_empty());
+        let applies = match key {
+            SendKey::Alternate => running,
+            SendKey::Background => draft && !running,
+            SendKey::NewThread => !draft,
+            SendKey::NextThread => !draft && !running,
+        };
+        // With nothing written and nothing being said, the key is another's:
+        // "send first queued", or the composer's own.
+        if !applies || (self.current_draft(cx).is_empty() && !self.is_dictating()) {
+            return cx.propagate();
+        }
+        if key == SendKey::NewThread {
+            self.send_and_new_thread(window, cx);
+        } else {
+            self.send_chord(window, cx);
         }
     }
 
@@ -38,13 +81,6 @@ impl Workspace {
             return;
         }
         if self.holding_send() || self.dictation_takes_send(dictation::SendAs::Chord, cx) {
-            return;
-        }
-        // Off macOS this is also Ctrl+Enter, which sends the first queued one.
-        if cfg!(not(target_os = "macos"))
-            && self.current_draft(cx).is_empty()
-            && self.send_first_queued(window, cx)
-        {
             return;
         }
         let Some(open) = &self.open else { return };
@@ -108,6 +144,26 @@ impl Workspace {
         }
     }
 
+    /// Sends and opens a new chat; this one goes on.
+    fn send_and_new_thread(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(open) = &self.open else { return };
+        let source = open.thread.id.clone();
+        if self.creating {
+            self.notice =
+                Some("Another chat is still being created. Send again in a moment.".into());
+            cx.notify();
+            return;
+        }
+        if self.holding_send() || !self.send(window, cx) {
+            return;
+        }
+        self.save_chat_pick();
+        self.new_chat(window, cx);
+        if self.creating {
+            self.moving_draft = Some(source);
+        }
+    }
+
     /// Sends, then opens the chat listed after this one; after the last, a new one.
     fn send_and_go_to_next(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(open) = &self.open else { return };
@@ -147,7 +203,7 @@ impl Workspace {
 mod tests {
     use super::super::shortcuts::tests::window_with_chats;
     use super::*;
-    use gpui_kit::TestAppContext;
+    use gpui_kit::{TestAppContext, test::TestWindowExt as _};
 
     #[gpui_kit::test]
     fn a_follow_up_queues_or_steers_as_chosen(cx: &mut TestAppContext) {
@@ -187,6 +243,77 @@ mod tests {
             });
         })
         .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn the_send_keys_can_be_rebound_and_share_a_chord(cx: &mut TestAppContext) {
+        use crate::keybindings::{self, Overrides, SHORTCUTS};
+        let (owner, window, ids, _dirs) = window_with_chats(cx, &["One"]);
+        let main = if cfg!(target_os = "macos") {
+            "cmd"
+        } else {
+            "ctrl"
+        };
+        let write = |cx: &mut TestAppContext, text: &str, chord: String| {
+            cx.update_window(window, |_, w, app| {
+                owner.update(app, |view, cx| {
+                    view.composer.update(cx, |input, cx| {
+                        input.set_value(text.to_owned(), w, cx);
+                        input.focus(w, cx);
+                    });
+                });
+                w.render_frame(app);
+                w.press(&chord, app);
+            })
+            .unwrap();
+            cx.run_until_parked();
+            owner.read_with(cx, |view, _| {
+                (view.queue.drafts().map(|(_, d)| d.text.clone())).collect::<Vec<_>>()
+            })
+        };
+        cx.update_window(window, |_, w, app| {
+            owner.update(app, |view, cx| {
+                view.open_thread(&ids[0], w, cx);
+                view.open.as_mut().unwrap().running = Some("turn".into());
+                view.settings.queue_follow_ups = true;
+            });
+        })
+        .unwrap();
+        // The default: the other of "queue" is "steer", which goes first.
+        assert_eq!(write(cx, "one", format!("{main}-enter")), ["one"]);
+        assert_eq!(write(cx, "two", format!("{main}-enter")), ["two", "one"]);
+        // Its own key instead; two send keys may share it, other actions may not.
+        let chosen = Overrides::from([
+            (
+                "composer.sendAlternate".into(),
+                Some("mod-shift-j".to_owned()),
+            ),
+            (
+                "composer.sendAndNextThread".into(),
+                Some("mod-shift-j".into()),
+            ),
+        ]);
+        cx.update(|app| {
+            let item = |id: &str| *SHORTCUTS.iter().find(|item| item.id == id).unwrap();
+            let alternate = item("composer.sendAlternate");
+            assert!(keybindings::validate(alternate, "mod-shift-j", &chosen, app).is_ok());
+            let taken = keybindings::validate(alternate, "mod-n", &chosen, app).unwrap_err();
+            assert!(taken.contains("Chat: New"), "{taken}");
+            keybindings::install(&chosen, app);
+            let keys = keybindings::effective(&chosen, app);
+            assert_eq!(keys["composer.sendAlternate"], Some("mod-shift-j"));
+            let shifted = keybindings::as_sent(alternate, "mod-enter", SendShortcut::CmdEnter);
+            assert_eq!(shifted, "mod-shift-enter");
+        });
+        assert_eq!(
+            write(cx, "three", format!("{main}-shift-j")),
+            ["three", "two", "one"]
+        );
+        // The old chord is a plain send again, which queues.
+        assert_eq!(
+            write(cx, "four", format!("{main}-enter")),
+            ["three", "two", "one", "four"]
+        );
     }
 
     #[test]

@@ -104,6 +104,10 @@ gpui_kit::actions!(
         QuitApp,
         ToggleSideChat,
         ToggleThemeEditor,
+        SendAlternate,
+        SendInBackground,
+        SendAndNewThread,
+        SendAndNextThread,
         MinimizeWindow,
         ZoomWindow,
         CloseWindow,
@@ -183,7 +187,7 @@ pub fn init_with_settings(settings: &AppSettings, cx: &mut App) {
         },
         Some("PerihelionComposer"),
     )]);
-    crate::keybindings::install(&settings.keybindings, cx);
+    crate::keybindings::install_for(&settings.keybindings, settings.send_shortcut, cx);
 }
 
 /// A project and its threads, as the sidebar lists them.
@@ -914,6 +918,7 @@ mod scratch;
 mod scripts;
 mod scroll;
 mod send_keys;
+use send_keys::SendKey;
 #[cfg(test)]
 mod settings_tests;
 mod ship;

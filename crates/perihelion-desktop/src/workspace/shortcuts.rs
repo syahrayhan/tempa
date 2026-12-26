@@ -86,7 +86,20 @@ impl Workspace {
         root: Stateful<Div>,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
-        let root = root.on_action(cx.listener(Self::toggle_theme_editor));
+        let root = root
+            .on_action(cx.listener(Self::toggle_theme_editor))
+            .on_action(cx.listener(|this, _: &SendAlternate, window, cx| {
+                this.send_key(SendKey::Alternate, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &SendInBackground, window, cx| {
+                this.send_key(SendKey::Background, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &SendAndNewThread, window, cx| {
+                this.send_key(SendKey::NewThread, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &SendAndNextThread, window, cx| {
+                this.send_key(SendKey::NextThread, window, cx)
+            }));
         macro_rules! jumps {
             ($root:expr, $($action:ident => $ix:expr),*) => {
                 $root$(.on_action(cx.listener(|this, _: &$action, window, cx| {
