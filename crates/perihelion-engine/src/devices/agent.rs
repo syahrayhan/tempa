@@ -893,6 +893,13 @@ impl Engine {
         lock(&self.inner.turns).contains(chat)
     }
 
+    /// Releases what the agents of chats that are removed hold; off this thread,
+    /// as the daemon may take a moment.
+    pub(crate) fn release_devices_of(&self, gone: Vec<ThreadId>) {
+        let devices = self.devices();
+        std::thread::spawn(move || devices.release_agent_chats(|chat| gone.contains(chat)));
+    }
+
     /// Whether agents may use devices now: devices are on and set up, and the
     /// switch for agents is on.
     pub fn agent_device_access(&self) -> bool {

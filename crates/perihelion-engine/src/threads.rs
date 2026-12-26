@@ -431,9 +431,7 @@ impl Engine {
         let thread = self.thread_of(thread_id)?;
         self.end_spotlight_of(&thread)?;
         self.unwatch_all(thread_id);
-        // What its agent holds of the devices; the daemon may take a moment.
-        let (devices, gone) = (self.devices(), thread_id.clone());
-        std::thread::spawn(move || devices.release_agent_chats(|chat| *chat == gone));
+        self.release_devices_of(vec![thread_id.clone()]);
         self.inner
             .store
             .delete_setting(&crate::linked::link_key(thread_id))?;

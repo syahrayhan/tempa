@@ -526,10 +526,13 @@ impl Engine {
     /// any thread worktree) is touched.
     pub fn remove_project(&self, project_id: &ProjectId) -> Result<()> {
         // While the project is still known: what its chats half made goes.
+        let mut chats = Vec::new();
         for thread in self.inner.store.list_threads(project_id)? {
             self.forget_workspace_choice(&thread)?;
+            chats.push(thread.id);
         }
         if self.inner.store.delete_project(project_id)? {
+            self.release_devices_of(chats);
             self.forget_project_meta(project_id)?;
             let approval = crate::worktree_setup::trust_key(project_id);
             self.inner.store.delete_setting(&approval)?;

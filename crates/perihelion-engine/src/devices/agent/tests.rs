@@ -603,3 +603,17 @@ fn a_power_off_ends_the_agents_session_while_the_device_is_still_on() {
     assert!(closed.is_some() && off.is_some(), "{order:?}");
     assert!(closed < off, "{order:?}");
 }
+
+#[test]
+fn removing_a_project_releases_what_its_chats_agents_hold() {
+    let fixture = Fixture::new();
+    let chat = fixture.chat("One");
+    let args = json!({"deviceId": "BBB"});
+    fixture.ask(&chat, "device_open", args).unwrap();
+    fixture.engine.remove_project(&fixture.project).unwrap();
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while fixture.released() == 0 && std::time::Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!(fixture.released(), 1);
+}
