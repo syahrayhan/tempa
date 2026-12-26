@@ -1095,7 +1095,10 @@ impl SettingsView {
             }
             SettingsTab::Appearance => self.restore_theme_editor(window, cx),
             SettingsTab::Devices => self.check_devices(cx),
-            SettingsTab::Voice => self.refresh_microphones(cx),
+            SettingsTab::Voice => {
+                self.refresh_microphones(cx);
+                self.load_speech_catalog(cx);
+            }
             SettingsTab::Maintenance => {
                 self.refresh_stats(cx);
                 self.diagnostic_request(
