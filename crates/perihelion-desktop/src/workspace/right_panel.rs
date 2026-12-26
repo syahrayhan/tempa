@@ -41,6 +41,16 @@ pub(super) enum Surface {
 }
 
 impl Surface {
+    /// Drawn by the system, above everything of ours.
+    pub(super) fn is_native(self) -> bool {
+        matches!(
+            self,
+            Self::Browser | Self::Device(_) | Self::AgentBrowser(_)
+        )
+    }
+}
+
+impl Surface {
     /// The surfaces a new tab can open, in the order they are offered.
     const OFFERED: [Self; 8] = [
         Self::Browser,
@@ -529,7 +539,7 @@ impl Workspace {
         let Some(reason) = self.surface_unavailable(surface) else {
             return true;
         };
-        self.notice = Some(format!("Can't open {}. {reason}", surface.label()).into());
+        self.error_line(format!("Can't open {}. {reason}", surface.label()));
         cx.notify();
         false
     }
@@ -810,17 +820,15 @@ impl Workspace {
     }
 
     /// The panel with its tabs, or `None` while it is closed.
-    /// `notice` is for a panel that covers the chat, where it is shown otherwise.
     pub(super) fn render_right_panel(
         &self,
-        notice: Option<AnyElement>,
         window: &Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         if let Some(panel) = self.page_panel().filter(|panel| panel.shown) {
-            return self.render_page_panel(panel, notice, window, cx);
+            return self.render_page_panel(panel, window, cx);
         }
-        Some(self.render_tabs(self.shown_tabs()?, notice, window, cx))
+        Some(self.render_tabs(self.shown_tabs()?, window, cx))
     }
 
     /// The docked panel as it was, for the moment it takes to slide out. A
@@ -832,7 +840,7 @@ impl Workspace {
     ) -> Option<AnyElement> {
         if let Some(panel) = self.page_panel() {
             return (panel.any && !panel.shown)
-                .then(|| self.render_page_panel(panel, None, window, cx))
+                .then(|| self.render_page_panel(panel, window, cx))
                 .flatten();
         }
         let tabs = self.right.tabs.get(&self.open.as_ref()?.thread.id)?;
@@ -849,30 +857,23 @@ impl Workspace {
         {
             return None;
         }
-        Some(self.render_tabs(tabs, None, window, cx))
+        Some(self.render_tabs(tabs, window, cx))
     }
 
     /// What was opened from the page on screen.
     fn render_page_panel(
         &self,
         panel: PanelState,
-        notice: Option<AnyElement>,
         window: &Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let page = self.shown_page()?.clone();
         let (strip, content) =
             page.update(cx, |page, cx| (page.render_tabs(cx), page.render_detail()));
-        Some(self.panel_column(strip, content, panel.maximized, notice, window, cx))
+        Some(self.panel_column(strip, content, panel.maximized, window, cx))
     }
 
-    fn render_tabs(
-        &self,
-        tabs: &Tabs,
-        notice: Option<AnyElement>,
-        window: &Window,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
+    fn render_tabs(&self, tabs: &Tabs, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let view = |view: Option<AnyElement>| view.unwrap_or_else(|| div().into_any_element());
         let content = match tabs.active {
             None => self.render_launcher(cx),
@@ -911,7 +912,7 @@ impl Workspace {
             Some(Surface::SideChat) => view(self.render_side_chat(cx)),
         };
         let strip = self.render_tab_strip(tabs, cx).into_any_element();
-        self.panel_column(strip, content, tabs.maximized, notice, window, cx)
+        self.panel_column(strip, content, tabs.maximized, window, cx)
     }
 
     /// The panel's header with the tabs `strip`, over `content`.
@@ -920,7 +921,6 @@ impl Workspace {
         strip: AnyElement,
         content: AnyElement,
         maximized: bool,
-        notice: Option<AnyElement>,
         window: &Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -965,7 +965,6 @@ impl Workspace {
                 header,
                 window,
             ))
-            .children(notice)
             .child(
                 div()
                     .flex_1()
@@ -1912,7 +1911,7 @@ mod tests {
                 assert_eq!(view.surface(), Some(Surface::Files));
             });
             window.render_frame(app);
-            assert!(window.try_find("notice-brand").is_some());
+            assert!(window.try_find("toasts").is_some());
             owner.update(app, |view, cx| view.toggle_terminal(window, cx));
             assert!(owner.read(app).terminal_open);
             assert!(!owner.read(app).right_panel_maximized());

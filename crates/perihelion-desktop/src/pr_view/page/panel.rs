@@ -20,6 +20,7 @@ use crate::motion::Button;
 use crate::pr_view::PrTarget;
 use crate::pr_view::header::state_look;
 use crate::theme;
+use crate::workspace::scrolls_sideways;
 
 /// How the panel stands, for the workspace that draws it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -276,6 +277,7 @@ impl ListPage {
             .min_w_0()
             .gap_1()
             .overflow_x_scroll()
+            .on_scroll(scrolls_sideways)
             .track_scroll(&self.strip)
             .children(tabs)
             .into_any_element()

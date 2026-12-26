@@ -13,6 +13,8 @@ use perihelion_engine::supported_named_provider;
 pub(super) const DEVICE_AUTH: &str = "--device-auth";
 pub(super) const CLAUDE_SETUP_URL: &str = "https://code.claude.com/docs/en/setup";
 
+const SIGNING_IN: &str = "Signing in to Codex…";
+
 impl SettingsView {
     pub(in crate::settings_view) fn auth_running(&self, cx: &Context<Self>) -> bool {
         self.auth_starting.is_some()
@@ -170,7 +172,7 @@ impl SettingsView {
                 return;
             }
         };
-        self.status = Some("Signing in to Codex…".into());
+        self.start_status(SIGNING_IN);
         let cancel = Arc::new(perihelion_acp::Cancel::default());
         let (running, ended) = async_channel::bounded::<()>(1);
         self.key_sign_ins.insert(
@@ -206,6 +208,7 @@ impl SettingsView {
                 // Cancelled: what it ended with is nobody's answer. It may have
                 // signed in just before.
                 if cancelled.cancelled() {
+                    this.end_status(SIGNING_IN);
                     this.probe_provider(&account.provider_id, cx);
                     cx.notify();
                     return;

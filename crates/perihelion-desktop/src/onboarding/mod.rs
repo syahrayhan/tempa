@@ -715,6 +715,16 @@ impl OnboardingView {
             .into_any_element()
     }
 
+    /// What went wrong and what happened, which the window shows as toasts.
+    pub(crate) fn toast_lines(&mut self) -> [&mut Option<SharedString>; 2] {
+        [&mut self.notice, &mut self.status]
+    }
+
+    /// The sign-in panel inside this screen, which has lines of its own.
+    pub(crate) fn sign_in(&self) -> Option<Entity<SettingsView>> {
+        self.panel.as_ref().map(|(panel, _)| panel.clone())
+    }
+
     fn header(&self, look: &Look, cx: &mut Context<Self>) -> AnyElement {
         h_flex()
             .px_6()
@@ -945,26 +955,6 @@ impl Render for OnboardingView {
             .bg(cx.theme().background)
             .text_color(cx.theme().foreground)
             .child(self.header(&look, cx))
-            .when_some(self.notice.clone(), |d, notice| {
-                d.child(
-                    div()
-                        .px_6()
-                        .py_2()
-                        .text_sm()
-                        .text_color(look.error)
-                        .child(notice),
-                )
-            })
-            .when_some(self.status.clone(), |d, status| {
-                d.child(
-                    div()
-                        .px_6()
-                        .py_2()
-                        .text_sm()
-                        .text_color(look.muted)
-                        .child(status),
-                )
-            })
             .child(
                 div()
                     .id("onboarding-scroll")

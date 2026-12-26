@@ -138,7 +138,7 @@ impl Workspace {
         cx.spawn(async move |this, cx| {
             if let Err(error) = copied.await {
                 let _ = this.update(cx, |this, cx| {
-                    this.notice = Some(format!("Can't copy the file: {error}").into());
+                    this.error_line(format!("Can't copy the file: {error}"));
                     cx.notify();
                 });
             }

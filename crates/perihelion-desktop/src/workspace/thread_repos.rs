@@ -7,7 +7,7 @@ use perihelion_engine::LinkedRepo;
 
 use super::*;
 
-const SUBMODULES_NOTICE: &str = "Checking out submodules…";
+pub(super) const SUBMODULES_NOTICE: &str = "Checking out submodules…";
 
 /// The project's linked repositories and the ones the chat leaves out, kept
 /// with the open chat so that drawing it asks the store nothing.
@@ -29,7 +29,7 @@ impl Workspace {
                 let pending = this.update(cx, |this, cx| {
                     let running = this.engine.submodules_running();
                     if running && this.notice.is_none() {
-                        this.notice = Some(SUBMODULES_NOTICE.into());
+                        this.progress(SUBMODULES_NOTICE);
                         cx.notify();
                     } else if !running && this.notice.as_deref() == Some(SUBMODULES_NOTICE) {
                         this.notice = None;
@@ -170,7 +170,7 @@ impl Workspace {
             release_git(&busy, &workdir, cx);
             let _ = this.update(cx, |this, cx| {
                 match done {
-                    Ok(Some(warning)) => this.notice = Some(warning.into()),
+                    Ok(Some(warning)) => this.keep_line(super::toasts::Kind::Warning, warning),
                     Ok(None) => {}
                     Err(error) => this.fail("Couldn't change the chat's repositories", error),
                 }
