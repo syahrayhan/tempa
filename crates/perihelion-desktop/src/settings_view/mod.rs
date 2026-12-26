@@ -38,6 +38,7 @@ mod resource_history;
 pub(crate) use provider_usage::VerifiedCodex;
 pub(crate) use providers::{WelcomeAgent, WelcomeState, extract_email};
 mod github;
+mod health_interval;
 mod providers;
 mod registry;
 mod row_layout;
@@ -123,7 +124,6 @@ pub enum SettingsEvent {
     /// Refresh appearance without resetting a running chat's session controls.
     PortableAppearanceChanged(Box<AppSettings>),
     /// A shortcut edit should not reset the active chat’s permission or send mode.
-    KeybindingsChanged(crate::keybindings::Overrides),
     ProvidersChanged,
     /// A sign-in moved or was probed: the profiles the composer can offer and
     /// the limits shown may be out of date.
@@ -576,6 +576,7 @@ pub struct SettingsView {
     /// "Terminal shell", saved as it is typed.
     terminal_shell: Entity<InputState>,
     settle_days: settle_days::SettleDays,
+    health_interval: health_interval::HealthInterval,
     new_projects: new_projects::NewProjects,
     _terminal_shell_changed: Subscription,
     /// "Custom search URL", saved as it is typed.
@@ -746,6 +747,7 @@ impl SettingsView {
             },
         );
         let settle_days = settle_days::SettleDays::new(window, cx, settings.auto_settle_days);
+        let health_interval = health_interval::HealthInterval::new(window, cx, &settings);
         let new_projects = new_projects::NewProjects::new(window, cx, &settings.add_project_base);
         let terminal_shell = new_input(window, cx, "Login shell", &settings.terminal_shell);
         let terminal_shell_changed = cx.subscribe_in(
@@ -890,6 +892,7 @@ impl SettingsView {
             panel_animations,
             contrast,
             settle_days,
+            health_interval,
             new_projects,
             terminal_shell,
             _terminal_shell_changed: terminal_shell_changed,
@@ -1031,6 +1034,7 @@ impl SettingsView {
     }
 
     fn select_tab(&mut self, tab: SettingsTab, window: &mut Window, cx: &mut Context<Self>) {
+        self.health_interval.show(&self.settings, window, cx);
         self.secrets.forget_saved();
         if !self.search.read(cx).value().is_empty() {
             clear_input(&self.search.clone(), window, cx);
@@ -1089,7 +1093,8 @@ impl SettingsView {
 
     /// Asks before putting the interface preferences back, naming each of them.
     fn confirm_restore(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let labels = Group::restore_all(&mut self.settings.clone());
+        let mut labels = Group::restore_all(&mut self.settings.clone());
+        labels.extend(crate::keybindings_file::customized(cx));
         if labels.is_empty() {
             self.status = Some("Every preference already has its default.".into());
             cx.notify();
@@ -1137,10 +1142,10 @@ impl SettingsView {
         crate::motion_preference::choose(self.settings.always_reduce_motion, cx);
         self.apply_themes(window, cx);
         theme::apply_typography(self.settings.font_size, self.settings.mono_font_size, cx);
-        cx.emit(SettingsEvent::KeybindingsChanged(
-            self.settings.keybindings.clone(),
-        ));
-        self.status = Some("Defaults restored.".into());
+        match crate::keybindings_file::reset_all(&self.engine, cx) {
+            Ok(()) => self.status = Some("Defaults restored.".into()),
+            Err(error) => self.notice = Some(error.into()),
+        }
         cx.notify();
     }
 

@@ -25,7 +25,7 @@ pub(super) struct UsageOverview {
     /// Codex accounts to read once their probe has verified them again.
     wanted: HashSet<Option<String>>,
     /// Direct readings by provider and account.
-    readings: HashMap<LimitsKey, (OffsetDateTime, ProviderUsage)>,
+    pub(super) readings: HashMap<LimitsKey, (OffsetDateTime, ProviderUsage)>,
     reading: HashSet<LimitsKey>,
     /// Bumped per agent (`None`: all) when a sign-in changes, so a read
     /// started before it is dropped and done again.
@@ -591,6 +591,7 @@ impl Workspace {
                                     reading,
                                 },
                             );
+                            this.settle_model_fallback(cx);
                         }
                         cx.notify();
                     });
@@ -740,6 +741,56 @@ impl Workspace {
         }
     }
 
+    /// The limits last read for `agent`'s sign-in, with when.
+    pub(super) fn limits_reading_at(
+        &self,
+        agent: &AgentChoice,
+    ) -> Option<(OffsetDateTime, &ProviderUsage)> {
+        let account = agent.account_id().map(str::to_owned);
+        if agent.provider == "codex" {
+            let found = self.usage_overview.codex.get(&account);
+            return found.map(|r| (r.at, &r.reading));
+        }
+        let key = (agent.provider.clone(), account);
+        let found = self.usage_overview.readings.get(&key);
+        found.map(|(at, r)| (*at, r))
+    }
+
+    /// Reads `agent`'s limits when they are older than a few minutes.
+    pub(super) fn refresh_limits_of(&mut self, agent: &AgentChoice, cx: &mut Context<Self>) {
+        let account = agent.account_id().map(str::to_owned);
+        let at = if agent.provider == "codex" {
+            self.usage_overview.codex.get(&account).map(|r| r.at)
+        } else {
+            let key = (agent.provider.clone(), account.clone());
+            self.usage_overview.readings.get(&key).map(|r| r.0)
+        };
+        if at.is_some_and(|at| (OffsetDateTime::now_utc() - at).whole_seconds() < STALE_AFTER) {
+            return;
+        }
+        // shortcut: Codex is read once Settings has checked the login, as on the
+        // usage page; until then only a stopped turn marks it out of usage.
+        if agent.provider == "codex" {
+            let mut verified = self.verified_codex(cx);
+            verified.retain(|source| source.account_id == account);
+            self.refresh_codex(verified, cx);
+            return;
+        }
+        let key = (agent.provider.clone(), account);
+        if self.limits_keys().contains(&key) {
+            self.read_limits(key, cx);
+        }
+    }
+
+    /// Whether the last check of `agent`'s sign-in found nobody signed in.
+    pub(super) fn signed_out(&self, agent: &AgentChoice) -> bool {
+        let key = match agent.account_id() {
+            Some(account) => format!("{}/{account}", agent.provider),
+            None => agent.provider.clone(),
+        };
+        self.usage_overview.sign_ins.get(&key) == Some(&AuthStatus::SignedOut)
+    }
+
     /// Accounts whose limits are read directly: those of the agents the user
     /// gave usage access. Codex has its own verified-login route.
     fn limits_keys(&self) -> Vec<LimitsKey> {
@@ -806,6 +857,7 @@ impl Workspace {
                     this.usage_overview
                         .readings
                         .insert(key, (OffsetDateTime::now_utc(), reading));
+                    this.settle_model_fallback(cx);
                 }
                 cx.notify();
                 // A dialog over the page does not observe the workspace.
