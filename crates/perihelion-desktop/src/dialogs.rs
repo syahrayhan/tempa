@@ -3,8 +3,8 @@
 
 use gpui_kit::{
     AnyElement, App, ClickEvent, FocusHandle, FontWeight, InteractiveElement as _, IntoElement,
-    ParentElement as _, Pixels, Role, SharedString, StatefulInteractiveElement as _, Styled as _,
-    Window,
+    ParentElement as _, Pixels, RenderOnce, Role, SharedString, StatefulInteractiveElement as _,
+    Styled as _, Window,
     base::{
         TestSupportExt as _,
         actions::{Cancel, Confirm},
@@ -141,8 +141,8 @@ impl Question {
             })
             .p(PADDING)
             .gap_2()
-            .child(heading(self.title))
-            .when_some(self.description, |body, text| {
+            .child(heading(self.title.clone()))
+            .when_some(self.description.clone(), |body, text| {
                 body.child(
                     div()
                         .id("question-text")
@@ -155,24 +155,11 @@ impl Question {
             })
             .children(self.details);
         let buttons = self.footer.unwrap_or_else(|| {
-            let host = window
-                .use_keyed_state("question-buttons", cx, |_, cx| cx.focus_handle())
-                .read(cx)
-                .clone();
-            h_flex()
-                .flex_wrap()
-                .justify_end()
-                .gap_2()
-                // Never focused: it tells the buttons which dialog they stand in.
-                .child(div().absolute().size_0().track_focus(&host))
-                .when(self.cancels, |row| {
-                    row.child(answer("cancel", self.cancel_text, &host, Cancel).outline())
-                })
-                .child(
-                    answer("ok", self.ok_text, &host, Confirm { secondary: false })
-                        .with_variant(self.ok_variant),
-                )
-                .into_any_element()
+            Answers {
+                ok: (self.ok_text, self.ok_variant),
+                cancel: self.cancels.then_some(self.cancel_text),
+            }
+            .into_any_element()
         });
         self.host
             .entrance(DialogEntrance::Fade)
@@ -180,9 +167,9 @@ impl Question {
             .width(WIDTH)
             .p_0()
             .gap_0()
-            .border_color(theme::palette(cx).outline)
+            .border_color(theme::dialog_line(cx))
             .child(body)
-            .footer(footer(cx).child(buttons))
+            .footer(named(footer(cx), self.title, self.description).child(buttons))
     }
 }
 
@@ -197,7 +184,8 @@ pub(crate) fn form(
     })
 }
 
-/// What [`form`] shows. Its body scrolls when the window is low, the footer stays.
+/// What [`form`] shows. Its body scrolls when the window is low; the title and the
+/// buttons stay.
 pub(crate) struct Form {
     host: Dialog,
     title: SharedString,
@@ -270,31 +258,36 @@ impl Form {
             .w(width)
             .p_0()
             .gap_0()
-            .border_color(theme::palette(cx).outline)
-            .child(
+            .border_color(theme::dialog_line(cx))
+            .title(
                 v_flex()
-                    .id("form")
-                    .role(Role::Group)
-                    .aria_label(self.title.clone())
-                    .when_some(self.description.clone(), |body, text| {
-                        body.aria_description(text)
-                    })
-                    .child(
-                        v_flex()
-                            .p(PADDING)
-                            // The close button stands there.
-                            .pr(PADDING * 2.)
-                            .pb_3()
-                            .gap_2()
-                            .child(heading(self.title))
-                            .children(self.description.map(|text| {
-                                div()
-                                    .text_sm()
-                                    .text_color(cx.theme().muted_foreground)
-                                    .child(text)
-                            })),
-                    )
-                    .child(div().px(PADDING).pt_1().pb(PADDING).children(self.body)),
+                    .p(PADDING)
+                    // The close button stands there.
+                    .pr(PADDING * 2.)
+                    // The kit adds 8 px more.
+                    .pb_1()
+                    .gap_2()
+                    .child(heading(self.title.clone()))
+                    .children(self.description.clone().map(|text| {
+                        div()
+                            .text_sm()
+                            .font_weight(FontWeight::NORMAL)
+                            .line_height(relative(1.43))
+                            .text_color(cx.theme().muted_foreground)
+                            .child(text)
+                    })),
+            )
+            .child(
+                named(
+                    div()
+                        .px(PADDING)
+                        .pt_1()
+                        .pb(if self.bare { px(4.) } else { PADDING }),
+                    self.title.clone(),
+                    self.description.clone(),
+                )
+                .id("form")
+                .children(self.body),
             )
             .when_some(self.footer, |dialog, buttons| {
                 let bar = if self.bare {
@@ -302,21 +295,45 @@ impl Form {
                 } else {
                     footer(cx)
                 };
-                dialog.footer(bar.flex().flex_wrap().justify_end().gap_2().child(buttons))
+                dialog.footer(
+                    named(bar, self.title, self.description)
+                        .flex()
+                        .flex_wrap()
+                        .justify_end()
+                        .gap_2()
+                        .child(buttons),
+                )
             })
     }
 }
 
-/// [`footer`] for a view that draws its own buttons at the end of a [`form`]'s body: it goes
-/// out to the dialog's edges.
-pub(crate) fn form_footer(cx: &App) -> gpui_kit::Div {
-    footer(cx)
-        .flex()
-        .flex_wrap()
-        .justify_end()
-        .gap_2()
-        .mx(-PADDING)
-        .mb(-PADDING)
+/// The two buttons of a question.
+#[derive(IntoElement)]
+struct Answers {
+    ok: (SharedString, ButtonVariant),
+    cancel: Option<SharedString>,
+}
+
+impl RenderOnce for Answers {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        // Made here, below the dialog's own id, so each open question has its own.
+        let host = window
+            .use_keyed_state("question-buttons", cx, |_, cx| cx.focus_handle())
+            .read(cx)
+            .clone();
+        let (ok, variant) = self.ok;
+        h_flex()
+            .flex_wrap()
+            .justify_end()
+            .gap_2()
+            // Never focused: it tells the buttons which dialog they stand in.
+            .child(div().absolute().size_0().track_focus(&host))
+            .children(
+                self.cancel
+                    .map(|label| answer("cancel", label, &host, Cancel).outline()),
+            )
+            .child(answer("ok", ok, &host, Confirm { secondary: false }).with_variant(variant))
+    }
 }
 
 /// A button that does what Enter or Escape would do in the dialog `host` stands in.
@@ -332,6 +349,19 @@ fn answer(
         .on_click(move |_, window, cx| host.dispatch_action(&action, window, cx))
 }
 
+/// The kit names a dialog from its own title only, which has one size. So each part that
+/// can hold the focus says what the dialog is about.
+fn named(
+    part: gpui_kit::Div,
+    title: SharedString,
+    description: Option<SharedString>,
+) -> gpui_kit::Stateful<gpui_kit::Div> {
+    part.id("dialog-part")
+        .role(Role::Group)
+        .aria_label(title)
+        .when_some(description, |part, text| part.aria_description(text))
+}
+
 /// A dialog's title.
 fn heading(title: SharedString) -> impl IntoElement {
     div()
@@ -339,6 +369,24 @@ fn heading(title: SharedString) -> impl IntoElement {
         .font_weight(FontWeight::SEMIBOLD)
         .line_height(relative(1.375))
         .child(title)
+}
+
+/// Why the form was refused, above its buttons, where it is in sight at any scroll position.
+pub(crate) fn form_error(
+    error: Option<impl Into<SharedString>>,
+    cx: &App,
+) -> Option<impl IntoElement> {
+    let error = error?.into();
+    Some(
+        div()
+            .id("form-error")
+            .w_full()
+            .max_h(px(96.))
+            .overflow_y_scroll()
+            .text_sm()
+            .text_color(cx.theme().danger)
+            .child(error),
+    )
 }
 
 /// The bar along the bottom of a dialog, for its buttons.
@@ -351,4 +399,96 @@ fn footer(cx: &App) -> gpui_kit::Div {
         .bg(cx.theme().muted.opacity(0.72))
         // Inside the dialog's border.
         .rounded_b(cx.theme().radius_lg - px(1.))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{cell::RefCell, rc::Rc};
+
+    use gpui_kit::{
+        AnyWindowHandle, AppContext as _, Context, Render, TestAppContext, base::Root, size,
+        test::TestWindowExt as _,
+    };
+
+    use super::*;
+
+    struct Page;
+
+    impl Render for Page {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div().size_full()
+        }
+    }
+
+    fn window(height: f32, cx: &mut TestAppContext) -> AnyWindowHandle {
+        cx.update(gpui_kit::init);
+        cx.open_window(size(px(820.), px(height)), |window, cx| {
+            Root::new(cx.new(|_| Page), window, cx)
+        })
+        .into()
+    }
+
+    #[gpui_kit::test]
+    fn the_buttons_of_a_long_form_stay_in_a_low_window(cx: &mut TestAppContext) {
+        let window = window(400., cx);
+        cx.update_window(window, |_, window, app| {
+            form(window, app, |form, _, _| {
+                form.title("Long")
+                    .child(div().h(px(2000.)))
+                    .footer(Button::new("save").label("Save"))
+            });
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, window, app| {
+            window.render_frame(app);
+            let (surface, save) = (window.find("surface"), window.find("save"));
+            assert!(surface.bounds().bottom() <= px(400.));
+            assert!(save.bounds().bottom() < surface.bounds().bottom());
+        })
+        .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn a_press_answers_the_question_it_is_in(cx: &mut TestAppContext) {
+        let window = window(700., cx);
+        let said: Rc<RefCell<Vec<&str>>> = Rc::default();
+        // The lower one is taller, so its buttons show below the upper one.
+        for (name, tall) in [("under", 300.), ("over", 0.)] {
+            let said = said.clone();
+            cx.update_window(window, |_, window, app| {
+                alert(window, app, move |question, _, _| {
+                    let (yes, no) = (said.clone(), said.clone());
+                    question
+                        .title(name)
+                        .confirm()
+                        .detail(div().h(px(tall)))
+                        .on_ok(move |_, _, _| {
+                            yes.borrow_mut().push(name);
+                            true
+                        })
+                        .on_cancel(move |_, _, _| {
+                            no.borrow_mut().push("no");
+                            true
+                        })
+                });
+                window.render_frame(app);
+            })
+            .unwrap();
+            cx.run_until_parked();
+        }
+        cx.update_window(window, |_, window, app| {
+            window.render_frame(app);
+            window.press("escape", app);
+            window.render_frame(app);
+            // The upper one may still be fading.
+            let lower = (window.find_all("ok").into_iter())
+                .map(|ok| ok.bounds().center())
+                .max_by_key(|at| at.y)
+                .unwrap();
+            window.drag(lower, lower, app);
+        })
+        .unwrap();
+        assert_eq!(*said.borrow(), ["no", "under"]);
+    }
 }

@@ -1066,6 +1066,15 @@ pub fn dialog_shadow(cx: &App) -> Vec<gpui_kit::BoxShadow> {
     }]
 }
 
+/// The line around what lies over the page.
+pub fn dialog_line(cx: &App) -> Hsla {
+    if cx.theme().is_dark() {
+        gpui_kit::white().opacity(0.08)
+    } else {
+        cx.theme().foreground.opacity(0.1)
+    }
+}
+
 /// The composer's line in a theme that names none: faint on a dark page.
 fn outline_of(s: &Scheme) -> u32 {
     if !s.dark {

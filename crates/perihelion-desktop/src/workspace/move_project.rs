@@ -18,6 +18,38 @@ struct MoveForm {
     target: Option<Destination>,
 }
 
+impl MoveForm {
+    fn buttons(&self, cx: &mut Context<Self>) -> gpui_kit::Div {
+        h_flex()
+            .w_full()
+            .flex_wrap()
+            .justify_end()
+            .gap_2()
+            .child(
+                Button::new("move-cancel")
+                    .outline()
+                    .label("Cancel")
+                    .on_click(|_, window, cx| window.close_dialog(cx)),
+            )
+            .child(
+                Button::new("move-thread")
+                    .primary()
+                    .label("Move thread")
+                    .disabled(self.target.is_none())
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        let Some(target) = this.target.clone() else {
+                            return;
+                        };
+                        window.close_dialog(cx);
+                        let thread = this.thread.clone();
+                        let _ = this
+                            .owner
+                            .update(cx, |owner, cx| owner.move_chat(&thread, target, window, cx));
+                    })),
+            )
+    }
+}
+
 impl Render for MoveForm {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let muted = cx.theme().muted_foreground;
@@ -42,10 +74,6 @@ impl Render for MoveForm {
             .collect::<Vec<_>>();
         v_flex()
             .gap_3()
-            .child(text(
-                "The conversation stays with the thread. Files stay in their current folder."
-                    .into(),
-            ))
             .when(self.worktree, |form| {
                 form.child(text("Its worktree and branch stay on disk.".into()))
             })
@@ -63,31 +91,6 @@ impl Render for MoveForm {
                     .max_h(px(240.))
                     .overflow_y_scroll()
                     .children(choices),
-            )
-            .child(
-                crate::dialogs::form_footer(cx)
-                    .child(
-                        Button::new("move-cancel")
-                            .outline()
-                            .label("Cancel")
-                            .on_click(|_, window, cx| window.close_dialog(cx)),
-                    )
-                    .child(
-                        Button::new("move-thread")
-                            .primary()
-                            .label("Move thread")
-                            .disabled(self.target.is_none())
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                let Some(target) = this.target.clone() else {
-                                    return;
-                                };
-                                window.close_dialog(cx);
-                                let thread = this.thread.clone();
-                                let _ = this.owner.update(cx, |owner, cx| {
-                                    owner.move_chat(&thread, target, window, cx)
-                                });
-                            })),
-                    ),
             )
     }
 }
@@ -155,10 +158,14 @@ impl Workspace {
             choices,
         };
         let view = cx.new(|_| form);
-        crate::dialogs::form(window, cx, move |form, _, _| {
+        crate::dialogs::form(window, cx, move |form, _, cx| {
             form.title("Move thread to project")
+                .description(
+                    "The conversation stays with the thread. Files stay in their current folder.",
+                )
                 .width(px(448.))
                 .child(view.clone())
+                .footer(view.update(cx, |view, cx| view.buttons(cx)))
         });
     }
 

@@ -238,7 +238,7 @@ impl Workspace {
                         .overflow_hidden()
                         .rounded(cx.theme().radius_lg)
                         .border_1()
-                        .border_color(cx.theme().border)
+                        .border_color(theme::dialog_line(cx))
                         .bg(cx.theme().background)
                         .shadow(theme::dialog_shadow(cx))
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
@@ -1693,6 +1693,9 @@ impl Render for Workspace {
                     cx.propagate();
                 }
             }))
+            .on_action(
+                cx.listener(|this, _: &CiteSelection, window, cx| this.cite_selection(window, cx)),
+            )
             .on_action(cx.listener(|this, _: &OpenThreadFind, window, cx| {
                 this.open_thread_find(window, cx);
             }))
