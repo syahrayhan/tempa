@@ -325,9 +325,10 @@ impl Workspace {
     }
 
     /// Looks for chats that settled and for changed project icons, for as long
-    /// as the window is open.
+    /// as the window is open. Neither waits for the other: a repository's
+    /// picture can take seconds to draw.
     pub(super) fn start_settle_watch(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        cx.spawn_in(window, async move |this, cx| {
+        cx.spawn(async move |this, cx| {
             loop {
                 let Ok(engine) = this.update(cx, |this, _| this.engine.clone()) else {
                     break;
@@ -341,6 +342,12 @@ impl Workspace {
                         cx.notify();
                     });
                 }
+                cx.background_executor().timer(TICK).await;
+            }
+        })
+        .detach();
+        cx.spawn_in(window, async move |this, cx| {
+            loop {
                 cx.background_executor().timer(TICK).await;
                 let open = this.update_in(cx, |this, window, cx| this.settle_tick(window, cx));
                 if open.is_err() {

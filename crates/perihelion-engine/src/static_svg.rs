@@ -3,6 +3,13 @@ use resvg::{tiny_skia, usvg};
 
 const SVG_NODES: u32 = 4_000;
 const MAX_DEPTH: usize = 48;
+/// With a style sheet: finding what `* * *` means takes twice as long with
+/// every level.
+const MAX_STYLED_DEPTH: usize = 8;
+const MAX_CSS: usize = 8_192;
+/// Groups inside each other that are drawn on a canvas of their own, each of
+/// up to 25 times the picture.
+const MAX_LAYERS: usize = 4;
 const SVG_NS: &str = "http://www.w3.org/2000/svg";
 const SUBSET: &str = "SVG preview supports static vector paths, shapes, fill and stroke. Text, filters, masks, reused groups and embedded resources are not supported.";
 
@@ -13,7 +20,9 @@ const SUBSET: &str = "SVG preview supports static vector paths, shapes, fill and
 /// When it is no SVG or uses more than plain shapes: nothing else keeps what
 /// drawing it costs in bounds.
 pub fn svg_to_png(text: &str, max_edge: u16, grow: bool) -> Result<(Vec<u8>, (u32, u32)), String> {
-    let raster = rasterize(text, f32::from(max_edge), grow)?;
+    // The drawing library panics on some numbers, which would end the app.
+    let drawn = std::panic::catch_unwind(|| rasterize(text, f32::from(max_edge), grow));
+    let raster = drawn.map_err(|_| "Couldn't draw this SVG.")??;
     let png = raster
         .encode_png()
         .map_err(|_| "Couldn't encode the SVG preview.")?;
@@ -35,6 +44,20 @@ fn rasterize(text: &str, max_edge: f32, grow: bool) -> Result<tiny_skia::Pixmap,
     }
     if source.descendants().any(|node| node.is_pi()) {
         return Err("External SVG instructions are not previewed.".into());
+    }
+    let css: usize = root
+        .descendants()
+        .filter(|node| node.tag_name().name() == "style")
+        .flat_map(|sheet| sheet.children())
+        .map(|text| text.text().map_or(0, str::len))
+        .sum();
+    let deepest = if css == 0 {
+        MAX_DEPTH
+    } else {
+        MAX_STYLED_DEPTH
+    };
+    if css > MAX_CSS {
+        return Err("SVG structure exceeds the preview limits.".into());
     }
     for node in root.descendants().filter(roxmltree::Node::is_element) {
         // No dynamic/recursive features, files or nested SVG images in the
@@ -63,10 +86,7 @@ fn rasterize(text: &str, max_edge: f32, grow: bool) -> Result<tiny_skia::Pixmap,
         {
             return Err(SUBSET.into());
         }
-        if node.ancestors().take(MAX_DEPTH + 1).count() > MAX_DEPTH
-            || node.attributes().len() > 64
-            || (tag.name() == "style" && node.text().is_some_and(|text| text.len() > 8_192))
-        {
+        if node.ancestors().take(deepest + 1).count() > deepest || node.attributes().len() > 64 {
             return Err("SVG structure exceeds the preview limits.".into());
         }
         // Never load data, local or remote references. Local CSS references to
@@ -88,6 +108,9 @@ fn rasterize(text: &str, max_edge: f32, grow: bool) -> Result<tiny_skia::Pixmap,
     };
     let tree = usvg::Tree::from_xmltree(&source, &options)
         .map_err(|_| "Couldn't parse a static SVG drawing.")?;
+    if !draws_cheaply(tree.root(), 0) {
+        return Err(SUBSET.into());
+    }
     let size = tree.size();
     let fits = f64::from(max_edge) / f64::from(size.width().max(size.height()));
     let scale = if grow { fits } else { fits.min(1.) };
@@ -106,6 +129,18 @@ fn rasterize(text: &str, max_edge: f32, grow: bool) -> Result<tiny_skia::Pixmap,
     Ok(pixmap)
 }
 
+/// Whether nothing below `group` asks for a filter, which an attribute or a
+/// style can do too, or for many canvases at once.
+fn draws_cheaply(group: &usvg::Group, layers: usize) -> bool {
+    let layers = layers + usize::from(group.should_isolate());
+    layers <= MAX_LAYERS
+        && group.filters().is_empty()
+        && group.children().iter().all(|node| match node {
+            usvg::Node::Group(group) => draws_cheaply(group, layers),
+            _ => true,
+        })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -121,6 +156,49 @@ mod tests {
             (pixel.red(), pixel.green(), pixel.blue(), pixel.alpha()),
             (255, 0, 0, 255)
         );
+    }
+
+    #[test]
+    fn a_small_file_that_is_dear_to_draw_is_refused_at_once() {
+        let nested = |levels: usize, group: &str, inside: &str| {
+            format!("{}{inside}{}", group.repeat(levels), "</g>".repeat(levels))
+        };
+        let rect = "<rect width='1e6' height='1e6'/>";
+        let blurs = format!("<g filter='{}'>{rect}</g>", "blur(5) ".repeat(2_000));
+        let stars = format!("<style>{}q{{fill:red}}</style>", "* ".repeat(12));
+        let started = std::time::Instant::now();
+        for body in [
+            // A layer hundreds of times the picture.
+            nested(
+                1,
+                "<g transform='matrix(1 1 1 1.1 0 0)' filter='blur(1)'>",
+                rect,
+            ),
+            nested(1, "<g style='filter:blur(1)'>", rect),
+            format!("<style>g{{filter:blur(1)}}</style><g>{rect}</g>"),
+            blurs,
+            nested(MAX_LAYERS + 1, "<g opacity='.9'>", rect),
+            format!("{stars}{}", nested(44, "<g>", rect)),
+            format!("<style>{}</style>", "a{b:c}".repeat(2_000)),
+        ] {
+            let text = format!("<svg xmlns='{SVG_NS}' width='50' height='50'>{body}</svg>");
+            assert!(svg_to_png(&text, 64, true).is_err(), "{body:.80}");
+        }
+        assert!(started.elapsed().as_secs() < 10, "{:?}", started.elapsed());
+
+        // Numbers the drawing library panics on.
+        let odd = format!(
+            "<svg xmlns='{SVG_NS}' width='1e10' height='16' \
+             viewBox='0 16777217 1e-20 1e10'><circle r='1e38'/></svg>"
+        );
+        assert!(svg_to_png(&odd, 256, true).is_err());
+
+        // What drawing programs write stays.
+        let usual = format!(
+            "<svg xmlns='{SVG_NS}' viewBox='0 0 24 24'><style>/* Layer 1 */ .a, .b {{ fill: none; \
+             stroke: #000 }}</style><g><g opacity='.5'><path class='a' d='M0 0h9v9z'/></g></g></svg>"
+        );
+        assert_eq!(svg_to_png(&usual, 64, true).unwrap().1, (64, 64));
     }
 
     #[test]
