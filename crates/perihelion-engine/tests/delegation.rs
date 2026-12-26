@@ -1301,3 +1301,58 @@ fn a_request_put_back_is_not_refused_with_a_later_one_of_the_same_words() {
         .begin_turn(&child, &setup.fx.a, &request.text, false)
         .unwrap();
 }
+
+#[test]
+fn a_message_the_app_is_about_to_begin_hides_what_was_before_it() {
+    // The one before it could not start, or completed after it was queued.
+    for before in ["failed", "completed"] {
+        let setup = Setup::new();
+        let engine = &setup.fx.engine;
+        let (task, child) = setup.delegate("count");
+        let first = engine.pending_agent_requests().unwrap().remove(0);
+        engine.claim_agent_request(&first).unwrap();
+        engine
+            .request_turn(&child, "and more", None, Some(&setup.parent.id))
+            .unwrap();
+        if before == "failed" {
+            engine.agent_turn_failed(&child, "no agent");
+        } else {
+            engine
+                .begin_turn(&child, &setup.fx.a, &first.text, false)
+                .unwrap();
+            finish(&setup, &child);
+        }
+        let second = engine.pending_agent_requests().unwrap().remove(0);
+        engine.claim_agent_request(&second).unwrap();
+        assert!(setup.wakes().is_empty(), "{before}");
+        engine
+            .begin_turn(&child, &setup.fx.a, &second.text, false)
+            .unwrap();
+        assert!(setup.wakes().is_empty(), "{before}");
+        finish(&setup, &child);
+        let wakes = setup.wakes();
+        assert_eq!(wakes.len(), 1, "{before}");
+        assert!(wakes[0].text.contains("completed"), "{}", wakes[0].text);
+        assert!(wakes[0].text.contains(&task));
+    }
+}
+
+#[test]
+fn a_failed_start_shows_though_the_message_behind_it_is_taken_back() {
+    let setup = Setup::new();
+    let engine = &setup.fx.engine;
+    let (task, child) = setup.delegate("count");
+    setup.run_child(&child);
+    let ask = |text: &str| {
+        engine
+            .request_turn(&child, text, None, Some(&setup.parent.id))
+            .unwrap()
+    };
+    let first = ask("more");
+    engine.claim_agent_request(&first).unwrap();
+    let second = ask("and more");
+    engine.agent_turn_failed(&child, "no agent");
+    engine.cancel_agent_request(&second).unwrap();
+    let status = setup.tool("task_status", json!({"taskId": task})).unwrap();
+    assert_eq!(status["status"], "failed");
+}

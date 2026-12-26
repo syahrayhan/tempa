@@ -224,6 +224,7 @@ impl Engine {
             .store
             .get_setting(&cancelled_key(&request.thread_id))?;
         if cancelled.as_ref() == Some(&request.text) {
+            self.agent_turn_failed(&request.thread_id, "Stopped before this message started.");
             return Ok(());
         }
         // Queued again, so no longer in the app's hands.
@@ -241,12 +242,16 @@ impl Engine {
         if !store.delete_setting(&request.key)? {
             return Ok(());
         }
-        // One that still waits, or that the app is about to begin, answers later.
+        // One that still waits, or that the app is about to begin, answers later;
+        // one before it that could not start has said so.
         let another = self
             .pending_agent_requests()?
             .iter()
             .any(|other| other.thread_id == *chat);
-        if another || store.get_setting(&claimed_key(chat))?.is_some() {
+        if another
+            || store.get_setting(&claimed_key(chat))?.is_some()
+            || store.get_setting(&refused_key(chat))?.is_some()
+        {
             return Ok(());
         }
         match self.latest_asked_run(chat)? {
@@ -303,18 +308,27 @@ impl Engine {
                 "This chat was stopped, so Perihelion did not carry it on.".to_owned(),
             ));
         }
-        store.delete_setting(&claimed_key(chat))?;
         store.delete_setting(&format!("{CONTINUES_PREFIX}{chat}"))?;
         let Some(cancelled) = store.get_setting(&cancelled_key(chat))? else {
             return Ok(());
         };
         store.delete_setting(&cancelled_key(chat))?;
         if text == cancelled {
+            store.delete_setting(&claimed_key(chat))?;
             return Err(Error::Invalid(
                 "That task was cancelled, so Perihelion did not start it.".to_owned(),
             ));
         }
         Ok(())
+    }
+
+    /// The message the app took for `chat` has its turn. Called once that turn is
+    /// written, so `chat_progress` finds the one or the other.
+    pub(crate) fn claim_begun(&self, chat: &ThreadId) -> perihelion_store::Result<()> {
+        self.inner
+            .store
+            .delete_setting(&claimed_key(chat))
+            .map(drop)
     }
 
     /// Notes whether the app itself will send `chat` a message that carries
@@ -528,6 +542,12 @@ impl Engine {
             .pending_agent_requests()?
             .iter()
             .any(|request| request.thread_id == *thread_id)
+            // Taken by the app, turn not begun yet.
+            || self
+                .inner
+                .store
+                .get_setting(&claimed_key(thread_id))?
+                .is_some()
         {
             return Ok(ChatProgress::Queued);
         }
@@ -542,7 +562,7 @@ impl Engine {
             if let Some(reason) = self.inner.store.get_setting(&refused_key(thread_id))? {
                 return Ok(ChatProgress::Refused(reason));
             }
-            // Taken by the app, turn not begun yet; or nothing ever ran.
+            // Between two windows' hands; or nothing ever ran.
             return Ok(if asked_at > 0 {
                 ChatProgress::Queued
             } else {

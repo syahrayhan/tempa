@@ -435,6 +435,7 @@ impl Engine {
             let asked = context.asked.as_deref().unwrap_or(user_text);
             self.admit_turn(thread_id, asked, context.carries_on)?;
             store.insert_run(&run)?;
+            self.claim_begun(thread_id)?;
         }
         thread = store.modify_thread(thread_id, |thread| {
             thread.status = ThreadStatus::Running;

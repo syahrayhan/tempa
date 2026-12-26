@@ -160,6 +160,8 @@ impl Workspace {
                             (refused, told) => this.notice = refused.or(told),
                         }
                         if !started {
+                            let why = "Perihelion could not send this message.";
+                            this.engine.agent_turn_failed(&thread_id, why);
                             this.not_sent(&thread_id, unsent, task, window, cx);
                         }
                         match after {
@@ -174,6 +176,8 @@ impl Workspace {
                     }
                     Err(error) => {
                         let task = task_of(&message);
+                        this.engine
+                            .agent_turn_failed(&thread_id, &error.to_string());
                         if stop.load(Ordering::Relaxed) {
                             this.notice = Some("Stopped. No worktree was made.".into());
                         } else {
