@@ -279,7 +279,8 @@ impl SettingsView {
 fn rows_per_project(group: Group) -> bool {
     matches!(
         group,
-        Group::Threads
+        Group::Actions
+            | Group::Threads
             | Group::UsageLimits
             | Group::Settle
             | Group::Titles

@@ -30,6 +30,7 @@ mod panel_animations;
 mod portable;
 mod portable_interface;
 mod processes;
+mod project_actions;
 mod provider_instance;
 mod provider_models;
 mod provider_updates;
@@ -582,6 +583,7 @@ pub struct SettingsView {
     auth_terminal_target: Option<providers::AuthTarget>,
     /// The ACP Registry: what was read, what is being added, sign-ins.
     registry: registry::RegistryState,
+    project_actions: project_actions::ProjectActionsPage,
     registry_search: Entity<InputState>,
     _registry_search_changed: Subscription,
     // Appearance
@@ -906,6 +908,7 @@ impl SettingsView {
             confirm_remove: None,
             auth_terminal_target: None,
             registry: registry::RegistryState::default(),
+            project_actions: project_actions::ProjectActionsPage::default(),
             registry_search,
             _registry_search_changed: registry_search_changed,
             appearance,
@@ -1621,6 +1624,7 @@ impl Render for SettingsView {
         }
         self.sync_snooze_editor(window, cx);
         self.sync_scope(window, cx);
+        self.sync_actions(cx);
         self.scope.marks = self.row_marks(cx);
         let look = self.look(cx);
         // A picked project's page shows the values its chats get.

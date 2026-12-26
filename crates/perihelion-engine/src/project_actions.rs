@@ -1,12 +1,22 @@
 //! Project actions, T3 Code's `scripts`: named commands a project runs from a
 //! chat, on a new worktree, or when a chat settles.
 
+use std::path::Path;
+
+use perihelion_core::ProjectId;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::engine::Engine;
+use crate::error::Result;
+use crate::worktree_setup::ProjectConfig;
+
 /// The most actions one list holds, as in T3 Code.
 pub const MAX_ACTIONS: usize = 50;
-
+/// The longest id, which is what a shortcut can name.
+pub const MAX_ACTION_ID: usize = 24;
+/// The `script.<id>.run` commands Perihelion has for `perihelion.json`.
+const TAKEN_IDS: [&str; 3] = ["check", "run", "setup"];
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum ActionIcon {
@@ -105,6 +115,126 @@ impl ProjectAction {
     }
 }
 
+/// The id of a `script.<id>.run` command; `None` for any other command.
+pub fn action_of_command(command: &str) -> Option<&str> {
+    let id = command.strip_prefix("script.")?.strip_suffix(".run")?;
+    let wanted = |c: char| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-';
+    let id_like =
+        (1..=MAX_ACTION_ID).contains(&id.len()) && !id.starts_with('-') && id.chars().all(wanted);
+    (id_like && !TAKEN_IDS.contains(&id)).then_some(id)
+}
+
+/// An id for an action called `name` that none of `taken` has, as T3 Code makes it.
+pub(crate) fn next_action_id(name: &str, taken: &[String]) -> String {
+    let words: Vec<_> = name
+        .to_ascii_lowercase()
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .filter(|word| !word.is_empty())
+        .map(str::to_owned)
+        .collect();
+    let mut base = words.join("-");
+    base.truncate(MAX_ACTION_ID);
+    let base = base.trim_end_matches('-');
+    let base = if base.is_empty() { "script" } else { base };
+    let free =
+        |id: &str| !TAKEN_IDS.contains(&id) && !taken.iter().any(|other| other.as_str() == id);
+    if free(base) {
+        return base.to_owned();
+    }
+    (2..)
+        .map(|n| {
+            let suffix = format!("-{n}");
+            let keep = base.len().min(MAX_ACTION_ID - suffix.len());
+            format!("{}{suffix}", &base[..keep])
+        })
+        .find(|id| free(id))
+        .unwrap_or_else(|| base.to_owned())
+}
+
+/// Puts `action` into `list`, in the place of the one with its id. Only one
+/// action runs on a new worktree and only one on settle: it takes those from
+/// the others, as T3 Code does.
+///
+/// # Errors
+/// When a name or command is missing, or the list is full.
+pub fn put_action(
+    list: &mut Vec<ProjectAction>,
+    action: ProjectAction,
+) -> std::result::Result<(), &'static str> {
+    let action = action.checked()?;
+    let at = list.iter().position(|other| other.id == action.id);
+    if at.is_none() && list.len() >= MAX_ACTIONS {
+        return Err("A project has at most 50 actions.");
+    }
+    for other in list.iter_mut() {
+        other.run_on_worktree_create &= !action.run_on_worktree_create;
+        other.run_on_settle &= !action.run_on_settle;
+    }
+    match at {
+        Some(at) => list[at] = action,
+        None => list.push(action),
+    }
+    Ok(())
+}
+
+/// Those of the file's actions that `list` has neither by command nor by name.
+pub fn importable(file: Vec<ProjectAction>, list: &[ProjectAction]) -> Vec<ProjectAction> {
+    let has = |action: &ProjectAction| {
+        list.iter()
+            .any(|own| own.command == action.command || own.name.eq_ignore_ascii_case(&action.name))
+    };
+    file.into_iter().filter(|action| !has(action)).collect()
+}
+
+impl Engine {
+    /// The actions of `project`: its own list, else the one of all projects.
+    ///
+    /// # Errors
+    /// When the settings cannot be read.
+    pub fn project_actions(&self, project: &ProjectId) -> Result<Vec<ProjectAction>> {
+        Ok(match self.project_defaults(project)?.actions {
+            Some(own) => own,
+            None => self.settings()?.project_actions,
+        })
+    }
+
+    /// An id for a new action called `name`. A shortcut names an action by
+    /// its id alone, so no list has it yet.
+    ///
+    /// # Errors
+    /// When the settings cannot be read.
+    pub fn new_action_id(&self, name: &str) -> Result<String> {
+        Ok(next_action_id(name, &self.action_ids()?))
+    }
+
+    /// The ids of every list, this computer's projects included.
+    ///
+    /// # Errors
+    /// When the settings cannot be read.
+    pub fn action_ids(&self) -> Result<Vec<String>> {
+        let mut all = self.settings()?.project_actions;
+        for project in self.projects()? {
+            all.extend(
+                self.project_defaults(&project.id)?
+                    .actions
+                    .unwrap_or_default(),
+            );
+        }
+        Ok(all.into_iter().map(|action| action.id).collect())
+    }
+
+    /// The actions the `perihelion.json` of `project` lists, and the entries
+    /// left out. None of them runs before the user imports it.
+    ///
+    /// # Errors
+    /// When the file cannot be read.
+    pub fn file_actions(&self, project: &ProjectId) -> Result<(Vec<ProjectAction>, Vec<String>)> {
+        let root = self.project_of(project)?.root_path;
+        let scripts = ProjectConfig::load(Path::new(&root))?.scripts;
+        Ok((scripts.actions, scripts.problems))
+    }
+}
+
 /// The actions of a list in the repository's file, and why each entry left out
 /// was.
 pub(crate) fn read_actions(list: Vec<Value>) -> (Vec<ProjectAction>, Vec<String>) {
@@ -179,6 +309,87 @@ mod tests {
         assert!(problems[0].starts_with("\"Bad icon\" is left out:"));
         assert_eq!(problems[1], "Action 3 is left out: Name is required.");
         assert!(problems[2].starts_with("Action 4 is left out:"));
+    }
+
+    #[test]
+    fn ids_are_short_unique_and_never_those_of_the_files_scripts() {
+        let taken = |ids: &[&str]| ids.iter().map(|id| (*id).to_owned()).collect::<Vec<_>>();
+        assert_eq!(next_action_id("  Dev Server! ", &[]), "dev-server");
+        assert_eq!(next_action_id("Dev", &taken(&["dev", "dev-2"])), "dev-3");
+        assert_eq!(next_action_id("Run", &[]), "run-2");
+        assert_eq!(next_action_id("\u{1f680}", &[]), "script");
+        let long = next_action_id(&"a".repeat(40), &taken(&[&"a".repeat(24)]));
+        assert_eq!(long, format!("{}-2", "a".repeat(22)));
+        assert_eq!(action_of_command("script.dev-2.run"), Some("dev-2"));
+        for other in [
+            "script.run.run",
+            "script..run",
+            "script.-a.run",
+            "view.terminal",
+        ] {
+            assert_eq!(action_of_command(other), None, "{other}");
+        }
+    }
+
+    #[test]
+    fn saving_an_action_takes_its_roles_from_the_others() {
+        let action = |id: &str, setup, settle| ProjectAction {
+            id: id.into(),
+            name: id.into(),
+            command: "true".into(),
+            run_on_worktree_create: setup,
+            run_on_settle: settle,
+            ..Default::default()
+        };
+        let mut list = vec![action("a", true, true), action("b", false, false)];
+        put_action(&mut list, action("c", true, false)).unwrap();
+        assert!(!list[0].run_on_worktree_create && list[0].run_on_settle);
+        assert_eq!(list.len(), 3);
+        put_action(&mut list, action("b", false, true)).unwrap();
+        assert!(!list[0].run_on_settle && list[1].run_on_settle);
+        assert_eq!(list.len(), 3);
+        assert_eq!(
+            put_action(&mut list, ProjectAction::default()),
+            Err("Name is required.")
+        );
+        let file = vec![action("", false, false), action("new", false, false)];
+        let mut by_command = file.clone();
+        by_command[1].command = "other".into();
+        assert_eq!(importable(by_command, &list).len(), 1);
+        assert!(importable(file, &list).is_empty());
+    }
+
+    #[test]
+    fn a_project_has_its_own_list_or_the_one_of_all_projects() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("code");
+        std::fs::create_dir(&root).unwrap();
+        let engine = Engine::in_memory(&dir.path().join("data")).unwrap();
+        let id = engine.add_project(&root).unwrap().id;
+        let shared = ProjectAction {
+            id: engine.new_action_id("Test").unwrap(),
+            name: "Test".into(),
+            command: "true".into(),
+            ..Default::default()
+        };
+        engine
+            .update_settings(|s| s.project_actions = vec![shared.clone()])
+            .unwrap();
+        assert_eq!(
+            engine.project_actions(&id).unwrap(),
+            std::slice::from_ref(&shared)
+        );
+        let mut own = engine.project_defaults(&id).unwrap();
+        own.actions = Some(Vec::new());
+        engine.save_project_defaults(&id, &own).unwrap();
+        assert!(engine.project_actions(&id).unwrap().is_empty());
+        assert_eq!(engine.new_action_id("Test").unwrap(), "test-2");
+        // The file's list is read but runs nothing by itself.
+        let file =
+            r#"{"scripts":[{"name":"Setup","command":"touch x","runOnWorktreeCreate":true}]}"#;
+        std::fs::write(root.join("perihelion.json"), file).unwrap();
+        assert_eq!(engine.file_actions(&id).unwrap().0.len(), 1);
+        assert!(engine.project_actions(&id).unwrap().is_empty());
     }
 
     #[test]

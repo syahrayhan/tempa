@@ -29,6 +29,7 @@ impl Workspace {
     /// Reads the open thread's scripts and their environment off the UI
     /// thread. A broken `perihelion.json` is reported once per thread opening.
     pub(super) fn load_scripts(&mut self, cx: &mut Context<Self>) {
+        self.load_actions();
         let Some(open) = &self.open else { return };
         let engine = self.engine.clone();
         let thread = open.thread.clone();
@@ -409,8 +410,11 @@ impl Workspace {
     /// Index of the tab named `label` in the current directory's terminals.
     fn script_tab(&self, label: &str, cx: &App) -> Option<usize> {
         let tabs = self.terminals.get(&self.terminal_dir())?;
-        tabs.iter()
-            .position(|view| view.read(cx).label().is_some_and(|tab| tab == label))
+        // An action named "Run" or "Setup" is not the script of that name.
+        tabs.iter().position(|view| {
+            !self.actions.is_run(view.entity_id())
+                && view.read(cx).label().is_some_and(|tab| tab == label)
+        })
     }
 
     /// Opens a new tab running `script`, replacing a finished tab of the
@@ -476,7 +480,7 @@ fn listed_scripts(scripts: &WorktreeScripts) -> Vec<String> {
 /// The lines of a command as they show: nothing hides in it. Blank lines and
 /// long runs of blanks are counted, and whatever is not printable ASCII, which
 /// could look like other text or reorder it, is written as an escape.
-fn rows(command: &str) -> Vec<String> {
+pub(crate) fn rows(command: &str) -> Vec<String> {
     const WIDEST: usize = 16;
     let mut rows = Vec::new();
     let mut blank = 0;

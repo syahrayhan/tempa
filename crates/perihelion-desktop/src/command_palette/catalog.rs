@@ -260,6 +260,17 @@ fn actions(engine: &Engine, context: &PaletteContext, current: Option<&Project>)
             "schedule",
         ],
     );
+    if chat && let Some(project) = &context.project {
+        for action in engine.project_actions(project).unwrap_or_default() {
+            add(
+                &format!("Run {}", action.name),
+                crate::script_keys::icon(action.icon),
+                emit(PaletteEvent::RunAction(action.id)),
+                None,
+                &["action", "script"],
+            );
+        }
+    }
     if chat {
         add(
             "Find in current chat",

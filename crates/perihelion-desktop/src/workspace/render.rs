@@ -1,5 +1,6 @@
 //! Rendering of the workspace and its parts.
 
+mod action_rows;
 mod child_threads;
 mod composer;
 mod composer_controls;

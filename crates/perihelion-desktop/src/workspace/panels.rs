@@ -596,6 +596,7 @@ impl Workspace {
     pub(super) fn close_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         // What stays unsaved is kept with the view, so nothing is asked here.
         self.commit_settings(window, cx);
+        self.load_actions();
         self.composer_scopes = composer_scopes(&self.engine, &self.agents);
         self.panel = self.page();
         self.focus_content(window, cx);
@@ -1136,6 +1137,7 @@ impl Workspace {
             PaletteEvent::NewScratchChat => self.new_scratch_chat(window, cx),
             PaletteEvent::TriageIssue => self.triage_issue(window, cx),
             PaletteEvent::OpenWorkflows => self.open_runs(window, cx),
+            PaletteEvent::RunAction(id) => self.run_action(id, window, cx),
             PaletteEvent::MoveTo(thread, target) => {
                 self.open_move_thread(thread, Some(target.clone()), window, cx)
             }

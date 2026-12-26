@@ -29,6 +29,7 @@ pub mod pr_view;
 pub mod preview_view;
 mod review_comment;
 pub mod review_view;
+mod script_keys;
 pub mod settings_view;
 pub mod snapshot;
 pub mod terminal_view;

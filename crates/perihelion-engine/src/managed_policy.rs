@@ -54,7 +54,7 @@ const USER_SET_KEY: &str = "managed_policy_user_set";
 /// What a project may answer for itself, with the settings that answer stands
 /// in for: a lock on one of them takes the project's away. Every field of
 /// [`ProjectDefaults`] is named here, which a test holds to.
-const PROJECT_OVERRIDES: [(&str, &[&str]); 14] = [
+const PROJECT_OVERRIDES: [(&str, &[&str]); 15] = [
     ("chat", &["default_provider_id", "default_model_id"]),
     ("shell", &["terminal_shell"]),
     ("runtime_mode", &["runtime_mode"]),
@@ -71,6 +71,8 @@ const PROJECT_OVERRIDES: [(&str, &[&str]); 14] = [
     // MCP servers can't be managed; `limits` can stop the gateway.
     ("mcp_enabled", &[]),
     ("disabled_skills", &["disabled_skills"]),
+    // Commands the user wrote, as their MCP servers are: not managed.
+    ("actions", &[]),
 ];
 /// The rules of a project's own cleanup.
 const CLEANUP_RULES: [&str; 6] = [
@@ -817,6 +819,7 @@ mod tests {
             "disabled_providers": ["codex"],
             "mcp_enabled": { "x": true },
             "disabled_skills": { "x": false },
+            "actions": [],
         }))
         .unwrap();
         let settings = serde_json::to_value(AppSettings::default()).unwrap();

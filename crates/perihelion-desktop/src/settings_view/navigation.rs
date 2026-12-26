@@ -30,6 +30,7 @@ pub(super) enum Group {
     ScreenReader,
     Diffs,
     PullRequests,
+    Actions,
     Keybindings,
     SnapShots,
     Providers,
@@ -226,6 +227,11 @@ impl Group {
                 SettingsTab::Diffs,
                 "Pull requests",
                 "browser PR MR merge request",
+            ),
+            Self::Actions => (
+                SettingsTab::Projects,
+                "Actions",
+                "project scripts commands run test lint build setup worktree settle preview shortcut import perihelion.json",
             ),
             Self::Keybindings => (
                 SettingsTab::Keybindings,
@@ -595,6 +601,7 @@ impl Group {
                 "Open pull requests in Perihelion",
             ],
             Self::PullRequests => &["Open new pull requests in the browser"],
+            Self::Actions => &["Add action"],
             Self::OwnTools => &[
                 "Share chat history with agents",
                 "Let agents start and message chats",
@@ -816,6 +823,7 @@ impl Group {
         Self::ScreenReader,
         Self::Diffs,
         Self::PullRequests,
+        Self::Actions,
         Self::Keybindings,
         Self::SnapShots,
         Self::Providers,

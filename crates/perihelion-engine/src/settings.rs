@@ -1030,6 +1030,8 @@ pub struct AppSettings {
     pub hidden_skills: Vec<String>,
     /// Skills switched off for Claude, Codex and OpenCode, by their exact name.
     pub disabled_skills: Vec<String>,
+    /// The actions of every project that has no list of its own.
+    pub project_actions: Vec<crate::ProjectAction>,
     pub mcp_servers: Vec<McpServerConfig>,
     /// MCP servers whose sign-in notice the user closed.
     pub dismissed_mcp_sign_ins: Vec<String>,
@@ -1216,6 +1218,7 @@ impl Default for AppSettings {
             claude_auto_compact_window: None,
             hidden_skills: Vec::new(),
             disabled_skills: Vec::new(),
+            project_actions: Vec::new(),
             mcp_servers: Vec::new(),
             dismissed_mcp_sign_ins: Vec::new(),
             share_chats_with_agents: false,
