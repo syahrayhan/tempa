@@ -36,7 +36,11 @@ impl Engine {
     }
 
     /// The task with a run that is turn `turn` of `thread_id`.
-    fn task_with_turn(&self, thread_id: &ThreadId, turn: u32) -> Result<Option<ScheduledTask>> {
+    pub(crate) fn task_with_turn(
+        &self,
+        thread_id: &ThreadId,
+        turn: u32,
+    ) -> Result<Option<ScheduledTask>> {
         Ok(self.tasks_of_thread(thread_id)?.into_iter().find(|task| {
             task.runs
                 .iter()

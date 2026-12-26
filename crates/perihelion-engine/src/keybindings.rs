@@ -86,6 +86,122 @@ impl When {
     }
 }
 
+/// The name a new condition starts with, as T3 Code's builder picks it.
+const NEW_NAME: &str = "terminalFocus";
+
+/// What Settings' condition builder does to one part of a condition.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum WhenEdit {
+    Name(String),
+    /// Turns "not" on or off.
+    Negate,
+    /// Changes a group between "and" and "or".
+    Operator,
+    AddCondition,
+    AddGroup,
+    Remove,
+}
+
+impl When {
+    pub fn new_condition() -> When {
+        When::Is(NEW_NAME.to_owned())
+    }
+
+    /// The group T3 Code's builder adds: a name and its opposite.
+    fn new_group(or: bool) -> When {
+        let not = Box::new(When::Not(Box::new(Self::new_condition())));
+        let first = Box::new(Self::new_condition());
+        if or {
+            When::Or(first, not)
+        } else {
+            When::And(first, not)
+        }
+    }
+
+    /// The parts of a group: all of one "and" or "or" chain, or what a "not" holds.
+    pub fn parts(&self) -> Vec<&When> {
+        fn chain<'a>(when: &'a When, or: bool, found: &mut Vec<&'a When>) {
+            match when {
+                When::And(a, b) if !or => {
+                    chain(a, or, found);
+                    chain(b, or, found);
+                }
+                When::Or(a, b) if or => {
+                    chain(a, or, found);
+                    chain(b, or, found);
+                }
+                other => found.push(other),
+            }
+        }
+        let mut found = Vec::new();
+        match self {
+            When::Is(_) => {}
+            When::Not(inner) => found.push(&**inner),
+            When::And(..) => chain(self, false, &mut found),
+            When::Or(..) => chain(self, true, &mut found),
+        }
+        found
+    }
+
+    fn joined(mut parts: Vec<When>, or: bool) -> Option<When> {
+        let mut all = (!parts.is_empty()).then(|| parts.remove(0))?;
+        for part in parts {
+            all = if or {
+                When::Or(Box::new(all), Box::new(part))
+            } else {
+                When::And(Box::new(all), Box::new(part))
+            };
+        }
+        Some(all)
+    }
+
+    /// The condition after `edit` to the part at `path`, a list of places in
+    /// [`Self::parts`]. `None` when nothing is left of it.
+    pub fn edit(&self, path: &[usize], edit: &WhenEdit) -> Option<When> {
+        if let Some((&at, rest)) = path.split_first() {
+            let mut parts: Vec<When> = self.parts().into_iter().cloned().collect();
+            let Some(part) = parts.get(at) else {
+                return Some(self.clone());
+            };
+            match part.edit(rest, edit) {
+                Some(next) => parts[at] = next,
+                None => drop(parts.remove(at)),
+            }
+            return match self {
+                When::Not(_) => parts.pop().map(|inner| When::Not(Box::new(inner))),
+                _ => Self::joined(parts, matches!(self, When::Or(..))),
+            };
+        }
+        let or = matches!(self, When::Or(..));
+        let added = |new: When| {
+            let parts = match self {
+                When::And(..) | When::Or(..) => self.parts().into_iter().cloned().collect(),
+                _ => vec![self.clone()],
+            };
+            Self::joined([parts, vec![new]].concat(), or)
+        };
+        match edit {
+            WhenEdit::Remove => None,
+            WhenEdit::Name(name) => Some(match self {
+                When::Not(inner) if matches!(**inner, When::Is(_)) => {
+                    When::Not(Box::new(When::Is(name.clone())))
+                }
+                _ => When::Is(name.clone()),
+            }),
+            WhenEdit::Negate => Some(match self {
+                When::Not(inner) => (**inner).clone(),
+                other => When::Not(Box::new(other.clone())),
+            }),
+            WhenEdit::Operator => {
+                let parts = self.parts().into_iter().cloned().collect();
+                Self::joined(parts, !or)
+            }
+            WhenEdit::AddCondition => added(Self::new_condition()),
+            WhenEdit::AddGroup => added(Self::new_group(!or)),
+        }
+    }
+}
+
 type Tokens<'a> = std::iter::Peekable<std::vec::IntoIter<&'a str>>;
 
 fn any_of(tokens: &mut Tokens, depth: usize) -> Option<When> {
@@ -500,5 +616,42 @@ mod tests {
         assert_eq!((read.rules.len(), read.problems.len()), (1, 0), "{read:?}");
         let empty = parse_keybindings(Ok(Some("\u{feff}".into())));
         assert_eq!(empty, KeybindingsFile::default());
+    }
+
+    #[test]
+    fn the_builder_edits_groups_as_t3_does() {
+        let when = |text: &str| When::parse(text).unwrap();
+        let edit = |text: &str, path: &[usize], how: WhenEdit| {
+            when(text).edit(path, &how).map(|when| when.to_string())
+        };
+        let kept = |text: &str| Some(text.to_owned());
+        // A chain is one group, however it was bracketed.
+        assert_eq!(when("a && (b && c)").parts().len(), 3);
+        assert_eq!(edit("a && !b", &[1], WhenEdit::Negate), kept("a && b"));
+        assert_eq!(
+            edit("a && !b", &[1], WhenEdit::Name("c".into())),
+            kept("a && !c")
+        );
+        assert_eq!(edit("a && b", &[], WhenEdit::Operator), kept("a || b"));
+        assert_eq!(edit("a && b && c", &[1], WhenEdit::Remove), kept("a && c"));
+        assert_eq!(edit("a && b", &[0], WhenEdit::Remove), kept("b"));
+        assert_eq!(edit("a", &[], WhenEdit::Remove), None);
+        assert_eq!(
+            edit("a || b", &[], WhenEdit::AddCondition),
+            kept("a || b || terminalFocus")
+        );
+        assert_eq!(
+            edit("a", &[], WhenEdit::AddCondition),
+            kept("a && terminalFocus")
+        );
+        assert_eq!(
+            edit("a && b", &[], WhenEdit::AddGroup),
+            kept("a && b && (terminalFocus || !terminalFocus)")
+        );
+        assert_eq!(
+            edit("!(a || b)", &[0, 1], WhenEdit::Name("c".into())),
+            kept("!(a || c)")
+        );
+        assert_eq!(edit("!(a || b)", &[], WhenEdit::Negate), kept("a || b"));
     }
 }

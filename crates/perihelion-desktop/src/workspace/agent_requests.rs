@@ -138,7 +138,7 @@ impl Workspace {
         let named = request
             .agent
             .as_deref()
-            .and_then(|name| self.agent_named(name))
+            .and_then(|name| self.agent_named(&thread.project_id, name))
             .map(|agent| Some((agent.provider_scope(), String::new())));
         let Some((choice, model)) = self.agent_for(&thread.project_id, named.unwrap_or(hint))
         else {
@@ -241,10 +241,11 @@ impl Workspace {
 
     /// The usable agent an asking agent named, by provider or label: "claude"
     /// finds Claude Code.
-    fn agent_named(&self, name: &str) -> Option<&AgentChoice> {
+    pub(super) fn agent_named(&self, project: &ProjectId, name: &str) -> Option<AgentChoice> {
         let name = name.trim().to_lowercase();
         let usable = |agent: &&AgentChoice| agent.available && !agent.needs_account;
-        let mut agents = self.agents.iter().filter(usable);
+        let agents = self.agents_for(project);
+        let mut agents = agents.iter().filter(usable);
         agents
             .clone()
             .find(|agent| agent.provider.eq_ignore_ascii_case(&name))
@@ -254,6 +255,7 @@ impl Workspace {
                         || agent.label.to_lowercase().contains(&name)
                 })
             })
+            .cloned()
     }
 }
 

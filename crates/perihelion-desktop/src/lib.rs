@@ -3,6 +3,7 @@
 use gpui_kit::gpui::{App, SystemNotification};
 
 mod attachment_preview;
+pub mod broadcast;
 pub mod browser_view;
 mod change_tree;
 mod code_colors;

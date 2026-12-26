@@ -463,7 +463,7 @@ impl Workspace {
 }
 
 #[cfg(all(test, unix))]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use gpui_kit::test::TestWindowExt as _;
     use gpui_kit::{AnyWindowHandle, TestAppContext};
@@ -479,12 +479,25 @@ mod tests {
         Vec<ThreadId>,
         [tempfile::TempDir; 3],
     ) {
+        window_with_shell(cx, "exec cat")
+    }
+
+    /// The same with `script` as the shell.
+    pub(in super::super) fn window_with_shell(
+        cx: &mut TestAppContext,
+        script: &str,
+    ) -> (
+        Entity<Workspace>,
+        AnyWindowHandle,
+        Vec<ThreadId>,
+        [tempfile::TempDir; 3],
+    ) {
         cx.executor().allow_parking();
         let (owner, window, ids, [data, folder]) =
             super::super::shortcuts::tests::window_with_chats(cx, &["One"]);
         let bin = tempfile::tempdir().unwrap();
         let shell = bin.path().join("cat-shell");
-        std::fs::write(&shell, "#!/bin/sh\nexec cat\n").unwrap();
+        std::fs::write(&shell, format!("#!/bin/sh\n{script}\n")).unwrap();
         std::fs::set_permissions(&shell, std::fs::Permissions::from_mode(0o755)).unwrap();
         cx.update_window(window, |_, window, app| {
             owner.update(app, |view, cx| {

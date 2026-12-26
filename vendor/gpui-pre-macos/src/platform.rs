@@ -221,7 +221,9 @@ impl MacPlatform {
         let dispatcher = Arc::new(AppleDispatcher::new());
 
         #[cfg(feature = "font-kit")]
-        let text_system = Arc::new(gpui_apple::AppleTextSystem::new());
+        let text_system = Arc::new(crate::cover::Covering::new(Arc::new(
+            gpui_apple::AppleTextSystem::new(),
+        )));
 
         #[cfg(not(feature = "font-kit"))]
         let text_system = {

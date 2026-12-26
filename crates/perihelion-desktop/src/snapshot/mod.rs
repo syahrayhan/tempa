@@ -298,6 +298,13 @@ pub(crate) fn discard(path: &Path) {
 /// Writes `bytes` as `name` in a folder of its own that only this user can read.
 pub(crate) fn store_private(name: &str, bytes: &[u8]) -> std::io::Result<PathBuf> {
     use std::io::Write as _;
+    let (path, mut file) = private_file(name)?;
+    file.write_all(bytes)?;
+    Ok(path)
+}
+
+/// A new empty file called `name`, in a folder only the user can read.
+pub(crate) fn private_file(name: &str) -> std::io::Result<(PathBuf, std::fs::File)> {
     let dir = crate::attachment_preview::pasted_root().join(ItemId::generate().to_string());
     let mut builder = std::fs::DirBuilder::new();
     builder.recursive(true);
@@ -311,8 +318,8 @@ pub(crate) fn store_private(name: &str, bytes: &[u8]) -> std::io::Result<PathBuf
     }
     builder.create(&dir)?;
     let path = dir.join(name);
-    options.open(&path)?.write_all(bytes)?;
-    Ok(path)
+    let file = options.open(&path)?;
+    Ok((path, file))
 }
 
 fn store(png: &[u8]) -> std::io::Result<PathBuf> {

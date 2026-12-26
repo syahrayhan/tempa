@@ -187,7 +187,7 @@ impl Workspace {
     }
 
     /// Whether the user is reading `thread_id`, alone or in the split.
-    fn on_screen(&self, thread_id: &ThreadId) -> bool {
+    pub(super) fn on_screen(&self, thread_id: &ThreadId) -> bool {
         self.open
             .as_ref()
             .is_some_and(|open| open.thread.id == *thread_id)
@@ -310,11 +310,11 @@ impl Workspace {
         let usable = |agent: &&AgentChoice| {
             agent.available && !agent.needs_account && !off.contains(&agent.provider)
         };
+        let agents = self.agents_for(project);
         if let Some((provider, model)) = hint {
             // An account-scoped hint is binding; never send its work to the
             // current composer selection if that account is missing.
-            let agent = self
-                .agents
+            let agent = agents
                 .iter()
                 .filter(usable)
                 .find(|agent| agent.provider_scope() == provider)?;
@@ -324,8 +324,10 @@ impl Workspace {
         if !self.active_project_default_is_available() {
             return None;
         }
-        self.agents
-            .get(self.agent_ix)
+        let picked = self.agents.get(self.agent_ix)?.provider_scope();
+        agents
+            .iter()
+            .find(|agent| agent.provider_scope() == picked)
             .filter(usable)
             .map(|agent| (agent.clone(), None))
     }

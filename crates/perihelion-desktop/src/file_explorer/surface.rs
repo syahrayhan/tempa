@@ -616,6 +616,18 @@ impl FileExplorerView {
         if self.chrome.dialog {
             return bar.into_any_element();
         }
+        // The same as the tree's "Add to chat", for the file on screen.
+        let mentioned = path.clone();
+        bar = bar.child(
+            icon_button(
+                "file-add-to-chat",
+                IconName::MessageSquarePlus,
+                "Add to chat",
+            )
+            .on_click(cx.listener(move |_, _, _, cx| {
+                cx.emit(FileExplorerEvent::MentionFile(mentioned.clone()))
+            })),
+        );
         let shown = self.chrome.prefs.explorer_open;
         let label = if shown {
             "Hide file explorer"

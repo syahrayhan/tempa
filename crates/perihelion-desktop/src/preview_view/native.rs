@@ -247,6 +247,27 @@ mod mac {
 #[cfg(target_os = "macos")]
 pub(super) use mac::WavPlayer;
 
+/// How long the video at `path` is, or why the player can't play it.
+pub(crate) fn video_seconds(path: &Path) -> Result<Option<u64>, String> {
+    match load(path, PreviewKind::Video)? {
+        Content::Media { duration } => Ok(duration),
+        _ => Err("Not a media file".into()),
+    }
+}
+
+/// The player sheet over `window`.
+pub(crate) fn play_video(path: &Path, window: &Window) -> Result<(), String> {
+    #[cfg(target_os = "macos")]
+    {
+        mac::play(path, window)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = (path, window);
+        Err("In-app media preview requires macOS on this build.".into())
+    }
+}
+
 pub(super) fn load(path: &Path, kind: PreviewKind) -> Result<Content, String> {
     #[cfg(target_os = "macos")]
     {
