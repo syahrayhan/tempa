@@ -281,7 +281,7 @@ impl SettingsView {
         });
         ui.task = Some(cx.spawn(async move |this, cx| {
             let read = read.await;
-            let (stored, count) = async_channel::bounded(1);
+            let (stored, written) = async_channel::bounded(1);
             let mut skipped = 0;
             let started = this.update(cx, |this, cx| {
                 let read = match read {
@@ -303,8 +303,8 @@ impl SettingsView {
                     return false;
                 };
                 let set = objc2::MainThreadMarker::new().is_some_and(|mtm| {
-                    data_store::set_cookies(&id, &read.cookies, mtm, move |count| {
-                        let _ = stored.try_send(count);
+                    data_store::set_cookies(&id, &read.cookies, mtm, move |written| {
+                        let _ = stored.try_send(written);
                     })
                 });
                 if !set {
@@ -316,9 +316,12 @@ impl SettingsView {
             if !matches!(started, Ok(true)) {
                 return;
             }
-            if let Ok(count) = count.recv().await {
+            if let Ok(written) = written.recv().await {
                 let _ = this.update(cx, |this, cx| {
-                    this.profile_note(format!("Imported {count} cookies, skipped {skipped}."), cx);
+                    this.profile_note(
+                        imported_note(written.stored, written.sent, skipped + written.refused),
+                        cx,
+                    );
                 });
             }
         }));
@@ -435,13 +438,28 @@ impl SettingsView {
                     .await;
                 cx.update(|_| {
                     if let Some(mtm) = objc2::MainThreadMarker::new() {
-                        crate::browser_view::data_store::forget(&id, mtm);
+                        crate::browser_view::data_store::forget(&id, mtm, |error| {
+                            if let Some(error) = error {
+                                log::debug!("A profile's store stayed on disk: {error}");
+                            }
+                        });
                     }
                 });
             })
             .detach();
         });
     }
+}
+
+/// Fewer in the store than were sent to it is said.
+#[cfg(target_os = "macos")]
+fn imported_note(stored: usize, sent: usize, skipped: usize) -> String {
+    let of = if stored < sent {
+        format!(" of {sent}")
+    } else {
+        String::new()
+    };
+    format!("Imported {stored}{of} cookies, skipped {skipped}.")
 }
 
 #[cfg(test)]
@@ -451,6 +469,16 @@ mod tests {
     use gpui_kit::test::TestWindowExt as _;
     use gpui_kit::{TestAppContext, base::Root, px, size};
     use perihelion_engine::Engine;
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn an_import_that_lost_cookies_says_so() {
+        assert_eq!(imported_note(3, 3, 1), "Imported 3 cookies, skipped 1.");
+        assert_eq!(
+            imported_note(2, 3, 0),
+            "Imported 2 of 3 cookies, skipped 0."
+        );
+    }
 
     #[gpui_kit::test]
     fn a_blank_profile_is_added_renamed_and_made_the_default(cx: &mut TestAppContext) {

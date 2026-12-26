@@ -1,15 +1,20 @@
 //! A browser profile's cookies and storage, in WebKit's own store for it. Depends on
 //! nothing else in this crate.
 
+use std::cell::Cell;
+use std::collections::HashSet;
+use std::ptr::NonNull;
+use std::rc::Rc;
+
 use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
 use objc2::{MainThreadMarker, msg_send};
 use objc2_foundation::{
-    NSDate, NSDictionary, NSError, NSHTTPCookie, NSHTTPCookieDomain, NSHTTPCookieExpires,
+    NSArray, NSDate, NSDictionary, NSError, NSHTTPCookie, NSHTTPCookieDomain, NSHTTPCookieExpires,
     NSHTTPCookieName, NSHTTPCookiePath, NSHTTPCookieSecure, NSHTTPCookieValue,
     NSOperatingSystemVersion, NSProcessInfo, NSString, NSUUID, ns_string,
 };
-use objc2_web_kit::WKWebsiteDataStore;
+use objc2_web_kit::{WKHTTPCookieStore, WKWebsiteDataStore};
 use perihelion_engine::{DEFAULT_PROFILE, ImportedCookie, profile_store_id};
 use wry::WebViewBuilderExtDarwin as _;
 
@@ -61,7 +66,12 @@ pub(crate) fn clear(profile: &str, mtm: MainThreadMarker, done: impl Fn() + 'sta
     let Some(store) = kept_store(profile, mtm) else {
         return done();
     };
-    let done = block2::RcBlock::new(done);
+    // WebKit drops what is asked of a store nobody holds, so the block holds it.
+    let held = store.clone();
+    let done = block2::RcBlock::new(move || {
+        let _held = &held;
+        done();
+    });
     // SAFETY: on the main thread; WebKit copies the block and calls it once.
     unsafe {
         store.removeDataOfTypes_modifiedSince_completionHandler(
@@ -72,17 +82,21 @@ pub(crate) fn clear(profile: &str, mtm: MainThreadMarker, done: impl Fn() + 'sta
     }
 }
 
-/// Removes a removed profile's empty store. WebKit refuses while a page still uses it, so
-/// call this after its pages are gone; the data is already deleted by [`clear`].
-pub(crate) fn forget(profile: &str, mtm: MainThreadMarker) {
+/// Removes a removed profile's empty store and calls `done` with why it could not. WebKit
+/// refuses while a page still uses it, so call this after its pages are gone; the data is
+/// already deleted by [`clear`].
+pub(crate) fn forget(
+    profile: &str,
+    mtm: MainThreadMarker,
+    done: impl Fn(Option<String>) + 'static,
+) {
     let Some(id) = profile_store_id(profile).filter(|_| separate_stores()) else {
-        return;
+        return done(None);
     };
-    let done = block2::RcBlock::new(|error: *mut NSError| {
+    let done = block2::RcBlock::new(move |error: *mut NSError| {
         // SAFETY: WebKit passes nil or a valid error.
-        if let Some(error) = unsafe { error.as_ref() } {
-            log::debug!("removing a browser profile's store: {error}");
-        }
+        let error = unsafe { error.as_ref() };
+        done(error.map(|error| error.localizedDescription().to_string()));
     });
     // SAFETY: on the main thread; WebKit copies the block.
     unsafe {
@@ -130,35 +144,102 @@ fn system_cookie(cookie: &ImportedCookie) -> Option<Retained<NSHTTPCookie>> {
     unsafe { msg_send![objc2::class!(NSHTTPCookie), cookieWithProperties: &*properties] }
 }
 
-/// Puts `cookies` in `profile`'s store and calls `done` with how many the system took, once all
-/// are stored. False, without calling it, when the profile keeps nothing.
-pub(crate) fn set_cookies(
+/// What tells one cookie from another: its name, domain and path.
+pub(crate) type CookieKey = (String, String, String);
+
+fn key(cookie: &NSHTTPCookie) -> CookieKey {
+    (
+        cookie.name().to_string(),
+        cookie.domain().to_string(),
+        cookie.path().to_string(),
+    )
+}
+
+fn read_jar(jar: &WKHTTPCookieStore, done: impl Fn(HashSet<CookieKey>) + 'static) {
+    let done = block2::RcBlock::new(move |cookies: NonNull<NSArray<NSHTTPCookie>>| {
+        // SAFETY: WebKit passes a valid array.
+        let cookies = unsafe { cookies.as_ref() };
+        done(cookies.iter().map(|cookie| key(&cookie)).collect());
+    });
+    // SAFETY: called on the main thread only; WebKit copies the block.
+    unsafe { jar.getAllCookies(&done) };
+}
+
+/// The cookies `profile`'s store holds. False, without calling `done`, when it keeps nothing.
+#[allow(dead_code, reason = "read by the store's own test")]
+pub(crate) fn read_cookies(
     profile: &str,
-    cookies: &[ImportedCookie],
     mtm: MainThreadMarker,
-    done: impl FnOnce(usize) + 'static,
+    done: impl Fn(HashSet<CookieKey>) + 'static,
 ) -> bool {
     let Some(store) = kept_store(profile, mtm) else {
         return false;
     };
     // SAFETY: on the main thread.
     let jar = unsafe { store.httpCookieStore() };
-    let cookies: Vec<_> = cookies.iter().filter_map(system_cookie).collect();
-    let count = cookies.len();
-    if count == 0 {
-        done(0);
-        return true;
+    read_jar(&jar, move |keys| {
+        let _held = &store;
+        done(keys);
+    });
+    true
+}
+
+/// How an import into a store went.
+pub(crate) struct Written {
+    /// Cookies the store was found to hold afterwards.
+    pub(crate) stored: usize,
+    /// Cookies the system would hold, and so was asked to store.
+    pub(crate) sent: usize,
+    /// Cookies the system would not make.
+    pub(crate) refused: usize,
+}
+
+/// Puts `cookies` in `profile`'s store, reads them back and calls `done`. False, without calling
+/// it, when the profile keeps nothing.
+pub(crate) fn set_cookies(
+    profile: &str,
+    cookies: &[ImportedCookie],
+    mtm: MainThreadMarker,
+    done: impl FnOnce(Written) + 'static,
+) -> bool {
+    let Some(store) = kept_store(profile, mtm) else {
+        return false;
+    };
+    // SAFETY: on the main thread.
+    let jar = unsafe { store.httpCookieStore() };
+    let made: Vec<_> = cookies.iter().filter_map(system_cookie).collect();
+    let refused = cookies.len() - made.len();
+    let keys: HashSet<CookieKey> = made.iter().map(|cookie| key(cookie)).collect();
+    let written = move |held: HashSet<CookieKey>| Written {
+        stored: keys.intersection(&held).count(),
+        sent: keys.len(),
+        refused,
+    };
+    let done = Rc::new(Cell::new(Some((written, done))));
+    let left = Rc::new(Cell::new(made.len()));
+    let check: Rc<dyn Fn()> = Rc::new({
+        let (jar, done) = (jar.clone(), done.clone());
+        move || {
+            let done = done.clone();
+            // WebKit forgets the cookies of a store released before they are stored.
+            let held = store.clone();
+            read_jar(&jar, move |keys| {
+                let _held = &held;
+                if let Some((written, done)) = done.take() {
+                    done(written(keys));
+                }
+            });
+        }
+    });
+    if made.is_empty() {
+        check();
     }
-    let left = std::rc::Rc::new(std::cell::Cell::new(count));
-    let done = std::rc::Rc::new(std::cell::Cell::new(Some(done)));
-    for cookie in cookies {
-        let (left, done) = (left.clone(), done.clone());
+    for cookie in made {
+        let (left, check) = (left.clone(), check.clone());
         let stored = block2::RcBlock::new(move || {
             left.set(left.get() - 1);
-            if left.get() == 0
-                && let Some(done) = done.take()
-            {
-                done(count);
+            if left.get() == 0 {
+                check();
             }
         });
         // SAFETY: on the main thread; WebKit copies the block and calls it there.
