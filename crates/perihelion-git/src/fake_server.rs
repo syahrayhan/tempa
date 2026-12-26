@@ -24,6 +24,7 @@ pub(crate) fn in_child(test: &str, programs: &[(&str, &str)]) -> Option<std::pat
         .args(["--exact", test, "--nocapture"])
         .env(CHILD, tmp.path())
         .env("HOME", tmp.path())
+        .env("GIT_CONFIG_NOSYSTEM", "1")
         .env_remove("XDG_DATA_HOME")
         .env("PATH", format!("{}:/usr/bin:/bin", tmp.path().display()))
         .status()

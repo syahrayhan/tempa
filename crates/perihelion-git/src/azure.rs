@@ -112,7 +112,7 @@ pub(crate) fn address(domain: &str, path: &str) -> Option<(String, String)> {
 }
 
 /// `%20` and the like as the letters they stand for.
-fn decode(part: &str) -> String {
+pub(crate) fn decode(part: &str) -> String {
     let bytes = part.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
     let mut at = 0;

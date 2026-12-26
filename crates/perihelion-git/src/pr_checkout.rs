@@ -66,8 +66,22 @@ fn safe(path: &str) -> bool {
         })
 }
 
-/// The address of `fork`, written as `remote`'s own address is.
-fn fork_url(dir: &Path, remote: &str, repo: &RepoId, fork: &str) -> Result<String> {
+/// The sign-in an `http` remote's address holds, which `git` gets through its environment.
+struct Login {
+    /// `scheme://host`, the only address it is given for.
+    scope: String,
+    user: String,
+    password: String,
+}
+
+/// The address of `fork`, written as `remote`'s own address is, without its password, and
+/// what that address held to sign in with.
+fn fork_url(
+    dir: &Path,
+    remote: &str,
+    repo: &RepoId,
+    fork: &str,
+) -> Result<(String, Option<Login>)> {
     let url = Git::new(dir, ["remote", "get-url"])
         .arg(remote)
         .run()?
@@ -75,12 +89,51 @@ fn fork_url(dir: &Path, remote: &str, repo: &RepoId, fork: &str) -> Result<Strin
     let url = url.trim().trim_end_matches('/');
     let url = url.strip_suffix(".git").unwrap_or(url);
     let tail = url.len().checked_sub(repo.path.len());
-    match tail.and_then(|at| url.split_at_checked(at)) {
+    let url = match tail.and_then(|at| url.split_at_checked(at)) {
         Some((before, path)) if path.eq_ignore_ascii_case(&repo.path) => {
-            Ok(format!("{before}{fork}.git"))
+            format!("{before}{fork}.git")
         }
-        _ => Ok(format!("https://{}/{fork}.git", repo.domain)),
+        _ => format!("https://{}/{fork}.git", repo.domain),
+    };
+    let login = url.split_once("://").and_then(|(scheme, rest)| {
+        let (login, host) = rest.split('/').next()?.rsplit_once('@')?;
+        let (user, password) = login.split_once(':').unwrap_or((login, ""));
+        scheme
+            .to_ascii_lowercase()
+            .starts_with("http")
+            .then(|| Login {
+                scope: format!("{scheme}://{host}"),
+                user: crate::azure::decode(user),
+                password: crate::azure::decode(password),
+            })
+    });
+    Ok((crate::clone::without_credentials(&url), login))
+}
+
+/// Fetches `head` from `url`, signing in with `login`.
+fn fetch_from(dir: &Path, url: &str, head: &str, login: Option<Login>) -> Result<()> {
+    let mut git = Git::new(dir, ["fetch", "--no-tags", "--"])
+        .arg(url)
+        .arg(head)
+        .timeout(NETWORK_TIMEOUT);
+    if let Some(login) = login {
+        // With a password in hand, the user's own helpers are neither asked nor told it.
+        if !login.password.is_empty() {
+            git = git.config("credential.helper=");
+        }
+        git = git
+            .config(&format!(
+                "credential.{}.helper=!f() {{ test \"$1\" = get && printf 'username=%s\\npassword=%s\\n' \
+                 \"$PERIHELION_GIT_USER\" \"$PERIHELION_GIT_PASSWORD\"; }}; f",
+                login.scope
+            ))
+            .env("PERIHELION_GIT_USER", login.user)
+            .env("PERIHELION_GIT_PASSWORD", login.password)
+            // A hook would see the environment.
+            .config("core.hooksPath=/dev/null");
     }
+    git.run()?;
+    Ok(())
 }
 
 /// Checks out pull request `number` of `repo` with git alone, for a host without a program
@@ -110,18 +163,18 @@ pub(crate) fn checkout_head(
     } else {
         (format!("pulls/{number}"), String::new())
     };
-    let (remote_of_head, head) = match own {
-        true => (remote.clone(), head),
-        false => match forge.fork_head(repo, number)? {
-            (None, head) => (remote.clone(), head),
-            (Some(fork), head) => (fork_url(dir, &remote, repo, &fork)?, head),
-        },
+    let (fork, head) = if own {
+        (None, head)
+    } else {
+        forge.fork_head(repo, number)?
     };
-    Git::new(dir, ["fetch", "--no-tags", "--"])
-        .arg(&remote_of_head)
-        .arg(&head)
-        .timeout(NETWORK_TIMEOUT)
-        .run()?;
+    match fork {
+        None => fetch_from(dir, &remote, &head, None)?,
+        Some(fork) => {
+            let (url, login) = fork_url(dir, &remote, repo, &fork)?;
+            fetch_from(dir, &url, &head, login)?;
+        }
+    }
     let there = Git::new(dir, ["rev-parse", "--verify", "--quiet"])
         .arg(format!("refs/heads/{local}"))
         .allow_exit(1)
@@ -320,5 +373,111 @@ mod tests {
             refused.to_string().contains("another repository"),
             "{refused}"
         );
+    }
+
+    /// Serves the files of `root` to who signs in as `x-token-auth:SEKRET`, as a "dumb" git
+    /// server does.
+    fn serve_files(root: PathBuf) -> std::net::SocketAddr {
+        use std::io::{BufRead as _, BufReader, Write as _};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let at = listener.local_addr().unwrap();
+        std::thread::spawn(move || {
+            for mut stream in listener.incoming().flatten() {
+                let mut lines = BufReader::new(stream.try_clone().unwrap()).lines();
+                let request = lines.next().unwrap().unwrap();
+                let path = request.split([' ', '?']).nth(1).unwrap().to_owned();
+                let signed = lines
+                    .map_while(|line| line.ok().filter(|line| !line.is_empty()))
+                    .any(|line| line.ends_with("Basic eC10b2tlbi1hdXRoOlNFS1JFVA=="));
+                let (status, body) = match std::fs::read(root.join(&path[1..])) {
+                    _ if !signed => ("401 Unauthorized", Vec::new()),
+                    Ok(body) => ("200 OK", body),
+                    Err(_) => ("404 Not Found", Vec::new()),
+                };
+                let _ = write!(
+                    stream,
+                    "HTTP/1.1 {status}\r\nWWW-Authenticate: Basic realm=\"x\"\r\n\
+                     Content-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                );
+                let _ = stream.write_all(&body);
+            }
+        });
+        at
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_private_fork_is_fetched_without_the_token_in_an_argument_or_an_error() {
+        let Some(home) = crate::fake_server::in_child(
+            "pr_checkout::tests::\
+             a_private_fork_is_fetched_without_the_token_in_an_argument_or_an_error",
+            &[],
+        ) else {
+            return;
+        };
+        let git = |dir: &Path, args: &[&str]| Git::new(dir, args.iter().copied()).run().unwrap();
+        // The user's own helper, which must neither answer nor be told the token.
+        let told = home.join("told");
+        std::fs::write(
+            home.join(".gitconfig"),
+            format!(
+                "[credential]\n\thelper = \"!f() {{ cat >> '{}'; }}; f\"\n",
+                told.display()
+            ),
+        )
+        .unwrap();
+        let fork = home.join("served/fork/r.git");
+        let work = home.join("work");
+        std::fs::create_dir_all(&fork).unwrap();
+        std::fs::create_dir_all(&work).unwrap();
+        git(&fork, &["init", "-q", "--bare", "-b", "feat"]);
+        git(&work, &["init", "-q", "-b", "feat"]);
+        git(
+            &work,
+            &[
+                "-c",
+                "user.name=a",
+                "-c",
+                "user.email=a@example.invalid",
+                "commit",
+                "-q",
+                "--allow-empty",
+                "-m",
+                "one",
+            ],
+        );
+        git(&work, &["push", "-q", fork.to_str().unwrap(), "feat"]);
+        git(&fork, &["update-server-info"]);
+        let at = serve_files(home.join("served"));
+        git(
+            &work,
+            &[
+                "remote",
+                "add",
+                "origin",
+                &format!("http://x-token-auth:SEKRET@{at}/o/r.git"),
+            ],
+        );
+        let repo = RepoId {
+            host: PrHost::Bitbucket,
+            domain: at.to_string(),
+            path: "o/r".to_owned(),
+        };
+        let (url, login) = fork_url(&work, "origin", &repo, "fork/r").unwrap();
+        assert_eq!(url, format!("http://{at}/fork/r.git"));
+        fetch_from(&work, &url, "refs/heads/feat", login).unwrap();
+        assert_eq!(
+            git(&work, &["rev-parse", "FETCH_HEAD"]).text(),
+            git(&work, &["rev-parse", "feat"]).text()
+        );
+        assert!(!std::fs::read_to_string(&told).is_ok_and(|told| told.contains("SEKRET")));
+        // An error of `git` shows no login, whether in its arguments or its words.
+        let url = format!("http://x-token-auth:SEKRET@{at}/fork/none.git");
+        let said = fetch_from(&work, &url, "refs/heads/feat", None)
+            .unwrap_err()
+            .to_string();
+        assert!(said.contains("fork/none.git"), "{said}");
+        assert!(!said.contains("SEKRET"), "{said}");
     }
 }
