@@ -553,7 +553,10 @@ impl Devices {
         }
         lock(&self.agents.claims).clear();
         let _ = std::fs::remove_dir_all(self.agent_dir());
-        let daemon = lock(&self.agents.daemon).take();
+        // One an earlier run left behind is known by its file only.
+        let daemon = lock(&self.agents.daemon)
+            .take()
+            .or_else(|| self.daemon_file().map(|(daemon, _)| daemon));
         let Some(pid) = daemon.and_then(|daemon| daemon.pid) else {
             return;
         };

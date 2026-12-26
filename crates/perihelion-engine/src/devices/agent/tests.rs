@@ -1,6 +1,7 @@
 //! A fake hub, a fake daemon, a fake npm and a fake node: nothing is
 //! downloaded and no device is touched.
 
+use std::path::Path;
 use std::sync::{Arc, Mutex};
 
 use super::*;
@@ -86,6 +87,24 @@ esac"#
             .inspect(|r| assert!(r.ends_with("|auth"), "{r}"))
             .count()
     }
+}
+
+/// A program that runs until it is ended, as a daemon does.
+fn idle(script_at: &Path, cwd: &Path) -> std::process::Child {
+    script(script_at, "while :; do sleep 0.1; done");
+    std::fs::create_dir_all(cwd).unwrap();
+    Command::new(script_at).current_dir(cwd).spawn().unwrap()
+}
+
+fn ends(child: &mut std::process::Child) -> bool {
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while child.try_wait().unwrap().is_none() {
+        if std::time::Instant::now() > deadline {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    true
 }
 
 fn read(outcome: &DeviceOutcome) -> Value {
@@ -382,4 +401,34 @@ fn a_session_is_given_devices_only_while_the_switch_is_on() {
     let mut launch = crate::McpLaunch::default();
     engine.offer_device_tools(&mut launch, &chat);
     assert!(launch.servers.is_empty() && launch.bridge.is_none());
+}
+
+#[test]
+fn a_daemon_left_by_an_earlier_run_is_ended() {
+    let fixture = Fixture::new();
+    let root = fixture.dir.path().join("data/devices");
+    let state = root.join("agent-device");
+    let elsewhere = fixture.dir.path().join("elsewhere");
+    let mut own = idle(&fixture.dir.path().join("own/daemon.sh"), &elsewhere);
+    let mut left = idle(
+        &root.join("tools/agent-device/0.22.0/daemon.sh"),
+        &elsewhere,
+    );
+    std::fs::create_dir_all(&state).unwrap();
+    let registered = |pid: u32| {
+        let file = json!({"httpPort": 1, "token": "t", "pid": pid});
+        std::fs::write(state.join("daemon.json"), file.to_string()).unwrap();
+    };
+
+    // A number that is someone else's by now.
+    registered(own.id());
+    fixture.engine.devices().end_agents();
+    assert!(own.try_wait().unwrap().is_none());
+
+    registered(left.id());
+    fixture.engine.devices().end_agents();
+    assert!(ends(&mut left), "the daemon of the run before still runs");
+    assert!(!state.join("daemon.json").exists());
+    own.kill().unwrap();
+    own.wait().unwrap();
 }
