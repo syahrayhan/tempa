@@ -19,6 +19,10 @@ const ADB_DEADLINE: Duration = Duration::from_secs(10);
 /// The first `simctl spawn` after a boot is slow.
 const SIMCTL_DEADLINE: Duration = Duration::from_secs(20);
 const HUB_DEADLINE: Duration = Duration::from_secs(5);
+/// The hub tries `uiautomator` up to three times, 8 s each.
+const ANDROID_FRAMES_DEADLINE: Duration = Duration::from_secs(30);
+/// Before a dropped event stream is opened again.
+const STREAM_PAUSE: Duration = Duration::from_secs(2);
 /// The hinge moves before the emulator answers.
 const FOLD_DEADLINE: Duration = Duration::from_secs(12);
 const MAX_FRAMES: usize = 500;
@@ -854,40 +858,65 @@ impl Devices {
         }
     }
 
-    /// The settings and the app in front, as far as they can be read.
+    /// The settings, and on Android the app in front, as far as they can be read.
     pub fn detail(&self, device: &Device, cancel: &AtomicBool) -> DeviceDetail {
         let run = self.run_for(cancel);
         match device.platform {
+            // The simulator's app comes from [`Devices::watch_foreground`].
             Platform::Ios => DeviceDetail {
                 settings: run.ios_settings(&device.id),
-                foreground: self.foreground(device),
+                foreground: None,
             },
             Platform::Android => run.android_detail(&device.id),
         }
     }
 
-    /// The simulator app in front, which the hub follows. Android's comes with
-    /// [`Devices::detail`].
-    pub fn foreground(&self, device: &Device) -> Option<String> {
-        let hub = self.access()?;
-        let udid = segment(&device.id).ok()?;
+    /// Follows the simulator app in front on one stream, as T3 Code's
+    /// `EventSource` does, opened again after a pause when the hub drops it.
+    /// Blocks until `stop` is set or devices are turned off.
+    pub fn watch_foreground(
+        &self,
+        device: &Device,
+        stop: &AtomicBool,
+        mut on_app: impl FnMut(Option<String>),
+    ) {
+        let Ok(udid) = segment(&device.id) else {
+            return;
+        };
         let path = format!("/vendor/serve-sim/appstate?device={udid}");
-        let data = http::first_event(hub.port, &path, &hub.token, Duration::from_secs(3))?;
-        let app: Value = serde_json::from_str(&data).ok()?;
-        app["bundleId"]
-            .as_str()
-            .filter(|id| !id.is_empty())
-            .map(str::to_owned)
+        let run = self.run_for(stop);
+        while !run.cancelled() {
+            if let Some(hub) = self.access() {
+                let stopped = || run.cancelled();
+                http::events(hub.port, &path, &hub.token, &stopped, |data| {
+                    let Ok(app) = serde_json::from_str::<Value>(data) else {
+                        return;
+                    };
+                    match app.get("bundleId") {
+                        Some(Value::String(id)) => on_app((!id.is_empty()).then(|| id.clone())),
+                        Some(Value::Null) => on_app(None),
+                        _ => {}
+                    }
+                });
+            }
+            let again = Instant::now() + STREAM_PAUSE;
+            while !run.cancelled() && Instant::now() < again {
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        }
     }
 
     /// The accessibility elements on screen.
     pub fn frames(&self, device: &Device) -> Result<Vec<ScreenFrame>, String> {
         let id = segment(&device.id)?;
-        let path = match device.platform {
-            Platform::Ios => format!("/vendor/serve-sim/helper/{id}/ax"),
-            Platform::Android => format!("/vendor/serve-emu/api/accessibility?device={id}"),
+        let (path, deadline) = match device.platform {
+            Platform::Ios => (format!("/vendor/serve-sim/helper/{id}/ax"), HUB_DEADLINE),
+            Platform::Android => (
+                format!("/vendor/serve-emu/api/accessibility?device={id}"),
+                ANDROID_FRAMES_DEADLINE,
+            ),
         };
-        let body = self.call("GET", &path, None, HUB_DEADLINE)?;
+        let body = self.call("GET", &path, None, deadline)?;
         let tree: Value = serde_json::from_slice(&body)
             .map_err(|e| format!("Could not read the device accessibility tree: {e}"))?;
         Ok(match device.platform {

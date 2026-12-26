@@ -4,6 +4,7 @@ use std::net::{Ipv4Addr, TcpListener};
 use std::path::Path;
 use std::rc::Rc;
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use gpui_kit::base::Root;
@@ -13,8 +14,37 @@ use perihelion_engine::DeviceEnv;
 
 use super::*;
 
+/// What the hub's `appstate` streams say, and how many are open.
+#[derive(Default)]
+struct Apps {
+    front: Mutex<String>,
+    streams: AtomicUsize,
+}
+
+/// Tells `stream` the app in front, at once and each time it changes, until the
+/// other end is gone.
+fn follow(mut stream: std::net::TcpStream, apps: Arc<Apps>) {
+    apps.streams.fetch_add(1, Ordering::SeqCst);
+    let _ = write!(stream, "HTTP/1.1 200 OK\r\n\r\n");
+    let mut told = String::new();
+    loop {
+        let front = apps.front.lock().unwrap().clone();
+        let line = if front == told {
+            ":\n".to_owned()
+        } else {
+            told = front;
+            format!("data: {{\"bundleId\":\"{told}\"}}\n\n")
+        };
+        if stream.write_all(line.as_bytes()).is_err() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    apps.streams.fetch_sub(1, Ordering::SeqCst);
+}
+
 /// A hub with one stopped simulator, which boots and powers off.
-fn fake_hub() -> (u16, Arc<Mutex<Vec<String>>>) {
+fn fake_hub(apps: Arc<Apps>) -> (u16, Arc<Mutex<Vec<String>>>) {
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
     let port = listener.local_addr().unwrap().port();
     let seen = Arc::new(Mutex::new(Vec::new()));
@@ -34,6 +64,12 @@ fn fake_hub() -> (u16, Arc<Mutex<Vec<String>>>) {
             }
             let mut sent = vec![0; length];
             let _ = reader.read_exact(&mut sent);
+            if first.starts_with("GET /vendor/serve-sim/appstate") {
+                requests.lock().unwrap().push(first.trim().to_owned());
+                let apps = apps.clone();
+                std::thread::spawn(move || follow(stream, apps));
+                continue;
+            }
             if first.starts_with("POST /api/devices/boot") {
                 booted = true;
             }
@@ -50,6 +86,8 @@ fn fake_hub() -> (u16, Arc<Mutex<Vec<String>>>) {
             let body = if first.contains("api/fold?device=broken") && first.starts_with("POST") {
                 status = "500 Broken";
                 r#"{"error":"no hinge sensor"}"#.into()
+            } else if first.contains("event-log?device=AAA") {
+                r#"{"events":[{"timestamp":"2026-12-26T10:11:12Z","msg":"tap"}]}"#.into()
             } else if first.contains("api/fold") {
                 let posture = if closed { "closed" } else { "opened" };
                 format!(r#"{{"ok":true,"fold":{{"supported":true,"posture":"{posture}"}}}}"#)
@@ -97,6 +135,7 @@ struct Harness {
     frame: WindowHandle<Root>,
     events: Rc<RefCell<Vec<DeviceEvent>>>,
     seen: Arc<Mutex<Vec<String>>>,
+    apps: Arc<Apps>,
 }
 
 fn harness(cx: &mut TestAppContext, set_up: bool) -> Harness {
@@ -120,7 +159,8 @@ fn build(
         engine.save_settings(&settings).unwrap();
     }
     let devices = Arc::new(Devices::with_env(data.path(), env));
-    let (port, seen) = fake_hub();
+    let apps: Arc<Apps> = Arc::default();
+    let (port, seen) = fake_hub(apps.clone());
     devices.attach(port, "secret");
     cx.update(gpui_kit::init);
     let events = Rc::new(RefCell::new(Vec::new()));
@@ -145,7 +185,20 @@ fn build(
         frame,
         events,
         seen,
+        apps,
     }
+}
+
+/// A harness whose `xcrun` is [`SIMULATOR`].
+fn simulator(cx: &mut TestAppContext) -> Harness {
+    let data = tempfile::tempdir().unwrap();
+    let env = fake_xcrun(data.path());
+    std::fs::write(data.path().join("bin/xcrun"), SIMULATOR).unwrap();
+    let engine = Engine::in_memory(data.path()).unwrap();
+    let h = build(cx, data, engine, env, true);
+    // Tall enough to show the whole drawer.
+    cx.simulate_window_resize(h.frame.into(), size(px(900.), px(2000.)));
+    h
 }
 
 impl Harness {
@@ -162,6 +215,24 @@ impl Harness {
     fn render(&self, cx: &mut TestAppContext) {
         cx.update_window(self.frame.into(), |_, w, app| w.render_frame(app))
             .unwrap();
+    }
+
+    /// Waits for what another thread brings.
+    fn until(
+        &self,
+        cx: &mut TestAppContext,
+        what: &str,
+        done: impl Fn(&mut TestAppContext) -> bool,
+    ) {
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        loop {
+            cx.run_until_parked();
+            if done(cx) {
+                return;
+            }
+            assert!(std::time::Instant::now() < deadline, "never: {what}");
+            std::thread::sleep(Duration::from_millis(20));
+        }
     }
 }
 
@@ -359,17 +430,14 @@ case "$*" in
 "simctl ui AAA content_size "*) echo "$5" > "$here/size" ;;
 "simctl ui AAA increase_contrast") echo disabled ;;
 "simctl ui AAA increase_contrast enabled") echo "not on this runtime" >&2; exit 1 ;;
+"simctl privacy AAA grant camera "*) echo "refused for $6" >&2; exit 1 ;;
 esac
 "#;
 
 #[gpui_kit::test]
 fn the_tools_drawer_shows_what_the_device_has(cx: &mut TestAppContext) {
-    let data = tempfile::tempdir().unwrap();
-    let env = fake_xcrun(data.path());
-    let bin = data.path().join("bin");
-    std::fs::write(bin.join("xcrun"), SIMULATOR).unwrap();
-    let engine = Engine::in_memory(data.path()).unwrap();
-    let h = build(cx, data, engine, env, true);
+    let h = simulator(cx);
+    let bin = h._data.path().join("bin");
     h.view.update(cx, |view, cx| view.refresh(cx));
     cx.run_until_parked();
     h.click(cx, ("device-open", 0usize));
@@ -431,7 +499,7 @@ fn the_tools_drawer_shows_what_the_device_has(cx: &mut TestAppContext) {
     drop(view);
     cx.update(|_| {});
     cx.run_until_parked();
-    assert!(cancel.load(std::sync::atomic::Ordering::SeqCst));
+    assert!(cancel.load(Ordering::SeqCst));
     assert!(!std::fs::exists(bin.join("calls")).unwrap(), "{}", calls());
 }
 
@@ -464,13 +532,165 @@ fn a_foldable_emulator_folds_unfolds_and_says_why_not(cx: &mut TestAppContext) {
     assert_eq!(closed(cx), Some(true));
     h.click(cx, "device-unfold");
     assert_eq!(closed(cx), Some(false));
+    // The command fails after the hinge moved: the posture is read again.
     show(cx, "broken");
-    h.click(cx, "device-fold");
     assert_eq!(closed(cx), Some(false));
+    h.click(cx, "device-fold");
+    assert_eq!(closed(cx), Some(true));
     assert_eq!(
         h.view.read_with(cx, |view, _| view.status.clone()),
         Some(("no hinge sensor".into(), true))
     );
     h.view.update(cx, |view, _| view.forget_device());
     assert!(h.view.read_with(cx, |view, _| view.hinge.fold.is_none()));
+}
+
+#[gpui_kit::test]
+fn the_app_in_front_comes_over_one_stream_and_is_the_one_acted_on(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let h = simulator(cx);
+    let calls = h._data.path().join("bin/calls");
+    let front = |app: &str| *h.apps.front.lock().unwrap() = app.into();
+    let streams = |count| {
+        let apps = h.apps.clone();
+        move |_: &mut TestAppContext| apps.streams.load(Ordering::SeqCst) == count
+    };
+    let opened = || {
+        let seen = h.seen.lock().unwrap();
+        seen.iter()
+            .filter(|line| line.contains("/appstate"))
+            .count()
+    };
+    // The drawer's app, and the one the App ID field offers.
+    let named = |app: &'static str| {
+        let view = h.view.clone();
+        move |cx: &mut TestAppContext| {
+            view.read_with(cx, |view, cx| {
+                let drawer = view.drawer.as_ref().unwrap();
+                drawer.foreground.as_deref() == Some(app)
+                    && drawer.grant_app.read(cx).presentation().placeholder() == app
+            })
+        }
+    };
+    front("com.first");
+    h.view.update(cx, |view, cx| {
+        view.set_shown(true, cx);
+        view.refresh(cx);
+    });
+    cx.run_until_parked();
+    h.click(cx, ("device-open", 0usize));
+    h.click(cx, "device-tools-toggle");
+    h.render(cx);
+    h.until(cx, "the first app", named("com.first"));
+
+    front("com.second");
+    h.until(cx, "the second app", named("com.second"));
+    h.click(cx, "device-grant");
+    assert_eq!(
+        h.view
+            .read_with(cx, |view, _| view.drawer.as_ref().unwrap().error.clone()),
+        Some("Device action failed: refused for com.second".into())
+    );
+    assert!(
+        std::fs::read_to_string(&calls)
+            .unwrap()
+            .contains("simctl privacy AAA grant camera com.second\n")
+    );
+    assert_eq!(opened(), 1, "one stream for all of it");
+
+    // Another tab takes the place, then this one is back, then it closes.
+    h.view.update(cx, |view, cx| view.set_shown(false, cx));
+    h.until(cx, "no stream while hidden", streams(0));
+    h.view.update(cx, |view, cx| view.set_shown(true, cx));
+    h.render(cx);
+    h.until(cx, "a stream again", streams(1));
+    h.click(cx, "device-tools-close");
+    h.until(cx, "no stream after closing", streams(0));
+    assert_eq!(opened(), 2);
+}
+
+#[gpui_kit::test]
+fn buttons_wait_for_a_value_and_late_events_stay_with_their_device(cx: &mut TestAppContext) {
+    let h = simulator(cx);
+    h.view.update(cx, |view, cx| view.refresh(cx));
+    cx.run_until_parked();
+    h.click(cx, ("device-open", 0usize));
+    h.click(cx, "device-tools-toggle");
+    h.render(cx);
+    cx.run_until_parked();
+    let off = |cx: &mut TestAppContext, ids: &[&'static str]| {
+        cx.update_window(h.frame.into(), |_, w, app| {
+            w.render_frame(app);
+            ids.iter()
+                // An enabled button says nothing.
+                .map(|id| w.find(*id).disabled() == Some(true))
+                .collect::<Vec<_>>()
+        })
+        .unwrap()
+    };
+    let buttons = [
+        "device-open-url",
+        "device-launch",
+        "device-set-location",
+        "device-grant",
+        "device-revoke",
+    ];
+    // No app is in front: there is nothing to grant to either.
+    assert_eq!(off(cx, &buttons), [true; 5]);
+    let fill = |cx: &mut TestAppContext, latitude: &str| {
+        cx.update_window(h.frame.into(), |_, w, app| {
+            h.view.update(app, |view, cx| {
+                let drawer = view.drawer.as_ref().unwrap();
+                for (input, value) in [
+                    (&drawer.url, "app://x"),
+                    (&drawer.app, "com.app"),
+                    (&drawer.grant_app, "com.app"),
+                    (&drawer.latitude, latitude),
+                    (&drawer.longitude, "18"),
+                ] {
+                    input.update(cx, |input, cx| input.set_value(value.to_owned(), w, cx));
+                }
+                cx.notify();
+            });
+        })
+        .unwrap();
+    };
+    fill(cx, "ninety");
+    assert_eq!(off(cx, &buttons), [false, false, true, false, false]);
+    fill(cx, "90.5");
+    assert_eq!(off(cx, &["device-set-location"]), [true]);
+    fill(cx, "59.3");
+    assert_eq!(off(cx, &["device-set-location"]), [false]);
+    // Drawn in the order the keyboard walks.
+    cx.update_window(h.frame.into(), |_, w, app| {
+        w.render_frame(app);
+        assert!(w.find("device-light").bounds().origin.x < w.find("device-dark").bounds().origin.x);
+    })
+    .unwrap();
+
+    // The log is asked for, then another device takes the drawer.
+    cx.update_window(h.frame.into(), |_, w, app| {
+        h.view.update(app, |view, cx| {
+            view.toggle_events(cx);
+            let other = Device {
+                id: "BBB".into(),
+                ..view.device.clone().unwrap()
+            };
+            view.forget_device();
+            view.device = Some(other);
+            view.toggle_tools(w, cx);
+        });
+    })
+    .unwrap();
+    cx.run_until_parked();
+    h.view.read_with(cx, |view, _| {
+        assert!(view.drawer.as_ref().unwrap().events.is_empty());
+    });
+    assert!(
+        h.seen
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|line| line.contains("event-log?device=AAA"))
+    );
 }

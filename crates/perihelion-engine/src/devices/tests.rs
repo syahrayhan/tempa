@@ -1,8 +1,8 @@
 use std::io::{BufRead, BufReader, Read, Write};
-use std::net::{Ipv4Addr, TcpListener};
+use std::net::{Ipv4Addr, TcpListener, TcpStream};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
 use super::*;
@@ -1031,9 +1031,10 @@ fn reads_the_app_in_front_the_frames_and_the_events_from_the_hub() {
     let dir = tempfile::tempdir().unwrap();
     let devices = Devices::with_env(dir.path(), env(dir.path()));
     let (port, seen) = fake_hub(|request| {
-        let body = if request.contains("/appstate") {
-            ":\n\ndata: {\"bundleId\":\"com.app\",\"pid\":1}\n\n"
-        } else if request.contains("/helper/AAA/ax") {
+        if request.contains("/helper/BBB/ax") {
+            return (500, r#"{"error":"uiautomator dump failed"}"#.to_owned());
+        }
+        let body = if request.contains("/helper/AAA/ax") {
             r#"[{"frame":{"x":0,"y":0,"width":400,"height":800},"children":[
                 {"frame":{"x":100,"y":200,"width":200,"height":80},"AXLabel":"Go"}]}]"#
         } else if request.contains("/api/accessibility") {
@@ -1047,7 +1048,14 @@ fn reads_the_app_in_front_the_frames_and_the_events_from_the_hub() {
         (200, body.to_owned())
     });
     devices.attach(port, "secret");
-    assert_eq!(devices.foreground(&ios(true)).as_deref(), Some("com.app"));
+    let failed = devices.frames(&Device {
+        id: "BBB".into(),
+        ..ios(true)
+    });
+    assert_eq!(
+        failed.unwrap_err(),
+        "The device hub answered 500: uiautomator dump failed"
+    );
     let go = devices.frames(&ios(true)).unwrap();
     assert_eq!(go.len(), 1);
     assert_eq!(
@@ -1073,6 +1081,74 @@ fn reads_the_app_in_front_the_frames_and_the_events_from_the_hub() {
             .iter()
             .all(|request| request.ends_with("|auth") && request.starts_with("GET "))
     );
+}
+
+/// Takes one `appstate` stream and leaves it open.
+fn accept_stream(listener: &TcpListener) -> TcpStream {
+    let (mut stream, _) = listener.accept().unwrap();
+    let mut reader = BufReader::new(stream.try_clone().unwrap());
+    let mut first = String::new();
+    reader.read_line(&mut first).unwrap();
+    assert!(first.starts_with("GET /vendor/serve-sim/appstate?device=AAA "));
+    loop {
+        let mut line = String::new();
+        if reader.read_line(&mut line).unwrap() == 0 || line == "\r\n" {
+            break;
+        }
+    }
+    write!(
+        stream,
+        "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n3\r\n:\n\n\r\n"
+    )
+    .unwrap();
+    stream
+}
+
+fn say(stream: &mut TcpStream, app: &str) {
+    let event = format!("data: {{\"bundleId\":{app}}}\n\n");
+    write!(stream, "{:x}\r\n{event}\r\n", event.len()).unwrap();
+}
+
+#[test]
+fn follows_the_app_in_front_on_one_stream_and_opens_it_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let devices = Arc::new(Devices::with_env(dir.path(), env(dir.path())));
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    devices.attach(listener.local_addr().unwrap().port(), "secret");
+    let (send, heard) = mpsc::channel();
+    let following = devices.clone();
+    let watch = std::thread::spawn(move || {
+        following.watch_foreground(&ios(true), &AtomicBool::new(false), |app| {
+            send.send(app).unwrap();
+        });
+    });
+    let next = || heard.recv_timeout(Duration::from_secs(5)).unwrap();
+
+    let mut first = accept_stream(&listener);
+    say(&mut first, r#""com.one""#);
+    assert_eq!(next().as_deref(), Some("com.one"));
+    // Quiet for longer than a stop check takes: still the same stream.
+    std::thread::sleep(Duration::from_millis(700));
+    say(&mut first, "null");
+    assert_eq!(next(), None);
+    listener.set_nonblocking(true).unwrap();
+    assert!(listener.accept().is_err(), "a second stream was opened");
+    listener.set_nonblocking(false).unwrap();
+
+    let dropped = Instant::now();
+    first.shutdown(std::net::Shutdown::Both).unwrap();
+    let mut second = accept_stream(&listener);
+    assert!(dropped.elapsed() >= Duration::from_secs(1), "no pause");
+    say(&mut second, r#""com.two""#);
+    assert_eq!(next().as_deref(), Some("com.two"));
+
+    // Turned off: the stream is closed and nothing follows any more.
+    devices.stop();
+    watch.join().unwrap();
+    second
+        .set_read_timeout(Some(Duration::from_secs(2)))
+        .unwrap();
+    assert_eq!(second.read(&mut [0; 16]).unwrap(), 0);
 }
 
 #[test]

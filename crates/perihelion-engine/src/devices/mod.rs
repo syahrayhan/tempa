@@ -466,7 +466,13 @@ impl Devices {
         if (200..300).contains(&answer.status) {
             Ok(answer.body)
         } else {
-            Err(format!("The device hub answered {}.", answer.status))
+            let why = serde_json::from_slice::<serde_json::Value>(&answer.body)
+                .ok()
+                .and_then(|body| Some(body["error"].as_str()?.chars().take(500).collect()));
+            Err(match why {
+                Some::<String>(why) => format!("The device hub answered {}: {why}", answer.status),
+                None => format!("The device hub answered {}.", answer.status),
+            })
         }
     }
 

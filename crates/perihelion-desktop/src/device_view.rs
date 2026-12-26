@@ -210,6 +210,11 @@ impl DeviceView {
             return;
         }
         self.shown = shown;
+        // A hidden drawer holds no stream; the next render opens it again.
+        if !shown && let Some(drawer) = &mut self.drawer {
+            drawer.watch = None;
+        }
+        cx.notify();
         #[cfg(target_os = "macos")]
         if let Some(page) = &self.page {
             page.update(cx, |page, _| {
@@ -226,8 +231,6 @@ impl DeviceView {
                 cx,
             );
         }
-        #[cfg(not(target_os = "macos"))]
-        let _ = cx;
     }
 
     pub fn apply_settings(&mut self, settings: &AppSettings, cx: &mut Context<Self>) {
@@ -1061,6 +1064,7 @@ impl Render for DeviceView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         #[cfg(target_os = "macos")]
         self.ensure_page(window, cx);
+        self.follow_app(window, cx);
         let header = self.render_header(cx);
         let status = self.render_action_status(window, cx);
         let body = if !self.set_up() {

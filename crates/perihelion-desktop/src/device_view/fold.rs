@@ -73,6 +73,9 @@ impl DeviceView {
                     Ok(fold) => this.hinge.fold = Some(fold),
                     Err(error) => this.status = Some((error.into(), true)),
                 }
+                // The hinge may have moved all the same, and what the stream
+                // said meanwhile was not heard.
+                this.read_fold(cx);
                 cx.notify();
             });
         }));

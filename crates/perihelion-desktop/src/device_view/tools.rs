@@ -43,24 +43,43 @@ enum Pick {
 
 pub(super) struct Drawer {
     pub(super) detail: Option<DeviceDetail>,
+    /// The app in front. The App ID placeholder says the same: both change in
+    /// [`DeviceView::set_foreground`] only.
+    pub(super) foreground: Option<String>,
+    /// Follows the simulator's app while the drawer shows.
+    pub(super) watch: Option<Watch>,
+    /// Why no element frames came.
+    pub(super) frames_note: Option<SharedString>,
     pub(super) error: Option<SharedString>,
     pub(super) pending: bool,
     /// The list of choices that is open.
     choosing: Option<&'static str>,
     permission: DevicePermission,
     events_open: bool,
-    events: Vec<DeviceEventLine>,
+    pub(super) events: Vec<DeviceEventLine>,
     pub(super) url: Entity<InputState>,
-    app: Entity<InputState>,
+    pub(super) app: Entity<InputState>,
     push: Entity<InputState>,
-    latitude: Entity<InputState>,
-    longitude: Entity<InputState>,
-    grant_app: Entity<InputState>,
+    pub(super) latitude: Entity<InputState>,
+    pub(super) longitude: Entity<InputState>,
+    pub(super) grant_app: Entity<InputState>,
     _entered: Vec<Subscription>,
     /// Set when the drawer goes: a command under way is ended.
     pub(super) cancel: Arc<AtomicBool>,
     work: Task<()>,
     _poll: Task<()>,
+}
+
+/// The `appstate` stream of one drawer, ended when dropped.
+pub(super) struct Watch {
+    stop: Arc<AtomicBool>,
+    _heard: Task<()>,
+}
+
+impl Drop for Watch {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::SeqCst);
+    }
 }
 
 impl Drop for Drawer {
@@ -126,17 +145,20 @@ impl DeviceView {
             |placeholder: &str, send: Option<fn(&mut Self, &mut Window, &mut Context<Self>)>| {
                 let state =
                     cx.new(|cx| InputState::new(window, cx).placeholder(placeholder.to_owned()));
-                if let Some(send) = send {
-                    entered.push(cx.subscribe_in(
-                        &state,
-                        window,
-                        move |this: &mut Self, _, event: &InputEvent, window, cx| {
-                            if matches!(event, InputEvent::PressEnter { .. }) {
+                entered.push(cx.subscribe_in(
+                    &state,
+                    window,
+                    move |this: &mut Self, _, event: &InputEvent, window, cx| match event {
+                        InputEvent::PressEnter { .. } => {
+                            if let Some(send) = send {
                                 send(this, window, cx);
                             }
-                        },
-                    ));
-                }
+                        }
+                        // The buttons follow what the field holds.
+                        InputEvent::Change => cx.notify(),
+                        _ => {}
+                    },
+                ));
                 state
             };
         let url = input("https://… or myapp://", Some(Self::open_url));
@@ -152,50 +174,40 @@ impl DeviceView {
         let latitude = input("Latitude", None);
         let longitude = input("Longitude", None);
         let grant_app = input("App ID", None);
-        let poll = cx.spawn_in(window, async move |this, cx| {
+        // The simulator's events; its app in front comes over the stream.
+        let poll = cx.spawn(async move |this, cx| {
             loop {
                 cx.background_executor().timer(POLL).await;
-                let Ok(Some((devices, device, events))) = this.update(cx, |this, _| {
-                    let events = this.drawer.as_ref()?.events_open;
-                    let device = this.device.clone().filter(|_| this.shown)?;
-                    Some((this.devices.clone(), device, events))
+                let Ok(wanted) = this.update(cx, |this, _| {
+                    let open = this.drawer.as_ref()?.events_open && this.shown;
+                    let device = this.device.clone().filter(|_| open)?;
+                    Some((this.devices.clone(), device))
                 }) else {
-                    if this
-                        .update(cx, |this, _| this.drawer.is_none())
-                        .unwrap_or(true)
-                    {
-                        break;
-                    }
+                    break;
+                };
+                let Some((devices, device)) = wanted else {
                     continue;
                 };
-                // Only the simulator's app and events change on their own.
-                if device.platform != Platform::Ios {
-                    continue;
-                }
-                let read = cx.background_spawn(async move {
-                    let log = events.then(|| devices.event_log(&device).ok()).flatten();
-                    (devices.foreground(&device), log)
-                });
-                let (foreground, log) = read.await;
-                let updated = this.update(cx, |this, cx| {
-                    let Some(drawer) = &mut this.drawer else {
-                        return;
-                    };
-                    if let Some(detail) = &mut drawer.detail {
-                        detail.foreground = foreground;
-                    }
-                    if let Some(log) = log {
-                        drawer.events = log;
-                    }
-                    cx.notify();
-                });
-                if updated.is_err() {
+                let read = cx.background_spawn(async move { devices.event_log(&device) });
+                if let Ok(log) = read.await
+                    && this
+                        .update(cx, |this, cx| {
+                            if let Some(drawer) = &mut this.drawer {
+                                drawer.events = log;
+                                cx.notify();
+                            }
+                        })
+                        .is_err()
+                {
                     break;
                 }
             }
         });
         self.drawer = Some(Drawer {
             detail: None,
+            foreground: None,
+            watch: None,
+            frames_note: None,
             error: None,
             pending: false,
             choosing: None,
@@ -214,6 +226,48 @@ impl DeviceView {
             _poll: poll,
         });
         self.tools_request(None, None, window, cx);
+    }
+
+    /// Opens the simulator's `appstate` stream, once for an open drawer that
+    /// shows. It runs on its own thread and the controls do not wait for it.
+    pub(super) fn follow_app(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let (Some(device), Some(drawer)) = (&self.device, &mut self.drawer) else {
+            return;
+        };
+        if !self.shown || drawer.watch.is_some() || device.platform != Platform::Ios {
+            return;
+        }
+        let (devices, device) = (self.devices.clone(), device.clone());
+        let stop: Arc<AtomicBool> = Arc::default();
+        let stopped = stop.clone();
+        let (say, heard) = async_channel::unbounded();
+        std::thread::spawn(move || {
+            devices.watch_foreground(&device, &stopped, |app| {
+                let _ = say.try_send(app);
+            });
+        });
+        let _heard = cx.spawn_in(window, async move |this, cx| {
+            while let Ok(app) = heard.recv().await {
+                let told =
+                    this.update_in(cx, |this, window, cx| this.set_foreground(app, window, cx));
+                if told.is_err() {
+                    break;
+                }
+            }
+        });
+        drawer.watch = Some(Watch { stop, _heard });
+    }
+
+    fn set_foreground(&mut self, app: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(drawer) = &mut self.drawer else {
+            return;
+        };
+        let placeholder = app.clone().unwrap_or_else(|| "App ID".into());
+        drawer.grant_app.update(cx, |input, cx| {
+            input.set_placeholder(placeholder, window, cx);
+        });
+        drawer.foreground = app;
+        cx.notify();
     }
 
     fn is_android(&self) -> bool {
@@ -245,6 +299,10 @@ impl DeviceView {
             let failed = action.and_then(|action| devices.act(&device, &action, &cancel).err());
             (devices.detail(&device, &cancel), failed)
         });
+        let android = self.is_android();
+        let Some(drawer) = &mut self.drawer else {
+            return;
+        };
         drawer.work = cx.spawn_in(window, async move |this, cx| {
             let (detail, failed) = work.await;
             let _ = this.update_in(cx, |this, window, cx| {
@@ -262,12 +320,11 @@ impl DeviceView {
                         }
                     }
                 }
-                let placeholder = detail.foreground.clone();
-                drawer.grant_app.update(cx, |input, cx| {
-                    let placeholder = placeholder.unwrap_or_else(|| "App ID".into());
-                    input.set_placeholder(placeholder, window, cx);
-                });
+                let app = detail.foreground.clone();
                 drawer.detail = Some(detail);
+                if android {
+                    this.set_foreground(app, window, cx);
+                }
                 cx.notify();
             });
         });
@@ -324,7 +381,7 @@ impl DeviceView {
         self.submit(
             |d| &d.push,
             |drawer, text| {
-                let app = drawer.detail.as_ref()?.foreground.clone()?;
+                let app = drawer.foreground.clone()?;
                 Some(DeviceAction::SendPush { app, text })
             },
             window,
@@ -332,13 +389,31 @@ impl DeviceView {
         );
     }
 
-    fn set_location(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(drawer) = &self.drawer else {
-            return;
+    /// The two fields, when they hold a place on Earth.
+    fn place(drawer: &Drawer, cx: &Context<Self>) -> Option<(f64, f64)> {
+        let number = |input, limit: f64| {
+            let value = Self::typed(input, cx).parse::<f64>().ok()?;
+            (value.abs() <= limit).then_some(value)
         };
-        let number = |input| Self::typed(input, cx).parse::<f64>().ok();
-        let (Some(latitude), Some(longitude)) =
-            (number(&drawer.latitude), number(&drawer.longitude))
+        Some((
+            number(&drawer.latitude, 90.)?,
+            number(&drawer.longitude, 180.)?,
+        ))
+    }
+
+    /// The app a permission is for: the one typed, or else the one the field
+    /// offers.
+    fn grant_target(drawer: &Drawer, cx: &Context<Self>) -> Option<String> {
+        Some(Self::typed(&drawer.grant_app, cx))
+            .filter(|app| !app.is_empty())
+            .or_else(|| drawer.foreground.clone())
+    }
+
+    fn set_location(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((latitude, longitude)) = self
+            .drawer
+            .as_ref()
+            .and_then(|drawer| Self::place(drawer, cx))
         else {
             return;
         };
@@ -358,11 +433,7 @@ impl DeviceView {
         let Some(drawer) = &self.drawer else {
             return;
         };
-        let typed = Self::typed(&drawer.grant_app, cx);
-        let app = Some(typed)
-            .filter(|app| !app.is_empty())
-            .or_else(|| drawer.detail.as_ref()?.foreground.clone());
-        let Some(app) = app else {
+        let Some(app) = Self::grant_target(drawer, cx) else {
             return;
         };
         let action = DeviceAction::Permission {
@@ -427,9 +498,15 @@ impl DeviceView {
             .as_ref()
             .map(|detail| detail.settings)
             .unwrap_or_default();
-        let foreground = drawer.detail.as_ref().and_then(|d| d.foreground.clone());
+        let foreground = drawer.foreground.clone();
         // Nothing can be changed before the first read, or during a change.
         let off = drawer.pending || drawer.detail.is_none();
+        let empty = |input| Self::typed(input, cx).is_empty();
+        let no_url = off || empty(&drawer.url);
+        let no_app = off || empty(&drawer.app);
+        let no_push = off || foreground.is_none() || empty(&drawer.push);
+        let no_target = off || Self::grant_target(drawer, cx).is_none();
+        let no_place = off || Self::place(drawer, cx).is_none();
         let note = |text: SharedString| {
             div()
                 .text_xs()
@@ -505,36 +582,33 @@ impl DeviceView {
                 &drawer.url,
                 "URL to open",
                 off,
-                act_button("device-open-url", "Open", off)
+                act_button("device-open-url", "Open", no_url)
                     .on_click(cx.listener(|this, _, window, cx| this.open_url(window, cx))),
             ))
             .child(submit_row(
                 &drawer.app,
                 "App to launch",
                 off,
-                act_button("device-launch", "Launch", off)
+                act_button("device-launch", "Launch", no_app)
                     .on_click(cx.listener(|this, _, window, cx| this.launch(window, cx))),
             ));
 
         let mut system = section(if ios { "Simulator" } else { "Emulator" })
             .child(row(
                 "Appearance",
-                h_flex()
-                    .gap_1()
-                    .children([true, false].map(|dark| {
-                        let (id, label) = if dark {
-                            ("device-dark", "Dark")
-                        } else {
-                            ("device-light", "Light")
-                        };
-                        act_button(id, label, off)
-                            .selected(settings.dark == Some(dark))
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                let action = DeviceAction::Appearance { dark };
-                                this.tools_request(Some(action), None, window, cx);
-                            }))
-                    }))
-                    .flex_row_reverse(),
+                h_flex().gap_1().children([false, true].map(|dark| {
+                    let (id, label) = if dark {
+                        ("device-dark", "Dark")
+                    } else {
+                        ("device-light", "Light")
+                    };
+                    act_button(id, label, off)
+                        .selected(settings.dark == Some(dark))
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            let action = DeviceAction::Appearance { dark };
+                            this.tools_request(Some(action), None, window, cx);
+                        }))
+                })),
                 cx,
             ))
             .child(self.choice(
@@ -606,26 +680,35 @@ impl DeviceView {
             ));
         }
 
-        let accessibility = section("Accessibility").child(row(
-            "Overlay element frames",
-            Switch::new("device-frames")
-                .accessibility_label("Overlay element frames")
-                .checked(self.frames_on)
-                .disabled(self.devices.access().is_none())
-                .on_click(cx.listener(|this, on: &bool, _, cx| this.set_frames(*on, cx))),
-            cx,
-        ));
+        let accessibility = section("Accessibility")
+            .child(row(
+                "Overlay element frames",
+                Switch::new("device-frames")
+                    .accessibility_label("Overlay element frames")
+                    .checked(self.frames_on)
+                    .disabled(self.devices.access().is_none())
+                    .on_click(cx.listener(|this, on: &bool, _, cx| this.set_frames(*on, cx))),
+                cx,
+            ))
+            .when_some(
+                drawer.frames_note.clone().filter(|_| self.frames_on),
+                |section, why| section.child(note(why)),
+            );
 
         let location = section("Location")
             .child(
-                h_flex()
-                    .gap_1p5()
-                    .children([&drawer.latitude, &drawer.longitude].map(|input| {
+                h_flex().gap_1p5().children(
+                    [
+                        (&drawer.latitude, "Latitude"),
+                        (&drawer.longitude, "Longitude"),
+                    ]
+                    .map(|(input, name)| {
                         div()
                             .flex_1()
                             .min_w_0()
-                            .child(Input::new(input).small().disabled(off))
-                    })),
+                            .child(Input::new(input).small().aria_label(name).disabled(off))
+                    }),
+                ),
             )
             .child(self.choice(
                 "device-place",
@@ -645,7 +728,7 @@ impl DeviceView {
                 h_flex()
                     .gap_1p5()
                     .child(
-                        act_button("device-set-location", "Set", off).on_click(
+                        act_button("device-set-location", "Set", no_place).on_click(
                             cx.listener(|this, _, window, cx| this.set_location(window, cx)),
                         ),
                     )
@@ -693,7 +776,7 @@ impl DeviceView {
             )
             .child(h_flex().gap_1p5().children(decisions.into_iter().map(
                 |(id, label, decision)| {
-                    act_button(id, label, off).on_click(
+                    act_button(id, label, no_target).on_click(
                         cx.listener(move |this, _, window, cx| this.decide(decision, window, cx)),
                     )
                 },
@@ -736,7 +819,7 @@ impl DeviceView {
                             &drawer.push,
                             "Alert text",
                             off || none,
-                            act_button("device-push", "Send", off || none).on_click(
+                            act_button("device-push", "Send", no_push).on_click(
                                 cx.listener(|this, _, window, cx| this.send_push(window, cx)),
                             ),
                         ))
@@ -872,7 +955,7 @@ impl DeviceView {
         cx.notify();
     }
 
-    fn toggle_events(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn toggle_events(&mut self, cx: &mut Context<Self>) {
         let (Some(device), Some(drawer)) = (self.device.clone(), &mut self.drawer) else {
             return;
         };
@@ -881,14 +964,18 @@ impl DeviceView {
         if !drawer.events_open {
             return;
         }
-        let devices = self.devices.clone();
+        let (devices, gone) = (self.devices.clone(), drawer.cancel.clone());
         let read = cx.background_spawn(async move { devices.event_log(&device) });
         cx.spawn(async move |this, cx| {
             let log = read.await;
             let _ = this.update(cx, |this, cx| {
+                // Another device's drawer may be open by now.
                 let Some(drawer) = &mut this.drawer else {
                     return;
                 };
+                if gone.load(Ordering::SeqCst) {
+                    return;
+                }
                 match log {
                     Ok(log) => drawer.events = log,
                     Err(error) => drawer.error = Some(error.into()),
@@ -920,15 +1007,25 @@ impl DeviceView {
                     let frames = cx
                         .background_spawn(async move { devices.frames(&device) })
                         .await;
-                    // A failed read keeps the last frames; the next one replaces them.
-                    if let Ok(frames) = frames
-                        && let Ok(json) = serde_json::to_string(&frames)
-                        && this
-                            .update(cx, |this, cx| {
-                                this.script(&format!("window.perihelion?.frames({json})"), cx)
-                            })
-                            .is_err()
-                    {
+                    let told = this.update(cx, |this, cx| {
+                        let why = match frames {
+                            // A failed read keeps the last frames on screen.
+                            Err(error) => Some(error.into()),
+                            Ok(frames) => {
+                                if let Ok(json) = serde_json::to_string(&frames) {
+                                    this.script(&format!("window.perihelion?.frames({json})"), cx);
+                                }
+                                frames.is_empty().then(|| "No elements found.".into())
+                            }
+                        };
+                        if let Some(drawer) = &mut this.drawer
+                            && drawer.frames_note != why
+                        {
+                            drawer.frames_note = why;
+                            cx.notify();
+                        }
+                    });
+                    if told.is_err() {
                         break;
                     }
                 }

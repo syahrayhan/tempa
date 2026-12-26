@@ -1,9 +1,9 @@
 //! The little HTTP the device panel needs, on loopback only: requests to the
 //! hub, and serving the one video page to the web view.
 
-use std::io::{BufRead, BufReader, Read, Write};
+use std::io::{BufRead, BufReader, ErrorKind, Read, Write};
 use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 /// A hub answer is a device list or a screenshot; never more than this.
 const MAX_BODY: u64 = 64 * 1024 * 1024;
@@ -53,23 +53,46 @@ fn send(
     Ok(stream)
 }
 
-/// The data of the first event of an event stream, `None` when none came within
-/// `timeout`. The stream is closed after it.
-pub(super) fn first_event(port: u16, path: &str, token: &str, timeout: Duration) -> Option<String> {
-    let deadline = Instant::now() + timeout;
-    let stream = send(port, "GET", path, Some(token), None, timeout).ok()?;
-    let mut reader = BufReader::new(stream).take(MAX_BODY);
-    let mut line = String::new();
-    while Instant::now() < deadline {
-        line.clear();
-        if reader.read_line(&mut line).ok()? == 0 {
-            break;
-        }
-        if let Some(data) = line.strip_prefix("data:") {
-            return Some(data.trim().to_owned());
+/// How often a quiet event stream is asked whether to stop.
+const STOP_CHECK: Duration = Duration::from_millis(250);
+/// One event is a line of JSON.
+const MAX_LINE: u64 = 64 * 1024;
+
+/// Hands each event of an event stream to `on_data`, until the hub ends it or
+/// `stop` says so.
+pub(super) fn events(
+    port: u16,
+    path: &str,
+    token: &str,
+    stop: &dyn Fn() -> bool,
+    mut on_data: impl FnMut(&str),
+) {
+    let Ok(stream) = send(port, "GET", path, Some(token), None, STOP_CHECK) else {
+        return;
+    };
+    let mut reader = BufReader::new(stream);
+    let mut line = Vec::new();
+    while !stop() {
+        let room = MAX_LINE - line.len() as u64;
+        match reader.by_ref().take(room).read_until(b'\n', &mut line) {
+            // Also a line with no room left.
+            Ok(0) => return,
+            Ok(_) if line.ends_with(b"\n") => {
+                // The last chunk: the hub ended the answer.
+                if line == b"0\r\n" {
+                    return;
+                }
+                if let Some(data) = line.strip_prefix(b"data:") {
+                    on_data(String::from_utf8_lossy(data).trim());
+                }
+                line.clear();
+            }
+            Ok(_) => {}
+            // Nothing yet. What came of the line is kept.
+            Err(e) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => {}
+            Err(_) => return,
         }
     }
-    None
 }
 
 fn read_response(reader: &mut impl BufRead) -> std::io::Result<Response> {
