@@ -199,7 +199,16 @@ impl Workspace {
                 .text_color(cx.theme().muted_foreground)
                 .child("Stopped before finishing.")
                 .into_any_element(),
-            ItemKind::HandoffMarker => self.render_handoff(item, expanded, toggle, cx),
+            ItemKind::HandoffMarker => match perihelion_engine::mcp_app_of(item) {
+                Some(app) => {
+                    let visual = perihelion_engine::HtmlRender {
+                        title: format!("App from {}: {}", app.server, app.tool),
+                        height: perihelion_engine::MCP_APP_HEIGHT,
+                    };
+                    self.render_visual(open, item, visual, cx)
+                }
+                None => self.render_handoff(item, expanded, toggle, cx),
+            },
         }
     }
 
@@ -327,6 +336,9 @@ impl Workspace {
         let detail = item.detail.clone().unwrap_or_default();
         let text = |name: &str| detail.get(name).and_then(|value| value.as_str());
         let number = |name: &str| detail.get(name).and_then(|value| value.as_u64());
+        if let Some(server) = text("mcp_sign_in") {
+            return self.render_mcp_sign_in(item, server, cx);
+        }
         let Some(to_provider) = text("to_provider") else {
             // A merge-back marker carries only its summary line.
             return h_flex()

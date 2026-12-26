@@ -90,6 +90,10 @@ fn install_panic_hook(data_dir: &std::path::Path) {
 /// `perihelion mcp-server`: serves Perihelion's own MCP server on stdin/stdout for an
 /// agent, reading the same database as the app.
 fn serve_mcp(data_dir: &std::path::Path) -> ! {
+    // Handed to an agent in place of one of the user's servers: it only pipes.
+    if let Some(code) = perihelion_engine::run_relay_from_env() {
+        std::process::exit(code);
+    }
     // Added by hand to an outside client: it gets what the user allowed it, from
     // the running app, and this process opens nothing.
     if std::env::var_os(perihelion_engine::AGENT_MCP_ENV).is_none() {
@@ -220,6 +224,7 @@ fn main() {
     std::thread::spawn({
         let engine = engine.clone();
         move || {
+            engine.sweep_mcp_processes();
             if let Err(error) = engine.purge_usage() {
                 log::warn!("removing refused agents' usage history failed: {error}");
             }
@@ -282,6 +287,7 @@ fn main() {
             move |_| {
                 engine.stop_usage_reads();
                 engine.stop_review_guides();
+                engine.stop_mcp_servers();
                 std::future::ready(())
             }
         })

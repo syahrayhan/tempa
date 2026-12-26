@@ -1,6 +1,8 @@
 //! Settings → Integrations → MCP servers: the list, the add form and the
 //! servers found in the agents' own config files.
 
+use std::collections::{BTreeSet, HashSet};
+
 use crate::motion::Button;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
@@ -11,7 +13,9 @@ use gpui_kit::{
     AnyElement, App, AppContext as _, Context, Entity, IntoElement as _, ParentElement as _,
     SharedString, Styled as _, Window, div, prelude::FluentBuilder as _, px,
 };
-use perihelion_engine::{AppSettings, FoundMcpServer, McpServerConfig, literal_args, replaced_by};
+use perihelion_engine::{
+    AppSettings, EnvVar, FoundMcpServer, McpOauthClient, McpServerConfig, literal_args, replaced_by,
+};
 
 use super::provider_instance::{RowSet, VarRows};
 use super::{
@@ -37,6 +41,16 @@ pub(super) struct McpPanel {
     pub(super) headers: VarRows,
     found: Option<Vec<FoundMcpServer>>,
     looking: bool,
+    /// The agent whose found servers are shown; all of them when `None`.
+    agent_filter: Option<String>,
+    /// The "OAuth client" of an HTTP server: ID, secret, issuer, token endpoint.
+    oauth: [Entity<InputState>; 4],
+    /// The ids of the servers Perihelion holds a sign-in for.
+    signed_in: HashSet<String>,
+    /// The one project the new server is for; every project when `None`.
+    only: Option<String>,
+    /// The skills there are, for their switches.
+    skills: Vec<String>,
 }
 
 impl McpPanel {
@@ -47,12 +61,24 @@ impl McpPanel {
         let name = input("Name", cx);
         let command = input("Command (e.g. npx)", cx);
         let url = input("https://example.com/mcp", cx);
+        let oauth = [
+            "Client ID",
+            "Client secret",
+            "Issuer, if not the server's own",
+            "Token endpoint, if not on the issuer's address",
+        ]
+        .map(|placeholder| input(placeholder, cx));
         let args = cx.new(|cx| {
             TextareaState::new(window, cx)
                 .auto_grow(2, 8)
                 .placeholder("One argument per line")
         });
+        oauth[1].update(cx, |s, cx| s.set_masked(true, window, cx));
         Self {
+            oauth,
+            signed_in: HashSet::new(),
+            only: None,
+            skills: Vec::new(),
             name,
             command,
             args,
@@ -62,6 +88,7 @@ impl McpPanel {
             headers: VarRows::default(),
             found: None,
             looking: false,
+            agent_filter: None,
         }
     }
 }
@@ -71,6 +98,7 @@ impl McpPanel {
     pub(super) fn typed(&self, cx: &App) -> bool {
         [&self.name, &self.command, &self.url]
             .into_iter()
+            .chain(&self.oauth)
             .any(|input| !read_text(input, cx).is_empty())
             || !self.args.read(cx).value().trim().is_empty()
             || !self.env.is_empty()
@@ -114,7 +142,32 @@ impl SettingsView {
             },
             sse: self.mcp.transport == Transport::Sse,
             headers: self.mcp.headers.read(cx),
+            eager: false,
+            oauth: self.mcp_oauth_draft(cx),
+            project: self.mcp.only.clone(),
         }
+    }
+
+    fn mcp_oauth_draft(&self, cx: &Context<Self>) -> Option<McpOauthClient> {
+        let [client_id, secret, issuer, token_endpoint] =
+            self.mcp.oauth.each_ref().map(|input| read_text(input, cx));
+        if self.mcp.transport != Transport::Http || client_id.is_empty() {
+            return None;
+        }
+        Some(McpOauthClient {
+            client_id,
+            client_secret: (!secret.is_empty())
+                .then(|| EnvVar {
+                    name: "client_secret".into(),
+                    value: secret,
+                    sensitive: true,
+                    ..EnvVar::default()
+                })
+                .into_iter()
+                .collect(),
+            issuer,
+            token_endpoint,
+        })
     }
 
     /// Runs an MCP change off the UI thread, as it may touch the Keychain.
@@ -136,6 +189,7 @@ impl SettingsView {
                         let servers = saved.mcp_servers;
                         this.adopt_saved(|s| s.mcp_servers.clone_from(&servers), cx);
                         this.notice = None;
+                        this.load_mcp_sign_ins(cx);
                         done(this, window, cx);
                     }
                     Err(error) => {
@@ -147,6 +201,199 @@ impl SettingsView {
             });
         })
         .detach();
+    }
+
+    /// Which projects the new server is for.
+    fn render_mcp_scope(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if self.projects.is_empty() {
+            return None;
+        }
+        let options = std::iter::once(("All projects".into(), None))
+            .chain(
+                self.projects
+                    .iter()
+                    .map(|project| (project.name.clone().into(), Some(project.id.to_string()))),
+            )
+            .collect();
+        Some(self.pick(
+            "mcp-only",
+            "Projects",
+            options,
+            self.mcp.only.clone(),
+            |this, only, _, cx| {
+                this.mcp.only = only;
+                cx.notify();
+            },
+            cx,
+        ))
+    }
+
+    fn render_skills(&self, look: &Look, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if self.mcp.skills.is_empty() {
+            return None;
+        }
+        let rows = self
+            .mcp
+            .skills
+            .iter()
+            .map(|name| {
+                let on = !self.settings.disabled_skills.contains(name);
+                let skill = name.clone();
+                h_flex()
+                    .px_4()
+                    .py_2()
+                    .gap_3()
+                    .items_center()
+                    .child(div().flex_1().min_w_0().text_sm().child(name.clone()))
+                    .child(
+                        Switch::new(SharedString::from(format!("skill-on-{name}")))
+                            .accessibility_label(format!("Give agents the skill {name}"))
+                            .checked(on)
+                            .on_click(cx.listener(move |this, on: &bool, _, cx| {
+                                match this.engine.set_skill_disabled(&skill, !*on) {
+                                    Ok(saved) => {
+                                        let off = saved.disabled_skills;
+                                        this.adopt_saved(
+                                            |s| s.disabled_skills.clone_from(&off),
+                                            cx,
+                                        );
+                                    }
+                                    Err(error) => this.notice = Some(error.to_string().into()),
+                                }
+                                cx.notify();
+                            })),
+                    )
+                    .into_any_element()
+            })
+            .collect();
+        Some(
+            v_flex()
+                .gap_2()
+                .child(div().text_sm().child("Skills"))
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(look.muted)
+                        .child(crate::workspace::project_overrides::SKILLS_NOTE),
+                )
+                .child(card(look, rows))
+                .into_any_element(),
+        )
+    }
+
+    /// Reads which servers hold a sign-in, and which skills there are, off the UI
+    /// thread: it asks the Keychain.
+    pub(super) fn load_mcp_sign_ins(&mut self, cx: &mut Context<Self>) {
+        let engine = self.engine.clone();
+        let root = self
+            .projects
+            .iter()
+            .find(|project| Some(&project.id) == self.current_project.as_ref())
+            .map(|project| std::path::PathBuf::from(&project.root_path));
+        cx.spawn(async move |this, cx| {
+            let (signed_in, skills) = cx
+                .background_spawn(async move {
+                    let skills = engine.skill_names(root.as_deref());
+                    let servers = engine.settings().unwrap_or_default().mcp_servers;
+                    let signed_in = servers
+                        .into_iter()
+                        .filter(|server| !server.url.is_empty() && engine.mcp_signed_in(server))
+                        .map(|server| server.id)
+                        .collect();
+                    (signed_in, skills)
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.mcp.signed_in = signed_in;
+                this.mcp.skills = skills;
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// "Sign in" or "Sign out" for a server reached over HTTP with no key of its own.
+    fn render_mcp_sign_in_row(
+        &self,
+        server: &McpServerConfig,
+        look: &Look,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let takes_sign_in = !server.url.is_empty()
+            && !server.sse
+            && !server
+                .headers
+                .iter()
+                .any(|header| header.name.eq_ignore_ascii_case("authorization"));
+        if !takes_sign_in {
+            return None;
+        }
+        let signed_in = self.mcp.signed_in.contains(&server.id);
+        let (server, name) = (server.clone(), server.name.clone());
+        let label = if signed_in { "Sign out" } else { "Sign in" };
+        Some(
+            h_flex()
+                .pt_1()
+                .gap_2()
+                .items_center()
+                .child(
+                    Button::new(SharedString::from(format!("mcp-sign-{}", server.id)))
+                        .outline()
+                        .small()
+                        .label(label)
+                        .accessibility_label(format!(
+                            "{label} {} {name}",
+                            if signed_in { "of" } else { "to" }
+                        ))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            let (engine, server) = (this.engine.clone(), server.clone());
+                            if signed_in {
+                                this.status = None;
+                                cx.spawn(async move |this, cx| {
+                                    let result = cx
+                                        .background_spawn(
+                                            async move { engine.sign_out_mcp(&server) },
+                                        )
+                                        .await;
+                                    let _ = this.update(cx, |this, cx| {
+                                        this.notice = result.err().map(Into::into);
+                                        this.load_mcp_sign_ins(cx);
+                                    });
+                                })
+                                .detach();
+                                return;
+                            }
+                            let name = server.name.clone();
+                            this.status = Some(
+                                format!("Finish the sign-in to {name} in your browser.").into(),
+                            );
+                            cx.notify();
+                            crate::mcp_sign_in::sign_in(
+                                engine,
+                                server,
+                                cx,
+                                move |this, result, cx| {
+                                    match result {
+                                        Ok(()) => {
+                                            this.notice = None;
+                                            this.status =
+                                                Some(format!("Signed in to {name}.").into());
+                                        }
+                                        Err(why) => {
+                                            this.status = None;
+                                            this.notice = Some(why.into());
+                                        }
+                                    }
+                                    this.load_mcp_sign_ins(cx);
+                                },
+                            );
+                        })),
+                )
+                .when(signed_in, |row| {
+                    row.child(div().text_xs().text_color(look.muted).child("Signed in"))
+                })
+                .into_any_element(),
+        )
     }
 
     pub(super) fn add_mcp_server(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -164,7 +411,10 @@ impl SettingsView {
     }
 
     fn reset_mcp_form(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        for input in [&self.mcp.name, &self.mcp.command, &self.mcp.url] {
+        for input in [&self.mcp.name, &self.mcp.command, &self.mcp.url]
+            .into_iter()
+            .chain(&self.mcp.oauth)
+        {
             clear_input(input, window, cx);
         }
         self.mcp
@@ -173,6 +423,7 @@ impl SettingsView {
         self.mcp.env = VarRows::default();
         self.mcp.headers = VarRows::default();
         self.mcp.transport = Transport::default();
+        self.mcp.only = None;
     }
 
     /// Puts a found server in the form, to be checked and completed there.
@@ -189,6 +440,16 @@ impl SettingsView {
         ] {
             input.update(cx, |s, cx| s.set_value(text, window, cx));
         }
+        let oauth = server.oauth.clone().unwrap_or_default();
+        // Never the secret: it stays in the Keychain.
+        for (input, text) in self.mcp.oauth.iter().zip([
+            oauth.client_id,
+            String::new(),
+            oauth.issuer,
+            oauth.token_endpoint,
+        ]) {
+            input.update(cx, |s, cx| s.set_value(text, window, cx));
+        }
         let args = server.args.join("\n");
         self.mcp
             .args
@@ -200,11 +461,12 @@ impl SettingsView {
             (false, false) => Transport::Http,
             (false, true) => Transport::Sse,
         };
+        self.mcp.only.clone_from(&server.project);
         self.show_add_mcp = true;
         cx.notify();
     }
 
-    fn look_for_mcp_servers(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn look_for_mcp_servers(&mut self, cx: &mut Context<Self>) {
         self.mcp.looking = true;
         let engine = self.engine.clone();
         cx.spawn(async move |this, cx| {
@@ -253,6 +515,7 @@ impl SettingsView {
             .child(caption(
                 "Tokens in arguments or URLs are stored as plain text, and other processes can see arguments. Use an environment variable or header marked sensitive instead.",
             ))
+            .children(self.render_mcp_scope(cx))
             .child(h_flex().gap_1().children(choices))
             .child(
                 h_flex()
@@ -301,6 +564,30 @@ impl SettingsView {
                         cx,
                     )),
             })
+            .when(transport == Transport::Http, |form| {
+                let [client_id, secret, issuer, token_endpoint] = &self.mcp.oauth;
+                form.child(caption("OAuth client (optional)"))
+                    .child(caption(
+                        "Use a client you registered with the server, for servers such as \
+                         Google's that don't let Perihelion register one.",
+                    ))
+                    .child(
+                        h_flex()
+                            .flex_wrap()
+                            .items_end()
+                            .gap_2p5()
+                            .child(labeled_field(look, "Client ID", client_id))
+                            .child(labeled_field(look, "Client secret", secret)),
+                    )
+                    .child(
+                        h_flex()
+                            .flex_wrap()
+                            .items_end()
+                            .gap_2p5()
+                            .child(labeled_field(look, "Issuer", issuer))
+                            .child(labeled_field(look, "Token endpoint", token_endpoint)),
+                    )
+            })
             .child(
                 h_flex().justify_end().child(
                     Button::new("mcp-add")
@@ -316,16 +603,60 @@ impl SettingsView {
     }
 
     fn render_found_mcp(&self, look: &Look, cx: &mut Context<Self>) -> AnyElement {
+        // Each source reads "Agent · file".
+        let agent = |source: &str| {
+            source
+                .split_once(" · ")
+                .map_or(source, |(a, _)| a)
+                .to_owned()
+        };
+        let agents: BTreeSet<String> = self
+            .mcp
+            .found
+            .iter()
+            .flatten()
+            .flat_map(|found| found.sources.iter().map(|source| agent(source)))
+            .collect();
+        let shown = self
+            .mcp
+            .agent_filter
+            .clone()
+            .filter(|chosen| agents.contains(chosen));
+        let filter = (agents.len() > 1).then(|| {
+            let options = std::iter::once(("All agents".into(), None))
+                .chain(
+                    agents
+                        .into_iter()
+                        .map(|name| (name.clone().into(), Some(name))),
+                )
+                .collect();
+            self.pick(
+                "mcp-found-agent",
+                "Show servers from",
+                options,
+                shown.clone(),
+                |this, chosen, _, cx| {
+                    this.mcp.agent_filter = chosen;
+                    cx.notify();
+                },
+                cx,
+            )
+        });
         let rows: Vec<AnyElement> = self
             .mcp
             .found
             .iter()
             .flatten()
             .enumerate()
+            .filter(|(_, found)| {
+                shown
+                    .as_ref()
+                    .is_none_or(|chosen| found.sources.iter().any(|s| agent(s) == *chosen))
+            })
             .map(|(ix, found)| {
                 let server = found.server.clone();
                 // The same rule the save uses to replace a server.
-                let added = replaced_by(&self.settings.mcp_servers, &server.name).is_some();
+                let added = replaced_by(&self.settings.mcp_servers, &server.name, None).is_some();
                 let mut about = found.sources.join(", ");
                 if found.needs_values() {
                     about.push_str(" · enter its values again");
@@ -356,6 +687,14 @@ impl SettingsView {
                             .flex_1()
                             .min_w_0()
                             .child(div().text_sm().child(server.name.clone()))
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .font_family(look.mono.clone())
+                                    .text_color(look.muted)
+                                    .truncate()
+                                    .child(summary(&server)),
+                            )
                             .child(div().text_xs().text_color(look.muted).child(about))
                             .children(changes.into_iter().map(|change| {
                                 div().text_xs().text_color(look.muted).child(change)
@@ -384,12 +723,16 @@ impl SettingsView {
                     .items_center()
                     .gap_2()
                     .child(
-                        div()
+                        v_flex()
                             .flex_1()
-                            .text_xs()
-                            .text_color(look.muted)
-                            .child("Found in your agents. Perihelion never changes their files."),
+                            .min_w_0()
+                            .child(div().text_sm().child("Found in your agents"))
+                            .child(div().text_xs().text_color(look.muted).child(
+                                "Servers from your agents' own configs. Adding one copies it to \
+                                 Perihelion without changing their files.",
+                            )),
                     )
+                    .children(filter)
                     .child(
                         Button::new("mcp-look")
                             .ghost()
@@ -404,14 +747,20 @@ impl SettingsView {
                             .on_click(cx.listener(|this, _, _, cx| this.look_for_mcp_servers(cx))),
                     ),
             )
-            .when(!rows.is_empty(), |col| col.child(card(look, rows)))
-            .when(self.mcp.found.as_ref().is_some_and(Vec::is_empty), |col| {
+            .when(self.mcp.looking && self.mcp.found.is_none(), |col| {
                 col.child(
                     div()
                         .text_xs()
                         .text_color(look.muted)
-                        .child("No MCP servers found in your agents’ config files."),
+                        .child("Reading your agents' configs…"),
                 )
+            })
+            .when(!rows.is_empty(), |col| col.child(card(look, rows)))
+            .when(self.mcp.found.as_ref().is_some_and(Vec::is_empty), |col| {
+                col.child(div().text_xs().text_color(look.muted).child(
+                    "No MCP servers found. None of Claude Code, Codex, Cursor, OpenCode, \
+                             Kiro, Antigravity or fx names one in its config.",
+                ))
             })
             .into_any_element()
     }
@@ -426,6 +775,42 @@ impl SettingsView {
                 let id = server.id.clone();
                 let toggle_id = id.clone();
                 let hidden = server.env.len() + server.headers.len();
+                let startup = server.url.is_empty().then(|| {
+                    let id = server.id.clone();
+                    h_flex()
+                        .pt_1()
+                        .gap_2()
+                        .items_center()
+                        .child(
+                            Switch::new(SharedString::from(format!("mcp-eager-{id}")))
+                                .accessibility_label(format!(
+                                    "Start {} with every session",
+                                    server.name
+                                ))
+                                .checked(server.eager)
+                                .on_click(cx.listener(move |this, checked: &bool, window, cx| {
+                                    let (id, on) = (id.clone(), *checked);
+                                    this.change_mcp(
+                                        window,
+                                        cx,
+                                        move |engine| engine.set_mcp_eager(&id, on),
+                                        |_, _, _| {},
+                                    );
+                                })),
+                        )
+                        .child(
+                            v_flex()
+                                .flex_1()
+                                .min_w_0()
+                                .child(div().text_xs().child("Start with every session"))
+                                .child(div().text_xs().text_color(muted).child(
+                                    "Agents otherwise start it when they first use one of its \
+                                     tools. Turn this on for a server that watches files or \
+                                     opens a port.",
+                                )),
+                        )
+                });
+                let sign_in = self.render_mcp_sign_in_row(server, look, cx);
                 h_flex()
                     .px_4()
                     .py_3()
@@ -436,6 +821,14 @@ impl SettingsView {
                             .flex_1()
                             .min_w_0()
                             .child(div().text_sm().child(server.name.clone()))
+                            .children(server.project.as_ref().map(|only| {
+                                let project = self.projects.iter().find(|p| p.id.as_str() == only);
+                                let name = project.map_or("a removed project", |p| &p.name);
+                                div()
+                                    .text_xs()
+                                    .text_color(muted)
+                                    .child(format!("Only in {name}"))
+                            }))
                             .child(
                                 div()
                                     .text_xs()
@@ -453,7 +846,9 @@ impl SettingsView {
                                         "header(s)"
                                     }
                                 )))
-                            }),
+                            })
+                            .children(startup)
+                            .children(sign_in),
                     )
                     .child(
                         Switch::new(SharedString::from(format!("mcp-on-{id}")))
@@ -531,6 +926,7 @@ impl SettingsView {
                 col.child(self.render_mcp_form(look, cx))
             })
             .child(self.render_found_mcp(look, cx))
+            .children(self.render_skills(look, cx))
             .into_any_element();
         section_with_action(look, Group::Mcp.title(), Some(toggle), body)
     }
@@ -567,6 +963,9 @@ mod tests {
                     ..McpServerConfig::default()
                 };
                 this.fill_mcp_form(&found, window, cx);
+                for (input, text) in this.mcp.oauth.iter().zip(["mine", "typed-secret"]) {
+                    input.update(cx, |s, cx| s.set_value(text, window, cx));
+                }
                 this.add_mcp_server(window, cx);
             });
         })
@@ -580,6 +979,10 @@ mod tests {
             assert_eq!((server.id.as_str(), server.sse), ("mcp-web", false));
             assert_eq!(server.headers[0].value, "");
             assert_eq!(engine.mcp_launch().servers[0].headers[0].1, "Bearer typed");
+            // The user's own OAuth client; its secret stays out of the settings.
+            let oauth = server.oauth.as_ref().unwrap();
+            assert_eq!(oauth.client_id, "mine");
+            assert_eq!(oauth.client_secret[0].value, "");
         })
         .unwrap();
     }
