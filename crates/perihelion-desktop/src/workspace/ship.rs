@@ -289,7 +289,7 @@ impl Workspace {
         self.launch_turn(target, choice, prompt, Vec::new(), window, cx)
     }
 
-    fn thread_title(&self, thread_id: &ThreadId) -> String {
+    pub(super) fn thread_title(&self, thread_id: &ThreadId) -> String {
         self.projects
             .iter()
             .flat_map(|entry| entry.threads.iter())

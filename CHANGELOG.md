@@ -8,6 +8,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- Browser profiles: separate cookies and logins, a default and an Incognito profile, and cookie import from Chromium browsers, Safari, Firefox and Zen.
+- Record the browser pane to a video, with optional key and mouse press overlays.
+- Resize the browser viewport by dragging its edges and corners.
 - Search Open VSX for color themes and install them from Settings → Appearance.
 - Theme previews show the composer field and panel rows.
 - The theme editor can show where a color is used.

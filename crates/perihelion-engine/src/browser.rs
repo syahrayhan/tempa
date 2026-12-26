@@ -177,6 +177,78 @@ pub fn link_opens_in_app(url: &str, default_browser: bool, target: BrowserLinkTa
     !default_browser && target == BrowserLinkTarget::App && web
 }
 
+/// The viewport after a drag of `moved` points on a handle of a page centred in `area`, drawn
+/// at `scale` points to a CSS pixel. `handle` is the edges that follow the pointer: -1 for the
+/// left one or 1 for the right one, and whether the bottom one does.
+pub fn drag_viewport(
+    start: (u16, u16),
+    moved: (f32, f32),
+    area: (f32, f32),
+    scale: f32,
+    handle: (i8, bool),
+) -> (u16, u16) {
+    // A centred page grows on both sides, until it fills the area and only the pulled one can.
+    let right = |length: f32, moved: f32, area: f32| {
+        let edge = if length < area {
+            (area + length) / 2.
+        } else {
+            length
+        } + moved;
+        if edge <= area { edge * 2. - area } else { edge }
+    };
+    let left = |length: f32, moved: f32, area: f32| {
+        if length > area {
+            let excess = length - area;
+            return if moved <= excess {
+                length - moved
+            } else {
+                area - (moved - excess) * 2.
+            };
+        }
+        let edge = (area - length) / 2. + moved;
+        if edge >= 0. {
+            area - edge * 2.
+        } else {
+            area - edge
+        }
+    };
+    let scale = if scale > 0. { scale } else { 1. };
+    let (width, height) = (f32::from(start.0) * scale, f32::from(start.1) * scale);
+    let wider = match handle.0 {
+        1 => right(width, moved.0, area.0),
+        -1 => left(width, moved.0, area.0),
+        _ => width,
+    };
+    let taller = match handle.1 {
+        true => right(height, moved.1, area.1),
+        false => height,
+    };
+    let (dx, dy) = ((wider - width) / scale, (taller - height) / scale);
+    resize_viewport(start, (dx, dy))
+}
+
+/// `start` changed by `(dx, dy)` CSS pixels, kept within what a viewport may be. Past the
+/// largest area, the side that moved most gives way.
+pub fn resize_viewport(start: (u16, u16), (dx, dy): (f32, f32)) -> (u16, u16) {
+    let side = |length: f32| {
+        length
+            .round()
+            .clamp(VIEWPORT_MIN_SIDE.into(), VIEWPORT_MAX_SIDE.into()) as u16
+    };
+    let (mut width, mut height) = (side(f32::from(start.0) + dx), side(f32::from(start.1) + dy));
+    if u32::from(width) * u32::from(height) > VIEWPORT_MAX_AREA {
+        let most = |other: u16| {
+            (VIEWPORT_MAX_AREA / u32::from(other)).max(VIEWPORT_MIN_SIDE.into()) as u16
+        };
+        if dx.abs() >= dy.abs() {
+            width = most(height);
+        } else {
+            height = most(width);
+        }
+    }
+    (width, height)
+}
+
 /// Whether a custom search URL is an http(s) URL with `%s` where the query
 /// goes. `%s` in the host or credentials is rejected: the query would never
 /// reach a search page.
@@ -385,6 +457,38 @@ mod tests {
             fit_viewport((900., 2000.), (390, 844), 2.),
             (780., 1688., 2.)
         );
+    }
+
+    #[test]
+    fn a_dragged_handle_resizes_a_centred_page() {
+        let area = (1000., 900.);
+        // Room on both sides: the page grows twice as far as the pointer moved.
+        assert_eq!(
+            drag_viewport((400, 600), (50., 0.), area, 1., (1, false)),
+            (500, 600)
+        );
+        assert_eq!(
+            drag_viewport((400, 600), (-50., 40.), area, 1., (-1, true)),
+            (500, 680)
+        );
+        // Past the edge of the area only the pulled side grows.
+        assert_eq!(
+            drag_viewport((900, 600), (100., 0.), area, 1., (1, false)),
+            (1050, 600)
+        );
+        // Coming back from larger than the area, then shrinking on both sides.
+        assert_eq!(
+            drag_viewport((1200, 600), (250., 0.), area, 1., (-1, false)),
+            (900, 600)
+        );
+        // A page drawn at half size moves two CSS pixels for a point.
+        assert_eq!(
+            drag_viewport((800, 600), (0., 30.), area, 0.5, (0, true)),
+            (800, 720)
+        );
+        assert_eq!(resize_viewport((250, 250), (-90., -90.)), (240, 240));
+        assert_eq!(resize_viewport((3840, 2160), (0., 500.)), (3840, 2160));
+        assert_eq!(resize_viewport((2000, 3840), (900., 0.)), (2160, 3840));
     }
 
     #[test]
