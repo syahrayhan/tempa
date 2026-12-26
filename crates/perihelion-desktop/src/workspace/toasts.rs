@@ -519,7 +519,9 @@ impl Workspace {
                 });
         // A visual in full screen is such a view over the whole window.
         let under = self.visuals.full.is_some() || native && self.chat_covered(window);
-        self.toasts.over_page = under && passing;
+        // In a window that is not the active one the time stands still, so
+        // the view would stay away.
+        self.toasts.over_page = under && passing && window.is_window_active();
         self.show_full_visual(!self.toasts.over_page, cx);
     }
 

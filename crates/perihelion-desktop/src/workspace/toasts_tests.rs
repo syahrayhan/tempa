@@ -654,3 +654,13 @@ fn an_emptied_stack_lets_go_of_a_held_toast(cx: &mut TestAppContext) {
     t.pass(cx, SECOND * 7);
     assert!(t.toasts(cx).is_empty());
 }
+
+#[gpui_kit::test]
+fn an_inactive_window_keeps_its_native_view(cx: &mut TestAppContext) {
+    let t = Fixture::new(cx);
+    t.open_panel(cx, Surface::Device(0), true);
+    t.say(cx, Some("Saved to project memory"));
+    assert!(t.over_page(cx));
+    gpui_kit::VisualTestContext::from_window(t.window, cx).deactivate_window();
+    assert!(!t.over_page(cx));
+}
