@@ -291,7 +291,8 @@ impl ReviewView {
                 let menu = menu
                     .accessibility_label("More diff actions")
                     .item(git_actions_item(shown, toggle));
-                if checkpoints.is_empty() || busy {
+                // Every repository at once is only read.
+                if checkpoints.is_empty() || busy || view.all_repositories {
                     return menu;
                 }
                 let owner = owner.clone();

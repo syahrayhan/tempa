@@ -107,6 +107,8 @@ pub(super) struct ScopeChanges {
     pub(super) changes: Vec<FileChange>,
     pub(super) patch: String,
     pub(super) diff: Result<FileDiff, String>,
+    /// The repositories that could not be read, each with why; the others are here.
+    pub(super) unread: String,
 }
 
 /// What a read compared, once the turn and the base were looked up.
@@ -241,7 +243,23 @@ pub(super) fn read_scope(
         changes,
         patch,
         diff: parsed,
+        unread: String::new(),
     })
+}
+
+/// The folder each repository's files are under when all are shown at once. A project
+/// renamed later can have the name of a linked repository, so a second one gets a number.
+pub(super) fn folder_names(repositories: &[(SharedString, PathBuf)]) -> Vec<String> {
+    let mut names: Vec<String> = Vec::new();
+    for (name, _) in repositories {
+        let name = perihelion_git::prefix_of(name);
+        let numbered = (2..).map(|n| format!("{name}-{n}"));
+        let free = std::iter::once(name.clone())
+            .chain(numbered)
+            .find(|name| !names.contains(name));
+        names.extend(free);
+    }
+    names
 }
 
 /// The same turn of every repository as one patch, each file under its repository's
@@ -262,23 +280,30 @@ pub(super) fn read_all(
             .map(|turn| turn.number),
     };
     let (mut changes, mut patch) = (Vec::new(), String::new());
-    for (name, root) in repositories {
+    let mut unread = Vec::new();
+    for (prefix, (_, root)) in folder_names(repositories).iter().zip(repositories) {
         let Some(number) = number else { break };
-        let read = read_scope(root, thread, &DiffScope::Turn(number), ignore_whitespace)
-            .map_err(|error| format!("{name}: {error}"))?;
+        let read = read_scope(root, thread, &DiffScope::Turn(number), ignore_whitespace);
+        let read = match read.and_then(|read| match &read.diff {
+            Err(error) => Err(error.clone()),
+            Ok(_) => Ok(read),
+        }) {
+            Ok(read) => read,
+            // One that was moved or deleted does not hide the others.
+            Err(error) => {
+                unread.push(format!("{prefix}: {error}"));
+                continue;
+            }
+        };
         if read.shown.turn != Some(number) {
             continue;
         }
-        if let Err(error) = &read.diff {
-            return Err(format!("{name}: {error}"));
-        }
-        let moved = perihelion_git::prefix_patch(&read.patch, name);
+        let moved = perihelion_git::prefix_patch(&read.patch, prefix);
         if !moved.is_empty() && !patch.is_empty() && !patch.ends_with('\n') {
             patch.push('\n');
         }
         patch.push_str(&moved);
         // The list, not the patch, knows a file whose only change is left out of it.
-        let prefix = perihelion_git::prefix_of(name);
         changes.extend(read.changes.into_iter().map(|mut change| {
             change.path = format!("{prefix}/{}", change.path);
             change.old_path = change.old_path.map(|old| format!("{prefix}/{old}"));
@@ -302,6 +327,7 @@ pub(super) fn read_all(
         changes,
         patch,
         diff,
+        unread: unread.join("; "),
     })
 }
 

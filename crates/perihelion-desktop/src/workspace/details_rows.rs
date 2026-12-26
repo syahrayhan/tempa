@@ -201,7 +201,8 @@ impl Workspace {
                 let folder = PathBuf::from(&root);
                 let changed = open.repo_changes.iter().flatten();
                 let stat = changed
-                    .filter(|repo| repo.name == name)
+                    // Only the project's own name can be a linked repository's too.
+                    .filter(|repo| repo.name == name && (repo.root == open.workdir) == (ix == 0))
                     .flat_map(|repo| &repo.changes)
                     .fold(None, |sum, change| {
                         let (a, d) = sum.unwrap_or((0, 0));

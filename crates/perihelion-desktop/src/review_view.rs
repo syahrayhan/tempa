@@ -808,6 +808,9 @@ impl ReviewView {
                 self.shown = read.shown;
                 self.root = read.root;
                 self.phase = Phase::Ready;
+                if !read.unread.is_empty() {
+                    self.action_error = Some(format!("Not shown: {}", read.unread).into());
+                }
                 match read.diff {
                     Ok(diff) => {
                         self.diff_error = None;
@@ -1260,6 +1263,9 @@ impl ReviewView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.all_repositories {
+            return;
+        }
         let owner = cx.entity().downgrade();
         let place = self
             .git_repository()
@@ -2907,6 +2913,63 @@ mod tests {
             assert_eq!(review.selected.as_deref(), Some("a.txt"));
             assert_eq!(review.scope, DiffScope::LatestTurn);
         });
+    }
+
+    #[gpui_kit::test]
+    fn all_repositories_survives_a_missing_one_and_equal_names(cx: &mut gpui_kit::TestAppContext) {
+        use gpui_kit::component::WindowExt as _;
+        let (app, lib) = (feature_repo(), feature_repo());
+        for repo in [&app, &lib] {
+            perihelion_git::create_checkpoint(repo.path(), "run-1 t").unwrap();
+            std::fs::write(repo.path().join("a.txt"), "turn\n").unwrap();
+        }
+        let gone = app.path().join("gone");
+        std::fs::create_dir(&gone).unwrap();
+        std::fs::remove_dir(&gone).unwrap();
+        let (window, view) = open_review(app.path(), cx);
+        let opened = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let seen = opened.clone();
+        let _watch = cx.update(|cx| {
+            cx.subscribe(&view, move |_, event: &ReviewEvent, _| {
+                if let ReviewEvent::OpenFile(path) = event {
+                    seen.borrow_mut().push(path.clone());
+                }
+            })
+        });
+        cx.update_window(window, |_, _, app_cx| {
+            view.update(app_cx, |review, cx| {
+                review.set_thread("t", cx);
+                let repositories = vec![
+                    ("api".into(), app.path().to_path_buf()),
+                    ("api".into(), lib.path().to_path_buf()),
+                    ("gone".into(), gone),
+                ];
+                review.set_repositories(repositories, cx);
+                review.show_all_repositories(cx);
+            });
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, window, app_cx| {
+            view.update(app_cx, |review, cx| {
+                let paths: Vec<_> = review.changes.iter().map(|c| c.path.as_str()).collect();
+                assert_eq!(paths, ["api/a.txt", "api-2/a.txt"]);
+                let error = review.action_error.clone().unwrap();
+                assert!(error.starts_with("Not shown: gone: "), "{error}");
+                review.open_file("api/a.txt", cx);
+                review.open_file("api-2/a.txt", cx);
+                // A restore would have to guess the repository.
+                let checkpoint = review.facts.checkpoints[0].clone();
+                review.confirm_restore_checkpoint(checkpoint, window, cx);
+            });
+            assert!(!window.has_active_dialog(app_cx));
+        })
+        .unwrap();
+        cx.run_until_parked();
+        assert_eq!(
+            *opened.borrow(),
+            [app.path().join("a.txt"), lib.path().join("a.txt")]
+        );
     }
 
     #[gpui_kit::test]

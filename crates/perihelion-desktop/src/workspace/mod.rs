@@ -1965,7 +1965,7 @@ impl Workspace {
         let workdir = open.workdir.clone();
         let revision = self.revision;
         cx.spawn(async move |this, cx| {
-            let (changes, memories, repository, linked, by_repo) = cx
+            let (changes, memories, repository, linked) = cx
                 .background_spawn(async move {
                     (
                         engine.changes(&thread.id).unwrap_or_default(),
@@ -1974,7 +1974,6 @@ impl Workspace {
                         engine
                             .thread_repos(&thread)
                             .is_ok_and(|repos| !repos.is_empty()),
-                        engine.repo_turn_changes(&thread.id).unwrap_or_default(),
                     )
                 })
                 .await;
@@ -1988,7 +1987,6 @@ impl Workspace {
                     open.changes = changes.clone();
                     open.repository = Some(repository);
                     open.linked_repositories = linked;
-                    open.repo_changes = by_repo;
                 }
                 if let Some(dialog) = &this.file_dialog {
                     dialog.view.update(cx, |view, cx| {
@@ -2001,6 +1999,24 @@ impl Workspace {
                 }
                 this.memories = memories;
                 cx.notify();
+            });
+        })
+        .detach();
+
+        // One diff per repository; many of them must not hold up the rest.
+        let engine = self.engine.clone();
+        let thread_id = open.thread.id.clone();
+        cx.spawn(async move |this, cx| {
+            let by_repo = cx
+                .background_spawn(async move { engine.repo_turn_changes(&thread_id) })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                if this.revision == revision
+                    && let Some(open) = &mut this.open
+                {
+                    open.repo_changes = by_repo.unwrap_or_default();
+                    cx.notify();
+                }
             });
         })
         .detach();

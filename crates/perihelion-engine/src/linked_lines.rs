@@ -130,16 +130,23 @@ pub struct LinkedLine {
 /// Puts each pull request under the one whose branch it merges into, in the same
 /// repository, and returns the chains. A branch with several open ones is no parent.
 fn chains(pulls: &[LinkedLine]) -> Vec<Vec<(usize, usize)>> {
-    let mut heads: HashMap<(&str, &str), Vec<usize>> = HashMap::new();
+    let key = |line: &LinkedLine, branch: &str| {
+        let repository = ItemRef::parse(&line.item.url).map(|named| named.repo.slug());
+        (repository, branch.to_owned())
+    };
+    let mut heads: HashMap<_, Vec<usize>> = HashMap::new();
     for (ix, line) in pulls.iter().enumerate() {
-        if !line.seen.head.is_empty() {
-            let key = (line.repository.as_str(), line.seen.head.as_str());
-            heads.entry(key).or_default().push(ix);
+        // From `main` into `main` comes from a fork, whose `main` is nobody's base here.
+        if !line.seen.head.is_empty() && line.seen.head != line.seen.base {
+            heads
+                .entry(key(line, &line.seen.head))
+                .or_default()
+                .push(ix);
         }
     }
     let parent = |ix: usize| {
         let line = &pulls[ix];
-        let found = heads.get(&(line.repository.as_str(), line.seen.base.as_str()))?;
+        let found = heads.get(&key(line, &line.seen.base))?;
         let only = match found.as_slice() {
             [one] => Some(*one),
             several => {
@@ -238,11 +245,16 @@ impl Engine {
             let repository = ItemRef::parse(&item.url)
                 .map(|named| named.repo.path)
                 .unwrap_or_default();
+            let mut seen = link.seen;
+            // Settling read it before the tab was there, and never reads a merged one again.
+            if seen.state.is_empty() {
+                seen.state = link.state;
+            }
             let line = LinkedLine {
                 repository,
                 linked_at: link.linked_at,
                 from_branch: link.from_branch,
-                seen: link.seen,
+                seen,
                 depth: 0,
                 stack: None,
                 item,
@@ -340,6 +352,11 @@ mod tests {
         assert_eq!(lines[0].item.number, 9);
         let (lines, _) = arrange(pulls, LinkedSort::Number);
         assert_eq!(lines[0].item.number, 1);
+        // Another server's repository of the same name, and a fork's `main`, are no parents.
+        let mut elsewhere = pull(7, "a", "main", 1);
+        elsewhere.item.url = "https://gitlab.com/o/r/-/merge_requests/7".into();
+        let apart = vec![elsewhere, pull(8, "main", "main", 1), pull(2, "b", "a", 1)];
+        assert_eq!(arrange(apart, LinkedSort::Updated).1, 3);
     }
 
     #[test]
@@ -360,6 +377,11 @@ mod tests {
         let list = engine.linked_list(&id, LinkedSort::Updated).unwrap();
         assert_eq!(list.pulls[0].seen, PullSeen::default());
         assert!(list.pulls[0].seen.is_open());
+        // Settling saw it merged before the tab was there.
+        engine.change_pull_link(&id, url, |link| link.state = "MERGED".into());
+        let list = engine.linked_list(&id, LinkedSort::Updated).unwrap();
+        assert!(!list.pulls[0].seen.is_open());
+        engine.change_pull_link(&id, url, |link| link.state.clear());
         engine.note_pull(&id, url, |seen| seen.state = "MERGED".into());
         let list = engine.linked_list(&id, LinkedSort::Updated).unwrap();
         assert!(!list.pulls[0].seen.is_open());

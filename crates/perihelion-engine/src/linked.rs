@@ -376,6 +376,7 @@ impl Engine {
         url: &str,
         read: impl FnOnce(&mut PullSeen),
     ) {
+        let thread_id = &self.linking_chat(thread_id);
         let _links = links_lock();
         let saved = self.link_record(thread_id).and_then(|mut record| {
             if !record.items.iter().any(|item| item.url == url) {

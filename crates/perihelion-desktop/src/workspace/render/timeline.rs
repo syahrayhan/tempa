@@ -677,7 +677,7 @@ impl Workspace {
                 .collect();
             // Folders of one name in two repositories fold apart.
             let key = |path: &str| match repo {
-                Some(repo) => format!("{}\n{path}", repo.name),
+                Some(repo) => format!("{}\n{path}", repo.root.display()),
                 None => path.to_owned(),
             };
             let unfolded = |path: &str| all != open.change_folders.contains(&key(path));
