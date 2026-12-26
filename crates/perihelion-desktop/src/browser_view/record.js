@@ -40,6 +40,8 @@ const scan = (root) => {
     observer.observe(root, { subtree: true, childList: true, attributes: true });
     undo.push(() => observer.disconnect());
     if (root.nodeType === 9) listen(root, "keydown", keydown), listen(root, "keyup", keyup);
+    // A frame that navigates changes nothing the observer sees.
+    listen(root, "load", () => scan(root));
   }
   for (const element of root.querySelectorAll("*")) {
     if (isSecret(element)) hide(element);
@@ -74,12 +76,16 @@ const clearBadge = () => {
   badge?.remove();
   badge = null;
 };
-// A frame or a custom element may hold a field whose kind cannot be seen.
+// What can hold a closed shadow root: its focused field cannot be seen, so while one of these
+// has the focus no key is drawn. Custom elements are told by their name.
+const HOSTS = /^(ARTICLE|ASIDE|BLOCKQUOTE|DIV|FOOTER|H[1-6]|HEADER|MAIN|NAV|P|SECTION|SPAN)$/;
+// A frame may hold a field whose kind cannot be seen.
 const sensitive = (event) => {
   let element = event.target.ownerDocument?.activeElement ?? document.activeElement;
   while (element?.shadowRoot?.activeElement) element = element.shadowRoot.activeElement;
   return Boolean(element) &&
-    (element.tagName === "IFRAME" || element.tagName.includes("-") || isSecret(element));
+    (element.tagName === "IFRAME" || element.tagName.includes("-") || isSecret(element) ||
+      (!element.shadowRoot && !element.isContentEditable && HOSTS.test(element.tagName)));
 };
 const NAMES = {
   Enter: "↵", Tab: "⇥", Backspace: "⌫", Delete: "⌦", Escape: "Esc", ArrowUp: "↑",
@@ -154,6 +160,9 @@ listen(window, "pointerup", () => {
 });
 
 scan(document);
+// Until a new frame has loaded, only looking again finds its fields.
+const looking = setInterval(() => scan(document), 250);
+undo.push(() => clearInterval(looking));
 undo.push(clearBadge);
 globalThis.perihelionRecording = () => {
   for (const step of undo.splice(0).reverse()) step();

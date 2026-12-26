@@ -213,7 +213,7 @@ impl SettingsView {
                 &look,
                 "browser-recording-keys",
                 "Show key presses in recordings",
-                "Show pressed keys and shortcuts in new recordings. Password fields are excluded.",
+                "Show pressed keys and shortcuts in new recordings. None is drawn while a password or card field, a frame or a custom component has the focus. Card and code fields inside another site's frame or a closed component can still be seen in the picture.",
                 s.browser_recording_show_keys,
                 |s, v| s.browser_recording_show_keys = v,
                 cx,

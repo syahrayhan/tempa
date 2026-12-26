@@ -19,6 +19,10 @@ path = "src/main.rs"
 name = "cookie_store"
 harness = false
 
+[[test]]
+name = "record_script"
+harness = false
+
 [features]
 # Scripted control of the real window for visual checks (debug builds only).
 driver = ["gpui-kit/driver"]
