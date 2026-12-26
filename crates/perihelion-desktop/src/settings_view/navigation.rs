@@ -147,7 +147,7 @@ impl Group {
             Self::Theme => (
                 SettingsTab::Appearance,
                 "Themes",
-                "light dark system mode color scheme appearance theme preset palette custom colour colors accent create import export vs code",
+                "light dark system mode color scheme appearance theme preset palette custom colour colors accent create import export vs code open vsx community search install",
             ),
             Self::Motion => (
                 SettingsTab::Appearance,
@@ -337,7 +337,7 @@ impl Group {
             Self::Browser => (
                 SettingsTab::Browser,
                 "Browsing",
-                "browser pane agent floating preview viewport device phone tablet preset page zoom appearance color scheme light dark system search engine address bar open links default browser in-app external claude chrome extension",
+                "browser pane profiles cookies logins import safari firefox incognito recording video keys mouse agent floating preview viewport device phone tablet preset page zoom appearance color scheme light dark system search engine address bar open links default browser in-app external claude chrome extension",
             ),
             Self::Devices => (
                 SettingsTab::Devices,
@@ -555,6 +555,7 @@ impl Group {
                 "Archive merged threads",
             ],
             Self::Browser => &[
+                "Browser profiles",
                 "Agent browser access",
                 "Auto-show floating preview",
                 "Open links in",
@@ -562,6 +563,9 @@ impl Group {
                 "Default browser zoom",
                 "Default browser appearance",
                 "Search engine",
+                "Browser recording frame rate",
+                "Show key presses in recordings",
+                "Show mouse presses in recordings",
             ],
             Self::Providers => &["Status", "Display name", "Accent color", "Usage access"],
             Self::AgentUpdates => &["Update all providers", "Automatically update provider CLIs"],
@@ -631,7 +635,7 @@ impl Group {
             ],
             Self::Labs => &["Thread pop-out windows"],
             Self::Licenses => &["Open source licenses"],
-            Self::Processes => &["Running processes"],
+            Self::Processes => &["Running processes", "Resource history"],
             Self::Diagnostics => &["Collect local operation diagnostics"],
             Self::OutsideAgents => &["Add an outside agent"],
             Self::AppUpdates => &[
@@ -950,6 +954,9 @@ impl Group {
                 browser_zoom => "Default browser zoom",
                 browser_appearance => "Default browser appearance",
                 browser_search_engine => "Search engine",
+                browser_recording_frame_rate => "Browser recording frame rate",
+                browser_recording_show_keys => "Show key presses in recordings",
+                browser_recording_show_mouse => "Show mouse presses in recordings",
             },
             Self::Activity => restore! {
                 power_profile => "Background activity",
@@ -960,6 +967,7 @@ impl Group {
                 pause_when_on_battery => "Pause on battery",
                 keep_awake => "Keep awake while agents work",
             },
+            Self::NewWorktrees => restore! { start_worktree_from_remote => "Start from remote" },
             Self::Cleanup => restore! { cleanup => "Cleanup rules" },
             Self::Keybindings => {
                 // Explicitly saving the default chord is not a real change.
@@ -1115,6 +1123,16 @@ mod tests {
             ]
         );
         assert_eq!(settings, kept);
+    }
+
+    #[test]
+    fn restoring_defaults_turns_start_from_remote_off_again() {
+        let mut settings = AppSettings {
+            start_worktree_from_remote: true,
+            ..Default::default()
+        };
+        assert_eq!(Group::restore_all(&mut settings), ["Start from remote"]);
+        assert!(!settings.start_worktree_from_remote);
     }
 
     #[test]

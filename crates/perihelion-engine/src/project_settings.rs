@@ -624,6 +624,23 @@ mod tests {
     }
 
     #[test]
+    fn a_projects_own_choice_to_start_from_remote_wins() {
+        let (_tmp, engine, project) = project();
+        let from_remote = || engine.start_from_remote(&project.id).unwrap();
+        assert!(!from_remote());
+        engine
+            .update_settings(|s| s.start_worktree_from_remote = true)
+            .unwrap();
+        assert!(from_remote());
+        let own = ProjectDefaults {
+            start_from_remote: Some(false),
+            ..Default::default()
+        };
+        engine.save_project_defaults(&project.id, &own).unwrap();
+        assert!(!from_remote());
+    }
+
+    #[test]
     fn a_project_override_beats_settings_beats_perihelion_json() {
         let (tmp, engine, project) = project();
         let root = tmp.path().join("app");

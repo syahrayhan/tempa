@@ -17,13 +17,22 @@ mod agent_native;
 mod annotate;
 mod automation;
 pub(crate) use automation::Picture;
+#[cfg(target_os = "macos")]
+pub(crate) mod data_store;
 pub(crate) mod element_context;
 #[cfg(target_os = "macos")]
 mod find;
 pub(crate) mod keys;
 #[cfg(target_os = "macos")]
 mod native_js;
+mod profile;
+#[cfg(target_os = "macos")]
+mod record;
+#[cfg(target_os = "macos")]
+pub(crate) use record::finish_recordings_on_quit;
 pub(crate) mod size_fields;
+#[cfg(target_os = "macos")]
+mod video;
 mod viewport;
 #[cfg(target_os = "macos")]
 pub(crate) mod visual_page;
@@ -130,6 +139,8 @@ pub enum BrowserEvent {
         png: Vec<u8>,
         text: String,
     },
+    #[cfg(target_os = "macos")]
+    RecordingStarted(async_channel::Receiver<Result<PathBuf, String>>),
     /// Go back to the worktree's own app.
     Home,
     /// The user took or released an agent's tab.
@@ -233,6 +244,13 @@ pub struct BrowserView {
     annotating: Option<annotate::Annotating>,
     #[cfg(target_os = "macos")]
     annotation_task: Task<()>,
+    #[cfg(target_os = "macos")]
+    record_options: record::Options,
+    #[cfg(target_os = "macos")]
+    recording: Option<record::Recording>,
+    /// The chat this pane is on screen for, as its owner last said.
+    #[cfg(target_os = "macos")]
+    on_screen_for: Option<ThreadId>,
     /// The pane's own focus, so its shortcuts work after a toolbar click.
     focus_handle: FocusHandle,
     #[cfg(target_os = "macos")]
@@ -255,12 +273,14 @@ pub struct BrowserView {
     applied_zoom: Option<f64>,
     /// The size pages are laid out at, and the setting it started from.
     viewport: BrowserViewport,
+    resizing: Option<viewport::Drag>,
     default_viewport: BrowserViewport,
     /// What the page has room for, measured while painting.
     area: Rc<Cell<(f32, f32)>>,
     size_fields: size_fields::SizeFields,
     /// The device list is open.
     picking_device: bool,
+    profiles: profile::Profiles,
     _wait: Task<()>,
     _listen: Task<()>,
     _subscriptions: Vec<Subscription>,
@@ -318,6 +338,12 @@ impl BrowserView {
             annotating: None,
             #[cfg(target_os = "macos")]
             annotation_task: Task::ready(()),
+            #[cfg(target_os = "macos")]
+            record_options: record::Options::default(),
+            #[cfg(target_os = "macos")]
+            recording: None,
+            #[cfg(target_os = "macos")]
+            on_screen_for: None,
             focus_handle: cx.focus_handle(),
             #[cfg(target_os = "macos")]
             find: None,
@@ -332,10 +358,12 @@ impl BrowserView {
             #[cfg(target_os = "macos")]
             applied_zoom: None,
             viewport: BrowserViewport::Fill,
+            resizing: None,
             default_viewport: BrowserViewport::Fill,
             area: Rc::default(),
             size_fields: size_fields::SizeFields::new(window, cx, Self::set_viewport),
             picking_device: false,
+            profiles: Default::default(),
             _wait: Task::ready(()),
             _listen: listen,
             _subscriptions: vec![subscription],
@@ -387,6 +415,9 @@ impl BrowserView {
     /// Takes over the Browser settings. A zoom chosen in the pane stays until
     /// the default changes.
     pub fn apply_settings(&mut self, settings: &AppSettings, cx: &mut Context<Self>) {
+        self.follow_profiles(settings, cx);
+        #[cfg(target_os = "macos")]
+        self.follow_recording_settings(settings);
         if self.default_zoom != settings.browser_zoom {
             self.default_zoom = settings.browser_zoom;
             self.set_zoom(settings.browser_zoom, cx);
@@ -507,6 +538,8 @@ impl BrowserView {
             PageMessage::Started => {
                 self.reset_element_pick(cx);
                 self.pause_visual_review();
+                #[cfg(target_os = "macos")]
+                self.recording_page_left();
                 self.loading = true;
                 self.errors.clear();
             }
@@ -514,6 +547,8 @@ impl BrowserView {
                 self.loading = false;
                 #[cfg(target_os = "macos")]
                 self.find_in_page("start", cx);
+                #[cfg(target_os = "macos")]
+                self.recording_page_loaded(cx);
                 if !url.is_empty()
                     && url != "about:blank"
                     && !self
@@ -615,6 +650,7 @@ impl BrowserView {
                 let _ = windows.try_send(PageMessage::OpenHere(url));
                 wry::NewWindowResponse::Deny
             });
+        let builder = data_store::in_profile(builder, self.profiles.current());
         // An agent's tab: the web only, and nothing that asks the user.
         let builder = if self.agent.is_some() {
             builder
@@ -694,6 +730,16 @@ impl BrowserView {
         None
     }
 
+    #[cfg(target_os = "macos")]
+    fn toolbar_record_button(&self, cx: &mut Context<Self>) -> Option<Button> {
+        Some(self.record_button(cx))
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    fn toolbar_record_button(&self, _: &mut Context<Self>) -> Option<Button> {
+        None
+    }
+
     fn render_toolbar(&self, cx: &mut Context<Self>) -> AnyElement {
         let has_page = self.phase == Phase::Showing && self.url.is_some();
         let embedded = cfg!(target_os = "macos");
@@ -747,6 +793,7 @@ impl BrowserView {
                         .on_click(cx.listener(|this, _, _, cx| this.set_zoom(100, cx))),
                 )
             })
+            .when(embedded, |this| this.child(self.profile_button(cx)))
             .when(embedded, |this| {
                 let shown = self.viewport.size().is_some();
                 this.child(
@@ -776,6 +823,7 @@ impl BrowserView {
                 )
                 .children(self.annotate_button(cx))
             })
+            .children(self.toolbar_record_button(cx))
             .child(
                 Button::new("browser-home")
                     .ghost()
@@ -1030,7 +1078,8 @@ impl Render for BrowserView {
             .children(control)
             .children(toolbar)
             .children(errors)
-            .children(device_toolbar);
+            .children(device_toolbar)
+            .children(self.render_profile_list(cx).filter(|_| full));
         #[cfg(target_os = "macos")]
         let pane = pane.children(self.render_find(cx));
         #[cfg(target_os = "macos")]

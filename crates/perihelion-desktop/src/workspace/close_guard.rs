@@ -73,7 +73,11 @@ impl Workspace {
         let pr_text = self
             .pull_requests
             .iter()
-            .any(|(_, view)| view.read(cx).has_unsaved_text(cx));
+            .any(|(_, view)| view.read(cx).has_unsaved_text(cx))
+            || self
+                .list_pages
+                .views()
+                .any(|page| page.read(cx).has_unsaved_text(cx));
         // Elsewhere than macOS, closing the last window quits (see `main.rs`).
         let quits = !cfg!(target_os = "macos");
         let unsaved = self.commit_settings(window, cx);

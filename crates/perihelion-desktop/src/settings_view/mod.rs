@@ -6,6 +6,7 @@ mod app_updates;
 mod appearance;
 mod archive;
 mod browser;
+mod browser_profiles;
 mod command_line;
 mod devices;
 mod diagnostics;
@@ -28,6 +29,7 @@ mod provider_instance;
 mod provider_models;
 mod provider_updates;
 mod provider_usage;
+mod resource_history;
 pub(crate) use provider_usage::VerifiedCodex;
 pub(crate) use providers::{WelcomeAgent, WelcomeState, extract_email};
 mod providers;
@@ -38,6 +40,8 @@ mod settle_days;
 mod snooze_options;
 mod storage;
 mod tabs;
+mod theme_search;
+mod theme_usage;
 mod tool_approvals;
 mod trackers;
 mod unfinished;
@@ -563,6 +567,7 @@ pub struct SettingsView {
     _browser_search_url_changed: Subscription,
     /// Width and height of a sized default browser viewport.
     browser_size: crate::browser_view::size_fields::SizeFields,
+    browser_profiles: browser_profiles::ProfilesUi,
     permission_rules: Entity<TextareaState>,
     // Integrations
     mcp: mcp::McpPanel,
@@ -598,6 +603,8 @@ pub struct SettingsView {
     notice: Option<SharedString>,
     /// Neutral confirmation text.
     status: Option<SharedString>,
+    /// The status that says something was started, whose toast spins.
+    pub(crate) busy: Option<SharedString>,
     /// Shows only the provider sign-in (agents, accounts and the auth
     /// terminal), for the onboarding's sign-in step.
     sign_in_only: bool,
@@ -611,6 +618,7 @@ pub struct SettingsView {
     cleaning: bool,
     last_cleanup: Option<perihelion_engine::CleanupReport>,
     processes: processes::ProcessPanel,
+    resources: resource_history::ResourcePanel,
     archive: archive::ArchivePanel,
     licenses: licenses::LicensePanel,
     show_background_advanced: bool,
@@ -860,6 +868,7 @@ impl SettingsView {
             _terminal_shell_changed: terminal_shell_changed,
             browser_search_url,
             _browser_search_url_changed: browser_search_url_changed,
+            browser_profiles: Default::default(),
             browser_size: crate::browser_view::size_fields::SizeFields::new(
                 window,
                 cx,
@@ -891,6 +900,7 @@ impl SettingsView {
             auth_starting: None,
             notice: None,
             status: None,
+            busy: None,
             sign_in_only: false,
             show_permission_rules: false,
             show_quick_auth: false,
@@ -899,6 +909,7 @@ impl SettingsView {
             cleaning: false,
             last_cleanup,
             processes: Default::default(),
+            resources: Default::default(),
             archive: archive::ArchivePanel::new(window, cx),
             licenses: licenses::LicensePanel::new(window, cx),
             show_background_advanced: false,
@@ -1230,78 +1241,25 @@ impl SettingsView {
             .into_any_element()
     }
 
-    fn render_banner(
-        &self,
-        id: &'static str,
-        text: SharedString,
-        is_error: bool,
-        on_dismiss: fn(&mut Self),
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let palette = theme::palette(cx);
-        let theme = cx.theme();
-        let (text_color, border_color, bg) = if is_error {
-            (
-                theme.danger,
-                theme.danger.opacity(0.4),
-                theme.danger.opacity(0.08),
-            )
-        } else {
-            (theme.muted_foreground, theme.border, palette.surface)
-        };
-        h_flex()
-            .px_4()
-            .py_2()
-            .gap_2p5()
-            .items_center()
-            .rounded(crate::theme::layout::radius_lg())
-            .border_1()
-            .border_color(border_color)
-            .bg(bg)
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .text_xs()
-                    .text_color(text_color)
-                    .child(text),
-            )
-            .child(
-                Button::new(id)
-                    .ghost()
-                    .small()
-                    .label("×")
-                    .accessibility_label("Dismiss")
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        on_dismiss(this);
-                        cx.notify();
-                    })),
-            )
-            .into_any_element()
+    /// A status saying something was started. Whoever starts it also ends it:
+    /// with the next status, or with [`Self::end_status`].
+    fn start_status(&mut self, said: &'static str) {
+        self.busy = Some(said.into());
+        self.status = self.busy.clone();
     }
 
-    fn render_banners(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let mut banners = Vec::new();
-        if let Some(notice) = self.notice.clone() {
-            banners.push(self.render_banner(
-                "banner-notice-dismiss",
-                notice,
-                true,
-                |this| this.notice = None,
-                cx,
-            ));
+    /// Ends the status `own` started, and no other.
+    fn end_status(&mut self, own: &str) {
+        if self.status.as_deref() == Some(own) {
+            self.status = None;
         }
-        if let Some(status) = self.status.clone() {
-            banners.push(self.render_banner(
-                "banner-status-dismiss",
-                status,
-                false,
-                |this| this.status = None,
-                cx,
-            ));
-        }
-        banners
     }
+
+    /// What went wrong and what happened, which the window shows as toasts.
+    pub(crate) fn toast_lines(&mut self) -> [&mut Option<SharedString>; 2] {
+        [&mut self.notice, &mut self.status]
+    }
+
     fn search_results(&self, cx: &App) -> Vec<Found> {
         Group::search(&read_text(&self.search, cx))
     }
@@ -1530,7 +1488,6 @@ impl Render for SettingsView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.move_panel_preview(window, cx);
         self.clear_saved_tracker_form(window, cx);
-        let banners = self.render_banners(cx);
         if let Some(size) = self.settings.browser_viewport.size() {
             self.browser_size.sync(size, window, cx);
         }
@@ -1538,7 +1495,6 @@ impl Render for SettingsView {
             return v_flex()
                 .w_full()
                 .gap_3()
-                .children(banners)
                 .child(self.render_agents_section(cx))
                 .child(self.render_auth_terminal_section(cx))
                 .into_any_element();
@@ -1585,10 +1541,6 @@ impl Render for SettingsView {
                     .min_w_0()
                     .h_full()
                     .child(self.render_header(&look, cx))
-                    // Notices stay visible even when an invalid form is far down the page.
-                    .when(!banners.is_empty(), |col| {
-                        col.child(v_flex().gap_1().px_6().pt_3().children(banners))
-                    })
                     .child(
                         div()
                             .id(SharedString::from(format!("settings-{}", self.tab.label())))
