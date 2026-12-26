@@ -150,13 +150,14 @@ impl Engine {
                     Some(project) => ProjectId::from(project.to_owned()),
                     None => self.thread_view(caller).map_err(error)?.project.id,
                 };
+                let reached = self.reaches(caller, Some(&project))?;
                 let tasks: Vec<Value> = self
                     .scheduled_tasks()
                     .map_err(error)?
                     .iter()
                     .filter(|task| match id {
-                        Some(id) => task.id == id,
-                        None => task.project_id.as_ref() == Some(&project),
+                        Some(id) => task.id == id && self.reaches_task(caller, task),
+                        None => reached && task.project_id.as_ref() == Some(&project),
                     })
                     .map(|task| shown(task, id.is_some()))
                     .collect();
@@ -232,6 +233,15 @@ impl Engine {
         Ok(author.and_then(|author| self.agent_turn_refusal(Some(&author.into()), chat, provider)))
     }
 
+    fn reaches_task(&self, caller: &ThreadId, task: &ScheduledTask) -> bool {
+        let bound = || {
+            let chat = self.store().get_thread(task.thread_id.as_ref()?);
+            chat.ok()?.map(|chat| chat.project_id)
+        };
+        let project = task.project_id.clone().or_else(bound);
+        self.reaches(caller, project.as_ref()).unwrap_or(false)
+    }
+
     /// The task `id`, unless it runs in a mode looser than the caller's.
     fn own_limit_task(
         &self,
@@ -240,7 +250,11 @@ impl Engine {
         change: &str,
     ) -> Result<ScheduledTask, String> {
         let id = id.ok_or("scheduledTaskId is required.")?;
-        let task = self.scheduled_task(id).map_err(error)?.ok_or(GONE)?;
+        let task = self
+            .scheduled_task(id)
+            .map_err(error)?
+            .filter(|task| self.reaches_task(caller, task))
+            .ok_or(GONE)?;
         if task.runtime_mode > self.chat_runtime_mode(caller) {
             return Err(format!(
                 "That scheduled task runs in {}, which allows more than this chat, so Perihelion \
@@ -280,6 +294,10 @@ impl Engine {
             Some(project) => ProjectId::from(project.to_owned()),
             None => view.project.id.clone(),
         };
+        let known = self.projects().map_err(error)?;
+        if !self.reaches(caller, Some(&project))? || !known.iter().any(|p| p.id == project) {
+            return Err("The project was not found.".into());
+        }
         let here = project == view.project.id;
         let fresh = args["freshSession"] == true;
         let bind = args["bindToCurrentThread"].as_bool().unwrap_or(here);

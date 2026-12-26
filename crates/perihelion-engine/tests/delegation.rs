@@ -852,3 +852,71 @@ fn a_child_that_carries_on_wakes_its_parent_with_the_real_result() {
     let status = setup.tool("task_status", json!({"taskId": task})).unwrap();
     assert_eq!(status["status"], "completed");
 }
+
+#[test]
+fn schedules_and_tasks_stay_in_the_callers_project() {
+    let setup = Setup::new();
+    let engine = &setup.fx.engine;
+    let elsewhere = setup
+        .fx
+        .engine
+        .create_demo_project(&setup.fx._tmp.path().join("elsewhere"))
+        .unwrap();
+    let theirs = engine
+        .save_scheduled_task(
+            perihelion_engine::ScheduledTask {
+                name: "theirs".into(),
+                prompt: "secret words".into(),
+                project_id: Some(elsewhere.id.clone()),
+                runtime_mode: RuntimeMode::ApprovalRequired,
+                ..Default::default()
+            },
+            &perihelion_engine::local_now(),
+        )
+        .unwrap();
+    let schedule = json!({"type": "interval", "everyMs": 3_600_000});
+    let listed = |args: Value| {
+        let reply = setup.tool("list_scheduled_tasks", args).unwrap();
+        reply["tasks"].as_array().unwrap().len()
+    };
+    assert_eq!(listed(json!({"projectId": elsewhere.id.to_string()})), 0);
+    assert_eq!(listed(json!({"scheduledTaskId": theirs.id})), 0);
+    for tool in [
+        "schedule_task",
+        "run_scheduled_task_now",
+        "delete_scheduled_task",
+    ] {
+        let ask = |id: &str| {
+            setup
+                .tool(tool, json!({"scheduledTaskId": id, "enabled": false}))
+                .unwrap_err()
+        };
+        assert_eq!(ask(&theirs.id), ask("no such task"), "{tool}");
+    }
+    let make = |project: &str| {
+        let args = json!({"prompt": "p", "schedule": schedule, "projectId": project});
+        setup.tool("schedule_task", args).unwrap_err()
+    };
+    assert_eq!(make(elsewhere.id.as_str()), make("no-such-project"));
+    assert_eq!(engine.scheduled_tasks().unwrap().len(), 1);
+
+    let mut settings = engine.settings().unwrap();
+    settings.share_chats_with_agents = true;
+    engine.save_settings(&settings).unwrap();
+    assert_eq!(listed(json!({"projectId": elsewhere.id.to_string()})), 1);
+
+    // Another project's delegated task reads like one that does not exist.
+    settings.share_chats_with_agents = false;
+    engine.save_settings(&settings).unwrap();
+    let (task, _) = setup.delegate("mine");
+    let stranger = engine
+        .create_thread(&elsewhere.id, "Stranger", Isolation::ProjectRoot)
+        .unwrap();
+    engine
+        .begin_turn(&stranger.id, &setup.fx.a, "go", false)
+        .unwrap();
+    let error = setup
+        .tool_as(&stranger.id, "task_status", json!({"taskId": task}))
+        .unwrap_err();
+    assert!(error.contains("No delegated task"), "{error}");
+}

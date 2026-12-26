@@ -189,6 +189,18 @@ impl Engine {
             .is_ok_and(|stopped| stopped.as_deref() == Some(run.as_str()))
     }
 
+    /// Whether `caller` may see and change what is in `project`: its own, or any
+    /// while chats are shared with agents.
+    pub(crate) fn reaches(
+        &self,
+        caller: &ThreadId,
+        project: Option<&ProjectId>,
+    ) -> Result<bool, String> {
+        let own = self.thread_view(caller).map_err(|e| e.to_string())?.project;
+        let shared = self.settings().map_err(|e| e.to_string())?;
+        Ok(project == Some(&own.id) || shared.share_chats_with_agents)
+    }
+
     /// `task_id` as a task of `caller`, with T3 Code's words when it is not.
     pub(crate) fn own_task(
         &self,
@@ -198,14 +210,23 @@ impl Engine {
         let tasks = self.delegated_tasks()?;
         match tasks.iter().find(|task| task.id == task_id) {
             Some(task) if task.parent == *caller => return Ok(task.clone()),
-            Some(task) => {
+            // One out of reach reads like one that does not exist.
+            Some(task)
+                if self
+                    .store()
+                    .get_thread(&task.parent)
+                    .map_err(|e| e.to_string())?
+                    .map_or(Ok(false), |parent| {
+                        self.reaches(caller, Some(&parent.project_id))
+                    })? =>
+            {
                 return Err(format!(
                     "Delegated task {task_id} belongs to thread {}, not thread {caller}. Only the \
                      thread that delegated a task can check or cancel it.",
                     task.parent
                 ));
             }
-            None => {}
+            _ => {}
         }
         let open: Vec<String> = tasks
             .iter()
