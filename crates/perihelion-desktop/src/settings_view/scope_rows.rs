@@ -463,7 +463,7 @@ fn layers_menu(
                     .px_2()
                     .gap_3()
                     .child(
-                        div().flex_1().min_w_0().child(
+                        h_flex().flex_1().min_w_0().child(
                             Button::new(SharedString::from(format!("layers-open-{id}")))
                                 .link()
                                 .xsmall()
