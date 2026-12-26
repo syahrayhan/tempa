@@ -14,13 +14,13 @@ const SEARCHED_AT_ONCE: usize = 64;
 
 pub(super) fn init(cx: &mut App) {
     // The key that opens it is `chat.find` in the shortcut list.
-    cx.bind_keys(["enter", "shift-enter", "escape"].into_iter().map(|key| {
-        KeyBinding::new(
-            key,
-            gpui_kit::NoAction,
-            Some("PerihelionThreadFind > Input"),
-        )
-    }));
+    // The PDF viewer's bar takes them the same way.
+    for context in ["PerihelionThreadFind > Input", "PerihelionPdfFind > Input"] {
+        cx.bind_keys(
+            ["enter", "shift-enter", "escape"]
+                .map(|key| KeyBinding::new(key, gpui_kit::NoAction, Some(context))),
+        );
+    }
 }
 
 #[derive(Default)]

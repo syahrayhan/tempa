@@ -4,6 +4,7 @@
 
 mod font;
 mod offline_html;
+mod pdf_find;
 mod rich_data;
 mod static_svg;
 mod zip_directory;
@@ -27,6 +28,7 @@ use std::process::Command;
 use std::sync::Arc;
 use std::time::SystemTime;
 
+use crate::browser_view::keys::FindInPage;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Sizable as _, StyledExt as _,
@@ -38,10 +40,10 @@ use gpui_kit::component::{
     v_flex,
 };
 use gpui_kit::{
-    AnyElement, AppContext as _, Context, Entity, Image, ImageFormat, InteractiveElement as _,
-    IntoElement, ParentElement as _, Render, SharedString, StatefulInteractiveElement as _,
-    Styled as _, Subscription, Task, Window, div, img, prelude::FluentBuilder as _, px,
-    uniform_list,
+    AnyElement, AppContext as _, Context, Entity, FocusHandle, Focusable as _, Image, ImageFormat,
+    InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString,
+    StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window, div, img,
+    prelude::FluentBuilder as _, px, uniform_list,
 };
 
 use crate::theme::{self, Palette};
@@ -194,6 +196,9 @@ pub struct PreviewView {
     /// Bumped by every load; older answers are dropped.
     revision: u64,
     pdf_loading: bool,
+    find: Option<pdf_find::PdfFind>,
+    /// Of the PDF viewer, made when it is first drawn.
+    focus: Option<FocusHandle>,
     _load_task: Task<()>,
     #[cfg(target_os = "macos")]
     player: Option<native::WavPlayer>,
@@ -224,6 +229,8 @@ impl PreviewView {
             status: None,
             revision: 0,
             pdf_loading: false,
+            find: None,
+            focus: None,
             _load_task: Task::ready(()),
             #[cfg(target_os = "macos")]
             player: None,
@@ -254,6 +261,8 @@ impl PreviewView {
             status: None,
             revision: 0,
             pdf_loading: false,
+            find: None,
+            focus: None,
             _load_task: Task::ready(()),
             #[cfg(target_os = "macos")]
             player: None,
@@ -340,6 +349,7 @@ impl PreviewView {
         self.password = None;
         self.status = None;
         self.pdf_loading = false;
+        self.find = None;
         self.revision += 1;
         let revision = self.revision;
         let (text, added) = (cx.text_system().clone(), font::added(cx));
@@ -1009,6 +1019,11 @@ impl Render for PreviewView {
                     .into_any_element()
             }
             None => preview.into_any_element(),
+        };
+        let preview = if matches!(self.content, Content::Pdf { .. }) {
+            self.find_pane(preview, cx)
+        } else {
+            preview
         };
         v_flex()
             .size_full()
