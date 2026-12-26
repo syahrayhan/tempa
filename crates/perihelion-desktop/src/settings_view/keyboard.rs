@@ -307,8 +307,13 @@ impl SettingsView {
             .small()
             .ghost()
             .icon(IconName::Ellipsis)
-            .accessibility_label(format!("More for {}", item.label))
-            .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
+            .accessibility_label(format!("More for {}", item.label));
+        let fixed = self.locked_by(&["keybindings"]).is_some();
+        // A disabled button still opens a menu, so it gets none.
+        let menu = if fixed {
+            menu.disabled(true).into_any_element()
+        } else {
+            menu.dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
                 let act = |choice| {
                     let view = view.clone();
                     move |_: &gpui_kit::ClickEvent, window: &mut Window, cx: &mut App| {
@@ -323,7 +328,9 @@ impl SettingsView {
                 .when(assigned, |menu| {
                     menu.item(PopupMenuItem::new("Unassign").on_click(act(Choice::Unassign)))
                 })
-            });
+            })
+            .into_any_element()
+        };
         h_flex()
             .px_4()
             .py_3()
@@ -373,6 +380,7 @@ impl SettingsView {
                     .ghost()
                     .accessibility_label(format!("Edit shortcut for {}: {shown}", item.label))
                     .child(key)
+                    .disabled(fixed)
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.start_recording(item, window, cx)
                     })),

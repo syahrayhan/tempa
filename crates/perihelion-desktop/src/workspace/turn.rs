@@ -601,6 +601,7 @@ impl Workspace {
                         engine.offer_browser_tools(&mut mcp, &planned);
                         engine.offer_device_tools(&mut mcp, &planned);
                         engine.offer_html_render(&mut mcp.servers);
+                        engine.offer_secret_requests(&mut mcp, &planned);
                         engine.name_caller_chat(&mut mcp.servers, &planned);
                     }
                     let own_server = opens
@@ -1198,7 +1199,9 @@ impl Workspace {
                         && change.is_some_and(|change| {
                             change.is_edit_inside(&live.workdir, live.connection.extra_roots())
                         });
-                let (rules, _) = parse_permission_rules(&self.settings.permission_rules);
+                let rules = self
+                    .engine
+                    .permission_rules(&self.settings.permission_rules);
                 let ruled = live
                     .tool_subjects
                     .get(tool_call_id)

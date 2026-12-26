@@ -57,8 +57,10 @@ impl SettingsView {
     /// The rows of "Auto-settle", in T3 Code's order.
     pub(super) fn settle_rows(&self, look: &Look, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let s = &self.settings;
+        let locked = self.locked_by(&["auto_settle_days"]);
         let inactive = Switch::new("auto-settle-inactive")
             .checked(s.auto_settle_days > 0)
+            .disabled(locked.is_some())
             .accessibility_label("Auto-settle inactive threads")
             .on_click(cx.listener(|this, on: &bool, window, cx| {
                 let days = if *on { DEFAULT_DAYS } else { 0 };
@@ -79,7 +81,7 @@ impl SettingsView {
                 look,
                 "Auto-settle inactive threads",
                 Some("Sidebar threads with no activity for this long settle automatically.".into()),
-                inactive,
+                managed_note(locked.clone(), inactive),
             ),
         ];
         if s.auto_settle_days > 0 {
@@ -87,9 +89,13 @@ impl SettingsView {
                 look,
                 "Days of inactivity before auto-settle",
                 Some("Any new activity un-settles a thread automatically.".into()),
-                div().w(px(120.)).child(
-                    NumberInput::new(&self.settle_days.input)
-                        .accessibility_label("Days of inactivity before auto-settle"),
+                managed_note(
+                    locked.clone(),
+                    div().w(px(120.)).child(
+                        NumberInput::new(&self.settle_days.input)
+                            .accessibility_label("Days of inactivity before auto-settle")
+                            .disabled(locked.is_some()),
+                    ),
                 ),
             ));
             rows.push(self.switch_row(

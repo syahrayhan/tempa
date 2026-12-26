@@ -213,7 +213,9 @@ impl Engine {
     /// one from Settings. Supervised when either can't be read.
     pub fn default_runtime_mode(&self, project: &ProjectId) -> RuntimeMode {
         match (self.project_defaults(project), self.settings()) {
-            (Ok(own), Ok(settings)) => own.runtime_mode.unwrap_or(settings.runtime_mode),
+            (Ok(own), Ok(settings)) => {
+                self.cap_runtime_mode(own.runtime_mode.unwrap_or(settings.runtime_mode))
+            }
             _ => RuntimeMode::ApprovalRequired,
         }
     }
@@ -222,7 +224,7 @@ impl Engine {
     /// missing one (a restored backup) is Supervised.
     pub fn chat_runtime_mode(&self, chat: &ThreadId) -> RuntimeMode {
         match self.store().get_setting(&chat_mode_key(chat)) {
-            Ok(Some(id)) => RuntimeMode::from_id(&id),
+            Ok(Some(id)) => self.cap_runtime_mode(RuntimeMode::from_id(&id)),
             _ => RuntimeMode::ApprovalRequired,
         }
     }
@@ -355,6 +357,9 @@ impl Engine {
     }
 
     pub fn set_chat_runtime_mode(&self, chat: &ThreadId, mode: RuntimeMode) -> Result<()> {
+        if self.cap_runtime_mode(mode) != mode {
+            return Err(self.refused_by_policy(&format!("{} mode", mode.label())));
+        }
         Ok(self.store().set_setting(&chat_mode_key(chat), mode.id())?)
     }
 

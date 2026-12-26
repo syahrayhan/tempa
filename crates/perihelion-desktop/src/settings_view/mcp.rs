@@ -249,6 +249,7 @@ impl SettingsView {
                         Switch::new(SharedString::from(format!("skill-on-{name}")))
                             .accessibility_label(format!("Give agents the skill {name}"))
                             .checked(on)
+                            .disabled(self.locked_by(&["disabled_skills"]).is_some())
                             .on_click(cx.listener(move |this, on: &bool, _, cx| {
                                 match this.engine.set_skill_disabled(&skill, !*on) {
                                     Ok(saved) => {

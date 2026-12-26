@@ -175,6 +175,7 @@ impl SettingsView {
                         Switch::new(SharedString::from(format!("wf-on-{id}")))
                             .accessibility_label(format!("Enable {}", workflow.name))
                             .checked(workflow.enabled)
+                            .disabled(self.locked_by(&["workflows"]).is_some())
                             .on_click(cx.listener(move |this, checked: &bool, _, cx| {
                                 let on = *checked;
                                 this.set(cx, |s| {
@@ -192,6 +193,7 @@ impl SettingsView {
                             .ghost()
                             .small()
                             .icon(IconName::Trash)
+                            .disabled(self.locked_by(&["workflows"]).is_some())
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.set(cx, |s| s.workflows.retain(|w| w.id != id));
                             })),
@@ -214,6 +216,7 @@ impl SettingsView {
         };
 
         let wf_add_btn = Button::new("toggle-add-wf")
+            .disabled(self.locked_by(&["workflows"]).is_some())
             .ghost()
             .small()
             .icon(if self.show_add_workflow {
@@ -316,6 +319,10 @@ impl SettingsView {
                             .items_center()
                             .child(
                                 Button::new("trackers-save")
+                                    .disabled(
+                                        self.locked_by(&["linear_workspace", "jira_site"])
+                                            .is_some(),
+                                    )
                                     .primary()
                                     .small()
                                     .label("Save")

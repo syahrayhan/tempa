@@ -2,7 +2,8 @@
 //! made of plain preferences. Names, order and wording follow T3 Code's.
 
 use super::{
-    Group, Look, Sections, SettingsView, card, disclosure, section_with_action, setting_row,
+    Group, Look, Sections, SettingsView, card, disclosure, managed_block, managed_note,
+    section_with_action, setting_row,
 };
 use crate::motion::Button;
 use crate::theme;
@@ -42,6 +43,7 @@ pub(super) enum SettingsTab {
     ScheduledTasks,
     SourceControl,
     Worktrees,
+    Secrets,
     Maintenance,
     Labs,
     About,
@@ -77,7 +79,13 @@ impl SettingsTab {
         (Some("Code"), &[Self::SourceControl, Self::Worktrees]),
         (
             None,
-            &[Self::Maintenance, Self::Labs, Self::About, Self::Archive],
+            &[
+                Self::Secrets,
+                Self::Maintenance,
+                Self::Labs,
+                Self::About,
+                Self::Archive,
+            ],
         ),
     ];
 
@@ -98,6 +106,7 @@ impl SettingsTab {
             Self::ScheduledTasks => "Scheduled tasks",
             Self::SourceControl => "Source control & issues",
             Self::Worktrees => "Worktrees",
+            Self::Secrets => "Secrets",
             Self::Maintenance => "Maintenance",
             Self::Labs => "Labs",
             Self::About => "About",
@@ -122,6 +131,7 @@ impl SettingsTab {
             Self::ScheduledTasks => IconName::CalendarClock,
             Self::SourceControl => IconName::GitBranch,
             Self::Worktrees => IconName::FolderTree,
+            Self::Secrets => IconName::KeyRound,
             Self::Maintenance => IconName::Wrench,
             Self::Labs => IconName::Sparkles,
             Self::About => IconName::Info,
@@ -173,6 +183,7 @@ impl SettingsView {
             SettingsTab::ScheduledTasks => self.scheduled_page(cx),
             SettingsTab::SourceControl => self.source_control_page(cx),
             SettingsTab::Worktrees => self.worktrees_page(cx),
+            SettingsTab::Secrets => self.secrets_page(cx),
             SettingsTab::Maintenance => self.maintenance_page(cx),
             SettingsTab::Labs => self.labs_page(cx),
             SettingsTab::About => self.about_page(cx),
@@ -202,6 +213,7 @@ impl SettingsView {
             cx,
         );
         let off = !s.desktop_notifications && !s.notification_sound;
+        let needed_locked = self.locked_by(&["notify_on_completed"]);
         let thread_notifications = h_flex()
             .gap_2()
             .items_center()
@@ -238,14 +250,17 @@ impl SettingsView {
                 &look,
                 "Only when a thread needs you",
                 Some("Approvals, questions and failures. Finished turns stay quiet.".into()),
-                Switch::new("notify-needed")
-                    .accessibility_label("Only when a thread needs you")
-                    .checked(!s.notify_on_completed)
-                    .disabled(off)
-                    .on_click(cx.listener(|this, needed: &bool, _, cx| {
-                        let needed = *needed;
-                        this.set(cx, |s| s.notify_on_completed = !needed);
-                    })),
+                managed_note(
+                    needed_locked.clone(),
+                    Switch::new("notify-needed")
+                        .accessibility_label("Only when a thread needs you")
+                        .checked(!s.notify_on_completed)
+                        .disabled(off || needed_locked.is_some())
+                        .on_click(cx.listener(|this, needed: &bool, _, cx| {
+                            let needed = *needed;
+                            this.set(cx, |s| s.notify_on_completed = !needed);
+                        })),
+                ),
             ),
             self.switch_row(
                 &look,
@@ -423,11 +438,14 @@ impl SettingsView {
         } else {
             "That shell was not found. New terminals use your login shell."
         };
+        let locked = self.locked_by(&["terminal_shell"]);
         let shell = div().w(px(220.)).child(
             Input::new(&self.terminal_shell)
                 .aria_label("Terminal shell")
+                .disabled(locked.is_some())
                 .h(theme::layout::input_h()),
         );
+        let shell = managed_note(locked, shell);
         vec![
             self.section(&look, Group::System, notifications),
             self.section(&look, Group::Sidebar, sidebar),
@@ -919,10 +937,15 @@ impl SettingsView {
                 "{allow} allow and {deny} deny rule(s). Deny wins; chained shell commands (; && | >) are never auto-allowed."
             )
         };
+        let locked = self.locked_by(&["permission_rules"]);
+        let rules = Textarea::new(&self.permission_rules)
+            .p_1()
+            .disabled(locked.is_some());
+        let fixed = locked.is_some();
         v_flex()
             .gap_2p5()
             .child(div().text_xs().text_color(look.muted).child(summary))
-            .child(Textarea::new(&self.permission_rules).p_1())
+            .child(managed_block(locked, rules))
             .children(errors.iter().map(|error| {
                 div()
                     .text_xs()
@@ -935,6 +958,7 @@ impl SettingsView {
                         .primary()
                         .small()
                         .label("Save rules")
+                        .disabled(fixed)
                         .on_click(cx.listener(|this, _, _, cx| {
                             let text = this.permission_rules.read(cx).value().to_string();
                             this.set(cx, |s| s.permission_rules = text);

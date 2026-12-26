@@ -7,10 +7,12 @@ use perihelion_engine::{
     BrowserViewport, RESPONSIVE_VIEWPORT, VIEWPORT_PRESETS, is_search_template,
 };
 
+use super::managed_note;
 use super::{Group, Sections, SettingsView, card, section_with_action, setting_row};
 use crate::motion::Button;
 use crate::theme;
 use gpui_kit::assets::IconName;
+use gpui_kit::component::Disableable as _;
 
 impl SettingsView {
     pub(super) fn render_browser_tab(&self, cx: &mut Context<Self>) -> Sections {
@@ -100,11 +102,12 @@ impl SettingsView {
             |s, v| s.browser_viewport = v,
             cx,
         );
+        let fixed = self.locked_by(&["browser_viewport"]).is_some();
         let sized = s.browser_viewport.size().map(|_| {
             let field = |input, label: &'static str| {
                 div()
                     .w(px(80.))
-                    .child(Input::new(input).aria_label(label).small())
+                    .child(Input::new(input).aria_label(label).small().disabled(fixed))
             };
             let portrait = height >= width;
             h_flex()
@@ -118,6 +121,7 @@ impl SettingsView {
                         .ghost()
                         .small()
                         .icon(IconName::RotateCw)
+                        .disabled(fixed)
                         .accessibility_label(if portrait {
                             "Rotate to landscape"
                         } else {
@@ -234,16 +238,18 @@ impl SettingsView {
             } else {
                 "Enter an http or https URL containing %s. Searches use DuckDuckGo until then."
             };
+            let locked = self.locked_by(&["browser_search_url"]);
             let url = div().w(px(260.)).child(
                 Input::new(&self.browser_search_url)
                     .aria_label("Custom search URL")
+                    .disabled(locked.is_some())
                     .h(theme::layout::input_h()),
             );
             rows.push(setting_row(
                 &look,
                 "Custom search URL",
                 Some(note.into()),
-                url,
+                managed_note(locked, url),
             ));
         }
         rows.splice(0..0, self.browser_profile_rows(&look, cx));

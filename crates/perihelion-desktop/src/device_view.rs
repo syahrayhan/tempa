@@ -284,7 +284,8 @@ impl DeviceView {
         let saved = self.engine.settings().and_then(|mut settings| {
             change(&mut settings);
             self.engine.save_settings(&settings)?;
-            Ok(settings)
+            // Read again: a managed policy may hold a value.
+            self.engine.settings()
         });
         let ok = saved.is_ok();
         match saved {
@@ -953,6 +954,11 @@ impl DeviceView {
                                 Switch::new("device-agents")
                                     .accessibility_label("Allow agent control")
                                     .checked(self.settings.agent_device_access)
+                                    .disabled(
+                                        self.engine
+                                            .managed_policy()
+                                            .is_some_and(|p| p.locks("agent_device_access")),
+                                    )
                                     .on_click(cx.listener(|this, on: &bool, _, cx| {
                                         let on = *on;
                                         this.save(|s| s.agent_device_access = on, cx);

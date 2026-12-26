@@ -68,6 +68,8 @@ pub(super) enum Group {
     Repositories,
     Writing,
     Trackers,
+    SecretProviders,
+    SavedSecrets,
     NewWorktrees,
     Branches,
     Cleanup,
@@ -409,6 +411,16 @@ impl Group {
                 "Issue trackers",
                 "linear workspace jira site link connect api key token account team project binding issues",
             ),
+            Self::SecretProviders => (
+                SettingsTab::Secrets,
+                "Secret providers",
+                "1password op cli reference credential key token vault refresh",
+            ),
+            Self::SavedSecrets => (
+                SettingsTab::Secrets,
+                "Saved secrets",
+                "keychain sensitive environment variables api keys tokens stored",
+            ),
             Self::NewWorktrees => (
                 SettingsTab::Worktrees,
                 "Creation",
@@ -443,7 +455,7 @@ impl Group {
             Self::Diagnostics => (
                 SettingsTab::Maintenance,
                 "Diagnostics & Privacy",
-                "local diagnostics operations performance copy export privacy retention clear upload report clipboard",
+                "local diagnostics operations performance copy export privacy retention clear upload report clipboard opentelemetry otlp receiver collector metrics",
             ),
             Self::Labs => (
                 SettingsTab::Labs,
@@ -502,6 +514,7 @@ impl Group {
                 "Terminal close confirmation",
                 "Quit shortcut",
             ],
+            Self::SecretProviders => &["1Password", "Check a reference"],
             Self::Display => &["Show usage consumed", "Time format"],
             Self::Terminal => &["Terminal shell"],
             Self::Interface => &[
@@ -682,7 +695,12 @@ impl Group {
             Self::Labs => &["Thread pop-out windows"],
             Self::Licenses => &["Open source licenses"],
             Self::Processes => &["Running processes", "Resource history"],
-            Self::Diagnostics => &["Collect local operation diagnostics"],
+            Self::Diagnostics => &[
+                "Export to an OpenTelemetry receiver",
+                "Receiver endpoint",
+                "Receiver headers",
+                "Collect local operation diagnostics",
+            ],
             Self::OutsideAgents => &["Add an outside agent"],
             Self::AppUpdates => &[
                 "Version",
@@ -814,6 +832,8 @@ impl Group {
         Self::NewWorktrees,
         Self::Branches,
         Self::Cleanup,
+        Self::SecretProviders,
+        Self::SavedSecrets,
         Self::Updates,
         Self::Activity,
         Self::Storage,
