@@ -1,6 +1,7 @@
 //! The macOS frameworks behind [`VoiceDevices`]; see `mac.m`.
 
-use std::ffi::{CStr, CString, c_char, c_float, c_int, c_long, c_void};
+use std::cell::Cell;
+use std::ffi::{CStr, CString, c_char, c_double, c_float, c_int, c_long, c_void};
 use std::ptr::{self, NonNull};
 
 use perihelion_engine::{Access, Capture, Microphone, VoiceHost};
@@ -24,6 +25,11 @@ unsafe extern "C" {
     ) -> *mut c_char;
     fn perihelion_play_start(bytes: *const u8, length: usize) -> *mut c_void;
     fn perihelion_play_playing(player: *mut c_void) -> c_int;
+    fn perihelion_play_pause(player: *mut c_void, paused: c_int);
+    fn perihelion_play_seconds(player: *mut c_void) -> c_double;
+    fn perihelion_play_duration(player: *mut c_void) -> c_double;
+    fn perihelion_play_seek(player: *mut c_void, seconds: c_double);
+    fn perihelion_play_rate(player: *mut c_void, rate: c_float);
     fn perihelion_play_stop(player: *mut c_void);
     fn perihelion_speak_start(
         text: *const c_char,
@@ -160,19 +166,60 @@ impl VoiceHost for System {
     }
 }
 
-struct Player(NonNull<c_void>);
+/// Whether a player takes a pause or a resume. One that finished takes neither: it would
+/// count as held, and resuming it would play the piece again.
+fn takes(pause: bool, held: bool, playing: bool) -> bool {
+    if pause { playing } else { held }
+}
+
+struct Player {
+    handle: NonNull<c_void>,
+    paused: Cell<bool>,
+}
 
 impl Sound for Player {
     fn word(&self) -> Option<(usize, usize)> {
         // SAFETY: the live handle.
-        (unsafe { perihelion_play_playing(self.0.as_ptr()) } != 0).then_some((0, 0))
+        let playing = unsafe { perihelion_play_playing(self.handle.as_ptr()) } != 0;
+        (playing || self.paused.get()).then_some((0, 0))
+    }
+
+    fn set_paused(&self, paused: bool) {
+        // SAFETY: the live handle.
+        let playing = unsafe { perihelion_play_playing(self.handle.as_ptr()) } != 0;
+        if !takes(paused, self.paused.get(), playing) {
+            return;
+        }
+        self.paused.set(paused);
+        // SAFETY: the live handle.
+        unsafe { perihelion_play_pause(self.handle.as_ptr(), c_int::from(paused)) }
+    }
+
+    fn seconds(&self) -> f64 {
+        // SAFETY: the live handle.
+        unsafe { perihelion_play_seconds(self.handle.as_ptr()) }
+    }
+
+    fn duration(&self) -> f64 {
+        // SAFETY: the live handle.
+        unsafe { perihelion_play_duration(self.handle.as_ptr()) }
+    }
+
+    fn seek(&self, seconds: f64) {
+        // SAFETY: the live handle.
+        unsafe { perihelion_play_seek(self.handle.as_ptr(), seconds) }
+    }
+
+    fn set_rate(&self, rate: f32) {
+        // SAFETY: the live handle.
+        unsafe { perihelion_play_rate(self.handle.as_ptr(), rate) }
     }
 }
 
 impl Drop for Player {
     fn drop(&mut self) {
         // SAFETY: the handle from start, released once.
-        unsafe { perihelion_play_stop(self.0.as_ptr()) }
+        unsafe { perihelion_play_stop(self.handle.as_ptr()) }
     }
 }
 
@@ -203,7 +250,10 @@ impl VoiceDevices for System {
     fn play(&self, wav: &[u8]) -> Result<Box<dyn Sound>, String> {
         // SAFETY: the slice with its length.
         NonNull::new(unsafe { perihelion_play_start(wav.as_ptr(), wav.len()) })
-            .map(|player| Box::new(Player(player)) as _)
+            .map(|handle| {
+                let paused = Cell::new(false);
+                Box::new(Player { handle, paused }) as _
+            })
             .ok_or_else(|| "Couldn't play that audio.".to_owned())
     }
 
@@ -213,5 +263,18 @@ impl VoiceDevices for System {
         NonNull::new(unsafe { perihelion_speak_start(text.as_ptr(), speed, language.as_ptr()) })
             .map(|speaker| Box::new(Speaker(speaker)) as _)
             .ok_or_else(|| "The system voice could not read this response.".to_owned())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::takes;
+
+    #[test]
+    fn a_finished_player_is_not_held_or_played_again() {
+        assert!(takes(true, false, true));
+        assert!(takes(false, true, false));
+        assert!(!takes(true, false, false), "nothing to pause");
+        assert!(!takes(false, false, false), "nothing to resume");
     }
 }

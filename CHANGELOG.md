@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 - Muse Code is available as an agent, with streaming, tool calls, approvals, questions, models and reasoning levels.
 - Settings shows Muse Code's version and can update it when its own launcher installed it.
+- Read aloud can use ElevenLabs, Grok TTS or OpenRouter voices, with a model, voice and preview for each. The reply is sent to the provider you pick, which bills your API key.
 - Usage history of Pi, GitHub Copilot and Muse Code, read from their local session files once you allow it.
 - Cursor usage limits, for a login with `CURSOR_API_KEY` set in Settings.
 - Project actions in Settings → Projects: add, edit, reorder and delete them, give them a shortcut, and import them from `perihelion.json`.
@@ -312,6 +313,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `/side`, "Ask in side chat" for text selected in a reply, "Add to chat" on a side chat answer, and "Fork from this response".
 
 ### Changed
+- Read aloud and dictation share the saved keys. Removing one asks first.
 - Stop on a question card ends the whole turn, with the tasks it handed out.
 - A chat with tasks still running at other agents can't be archived.
 - Grouping threads by project, pop-out windows and fast worktree checkout moved to Settings → Labs.
