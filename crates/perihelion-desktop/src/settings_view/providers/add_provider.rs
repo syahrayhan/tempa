@@ -90,21 +90,22 @@ impl SettingsView {
         // The dialog shows the page's notice; an older one is not about this.
         self.notice = None;
         let owner = cx.entity().downgrade();
-        window.open_dialog(cx, move |dialog, window, cx| {
+        crate::dialogs::form(window, cx, move |form, window, cx| {
             let content = owner
                 .update(cx, |this, cx| this.render_wizard(window, cx))
                 .ok()
                 .flatten();
             let closing = owner.clone();
-            let dialog = dialog
+            let form = form
                 .title("Add provider")
-                .w(px(560.))
+                .description("Add an account or configure a provider on this device.")
+                .width(px(576.))
                 .on_close(move |_, _, cx| {
                     let _ = closing.update(cx, |this, cx| this.close_wizard(cx));
                 });
             match content {
-                Some((body, footer)) => dialog.child(body).footer(footer),
-                None => dialog,
+                Some((body, footer)) => form.child(body).bare_footer(footer),
+                None => form,
             }
         });
         cx.notify();
@@ -371,12 +372,6 @@ impl SettingsView {
 
         let body = v_flex()
             .gap_3()
-            .child(
-                div()
-                    .text_xs()
-                    .text_color(look.muted)
-                    .child("Add an account or configure a provider on this device."),
-            )
             .child(progress)
             .child(body)
             .when_some(problem.or_else(|| self.notice.clone()), |body, problem| {
@@ -391,7 +386,7 @@ impl SettingsView {
 
         let cancel = |id: &'static str, cx: &mut Context<Self>| {
             Button::new(id)
-                .ghost()
+                .outline()
                 .label("Cancel")
                 .on_click(cx.listener(|this, _, window, cx| this.finish_wizard(window, cx)))
         };
@@ -407,7 +402,7 @@ impl SettingsView {
                 .label(label)
                 .on_click(cx.listener(|this, _, window, cx| this.wizard_next(window, cx)))
         };
-        let footer = h_flex().gap_2().justify_end().py_3();
+        let footer = h_flex().gap_2();
         let footer = match step {
             Step::Provider => footer
                 .child(cancel("guided-provider-cancel", cx))

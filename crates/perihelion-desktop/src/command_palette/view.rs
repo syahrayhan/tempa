@@ -197,7 +197,7 @@ impl CommandPaletteView {
         let item = ListItem::new(("palette-row", index))
             .px_2()
             .py_1p5()
-            .rounded(cx.theme().radius_lg)
+            .rounded(cx.theme().radius)
             .selected(selected)
             .role(Role::ListBoxOption)
             .aria_selected(selected)
@@ -528,7 +528,7 @@ impl Render for CommandPaletteView {
                     .border_t_1()
                     .border_color(cx.theme().border)
                     // Inside the card's rounded border.
-                    .rounded_b(cx.theme().radius_lg * 2. - px(1.))
+                    .rounded_b(cx.theme().radius_lg - px(1.))
                     .bg(cx.theme().foreground.opacity(0.025))
                     .text_xs()
                     .font_weight(FontWeight::MEDIUM)

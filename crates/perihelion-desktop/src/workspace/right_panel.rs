@@ -1461,7 +1461,7 @@ impl Workspace {
                     .absolute()
                     .inset_0()
                     .occlude()
-                    .bg(gpui_kit::black().opacity(0.32))
+                    .bg(cx.theme().background.opacity(0.6))
                     .on_click(
                         cx.listener(|this, _, window, cx| this.close_right_panel(window, cx)),
                     ),

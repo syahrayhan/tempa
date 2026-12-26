@@ -438,12 +438,11 @@ impl Workspace {
     ) -> Entity<AddProjectView> {
         let owner = cx.entity().downgrade();
         let view = cx.new(|cx| AddProjectView::new(owner, draft, window, cx));
-        window.open_dialog(cx, {
+        crate::dialogs::form(window, cx, {
             let view = view.clone();
-            move |dialog, window, _| {
-                dialog
-                    .title("Add project")
-                    .w((window.viewport_size().width - px(42.)).clamp(px(268.), px(480.)))
+            move |form, _, _| {
+                form.title("Add project")
+                    .width(px(512.))
                     .child(view.clone())
             }
         });

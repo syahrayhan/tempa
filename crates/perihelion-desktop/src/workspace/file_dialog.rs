@@ -111,7 +111,7 @@ impl Workspace {
         let name = SharedString::from(name.to_string_lossy().into_owned());
         let owner = cx.weak_entity();
         let shown = view.clone();
-        let id = window.open_dialog(cx, move |dialog, window, _| {
+        let id = window.open_dialog(cx, move |dialog, window, cx| {
             let size = window.viewport_size();
             let width = (size.width - px(64.)).clamp(px(280.), px(1024.));
             let height = (size.height * 0.85 - px(120.)).clamp(px(160.), px(780.));
@@ -139,11 +139,18 @@ impl Workspace {
                 .child(shown.clone())
                 .test_support();
             // Escape, the close button and a click beside it all ask first.
-            (dialog.title(title).w(width).child(body)).on_cancel(move |_, window, cx| {
-                closing
-                    .update(cx, |this, cx| this.dialog_may_close(window, cx))
-                    .unwrap_or(true)
-            })
+            let dialog = dialog
+                .centered()
+                .border_color(crate::theme::dialog_line(cx));
+            dialog
+                .title(title)
+                .w(width)
+                .child(body)
+                .on_cancel(move |_, window, cx| {
+                    closing
+                        .update(cx, |this, cx| this.dialog_may_close(window, cx))
+                        .unwrap_or(true)
+                })
         });
 
         let shown = rel.to_string_lossy().into_owned();

@@ -476,7 +476,7 @@ impl Workspace {
                     .relative()
                     .opacity(frame.opacity())
                     .popover_style(cx)
-                    .rounded(cx.theme().radius_lg)
+                    .rounded(cx.theme().radius)
                     .overflow_hidden()
                     .w(px(552.))
                     .child(

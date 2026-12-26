@@ -174,7 +174,7 @@ impl RowLayoutEditor {
                     .items_start()
                     .justify_center()
                     .overflow_y_scroll()
-                    .rounded(theme.radius_lg)
+                    .rounded(crate::theme::layout::radius_lg())
                     .border_1()
                     .border_color(theme.border)
                     .bg(theme.muted.opacity(0.6))
@@ -224,7 +224,7 @@ impl RowLayoutEditor {
             .map(|(_, at)| at);
         let theme = cx.theme();
         let (radius, border, muted, ring, quiet) = (
-            theme.radius_lg,
+            crate::theme::layout::radius_lg(),
             theme.border,
             theme.muted,
             theme.ring,
@@ -404,7 +404,7 @@ impl RowLayoutEditor {
                 .p_2p5()
                 .items_center()
                 .cursor_pointer()
-                .rounded(theme.radius_lg)
+                .rounded(crate::theme::layout::radius_lg())
                 .border_1()
                 .border_color(if picked {
                     theme.ring.opacity(0.6)
@@ -546,30 +546,20 @@ impl SettingsView {
             geometry: Rc::default(),
             dragging: None,
         });
-        window.open_dialog(cx, move |dialog, window, cx| {
-            let room = window.viewport_size() - gpui_kit::size(px(48.), px(48.));
-            dialog
-                .title("Sidebar thread rows")
-                .w(px(768.).min(room.width))
+        crate::dialogs::form(window, cx, move |form, window, cx| {
+            let room = window.viewport_size().height - px(48.);
+            form.title("Sidebar thread rows")
+                .description("Choose what each thread row shows, and where.")
+                .width(px(768.))
                 .child(
                     v_flex()
+                        .id("row-layout-dialog")
                         .gap_4()
-                        .child(
-                            v_flex()
-                                .id("row-layout-dialog")
-                                .gap_4()
-                                .max_h(px(800.).min(room.height - px(144.)))
-                                .overflow_y_scroll()
-                                .child(
-                                    div()
-                                        .text_sm()
-                                        .text_color(cx.theme().muted_foreground)
-                                        .child("Choose what each thread row shows, and where."),
-                                )
-                                .child(editor.clone()),
-                        )
-                        .child(dialog_footer(&editor, cx)),
+                        .max_h(px(800.).min(room - px(216.)))
+                        .overflow_y_scroll()
+                        .child(editor.clone()),
                 )
+                .bare_footer(dialog_footer(&editor, cx))
         });
     }
 }
@@ -578,7 +568,6 @@ fn dialog_footer(editor: &Entity<RowLayoutEditor>, cx: &App) -> impl gpui_kit::I
     let is_default = editor.read(cx).layout.is_default();
     let editor = editor.clone();
     h_flex()
-        .justify_end()
         .gap_2()
         .child(
             Button::new("row-layout-dialog-reset")
