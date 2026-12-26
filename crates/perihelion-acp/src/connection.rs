@@ -747,6 +747,15 @@ impl Core {
         };
         let request_id = {
             let mut state = lock(&self.state);
+            // Nothing would ever withdraw a question of another's session.
+            let unknown = session_id
+                .as_ref()
+                .is_some_and(|id| !state.session_roots.contains_key(id));
+            if unknown {
+                drop(state);
+                self.refuse_question(rpc_id, "this client has no such session");
+                return;
+            }
             if state.questions.len() >= MAX_QUESTIONS {
                 drop(state);
                 self.refuse_question(rpc_id, "too many questions are open");

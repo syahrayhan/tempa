@@ -718,7 +718,7 @@ impl Mock {
             );
         }
         if let Some(asked) = [
-            "askone", "askmany", "askform", "asklink", "askdone", "askback", "askbad", "asktwo",
+            "askone", "askmany", "askform", "asklink", "askdone", "askback", "askbad", "asktwo", "askelse",
         ]
         .into_iter()
         .find(|word| has_word(text, word))
@@ -855,7 +855,7 @@ impl Mock {
         let link = json!({"sessionId": s, "mode": "url", "elicitationId": "visit-1",
             "message": "Sign in to the tracker so I can read the issue.",
             "url": "https://tracker.example.com/authorize?state=1"});
-        let params = match word {
+        let mut params = match word {
             "askone" => form(
                 "Where should the **rate limit counters** live?",
                 json!({"question_0": choice("Storage", false), "question_0_custom": other}),
@@ -887,6 +887,9 @@ impl Mock {
                 json!([]),
             ),
         };
+        if word == "askelse" {
+            params["sessionId"] = json!("nobody");
+        }
         self.chunk(s, "agent_message_chunk", "I need an answer first. ");
         self.next_id += 1;
         let id = json!(self.next_id);

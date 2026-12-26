@@ -76,6 +76,11 @@ impl Workspace {
                     || card.asker == asker && open.iter().any(|q| q.request_id == card.request)
             });
         self.cards = kept;
+        // However a question went away, the agent gets a reply. One already
+        // answered is unknown to the connection, so this sends nothing.
+        for card in gone.iter().filter(|card| card.asker == asker) {
+            let _ = live.connection.respond_question(&card.request, None);
+        }
         self.keep_drafts(&thread, &gone, cx);
         let mut asked = None;
         for question in open {

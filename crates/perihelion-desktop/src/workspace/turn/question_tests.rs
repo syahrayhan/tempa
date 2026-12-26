@@ -237,3 +237,16 @@ fn enter_does_not_send_an_untouched_form(cx: &mut TestAppContext) {
     fake.wait(cx, |ws| ws.cards.is_empty() && fake.idle(ws));
     assert!(fake.answers()[0].contains("\"content\":{}"));
 }
+
+#[gpui_kit::test]
+fn a_question_the_turn_lets_go_of_is_still_answered(cx: &mut TestAppContext) {
+    let fake = asked(cx);
+    fake.act(cx, |ws, _, cx| {
+        let key = ws.live.keys().next().unwrap().clone();
+        ws.live.get_mut(&key).unwrap().recorder = None;
+        ws.sync_questions(&key, cx);
+        assert!(ws.cards.is_empty());
+    });
+    fake.wait(cx, |_| !fake.answers().is_empty());
+    assert!(fake.answers()[0].contains("\"action\":\"cancel\""));
+}

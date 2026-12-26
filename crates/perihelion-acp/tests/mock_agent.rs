@@ -1448,6 +1448,20 @@ fn a_form_that_cannot_be_shown_is_declined_in_words() {
 }
 
 #[test]
+fn a_question_of_a_session_this_client_does_not_have_is_declined() {
+    let mut h = Harness::start();
+    let session = h.new_session_after_init();
+    h.conn.prompt(&session, "askelse").unwrap();
+    let events = h.collect_until(|e| matches!(e, AgentEvent::PromptFinished { .. }));
+    assert!(
+        !events
+            .iter()
+            .any(|e| matches!(e, AgentEvent::Question { .. }))
+    );
+    assert!(message_text(&events).contains("no such session"));
+}
+
+#[test]
 fn stopping_the_turn_cancels_every_open_question() {
     let (mut h, session, first, _) = asked("asktwo");
     let second = h.collect_until(|e| matches!(e, AgentEvent::Question { .. }));
