@@ -150,7 +150,7 @@ impl Workspace {
                     if let Some((kind, what)) = notification {
                         this.notify_thread(&thread_id, kind, what, cx);
                     }
-                    this.mark_unseen(&thread_id);
+                    this.mark_unseen(&thread_id, cx);
                 }
                 this.reload_projects();
                 this.redraw_task_page(cx);
@@ -304,14 +304,6 @@ impl Workspace {
                 self.task_run_failed(&dispatch, &error.to_string(), cx);
                 return;
             }
-            // The process still remembers the last run.
-            self.live.retain(|_, live| {
-                let keep = live.thread_id != thread;
-                if !keep {
-                    live.connection.shutdown();
-                }
-                keep
-            });
         }
         if let Some(scripts) = &run.scripts {
             self.start_setup_in(&thread, workdir.clone(), scripts, window, cx);

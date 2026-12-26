@@ -488,7 +488,7 @@ impl Workspace {
         if let Some(rename) = self.render_rename(thread, "found", cx) {
             return rename;
         }
-        let muted = cx.theme().muted_foreground;
+        let muted = theme::palette(cx).sidebar_muted;
         let palette = theme::palette(cx);
         let flags = self.thread_flags(thread);
         let open = self.open.as_ref().map(|open| &open.thread.id) == Some(&thread.id);
@@ -608,7 +608,7 @@ impl Workspace {
                             .ghost()
                             .xsmall()
                             .label("Clear search history")
-                            .text_color(cx.theme().muted_foreground)
+                            .text_color(theme::palette(cx).sidebar_muted)
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.keep_searches(Vec::new());
                                 this.set_sidebar_search("", window, cx);
@@ -650,7 +650,7 @@ impl Workspace {
                 .py_6()
                 .text_center()
                 .text_xs()
-                .text_color(cx.theme().muted_foreground)
+                .text_color(theme::palette(cx).sidebar_muted)
                 .child(status)
                 .into_any_element(),
         ])
@@ -658,7 +658,7 @@ impl Workspace {
 
     /// The box itself.
     pub(super) fn render_search_box(&self, cx: &mut Context<Self>) -> AnyElement {
-        let muted = cx.theme().muted_foreground;
+        let muted = theme::palette(cx).sidebar_muted;
         let searching = self.sidebar_search.is_searching();
         div()
             .flex_1()
@@ -670,6 +670,7 @@ impl Workspace {
                 gpui_kit::Styled::h(
                     Input::new(&self.sidebar_search.input)
                         .appearance(false)
+                        .text_color(cx.theme().sidebar_foreground)
                         .px_2()
                         .prefix(Icon::new(IconName::Search).small().text_color(muted))
                         .when(searching, |input| {

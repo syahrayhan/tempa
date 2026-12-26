@@ -1,5 +1,5 @@
-//! Emoji reactions on an issue and its comments, on GitHub and GitLab through their
-//! GraphQL APIs.
+//! Emoji reactions on an issue or pull request and its comments, on GitHub and GitLab
+//! through their GraphQL APIs, and which of those comments the reader may edit.
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -110,9 +110,12 @@ pub struct Reactable {
     /// The host's id, passed back to [`set_reaction`].
     pub id: String,
     pub reactions: Vec<ReactionCount>,
+    /// It is the reader's own and they may change its text. Read for pull request comments only.
+    pub editable: bool,
 }
 
-/// The reactions of an issue and of its comments, those by the comment's id.
+/// The reactions of an issue or pull request (`issue`) and of its comments, those by the
+/// comment's id.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct IssueReactions {
     pub issue: Reactable,
@@ -129,6 +132,49 @@ const GITLAB_READ: &str = "query($fullPath: ID!, $iid: String!, $after: String) 
     awardEmoji { nodes { name user { username } } } \
     notes(first: 100, after: $after) { pageInfo { hasNextPage endCursor } \
     nodes { id awardEmoji { nodes { name user { username } } } } } } } }";
+
+/// The groups asked of each subject, spelled out for the pull request's query.
+macro_rules! groups {
+    () => {
+        "reactionGroups { content viewerHasReacted reactors { totalCount } }"
+    };
+}
+
+const GITHUB_PR_READ: &str = concat!(
+    "query($owner: String!, $name: String!, $number: Int!) { \
+    repository(owner: $owner, name: $name) { pullRequest(number: $number) { id ",
+    groups!(),
+    " comments(last: 100) { nodes { id viewerCanUpdate viewerDidAuthor ",
+    groups!(),
+    " } } reviews(last: 100) { nodes { id ",
+    groups!(),
+    " } } reviewThreads(first: 100) { nodes { comments(first: 50) { nodes { id viewerCanUpdate viewerDidAuthor ",
+    groups!(),
+    " } } } } } } }"
+);
+
+const GITLAB_PR_READ: &str = "query($fullPath: ID!, $iid: String!, $after: String) { currentUser { username } \
+    project(fullPath: $fullPath) { mergeRequest(iid: $iid) { id \
+    awardEmoji { nodes { name user { username } } } \
+    notes(first: 100, after: $after) { pageInfo { hasNextPage endCursor } \
+    nodes { id author { username } awardEmoji { nodes { name user { username } } } } } } } }";
+
+/// Where the answer holds what was asked about.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Subject {
+    Issue,
+    PullRequest,
+}
+
+impl Subject {
+    fn field(self, host: PrHost) -> &'static str {
+        match self {
+            Self::Issue => "issue",
+            Self::PullRequest if host == PrHost::GitLab => "mergeRequest",
+            Self::PullRequest => "pullRequest",
+        }
+    }
+}
 
 /// shortcut: 1,000 notes of one GitLab issue; raise it if a busier one turns up.
 const PAGES: usize = 10;
@@ -156,6 +202,8 @@ fn github_reactable(subject: &Value) -> Reactable {
                 })
             })
             .collect(),
+        // A maintainer can update the comments of others too.
+        editable: subject["viewerCanUpdate"] == true && subject["viewerDidAuthor"] == true,
     }
 }
 
@@ -181,17 +229,14 @@ fn gitlab_reactable(subject: &Value, viewer: &str) -> Reactable {
     Reactable {
         id: text(&subject["id"]).to_owned(),
         reactions,
+        editable: !viewer.is_empty() && text(&subject["author"]["username"]) == viewer,
     }
 }
 
-fn parse(host: PrHost, reply: &Value) -> Result<IssueReactions> {
+fn parse(host: PrHost, of: Subject, reply: &Value) -> Result<IssueReactions> {
     let data = &reply["data"];
     let github = host == PrHost::GitHub;
-    let issue = if github {
-        &data["repository"]["issue"]
-    } else {
-        &data["project"]["issue"]
-    };
+    let issue = &data[if github { "repository" } else { "project" }][of.field(host)];
     if text(&issue["id"]).is_empty() {
         return Err(Error::Parse("the host gave no reactions".to_owned()));
     }
@@ -201,9 +246,13 @@ fn parse(host: PrHost, reply: &Value) -> Result<IssueReactions> {
         false => gitlab_reactable(subject, viewer),
     };
     let comments = if github { "comments" } else { "notes" };
+    // Only a pull request has reviews and line comments.
+    let threaded = list(&issue["reviewThreads"]).flat_map(|thread| list(&thread["comments"]));
     Ok(IssueReactions {
         issue: reactable(issue),
         comments: list(&issue[comments])
+            .chain(list(&issue["reviews"]))
+            .chain(threaded)
             .map(|comment| {
                 let id = text(&comment["id"]);
                 // GitLab's REST notes carry the number at the end of this id.
@@ -220,17 +269,18 @@ fn parse(host: PrHost, reply: &Value) -> Result<IssueReactions> {
 /// Reads with `read` until there is no next page, given each time where the last one ended.
 fn paged(
     host: PrHost,
+    of: Subject,
     mut read: impl FnMut(Option<&str>) -> Result<Value>,
 ) -> Result<IssueReactions> {
     let mut reply = read(None)?;
-    let mut all = parse(host, &reply)?;
+    let mut all = parse(host, of, &reply)?;
     for _ in 1..PAGES {
-        let page = &reply["data"]["project"]["issue"]["notes"]["pageInfo"];
+        let page = &reply["data"]["project"][of.field(host)]["notes"]["pageInfo"];
         let (true, Some(after)) = (page["hasNextPage"] == true, page["endCursor"].as_str()) else {
             break;
         };
         reply = read(Some(after))?;
-        all.comments.extend(parse(host, &reply)?.comments);
+        all.comments.extend(parse(host, of, &reply)?.comments);
     }
     Ok(all)
 }
@@ -238,6 +288,16 @@ fn paged(
 /// The reactions of issue `number` of `repo` and of its comments: the first 100 on GitHub,
 /// those among the first 1,000 notes on GitLab.
 pub fn issue_reactions(dir: &Path, repo: &RepoId, number: u64) -> Result<IssueReactions> {
+    read(dir, repo, number, Subject::Issue)
+}
+
+/// The reactions of pull request `number` of `repo`, of its comments, reviews and line
+/// comments, and which comments the reader may edit.
+pub fn pr_reactions(dir: &Path, repo: &RepoId, number: u64) -> Result<IssueReactions> {
+    read(dir, repo, number, Subject::PullRequest)
+}
+
+fn read(dir: &Path, repo: &RepoId, number: u64, of: Subject) -> Result<IssueReactions> {
     let dir = &absolute(dir)?;
     let hostname = ["api", "--hostname", &repo.domain, "graphql"];
     let (program, variables) = match repo.host {
@@ -245,7 +305,14 @@ pub fn issue_reactions(dir: &Path, repo: &RepoId, number: u64) -> Result<IssueRe
             let (owner, name) = repo.path.split_once('/').unwrap_or_default();
             let variables = vec![
                 "-f".to_owned(),
-                format!("query={GITHUB_READ}"),
+                format!(
+                    "query={}",
+                    if of == Subject::Issue {
+                        GITHUB_READ
+                    } else {
+                        GITHUB_PR_READ
+                    }
+                ),
                 "-f".to_owned(),
                 format!("owner={owner}"),
                 "-f".to_owned(),
@@ -258,7 +325,14 @@ pub fn issue_reactions(dir: &Path, repo: &RepoId, number: u64) -> Result<IssueRe
         PrHost::GitLab => {
             let variables = vec![
                 "-f".to_owned(),
-                format!("query={GITLAB_READ}"),
+                format!(
+                    "query={}",
+                    if of == Subject::Issue {
+                        GITLAB_READ
+                    } else {
+                        GITLAB_PR_READ
+                    }
+                ),
                 "-f".to_owned(),
                 format!("fullPath={}", repo.path),
                 "-f".to_owned(),
@@ -272,7 +346,7 @@ pub fn issue_reactions(dir: &Path, repo: &RepoId, number: u64) -> Result<IssueRe
         .into_iter()
         .chain(variables.iter().map(String::as_str))
         .collect();
-    paged(repo.host, |after| {
+    paged(repo.host, of, |after| {
         let after = after.map(|after| format!("after={after}"));
         let mut args = args.clone();
         if let Some(after) = &after {
@@ -362,7 +436,7 @@ mod tests {
             "reactionGroups": [group("HEART", 2, true), group("EYES", 0, false)],
             "comments": {"nodes": [{"id": "IC_2", "reactionGroups": [group("ROCKET", 1, false)]}]}
         }}}});
-        let read = parse(PrHost::GitHub, &github).unwrap();
+        let read = parse(PrHost::GitHub, Subject::Issue, &github).unwrap();
         let heart = ReactionCount {
             content: Reaction::Heart,
             count: 2,
@@ -377,14 +451,51 @@ mod tests {
             "awardEmoji": {"nodes": [award("tada", "me"), award("tada", "you"), award("moon", "me")]},
             "notes": {"nodes": [{"id": "gid://gitlab/Note/77", "awardEmoji": {"nodes": []}}]}
         }}}});
-        let read = parse(PrHost::GitLab, &gitlab).unwrap();
+        let read = parse(PrHost::GitLab, Subject::Issue, &gitlab).unwrap();
         assert_eq!(read.issue.reactions.len(), 1);
         assert!(read.issue.reactions[0].mine && read.issue.reactions[0].count == 2);
         assert_eq!(read.comments["77"].id, "gid://gitlab/Note/77");
-        assert!(parse(PrHost::GitHub, &json!({})).is_err());
+        assert!(parse(PrHost::GitHub, Subject::Issue, &json!({})).is_err());
         for content in Reaction::ALL {
             assert_eq!(content.row().0, content);
         }
+    }
+
+    #[test]
+    fn a_pull_request_has_its_reviews_and_line_comments_and_what_may_be_edited() {
+        let github = json!({"data": {"repository": {"pullRequest": {
+            "id": "PR_1",
+            "comments": {"nodes": [
+                {"id": "IC_1", "viewerCanUpdate": true, "viewerDidAuthor": true},
+                {"id": "IC_9", "viewerCanUpdate": true, "viewerDidAuthor": false}]},
+            "reviews": {"nodes": [{"id": "PRR_2"}]},
+            "reviewThreads": {"nodes": [{"comments": {"nodes": [
+                {"id": "PRRC_3", "viewerCanUpdate": false}]}}]}
+        }}}});
+        let read = parse(PrHost::GitHub, Subject::PullRequest, &github).unwrap();
+        assert_eq!(read.issue.id, "PR_1");
+        let editable: Vec<_> = read
+            .comments
+            .iter()
+            .map(|(id, c)| (id.as_str(), c.editable))
+            .collect();
+        assert_eq!(
+            editable,
+            [
+                ("IC_1", true),
+                ("IC_9", false),
+                ("PRRC_3", false),
+                ("PRR_2", false)
+            ]
+        );
+
+        let note = |id: u64, author: &str| json!({"id": format!("gid://gitlab/Note/{id}"), "author": {"username": author}});
+        let gitlab = json!({"data": {"currentUser": {"username": "me"}, "project": {"mergeRequest": {
+            "id": "gid://gitlab/MergeRequest/1",
+            "notes": {"nodes": [note(1, "me"), note(2, "you")]}
+        }}}});
+        let read = parse(PrHost::GitLab, Subject::PullRequest, &gitlab).unwrap();
+        assert!(read.comments["1"].editable && !read.comments["2"].editable);
     }
 
     #[test]
@@ -395,7 +506,7 @@ mod tests {
                           "nodes": [{"id": format!("gid://gitlab/Note/{note}")}]}}}}})
         };
         let mut asked = Vec::new();
-        let read = paged(PrHost::GitLab, |after| {
+        let read = paged(PrHost::GitLab, Subject::Issue, |after| {
             asked.push(after.map(str::to_owned));
             Ok(match after {
                 None => page(1, Some("c1")),

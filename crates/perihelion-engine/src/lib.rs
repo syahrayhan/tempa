@@ -49,6 +49,7 @@ mod ci_fix;
 mod claude_chrome;
 mod cleanup;
 mod cli_path;
+mod clock;
 mod code_workspace;
 mod compare;
 mod composer_text;
@@ -65,6 +66,7 @@ mod file_link;
 pub mod file_log;
 mod file_rewind;
 mod fork;
+mod fresh_session;
 mod github_accounts;
 mod history_import;
 mod history_swipe;
@@ -140,6 +142,7 @@ mod ship;
 mod side_chat;
 mod sidebar;
 mod skills;
+pub mod snapshots;
 mod snooze;
 mod spec;
 mod spotlight;
@@ -157,6 +160,7 @@ mod tool_approvals;
 mod tool_calls;
 mod tour;
 mod trackers;
+mod triage;
 mod turn;
 mod untrusted;
 mod usage;
@@ -178,7 +182,8 @@ pub use app_socket::{
 };
 pub use bridge::{Bridge, BridgeCall, BridgeCalls, BridgeReply, BridgeSession};
 pub use deep_link::{
-    DeepLink, LINK_PROMPT_MAX, LINK_SCHEME, LinkedPrompt, parse_deep_link, reads_as_it_is,
+    DeepLink, LINK_PROMPT_MAX, LINK_SCHEME, LinkWants, LinkedPrompt, new_chat_link,
+    parse_deep_link, reads_as_it_is, repo_link_name,
 };
 pub use github_accounts::{GithubHost, GithubProjectAccount, GithubStatus, LoginScope};
 pub use managed_policy::{ManagedPolicy, POLICY_PATH};
@@ -233,7 +238,7 @@ pub use voice::{
     Access, Capture, CloudKind, CustomWord, Destination, DraftAround, MAX_RECORDING_SAMPLES,
     MAX_WORDS, Microphone, SAMPLE_RATE, ShortcutMode, SpeechService, VoiceHost, VoiceSettings,
     apply_words, base64_encode, merge_words, pick_microphone, remove_fillers, spaced, speakable,
-    speech_only, wav,
+    speech_only, spoken_offset, wav,
 };
 
 pub use accounts::{
@@ -264,6 +269,7 @@ pub use cleanup::{
     CleanupScope, FolderUse, KeepWhen, LocalCommits, PrOf, ProjectCleanup, RemovalClaim,
 };
 pub use cli_path::{CliCommand, CliPath};
+pub use clock::{format_time, set_system_twelve_hour, set_time_format, time_of_day, twelve_hour};
 pub use code_workspace::{WorkspaceFolder, WorkspaceImport};
 pub use compare::{
     CandidateStatus, CompareCandidate, Comparison, ComparisonPick, MAX_COMPARE_AGENTS,
@@ -277,15 +283,20 @@ pub use conflicts::{BaseUpdate, conflict_prompt};
 pub use devices::{
     AndroidSdk, ColorFilter as DeviceColorFilter, DEVICE_HUB_PACKAGE, DEVICE_HUB_VERSION,
     Decision as PermissionDecision, Device, DeviceAction, DeviceDetail, DeviceEventLine,
-    DeviceSettings, Devices, Env as DeviceEnv, Fold as DeviceFold, HostReport, HubAccess, Listing,
-    Orientation as DeviceOrientation, Permission as DevicePermission, Platform, ScreenFrame,
-    TextSize as DeviceTextSize, Toggle as DeviceToggle, ToolVersions, clear_screenshot_files,
+    DeviceSettings, DeviceSource, DeviceSourceKind, Devices, Env as DeviceEnv, Fold as DeviceFold,
+    HostReport, HubAccess, LOCAL_SOURCE as LOCAL_DEVICE_SOURCE, Listing,
+    MachineGateway as DeviceMachineGateway, Orientation as DeviceOrientation,
+    Permission as DevicePermission, Platform, PlatformAvailability, ScreenFrame,
+    SourceListing as DeviceSourceListing, SourceState as DeviceSourceState,
+    SourceStatus as DeviceSourceStatus, TextSize as DeviceTextSize, Toggle as DeviceToggle,
+    ToolVersions, clear_screenshot_files,
 };
 pub use engine::{AgentChoice, Engine, StorageStats, disabled_message};
 pub use error::{Error, Result};
 pub use file_copy::copy_file_over;
 pub use file_link::{FileLink, is_web_link, parse_file_link};
 pub use fork::MergeBack;
+pub use fresh_session::is_new_session;
 pub use history_import::{
     FoundProject, HistoryHomes, HistoryScan, HistorySource, ImportReport, LeftOut,
 };
@@ -364,12 +375,13 @@ pub use scheduled_tasks::{
 };
 pub use scratch::SCRATCH_PROJECT_NAME;
 pub use settings::{
-    AppSettings, BrowserAppearance, BrowserLinkTarget, BrowserSearchEngine, CustomProviderConfig,
-    CustomThemeColors, DiffColors, DiffLayout, DiffView, DiffViewScope, FileViewSettings,
-    InstanceSettings, InteractionMode, McpOauthClient, McpServerConfig, PowerProfile, ProjectOrder,
-    ProviderOverride, QuitShortcut, RuntimeMode, SendShortcut, SettleMark, StreamingMode,
-    UpdateTrack, WORKFLOW_ARGS, WorkflowConfig, current_theme_id, is_settled, match_workflow,
-    merge_settings, normalize_trigger, workflows_matching,
+    AppSettings, BrowserAppearance, BrowserLinkTarget, BrowserSearchEngine, ChatWidth,
+    CustomProviderConfig, CustomThemeColors, DiffColors, DiffLayout, DiffView, DiffViewScope,
+    FileViewSettings, HtmlPreviewWidth, InstanceSettings, InteractionMode, McpOauthClient,
+    McpServerConfig, PowerProfile, ProjectOrder, ProviderOverride, QuitShortcut, RuntimeMode,
+    SendShortcut, SettleMark, StreamingMode, TimeFormat, UpdateTrack, WORKFLOW_ARGS,
+    WorkflowConfig, current_theme_id, is_settled, match_workflow, merge_settings,
+    normalize_trigger, workflows_matching,
 };
 pub use ship::{
     MAX_CONFLICT_ROUNDS, MAX_FEEDBACK_ROUNDS, MAX_SHIP_FIXES, ShipState, ShipStep, waits_on_checks,
@@ -379,6 +391,7 @@ pub use side_chat::{
     side_chat_permission,
 };
 pub use sidebar::{Placement, SidebarList, order_key};
+pub use snapshots::{SnapShortcut, SnapShotSettings, SnapSound};
 pub use snooze::{
     MAX_SNOOZE_PRESET_MINUTES, MAX_SNOOZE_PRESETS, SnoozeDay, SnoozeMark, SnoozePreset,
     SnoozePresetSetting, clock_time, default_snooze_presets, next_snooze_preset,
@@ -397,8 +410,8 @@ pub use text_generation::{
     TextModel, WRITE_TIMEOUT, WritingStyle, WrittenBranch,
 };
 pub use theme_color::{
-    ThemeColors, default_theme_colors, normalize_color, readable_color, update_theme_color,
-    vivid_theme_colors,
+    ThemeColors, default_theme_colors, luminance_of, mix_oklab, normalize_color, readable_color,
+    update_theme_color, vivid_theme_colors,
 };
 pub use theme_file::{
     BACKGROUND_MAX_BYTES, CustomTheme, ImportedTheme, PERIHELION_THEME_ROLES, SyntaxStyle,
@@ -413,6 +426,7 @@ pub use threads::{Isolation, ThreadReadChunk, ThreadView};
 pub use tool_approvals::{ApprovedTracker, McpRequest, ToolApproval};
 pub use tool_calls::{ToolCallVisibility, hidden_items};
 pub use tour::tour_prompt;
+pub use triage::TRIAGE_PLAYBOOK_NAME;
 pub use turn::{TurnPlan, UserMessageContext};
 pub use watch::{WATCH_FAILURE_LIMIT, WATCH_WAKE_LIMIT, WatchWake};
 pub use window_state::{SavedWindow, clamp_zoom_steps, zoom_factor};

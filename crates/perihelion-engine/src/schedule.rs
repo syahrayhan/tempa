@@ -5,6 +5,8 @@ use jiff::{Timestamp, ZonedDateTime};
 use perihelion_core::TimestampMs;
 use serde::{Deserialize, Serialize};
 
+use crate::clock::time_of_day;
+
 /// The schedule a workflow had before scheduled tasks, kept to read settings
 /// saved then.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -122,7 +124,16 @@ impl Schedule {
     pub fn label(&self) -> String {
         match *self {
             Self::Every { minutes } => format!("Every {minutes} min"),
-            Self::Once { at } => format!("Once, {}", local_time_text(at)),
+            Self::Once { at } => format!(
+                "Once, {}",
+                zoned(at, &local_now())
+                    .map(|at| format!(
+                        "{} {}",
+                        at.date(),
+                        time_of_day(at.hour().into(), at.minute().into())
+                    ))
+                    .unwrap_or_default()
+            ),
             Self::At {
                 hour,
                 minute,
@@ -141,7 +152,7 @@ impl Schedule {
                         .collect::<Vec<_>>()
                         .join(", "),
                 };
-                format!("{days} at {hour:02}:{minute:02}")
+                format!("{days} at {}", time_of_day(hour.into(), minute.into()))
             }
         }
     }

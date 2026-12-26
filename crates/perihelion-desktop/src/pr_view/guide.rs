@@ -283,10 +283,8 @@ impl PrView {
                 return;
             };
             cx.update(|cx| {
-                use crate::notifications::{NoticeKind, allows_automatic, post};
-                if allows_automatic(cx, &settings, NoticeKind::Other) {
-                    post(cx, &engine, &settings, &body);
-                }
+                use crate::notifications::{NoticeKind, deliver};
+                deliver(cx, &engine, &settings, NoticeKind::Other, &body);
             });
         })
         .detach();

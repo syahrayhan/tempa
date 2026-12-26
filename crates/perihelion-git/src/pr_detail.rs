@@ -223,6 +223,8 @@ pub struct PrDetail {
     pub can_auto_merge: bool,
     pub merge_methods: Vec<MergeMethod>,
     pub can_write: bool,
+    /// Workflow runs of the head that wait for a maintainer to approve them.
+    pub workflows_waiting: u32,
 }
 
 /// The one prominent control of the header.
@@ -592,6 +594,7 @@ fn github_detail(view: &str, repo_answer: &str) -> Result<PrDetail> {
             "CONFLICTING" => Mergeability::Conflicting,
             _ => Mergeability::Unknown,
         },
+        workflows_waiting: 0,
         behind_base: merge_state == "BEHIND",
         checks: github_checks(&v, &check_events(pr)),
         checks_truncated: check_total(pr) > array(&v, "statusCheckRollup").count() as u64,
@@ -792,6 +795,7 @@ fn gitlab_detail(raw: &GitLabAnswers<'_>) -> Result<PrDetail> {
             (!approved.is_empty()).then_some(ReviewDecision::Approved)
         },
         mergeable,
+        workflows_waiting: 0,
         behind_base: count(mr, "diverged_commits_count") > 0,
         auto_merge: flag(mr, "merge_when_pipeline_succeeds").then(|| {
             if flag(mr, "squash") {
@@ -860,7 +864,17 @@ pub fn pr_detail_in(dir: &Path, other: Option<&RepoId>, number: u64) -> Result<P
                     &format!("number={number}"),
                 ],
             )?;
-            github_detail(&view, &answer)
+            let mut detail = github_detail(&view, &answer)?;
+            let open = matches!(detail.state, PrState::Open | PrState::Draft);
+            let held = |c: &DetailCheck| c.status == CheckStatus::ActionRequired;
+            // GitHub holds back a fork's runs, most of them before any check exists.
+            if open && detail.can_write && (detail.is_fork || detail.checks.iter().any(held)) {
+                detail.workflows_waiting =
+                    crate::pr_workflows::waiting(&dir, &detail.repository, number)
+                        .inspect_err(|error| log::warn!("couldn't read waiting workflows: {error}"))
+                        .unwrap_or(0);
+            }
+            Ok(detail)
         }
         PrHost::GitLab => {
             let id = other.map_or_else(

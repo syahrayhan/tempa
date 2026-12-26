@@ -8,6 +8,7 @@ mod archive;
 mod browser;
 mod browser_profiles;
 mod command_line;
+mod device_sources;
 mod devices;
 mod diagnostics;
 mod keyboard;
@@ -24,8 +25,10 @@ mod pages;
 mod palette;
 pub use palette::SettingKey;
 pub(crate) use palette::setting_entries;
+mod contrast;
 mod panel_animations;
 mod portable;
+mod portable_interface;
 mod processes;
 mod provider_instance;
 mod provider_models;
@@ -41,6 +44,8 @@ mod row_layout;
 mod scheduled_tasks;
 mod secrets;
 mod settle_days;
+mod snapshot_recorder;
+mod snapshots;
 mod snooze_options;
 mod storage;
 mod tabs;
@@ -151,6 +156,8 @@ struct Look {
     surface: Hsla,
     fg: Hsla,
     muted: Hsla,
+    sidebar_fg: Hsla,
+    sidebar_muted: Hsla,
     accent: Hsla,
     active: Hsla,
     /// The open page in the navigation.
@@ -174,6 +181,8 @@ impl Look {
             surface: palette.surface,
             fg: theme.foreground,
             muted: theme.muted_foreground,
+            sidebar_fg: theme.sidebar_foreground,
+            sidebar_muted: palette.sidebar_muted,
             accent: palette.accent,
             active: theme.list_active,
             row: palette.row_active,
@@ -559,7 +568,9 @@ pub struct SettingsView {
     // Text generation
     writing: writing::WritingPanel,
     voice: voice::VoicePanel,
+    snapshots: snapshots::SnapShotsPanel,
     panel_animations: panel_animations::PanelAnimations,
+    contrast: contrast::Contrast,
     // Threads
     /// "Terminal shell", saved as it is typed.
     terminal_shell: Entity<InputState>,
@@ -774,7 +785,9 @@ impl SettingsView {
         let appearance = appearance::AppearancePanel::new(&engine, &settings, window, cx);
         let writing = writing::WritingPanel::new(&settings, window, cx);
         let voice_panel = voice::VoicePanel::new(&settings, window, cx);
+        let snapshots_panel = snapshots::SnapShotsPanel::new(engine.clone(), window, cx);
         let panel_animations = panel_animations::PanelAnimations::new(&settings, window, cx);
+        let contrast = contrast::Contrast::new(&settings, window, cx);
         let wf_name = new_input(window, cx, "Name", "");
         let wf_trigger = new_input(
             window,
@@ -871,7 +884,9 @@ impl SettingsView {
             appearance,
             writing,
             voice: voice_panel,
+            snapshots: snapshots_panel,
             panel_animations,
+            contrast,
             settle_days,
             new_projects,
             terminal_shell,
@@ -1113,6 +1128,8 @@ impl SettingsView {
         self.writing.show(&self.settings, window, cx);
         self.panel_animations
             .show(self.settings.panel_animation_ms, window, cx);
+        self.contrast
+            .show(self.settings.appearance_contrast, window, cx);
         theme::apply_fonts(&self.settings, cx);
         crate::motion_preference::choose(self.settings.always_reduce_motion, cx);
         self.apply_themes(window, cx);
@@ -1318,7 +1335,7 @@ impl SettingsView {
                 .py_6()
                 .text_center()
                 .text_xs()
-                .text_color(look.muted)
+                .text_color(look.sidebar_muted)
                 .child("No settings found")
                 .into_any_element();
         }
@@ -1346,18 +1363,23 @@ impl SettingsView {
                             .min_w_0()
                             .gap_2()
                             .items_center()
-                            .child(Icon::new(tab.icon()).small().text_color(look.muted))
+                            .child(Icon::new(tab.icon()).small().text_color(look.sidebar_muted))
                             .child(
                                 v_flex()
                                     .flex_1()
                                     .min_w_0()
                                     .child(
-                                        div().text_sm().font_medium().truncate().child(found.title),
+                                        div()
+                                            .text_sm()
+                                            .font_medium()
+                                            .text_color(look.sidebar_fg)
+                                            .truncate()
+                                            .child(found.title),
                                     )
                                     .child(
                                         div()
                                             .text_size(px(11.))
-                                            .text_color(look.muted)
+                                            .text_color(look.sidebar_muted)
                                             .truncate()
                                             .child(tab.label()),
                                     ),
@@ -1380,8 +1402,13 @@ impl SettingsView {
                     Input::new(&self.search)
                         .appearance(false)
                         .cleanable(true)
+                        .text_color(look.sidebar_fg)
                         .aria_label("Search settings")
-                        .prefix(Icon::new(IconName::Search).small().text_color(look.muted)),
+                        .prefix(
+                            Icon::new(IconName::Search)
+                                .small()
+                                .text_color(look.sidebar_muted),
+                        ),
                 ),
             )
             .when(!searching, |row| {
@@ -1393,7 +1420,7 @@ impl SettingsView {
                         .border_1()
                         .border_color(look.border)
                         .text_xs()
-                        .text_color(look.muted)
+                        .text_color(look.sidebar_muted)
                         .child("/"),
                 )
             });
@@ -1419,7 +1446,7 @@ impl SettingsView {
                                     .px_2()
                                     .text_xs()
                                     .font_medium()
-                                    .text_color(look.muted)
+                                    .text_color(look.sidebar_muted)
                                     .child(heading),
                             )
                         })
@@ -1447,7 +1474,11 @@ impl SettingsView {
 
     fn render_nav_item(&self, tab: SettingsTab, look: &Look, cx: &mut Context<Self>) -> Button {
         let selected = self.tab == tab;
-        let color = if selected { look.fg } else { look.muted };
+        let color = if selected {
+            look.sidebar_fg
+        } else {
+            look.sidebar_muted
+        };
         Button::new(SharedString::from(format!("tab-{}", tab.label())))
             .ghost()
             .accessibility_label(tab.label())
@@ -1489,18 +1520,21 @@ impl SettingsView {
                     .child(div().text_color(look.faint).child("/"))
                     .child(div().font_medium().truncate().child(self.tab.label())),
             )
-            .when(self.tab == SettingsTab::General, |header| {
-                header.child(
-                    Button::new("settings-restore")
-                        .ghost()
-                        .small()
-                        .icon(IconName::Undo2)
-                        .label("Restore defaults")
-                        .on_click(
-                            cx.listener(|this, _, window, cx| this.confirm_restore(window, cx)),
-                        ),
-                )
-            })
+            .when(
+                matches!(self.tab, SettingsTab::General | SettingsTab::SnapShots),
+                |header| {
+                    header.child(
+                        Button::new("settings-restore")
+                            .ghost()
+                            .small()
+                            .icon(IconName::Undo2)
+                            .label("Restore defaults")
+                            .on_click(
+                                cx.listener(|this, _, window, cx| this.confirm_restore(window, cx)),
+                            ),
+                    )
+                },
+            )
             .child(
                 Button::new("settings-close")
                     .ghost()
@@ -1707,7 +1741,7 @@ mod changed_settings_ui_tests {
     fn restore_defaults_asks_first_and_leaves_agents_alone(cx: &mut gpui_kit::TestAppContext) {
         let settings = AppSettings {
             always_reduce_motion: true,
-            chat_width: 900,
+            message_width: perihelion_engine::ChatWidth::Wide,
             permission_rules: "private rule".into(),
             ..AppSettings::default()
         };
@@ -1721,7 +1755,7 @@ mod changed_settings_ui_tests {
         frame(window, cx, |_, _| {});
         let saved = engine.settings().unwrap();
         assert!(!saved.always_reduce_motion);
-        assert_eq!(saved.chat_width, AppSettings::default().chat_width);
+        assert_eq!(saved.message_width, AppSettings::default().message_width);
         assert_eq!(saved.permission_rules, settings.permission_rules);
     }
 

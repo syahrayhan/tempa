@@ -144,6 +144,9 @@ impl Workspace {
                     .child(
                         Textarea::new(&self.composer)
                             .appearance(false)
+                            .when_some(theme::prompt_font_size(), |input, size| {
+                                input.text_size(size)
+                            })
                             .readonly(self.dictation_sends())
                             .on_paste({
                                 let workspace = cx.entity().downgrade();

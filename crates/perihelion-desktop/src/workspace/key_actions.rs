@@ -36,7 +36,9 @@ gpui_kit::actions!(
         NextTurn,
         StashPrompt,
         Dictate,
-        PasteInline
+        PasteInline,
+        StartSpeaking,
+        StopSpeaking
     ]
 );
 
@@ -88,9 +90,9 @@ impl Workspace {
                 }
             },
             SettleThread => |this, _window, cx| this.toggle_open_settled(cx),
-            PinThread => |this, _window, cx| {
+            PinThread => |this, window, cx| {
                 if let Some(id) = this.open_thread_id() {
-                    this.toggle_pin(&id, cx)
+                    this.request_toggle_pin(&id, window, cx)
                 }
             },
             ToggleRead => |this, _window, cx| {
@@ -114,6 +116,8 @@ impl Workspace {
             StashPrompt => |this, window, cx| this.stash_key(window, cx),
             Dictate => |this, window, cx| this.toggle_dictation(true, window, cx),
             PasteInline => |this, window, cx| this.paste_inline(window, cx),
+            StartSpeaking => |this, window, cx| this.start_speaking(window, cx),
+            StopSpeaking => |this, _window, cx| this.stop_reading(cx),
             CheckForUpdates => |this, window, cx| this.check_for_updates(window, cx),
         )
     }

@@ -9,10 +9,11 @@ use crate::theme;
 use crate::workspace::project_overrides::{MERGE_METHOD_NOTE, MERGE_METHODS};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
-    ActiveTheme as _, Sizable as _,
+    ActiveTheme as _, Disableable as _, Sizable as _,
     button::ButtonVariants as _,
     h_flex,
     input::{Input, Textarea},
+    switch::Switch,
     v_flex,
 };
 use gpui_kit::{
@@ -20,7 +21,7 @@ use gpui_kit::{
 };
 use perihelion_engine::{
     DiffColors, DiffLayout, InteractionMode, ProjectOrder, QuitShortcut, RuleAction, RuntimeMode,
-    ScreenReaderAnnouncements, SendShortcut, StreamingMode, ToolCallVisibility,
+    ScreenReaderAnnouncements, SendShortcut, StreamingMode, TimeFormat, ToolCallVisibility,
     parse_permission_rules,
 };
 
@@ -32,6 +33,7 @@ pub(super) enum SettingsTab {
     Chat,
     Diffs,
     Keybindings,
+    SnapShots,
     Providers,
     Tools,
     Threads,
@@ -59,6 +61,7 @@ impl SettingsTab {
                 Self::Chat,
                 Self::Diffs,
                 Self::Keybindings,
+                Self::SnapShots,
             ],
         ),
         (
@@ -93,6 +96,7 @@ impl SettingsTab {
             Self::Chat => "Chat",
             Self::Diffs => "Diffs & pull requests",
             Self::Keybindings => "Keybindings",
+            Self::SnapShots => "SnapShots",
             Self::Providers => "Providers",
             Self::Tools => "Tools",
             Self::Threads => "Threads",
@@ -117,6 +121,7 @@ impl SettingsTab {
             Self::Chat => IconName::MessageSquareText,
             Self::Diffs => IconName::FileDiff,
             Self::Keybindings => IconName::Keyboard,
+            Self::SnapShots => IconName::Camera,
             Self::Providers => IconName::Bot,
             Self::Tools => IconName::Plug,
             Self::Threads => IconName::MessagesSquare,
@@ -168,6 +173,7 @@ impl SettingsView {
             SettingsTab::Chat => self.chat_page(cx),
             SettingsTab::Diffs => self.diffs_page(cx),
             SettingsTab::Keybindings => self.render_keybindings_tab(cx),
+            SettingsTab::SnapShots => self.snapshots_page(cx),
             SettingsTab::Providers => self.render_providers_tab(cx),
             SettingsTab::Tools => self.tools_page(cx),
             SettingsTab::Threads => self.threads_page(cx),
@@ -187,7 +193,26 @@ impl SettingsView {
     fn general_page(&self, cx: &mut Context<Self>) -> Sections {
         let look = self.look(cx);
         let s = &self.settings;
-        let desktop = h_flex()
+        let mode = self.choice(
+            "notify-mode",
+            "Thread notifications",
+            [
+                ("Off", (false, false)),
+                ("Notifications only", (true, false)),
+                ("Sound only", (false, true)),
+                ("Notifications with sound", (true, true)),
+            ]
+            .map(|(label, mode)| (label.into(), mode))
+            .into(),
+            (s.desktop_notifications, s.notification_sound),
+            |s, (desktop, sound)| {
+                s.desktop_notifications = desktop;
+                s.notification_sound = sound;
+            },
+            cx,
+        );
+        let off = !s.desktop_notifications && !s.notification_sound;
+        let thread_notifications = h_flex()
             .gap_2()
             .items_center()
             .child(
@@ -196,49 +221,86 @@ impl SettingsView {
                     .small()
                     .label("Test")
                     .on_click(cx.listener(|this, _, _, cx| {
-                        if this.settings.desktop_notifications {
-                            crate::notify_desktop(
-                                cx,
-                                &this.engine,
-                                "Perihelion",
-                                "Notifications are working.",
-                                this.settings.notification_sound,
-                            );
-                            this.status = Some("Test notification sent.".into());
+                        let s = &this.settings;
+                        this.status = Some(if s.desktop_notifications {
+                            let sound = s.notification_sound;
+                            let body = "Notifications are working.";
+                            crate::notify_desktop(cx, &this.engine, "Perihelion", body, sound);
+                            "Test notification sent.".into()
+                        } else if s.notification_sound {
+                            crate::play_notification_sound();
+                            "Test sound played.".into()
                         } else {
-                            this.status = Some("Turn on desktop notifications first.".into());
-                        }
+                            "Turn on thread notifications first.".into()
+                        });
                         cx.notify();
                     })),
             )
-            .child(self.toggle(
-                "notify-desktop",
-                "Desktop notifications",
-                s.desktop_notifications,
-                |s, v| s.desktop_notifications = v,
-                cx,
-            ));
-        let notifications = vec![
+            .child(mode);
+        let mut notifications = vec![
             setting_row(
                 &look,
-                "Desktop notifications",
-                Some("System alerts when a thread finishes, fails, or needs approval. Status and approval prompts inside Perihelion always show.".into()),
-                desktop,
+                "Thread notifications",
+                Some("System alerts when a thread finishes, fails, or needs input or approval. Applies to this device while Perihelion is open.".into()),
+                thread_notifications,
             ),
-            self.switch_row(&look, "notify-completed", "Completed", "", s.notify_on_completed, |s, v| s.notify_on_completed = v, cx),
-            self.switch_row(&look, "notify-approval", "Approval needed", "", s.notify_on_approval, |s, v| s.notify_on_approval = v, cx),
-            self.switch_row(&look, "notify-failed", "Failed", "", s.notify_on_failed, |s, v| s.notify_on_failed = v, cx),
+            setting_row(
+                &look,
+                "Only when a thread needs you",
+                Some("Approvals, questions and failures. Finished turns stay quiet.".into()),
+                Switch::new("notify-needed")
+                    .accessibility_label("Only when a thread needs you")
+                    .checked(!s.notify_on_completed)
+                    .disabled(off)
+                    .on_click(cx.listener(|this, needed: &bool, _, cx| {
+                        let needed = *needed;
+                        this.set(cx, |s| s.notify_on_completed = !needed);
+                    })),
+            ),
             self.switch_row(
                 &look,
-                "notify-background-only",
-                "Only when Perihelion is in the background",
-                "Mutes automatic alerts while Perihelion is in front. Does not apply to Test.",
-                s.notify_only_in_background,
-                |s, v| s.notify_only_in_background = v,
+                "notify-in-app",
+                "In-app notifications",
+                "Show a toast when another thread finishes, fails, or needs input or approval while this app has focus.",
+                s.in_app_notifications,
+                |s, v| s.in_app_notifications = v,
                 cx,
             ),
-            self.switch_row(&look, "notify-sound", "Notification sound", "", s.notification_sound, |s, v| s.notification_sound = v, cx),
         ];
+        // Older versions had these switches. One shows only to undo what was chosen there.
+        if s.notify_only_in_background {
+            notifications.push(self.switch_row(
+                &look,
+                "notify-background",
+                "Only when Perihelion is in the background",
+                "",
+                true,
+                |s, v| s.notify_only_in_background = v,
+                cx,
+            ));
+        }
+        if !s.notify_on_approval {
+            notifications.push(self.switch_row(
+                &look,
+                "notify-approval",
+                "Approval needed",
+                "",
+                false,
+                |s, v| s.notify_on_approval = v,
+                cx,
+            ));
+        }
+        if !s.notify_on_failed {
+            notifications.push(self.switch_row(
+                &look,
+                "notify-failed",
+                "Failed",
+                "",
+                false,
+                |s, v| s.notify_on_failed = v,
+                cx,
+            ));
+        }
 
         let order = self.segmented(
             "order",
@@ -281,18 +343,27 @@ impl SettingsView {
             self.render_row_layout(&look, cx),
         ];
 
-        let quit = self.segmented(
+        let quit = self.choice(
             "quit",
             "Quit shortcut",
-            &[
-                ("Direct", QuitShortcut::Direct),
-                ("Double press", QuitShortcut::DoublePress),
-            ],
+            QuitShortcut::ALL
+                .iter()
+                .map(|&mode| (mode.label().into(), mode))
+                .collect(),
             s.quit_shortcut,
-            |this, v, _, cx| this.set(cx, |s| s.quit_shortcut = v),
+            |s, v| s.quit_shortcut = v,
             cx,
         );
         let confirmations = vec![
+            self.switch_row(
+                &look,
+                "confirm-unpin",
+                "Unpin confirmation",
+                "Ask before unpinning a thread from the pinned section.",
+                s.confirm_unpin,
+                |s, v| s.confirm_unpin = v,
+                cx,
+            ),
             self.switch_row(
                 &look,
                 "confirm-archive",
@@ -323,8 +394,37 @@ impl SettingsView {
             setting_row(
                 &look,
                 "Quit shortcut",
-                Some("Quit on the first press, or press twice to confirm.".into()),
+                Some("Hold mode also quits on two quick presses.".into()),
                 quit,
+            ),
+        ];
+
+        let consumed = self.switch_row(
+            &look,
+            "show-usage-consumed",
+            "Show usage consumed",
+            "Fill usage limit bars from 0% to 100% used instead of draining the remaining allowance.",
+            s.show_usage_consumed,
+            |s, v| s.show_usage_consumed = v,
+            cx,
+        );
+        let display = vec![
+            consumed,
+            setting_row(
+                &look,
+                "Time format",
+                Some("System default follows your OS clock preference.".into()),
+                self.choice(
+                    "time-format",
+                    "Time format",
+                    TimeFormat::ALL
+                        .iter()
+                        .map(|&format| (format.label().into(), format))
+                        .collect(),
+                    s.time_format,
+                    |s, v| s.time_format = v,
+                    cx,
+                ),
             ),
         ];
 
@@ -342,6 +442,7 @@ impl SettingsView {
             self.section(&look, Group::System, notifications),
             self.section(&look, Group::Sidebar, sidebar),
             self.section(&look, Group::Confirmations, confirmations),
+            self.section(&look, Group::Display, display),
             self.section(
                 &look,
                 Group::Terminal,

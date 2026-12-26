@@ -86,6 +86,20 @@ impl Workspace {
         root: Stateful<Div>,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
+        let root = root
+            .on_action(cx.listener(Self::toggle_theme_editor))
+            .on_action(cx.listener(|this, _: &SendAlternate, window, cx| {
+                this.send_key(SendKey::Alternate, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &SendInBackground, window, cx| {
+                this.send_key(SendKey::Background, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &SendAndNewThread, window, cx| {
+                this.send_key(SendKey::NewThread, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &SendAndNextThread, window, cx| {
+                this.send_key(SendKey::NextThread, window, cx)
+            }));
         macro_rules! jumps {
             ($root:expr, $($action:ident => $ix:expr),*) => {
                 $root$(.on_action(cx.listener(|this, _: &$action, window, cx| {
@@ -319,19 +333,34 @@ impl Workspace {
     /// What the shortcut copies, wherever the focus was: the palette's command calls
     /// this. `false` when there is nothing to copy.
     pub(super) fn copy_reference(&mut self, number: bool, cx: &mut Context<Self>) -> bool {
-        let Some(open) = &self.open else {
-            return false;
-        };
-        let (text, notice) = match &open.current_pr {
-            Some(pr) if number => (format!("#{}", pr.number), "Copied pull request number."),
-            Some(pr) => (pr.url.clone(), "Copied pull request link."),
-            None if number => return false,
-            None => (open.thread.id.to_string(), "Copied thread ID."),
+        let chats = self.open.as_ref().and_then(|open| {
+            let pr = open.current_pr.as_ref()?;
+            Some((pr.number, pr.url.clone()))
+        });
+        let (text, notice) = match self.pull_request_on_screen(cx).or(chats) {
+            Some((of, _)) if number => (format!("#{of}"), "Copied pull request number."),
+            Some((_, url)) => (url, "Copied pull request link."),
+            None => match &self.open {
+                Some(open) if !number => (open.thread.id.to_string(), "Copied thread ID."),
+                _ => return false,
+            },
         };
         cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(text));
         self.notice = Some(notice.into());
         cx.notify();
         true
+    }
+
+    /// The pull request read beside a page or the chat: the keys are about it before
+    /// the branch's own.
+    fn pull_request_on_screen(&self, cx: &App) -> Option<(u64, String)> {
+        if let Some(page) = self.shown_page() {
+            return page.read(cx).shown_pull_request();
+        }
+        if !self.chat_panel_shows(Surface::PullRequest) {
+            return None;
+        }
+        self.pr_view.as_ref()?.0.read(cx).shown_link()
     }
 
     /// The command palette, listing the themes.

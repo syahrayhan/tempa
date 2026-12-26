@@ -144,6 +144,57 @@ macro_rules! settings_enum {
 }
 
 settings_enum! {
+    /// "Time format": how a time of day is written; see [`crate::format_time`].
+    TimeFormat {
+        #[default]
+        System => ("system", "System default"),
+        Hour12 => ("12-hour", "12-hour"),
+        Hour24 => ("24-hour", "24-hour"),
+    }
+}
+
+settings_enum! {
+    /// "Chat width": how wide messages and the composer may grow.
+    ChatWidth {
+        #[default]
+        Comfortable => ("comfortable", "Comfortable (default)"),
+        Wide => ("wide", "Wide"),
+        Full => ("full", "Full"),
+    }
+}
+
+impl ChatWidth {
+    /// The widest the column grows, in root ems; `None` for no limit.
+    pub fn rems(self) -> Option<f32> {
+        match self {
+            Self::Comfortable => Some(46.),
+            Self::Wide => Some(72.),
+            Self::Full => None,
+        }
+    }
+
+    /// The choice nearest a width in pixels, as older versions saved it.
+    pub fn nearest(px: u16) -> Self {
+        // Halfway between 46 and 72 rem at the default text size.
+        if px > 944 {
+            Self::Wide
+        } else {
+            Self::Comfortable
+        }
+    }
+}
+
+settings_enum! {
+    /// "HTML preview width": how wide a page in a reply may grow.
+    HtmlPreviewWidth {
+        #[default]
+        Chat => ("chat", "Match chat (default)"),
+        Wide => ("wide", "Wide"),
+        Full => ("full", "Full"),
+    }
+}
+
+settings_enum! {
     /// Which key combination sends the composer message.
     SendShortcut {
         #[default]
@@ -281,11 +332,12 @@ settings_enum! {
 }
 
 settings_enum! {
-    /// How quitting the app is triggered.
+    /// "Quit shortcut": what the quit keys ask for. The menu always quits at once.
     QuitShortcut {
+        Direct => ("direct", "Direct"),
         #[default]
-        Direct => ("direct", "Quit immediately"),
-        DoublePress => ("double-press", "Press twice to quit"),
+        Hold => ("hold", "Hold"),
+        DoublePress => ("double-press", "Double press"),
     }
 }
 
@@ -674,6 +726,8 @@ pub struct AppSettings {
     pub render_math: bool,
     /// Dictation and reading replies aloud.
     pub voice: crate::voice::VoiceSettings,
+    /// Pictures of other windows, taken by a shortcut. Off by default.
+    pub snap_shot: crate::snapshots::SnapShotSettings,
     /// File name, in the data folder, of the image behind the conversation.
     pub background_image: Option<String>,
     pub font_size: u16,
@@ -682,7 +736,22 @@ pub struct AppSettings {
     pub always_reduce_motion: bool,
     /// How long panels take to open and close, in milliseconds. 0: at once.
     pub panel_animation_ms: u16,
-    pub chat_width: u16,
+    /// Contrast of text and lines, in percent (50 to 200), as T3 Code has it.
+    pub appearance_contrast: u16,
+    /// The composer's text size in pixels, used with "Separate fonts" on.
+    pub prompt_font_size: u16,
+    /// The terminal's text size in pixels, used with "Separate fonts" on.
+    pub terminal_font_size: u16,
+    #[serde(deserialize_with = "or_default")]
+    pub time_format: TimeFormat,
+    #[serde(deserialize_with = "or_default")]
+    pub message_width: ChatWidth,
+    #[serde(deserialize_with = "or_default")]
+    pub html_preview_width: HtmlPreviewWidth,
+    /// One right panel width for every chat.
+    pub shared_panel_width: bool,
+    /// Limits read "used" and fill up, instead of "left" and drain.
+    pub show_usage_consumed: bool,
     /// Keep the workspace and branch line under the composer of a started thread.
     pub composer_context: bool,
     /// The effort in the composer as bars rather than its name.
@@ -800,6 +869,8 @@ pub struct AppSettings {
     /// Clone a new worktree's unchanged files copy-on-write (macOS).
     pub fast_worktree_checkout: bool,
     pub confirm_archive: bool,
+    /// "Unpin confirmation".
+    pub confirm_unpin: bool,
     pub confirm_delete: bool,
     /// Ask before a terminal tab closes and ends what runs in it.
     pub confirm_terminal_close: bool,
@@ -893,12 +964,17 @@ pub struct AppSettings {
     /// [`crate::parse_permission_rules`].
     pub permission_rules: String,
     // Notifications & power
+    /// "Thread notifications": system notifications, and/or a sound.
     pub desktop_notifications: bool,
     pub notify_on_completed: bool,
     pub notify_on_approval: bool,
     pub notify_on_failed: bool,
-    pub notify_only_in_background: bool,
     pub notification_sound: bool,
+    /// Chosen in an older version: no sound either while Perihelion is in front.
+    /// Settings shows it only to turn it off.
+    pub notify_only_in_background: bool,
+    /// "In-app notifications": a toast about another chat while the app has focus.
+    pub in_app_notifications: bool,
     pub power_profile: PowerProfile,
     /// Advanced background choices; `None` is the power profile's. See
     /// [`crate::Background`].
@@ -981,12 +1057,20 @@ impl Default for AppSettings {
             word_wrap: true,
             render_math: false,
             voice: Default::default(),
+            snap_shot: Default::default(),
             background_image: None,
             font_size: 16,
             mono_font_size: 13,
             always_reduce_motion: false,
             panel_animation_ms: 0,
-            chat_width: 736,
+            appearance_contrast: 100,
+            prompt_font_size: 14,
+            terminal_font_size: 12,
+            time_format: TimeFormat::default(),
+            message_width: ChatWidth::Comfortable,
+            html_preview_width: HtmlPreviewWidth::Chat,
+            shared_panel_width: false,
+            show_usage_consumed: false,
             composer_context: false,
             effort_bars: false,
             default_diff_layout: DiffLayout::default(),
@@ -1048,6 +1132,7 @@ impl Default for AppSettings {
             worktrees_dir: String::new(),
             fast_worktree_checkout: false,
             confirm_archive: false,
+            confirm_unpin: false,
             confirm_delete: true,
             confirm_terminal_close: true,
             custom_title_instructions: String::new(),
@@ -1089,12 +1174,13 @@ impl Default for AppSettings {
             thread_popout_windows: false,
             archive_merged_chats: false,
             permission_rules: String::new(),
-            desktop_notifications: true,
+            desktop_notifications: false,
             notify_on_completed: true,
             notify_on_approval: true,
             notify_on_failed: true,
+            notification_sound: false,
             notify_only_in_background: false,
-            notification_sound: true,
+            in_app_notifications: false,
             power_profile: PowerProfile::default(),
             check_provider_releases: true,
             auto_update_providers: false,
@@ -1194,9 +1280,6 @@ impl AppSettings {
             if self.mono_font_size == 12 {
                 self.mono_font_size = new.mono_font_size;
             }
-            if self.chat_width == 760 {
-                self.chat_width = new.chat_width;
-            }
         }
         self
     }
@@ -1226,6 +1309,35 @@ impl Engine {
                 // queued.
                 if !raw.contains("\"queue_follow_ups\"") {
                     settings.queue_follow_ups = true;
+                }
+                // Saved before there was a choice: the keys quit at once.
+                if !raw.contains("\"quit_shortcut\"") {
+                    settings.quit_shortcut = QuitShortcut::Direct;
+                }
+                // Saved before "In-app notifications": system notifications
+                // were on unless turned off, and off meant no sound either.
+                if !raw.contains("\"in_app_notifications\"") {
+                    if !raw.contains("\"desktop_notifications\"") {
+                        settings.desktop_notifications = true;
+                    }
+                    if !raw.contains("\"notification_sound\"") {
+                        settings.notification_sound = true;
+                    }
+                    settings.notification_sound &= settings.desktop_notifications;
+                }
+                // Saved before these sizes: separate fonts kept the code size in
+                // the terminal and the composer's size from the interface.
+                if settings.separate_fonts && !raw.contains("\"terminal_font_size\"") {
+                    settings.terminal_font_size = settings.mono_font_size;
+                    settings.prompt_font_size = (settings.font_size * 7 + 4) / 8;
+                }
+                // The chat width was a number of pixels.
+                if !raw.contains("\"message_width\"")
+                    && let Some(px) = serde_json::from_str::<serde_json::Value>(&raw)
+                        .ok()
+                        .and_then(|saved| saved.get("chat_width")?.as_u64())
+                {
+                    settings.message_width = ChatWidth::nearest(px.try_into().unwrap_or(u16::MAX));
                 }
                 // Saved before the choice could be left open: only "local"
                 // was one the user made.
@@ -2137,10 +2249,12 @@ mod tests {
         assert!(s.word_wrap);
         assert!(!s.render_math);
         assert_eq!((s.theme_light, s.theme_dark), (None, None));
-        assert_eq!(s.chat_width, 736);
+        assert_eq!(s.message_width, ChatWidth::Comfortable);
         assert!(s.default_worktree.is_none() && s.show_slash_menu);
         assert!(s.confirm_delete && s.confirm_terminal_close && !s.confirm_archive);
-        assert!(s.desktop_notifications && s.notification_sound && s.open_pr_in_browser);
+        // What an older version saved is upgraded on load; see
+        // `notifications_start_off_and_older_choices_keep_their_meaning`.
+        assert!(!s.desktop_notifications && !s.notification_sound && s.open_pr_in_browser);
         assert_eq!(s.auto_fetch_secs, None);
         let empty: AppSettings = serde_json::from_str("{}").unwrap();
         assert_eq!(empty, AppSettings::default());
@@ -2164,6 +2278,91 @@ mod tests {
     }
 
     #[test]
+    fn quit_keys_hold_on_new_installs_and_stay_direct_for_older_ones() {
+        let dir = tempfile::tempdir().unwrap();
+        let engine = Engine::in_memory(dir.path()).unwrap();
+        assert_eq!(engine.settings().unwrap().quit_shortcut, QuitShortcut::Hold);
+        for (saved, mode) in [
+            (r#"{"dark_mode":true}"#, QuitShortcut::Direct),
+            (r#"{"quit_shortcut":"direct"}"#, QuitShortcut::Direct),
+            (
+                r#"{"quit_shortcut":"double-press"}"#,
+                QuitShortcut::DoublePress,
+            ),
+            (r#"{"quit_shortcut":"hold"}"#, QuitShortcut::Hold),
+        ] {
+            engine.inner.store.set_setting(SETTINGS_KEY, saved).unwrap();
+            assert_eq!(engine.settings().unwrap().quit_shortcut, mode, "{saved}");
+        }
+    }
+
+    #[test]
+    fn a_saved_chat_width_moves_to_the_nearest_choice() {
+        let dir = tempfile::tempdir().unwrap();
+        let engine = Engine::in_memory(dir.path()).unwrap();
+        for (saved, width) in [
+            (r#"{"chat_width":640}"#, ChatWidth::Comfortable),
+            (r#"{"chat_width":920}"#, ChatWidth::Comfortable),
+            (r#"{"chat_width":1200}"#, ChatWidth::Wide),
+            (
+                r#"{"chat_width":1200,"message_width":"full"}"#,
+                ChatWidth::Full,
+            ),
+            (r#"{}"#, ChatWidth::Comfortable),
+        ] {
+            engine.inner.store.set_setting(SETTINGS_KEY, saved).unwrap();
+            assert_eq!(engine.settings().unwrap().message_width, width, "{saved}");
+        }
+    }
+
+    #[test]
+    fn separate_fonts_saved_before_their_sizes_keep_them() {
+        let dir = tempfile::tempdir().unwrap();
+        let engine = Engine::in_memory(dir.path()).unwrap();
+        let load = |json: &str| {
+            engine.inner.store.set_setting(SETTINGS_KEY, json).unwrap();
+            let s = engine.settings().unwrap();
+            (s.prompt_font_size, s.terminal_font_size)
+        };
+        assert_eq!(
+            load(r#"{"separate_fonts":true,"font_size":16,"mono_font_size":15}"#),
+            (14, 15)
+        );
+        assert_eq!(load(r#"{"mono_font_size":15}"#), (14, 12));
+    }
+
+    #[test]
+    fn notifications_start_off_and_older_choices_keep_their_meaning() {
+        let dir = tempfile::tempdir().unwrap();
+        let engine = Engine::in_memory(dir.path()).unwrap();
+        let read = || {
+            let s = engine.settings().unwrap();
+            (s.desktop_notifications, s.notification_sound)
+        };
+        assert_eq!(read(), (false, false));
+        for (saved, mode) in [
+            (r#"{"dark_mode":true}"#, (true, true)),
+            (
+                r#"{"desktop_notifications":true,"notification_sound":false}"#,
+                (true, false),
+            ),
+            // Off meant no sound.
+            (
+                r#"{"desktop_notifications":false,"notification_sound":true}"#,
+                (false, false),
+            ),
+            // "Sound only", chosen since.
+            (
+                r#"{"desktop_notifications":false,"notification_sound":true,"in_app_notifications":false}"#,
+                (false, true),
+            ),
+        ] {
+            engine.inner.store.set_setting(SETTINGS_KEY, saved).unwrap();
+            assert_eq!(read(), mode, "{saved}");
+        }
+    }
+
+    #[test]
     fn only_new_installs_follow_the_system_appearance() {
         let dir = tempfile::tempdir().unwrap();
         let engine = Engine::in_memory(dir.path()).unwrap();
@@ -2183,7 +2382,6 @@ mod tests {
             theme_preset: "tempa-forge".into(),
             font_size: 13,
             mono_font_size: 14,
-            chat_width: 760,
             // The old theme had no light look, so this never showed.
             dark_mode: false,
             ..AppSettings::default()
@@ -2192,10 +2390,7 @@ mod tests {
         let read = engine.settings().unwrap();
         assert_eq!(read.theme_preset, "perihelion");
         assert!(read.dark_mode);
-        assert_eq!(
-            (read.font_size, read.mono_font_size, read.chat_width),
-            (16, 14, 736)
-        );
+        assert_eq!((read.font_size, read.mono_font_size), (16, 14));
         let chosen = AppSettings {
             theme_preset: "nord".into(),
             font_size: 13,
@@ -2266,7 +2461,10 @@ mod tests {
                 .unwrap();
         assert!(!legacy.desktop_notifications && !legacy.notification_sound);
         assert!(legacy.notify_on_completed && legacy.notify_on_approval && legacy.notify_on_failed);
-        assert!(!legacy.notify_only_in_background);
+        assert!(!legacy.in_app_notifications);
+        let muted: AppSettings =
+            serde_json::from_str(r#"{"notify_only_in_background":true}"#).unwrap();
+        assert!(muted.notify_only_in_background);
 
         let base = AppSettings::default();
         let ours = AppSettings {
@@ -2276,7 +2474,7 @@ mod tests {
         };
         let current = AppSettings {
             notify_on_failed: false,
-            notify_only_in_background: true,
+            in_app_notifications: true,
             ..base.clone()
         };
         let combined = merge_settings(&base, &ours, &current);
@@ -2287,8 +2485,8 @@ mod tests {
         let engine = Engine::open(data.path()).unwrap();
         let read = engine.settings().unwrap();
         assert!(!read.notify_on_completed && !read.notify_on_approval && !read.notify_on_failed);
-        assert!(read.notify_only_in_background);
-        assert!(read.desktop_notifications && read.notification_sound);
+        assert!(read.in_app_notifications);
+        assert!(!read.desktop_notifications && !read.notification_sound);
     }
 
     #[test]
@@ -2389,7 +2587,7 @@ mod tests {
         let settings = AppSettings {
             font_size: 15,
             mono_font_size: 13,
-            chat_width: 900,
+            message_width: ChatWidth::Wide,
             default_diff_layout: DiffLayout::Split,
             file_view: FileViewSettings {
                 explorer_width: 320,

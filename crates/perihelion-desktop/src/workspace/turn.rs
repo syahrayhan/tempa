@@ -160,7 +160,12 @@ impl Workspace {
             return false;
         };
         if open.running.is_some() {
-            self.queue.push_draft(open.thread.id.clone(), draft);
+            let thread = open.thread.id.clone();
+            let fresh = self.fresh_session_due(&thread);
+            let id = self.queue.push_draft(thread, draft);
+            if fresh {
+                self.queue.mark_fresh(id);
+            }
             self.clear_composer(window, cx);
             return true;
         }
@@ -195,7 +200,12 @@ impl Workspace {
             return;
         }
         let (images, _) = split_images(&item.draft.files, &workdir);
-        if !self.start_turn(TurnMessage::Queued(item.draft.clone()), images, window, cx) {
+        if !self.start_turn(
+            TurnMessage::Queued(item.draft.clone(), item.fresh),
+            images,
+            window,
+            cx,
+        ) {
             // Keep the words: the agent can't take them right now.
             self.queue.put_back(item);
         }
@@ -366,6 +376,17 @@ impl Workspace {
         } = target;
         let turn_choice = choice.with_model(model.clone().unwrap_or_else(|| choice.model.clone()));
         let key = live_key(&thread_id, &choice);
+        let fresh = match &message {
+            TurnMessage::Composer(_) => self.fresh_session_due(&thread_id),
+            TurnMessage::Queued(_, fresh) => *fresh,
+            TurnMessage::Task(dispatch) => {
+                dispatch.task.destination == perihelion_engine::TaskDestination::FreshSession
+            }
+            _ => false,
+        };
+        if fresh {
+            self.end_thread_agents(&thread_id);
+        }
         // OpenCode takes a stricter mode only by starting again, and Claude a changed GitHub
         // account.
         let chat_mode = self.engine.chat_runtime_mode(&thread_id);
@@ -389,6 +410,9 @@ impl Workspace {
             text = references::without_chat_reading(text);
         }
         let mut context = perihelion_engine::UserMessageContext::default();
+        if fresh {
+            context = context.with_fresh_session();
+        }
         if let Some(reply) = editable.as_ref().and_then(|draft| draft.reply.as_ref()) {
             if reply.thread != thread_id {
                 self.notice = Some("The reply belongs to a different chat.".into());
@@ -521,7 +545,7 @@ impl Workspace {
                         // The agent sees the thread's PERIHELION_PORT and friends, so
                         // the servers it starts use the worktree's own ports.
                         let connection = engine.connect_thread(&planned, &turn_choice, &agent_dir);
-                        if let Ok((agent, _)) = &connection {
+                        if !fresh && let Ok((agent, _)) = &connection {
                             native_alive = engine
                                 .restore_native_session(
                                     &planned,
@@ -537,6 +561,7 @@ impl Workspace {
                         None
                     };
                     if let Some(selected) = selected {
+                        context = context.with_captures(selected.captures.clone());
                         let (files, more) = selected.record(&agent_dir);
                         context = context.with_sent_attachments(files, more);
                     }
@@ -1451,7 +1476,7 @@ impl Workspace {
                 if let Some((kind, what)) = notification {
                     self.notify_thread(&thread_id, kind, what, cx);
                 }
-                self.mark_unseen(&thread_id);
+                self.mark_unseen(&thread_id, cx);
             }
             if let Some(ordinal) = finished_turn {
                 self.open_changes_after_turn(&thread_id, ordinal, cx);
@@ -1485,26 +1510,38 @@ impl Workspace {
 
     /// Posts an automatic system notification without changing in-app state.
     pub(super) fn notify_thread(
-        &self,
+        &mut self,
         thread_id: &ThreadId,
         kind: NoticeKind,
         what: &str,
         cx: &mut Context<Self>,
     ) {
-        if !crate::notifications::allows_automatic(cx, &self.settings, kind) {
-            return;
-        }
         let title = self
             .projects
             .iter()
             .flat_map(|entry| entry.threads.iter())
             .find(|thread| thread.id == *thread_id)
-            .map(|thread| thread.title.as_str())
-            .unwrap_or(UNTITLED);
+            .map(|thread| thread.title.clone())
+            .unwrap_or_else(|| UNTITLED.to_owned());
         let body = format!("{title} {what}");
         let foreground = crate::notifications::app_in_foreground(cx);
-        crate::dock_badge::add(thread_id, foreground, cx);
-        crate::notifications::post(cx, &self.engine, &self.settings, &body);
+        // T3 tells of the other chats inside the app while it has the focus.
+        if let Some(heading) = kind.heading()
+            && self.settings.in_app_notifications
+            && foreground
+            && !self.chats_on_screen().contains(thread_id)
+            && !self.popout_focused(thread_id, cx)
+        {
+            let detail = if kind == NoticeKind::Failed {
+                body.clone()
+            } else {
+                title
+            };
+            self.alert_thread(thread_id, kind, heading, detail, cx);
+        }
+        if crate::notifications::deliver(cx, &self.engine, &self.settings, kind, &body) {
+            crate::dock_badge::add(thread_id, foreground, cx);
+        }
     }
 
     /// Re-reads the open thread's record, items and sessions from the store.
@@ -2200,10 +2237,7 @@ impl Workspace {
             SlashCommand::New => self.new_chat(window, cx),
             SlashCommand::Delegate => self.toggle_delegate_bar(window, cx),
             SlashCommand::Compare => self.open_compare_bar(args, window, cx),
-            SlashCommand::Clear => {
-                self.attached_files.clear();
-                self.attachment_origins.clear();
-            }
+            SlashCommand::Clear => self.arm_fresh_session(cx),
             SlashCommand::Rename => {
                 if let Some(open) = &self.open {
                     let id = open.thread.id.clone();

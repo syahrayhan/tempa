@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::writer::Writer;
+use perihelion_engine::{ChatWidth, HtmlPreviewWidth};
 
 impl Workspace {
     pub(super) fn open_review(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -194,21 +195,6 @@ impl Workspace {
                 cx.notify();
             });
         self.pr_view = Some((view, subscription));
-    }
-
-    /// Quits at once, or on a second press within [`QUIT_CONFIRM`] when the
-    /// preference asks for a double press.
-    pub(super) fn quit_pressed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let confirmed = self
-            .last_quit_press
-            .is_some_and(|at| at.elapsed() <= QUIT_CONFIRM);
-        if self.settings.quit_shortcut == QuitShortcut::Direct || confirmed {
-            self.quit_when_safe(window, cx);
-            return;
-        }
-        self.last_quit_press = Some(std::time::Instant::now());
-        self.notice = Some(quit_notice().into());
-        cx.notify();
     }
 
     /// Where the terminal for the current screen runs.
@@ -644,7 +630,12 @@ impl Workspace {
         }
     }
 
-    fn show_settings(&mut self, providers: bool, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn show_settings(
+        &mut self,
+        providers: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let current_project = self.open.as_ref().map(|open| open.project.id.clone());
         self.behind_settings = self.page();
         self.panel = Panel::Settings;
@@ -694,13 +685,17 @@ impl Workspace {
                         this.settings.follow_system_appearance = settings.follow_system_appearance;
                         this.settings.font_size = settings.font_size;
                         this.settings.mono_font_size = settings.mono_font_size;
-                        this.settings.chat_width = settings.chat_width;
+                        this.settings.message_width = settings.message_width;
+                        this.settings.html_preview_width = settings.html_preview_width;
+                        this.settings.shared_panel_width = settings.shared_panel_width;
+                        this.settings.show_usage_consumed = settings.show_usage_consumed;
                         this.settings.always_reduce_motion = settings.always_reduce_motion;
                         this.settings.default_diff_layout = settings.default_diff_layout;
                         this.transcript_scroll.remeasure();
                     }
                     SettingsEvent::KeybindingsChanged(keys) => {
-                        crate::keybindings::install(keys, cx);
+                        let send = this.settings.send_shortcut;
+                        crate::keybindings::install_for(keys, send, cx);
                         this.settings.keybindings.clone_from(keys);
                     }
                     SettingsEvent::ProvidersChanged => this.reload_agents(),
@@ -740,19 +735,23 @@ impl Workspace {
         }
         let recover_changed =
             self.settings.recover_composer_drafts != settings.recover_composer_drafts;
-        if self.settings.keybindings != settings.keybindings {
-            crate::keybindings::install(&settings.keybindings, cx);
+        if self.settings.keybindings != settings.keybindings
+            || self.settings.send_shortcut != settings.send_shortcut
+        {
+            crate::keybindings::install_for(&settings.keybindings, settings.send_shortcut, cx);
         }
         let plan_changed = self.settings.interaction_mode != settings.interaction_mode;
         let enter_sends = settings.send_shortcut == SendShortcut::Enter;
         self.composer
             .update(cx, |state, cx| state.set_submit_on_enter(enter_sends, cx));
         self.transcript_scroll.remeasure();
+        perihelion_engine::set_time_format(settings.time_format);
         let fetched_every = perihelion_engine::Background::of(&self.settings).git_fetch_secs;
         // The caller's copy may predate an answer given on the Usage page.
         let usage = std::mem::take(&mut self.settings.usage);
         self.settings = settings;
         self.settings.usage = usage;
+        crate::snapshot::sync(&self.settings.snap_shot, cx);
         if let Some((review, _)) = &self.review {
             let shown = self.settings.show_git_actions;
             review.update(cx, |review, cx| review.set_git_actions(shown, cx));
@@ -783,7 +782,23 @@ impl Workspace {
 
     /// Widest the transcript and composer column may grow.
     pub(super) fn chat_max_width(&self) -> Pixels {
-        px(f32::from(self.settings.chat_width.max(MIN_CHAT_WIDTH)))
+        self.column_width(self.settings.message_width.rems())
+    }
+
+    /// Widest a page in a reply may grow: never less than the column it is in.
+    pub(super) fn visual_max_width(&self) -> Pixels {
+        let own = match self.settings.html_preview_width {
+            HtmlPreviewWidth::Chat => return self.chat_max_width(),
+            HtmlPreviewWidth::Wide => ChatWidth::Wide.rems(),
+            HtmlPreviewWidth::Full => None,
+        };
+        self.column_width(own).max(self.chat_max_width())
+    }
+
+    fn column_width(&self, rems: Option<f32>) -> Pixels {
+        // Far wider than any screen, for no limit.
+        let rem = f32::from(self.settings.font_size.clamp(11, 20));
+        px(rems.map_or(100_000., |rems| rems * rem))
     }
 
     /// Re-reads the agent list, keeping the current pick when it still exists.
@@ -1007,7 +1022,7 @@ impl Workspace {
             return;
         }
         let previous_focus = window.focused(cx).map(|handle| handle.downgrade());
-        let context = self.palette_context();
+        let context = self.palette_context(cx);
         let view =
             cx.new(|cx| CommandPaletteView::with_context(self.engine.clone(), context, window, cx));
         let subscription = cx.subscribe_in(&view, window, Self::palette_event);
@@ -1035,7 +1050,7 @@ impl Workspace {
         }
     }
 
-    fn palette_context(&self) -> PaletteContext {
+    fn palette_context(&self, cx: &App) -> PaletteContext {
         let thread = self.open.as_ref().map(|open| &open.thread);
         PaletteContext {
             project: self.open.as_ref().map(|open| open.project.id.clone()),
@@ -1069,6 +1084,8 @@ impl Workspace {
             browser: self.browser.is_some(),
             popout: self.settings.thread_popout_windows,
             settings: self.panel == Panel::Settings,
+            written: self.open.is_some() && !self.composer.read(cx).value().trim().is_empty(),
+            grouped: self.settings.project_folders,
             folder: self
                 .open
                 .as_ref()
@@ -1085,7 +1102,7 @@ impl Workspace {
     ) {
         if let PaletteEvent::PinProject(project, pinned) = event {
             self.set_project_pinned(project, *pinned, cx);
-            let context = self.palette_context();
+            let context = self.palette_context(cx);
             view.update(cx, |palette, cx| palette.pinned(context, cx));
             return;
         }
@@ -1099,6 +1116,8 @@ impl Workspace {
                 | PaletteEvent::SetTheme(_)
                 | PaletteEvent::ToggleSidebar
                 | PaletteEvent::CopyChatLink
+                | PaletteEvent::CopyPromptLink(_)
+                | PaletteEvent::ToggleThreadGrouping
                 | PaletteEvent::FocusArea(_)
         ) {
             self.close_palette(window, cx);
@@ -1126,6 +1145,7 @@ impl Workspace {
             PaletteEvent::NewChat => self.new_chat(window, cx),
             PaletteEvent::NewChatIn(project) => self.new_thread(project, window, cx),
             PaletteEvent::NewScratchChat => self.new_scratch_chat(window, cx),
+            PaletteEvent::TriageIssue => self.triage_issue(window, cx),
             PaletteEvent::OpenWorkflows => self.open_runs(window, cx),
             PaletteEvent::MoveTo(thread, target) => {
                 self.open_move_thread(thread, Some(target.clone()), window, cx)
@@ -1164,6 +1184,11 @@ impl Workspace {
                 self.copy_reference(false, cx);
             }
             PaletteEvent::PopOut => self.pop_out_open(cx),
+            PaletteEvent::CopyPromptLink(with_context) => self.copy_prompt_link(*with_context, cx),
+            PaletteEvent::ToggleThreadGrouping => self.toggle_thread_grouping(cx),
+            PaletteEvent::ToggleThemeEditor => {
+                self.toggle_theme_editor(&ToggleThemeEditor, window, cx)
+            }
             PaletteEvent::ShowSubagents => self.open_surface(Surface::Subagents, window, cx),
             PaletteEvent::OpenFile { thread, .. } if *thread != open => {}
             PaletteEvent::OpenFile { path, line, .. } => {

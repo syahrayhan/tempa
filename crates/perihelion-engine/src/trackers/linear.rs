@@ -323,6 +323,7 @@ fn counted(subject: &Value, viewer: &str) -> Reactable {
     Reactable {
         id: text(subject, "id"),
         reactions,
+        editable: false,
     }
 }
 

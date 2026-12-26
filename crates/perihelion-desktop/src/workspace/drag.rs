@@ -127,7 +127,7 @@ impl Workspace {
     }
 
     /// The list `thread_id` is in, when chats can be dropped there.
-    fn list_of(&self, thread_id: &ThreadId) -> Option<SidebarList> {
+    pub(super) fn list_of(&self, thread_id: &ThreadId) -> Option<SidebarList> {
         let thread = self
             .projects
             .iter()

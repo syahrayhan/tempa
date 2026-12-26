@@ -2,19 +2,15 @@
 //! call from a background thread only.
 
 use std::path::{Path, PathBuf};
-use std::process::Command;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{SystemTime, UNIX_EPOCH};
 
-use super::{Platform, process};
+use super::{Platform, Tools};
 
-const TIMEOUT: Duration = Duration::from_secs(20);
-
-/// Captures the device screen to a new PNG in `dir`. `tool` is `xcrun` or
-/// `adb`, by platform.
+/// Captures the device screen to a new PNG in `dir`.
 pub(super) fn screenshot(
+    tools: &dyn Tools,
     platform: Platform,
     id: &str,
-    tool: Option<&Path>,
     dir: &Path,
 ) -> Result<PathBuf, String> {
     std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
@@ -22,25 +18,10 @@ pub(super) fn screenshot(
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_millis());
     let path = dir.join(format!("device-{}-{stamp}.png", sanitize(id)));
-    let empty = "Device returned an empty screenshot";
-    match platform {
-        Platform::Ios => {
-            let mut command = Command::new(tool.ok_or("xcrun was not found.")?);
-            command.args(["simctl", "io", id, "screenshot"]).arg(&path);
-            process::output(command, TIMEOUT)?;
-            if std::fs::metadata(&path).map_or(true, |m| m.len() == 0) {
-                return Err(empty.into());
-            }
-        }
-        Platform::Android => {
-            let mut command = Command::new(tool.ok_or("adb was not found.")?);
-            command.args(["-s", id, "exec-out", "screencap", "-p"]);
-            let bytes = process::output(command, TIMEOUT)?;
-            if bytes.is_empty() {
-                return Err(empty.into());
-            }
-            std::fs::write(&path, bytes).map_err(|e| format!("{}: {e}", path.display()))?;
-        }
+    tools.screenshot(platform, id, &path)?;
+    if std::fs::metadata(&path).map_or(true, |m| m.len() == 0) {
+        let _ = std::fs::remove_file(&path);
+        return Err("Device returned an empty screenshot".into());
     }
     Ok(path)
 }

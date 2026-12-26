@@ -29,6 +29,7 @@ pub mod preview_view;
 mod review_comment;
 pub mod review_view;
 pub mod settings_view;
+pub mod snapshot;
 pub mod terminal_view;
 pub mod theme;
 pub mod updates;
@@ -38,6 +39,22 @@ mod working_copy;
 pub mod workspace;
 mod writer;
 pub mod zoom;
+
+/// The sound of a notification. Elsewhere than macOS it comes with the system's
+/// notification, so "Sound only" is silent there.
+pub(crate) fn play_notification_sound() {
+    // Never fork a sound process from the test binary into the real session.
+    #[cfg(target_os = "macos")]
+    if !cfg!(test)
+        && let Ok(mut player) = std::process::Command::new("afplay")
+            .arg("/System/Library/Sounds/Glass.aiff")
+            .spawn()
+    {
+        std::thread::spawn(move || {
+            let _ = player.wait();
+        });
+    }
+}
 
 /// Posts from Perihelion itself on macOS so Notification Center can use the app
 /// bundle's `CFBundleIconFile` as the sender icon; never route through a helper.
@@ -57,12 +74,8 @@ pub(crate) fn notify_desktop(
             body: body.into(),
             actions: Vec::new(),
         });
-        // GPUI captures test notifications in memory. Never fork a sound
-        // process from the test binary into the real session.
-        if sound && !cfg!(test) {
-            let _ = std::process::Command::new("afplay")
-                .arg("/System/Library/Sounds/Glass.aiff")
-                .spawn();
+        if sound {
+            play_notification_sound();
         }
     }
     #[cfg(not(target_os = "macos"))]

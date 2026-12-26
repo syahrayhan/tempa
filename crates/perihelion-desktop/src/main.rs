@@ -302,6 +302,13 @@ fn main() {
         workspace::init_with_settings(&settings, cx);
         workspace::stop_devices_on_quit(engine.clone(), cx);
         perihelion_desktop::voice::install_system(cx);
+        perihelion_desktop::snapshot::install_system(
+            {
+                let (engine, data_dir) = (engine.clone(), data_dir.clone());
+                move |what, cx| deliver(what, &engine, &data_dir, cx)
+            },
+            cx,
+        );
         perihelion_desktop::voice::sweep_recordings(engine.clone(), cx);
         workspace::remove_visual_copies(cx);
         perihelion_desktop::updates::watch(&engine, cx);
