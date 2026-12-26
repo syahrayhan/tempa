@@ -308,7 +308,7 @@ impl SettingsView {
                                 row.child(badge(look, "on settle"))
                             })
                             .when(action.preview_url.is_some(), |row| {
-                                row.child(badge(look, "preview · desktop only"))
+                                row.child(badge(look, "preview"))
                             }),
                     )
                     .child(
@@ -426,7 +426,7 @@ impl SettingsView {
             let (save, remove) = (editor.clone(), editor.clone());
             form.title(if editing { "Edit Action" } else { "Add Action" })
                 .description(
-                    "Actions are project-scoped commands you can run from the top bar or \
+                    "Actions are project-scoped commands you can run from the thread details, the command palette or \
                      keybindings.",
                 )
                 .width(px(560.))
@@ -741,7 +741,7 @@ impl Render for ActionEditor {
                     .into_any_element(),
             ))
             .child(field("Keybinding", recorder.into_any_element()).child(hint(
-                "Shortcuts are environment-wide. Projects using the same action share \
+                "Shortcuts work in every project. Projects using the same action share \
                      its shortcut.",
             )))
             .child(field(
