@@ -203,7 +203,7 @@ Inspect prints counts, not message contents. Restore only creates a **new**, sep
 
 | Variable | Description |
 |---|---|
-| `PERIHELION_DATA_DIR` | Override the data directory. The default is `$HOME/Library/Application Support/Perihelion` on macOS and `$HOME/.local/share/perihelion` elsewhere. If `HOME` is unset, Perihelion uses the system temporary directory as the base. A folder with chats from when the app was called Tempa (`Tempa`, `tempa`) is used where it is. |
+| `PERIHELION_DATA_DIR` | Override the data directory. The default is `$HOME/Library/Application Support/Perihelion` on macOS and `$HOME/.local/share/perihelion` elsewhere. If `HOME` is unset, Perihelion uses the system temporary directory as the base. Secrets of a data directory in `/tmp` or `/var/folders` are kept in memory only. A folder with chats from when the app was called Tempa (`Tempa`, `tempa`) is used where it is. |
 | `PERIHELION_THEME` | Force `dark` or `light` color mode on startup |
 
 ### Project scripts (`perihelion.json`)

@@ -106,18 +106,19 @@ pub(crate) enum Secrets {
 }
 
 impl Secrets {
-    /// The Keychain, but not for a data folder in a temporary folder, which only
-    /// tests and trial runs have: their values would stay in the user's Keychain
-    /// after the folder is gone.
+    /// The Keychain, but not for a data folder in the system's temporary folder,
+    /// which only tests and trial runs have: their values would stay in the user's
+    /// Keychain after the folder is gone. The app and its helper processes then
+    /// share none. `TMPDIR` is not asked: it can name a folder above the real data.
     pub(crate) fn for_data(data_dir: &Path) -> Self {
         let real = |path: &Path| path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
         let data = real(data_dir);
-        let temporary = |temp: &Path| {
-            let temp = real(temp);
-            // Every path is in "/", and in "", which an empty TMPDIR gives.
-            temp.components().count() > 1 && data.starts_with(temp)
-        };
-        if temporary(&std::env::temp_dir()) || temporary(Path::new("/tmp")) {
+        // On macOS both are links into `/private`.
+        if ["/tmp", "/var/folders"]
+            .map(Path::new)
+            .iter()
+            .any(|temporary| data.starts_with(real(temporary)) || data_dir.starts_with(temporary))
+        {
             Self::Memory(Mutex::default())
         } else {
             Self::Keychain
@@ -537,10 +538,16 @@ pub(crate) mod tests {
 
     #[test]
     fn a_temporary_data_folder_keeps_its_secrets_out_of_the_keychain() {
-        let dir = tempfile::tempdir().unwrap();
-        assert!(matches!(Secrets::for_data(dir.path()), Secrets::Memory(_)));
-        let home = Path::new("/home/someone/perihelion");
-        assert!(matches!(Secrets::for_data(home), Secrets::Keychain));
+        let kept = |path: &str| matches!(Secrets::for_data(Path::new(path)), Secrets::Keychain);
+        assert!(!kept("/tmp/trial/Perihelion"));
+        assert!(!kept("/var/folders/xx/T/.tmp1/data"));
+        assert!(kept(
+            "/Users/someone/Library/Application Support/Perihelion"
+        ));
+        assert!(kept("/home/someone/.local/share/perihelion"));
+        assert!(kept("/tmp-not/Perihelion"));
+        #[cfg(target_os = "macos")]
+        assert!(!kept("/private/var/folders/xx/T/.tmp1/data"));
     }
 
     #[test]
