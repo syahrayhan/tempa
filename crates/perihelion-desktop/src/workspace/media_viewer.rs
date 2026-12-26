@@ -96,6 +96,8 @@ pub(super) struct MediaViewer {
     bounds: Rc<Cell<gpui_kit::Bounds<Pixels>>>,
     /// The drawing on the picture, while it is drawn on.
     edit: Option<edit::Edit>,
+    /// A copy of the picture is on its way into the draft.
+    attaching: bool,
     /// Where a drag that pans began, and whether it has moved.
     drag: Option<(gpui_kit::Point<Pixels>, bool)>,
     image_focus: FocusHandle,
@@ -178,6 +180,7 @@ pub(super) fn show(
             frame: None,
             bounds: Default::default(),
             edit: None,
+            attaching: false,
             drag: None,
             image_focus: cx.focus_handle().tab_stop(true),
             data: false,
@@ -504,6 +507,42 @@ impl MediaViewer {
         }
     }
 
+    /// Puts a copy of a sent or received picture into the chat's draft.
+    fn add_to_chat(&mut self, cx: &mut Context<Self>) {
+        let (Some(Ok(loaded)), Some(scope)) = (&self.loaded, &self.scope) else {
+            return;
+        };
+        let name = Some(std::path::Path::new(&*self.items[self.index].name))
+            .filter(|name| crate::attachment_preview::image_format(name).is_some())
+            .and_then(|name| name.file_name()?.to_str())
+            .map(str::to_owned)
+            .unwrap_or_else(|| format!("image.{}", extension(loaded.format)));
+        let (bytes, thread) = (loaded.bytes.clone(), scope.thread.clone());
+        let workdir = scope.workdir.clone();
+        self.attaching = true;
+        let written =
+            cx.background_spawn(async move { crate::snapshot::store_private(&name, &bytes) });
+        cx.spawn(async move |this, cx| {
+            let written = written.await;
+            let _ = this.update(cx, |this, cx| {
+                this.attaching = false;
+                match written {
+                    Ok(path) => {
+                        if let Some(workspace) = &this.workspace {
+                            let _ = workspace.update(cx, |ws, cx| {
+                                ws.attach_to_draft(&thread, &[path], &workdir, true, cx)
+                            });
+                        }
+                    }
+                    Err(error) => this.fail("Unable to add to chat", error.to_string(), cx),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
     /// Saves the picture where the user says.
     fn save(&mut self, cx: &mut Context<Self>) {
         let Some(Ok(loaded)) = &self.loaded else {
@@ -637,6 +676,19 @@ impl MediaViewer {
             bar = bar.child(
                 media_button("save-tool-image", IconName::Download, "Save image…", cx)
                     .on_click(cx.listener(|this, _, _, cx| this.save(cx))),
+            );
+        }
+        if item.draft.is_none() && self.scope.is_some() {
+            let able = !self.attaching && matches!(self.loaded, Some(Ok(_)));
+            bar = bar.child(
+                media_button(
+                    "media-add-to-chat",
+                    IconName::MessageSquarePlus,
+                    "Add to chat",
+                    cx,
+                )
+                .disabled(!able)
+                .on_click(cx.listener(|this, _, _, cx| this.add_to_chat(cx))),
             );
         }
         if item.draft.is_some() {

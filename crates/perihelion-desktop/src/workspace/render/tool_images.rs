@@ -235,5 +235,16 @@ mod tests {
         let view = view.unwrap();
         let notice = cx.update(|app| view.read(app).notice.clone().unwrap_or_default());
         assert!(notice.starts_with("Couldn't save the image: "), "{notice}");
+
+        // A copy goes into the chat's draft.
+        frame(cx, &|w, app| w.click("media-add-to-chat", app));
+        cx.run_until_parked();
+        let attached = cx.update(|app| view.read(app).attached_files.clone());
+        assert_eq!(attached.len(), 1);
+        let copy = PathBuf::from(&attached[0]);
+        assert!(copy.starts_with(crate::attachment_preview::pasted_root()));
+        assert!(copy.ends_with("image.png"));
+        assert_eq!(image::open(&copy).unwrap().into_rgb8().dimensions(), (4, 4));
+        std::fs::remove_dir_all(copy.parent().unwrap()).unwrap();
     }
 }
