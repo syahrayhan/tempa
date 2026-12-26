@@ -254,6 +254,20 @@ fn size_label(bytes: u64) -> String {
 }
 
 impl DraftAttachmentPreviews {
+    /// Asks about a drawing that is not saved, if there is one.
+    pub(super) fn ask_about_drawing(&self, cx: &mut App) -> bool {
+        let Some((_, viewer)) = &self.media else {
+            return false;
+        };
+        viewer.update(cx, |viewer, cx| {
+            let ask = !viewer.closed && viewer.unsaved(cx);
+            if ask {
+                viewer.ask_to_discard(cx);
+            }
+            ask
+        })
+    }
+
     pub(super) fn has_viewer(&self) -> bool {
         self.viewer.is_some() || self.media.is_some()
     }
@@ -270,7 +284,8 @@ impl Workspace {
             return;
         };
         let shown = viewer.read(cx);
-        if !shown.closed && self.media_is_current(shown) {
+        // A drawing is never taken away by what happens behind it.
+        if !shown.closed && (shown.unsaved(cx) || self.media_is_current(shown)) {
             return;
         }
         let (id, was_open) = (*id, !shown.closed);

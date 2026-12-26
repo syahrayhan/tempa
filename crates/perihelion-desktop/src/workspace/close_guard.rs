@@ -65,6 +65,9 @@ impl Workspace {
 
     /// Whether the window can close now. Otherwise the user is asked.
     pub(super) fn may_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.attachment_previews.ask_about_drawing(cx) {
+            return false;
+        }
         let running = !self.git_busy.read(cx).is_empty();
         let typed = self
             .reviews
@@ -125,6 +128,9 @@ impl Workspace {
 
     /// Quits, after asking when a message is still on its way or a typed setting would be lost.
     pub(super) fn quit_when_safe(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.attachment_previews.ask_about_drawing(cx) {
+            return;
+        }
         let unsaved = self.commit_settings(window, cx).map(str::to_owned);
         let why: Vec<_> = self
             .unsent_warning("quit")

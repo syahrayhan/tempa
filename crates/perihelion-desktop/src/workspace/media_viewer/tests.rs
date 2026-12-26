@@ -234,3 +234,112 @@ fn a_picture_zooms_by_press_keys_and_wheel_and_arrows_pan_it(cx: &mut TestAppCon
     });
     frame(cx, &fixture, |w, app| assert!(!w.has_active_dialog(app)));
 }
+
+fn files(cx: &mut TestAppContext, fixture: &Fixture) -> Vec<String> {
+    fixture
+        .workspace
+        .read_with(cx, |ws, _| ws.attached_files.clone())
+}
+
+fn stroke(window: &mut Window, app: &mut App) {
+    let middle = window.find("attachment-preview-image").bounds().center();
+    window.drag(
+        middle - gpui_kit::point(px(80.), px(20.)),
+        middle + gpui_kit::point(px(80.), px(20.)),
+        app,
+    );
+}
+
+#[gpui_kit::test]
+fn a_drawing_replaces_the_draft_picture_and_keeps_the_file(cx: &mut TestAppContext) {
+    let fixture = open(cx);
+    let red = fixture.checkout.join("red.png");
+    let original = std::fs::read(&red).unwrap();
+    frame(cx, &fixture, |w, app| w.click("preview-attachment-0", app));
+    frame(cx, &fixture, |w, app| w.click("media-draw", app));
+    frame(cx, &fixture, |w, app| {
+        assert!(w.try_find("close-attachment-preview").is_none());
+        stroke(w, app);
+    });
+    // Neither the arrows nor the empty area leave a drawing.
+    frame(cx, &fixture, |w, app| {
+        w.press("right", app);
+        let outside = gpui_kit::point(px(200.), px(40.));
+        w.drag(outside, outside, app);
+    });
+    frame(cx, &fixture, |w, app| {
+        assert!(w.has_active_dialog(app));
+        w.press("escape", app);
+    });
+    frame(cx, &fixture, |w, app| {
+        assert!(w.find("media-draw-question").visible());
+        w.click("media-draw-keep", app);
+    });
+    // Closing the window asks about it too.
+    frame(cx, &fixture, |w, app| {
+        let allowed = fixture.workspace.update(app, |ws, cx| ws.may_close(w, cx));
+        assert!(!allowed);
+    });
+    frame(cx, &fixture, |w, app| {
+        w.click("media-draw-keep", app);
+    });
+    // A label, then the arrow tool and Undo takes the arrow away again.
+    frame(cx, &fixture, |w, app| w.press("t", app));
+    frame(cx, &fixture, |w, app| {
+        let at = w.find("attachment-preview-image").bounds().origin;
+        let at = at + gpui_kit::point(px(30.), px(30.));
+        w.drag(at, at, app);
+    });
+    frame(cx, &fixture, |w, app| {
+        assert!(w.find("media-text-label").visible());
+        w.input("Look", app);
+    });
+    frame(cx, &fixture, |w, app| w.press("enter", app));
+    frame(cx, &fixture, |w, app| {
+        assert!(w.try_find("media-text-label").is_none());
+        w.press("a", app);
+    });
+    frame(cx, &fixture, stroke);
+    frame(cx, &fixture, |w, app| w.click("media-draw-undo", app));
+    frame(cx, &fixture, |w, app| w.click("media-draw-done", app));
+    frame(cx, &fixture, |w, app| {
+        assert!(w.has_active_dialog(app));
+        assert!(w.find("close-attachment-preview").visible());
+        assert_eq!(label(w), "red.png (1/2)");
+    });
+    let after = files(cx, &fixture);
+    assert_eq!(after.len(), 3);
+    assert_ne!(after[0], "red.png");
+    assert_eq!(std::fs::read(&red).unwrap(), original);
+    let drawn = fixture.checkout.join(&after[0]);
+    assert!(drawn.starts_with(crate::attachment_preview::pasted_root()));
+    let drawn_picture = image::open(&drawn).unwrap().into_rgb8();
+    assert_eq!(drawn_picture.dimensions(), (600, 300));
+    assert_ne!(
+        drawn_picture,
+        image::load_from_memory(&original).unwrap().into_rgb8()
+    );
+    std::fs::remove_dir_all(drawn.parent().unwrap()).unwrap();
+}
+
+#[gpui_kit::test]
+fn a_drawing_is_dropped_only_after_asking(cx: &mut TestAppContext) {
+    let fixture = open(cx);
+    frame(cx, &fixture, |w, app| w.click("preview-attachment-0", app));
+    frame(cx, &fixture, |w, app| w.click("media-draw", app));
+    frame(cx, &fixture, stroke);
+    frame(cx, &fixture, |w, app| w.click("media-draw-cancel", app));
+    frame(cx, &fixture, |w, app| w.click("media-draw-discard", app));
+    frame(cx, &fixture, |w, app| {
+        assert!(w.try_find("media-draw-cancel").is_none());
+        w.click("media-draw", app);
+    });
+    // With nothing drawn, Escape only leaves the drawing.
+    frame(cx, &fixture, |w, app| w.press("escape", app));
+    frame(cx, &fixture, |w, app| {
+        assert!(w.find("media-draw").visible());
+        w.press("escape", app);
+    });
+    frame(cx, &fixture, |w, app| assert!(!w.has_active_dialog(app)));
+    assert_eq!(files(cx, &fixture)[0], "red.png");
+}

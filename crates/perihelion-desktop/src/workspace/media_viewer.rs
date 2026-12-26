@@ -2,6 +2,8 @@
 //! `ExpandedImageDialog.tsx`, MIT). The kit's dialog underneath keeps the focus,
 //! Escape and the modal layer; the viewer draws itself over the whole window.
 
+mod draw;
+mod edit;
 mod items;
 mod zoom;
 
@@ -21,7 +23,7 @@ use gpui_kit::{
 
 use super::snapshot_card::{Shown, data_view, details};
 use super::*;
-use crate::attachment_preview::{Picture, PreviewResult, picture_of};
+use crate::attachment_preview::{Picture, PreviewResult, picture_bytes, picture_of};
 use crate::menus::{self, Entry};
 use zoom::{Camera, Frame};
 
@@ -90,8 +92,10 @@ pub(super) struct MediaViewer {
     fitted_for: (f32, f32),
     /// The fitted picture, as the last frame drew it.
     frame: Option<Frame>,
-    /// The middle of the picture on screen.
-    middle: Rc<Cell<gpui_kit::Point<Pixels>>>,
+    /// Where the picture is on screen.
+    bounds: Rc<Cell<gpui_kit::Bounds<Pixels>>>,
+    /// The drawing on the picture, while it is drawn on.
+    edit: Option<edit::Edit>,
     /// Where a drag that pans began, and whether it has moved.
     drag: Option<(gpui_kit::Point<Pixels>, bool)>,
     image_focus: FocusHandle,
@@ -172,7 +176,8 @@ pub(super) fn show(
             camera: Camera::default(),
             fitted_for: (0., 0.),
             frame: None,
-            middle: Default::default(),
+            bounds: Default::default(),
+            edit: None,
             drag: None,
             image_focus: cx.focus_handle().tab_stop(true),
             data: false,
@@ -219,6 +224,7 @@ impl MediaViewer {
         self.camera = Camera::default();
         self.frame = None;
         self.drag = None;
+        self.edit = None;
         let Some(Content::Picture(read)) = self.items.get(self.index).map(|item| &item.content)
         else {
             self.load = Task::ready(());
@@ -235,7 +241,11 @@ impl MediaViewer {
     }
 
     /// Escape: true closes the viewer.
-    fn escape(&mut self, _: &mut Window, _: &mut Context<Self>) -> bool {
+    fn escape(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.edit.is_some() {
+            self.step_back(window, cx);
+            return false;
+        }
         true
     }
 
@@ -257,6 +267,9 @@ impl MediaViewer {
     }
 
     fn key(&mut self, event: &gpui_kit::KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if self.edit.is_some() {
+            return self.draw_key(event, window, cx);
+        }
         let keys = &event.keystroke.modifiers;
         if keys.control || keys.platform || keys.alt {
             return;
@@ -290,8 +303,12 @@ impl MediaViewer {
 
     /// Zooms around `at`, or around the middle.
     fn zoom_to(&mut self, next: f32, at: Option<gpui_kit::Point<Pixels>>, cx: &mut Context<Self>) {
+        // A mark is put where the whole picture is seen.
+        if self.edit.is_some() {
+            return;
+        }
         let from = at.map_or((0., 0.), |at| {
-            let from = at - self.middle.get();
+            let from = at - self.bounds.get().center();
             (f32::from(from.x), f32::from(from.y))
         });
         if let Some(frame) = self.frame
@@ -313,13 +330,17 @@ impl MediaViewer {
         natural: (f32, f32),
         frame: Arc<gpui_kit::RenderImage>,
         room: (f32, f32),
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> (AnyElement, f32) {
         let fitted = Frame::new(natural, room);
         self.frame = Some(fitted);
         let camera = self.camera;
         let (content, view) = (fitted.content(camera.zoom), fitted.view(camera.zoom));
-        let middle = self.middle.clone();
+        let bounds = self.bounds.clone();
+        let marks = self.drawing_layer(window, cx);
+        let tool = self.edit.as_ref().map(|edit| edit.tool);
+        let width = natural.0;
         let name = &self.items[self.index].name;
         let owner = cx.weak_entity();
         let element = div()
@@ -340,6 +361,9 @@ impl MediaViewer {
                  drag to pan. Use Enter to toggle zoom, plus or minus to zoom, and 0 to fit.",
             )
             .map(|this| match (camera.zoom > 1., self.drag) {
+                _ if tool == Some(edit::Tool::Text) => this.cursor_text(),
+                _ if tool == Some(edit::Tool::Erase) => this.cursor_pointer(),
+                _ if tool.is_some() => this.cursor_crosshair(),
                 (true, Some(_)) => this.cursor_grabbing(),
                 (true, None) => this.cursor_grab(),
                 (false, _) => this.cursor_pointer(),
@@ -362,6 +386,11 @@ impl MediaViewer {
             .on_mouse_down(
                 gpui_kit::MouseButton::Left,
                 cx.listener(|this, event: &gpui_kit::MouseDownEvent, window, cx| {
+                    if this.edit.is_some() {
+                        // The keys stay with the viewer, or go to a label's field.
+                        window.prevent_default();
+                        return this.press_mark(event.position, window, cx);
+                    }
                     window.focus(&this.image_focus, cx);
                     this.drag = Some((event.position, false));
                     cx.notify();
@@ -376,8 +405,11 @@ impl MediaViewer {
             )
             .child(
                 gpui_kit::canvas(
-                    move |bounds, _, _| middle.set(bounds.center()),
-                    move |_, _, window, _| {
+                    move |area, _, _| bounds.set(area),
+                    move |area, _, window, cx| {
+                        if let Some(marks) = &marks {
+                            Self::paint_drawing(marks, area, width, window, cx);
+                        }
                         let (moving, done) = (owner.clone(), owner.clone());
                         window.on_mouse_event(
                             move |event: &gpui_kit::MouseMoveEvent, phase, _, cx| {
@@ -410,7 +442,9 @@ impl MediaViewer {
         // T3 Code's polite "150% zoom", for a screen reader.
         let note = SharedString::from(format!("{:.0}% zoom", camera.zoom * 100.));
         let element = div()
+            .relative()
             .child(element)
+            .children(self.label_field(view))
             .child(
                 div()
                     .id("media-zoom")
@@ -424,6 +458,12 @@ impl MediaViewer {
     }
 
     fn dragged(&mut self, event: &gpui_kit::MouseMoveEvent, cx: &mut Context<Self>) {
+        if self.edit.is_some() {
+            if event.pressed_button == Some(gpui_kit::MouseButton::Left) {
+                return self.drag_mark(event.position, cx);
+            }
+            return self.lift_mark(cx);
+        }
         let Some((from, moved)) = self.drag else {
             return;
         };
@@ -444,6 +484,9 @@ impl MediaViewer {
     }
 
     fn released(&mut self, event: &gpui_kit::MouseUpEvent, cx: &mut Context<Self>) {
+        if self.edit.is_some() {
+            return self.lift_mark(cx);
+        }
         if let Some((_, moved)) = self.drag.take() {
             if !moved && event.click_count < 2 {
                 self.toggle_zoom(Some(event.position), cx);
@@ -596,6 +639,14 @@ impl MediaViewer {
                     .on_click(cx.listener(|this, _, _, cx| this.save(cx))),
             );
         }
+        if item.draft.is_some() {
+            let able = self.can_draw();
+            bar = bar.child(
+                media_button("media-draw", IconName::Pencil, "Draw on image", cx)
+                    .disabled(!able)
+                    .on_click(cx.listener(|this, _, window, cx| this.start_drawing(window, cx))),
+            );
+        }
         bar.child(
             media_button(
                 "close-attachment-preview",
@@ -661,7 +712,7 @@ impl MediaViewer {
             Some(Ok(loaded)) => {
                 let natural = (loaded.picture.width as f32, loaded.picture.height as f32);
                 let frame = loaded.picture.frame.clone();
-                self.zoomable(natural, frame, max, cx)
+                self.zoomable(natural, frame, max, window, cx)
             }
         }
     }
@@ -692,8 +743,17 @@ impl Render for MediaViewer {
             self.fitted_for = (w, h);
             self.camera = Camera::default();
         }
-        let header = self.header(cx);
+        let editing = self.edit.is_some();
+        let header = if editing {
+            self.toolbar(cx)
+        } else {
+            self.header(cx)
+        };
         let (body, width) = self.body(max, window, cx);
+        // The drawing tools need more room than a small picture gives.
+        let least: f32 = if editing { 520. } else { 224. };
+        let failure = self.drawing_failure();
+        let dirty = self.unsaved(cx);
         let column = v_flex()
             .id("media-column")
             .occlude()
@@ -701,15 +761,16 @@ impl Render for MediaViewer {
             .gap_2()
             .child(
                 div()
-                    .w(px(width.max(224.).min(max.0.max(224.))))
+                    .w(px(width.max(least).min(max.0.max(224.))))
                     .child(header),
             )
-            .child(body);
+            .child(body)
+            .children(failure);
         let nav =
             |id: &'static str, icon, label: &'static str, step: isize, cx: &mut Context<Self>| {
                 div()
                     .occlude()
-                    .child(media_button(id, icon, label, cx).on_click(
+                    .child(media_button(id, icon, label, cx).disabled(dirty).on_click(
                         cx.listener(move |this, _, window, cx| this.navigate(step, window, cx)),
                     ))
             };
@@ -734,7 +795,7 @@ impl Render for MediaViewer {
             .on_mouse_up(
                 gpui_kit::MouseButton::Left,
                 cx.listener(|this, _, window, cx| {
-                    if std::mem::take(&mut this.empty_press) {
+                    if std::mem::take(&mut this.empty_press) && this.edit.is_none() {
                         this.close(window, cx);
                     }
                 }),

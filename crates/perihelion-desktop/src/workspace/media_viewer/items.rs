@@ -11,8 +11,8 @@ use std::path::Path;
 
 /// Where a viewer's pictures are: it closes once they are no longer there.
 pub(in crate::workspace) struct MediaScope {
-    thread: ThreadId,
-    workdir: PathBuf,
+    pub(super) thread: ThreadId,
+    pub(super) workdir: PathBuf,
     /// The message or tool call of the pictures; `None` for the draft's.
     item: Option<(ItemId, i64)>,
 }
