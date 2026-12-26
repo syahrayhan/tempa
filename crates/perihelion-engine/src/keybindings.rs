@@ -330,6 +330,11 @@ pub fn parse_keybindings(text: Result<Option<String>, String>) -> KeybindingsFil
     }
     let over = file.rules.len().saturating_sub(MAX_KEY_RULES);
     file.rules.drain(..over);
+    if over > 0 {
+        file.problems.push(format!(
+            "{KEYBINDINGS_FILE} has over {MAX_KEY_RULES} rules, so the first {over} are left out."
+        ));
+    }
     file
 }
 
@@ -447,5 +452,19 @@ mod tests {
         // No file is no rules and no problem.
         let none = parse_keybindings(keybindings_text(&dir.path().join("none.json")));
         assert_eq!(none, KeybindingsFile::default());
+    }
+
+    #[test]
+    fn rules_over_the_limit_are_named() {
+        let rule = r#"{"key":"mod+g","command":"a.b"}"#;
+        let list = |count| format!("[{}]", vec![rule; count].join(","));
+        let read = parse_keybindings(Ok(Some(list(MAX_KEY_RULES))));
+        assert_eq!((read.rules.len(), read.problems.len()), (MAX_KEY_RULES, 0));
+        let read = parse_keybindings(Ok(Some(list(MAX_KEY_RULES + 2))));
+        assert_eq!(read.rules.len(), MAX_KEY_RULES);
+        assert_eq!(
+            read.problems,
+            ["keybindings.json has over 256 rules, so the first 2 are left out."]
+        );
     }
 }
