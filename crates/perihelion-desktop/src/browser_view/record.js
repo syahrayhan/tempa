@@ -77,7 +77,8 @@ const clearBadge = () => {
   badge = null;
 };
 // What can hold a closed shadow root: its focused field cannot be seen, so while one of these
-// has the focus no key is drawn. Custom elements are told by their name.
+// has the focus no key is drawn. Custom elements are told by their name. BODY can hold one too,
+// but it also has the focus when nothing has, and then shortcuts are to be drawn.
 const HOSTS = /^(ARTICLE|ASIDE|BLOCKQUOTE|DIV|FOOTER|H[1-6]|HEADER|MAIN|NAV|P|SECTION|SPAN)$/;
 // A frame may hold a field whose kind cannot be seen.
 const sensitive = (event) => {

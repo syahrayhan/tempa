@@ -64,6 +64,10 @@ impl Workspace {
     }
 
     fn remove_store(&mut self, id: String, cx: &mut Context<Self>) {
+        // A built-in profile has no store of its own: this would empty the shared one.
+        if perihelion_engine::profile_store_id(&id).is_none() {
+            return;
+        }
         cx.spawn(async move |this, cx| {
             let mut failure = None;
             for wait in WAITS {
