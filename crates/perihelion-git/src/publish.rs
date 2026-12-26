@@ -691,6 +691,14 @@ fn create_on_gitlab(name: &str, private: bool, server: &str) -> Result<NewReposi
 mod tests {
     use super::*;
 
+    /// `text` with its names in order: how `serde_json` writes them depends on
+    /// what else is built with this crate.
+    fn json(text: &str) -> String {
+        let names: std::collections::BTreeMap<String, serde_json::Value> =
+            serde_json::from_str(text).unwrap();
+        serde_json::to_string(&names).unwrap()
+    }
+
     #[test]
     fn repository_names() {
         let takes = |host: PublishHost, name: &str| host.check(name).is_ok();
@@ -888,10 +896,10 @@ esac"#;
         let got = got.lock().unwrap();
         assert_eq!(got.len(), 2, "{got:?}");
         assert!(got.iter().all(|call| call.auth == "Bearer sekret"));
-        assert_eq!(got[0].body, r#"{"is_private":true,"scm":"git"}"#);
+        assert_eq!(json(&got[0].body), r#"{"is_private":true,"scm":"git"}"#);
         assert_eq!(got[1].line, "POST /rest/api/latest/projects/PRJ/repos");
         assert_eq!(
-            got[1].body,
+            json(&got[1].body),
             r#"{"name":"harbor","public":true,"scmId":"git"}"#
         );
     }
@@ -963,7 +971,7 @@ esac"#;
         assert_eq!(got[1].line, "POST /api/v1/orgs/team/repos");
         assert_eq!(got[1].auth, "token sekret");
         assert_eq!(
-            got[1].body,
+            json(&got[1].body),
             r#"{"auto_init":false,"name":"harbor","private":true}"#
         );
     }
