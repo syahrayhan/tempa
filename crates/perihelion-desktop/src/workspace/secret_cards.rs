@@ -186,6 +186,41 @@ impl Workspace {
         .detach();
     }
 
+    /// Puts a pasted key into the newest empty hidden field of `chat`'s cards.
+    pub(super) fn fill_secret_card(
+        &mut self,
+        chat: &ThreadId,
+        value: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let empty = self
+            .secret_cards
+            .cards
+            .iter()
+            .rev()
+            .filter(|card| card.chat == *chat && !card.saving)
+            .find_map(|card| {
+                let fields = card.ask.fields.iter().zip(&card.inputs);
+                fields
+                    .filter(|(field, input)| field.secret && input.read(cx).value().is_empty())
+                    .map(|(_, input)| input.clone())
+                    .next()
+            });
+        let Some(input) = empty else {
+            return false;
+        };
+        let value = value.to_owned();
+        // The composer is still handling the paste.
+        window.defer(cx, move |window, cx| {
+            input.update(cx, |input, cx| {
+                input.set_value(value, window, cx);
+                input.focus(window, cx);
+            });
+        });
+        true
+    }
+
     /// The cards of the open chat.
     pub(super) fn render_secret_cards(
         &self,
