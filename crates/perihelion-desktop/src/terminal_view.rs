@@ -20,6 +20,8 @@ use perihelion_terminal::{
     TerminalEvent, ansi_palette, encode_key,
 };
 
+mod find;
+
 use crate::links::LinkOpener;
 use crate::theme::{Palette, palette};
 
@@ -67,6 +69,7 @@ fn install_bindings(cx: &mut App) {
         return;
     }
     cx.set_global(BindingsInstalled);
+    cx.bind_keys(find::bindings());
     cx.bind_keys([
         KeyBinding::new("tab", SendTab, Some(KEY_CONTEXT)),
         KeyBinding::new("shift-tab", SendBackTab, Some(KEY_CONTEXT)),
@@ -183,6 +186,7 @@ pub struct TerminalView {
     last_auto_opened_url: Option<String>,
     /// Debounce task waiting for a streamed URL to finish printing.
     _url_open_task: Task<()>,
+    find: Option<find::Find>,
     focus_handle: FocusHandle,
     /// Dropping the task stops listening, which ends it with the view or on
     /// restart.
@@ -304,6 +308,7 @@ impl TerminalView {
             link_opener: None,
             last_auto_opened_url: None,
             _url_open_task: Task::ready(()),
+            find: None,
             focus_handle: cx.focus_handle(),
             _events: Task::ready(()),
         }
@@ -467,6 +472,7 @@ impl TerminalView {
     /// Spawns the session and the task that listens to its events.
     fn start(&mut self, cx: &mut Context<Self>) {
         self.clear_selection();
+        self.find = None;
         // Dropping the previous session kills its child and ends its task.
         self.terminal = None;
         self.typed = false;
@@ -1344,6 +1350,47 @@ fn split_chars(text: &str, chars: usize) -> (&str, &str) {
     text.split_at(at)
 }
 
+/// `runs` with the colour and background of each of `marks`, byte ranges in
+/// order, painted over it.
+fn mark_runs(
+    runs: Vec<TextRun>,
+    marks: &[(std::ops::Range<usize>, Option<Hsla>, Hsla)],
+) -> Vec<TextRun> {
+    let mut marked = Vec::with_capacity(runs.len() + marks.len() * 2);
+    let mut start = 0;
+    for run in runs {
+        let end = start + run.len;
+        let mut at = start;
+        for (range, color, background) in marks {
+            let (from, to) = (range.start.max(at), range.end.min(end));
+            if from >= to {
+                continue;
+            }
+            if from > at {
+                marked.push(TextRun {
+                    len: from - at,
+                    ..run.clone()
+                });
+            }
+            marked.push(TextRun {
+                len: to - from,
+                color: color.unwrap_or(run.color),
+                background_color: Some(*background),
+                ..run.clone()
+            });
+            at = to;
+        }
+        if end > at {
+            marked.push(TextRun {
+                len: end - at,
+                ..run
+            });
+        }
+        start = end;
+    }
+    marked
+}
+
 /// Builds the text and runs of one row, drawing the block cursor at column
 /// `cursor` and highlighting `selected_cols` (inclusive start, exclusive end).
 /// Columns are counted in characters.
@@ -1447,7 +1494,7 @@ impl Render for TerminalView {
                     .h(metrics.height)
                     .flex_none()
                     .overflow_hidden();
-                let (text, runs) = row_text(
+                let (text, mut runs) = row_text(
                     row,
                     cursor_col,
                     selected_cols,
@@ -1455,6 +1502,10 @@ impl Render for TerminalView {
                     &colors,
                     &metrics,
                 );
+                let found = self.found_in(index, &text, &palette);
+                if !found.is_empty() {
+                    runs = mark_runs(runs, &found);
+                }
                 if text.is_empty() {
                     line
                 } else {
@@ -1518,74 +1569,83 @@ impl Render for TerminalView {
                 .child(message)
         });
 
+        let terminal =
+            div()
+                .id(("perihelion-terminal", cx.entity_id()))
+                .key_context(KEY_CONTEXT)
+                .track_focus(&self.focus_handle)
+                .on_key_down(cx.listener(Self::on_key_down))
+                .on_scroll(cx.listener(Self::on_scroll))
+                .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
+                .on_mouse_move(cx.listener(Self::on_mouse_move))
+                .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
+                .cursor(CursorStyle::IBeam)
+                .on_action(cx.listener(|this, _: &SendTab, _, cx| {
+                    this.send_key("tab", KeyModifiers::default(), cx);
+                }))
+                .on_action(cx.listener(|this, _: &SendBackTab, _, cx| {
+                    let modifiers = KeyModifiers {
+                        shift: true,
+                        ..KeyModifiers::default()
+                    };
+                    this.send_key("tab", modifiers, cx);
+                }))
+                .on_action(cx.listener(|this, _: &SendInterrupt, _, cx| {
+                    let modifiers = KeyModifiers {
+                        ctrl: true,
+                        ..KeyModifiers::default()
+                    };
+                    this.send_key("c", modifiers, cx);
+                }))
+                .on_action(cx.listener(Self::copy_screen))
+                .on_action(cx.listener(|this, _: &edit::SelectAll, _, cx| this.select_all(cx)))
+                .on_action(cx.listener(|this, _: &ScrollPageUp, _, cx| {
+                    this.scroll_history(this.page(), cx);
+                }))
+                .on_action(cx.listener(|this, _: &ScrollPageDown, _, cx| {
+                    this.scroll_history(-this.page(), cx);
+                }))
+                .on_action(cx.listener(|this, _: &ScrollToStart, _, cx| {
+                    this.scroll_history(isize::MAX, cx);
+                }))
+                .on_action(cx.listener(|this, _: &ScrollToLatest, _, cx| {
+                    this.scroll_history(isize::MIN, cx);
+                }))
+                .on_action(cx.listener(Self::paste))
+                .on_action(cx.listener(|this, _: &find::FindInTerminal, window, cx| {
+                    this.open_find(window, cx)
+                }))
+                .on_action(
+                    cx.listener(|this, _: &crate::workspace::PasteInline, window, cx| {
+                        this.paste(&PasteClipboard, window, cx)
+                    }),
+                )
+                .size_full()
+                .p(px(GRID_INSET))
+                .overflow_hidden()
+                .bg(palette.terminal)
+                .font(metrics.font.clone())
+                .text_size(metrics.font_size)
+                .line_height(metrics.height)
+                .text_color(colors.foreground)
+                .child(
+                    div()
+                        .relative()
+                        .size_full()
+                        .overflow_hidden()
+                        .flex()
+                        .flex_col()
+                        .whitespace_nowrap()
+                        .child(measure)
+                        .children(rows)
+                        .children(outline)
+                        .children(notice),
+                );
         div()
-            .id(("perihelion-terminal", cx.entity_id()))
-            .key_context(KEY_CONTEXT)
-            .track_focus(&self.focus_handle)
-            .on_key_down(cx.listener(Self::on_key_down))
-            .on_scroll(cx.listener(Self::on_scroll))
-            .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
-            .on_mouse_move(cx.listener(Self::on_mouse_move))
-            .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
-            .cursor(CursorStyle::IBeam)
-            .on_action(cx.listener(|this, _: &SendTab, _, cx| {
-                this.send_key("tab", KeyModifiers::default(), cx);
-            }))
-            .on_action(cx.listener(|this, _: &SendBackTab, _, cx| {
-                let modifiers = KeyModifiers {
-                    shift: true,
-                    ..KeyModifiers::default()
-                };
-                this.send_key("tab", modifiers, cx);
-            }))
-            .on_action(cx.listener(|this, _: &SendInterrupt, _, cx| {
-                let modifiers = KeyModifiers {
-                    ctrl: true,
-                    ..KeyModifiers::default()
-                };
-                this.send_key("c", modifiers, cx);
-            }))
-            .on_action(cx.listener(Self::copy_screen))
-            .on_action(cx.listener(|this, _: &edit::SelectAll, _, cx| this.select_all(cx)))
-            .on_action(cx.listener(|this, _: &ScrollPageUp, _, cx| {
-                this.scroll_history(this.page(), cx);
-            }))
-            .on_action(cx.listener(|this, _: &ScrollPageDown, _, cx| {
-                this.scroll_history(-this.page(), cx);
-            }))
-            .on_action(cx.listener(|this, _: &ScrollToStart, _, cx| {
-                this.scroll_history(isize::MAX, cx);
-            }))
-            .on_action(cx.listener(|this, _: &ScrollToLatest, _, cx| {
-                this.scroll_history(isize::MIN, cx);
-            }))
-            .on_action(cx.listener(Self::paste))
-            .on_action(
-                cx.listener(|this, _: &crate::workspace::PasteInline, window, cx| {
-                    this.paste(&PasteClipboard, window, cx)
-                }),
-            )
+            .relative()
             .size_full()
-            .p(px(GRID_INSET))
-            .overflow_hidden()
-            .bg(palette.terminal)
-            .font(metrics.font.clone())
-            .text_size(metrics.font_size)
-            .line_height(metrics.height)
-            .text_color(colors.foreground)
-            .child(
-                div()
-                    .relative()
-                    .size_full()
-                    .overflow_hidden()
-                    .flex()
-                    .flex_col()
-                    .whitespace_nowrap()
-                    .child(measure)
-                    .children(rows)
-                    .children(outline)
-                    .children(notice),
-            )
+            .child(terminal)
+            .children(self.render_find(cx))
     }
 }
 

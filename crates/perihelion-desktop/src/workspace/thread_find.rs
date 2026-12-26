@@ -582,15 +582,19 @@ impl Workspace {
         let first = *seen;
         *seen += ranges.len();
         let marks = ranges.into_iter().enumerate().map(move |(i, range)| {
-            let color = if at == Some(first + i) {
-                palette.find_match_active
+            let (color, background_color) = if at == Some(first + i) {
+                (
+                    Some(palette.find_match_active_text),
+                    palette.find_match_active,
+                )
             } else {
-                palette.find_match
+                (None, palette.find_match)
             };
             (
                 range,
                 HighlightStyle {
-                    background_color: Some(color),
+                    color,
+                    background_color: Some(background_color),
                     ..HighlightStyle::default()
                 },
             )
@@ -705,6 +709,7 @@ impl Workspace {
                     &self.find_input,
                     (count.into(), none),
                     buttons,
+                    crate::find_bar::GAP,
                     cx,
                 ))
                 .into_any_element(),

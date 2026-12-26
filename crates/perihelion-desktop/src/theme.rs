@@ -1432,6 +1432,8 @@ pub struct Palette {
     /// Behind a match of "Find", and behind the selected one.
     pub find_match: Hsla,
     pub find_match_active: Hsla,
+    /// Text on `find_match_active`.
+    pub find_match_active_text: Hsla,
 }
 
 /// Background, raised-surface and accent swatches of `preset` in its default
@@ -1488,6 +1490,7 @@ fn palette_of(s: &Scheme) -> Palette {
         // T3 Code's `--app-theme-search-match-*` defaults.
         find_match: solid(if s.dark { 0x8c6c1f } else { 0xffde8b }),
         find_match_active: solid(0xeea52b),
+        find_match_active_text: solid(0x21180a),
     }
 }
 

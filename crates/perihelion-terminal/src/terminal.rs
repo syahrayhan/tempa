@@ -15,7 +15,7 @@ use anyhow::{Context, Result};
 use async_channel::{Receiver, Sender, TrySendError};
 use portable_pty::{ChildKiller, CommandBuilder, MasterPty, PtySize, native_pty_system};
 
-use crate::screen::{Screen, all_text, build_screen, recent_lines};
+use crate::screen::{Screen, all_text, build_screen, recent_lines, row_matches};
 
 /// Capacity of the event channel. Wakeups are coalesced, so it only needs to
 /// hold the occasional title, bell and exit event.
@@ -519,6 +519,12 @@ impl Terminal {
     /// oldest first, without trailing spaces or trailing empty lines.
     pub fn recent_text(&self, max_lines: usize) -> String {
         recent_lines(&lock(&self.inner.term), max_lines).join("\n")
+    }
+
+    /// Searches scrollback and screen: for each row, top to bottom, as many
+    /// `(line, nth)` as `count` finds matches in its text.
+    pub fn matches(&self, count: impl Fn(&str) -> usize) -> Vec<(usize, usize)> {
+        row_matches(&lock(&self.inner.term), count)
     }
 
     /// Everything retained, scrollback included, with soft-wrapped lines

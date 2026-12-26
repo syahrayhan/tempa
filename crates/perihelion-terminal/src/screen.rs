@@ -231,6 +231,24 @@ pub(crate) fn recent_lines<T: EventListener>(term: &Term<T>, max: usize) -> Vec<
     lines.split_off(start)
 }
 
+/// The matches `count` sees in each retained row, as `(line, nth)` with line 0
+/// the oldest. A match does not run past a soft wrap, as in T3 Code.
+pub(crate) fn row_matches<T: EventListener>(
+    term: &Term<T>,
+    count: impl Fn(&str) -> usize,
+) -> Vec<(usize, usize)> {
+    let grid = term.grid();
+    let cols = term.columns();
+    let history = term.history_size() as i32;
+    (-history..term.screen_lines() as i32)
+        .enumerate()
+        .flat_map(|(line, at)| {
+            let text = build_row(&grid[Line(at)], cols).text();
+            (0..count(&text)).map(move |nth| (line, nth))
+        })
+        .collect()
+}
+
 /// All retained history and screen as plain text, with soft-wrapped rows
 /// joined, without trailing spaces or trailing empty lines.
 pub(crate) fn all_text<T: EventListener>(term: &Term<T>) -> String {
