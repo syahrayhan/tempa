@@ -21,9 +21,9 @@ use gpui_kit::{
     Window, div, prelude::FluentBuilder as _, px, relative,
 };
 use perihelion_engine::{
-    AppSettings, CustomTheme, Engine, ThemeColors, default_theme_colors, normalize_color,
-    parse_theme_import, read_theme_file, theme_id_from_name, unique_theme_name, update_theme_color,
-    vivid_theme_colors,
+    AppSettings, ChatWidth, CustomTheme, Engine, HtmlPreviewWidth, ThemeColors,
+    default_theme_colors, normalize_color, parse_theme_import, read_theme_file, theme_id_from_name,
+    unique_theme_name, update_theme_color, vivid_theme_colors,
 };
 
 use super::theme_search::ThemeSearch;
@@ -95,8 +95,6 @@ fn terminal_sample(cx: &App) -> AnyElement {
         .child("$ 0O 1lI |{}[]")
         .into_any_element()
 }
-
-const CHAT_WIDTHS: [(&str, u16); 4] = [("640", 640), ("736", 736), ("920", 920), ("1200", 1200)];
 
 /// The editor's colours, grouped as T3 Code groups them. Picking one recolours
 /// the roles that follow it (`update_theme_color`).
@@ -1791,12 +1789,26 @@ impl SettingsView {
             ),
         );
 
-        let chat_width = self.segmented(
+        let chat_width = self.choice(
             "chat-width",
-            "Chat column width (px)",
-            &CHAT_WIDTHS,
-            self.settings.chat_width,
-            |this, w, _, cx| this.set(cx, |s| s.chat_width = w),
+            "Chat width",
+            ChatWidth::ALL
+                .iter()
+                .map(|width| (width.label().into(), *width))
+                .collect(),
+            self.settings.message_width,
+            |s, width| s.message_width = width,
+            cx,
+        );
+        let preview_width = self.choice(
+            "html-preview-width",
+            "HTML preview width",
+            HtmlPreviewWidth::ALL
+                .iter()
+                .map(|width| (width.label().into(), *width))
+                .collect(),
+            self.settings.html_preview_width,
+            |s, width| s.html_preview_width = width,
             cx,
         );
         let effort = self.segmented(
@@ -1807,11 +1819,34 @@ impl SettingsView {
             |this, bars, _, cx| this.set(cx, |s| s.effort_bars = bars),
             cx,
         );
-        let mut type_rows = self.render_font_rows(&look, cx);
+        let type_rows = self.render_font_rows(&look, cx);
 
         let interface_rows = vec![
             self.render_contrast(&look, cx),
-            setting_row(&look, "Chat column width (px)", None, chat_width),
+            self.switch_row(
+                &look,
+                "shared-panel-width",
+                "Shared panel width",
+                "Use one right panel width in every thread. When off, each thread keeps its own width.",
+                self.settings.shared_panel_width,
+                |s, v| s.shared_panel_width = v,
+                cx,
+            ),
+            setting_row(
+                &look,
+                "Chat width",
+                Some("Set how wide messages and the composer can grow on large screens.".into()),
+                chat_width,
+            ),
+            setting_row(
+                &look,
+                "HTML preview width",
+                Some(
+                    "Let HTML previews in a chat grow wider than its messages, which stay centered."
+                        .into(),
+                ),
+                preview_width,
+            ),
             setting_row(
                 &look,
                 "Effort display",
@@ -1966,7 +2001,9 @@ mod tests {
             database
                 .execute_batch("DROP TRIGGER full; DROP TRIGGER new;")
                 .unwrap();
-            view.update(cx, |view, cx| view.set(cx, |s| s.chat_width += 1));
+            view.update(cx, |view, cx| {
+                view.set(cx, |s| s.shared_panel_width = !s.shared_panel_width)
+            });
             assert_eq!(engine.settings().unwrap().background_image, kept);
             assert!(
                 engine

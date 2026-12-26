@@ -1,7 +1,7 @@
 //! The newer interface preferences a preset carries. An older preset has none
 //! and leaves them as they are.
 
-use perihelion_engine::{AppSettings, QuitShortcut, TimeFormat};
+use perihelion_engine::{AppSettings, ChatWidth, HtmlPreviewWidth, QuitShortcut, TimeFormat};
 use serde::{Deserialize, Serialize};
 
 fn on_off(on: &bool) -> String {
@@ -13,7 +13,7 @@ macro_rules! portable {
         #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
         #[serde(default, deny_unknown_fields)]
         pub(super) struct Interface {
-            $($field: $type,)+
+            $(pub(super) $field: $type,)+
         }
 
         impl Default for Interface {
@@ -62,6 +62,9 @@ portable! {
     quit_shortcut: QuitShortcut => "Quit shortcut", |v| v.label().to_owned();
     time_format: TimeFormat => "Time format", |v| v.label().to_owned();
     appearance_contrast: u16 => "Contrast", |v| format!("{v}%");
+    shared_panel_width: bool => "Shared panel width", on_off;
+    message_width: ChatWidth => "Chat width", |v| v.label().to_owned();
+    html_preview_width: HtmlPreviewWidth => "HTML preview width", |v| v.label().to_owned();
     prompt_font_size: u16 => "Prompt font size", |v| format!("{v} px");
     terminal_font_size: u16 => "Terminal font size", |v| format!("{v} px");
 }

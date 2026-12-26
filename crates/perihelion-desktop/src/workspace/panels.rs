@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::writer::Writer;
+use perihelion_engine::{ChatWidth, HtmlPreviewWidth};
 
 impl Workspace {
     pub(super) fn open_review(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -679,7 +680,9 @@ impl Workspace {
                         this.settings.follow_system_appearance = settings.follow_system_appearance;
                         this.settings.font_size = settings.font_size;
                         this.settings.mono_font_size = settings.mono_font_size;
-                        this.settings.chat_width = settings.chat_width;
+                        this.settings.message_width = settings.message_width;
+                        this.settings.html_preview_width = settings.html_preview_width;
+                        this.settings.shared_panel_width = settings.shared_panel_width;
                         this.settings.always_reduce_motion = settings.always_reduce_motion;
                         this.settings.default_diff_layout = settings.default_diff_layout;
                         this.transcript_scroll.remeasure();
@@ -769,7 +772,23 @@ impl Workspace {
 
     /// Widest the transcript and composer column may grow.
     pub(super) fn chat_max_width(&self) -> Pixels {
-        px(f32::from(self.settings.chat_width.max(MIN_CHAT_WIDTH)))
+        self.column_width(self.settings.message_width.rems())
+    }
+
+    /// Widest a page in a reply may grow: never less than the column it is in.
+    pub(super) fn visual_max_width(&self) -> Pixels {
+        let own = match self.settings.html_preview_width {
+            HtmlPreviewWidth::Chat => return self.chat_max_width(),
+            HtmlPreviewWidth::Wide => ChatWidth::Wide.rems(),
+            HtmlPreviewWidth::Full => None,
+        };
+        self.column_width(own).max(self.chat_max_width())
+    }
+
+    fn column_width(&self, rems: Option<f32>) -> Pixels {
+        // Far wider than any screen, for no limit.
+        let rem = f32::from(self.settings.font_size.clamp(11, 20));
+        px(rems.map_or(100_000., |rems| rems * rem))
     }
 
     /// Re-reads the agent list, keeping the current pick when it still exists.

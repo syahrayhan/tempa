@@ -159,7 +159,7 @@ impl Group {
             Self::Interface => (
                 SettingsTab::Appearance,
                 "Interface",
-                "contrast colors colours borders chat column width pixels effort composer context branch worktree math latex panel animations",
+                "contrast colors colours borders shared right panel width chat column html preview width effort composer context branch worktree math latex panel animations",
             ),
             Self::Motion => (
                 SettingsTab::Appearance,
@@ -483,7 +483,9 @@ impl Group {
             Self::Terminal => &["Terminal shell"],
             Self::Interface => &[
                 "Contrast",
-                "Chat column width (px)",
+                "Shared panel width",
+                "Chat width",
+                "HTML preview width",
                 "Effort display",
                 "Render math",
                 "Panel animations",
@@ -842,7 +844,9 @@ impl Group {
             },
             Self::Interface => restore! {
                 appearance_contrast => "Contrast",
-                chat_width => "Chat width",
+                shared_panel_width => "Shared panel width",
+                message_width => "Chat width",
+                html_preview_width => "HTML preview width",
                 effort_bars => "Effort display",
                 render_math => "Render math",
                 panel_animation_ms => "Panel animations",
@@ -1134,7 +1138,7 @@ mod tests {
         assert!(Group::restore_all(&mut settings).is_empty());
         settings.voice.cleanup_model = Some(perihelion_engine::TextModel::Off);
         settings.always_reduce_motion = true;
-        settings.chat_width = 920;
+        settings.message_width = perihelion_engine::ChatWidth::Wide;
         settings
             .keybindings
             .insert("chat.new".into(), Some("mod-n".into()));

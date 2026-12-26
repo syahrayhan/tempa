@@ -341,12 +341,13 @@ pub use scheduled_tasks::{
 };
 pub use scratch::SCRATCH_PROJECT_NAME;
 pub use settings::{
-    AppSettings, BrowserAppearance, BrowserLinkTarget, BrowserSearchEngine, CustomProviderConfig,
-    CustomThemeColors, DiffColors, DiffLayout, DiffView, DiffViewScope, FileViewSettings,
-    InstanceSettings, InteractionMode, McpServerConfig, PowerProfile, ProjectOrder,
-    ProviderOverride, QuitShortcut, RuntimeMode, SendShortcut, SettleMark, StreamingMode,
-    TimeFormat, UpdateTrack, WORKFLOW_ARGS, WorkflowConfig, current_theme_id, is_settled,
-    match_workflow, merge_settings, normalize_trigger, workflows_matching,
+    AppSettings, BrowserAppearance, BrowserLinkTarget, BrowserSearchEngine, ChatWidth,
+    CustomProviderConfig, CustomThemeColors, DiffColors, DiffLayout, DiffView, DiffViewScope,
+    FileViewSettings, HtmlPreviewWidth, InstanceSettings, InteractionMode, McpServerConfig,
+    PowerProfile, ProjectOrder, ProviderOverride, QuitShortcut, RuntimeMode, SendShortcut,
+    SettleMark, StreamingMode, TimeFormat, UpdateTrack, WORKFLOW_ARGS, WorkflowConfig,
+    current_theme_id, is_settled, match_workflow, merge_settings, normalize_trigger,
+    workflows_matching,
 };
 pub use ship::{
     MAX_CONFLICT_ROUNDS, MAX_FEEDBACK_ROUNDS, MAX_SHIP_FIXES, ShipState, ShipStep, waits_on_checks,

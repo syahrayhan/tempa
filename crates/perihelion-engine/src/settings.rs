@@ -154,6 +154,47 @@ settings_enum! {
 }
 
 settings_enum! {
+    /// "Chat width": how wide messages and the composer may grow.
+    ChatWidth {
+        #[default]
+        Comfortable => ("comfortable", "Comfortable (default)"),
+        Wide => ("wide", "Wide"),
+        Full => ("full", "Full"),
+    }
+}
+
+impl ChatWidth {
+    /// The widest the column grows, in root ems; `None` for no limit.
+    pub fn rems(self) -> Option<f32> {
+        match self {
+            Self::Comfortable => Some(46.),
+            Self::Wide => Some(72.),
+            Self::Full => None,
+        }
+    }
+
+    /// The choice nearest a width in pixels, as older versions saved it.
+    pub fn nearest(px: u16) -> Self {
+        // Halfway between 46 and 72 rem at the default text size.
+        if px > 944 {
+            Self::Wide
+        } else {
+            Self::Comfortable
+        }
+    }
+}
+
+settings_enum! {
+    /// "HTML preview width": how wide a page in a reply may grow.
+    HtmlPreviewWidth {
+        #[default]
+        Chat => ("chat", "Match chat (default)"),
+        Wide => ("wide", "Wide"),
+        Full => ("full", "Full"),
+    }
+}
+
+settings_enum! {
     /// Which key combination sends the composer message.
     SendShortcut {
         #[default]
@@ -674,7 +715,12 @@ pub struct AppSettings {
     pub terminal_font_size: u16,
     #[serde(deserialize_with = "or_default")]
     pub time_format: TimeFormat,
-    pub chat_width: u16,
+    #[serde(deserialize_with = "or_default")]
+    pub message_width: ChatWidth,
+    #[serde(deserialize_with = "or_default")]
+    pub html_preview_width: HtmlPreviewWidth,
+    /// One right panel width for every chat.
+    pub shared_panel_width: bool,
     /// Keep the workspace and branch line under the composer of a started thread.
     pub composer_context: bool,
     /// The effort in the composer as bars rather than its name.
@@ -970,7 +1016,9 @@ impl Default for AppSettings {
             prompt_font_size: 14,
             terminal_font_size: 12,
             time_format: TimeFormat::default(),
-            chat_width: 736,
+            message_width: ChatWidth::Comfortable,
+            html_preview_width: HtmlPreviewWidth::Chat,
+            shared_panel_width: false,
             composer_context: false,
             effort_bars: false,
             default_diff_layout: DiffLayout::default(),
@@ -1172,9 +1220,6 @@ impl AppSettings {
             if self.mono_font_size == 12 {
                 self.mono_font_size = new.mono_font_size;
             }
-            if self.chat_width == 760 {
-                self.chat_width = new.chat_width;
-            }
         }
         self
     }
@@ -1220,6 +1265,14 @@ impl Engine {
                 if settings.separate_fonts && !raw.contains("\"terminal_font_size\"") {
                     settings.terminal_font_size = settings.mono_font_size;
                     settings.prompt_font_size = (settings.font_size * 7 + 4) / 8;
+                }
+                // The chat width was a number of pixels.
+                if !raw.contains("\"message_width\"")
+                    && let Some(px) = serde_json::from_str::<serde_json::Value>(&raw)
+                        .ok()
+                        .and_then(|saved| saved.get("chat_width")?.as_u64())
+                {
+                    settings.message_width = ChatWidth::nearest(px.try_into().unwrap_or(u16::MAX));
                 }
                 // Saved before the choice could be left open: only "local"
                 // was one the user made.
@@ -2115,7 +2168,7 @@ mod tests {
         assert!(s.word_wrap);
         assert!(!s.render_math);
         assert_eq!((s.theme_light, s.theme_dark), (None, None));
-        assert_eq!(s.chat_width, 736);
+        assert_eq!(s.message_width, ChatWidth::Comfortable);
         assert!(s.default_worktree.is_none() && s.show_slash_menu);
         assert!(s.confirm_delete && s.confirm_terminal_close && !s.confirm_archive);
         // What an older version saved is upgraded on load; see
@@ -2159,6 +2212,25 @@ mod tests {
         ] {
             engine.inner.store.set_setting(SETTINGS_KEY, saved).unwrap();
             assert_eq!(engine.settings().unwrap().quit_shortcut, mode, "{saved}");
+        }
+    }
+
+    #[test]
+    fn a_saved_chat_width_moves_to_the_nearest_choice() {
+        let dir = tempfile::tempdir().unwrap();
+        let engine = Engine::in_memory(dir.path()).unwrap();
+        for (saved, width) in [
+            (r#"{"chat_width":640}"#, ChatWidth::Comfortable),
+            (r#"{"chat_width":920}"#, ChatWidth::Comfortable),
+            (r#"{"chat_width":1200}"#, ChatWidth::Wide),
+            (
+                r#"{"chat_width":1200,"message_width":"full"}"#,
+                ChatWidth::Full,
+            ),
+            (r#"{}"#, ChatWidth::Comfortable),
+        ] {
+            engine.inner.store.set_setting(SETTINGS_KEY, saved).unwrap();
+            assert_eq!(engine.settings().unwrap().message_width, width, "{saved}");
         }
     }
 
@@ -2229,7 +2301,6 @@ mod tests {
             theme_preset: "tempa-forge".into(),
             font_size: 13,
             mono_font_size: 14,
-            chat_width: 760,
             // The old theme had no light look, so this never showed.
             dark_mode: false,
             ..AppSettings::default()
@@ -2238,10 +2309,7 @@ mod tests {
         let read = engine.settings().unwrap();
         assert_eq!(read.theme_preset, "perihelion");
         assert!(read.dark_mode);
-        assert_eq!(
-            (read.font_size, read.mono_font_size, read.chat_width),
-            (16, 14, 736)
-        );
+        assert_eq!((read.font_size, read.mono_font_size), (16, 14));
         let chosen = AppSettings {
             theme_preset: "nord".into(),
             font_size: 13,
@@ -2435,7 +2503,7 @@ mod tests {
         let settings = AppSettings {
             font_size: 15,
             mono_font_size: 13,
-            chat_width: 900,
+            message_width: ChatWidth::Wide,
             default_diff_layout: DiffLayout::Split,
             file_view: FileViewSettings {
                 explorer_width: 320,

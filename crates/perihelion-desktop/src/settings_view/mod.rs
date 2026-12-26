@@ -1683,7 +1683,7 @@ mod changed_settings_ui_tests {
     fn restore_defaults_asks_first_and_leaves_agents_alone(cx: &mut gpui_kit::TestAppContext) {
         let settings = AppSettings {
             always_reduce_motion: true,
-            chat_width: 900,
+            message_width: perihelion_engine::ChatWidth::Wide,
             permission_rules: "private rule".into(),
             ..AppSettings::default()
         };
@@ -1697,7 +1697,7 @@ mod changed_settings_ui_tests {
         frame(window, cx, |_, _| {});
         let saved = engine.settings().unwrap();
         assert!(!saved.always_reduce_motion);
-        assert_eq!(saved.chat_width, AppSettings::default().chat_width);
+        assert_eq!(saved.message_width, AppSettings::default().message_width);
         assert_eq!(saved.permission_rules, settings.permission_rules);
     }
 

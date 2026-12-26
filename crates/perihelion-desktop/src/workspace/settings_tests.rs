@@ -154,12 +154,17 @@ fn typed_text_is_still_there_when_settings_opens_again(cx: &mut TestAppContext) 
     });
     // Another part of the app saves something meanwhile.
     let engine = Engine::open(dirs[0].path()).unwrap();
-    engine.update_settings(|s| s.chat_width = 901).unwrap();
+    engine
+        .update_settings(|s| s.message_width = perihelion_engine::ChatWidth::Wide)
+        .unwrap();
     frame(window, cx, |w, app| w.press(&key(","), app));
     frame(window, cx, |_, app| {
         assert_eq!(second, view(app));
         assert_eq!(second.read(app).workflow_prompt(app), "Review");
-        assert_eq!(second.read(app).chat_width(), 901);
+        assert_eq!(
+            second.read(app).chat_width(),
+            perihelion_engine::ChatWidth::Wide
+        );
     });
 }
 

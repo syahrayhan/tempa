@@ -6,7 +6,7 @@ use gpui_kit::{
     ClipboardItem,
     component::{Disableable as _, ThemeMode},
 };
-use perihelion_engine::{CustomTheme, DiffLayout};
+use perihelion_engine::{ChatWidth, CustomTheme, DiffLayout};
 use serde::{Deserialize, Serialize};
 
 /// The shortcuts of the first version that could export a preset, with their keys then.
@@ -39,7 +39,9 @@ struct PortablePreset {
     font_size: u16,
     mono_font_size: u16,
     always_reduce_motion: bool,
-    chat_width: u16,
+    /// The width in pixels, as older versions wrote it; only read.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    chat_width: Option<u16>,
     default_diff_layout: DiffLayout,
     keybindings: crate::keybindings::Overrides,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -66,7 +68,7 @@ impl PortablePreset {
             font_size: settings.font_size.clamp(11, 20),
             mono_font_size: settings.mono_font_size.clamp(10, 18),
             always_reduce_motion: settings.always_reduce_motion,
-            chat_width: settings.chat_width.clamp(640, 1200),
+            chat_width: None,
             default_diff_layout: settings.default_diff_layout,
             interface: Some(Interface::from_settings(settings)),
             keybindings: crate::keybindings::SHORTCUTS
@@ -153,7 +155,9 @@ impl PortablePreset {
         }
         if !(11..=20).contains(&preset.font_size)
             || !(10..=18).contains(&preset.mono_font_size)
-            || !(640..=1200).contains(&preset.chat_width)
+            || preset
+                .chat_width
+                .is_some_and(|width| !(640..=1200).contains(&width))
         {
             return Err("The preset contains an unsupported font size or chat width.");
         }
@@ -212,7 +216,9 @@ impl PortablePreset {
         settings.font_size = self.font_size;
         settings.mono_font_size = self.mono_font_size;
         settings.always_reduce_motion = self.always_reduce_motion;
-        settings.chat_width = self.chat_width;
+        if let Some(width) = self.chat_width {
+            settings.message_width = ChatWidth::nearest(width);
+        }
         settings.default_diff_layout = self.default_diff_layout;
         settings.keybindings.retain(|id, _| {
             !crate::keybindings::SHORTCUTS
@@ -253,7 +259,16 @@ impl PortablePreset {
         });
         summarize!(font_size, "Interface font size", |v: &u16| *v);
         summarize!(mono_font_size, "Monospace font size", |v: &u16| *v);
-        summarize!(chat_width, "Chat width", |v: &u16| *v);
+        if let (Some(width), Some(old)) = (self.chat_width, &before.interface) {
+            let new = ChatWidth::nearest(width);
+            if new != old.message_width {
+                rows.push(format!(
+                    "Chat width: {} → {}",
+                    old.message_width.label(),
+                    new.label()
+                ));
+            }
+        }
         summarize!(always_reduce_motion, "Reduced motion", |v: &bool| if *v {
             "Always reduce"
         } else {
@@ -548,9 +563,9 @@ mod tests {
             future.version = 2;
             assert!(PortablePreset::decode(&serde_json::to_string(&future).unwrap(), app).is_err());
             let mut target = preset;
-            target.chat_width = 920;
+            target.interface.as_mut().unwrap().message_width = ChatWidth::Wide;
             let mut expect = settings.clone();
-            expect.chat_width = 920;
+            expect.message_width = ChatWidth::Wide;
             expect.follow_system_appearance = false;
             // Importing stops following the system's appearance.
             settings.follow_system_appearance = true;
@@ -583,7 +598,7 @@ mod tests {
             let input = view.read(app).portable.input.clone();
             let mut target = PortablePreset::from_settings(&before, &[], app);
             target.always_reduce_motion = true;
-            target.chat_width = 920;
+            target.interface.as_mut().unwrap().message_width = ChatWidth::Wide;
             // The first version named the browser's shortcut to free `mod-shift-b`; it is
             // today's default, so the preview leaves it out.
             target.keybindings.extend([
@@ -605,8 +620,8 @@ mod tests {
                 .unwrap();
             assert!(!copy.contains("private"));
             assert_eq!(
-                PortablePreset::decode(&copy, app).unwrap().chat_width,
-                before.chat_width
+                PortablePreset::decode(&copy, app).unwrap().interface,
+                Some(Interface::from_settings(&before))
             );
             window.render_frame(app);
             window.click("preview-portable-preferences", app);
@@ -641,7 +656,7 @@ mod tests {
             window.click("apply-portable-preferences", app);
             assert!(app.reduce_motion());
             let mut after = before.clone();
-            after.chat_width = 920;
+            after.message_width = ChatWidth::Wide;
             after.always_reduce_motion = true;
             after.follow_system_appearance = false;
             after
@@ -686,6 +701,12 @@ mod tests {
             let old = PortablePreset::decode(&old, app).unwrap();
             assert_eq!(old.theme_dark.as_deref(), Some("one-dark"));
             assert_eq!(old.theme_light.as_deref(), Some("perihelion"));
+            // Its chat width in pixels becomes the nearest choice.
+            let mut wide = old.clone();
+            wide.chat_width = Some(1200);
+            let mut applied = AppSettings::default();
+            wide.apply(&mut applied);
+            assert_eq!(applied.message_width, ChatWidth::Wide);
 
             // One written when the app was called Tempa.
             let now = serde_json::to_string(&mine).unwrap();

@@ -113,7 +113,6 @@ gpui_kit::actions!(
 pub(crate) const KEY_CONTEXT: &str = "Perihelion";
 pub(crate) const UNTITLED: &str = "New chat";
 /// Narrowest chat column the width setting can ask for.
-const MIN_CHAT_WIDTH: u16 = 520;
 /// Element-id section of pinned thread rows.
 const PINNED_SECTION: &str = "pinned";
 /// Label of the "show in file manager" project menu entry.
