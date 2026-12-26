@@ -614,6 +614,7 @@ pub struct SettingsView {
     archive: archive::ArchivePanel,
     licenses: licenses::LicensePanel,
     show_background_advanced: bool,
+    show_chat_advanced: bool,
     show_add_workflow: bool,
 }
 
@@ -901,6 +902,7 @@ impl SettingsView {
             archive: archive::ArchivePanel::new(window, cx),
             licenses: licenses::LicensePanel::new(window, cx),
             show_background_advanced: false,
+            show_chat_advanced: false,
             show_add_workflow: false,
         };
         view.reload_tasks(cx);
@@ -975,6 +977,9 @@ impl SettingsView {
                 ) =>
             {
                 self.show_background_advanced = true;
+            }
+            Group::Composer if found.title == "Show skills in slash menu" => {
+                self.show_chat_advanced = true;
             }
             // These are steps of the "Add provider" dialog.
             Group::Registry => self.open_wizard(true, false, window, cx),

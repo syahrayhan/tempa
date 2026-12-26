@@ -278,6 +278,13 @@ pub(super) fn streamed_text(mode: StreamingMode, text: &str) -> &str {
 
 /// What a sent message says: its typed words, or its first comment when it has only files.
 pub(super) fn words_of(sent: &str) -> std::borrow::Cow<'_, str> {
+    match perihelion_core::plain_citations(sent) {
+        std::borrow::Cow::Borrowed(sent) => typed_words(sent),
+        std::borrow::Cow::Owned(sent) => typed_words(&sent).into_owned().into(),
+    }
+}
+
+fn typed_words(sent: &str) -> std::borrow::Cow<'_, str> {
     let (prompt, mut comments) = crate::review_comment::split_comments(sent);
     let (prompt, references) = super::references::split_references(prompt);
     if !comments.is_empty() && (prompt.is_empty() || only_mentions(prompt)) {
@@ -893,7 +900,7 @@ pub(super) fn export_thread_markdown(title: &str, items: &[Item]) -> String {
     for item in items {
         let text = item.text.trim();
         let (heading, body) = match item.kind {
-            ItemKind::UserMessage => ("User", text.to_string()),
+            ItemKind::UserMessage => ("User", perihelion_core::plain_citations(text).into()),
             // Fenced, so a page's words are neither Markdown nor links.
             ItemKind::AssistantMessage if perihelion_engine::html_render_of(item).is_some() => {
                 let mut fence = "```".to_owned();
@@ -1503,7 +1510,7 @@ mod tests {
     fn export_keeps_conversation_and_drops_reasoning() {
         let mut user = item(1);
         user.kind = ItemKind::UserMessage;
-        user.text = "fix it".into();
+        user.text = "fix [assistant-quote-1]\n\n<assistant_citations>\nRead.\n[{\"id\":\"assistant-quote-1\",\"citation\":{\"version\":1,\"threadId\":\"t\",\"messageId\":\"m\",\"text\":\"it\"}}]\n</assistant_citations>".replace("Read.", perihelion_core::CITATIONS_PLAIN);
         let mut thinking = item(2);
         thinking.kind = ItemKind::Reasoning;
         thinking.text = "secret chain".into();

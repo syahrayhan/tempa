@@ -396,10 +396,13 @@ impl Workspace {
             _ => format!("{} models", picks.len()),
         });
         let options = agent.map(|_| self.option_specs()).unwrap_or_default();
-        let effort = options
+        let effort_spec = options
             .iter()
-            .find(|spec| is_effort(spec) && several.is_none())
-            .map(OptionSpec::current_label);
+            .find(|spec| is_effort(spec) && several.is_none());
+        let effort = effort_spec.map(OptionSpec::current_label);
+        let bars = effort_spec
+            .filter(|_| self.settings.effort_bars)
+            .and_then(|spec| effort_bars::levels(&spec.values, &spec.current));
         let name = [
             agent.map(|agent| agent.label.clone()),
             Some(model.clone()),
@@ -458,9 +461,10 @@ impl Workspace {
                                     .text_color(cx.theme().foreground.opacity(0.8))
                                     .child(model),
                             )
-                            .children(effort.map(|effort| {
+                            .children(effort.filter(|_| bars.is_none()).map(|effort| {
                                 div().max_w(px(96.)).min_w_0().truncate().child(effort)
-                            })),
+                            }))
+                            .children(bars.map(|bars| effort_bars::render(bars, cx))),
                     ),
             )
             .appearance(false)
