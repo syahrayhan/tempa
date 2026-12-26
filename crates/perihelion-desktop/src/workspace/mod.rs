@@ -764,6 +764,8 @@ pub struct Workspace {
     card_inset: Cell<Pixels>,
     /// Chats whose branch is being committed, pushed or opened as a PR.
     publishing: HashSet<ThreadId>,
+    /// Project folders whose repository is being created on a source host.
+    publishing_repositories: HashSet<PathBuf>,
     /// Folders with a git step running, shared with the review views.
     git_busy: GitBusy,
     /// Plans (by the user message that asked for them) whose approval card
@@ -1464,6 +1466,7 @@ impl Workspace {
             details_over_chat: false,
             card_inset: Cell::new(px(0.)),
             publishing: HashSet::new(),
+            publishing_repositories: HashSet::new(),
             git_busy: {
                 let busy = git_busy(cx);
                 cx.observe(&busy, |_, _, cx| cx.notify()).detach();

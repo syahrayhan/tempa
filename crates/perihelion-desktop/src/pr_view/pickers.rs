@@ -200,8 +200,12 @@ impl PrView {
         let typed = picker.query.read(cx).value().trim().to_string();
         let query = typed.to_lowercase();
         let mut choices = choices;
-        // Azure DevOps lists nobody to choose from, so the name typed is the choice.
-        if kind == Kind::Reviewers && detail.repository.host == PrHost::AzureDevOps {
+        // These list nobody to choose from, so the name typed is the choice.
+        let unlisted = matches!(
+            detail.repository.host,
+            PrHost::AzureDevOps | PrHost::TanStackSource
+        );
+        if kind == Kind::Reviewers && unlisted {
             let names = detail.reviewers.iter().map(|r| r.login.clone());
             for name in names.chain(Some(typed).filter(|typed| !typed.is_empty())) {
                 if !choices.iter().any(|c| c.name == name) {

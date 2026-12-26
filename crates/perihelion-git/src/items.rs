@@ -52,10 +52,14 @@ impl ItemRef {
                 .unwrap_or_default();
             return crate::bitbucket_dc::web_url(&server, repo, number);
         }
+        if repo.host == PrHost::CursorOrigin {
+            let page = crate::cursor_origin::WEB;
+            return format!("{page}/{}/pull/{number}", repo.path);
+        }
         let kind = match (repo.host, issue) {
             (PrHost::GitLab, true) => "-/issues",
             (PrHost::GitLab, false) => "-/merge_requests",
-            (PrHost::Forgejo, false) => "pulls",
+            (PrHost::Forgejo | PrHost::GitCafe, false) => "pulls",
             (PrHost::Bitbucket, false) => "pull-requests",
             (_, true) => "issues",
             (_, false) => "pull",
@@ -67,7 +71,7 @@ impl ItemRef {
 /// The word a pull request's page has in its address on the server of `base`.
 fn pull_word(base: &str) -> &'static str {
     match host_of_web(base) {
-        PrHost::Forgejo => "pulls",
+        PrHost::Forgejo | PrHost::GitCafe => "pulls",
         PrHost::Bitbucket => "pull-requests",
         PrHost::AzureDevOps => "pullrequest",
         _ => "pull",
@@ -274,7 +278,7 @@ pub fn repo_of_remote(remote: &str) -> Option<RepoId> {
     };
     let kind = match host {
         PrHost::GitLab => "-/merge_requests",
-        PrHost::Forgejo => "pulls",
+        PrHost::Forgejo | PrHost::GitCafe => "pulls",
         PrHost::Bitbucket => "pull-requests",
         PrHost::AzureDevOps => "pullrequest",
         _ => "pull",

@@ -297,6 +297,8 @@ impl PrView {
         };
         let (url, title) = (detail.info.url.clone(), detail.info.title.clone());
         let state = if detail.closed { "Closed" } else { "Open" };
+        // A host whose issues are only read has nothing to edit, close or comment with.
+        let writes = perihelion_git::host_caps(detail.info.host).issue_writes;
         let start = detail.info.clone();
         let link = (url.clone(), title.clone());
         let actions = h_flex()
@@ -325,7 +327,7 @@ impl PrView {
                         })
                     })),
             )
-            .child({
+            .children(writes.then(|| {
                 let (title, body) = (detail.info.title.clone(), detail.info.body.clone());
                 Button::new("issue-edit")
                     .ghost()
@@ -343,8 +345,8 @@ impl PrView {
                         }
                         cx.notify();
                     }))
-            })
-            .child({
+            }))
+            .children(writes.then(|| {
                 let (label, action) = if detail.closed {
                     ("Reopen issue", IssueAction::Reopen)
                 } else {
@@ -363,7 +365,7 @@ impl PrView {
                             this.change_issue(Some(action.clone()), cx)
                         }
                     }))
-            })
+            }))
             .child({
                 let url = url.clone();
                 Button::new("issue-browser")
@@ -466,8 +468,8 @@ impl PrView {
         let value = comment.clone();
         Some(
             column
-                .child(Textarea::new(&comment))
-                .child(
+                .children(writes.then(|| Textarea::new(&comment)))
+                .children(writes.then(|| {
                     h_flex().justify_end().child(
                         Button::new("issue-comment")
                             .primary()
@@ -481,8 +483,8 @@ impl PrView {
                                     this.change_issue(Some(IssueAction::Comment(body)), cx);
                                 }
                             })),
-                    ),
-                )
+                    )
+                }))
                 .when(busy, |column| {
                     column.child(div().text_xs().text_color(muted).child("Working\u{2026}"))
                 })

@@ -11,6 +11,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Agents can hand tasks to other agents and are woken when those finish. A child agent never gets more permissions than its parent.
 - Agents can interrupt, configure, organize and rename chats, queue messages in them, and answer the questions other chats ask.
 - Agents can schedule tasks, move their chat to a new worktree, show you a message while they work, and return data.
+- Publish a repository to any source host that can create one.
+- GitCafe, TanStack Source and Cursor Origin work as source control hosts.
 - `perihelion --version` prints the version.
 - Pull requests and Issues filters: search authors, labels and assignees; the menu shows what is picked.
 - `perihelion trace summary` lists counts, latency and failures from local diagnostics.

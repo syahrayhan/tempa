@@ -13,6 +13,7 @@ use crate::pr_detail::{PrDetail, PrLabel, RepoId};
 use crate::pr_diff::PrDiff;
 use crate::pr_list::PrRow;
 use crate::pr_review::{Posted, ReviewResult, ReviewSubmission};
+use crate::publish::NewRepository;
 use crate::reactions::IssueReactions;
 use crate::{Error, NewIssue, Result};
 
@@ -22,6 +23,62 @@ pub struct SourceHosts {
     /// Hosts switched off: their remotes are read as no host at all.
     pub off: Vec<PrHost>,
     pub bitbucket: BitbucketAccounts,
+    pub tokens: HostTokens,
+}
+
+/// Reads the token saved in Settings for a host that has a program of its own besides.
+pub type ReadHostToken = Arc<dyn Fn(PrHost) -> std::result::Result<String, String> + Send + Sync>;
+
+#[derive(Clone, Default)]
+pub struct HostTokens {
+    pub read: Option<ReadHostToken>,
+    /// Other addresses for a host's API, which only tests set.
+    pub apis: Vec<(PrHost, String)>,
+}
+
+impl std::fmt::Debug for HostTokens {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("HostTokens")
+    }
+}
+
+/// The token of `host` that needs no program: the one saved in Settings, which is for
+/// `default_domain`, or `{vars}_TOKEN` when `{vars}_HOST` names `domain`. Empty without one.
+pub(crate) fn own_token(
+    host: PrHost,
+    domain: &str,
+    default_domain: &str,
+    vars: &str,
+) -> Result<String> {
+    let read = source_hosts().and_then(|hosts| hosts.tokens.read);
+    if let Some(read) = read.filter(|_| domain == default_domain) {
+        let saved = read(host).map_err(Error::InvalidInput)?;
+        if !saved.is_empty() {
+            return Ok(saved);
+        }
+    }
+    let var = |name: &str| std::env::var(format!("{vars}_{name}")).unwrap_or_default();
+    Ok(variable_token(domain, default_domain, var))
+}
+
+/// `TOKEN` of `var`, when its `HOST`, or `default_domain` without one, is `domain`.
+fn variable_token(domain: &str, default_domain: &str, var: impl Fn(&str) -> String) -> String {
+    let of = var("HOST");
+    let of = match of.trim() {
+        "" => default_domain,
+        other => other,
+    };
+    match of.eq_ignore_ascii_case(domain) {
+        true => var("TOKEN").trim().to_owned(),
+        false => String::new(),
+    }
+}
+
+/// Where `host`'s API is, when a test says.
+pub(crate) fn api_base(host: PrHost) -> Option<String> {
+    let apis = source_hosts()?.tokens.apis;
+    apis.into_iter()
+        .find_map(|(of, base)| (of == host).then_some(base))
 }
 
 /// Which saved Bitbucket token is asked for.
@@ -95,12 +152,15 @@ pub(crate) fn host_of_server(domain: &str) -> Option<PrHost> {
 }
 
 /// The hosts that can be read today, in the order Settings shows them.
-pub const SOURCE_HOSTS: [PrHost; 5] = [
+pub const SOURCE_HOSTS: [PrHost; 8] = [
     PrHost::GitHub,
     PrHost::GitLab,
     PrHost::Forgejo,
     PrHost::Bitbucket,
     PrHost::AzureDevOps,
+    PrHost::GitCafe,
+    PrHost::TanStackSource,
+    PrHost::CursorOrigin,
 ];
 
 /// Whether the program a host is read through is there, and who it is signed in as.
@@ -157,6 +217,17 @@ pub fn host_sign_in(host: PrHost) -> HostSignIn {
         PrHost::Forgejo => crate::forgejo::sign_in(),
         PrHost::Bitbucket => bitbucket_sign_in(),
         PrHost::AzureDevOps => crate::azure::sign_in(),
+        PrHost::GitCafe => own_sign_in(
+            crate::gitcafe::has_token(),
+            crate::gitcafe::DOMAINS[0],
+            crate::gitcafe::viewer_name,
+        ),
+        PrHost::TanStackSource => own_sign_in(
+            crate::tanstack::has_token(),
+            crate::tanstack::DOMAIN,
+            crate::tanstack::viewer_name,
+        ),
+        PrHost::CursorOrigin => crate::cursor_origin::sign_in(),
         _ => HostSignIn::Missing,
     }
 }
@@ -184,6 +255,20 @@ fn bitbucket_sign_in() -> HostSignIn {
         Some(why) => HostSignIn::Unknown(why),
         None if accounts.is_empty() => HostSignIn::SignedOut,
         None => HostSignIn::SignedIn(accounts),
+    }
+}
+
+/// The sign-in of a host with one server: whether there is a token, then whose it is.
+fn own_sign_in(
+    has_token: Result<bool>,
+    domain: &str,
+    viewer: fn(&str) -> Result<String>,
+) -> HostSignIn {
+    let signed_in = |name: String| HostSignIn::SignedIn(vec![format!("{name} on {domain}")]);
+    match has_token.and_then(|has| has.then(|| viewer(domain)).transpose()) {
+        Ok(None) => HostSignIn::SignedOut,
+        Ok(Some(name)) => signed_in(name),
+        Err(error) => HostSignIn::Unknown(error.to_string()),
     }
 }
 
@@ -291,6 +376,15 @@ pub(crate) trait Forge: Sync {
     ) -> Result<()>;
     fn create_issue(&self, dir: &Path, repo: &RepoId, issue: &NewIssue) -> Result<IssueInfo>;
     fn issue_choices(&self, dir: &Path, repo: &RepoId) -> Result<IssueChoices>;
+    /// Creates `name`, written as [`PublishHost::path_hint`](crate::PublishHost::path_hint)
+    /// shows. Sent once.
+    fn create_repository(&self, _dir: &Path, _name: &str, _private: bool) -> Result<NewRepository> {
+        Err(unsupported("This host cannot create repositories."))
+    }
+    /// The log of the check at `link`; `None` when the host holds none for it.
+    fn check_log(&self, _dir: &Path, _repo: &RepoId, _link: &str) -> Result<Option<String>> {
+        Ok(None)
+    }
 }
 
 /// The driver of `host`; `None` for GitHub, GitLab and hosts Perihelion does not read.
@@ -299,6 +393,9 @@ pub(crate) fn forge(host: PrHost) -> Option<&'static dyn Forge> {
         PrHost::Forgejo => Some(&crate::forgejo::Forgejo),
         PrHost::Bitbucket => Some(&crate::bitbucket::Cloud),
         PrHost::AzureDevOps => Some(&crate::azure::Azure),
+        PrHost::GitCafe => Some(&crate::gitcafe::GitCafe),
+        PrHost::TanStackSource => Some(&crate::tanstack::TanStack),
+        PrHost::CursorOrigin => Some(&crate::cursor_origin::CursorOrigin),
         _ => None,
     }
 }
@@ -320,6 +417,21 @@ pub(crate) fn unsupported(why: &str) -> Error {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_variables_token_is_for_the_server_the_variables_name() {
+        let with = |host: &'static str| {
+            move |name: &str| match name {
+                "HOST" => host.to_owned(),
+                _ => " secret ".to_owned(),
+            }
+        };
+        let token = |domain, host| variable_token(domain, "git.cafe", with(host));
+        assert_eq!(token("git.cafe", ""), "secret");
+        assert_eq!(token("staging.git.cafe", ""), "");
+        assert_eq!(token("staging.git.cafe", "staging.git.cafe"), "secret");
+        assert_eq!(token("git.cafe", "staging.git.cafe"), "");
+    }
 
     #[test]
     fn glab_status_names_the_accounts_and_never_the_token() {

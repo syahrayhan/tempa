@@ -18,6 +18,7 @@ use crate::pr_detail::{
 use crate::pr_diff::PrDiff;
 use crate::pr_list::PrRow;
 use crate::pr_review::{DraftComment, Posted, ReviewResult, ReviewSubmission, Verdict};
+use crate::publish::NewRepository;
 use crate::reactions::IssueReactions;
 use crate::rest::{Api, PAGES, Secret, filled, name_or_ghost};
 use crate::{Error, NewIssue, Result};
@@ -515,7 +516,55 @@ fn same_head(held: &Value, head: &str, number: u64) -> Result<()> {
     }
 }
 
+/// The saved server, which a new repository is created on.
+pub(crate) fn publish_server() -> Result<String> {
+    let server = accounts()?.server;
+    if server.is_empty() {
+        return Err(unsupported(
+            "Add the Bitbucket Data Center server's address in Settings \u{2192} Source \
+             control.",
+        ));
+    }
+    Ok(server)
+}
+
 impl Forge for DataCenter {
+    fn create_repository(&self, _dir: &Path, name: &str, private: bool) -> Result<NewRepository> {
+        let server = publish_server()?;
+        let (project, slug) = name
+            .split_once('/')
+            .ok_or_else(|| unsupported("Use PROJECT/repository."))?;
+        let project = match project.starts_with('~') {
+            true => project.to_owned(),
+            false => project.to_ascii_uppercase(),
+        };
+        let api = open(&RepoId {
+            host: PrHost::Bitbucket,
+            domain: server_host(&server).to_owned(),
+            path: String::new(),
+        })?;
+        let path = format!("/rest/api/latest/projects/{}/repos", encode(&project));
+        let body = json!({ "name": slug, "scmId": "git", "public": !private });
+        let reply = api.send("POST", &path, Some(&body))?;
+        let v = api
+            .value(&reply)
+            .map_err(|error| Error::Unsure(error.to_string()))?;
+        let clone = |name: &str| {
+            v["links"]["clone"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .find(|link| opt_str(link, "name").eq_ignore_ascii_case(name))
+                .map(|link| opt_str(link, "href"))
+                .unwrap_or_default()
+        };
+        Ok(NewRepository {
+            web_url: opt_str(&v["links"]["self"][0], "href"),
+            https_url: clone("http"),
+            ssh_url: clone("ssh"),
+        })
+    }
+
     fn default_branch(&self, _dir: &Path, repo: &RepoId) -> Result<String> {
         let api = open(repo)?;
         let v = api.get(&format!("{}/default-branch", repo_path("api", repo)?))?;
