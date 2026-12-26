@@ -617,3 +617,31 @@ fn removing_a_project_releases_what_its_chats_agents_hold() {
     }
     assert_eq!(fixture.released(), 1);
 }
+
+#[test]
+fn a_stop_ends_the_install_of_agent_device() {
+    let fixture = Fixture::new();
+    let chat = fixture.chat("One");
+    let bin = fixture.dir.path().join("bin");
+    script(
+        &bin.join("npm"),
+        r#"echo $$ > "$(dirname "$0")/npm.pid"
+sleep 30"#,
+    );
+    let context = DeviceContext::default();
+    let started = std::time::Instant::now();
+    std::thread::scope(|scope| {
+        let asked = scope.spawn(|| {
+            let args = json!({"deviceId": "BBB"});
+            fixture
+                .engine
+                .device_request(&chat, "device_open", &args, &context)
+        });
+        while !bin.join("npm.pid").exists() && started.elapsed() < Duration::from_secs(20) {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        context.stopped.store(true, Ordering::SeqCst);
+        assert!(asked.join().unwrap().is_err());
+    });
+    assert!(started.elapsed() < Duration::from_secs(25), "npm ran on");
+}

@@ -413,12 +413,14 @@ impl Devices {
         let env = self.env();
         let node = toolchain::check_node(env.program("node"))?;
         let path = host::tool_path(env, &host::android_sdk(env));
-        let entry = toolchain::ensure_agent_device(&self.root, env.program("npm"), &path, &|pid| {
-            *lock(&self.agents.installing) = Some(pid);
-            if cancelled() {
-                process::signal_group(pid, "KILL");
-            }
-        });
+        let entry = toolchain::ensure_agent_device(
+            &self.root,
+            env.program("npm"),
+            &path,
+            // Quitting ends it by its number: no thread is left to watch then.
+            &|pid| *lock(&self.agents.installing) = Some(pid),
+            cancelled,
+        );
         *lock(&self.agents.installing) = None;
         Ok((node, entry?))
     }

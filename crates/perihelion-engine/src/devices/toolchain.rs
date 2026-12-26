@@ -189,7 +189,7 @@ pub(super) fn ensure(
         version: DEVICE_HUB_VERSION,
         entry: "dist/server/cli.mjs",
     };
-    ensure_package(root, &hub, npm, path, started)
+    ensure_package(root, &hub, npm, path, started, &|| false)
 }
 
 /// Installs the CLI agents drive devices with and pools lease through, at T3
@@ -199,13 +199,14 @@ pub(super) fn ensure_agent_device(
     npm: Option<PathBuf>,
     path: &std::ffi::OsStr,
     started: &dyn Fn(u32),
+    cancelled: &dyn Fn() -> bool,
 ) -> Result<PathBuf, String> {
     let cli = Package {
         name: "agent-device",
         version: AGENT_DEVICE_VERSION,
         entry: "bin/agent-device.mjs",
     };
-    ensure_package(root, &cli, npm, path, started)
+    ensure_package(root, &cli, npm, path, started, cancelled)
 }
 
 /// npm works in a staging folder that replaces the install only when complete.
@@ -215,6 +216,7 @@ fn ensure_package(
     npm: Option<PathBuf>,
     path: &std::ffi::OsStr,
     started: &dyn Fn(u32),
+    cancelled: &dyn Fn() -> bool,
 ) -> Result<PathBuf, String> {
     let (name, version) = (package.name, package.version);
     let _one = INSTALLING
@@ -249,7 +251,14 @@ fn ensure_package(
             .args(["--no-fund", "--no-audit"])
             .arg(format!("{name}@{version}"))
             .env("PATH", path);
-        let out = process::run_tracked(command, None, INSTALL_TIMEOUT, started)?;
+        let out = process::run_group(
+            command,
+            None,
+            INSTALL_TIMEOUT,
+            usize::MAX,
+            started,
+            cancelled,
+        )?;
         if !out.status.success() {
             return Err(format!(
                 "Installing {name} failed while running npm install ({}).",
