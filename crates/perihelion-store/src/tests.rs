@@ -816,6 +816,29 @@ fn handoff_items_filters_kinds_runs_and_rollbacks() {
 }
 
 #[test]
+fn a_fork_keeps_no_text_of_a_captured_window() {
+    let store = store();
+    let project = project(&store);
+    let parent = thread_in(&store, &project, "parent", 1);
+    let session = session_in(&store, &parent, "claude", "opus", 1);
+    let run = run_in(&store, &parent, &session, RunStatus::Completed);
+    let mut item = item_in_run(&parent, &run, ItemKind::UserMessage, "look", 10);
+    let detail = |captured| serde_json::json!({ "k": 1, "sent_attachments": { "entries": [{ "name": "a" }, { "captured": captured }] } });
+    item.detail = Some(detail(
+        serde_json::json!({ "app_name": "Notes", "source": "private" }),
+    ));
+    store.insert_item(&item).unwrap();
+    let child = thread_in(&store, &project, "child", 50);
+    let copies = store
+        .copy_items_for_fork(&parent.id, &item.id, &child.id)
+        .unwrap();
+    assert_eq!(
+        copies[0].detail,
+        Some(detail(serde_json::json!({ "app_name": "Notes" })))
+    );
+}
+
+#[test]
 fn copy_items_for_fork_copies_history_up_to_and_including_item() {
     let store = store();
     let project = project(&store);

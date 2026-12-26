@@ -136,6 +136,7 @@ mod ship;
 mod side_chat;
 mod sidebar;
 mod skills;
+pub mod snapshots;
 mod snooze;
 mod spec;
 mod spotlight;
@@ -370,6 +371,7 @@ pub use side_chat::{
     side_chat_permission,
 };
 pub use sidebar::{Placement, SidebarList, order_key};
+pub use snapshots::{SnapShortcut, SnapShotSettings, SnapSound};
 pub use snooze::{
     MAX_SNOOZE_PRESET_MINUTES, MAX_SNOOZE_PRESETS, SnoozeDay, SnoozeMark, SnoozePreset,
     SnoozePresetSetting, clock_time, default_snooze_presets, next_snooze_preset,

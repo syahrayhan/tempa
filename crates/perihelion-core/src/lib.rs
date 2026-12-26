@@ -19,8 +19,8 @@ pub use reply::{
     without_cut_citations,
 };
 pub use sent_attachment::{
-    AttachmentRoot, AttachmentVersion, SENT_ATTACHMENTS_DETAIL_KEY, SENT_ATTACHMENTS_LIMIT,
-    SentAttachment, SentAttachmentLocator, SentAttachments,
+    AttachmentRoot, AttachmentVersion, CapturedFrom, SENT_ATTACHMENTS_DETAIL_KEY,
+    SENT_ATTACHMENTS_LIMIT, SentAttachment, SentAttachmentLocator, SentAttachments,
 };
 
 macro_rules! id_type {
