@@ -17,6 +17,15 @@ use crate::error::{Error, Result};
 use crate::settings::RuntimeMode;
 
 const REQUEST_PREFIX: &str = "agent_request:";
+/// The message of a request the app took and has not begun.
+fn claimed_key(thread_id: &ThreadId) -> String {
+    format!("agent_claimed:{thread_id}")
+}
+
+/// A message whose turn was cancelled while it was being prepared.
+fn cancelled_key(thread_id: &ThreadId) -> String {
+    format!("cancelled_turn:{thread_id}")
+}
 
 /// When the latest request for a chat was queued, so a wait can tell a turn
 /// that answered it from an older one.
@@ -187,12 +196,52 @@ impl Engine {
 
     /// Takes `request` off the queue; false when another process took it.
     pub fn claim_agent_request(&self, request: &AgentRequest) -> Result<bool> {
-        Ok(self.inner.store.delete_setting(&request.key)?)
+        let taken = self.inner.store.delete_setting(&request.key)?;
+        if taken {
+            self.inner
+                .store
+                .set_setting(&claimed_key(&request.thread_id), &request.text)?;
+        }
+        Ok(taken)
     }
 
     /// Puts back a request whose turn couldn't start.
     pub fn requeue_agent_request(&self, request: &AgentRequest) -> Result<()> {
+        let cancelled = self
+            .inner
+            .store
+            .get_setting(&cancelled_key(&request.thread_id))?;
+        if cancelled.as_ref() == Some(&request.text) {
+            return Ok(());
+        }
         self.save_agent_request(request)
+    }
+
+    /// Keeps the turn the app is preparing for `chat` from beginning.
+    pub(crate) fn block_claimed_turn(&self, chat: &ThreadId) -> Result<()> {
+        let store = &self.inner.store;
+        if let Some(text) = store.get_setting(&claimed_key(chat))? {
+            store.set_setting(&cancelled_key(chat), &text)?;
+        }
+        Ok(())
+    }
+
+    /// Called as a turn of `chat` begins, under the stop lock: it fails when
+    /// its message was cancelled meanwhile.
+    pub(crate) fn admit_turn(&self, chat: &ThreadId, text: &str) -> Result<()> {
+        let store = &self.inner.store;
+        store.delete_setting(&claimed_key(chat))?;
+        let Some(cancelled) = store.get_setting(&cancelled_key(chat))? else {
+            return Ok(());
+        };
+        store.delete_setting(&cancelled_key(chat))?;
+        // The app may have put a prefix on the message.
+        if text.contains(&cancelled) {
+            return Err(Error::Invalid(
+                "That task was cancelled, so Perihelion did not start it.".to_owned(),
+            ));
+        }
+        Ok(())
     }
 
     /// Why `request` may not run now: either chat's mode can have changed

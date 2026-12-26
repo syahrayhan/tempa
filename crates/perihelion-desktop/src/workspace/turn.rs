@@ -600,6 +600,8 @@ impl Workspace {
                         )?,
                     };
                     let blocks = encode_images(&images);
+                    // Before the servers' secrets are read for nothing.
+                    engine.end_stopped_turn(&plan)?;
                     // A new session takes the MCP servers. Reading their
                     // secrets happens here, off the UI thread.
                     let opens = needs_connection || plan.needs_new_native_session || !native_alive;
@@ -619,6 +621,8 @@ impl Workspace {
                     }
                     let own_server = opens
                         .then(|| engine.hands_own_server(&turn_choice, &agent_dir, &mcp.servers));
+                    // Stop may have come while the servers were read.
+                    engine.end_stopped_turn(&plan)?;
                     // A command that carries history goes as an ordinary message.
                     let held = guarded && plan.prompt_text.starts_with(['/', '$']);
                     Ok::<_, perihelion_engine::Error>((

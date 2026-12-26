@@ -699,6 +699,8 @@ impl Engine {
         self.mark_stopped(&task.child)?;
         task.cancelled = true;
         self.save_delegated(&task)?;
+        self.block_claimed_turn(&task.child)
+            .map_err(|e| e.to_string())?;
         self.drop_requests_for(&task.child)?;
         stop.push(task.child);
         Ok(stop)

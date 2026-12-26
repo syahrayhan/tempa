@@ -299,6 +299,19 @@ impl Engine {
         Ok(plan)
     }
 
+    /// Ends `plan`'s turn unsent, and says so, when it was stopped while the
+    /// rest of it was being prepared.
+    pub fn end_stopped_turn(&self, plan: &TurnPlan) -> Result<()> {
+        let chat = &plan.run.thread_id;
+        if !self.run_stopped(chat, &plan.run.id) {
+            return Ok(());
+        }
+        self.recorder(plan).finish_if_needed();
+        Err(crate::error::Error::Invalid(
+            "The turn was stopped before it was sent.".to_owned(),
+        ))
+    }
+
     /// Settles what a failed [`Engine::begin_turn`] left behind.
     fn undo_failed_begin(&self, thread_id: &ThreadId, before: ThreadStatus, since: i64) {
         let store = &self.inner.store;
@@ -381,7 +394,11 @@ impl Engine {
             started_at: started,
             finished_at: None,
         };
-        store.insert_run(&run)?;
+        {
+            let _stops = crate::delegation::stop_lock();
+            self.admit_turn(thread_id, user_text)?;
+            store.insert_run(&run)?;
+        }
         thread = store.modify_thread(thread_id, |thread| {
             thread.status = ThreadStatus::Running;
             thread.active_session_id = Some(session.id.clone());

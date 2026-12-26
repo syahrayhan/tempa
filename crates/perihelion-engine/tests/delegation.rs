@@ -544,6 +544,51 @@ fn finish(setup: &Setup, chat: &ThreadId) {
         .unwrap();
 }
 
+#[test]
+fn a_cancelled_child_being_prepared_never_begins() {
+    let setup = Setup::new();
+    let engine = &setup.fx.engine;
+    let claim = |child: &ThreadId| {
+        let request = engine
+            .pending_agent_requests()
+            .unwrap()
+            .into_iter()
+            .find(|r| r.thread_id == *child)
+            .unwrap();
+        assert!(engine.claim_agent_request(&request).unwrap());
+        request
+    };
+    let cancel = |task: &str| setup.tool("task_cancel", json!({"taskId": task})).unwrap();
+
+    // Claimed, not begun.
+    let (task, child) = setup.delegate("first");
+    let request = claim(&child);
+    cancel(&task);
+    engine.requeue_agent_request(&request).unwrap();
+    assert!(engine.pending_agent_requests().unwrap().is_empty());
+    let why = engine
+        .begin_turn(&child, &setup.fx.a, &request.text, false)
+        .unwrap_err();
+    assert!(why.to_string().contains("cancelled"), "{why}");
+    assert!(engine.store().latest_run(&child).unwrap().is_none());
+    // The user can still use the chat.
+    engine
+        .begin_turn(&child, &setup.fx.a, "hello", false)
+        .unwrap();
+
+    // Begun, not yet sent.
+    let (task, child) = setup.delegate("second");
+    let request = claim(&child);
+    let plan = engine
+        .begin_turn(&child, &setup.fx.a, &request.text, false)
+        .unwrap();
+    engine.end_stopped_turn(&plan).unwrap();
+    cancel(&task);
+    assert!(engine.end_stopped_turn(&plan).is_err());
+    let run = engine.store().latest_run(&child).unwrap().unwrap();
+    assert!(run.finished_at.is_some());
+}
+
 /// Runs `call`, and presses Stop on the parent while the worktree it makes is
 /// being checked out.
 fn stopped_mid_way<T: Send>(setup: &Setup, call: impl FnOnce() -> T + Send) -> T {
