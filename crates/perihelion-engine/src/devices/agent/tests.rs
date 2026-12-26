@@ -242,7 +242,18 @@ fn a_closed_tab_releases_and_other_machines_are_refused() {
     fixture
         .ask(&chat, "device_open", json!({"deviceId": "BBB"}))
         .unwrap();
-    fixture.engine.devices().release_agent_device(&chat, "BBB");
+    let local = fixture.engine.devices().held(&chat, &[], None)[0].0.clone();
+    let remote = Device {
+        source: "mini".into(),
+        ..local.clone()
+    };
+    // The tab of another machine's device that closes releases nothing here.
+    fixture
+        .engine
+        .devices()
+        .release_agent_device(&chat, &remote);
+    assert_eq!(fixture.released(), 0);
+    fixture.engine.devices().release_agent_device(&chat, &local);
     assert_eq!(fixture.released(), 1);
 
     let unknown = fixture.ask(&chat, "device_open", json!({"hostId": "mini"}));
@@ -502,4 +513,35 @@ fn a_daemon_is_not_left_when_its_start_is_given_up() {
         other.kill().unwrap();
         other.wait().unwrap();
     }
+}
+
+/// `emulator-5554` and the like are on every machine.
+#[test]
+fn another_machines_device_with_the_same_id_is_another_device() {
+    let fixture = Fixture::new();
+    let chat = fixture.chat("One");
+    let local = Device {
+        id: "emulator-5554".into(),
+        name: "Pixel".into(),
+        version: "Android 16".into(),
+        platform: Platform::Android,
+        booted: true,
+        physical: false,
+        source: LOCAL_SOURCE.into(),
+    };
+    let remote = Device {
+        source: "mac".into(),
+        ..local.clone()
+    };
+    // Both in tabs the user opened.
+    let context = DeviceContext {
+        open: vec![local.clone(), remote],
+        ..DeviceContext::default()
+    };
+    let args = json!({"deviceId": "emulator-5554"});
+    let closed = fixture
+        .engine
+        .device_request(&chat, "device_close", &args, &context)
+        .unwrap();
+    assert_eq!(closed.closed, [local]);
 }

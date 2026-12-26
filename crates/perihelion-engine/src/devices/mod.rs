@@ -81,6 +81,13 @@ pub struct Device {
     pub source: String,
 }
 
+impl Device {
+    /// The same device: ids repeat between sources, as `emulator-5554` does.
+    pub fn same(&self, other: &Device) -> bool {
+        self.id == other.id && self.source == other.source
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Listing {
     pub devices: Vec<Device>,

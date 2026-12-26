@@ -52,8 +52,8 @@ pub enum DeviceEvent {
     /// Move the device into the box over the chat, and back.
     Float,
     Dock,
-    /// A device with this id is now open here.
-    Opened(String),
+    /// This device is now open here.
+    Opened(Device),
     SettingsChanged(Box<AppSettings>),
 }
 
@@ -419,7 +419,7 @@ impl DeviceView {
                 devices.open(&device)
             },
             |this, device, cx| {
-                cx.emit(DeviceEvent::Opened(device.id.clone()));
+                cx.emit(DeviceEvent::Opened(device.clone()));
                 this.forget_device();
                 this.drop_page();
                 this.shot = None;

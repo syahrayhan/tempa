@@ -38,7 +38,7 @@ impl Workspace {
                         this.present_agent_device(&chat, device, window, cx);
                     }
                     for device in &outcome.closed {
-                        this.close_agent_device(&chat, &device.id, window, cx);
+                        this.close_agent_device(&chat, device, window, cx);
                     }
                 });
                 outcome.content
@@ -57,7 +57,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(slot) = self.device_slot(chat, &device.id, cx) else {
+        let Some(slot) = self.device_slot(chat, &device, cx) else {
             self.notice = Some("Too many device tabs are open to show the agent's device.".into());
             return;
         };
@@ -80,9 +80,9 @@ impl Workspace {
         cx.notify();
     }
 
-    /// The tab of `chat` that shows the device `id`, else a free one.
-    fn device_slot(&self, chat: &ThreadId, id: &str, cx: &App) -> Option<u8> {
-        self.devices.slot_of(chat, id, cx).or_else(|| {
+    /// The tab of `chat` that shows `device`, else a free one.
+    fn device_slot(&self, chat: &ThreadId, device: &Device, cx: &App) -> Option<u8> {
+        self.devices.slot_of(chat, device, cx).or_else(|| {
             (1..=right_panel::MAX_DEVICE_TABS).find(|slot| {
                 !self.devices.has_view(&(chat.clone(), *slot))
                     && !self.panel_has(chat, Surface::Device(*slot))
@@ -94,11 +94,11 @@ impl Workspace {
     fn close_agent_device(
         &mut self,
         chat: &ThreadId,
-        id: &str,
+        device: &Device,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        while let Some(slot) = self.devices.slot_of(chat, id, cx) {
+        while let Some(slot) = self.devices.slot_of(chat, device, cx) {
             self.close_device_tab(&(chat.clone(), slot), window, cx);
         }
     }
@@ -141,13 +141,37 @@ mod tests {
             owner.update(app, |this, cx| {
                 assert_eq!(this.devices.open_in(&two, cx), [iphone()]);
                 assert!(this.devices.open_in(&one, cx).is_empty());
-                this.close_agent_device(&two, "AAA", window, cx);
+                this.close_agent_device(&two, &iphone(), window, cx);
                 assert!(this.devices.open_in(&two, cx).is_empty());
 
                 this.settings.browser_auto_float = false;
                 this.present_agent_device(&two, iphone(), window, cx);
                 assert!(!this.devices.floats_over(&two));
                 assert_eq!(this.surface(), Some(Surface::Device(1)));
+            });
+        })
+        .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn another_machines_tab_with_the_same_id_is_left_alone(cx: &mut TestAppContext) {
+        let (owner, window, ids, _dirs) = window_with_chats(cx, &["One"]);
+        let one = ids[0].clone();
+        let remote = Device {
+            source: "mac".into(),
+            ..iphone()
+        };
+        cx.update_window(window, |_, window, app| {
+            owner.update(app, |this, cx| {
+                this.open_thread(&one, window, cx);
+                this.present_agent_device(&one, remote.clone(), window, cx);
+                this.present_agent_device(&one, iphone(), window, cx);
+                assert_eq!(this.devices.open_in(&one, cx), [remote.clone(), iphone()]);
+                this.close_agent_device(&one, &iphone(), window, cx);
+                assert_eq!(
+                    this.devices.open_in(&one, cx),
+                    std::slice::from_ref(&remote)
+                );
             });
         })
         .unwrap();

@@ -51,12 +51,16 @@ impl DeviceTabs {
         self.views.contains_key(key)
     }
 
-    /// The tab of `chat` that shows the device `id`.
-    pub(super) fn slot_of(&self, chat: &ThreadId, id: &str, cx: &App) -> Option<u8> {
-        let found = self
-            .views
-            .iter()
-            .find(|(key, (view, _))| key.0 == *chat && view.read(cx).device_id() == Some(id));
+    /// The tab of `chat` that shows `device`.
+    pub(super) fn slot_of(
+        &self,
+        chat: &ThreadId,
+        device: &perihelion_engine::Device,
+        cx: &App,
+    ) -> Option<u8> {
+        let found = self.views.iter().find(|(key, (view, _))| {
+            key.0 == *chat && view.read(cx).device().is_some_and(|d| d.same(device))
+        });
         found.map(|(key, _)| key.1)
     }
 
@@ -152,9 +156,11 @@ impl Workspace {
                 self.open_surface(Surface::Device(key.1), window, cx);
             }
             // A device has one tab: show the one that already has it.
-            DeviceEvent::Opened(id) => {
+            DeviceEvent::Opened(device) => {
                 let other = self.devices.views.iter().find(|(other, (view, _))| {
-                    other.0 == key.0 && **other != *key && view.read(cx).device_id() == Some(id)
+                    other.0 == key.0
+                        && **other != *key
+                        && view.read(cx).device().is_some_and(|d| d.same(device))
                 });
                 if let Some(slot) = other.map(|(other, _)| other.1) {
                     self.close_device_tab(key, window, cx);
@@ -198,11 +204,11 @@ impl Workspace {
             .devices
             .views
             .get(key)
-            .and_then(|(view, _)| view.read(cx).device_id().map(str::to_owned));
+            .and_then(|(view, _)| view.read(cx).device().cloned());
         self.devices.close(key);
-        if let Some(id) = device {
+        if let Some(device) = device {
             let (devices, chat) = (self.engine.devices(), key.0.clone());
-            cx.background_spawn(async move { devices.release_agent_device(&chat, &id) })
+            cx.background_spawn(async move { devices.release_agent_device(&chat, &device) })
                 .detach();
         }
     }
@@ -396,7 +402,9 @@ mod tests {
                 let view = owner.read(app).device_view(slot).unwrap().clone();
                 view.update(app, |view, _| view.show_for_test(id));
             }
-            emit(app, 2, DeviceEvent::Opened("AAA".into()));
+            let view = owner.read(app).device_view(2).unwrap();
+            let opened = view.read(app).device().unwrap().clone();
+            emit(app, 2, DeviceEvent::Opened(opened));
         })
         .unwrap();
         cx.run_until_parked();

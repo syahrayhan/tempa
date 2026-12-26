@@ -518,10 +518,13 @@ impl Devices {
         taken
     }
 
-    /// Releases what `chat`'s agent holds of the device `id`, as when its tab closes.
-    pub fn release_agent_device(&self, chat: &ThreadId, id: &str) {
-        let taken = self
-            .take_claims(|claim| claim.chat == *chat && names(&claim.device, &claim.opened_as, id));
+    /// Releases what `chat`'s agent holds of `device`, as when its tab closes.
+    pub fn release_agent_device(&self, chat: &ThreadId, device: &Device) {
+        let taken = self.take_claims(|claim| {
+            claim.chat == *chat
+                && claim.device.source == device.source
+                && names(&claim.device, &claim.opened_as, &device.id)
+        });
         taken.iter().for_each(|claim| self.release(claim));
     }
 
@@ -664,7 +667,7 @@ impl Devices {
         })))
     }
 
-    /// What `chat` has open under `id`, or last, of this computer.
+    /// What `chat` has open under `id`, or last: of this computer when one is.
     fn held(&self, chat: &ThreadId, open: &[Device], id: Option<&str>) -> Vec<(Device, String)> {
         let mut held: Vec<(Device, String)> = open
             .iter()
@@ -673,11 +676,14 @@ impl Devices {
         // Claims come last: the newest is what the agent opened last.
         for claim in lock(&self.agents.claims).iter() {
             if claim.chat == *chat {
-                held.retain(|(device, _)| device.id != claim.device.id);
+                held.retain(|(device, _)| !device.same(&claim.device));
                 held.push((claim.device.clone(), claim.opened_as.clone()));
             }
         }
         held.retain(|(device, opened_as)| id.is_none_or(|id| names(device, opened_as, id)));
+        if held.iter().any(|(device, _)| device.source == LOCAL_SOURCE) {
+            held.retain(|(device, _)| device.source == LOCAL_SOURCE);
+        }
         held
     }
 
