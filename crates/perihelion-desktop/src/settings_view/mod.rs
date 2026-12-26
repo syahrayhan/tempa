@@ -57,6 +57,7 @@ mod snapshot_recorder;
 mod snapshots;
 mod snooze_options;
 mod source_hosts;
+pub(crate) use source_hosts::host_state;
 mod storage;
 mod tabs;
 mod theme_search;

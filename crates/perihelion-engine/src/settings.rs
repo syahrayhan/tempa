@@ -1045,7 +1045,7 @@ pub struct AppSettings {
     /// The `gh` logins chosen per host; see [`Engine::set_github_login`].
     pub github_logins: BTreeMap<String, perihelion_git::HostLogins>,
     /// What Settings hold for Bitbucket, the tokens in the secret store; see
-    /// [`Engine::set_bitbucket`].
+    /// [`Engine::set_sign_in`].
     pub bitbucket: Vec<crate::EnvVar>,
     /// Source hosts switched off in Settings; see [`Engine::apply_source_hosts`].
     pub source_hosts_off: Vec<perihelion_git::PrHost>,

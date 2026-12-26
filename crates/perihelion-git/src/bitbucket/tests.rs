@@ -25,6 +25,7 @@ fn signed_in(server: &str, cloud_api: &str) {
                 })
             })),
         },
+        ..Default::default()
     }));
 }
 

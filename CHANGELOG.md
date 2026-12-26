@@ -11,6 +11,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Project actions in Settings → Projects: add, edit, reorder and delete them, give them a shortcut, and import them from `perihelion.json`.
 - An action can run on a new worktree (the agent can wait for it) or when a chat settles, stop when the chat settles, and open a preview.
 - `perihelion.json` accepts `scripts` as a list of actions, and `iconPath`.
+- Publish a repository to any source host that can create one.
+- GitCafe, TanStack Source and Cursor Origin work as source control hosts.
 - `perihelion --version` prints the version.
 - Pull requests and Issues filters: search authors, labels and assignees; the menu shows what is picked.
 - `perihelion trace summary` lists counts, latency and failures from local diagnostics.

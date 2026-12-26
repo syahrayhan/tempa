@@ -19,6 +19,7 @@ use crate::pr_detail::{
 use crate::pr_diff::PrDiff;
 use crate::pr_list::PrRow;
 use crate::pr_review::{Posted, ReviewResult, ReviewSubmission, Verdict};
+use crate::publish::NewRepository;
 use crate::reactions::IssueReactions;
 use crate::rest::{Api, PAGES, Secret, filled, name_or_ghost};
 use crate::{Error, NewIssue, Result};
@@ -345,6 +346,38 @@ fn can_write(api: &Api, repo: &RepoId) -> bool {
 }
 
 impl Forge for Cloud {
+    fn create_repository(&self, _dir: &Path, name: &str, private: bool) -> Result<NewRepository> {
+        let api = cloud()?;
+        let (workspace, slug) = name
+            .split_once('/')
+            .ok_or_else(|| unsupported("Use workspace/repository."))?;
+        let path = format!("/repositories/{}/{}", encode(workspace), encode(slug));
+        let body = json!({ "scm": "git", "is_private": private });
+        let reply = api.send("POST", &path, Some(&body))?;
+        let v = api
+            .value(&reply)
+            .map_err(|error| Error::Unsure(error.to_string()))?;
+        let clone = |name: &str| {
+            v["links"]["clone"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .find(|link| opt_str(link, "name").eq_ignore_ascii_case(name))
+                .map(|link| opt_str(link, "href"))
+                .unwrap_or_default()
+        };
+        let web_url = opt_str(&v["links"]["html"], "href");
+        let https_url = match clone("https") {
+            url if url.is_empty() => web_url.clone(),
+            url => url,
+        };
+        Ok(NewRepository {
+            web_url,
+            https_url,
+            ssh_url: clone("ssh"),
+        })
+    }
+
     fn default_branch(&self, _dir: &Path, repo: &RepoId) -> Result<String> {
         let api = cloud()?;
         let v = api.get(&repo_path(repo)?)?;

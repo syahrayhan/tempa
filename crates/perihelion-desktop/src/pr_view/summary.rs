@@ -172,9 +172,11 @@ impl PrView {
                     .when(detail.reviewers.is_empty(), |this| {
                         this.child(div().text_color(muted).child("None"))
                     })
-                    .when(detail.can_write, |this| {
-                        this.child(self.render_picker(Kind::Reviewers, cx))
-                    }),
+                    .when(
+                        detail.can_write
+                            && perihelion_git::host_caps(detail.repository.host).ask_review,
+                        |this| this.child(self.render_picker(Kind::Reviewers, cx)),
+                    ),
             )
             .when_some(decision, |this, (text, color)| {
                 this.child(
