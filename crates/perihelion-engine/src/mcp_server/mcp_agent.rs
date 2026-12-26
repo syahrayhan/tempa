@@ -218,5 +218,42 @@ fn all() -> Vec<Value> {
             }),
             &["action"],
         ),
+        tool(
+            "schedule_task",
+            false,
+            "Only if the user asks to schedule; to watch and report back, wait in this session. Needs `prompt`, object `schedule`. A run waits for a busy turn; `sendMode=auto` steers. `scheduledTaskId` updates only given fields; `enabled=false` pauses. Report the next run.",
+            json!({
+                "prompt": {"type": "string", "maxLength": 120000},
+                "schedule": {"type": "object", "description": "{type:'interval',everyMs}, {type:'fixed_time',timeOfDay,weekdays?} or {type:'once',runAt}. weekdays: 0 is Sunday; default every day."},
+                "scheduledTaskId": id(), "projectId": id(), "title": id(),
+                "enabled": {"type": "boolean", "description": "Default true."},
+                "bindToCurrentThread": {"type": "boolean", "description": "Post here, else new chat per run. Unset: true in own project; updates keep it."},
+                "freshSession": {"type": "boolean", "description": "Runs share one chat, each in a fresh session."},
+                "sendMode": {"type": "string", "enum": ["queue", "auto"]},
+                "clientRequestId": request_id(),
+            }),
+            &[],
+        ),
+        tool(
+            "list_scheduled_tasks",
+            true,
+            "List scheduled tasks. Omit `projectId` for this chat's project. Pass a `scheduledTaskId` to `schedule_task` or `delete_scheduled_task`. In a scheduled run, don't call this to find your task; do the prompt.",
+            json!({"projectId": id(), "scheduledTaskId": id()}),
+            &[],
+        ),
+        tool(
+            "run_scheduled_task_now",
+            false,
+            "Run one scheduled task now. Success means started, not finished.",
+            json!({"scheduledTaskId": id()}),
+            &["scheduledTaskId"],
+        ),
+        tool(
+            "delete_scheduled_task",
+            false,
+            "Delete a scheduled task now. To pause, use `schedule_task` with `enabled=false`.",
+            json!({"scheduledTaskId": id()}),
+            &["scheduledTaskId"],
+        ),
     ]
 }

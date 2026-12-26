@@ -2,8 +2,8 @@
 //! while it is open. They are kept in the store, one document each with a
 //! revision, so two Perihelion processes on one data folder agree on who runs what.
 //!
-//! Only the user makes, changes or starts one: Perihelion's MCP server has no tool
-//! for them.
+//! The user makes them, and an agent can through `schedule_task` (see
+//! `schedule_tools`), never looser than itself.
 
 use std::path::Path;
 

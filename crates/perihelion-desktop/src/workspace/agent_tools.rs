@@ -54,6 +54,7 @@ impl Workspace {
                 AgentEffect::Stop(chat) => self.stop_chat_turn(&chat, cx),
                 AgentEffect::Interrupt(chat) => self.cancel_chat_turn(&chat, cx),
                 AgentEffect::Reload => self.reload_after_agent(),
+                AgentEffect::RunTask(dispatch) => self.send_task_run(*dispatch, window, cx),
                 AgentEffect::Unread(chat) => {
                     self.unseen.insert(chat);
                 }

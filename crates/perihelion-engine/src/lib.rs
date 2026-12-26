@@ -133,6 +133,7 @@ mod rewind;
 mod row_layout;
 mod runs;
 mod schedule;
+mod schedule_tools;
 mod scheduled_tasks;
 mod scratch;
 mod secret_keys;

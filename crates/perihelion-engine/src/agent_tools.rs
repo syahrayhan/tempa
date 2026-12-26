@@ -8,6 +8,7 @@ use serde_json::{Value, json};
 use crate::delegation::{AgentCatalog, AgentEntry, MAX_ACTIVE_TASKS, MAX_TASK_DEPTH};
 use crate::engine::Engine;
 use crate::settings::RuntimeMode;
+use crate::task_clock::TaskDispatch;
 
 /// Who a tool is for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -26,6 +27,10 @@ pub(crate) fn tool_kind(name: &str) -> Option<ToolKind> {
         }
         "interrupt_chat" | "configure_chat" | "organize_chat" | "rename_chat" | "chat_queue"
         | "pending_request" => Some(ToolKind::Manage),
+        "schedule_task"
+        | "list_scheduled_tasks"
+        | "run_scheduled_task_now"
+        | "delete_scheduled_task" => Some(ToolKind::Manage),
         _ => None,
     }
 }
@@ -38,6 +43,8 @@ pub fn is_agent_tool(name: &str) -> bool {
 /// What the app has to do besides answering.
 #[derive(Debug)]
 pub enum AgentEffect {
+    /// Send this claimed run of a scheduled task.
+    RunTask(Box<TaskDispatch>),
     /// Stop the turn of this chat and hold its queue.
     Stop(ThreadId),
     /// Stop the turn of this chat; what waits still follows.
@@ -132,6 +139,10 @@ impl Engine {
             "orchestrator_capabilities" => self
                 .capabilities(caller, text("search"), catalog)
                 .map(AgentAnswer::said),
+            "schedule_task"
+            | "list_scheduled_tasks"
+            | "run_scheduled_task_now"
+            | "delete_scheduled_task" => self.schedule_tool(caller, tool, args),
             "interrupt_chat" | "configure_chat" | "organize_chat" | "rename_chat"
             | "chat_queue" | "pending_request" => self.chat_tool(caller, tool, args, catalog),
             other => Err(format!("unknown tool: {other}")),

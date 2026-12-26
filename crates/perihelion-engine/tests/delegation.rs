@@ -421,3 +421,48 @@ fn a_chat_archives_itself_once_its_turn_completes() {
     let thread = engine.thread_view(&setup.parent.id).unwrap().thread;
     assert_eq!(thread.status, perihelion_core::ThreadStatus::Archived);
 }
+
+#[test]
+fn a_scheduled_task_is_never_looser_than_its_maker() {
+    let setup = Setup::new();
+    let engine = &setup.fx.engine;
+    engine
+        .set_chat_runtime_mode(&setup.parent.id, RuntimeMode::AutoAcceptEdits)
+        .unwrap();
+    let ask = json!({
+        "prompt": "check the build",
+        "schedule": {"type": "interval", "everyMs": 3_600_000},
+        "clientRequestId": "one",
+    });
+    let made = setup.tool("schedule_task", ask.clone()).unwrap();
+    assert_eq!(made["runtimeMode"], "auto-accept-edits");
+    assert_eq!(made["boundThreadId"], setup.parent.id.as_str());
+    let again = setup.tool("schedule_task", ask).unwrap();
+    assert_eq!(made["scheduledTaskId"], again["scheduledTaskId"]);
+    assert_eq!(engine.scheduled_tasks().unwrap().len(), 1);
+
+    let id = made["scheduledTaskId"].clone();
+    let paused = setup
+        .tool(
+            "schedule_task",
+            json!({"scheduledTaskId": id, "enabled": false}),
+        )
+        .unwrap();
+    assert_eq!(paused["enabled"], false);
+    assert!(paused["nextRunAt"].is_null());
+
+    engine
+        .set_chat_runtime_mode(&setup.parent.id, RuntimeMode::ApprovalRequired)
+        .unwrap();
+    for (tool, args) in [
+        (
+            "schedule_task",
+            json!({"scheduledTaskId": id, "enabled": true}),
+        ),
+        ("run_scheduled_task_now", json!({"scheduledTaskId": id})),
+        ("delete_scheduled_task", json!({"scheduledTaskId": id})),
+    ] {
+        let error = setup.tool(tool, args).unwrap_err();
+        assert!(error.contains("allows more"), "{tool}: {error}");
+    }
+}
