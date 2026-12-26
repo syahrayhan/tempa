@@ -880,6 +880,7 @@ mod processes;
 mod project_actions;
 mod project_defaults;
 mod project_filter;
+mod project_github;
 mod project_icon;
 pub(crate) mod project_overrides;
 mod prompt_history;

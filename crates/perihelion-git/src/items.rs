@@ -167,6 +167,19 @@ pub fn alias_refusal(remote: &str) -> Option<String> {
     })
 }
 
+/// The web host and `owner/repo` path a remote address names, on any forge.
+pub(crate) fn web_address(remote: &str) -> Option<(String, String)> {
+    let (domain, path, ssh) = remote_parts(remote.trim())?;
+    let domain = if ssh {
+        web_host(domain)?
+    } else {
+        domain.to_string()
+    };
+    let path = path.trim_matches('/');
+    let path = path.strip_suffix(".git").unwrap_or(path);
+    Some((domain, path.to_string()))
+}
+
 /// The repository a remote address (`https://`, `ssh://` or `git@host:path`) names.
 pub fn repo_of_remote(remote: &str) -> Option<RepoId> {
     let remote = remote.trim();

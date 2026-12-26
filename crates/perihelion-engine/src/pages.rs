@@ -37,7 +37,7 @@ impl PrEntry {
     }
 }
 
-/// The signed-in login on each server, by the server's name in lower case.
+/// The signed-in logins, by [`perihelion_git::gh_account_key`].
 pub type Viewers = HashMap<String, String>;
 
 /// A heading of the list and, under it, rows by their place in what was passed in.
@@ -50,7 +50,7 @@ pub struct PrGroup {
 
 fn viewer<'a>(entry: &PrEntry, viewers: &'a Viewers) -> Option<&'a str> {
     viewers
-        .get(&entry.repo.domain.to_ascii_lowercase())
+        .get(&perihelion_git::gh_account_key(&entry.repo))
         .map(String::as_str)
 }
 

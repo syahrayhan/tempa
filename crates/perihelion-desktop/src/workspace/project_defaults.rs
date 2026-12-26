@@ -6,13 +6,15 @@ use gpui_kit::component::input::{InputEvent, Textarea, TextareaState};
 use perihelion_engine::{InheritedDefaults, ProjectChatDefault, ProjectDefaults, ProjectShell};
 
 pub(super) struct Editor {
-    owner: WeakEntity<Workspace>,
+    pub(super) owner: WeakEntity<Workspace>,
     pub(super) project: Project,
     saved: ProjectDefaults,
     pub(super) draft: ProjectDefaults,
     pub(super) error: Option<String>,
     /// What the project inherits, read off the UI thread once.
     pub(super) inherited: Option<InheritedDefaults>,
+    /// The repository's `gh` login choice, when there is one to make; read off the UI thread.
+    pub(super) github: Option<perihelion_engine::GithubProjectAccount>,
     guide: Entity<TextareaState>,
     _guide: Subscription,
 }
@@ -169,13 +171,29 @@ impl Workspace {
                 saved,
                 error: None,
                 inherited: None,
+                github: None,
                 guide,
                 _guide: typed,
             }
         });
         let engine = self.engine.clone();
         let id = editor.read(cx).project.id.clone();
+        let path = editor.read(cx).project.root_path.clone();
         editor.update(cx, |_, cx| {
+            // Tests set it themselves: they must not reach the user's `gh`.
+            if !cfg!(test) {
+                let engine = engine.clone();
+                cx.spawn(async move |editor, cx| {
+                    let account = cx
+                        .background_spawn(async move { engine.github_project_account(&path) })
+                        .await;
+                    let _ = editor.update(cx, |editor, cx| {
+                        editor.github = account;
+                        cx.notify();
+                    });
+                })
+                .detach();
+            }
             cx.spawn(async move |editor, cx| {
                 let inherited = cx
                     .background_spawn(async move { engine.inherited_defaults(&id) })
@@ -312,6 +330,10 @@ impl Render for Editor {
             cx.entity().downgrade(),
         );
         let muted = cx.theme().muted_foreground;
+        let github = self
+            .github
+            .as_ref()
+            .map(|account| super::project_github::row(account, cx.entity().downgrade(), muted));
         let options = v_flex()
             .gap_3()
             .child(div().text_sm().truncate().child(self.project.name.clone()))
@@ -432,6 +454,7 @@ impl Render for Editor {
                     .child(Textarea::new(&self.guide)))
             })
             .children(self.override_rows(cleanup, &agents, cx))
+            .children(github)
             .child(v_flex().gap_1()
                 .child(div().text_sm().font_medium().child("Agent browser access"))
                 .child(div().text_xs().text_color(muted)
@@ -786,5 +809,67 @@ mod tests {
             });
         })
         .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn a_login_picked_for_a_project_is_saved_for_its_repository(cx: &mut gpui_kit::TestAppContext) {
+        use std::{cell::RefCell, rc::Rc};
+
+        let data = tempfile::tempdir().unwrap();
+        let folder = tempfile::tempdir().unwrap();
+        let engine = Engine::in_memory(data.path()).unwrap();
+        let project = engine.add_project(folder.path()).unwrap();
+        cx.update(gpui_kit::init);
+        let editor = Rc::new(RefCell::new(None));
+        let made = editor.clone();
+        cx.update(|app| {
+            app.observe_new(move |_: &mut Editor, _, cx| {
+                *made.borrow_mut() = Some(cx.entity());
+            })
+            .detach();
+        });
+        let mut workspace = None;
+        let for_window = engine.clone();
+        let frame = cx.open_window(size(px(1160.), px(2000.)), |window, app| {
+            let view = app.new(|cx| Workspace::new(for_window, data.path().into(), window, cx));
+            workspace = Some(view.clone());
+            Root::new(view, window, app)
+        });
+        let workspace = workspace.unwrap();
+        cx.run_until_parked();
+        cx.update_window(frame.into(), |_, window, app| {
+            workspace.update(app, |ws, cx| ws.open_project_defaults(&project, window, cx));
+        })
+        .unwrap();
+        cx.run_until_parked();
+        let editor = editor.borrow().clone().unwrap();
+        cx.update_window(frame.into(), |_, window, app| {
+            editor.update(app, |editor, cx| {
+                // A host nobody else's `gh` has, so the choice this test saves signs nothing in.
+                editor.github = Some(perihelion_engine::GithubProjectAccount {
+                    host: "project.github.test".into(),
+                    repository: "acme/app".into(),
+                    logins: vec!["work".into(), "bot".into()],
+                    choice: None,
+                    default: Some("work".into()),
+                    variable: None,
+                    saved: false,
+                });
+                cx.notify();
+            });
+            window.render_frame(app);
+            window.click("project-github-account", app);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(frame.into(), |_, window, app| {
+            window.render_frame(app);
+            choose_menu_item(window, "bot", app);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        let settings = engine.settings().unwrap();
+        let chosen = &settings.github_logins["project.github.test"];
+        assert_eq!(chosen.repositories["acme/app"], "bot");
     }
 }
