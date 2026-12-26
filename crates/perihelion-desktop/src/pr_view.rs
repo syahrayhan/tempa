@@ -31,7 +31,7 @@ mod timeline;
 mod tracker;
 mod writing;
 
-pub(crate) use page::{IssueKey, PanelState};
+pub(crate) use page::{IssueKey, PanelState, link_entries};
 pub use page::{ListPage, PageEvent, PageKind};
 
 use std::cell::Cell;

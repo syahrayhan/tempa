@@ -1,7 +1,9 @@
 //! The snooze menu, the snooze dialog, and waking chats whose time has come.
 
 use super::*;
+use crate::menus::Entry;
 use gpui_kit::component::WindowExt as _;
+use perihelion_engine::AppSettings;
 
 /// How often snoozed chats are checked for their wake time.
 const WAKE_CHECK: Duration = Duration::from_secs(5);
@@ -239,58 +241,37 @@ impl Workspace {
         });
     }
 
-    /// The snooze entry of a thread's menu.
-    pub(super) fn snooze_menu(
-        menu: PopupMenu,
-        owner: &WeakEntity<Self>,
-        thread_id: &ThreadId,
-        snoozed: bool,
-        window: &mut Window,
-        cx: &mut Context<PopupMenu>,
-    ) -> PopupMenu {
-        let (owner, id) = (owner.clone(), thread_id.clone());
-        if snoozed {
-            return menu.item(render::context_menu::command("Wake thread").on_click(
-                move |_, _, cx| {
-                    let _ = owner.update(cx, |this, cx| this.wake_thread(&id, cx));
-                },
-            ));
-        }
-        menu.submenu("Snooze thread", window, cx, move |menu, _, cx| {
-            Self::snooze_items(menu, &owner, &id, cx)
-        })
-    }
-
     /// When a thread can come back.
-    pub(super) fn snooze_items(
-        menu: PopupMenu,
+    pub(super) fn snooze_entries(
         owner: &WeakEntity<Self>,
         thread_id: &ThreadId,
-        cx: &App,
-    ) -> PopupMenu {
-        let presets = owner.upgrade().map_or_else(Vec::new, |owner| {
-            perihelion_engine::snooze_presets(&owner.read(cx).settings.snooze_presets, now_ms())
-        });
+        settings: &AppSettings,
+        now: i64,
+    ) -> Vec<Entry> {
         let snooze = |label: SharedString, until: Option<i64>| {
             let (owner, id) = (owner.clone(), thread_id.clone());
-            render::context_menu::command(label).on_click(move |_, _, cx| {
+            Entry::new(label).run(move |_, cx| {
                 let _ = owner.update(cx, |this, cx| this.snooze_thread(&id, until, cx));
             })
         };
-        let menu = presets.into_iter().fold(menu, |menu, preset| {
-            let label = format!("{} ({})", preset.label, preset.when);
-            menu.item(snooze(label.into(), Some(preset.until)))
+        let presets = perihelion_engine::snooze_presets(&settings.snooze_presets, now);
+        let mut rows: Vec<Entry> = presets
+            .into_iter()
+            .map(|preset| snooze(preset.label.into(), Some(preset.until)).detail(Some(preset.when)))
+            .collect();
+        let (owner_, id) = (owner.clone(), thread_id.clone());
+        let custom = Entry::new("Custom…").run(move |window, cx| {
+            let _ = owner_.update(cx, |this, cx| {
+                this.open_snooze_dialog(id.clone(), window, cx)
+            });
         });
-        let (owner, id) = (owner.clone(), thread_id.clone());
-        menu.separator()
-            .item(
-                render::context_menu::command("Custom…").on_click(move |_, window, cx| {
-                    let _ = owner.update(cx, |this, cx| {
-                        this.open_snooze_dialog(id.clone(), window, cx)
-                    });
-                }),
-            )
-            .item(snooze("Indefinitely".into(), None))
+        rows.push(if rows.is_empty() {
+            custom
+        } else {
+            custom.separated()
+        });
+        rows.push(snooze("Indefinitely".into(), None));
+        rows
     }
 }
 

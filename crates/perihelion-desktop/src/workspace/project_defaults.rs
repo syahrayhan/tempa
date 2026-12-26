@@ -567,7 +567,7 @@ mod tests {
         cx.run_until_parked();
         cx.update_window(frame.into(), |_, window, app| {
             window.render_frame(app);
-            choose_menu_item(window, "Project defaults…", app);
+            choose_menu_item(window, "Project settings", app);
         })
         .unwrap();
         cx.run_until_parked();

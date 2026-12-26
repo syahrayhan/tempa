@@ -1,35 +1,12 @@
-//! Presentation for the plain project and thread commands, shared by their
-//! right-click and ellipsis menus. The popup, item selection, focus, and
-//! hit testing all stay in Kit. Use native items for shortcuts or danger styling.
-use crate::motion::FadeIn as _;
-use gpui_kit::{
-    ParentElement as _, SharedString, Styled as _, component::menu::PopupMenuItem, div,
-};
-
-pub(in crate::workspace) fn command(label: impl Into<SharedString>) -> PopupMenuItem {
-    let label = label.into();
-    let name = label.clone();
-    PopupMenuItem::element(move |_, _| {
-        div()
-            .flex_1()
-            .min_w_0()
-            .truncate()
-            .child(label.clone())
-            // Scoped by Kit's item id. Hovering or navigating within the
-            // menu does not restart it. Hit targets and focus never move.
-            .reveal("command-label-entrance")
-    })
-    .accessibility_label(name)
-}
-
+//! What a menu of plain rows does with the pointer and the keys.
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use crate::menus::command;
     use gpui_kit::{
-        AppContext as _, Context, FocusHandle, InteractiveElement as _, IntoElement, Render,
-        TestAppContext, Window,
+        AppContext as _, Context, FocusHandle, InteractiveElement as _, IntoElement,
+        ParentElement as _, Render, SharedString, Styled as _, TestAppContext, Window,
         component::menu::ContextMenuExt as _,
-        px, size,
+        div, px, size,
         test::{TestSupportExt as _, TestWindowExt as _},
     };
     use std::{cell::Cell, rc::Rc};
@@ -158,7 +135,11 @@ mod tests {
         cx.update_window(frame.into(), |_, w, app| {
             w.render_frame(app);
             let mut menu = w.within("popup-menu");
-            assert!(menu.find_by_label("Pin thread").visible());
+            // The open chat's row names its key, as T3 Code's menu does.
+            let pin = crate::keybindings::keystroke("mod-shift-p", app)
+                .map(|key| gpui_kit::component::kbd::Kbd::format(&key));
+            let pin = pin.map_or("Pin".to_owned(), |key| format!("Pin, {key}"));
+            assert!(menu.find_by_label(&pin).visible(), "{pin}");
             menu.click(0usize, app);
         })
         .unwrap();
@@ -180,11 +161,7 @@ mod tests {
         cx.run_until_parked();
         cx.update_window(frame.into(), |_, w, app| {
             w.render_frame(app);
-            assert!(
-                w.within("popup-menu")
-                    .find_by_label("New chat (Worktree)")
-                    .visible()
-            );
+            assert!(w.within("popup-menu").find_by_label("New chat").visible());
         })
         .unwrap();
     }

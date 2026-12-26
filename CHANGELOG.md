@@ -12,6 +12,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The page also says which account each GitHub host uses and why, with Rescan.
 - With several `gh` logins, choose the one for a host, for an owner, or in the project's settings for one repository.
 - Agents working on github.com and GHE.com repositories use the chosen login.
+- Right-click menus for the terminal, picture and video previews, a pull request's number, an archived chat, a branch and the workspace path.
 - Pull requests and Issues are now separate pages listing every project's items, with filters, sorting and saved views.
 - What you open from these pages stands in tabs in the right panel.
 - The sidebar has an Issues button and shows Back on these pages. The command palette has "Open issues".
@@ -223,6 +224,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `/side`, "Ask in side chat" for text selected in a reply, "Add to chat" on a side chat answer, and "Fork from this response".
 
 ### Changed
+- Menus have T3 Code's rows, order, icons and shortcuts; the app's further actions are under "More".
 - New worktrees start from the remote's default branch. Turn it off with Settings → Worktrees → "Start from remote".
 - The Pull requests page says why a project could not be read.
 - Notices are now toasts at the top right. They stack, time out, pause under the pointer, and close with ×, Escape or a swipe.
