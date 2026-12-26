@@ -3,19 +3,31 @@
 
 use gpui_kit::Div;
 
+use gpui_kit::component::tooltip::Tooltip;
+
 use super::*;
 
 /// Room for the macOS traffic lights at the window's left edge.
 const TRAFFIC_LIGHTS_W: f32 = 80.;
 
-/// Where the traffic lights sit so they centre on the headers.
+/// Where the traffic lights sit so they centre on the headers, in points: they are native and
+/// keep their size at any zoom.
 pub fn traffic_light_position() -> gpui_kit::Point<Pixels> {
-    gpui_kit::point(px(16.), px((theme::layout::TOPBAR_H_PX - 14.) / 2.))
+    let height = theme::layout::TOPBAR_H_PX * crate::zoom::factor();
+    gpui_kit::point(px(16.), px((height - 14.) / 2.))
 }
 
 /// A square icon button of the headers and the sidebar.
 pub(super) fn icon_button(id: impl Into<gpui_kit::ElementId>, icon: IconName) -> Button {
     Button::new(id).ghost().small().size(px(28.)).icon(icon)
+}
+
+/// One that shows or hides a panel, `shown` or not.
+pub(super) fn panel_toggle(id: &'static str, icon: IconName, shown: bool, cx: &App) -> Button {
+    icon_button(id, icon)
+        .text_color(cx.theme().foreground.opacity(0.8))
+        .toggled(shown)
+        .selected(shown)
 }
 
 /// A column header that drags the window. `leftmost` keeps clear of the
@@ -41,7 +53,11 @@ pub(super) fn column_header(
                 .window_controls(rightmost)
                 .on_close_window(|_, window, cx| super::close_guard::request_close(window, cx))
                 .h(px(theme::layout::TOPBAR_H_PX))
-                .pl(px(if lights { TRAFFIC_LIGHTS_W } else { 12. }))
+                .pl(px(if lights {
+                    TRAFFIC_LIGHTS_W / crate::zoom::factor()
+                } else {
+                    12.
+                }))
                 .bg(gpui_kit::transparent_black())
                 .border_b_0()
                 .child(
@@ -51,7 +67,7 @@ pub(super) fn column_header(
                         .relative()
                         .size_full()
                         .overflow_hidden()
-                        .child(content.absolute().inset_0().items_center().pr_2().gap_1()),
+                        .child(content.absolute().inset_0().items_center().pr_3().gap_1()),
                 ),
         )
         .into_any_element()
@@ -59,7 +75,12 @@ pub(super) fn column_header(
 
 impl Workspace {
     pub(super) fn sidebar_toggle(&self, cx: &mut Context<Self>) -> Button {
-        icon_button("toggle-sidebar", IconName::PanelLeft)
+        let icon = if self.sidebar_open {
+            IconName::PanelLeftClose
+        } else {
+            IconName::PanelLeft
+        };
+        icon_button("toggle-sidebar", icon)
             .toggled(self.sidebar_open)
             .accessibility_label("Toggle sidebar")
             .tooltip_with_action("Toggle sidebar", &ToggleSidebar, Some(KEY_CONTEXT))
@@ -71,6 +92,7 @@ impl Workspace {
             .flex_none()
             .child(
                 icon_button("history-back", IconName::ArrowLeft)
+                    .icon(Icon::new(IconName::ArrowLeft).size_3p5())
                     .w(px(24.))
                     .disabled(self.visited_before.is_empty())
                     .accessibility_label("Go back")
@@ -81,6 +103,7 @@ impl Workspace {
             )
             .child(
                 icon_button("history-forward", IconName::ArrowRight)
+                    .icon(Icon::new(IconName::ArrowRight).size_3p5())
                     .w(px(24.))
                     .disabled(self.visited_after.is_empty())
                     .accessibility_label("Go forward")
@@ -103,11 +126,11 @@ impl Workspace {
         let content = h_flex()
             .flex_1()
             .min_w_0()
-            .mr_neg_1()
+            .mr_neg_2()
             .child(self.sidebar_toggle(cx))
             .child(
                 line()
-                    .flex_1()
+                    .flex_initial()
                     .min_w_0()
                     .pl_1()
                     .flex_wrap()
@@ -170,12 +193,15 @@ impl Workspace {
             })
             .when(self.page() == Panel::Chat && self.open.is_some(), |this| {
                 this.child(
-                    icon_button("toggle-details", IconName::SquareMenu)
-                        .toggled(self.details_shown())
-                        .selected(self.details_shown())
-                        .accessibility_label("Thread details")
-                        .tooltip_with_action("Thread details", &ToggleDetails, Some(KEY_CONTEXT))
-                        .on_click(cx.listener(|this, _, _, cx| this.toggle_details(cx))),
+                    panel_toggle(
+                        "toggle-details",
+                        IconName::SquareMenu,
+                        self.details_shown(),
+                        cx,
+                    )
+                    .accessibility_label("Thread details")
+                    .tooltip_with_action("Thread details", &ToggleDetails, Some(KEY_CONTEXT))
+                    .on_click(cx.listener(|this, _, _, cx| this.toggle_details(cx))),
                 )
             })
             // An open panel has them in its own header, at the same place.
@@ -193,18 +219,19 @@ impl Workspace {
     pub(super) fn panel_toggles(&self, cx: &mut Context<Self>) -> Vec<Button> {
         let shown = self.right_panel_shown();
         let mut toggles = vec![
-            icon_button("toggle-terminal", IconName::PanelBottom)
-                .toggled(self.terminal_open)
-                .selected(self.terminal_open)
-                .accessibility_label("Terminal")
-                .tooltip_with_action("Terminal", &ToggleTerminal, Some(KEY_CONTEXT))
-                .on_click(cx.listener(|this, _, window, cx| this.toggle_terminal(window, cx))),
+            panel_toggle(
+                "toggle-terminal",
+                IconName::PanelBottom,
+                self.terminal_open,
+                cx,
+            )
+            .accessibility_label("Terminal")
+            .tooltip_with_action("Terminal", &ToggleTerminal, Some(KEY_CONTEXT))
+            .on_click(cx.listener(|this, _, window, cx| this.toggle_terminal(window, cx))),
         ];
         if self.page() == Panel::Chat && self.open.is_some() {
             toggles.push(
-                icon_button("toggle-right-panel", IconName::PanelRight)
-                    .toggled(shown)
-                    .selected(shown)
+                panel_toggle("toggle-right-panel", IconName::PanelRight, shown, cx)
                     .accessibility_label("Right panel")
                     .tooltip_with_action("Right panel", &ToggleRightPanel, Some(KEY_CONTEXT))
                     .on_click(
@@ -218,7 +245,6 @@ impl Workspace {
     /// `project / chat title`; the project starts a new chat, the title opens
     /// the chat's menu and renames on a double click.
     fn render_breadcrumb(&self, cx: &mut Context<Self>) -> AnyElement {
-        let palette = theme::palette(cx);
         let page = match self.page() {
             Panel::Onboarding => Some("Welcome"),
             Panel::Prs => Some("Pull requests"),
@@ -232,7 +258,7 @@ impl Workspace {
                 .flex_1()
                 .min_w_0()
                 .truncate()
-                .pl_1()
+                .pl_2()
                 .text_sm()
                 .font_medium()
                 .child(page.unwrap_or("Perihelion"))
@@ -270,6 +296,7 @@ impl Workspace {
             .map(|entry| (entry.repos.clone(), entry.meta.clone()))
             .unwrap_or_default();
         let project_owner = owner.clone();
+        let new_chat = SharedString::from(format!("New chat in {}", project.name));
         let icon = meta.icon.clone();
         let menu_thread = open.thread.id.clone();
         let rename_id = open.thread.id.clone();
@@ -279,15 +306,15 @@ impl Workspace {
         h_flex()
             .flex_1()
             .min_w_0()
-            .pl_1()
-            .gap_1p5()
+            .pl_2()
+            .gap_3()
             .items_center()
             .text_sm()
+            .font_medium()
             .child(
                 h_flex()
                     .id("header-project")
-                    .flex_none()
-                    .max_w(px(220.))
+                    .min_w_0()
                     .gap_1p5()
                     .items_center()
                     .rounded(px(4.))
@@ -301,34 +328,56 @@ impl Workspace {
                     .child(identity::project_tile(
                         &open.project.name,
                         icon.as_ref(),
-                        16.,
+                        14.,
                         cx,
                     ))
-                    .child(div().truncate().child(open.project.name.clone()))
+                    .child(div().min_w_0().truncate().child(open.project.name.clone()))
+                    .tooltip(move |window, cx| Tooltip::new(new_chat.clone()).build(window, cx))
                     .context_menu(move |menu, _, _| {
                         Self::project_menu(menu, &project_owner, &project, &repos, &meta)
                     }),
             )
-            .child(div().flex_none().text_color(palette.text_faint).child("/"))
+            .child(
+                div()
+                    .flex_none()
+                    .text_color(cx.theme().muted_foreground)
+                    .child("/"),
+            )
             .child(
                 div()
                     .id("header-title")
-                    .min_w_0()
-                    .on_click(
-                        cx.listener(move |this, event: &gpui_kit::ClickEvent, window, cx| {
-                            if event.click_count() == 2 {
+                    .group("header-title")
+                    .min_w(px(40.))
+                    // Before the button takes the press for its menu.
+                    .capture_any_mouse_down(cx.listener(
+                        move |this, event: &gpui_kit::MouseDownEvent, window, cx| {
+                            if event.button == MouseButton::Left && event.click_count == 2 {
+                                cx.stop_propagation();
+                                window.prevent_default();
                                 this.start_rename(rename_id.clone(), true, window, cx);
                             }
-                        }),
-                    )
+                        },
+                    ))
                     .child(
                         Button::new("thread-actions-menu")
-                            .ghost()
+                            .text()
                             .small()
-                            .px_1p5()
+                            .gap_1()
+                            .h(px(28.))
                             .max_w_full()
                             .label(open.thread.title.clone())
-                            .dropdown_caret(true)
+                            .child(
+                                div()
+                                    .flex_none()
+                                    .invisible()
+                                    .group_hover("header-title", |caret| caret.visible())
+                                    .child(
+                                        Icon::new(IconName::ChevronDown)
+                                            .size_3p5()
+                                            .text_color(cx.theme().muted_foreground),
+                                    ),
+                            )
+                            .tooltip(open.thread.title.clone())
                             .accessibility_label("Thread actions")
                             .dropdown_menu(move |menu, window, cx| {
                                 let menu =
@@ -393,5 +442,32 @@ impl Workspace {
                 }
             },
         ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::workspace::shortcuts::tests::window_with_chats;
+    use gpui_kit::{AppContext as _, TestAppContext, test::TestWindowExt as _};
+
+    #[gpui_kit::test]
+    fn a_double_click_on_the_title_renames_the_chat(cx: &mut TestAppContext) {
+        let (owner, window, ids, _dirs) = window_with_chats(cx, &["One"]);
+        let mut on = |act: &dyn Fn(&mut gpui_kit::Window, &mut gpui_kit::App)| {
+            cx.update_window(window, |_, window, app| {
+                window.render_frame(app);
+                act(window, app);
+                window.render_frame(app);
+            })
+            .unwrap();
+            cx.run_until_parked();
+        };
+        on(&|window, app| owner.update(app, |view, cx| view.open_thread(&ids[0], window, cx)));
+        on(&|window, app| window.double_click("thread-actions-menu", app));
+        on(&|_, app| {
+            let view = owner.read(app);
+            assert_eq!(view.renaming_thread.as_ref(), Some(&ids[0]));
+            assert!(view.renaming_in_header);
+        });
     }
 }

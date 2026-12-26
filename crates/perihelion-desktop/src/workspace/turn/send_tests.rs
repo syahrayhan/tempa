@@ -171,7 +171,7 @@ fn working_where_mod_enter_sends(cx: &mut TestAppContext) -> Fake {
 }
 
 /// Makes the fake project a Git repository with a commit.
-fn commit(folder: &std::path::Path) {
+pub(super) fn commit(folder: &std::path::Path) {
     let git = |args: &[&str]| {
         let done = std::process::Command::new("git")
             .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
@@ -829,6 +829,44 @@ fn ask(ws: &mut Workspace, key: &str, cx: &mut Context<Workspace>) {
         }],
     };
     ws.on_agent_event(key, generation, request, cx);
+}
+
+#[cfg(unix)]
+#[gpui_kit::test]
+fn a_card_that_asks_to_push_names_the_hook_the_push_would_run(cx: &mut TestAppContext) {
+    use std::os::unix::fs::PermissionsExt as _;
+    let fake = Fake::new(cx);
+    commit(fake.folder.path());
+    let hook = fake.folder.path().join(".git/hooks/pre-push");
+    std::fs::create_dir_all(hook.parent().unwrap()).unwrap();
+    std::fs::write(&hook, "#!/bin/sh\nexit 1\n").unwrap();
+    std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+    use_fake(&fake, cx);
+    fake.how("hang");
+    fake.act(cx, |ws, w, cx| {
+        ws.set_runtime_mode(RuntimeMode::ApprovalRequired, cx);
+        ws.composer
+            .update(cx, |state, cx| state.set_value("work", w, cx));
+        assert!(ws.send(w, cx));
+    });
+    fake.wait(cx, |ws| {
+        fake.prompts().len() == 1 && ws.live.contains_key(&fake.key)
+    });
+    fake.act(cx, |ws, _, cx| {
+        let generation = ws.live[&fake.key].generation;
+        let request = AgentEvent::PermissionRequest {
+            request_id: "push".into(),
+            session_id: "s1".into(),
+            tool_call_id: "t".into(),
+            title: "git push -u origin work".into(),
+            options: Vec::new(),
+        };
+        ws.on_agent_event(&fake.key, generation, request, cx);
+    });
+    fake.wait(cx, |ws| {
+        let card = ws.open.as_ref().unwrap().permission.as_ref();
+        card.is_some_and(|card| card.hook == ["Hook file: .git/hooks/pre-push"])
+    });
 }
 
 #[gpui_kit::test]

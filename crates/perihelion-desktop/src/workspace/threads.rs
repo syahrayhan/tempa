@@ -1,7 +1,7 @@
 //! Threads: creating, forking, renaming, archiving and removing chats.
 
 use super::*;
-use perihelion_engine::TurnStatus;
+use perihelion_engine::{PullNow, TurnStatus};
 
 impl Workspace {
     /// Creates a chat in `project` and opens it. `prepare` runs first, off the
@@ -527,8 +527,16 @@ impl Workspace {
     }
 
     /// Settles a chat whose pull request merged or closed.
-    pub(super) fn settle_for_pr(&mut self, thread_id: &ThreadId, number: u64, state: &str) {
-        match self.engine.settle_for_pr(thread_id, number, state) {
+    pub(super) fn settle_for_pr(&mut self, thread_id: &ThreadId, pull: &PullNow) {
+        let at_work = self
+            .projects
+            .iter()
+            .flat_map(|entry| &entry.threads)
+            .any(|thread| thread.id == *thread_id && self.terminal_at_work(thread));
+        if at_work {
+            return;
+        }
+        match self.engine.settle_for_pr(thread_id, pull) {
             Ok(Some(settings)) => {
                 self.settings = settings;
                 self.undo.forget(thread_id);
@@ -716,6 +724,7 @@ impl Workspace {
         self.drop_side_chats(|thread_id| doomed.contains(thread_id));
         self.drop_right_panels(|thread_id| doomed.contains(thread_id));
         self.drop_split(|thread_id| doomed.contains(thread_id));
+        self.drop_popouts(|thread_id| doomed.contains(thread_id), cx);
         self.forget_chats(|thread_id| doomed.contains(thread_id));
         self.collapsed_projects.remove(&project_id);
         self.reload_projects();
@@ -852,6 +861,7 @@ impl Workspace {
         }
         self.drop_side_chats(|gone| gone == thread_id);
         self.drop_split(|gone| gone == thread_id);
+        self.drop_popouts(|gone| gone == thread_id, cx);
         // An archived chat keeps what waits in it, so that Undo brings it back.
         if matches!(self.engine.store().get_thread(thread_id), Ok(Some(_))) {
             self.resumes.remove(thread_id);

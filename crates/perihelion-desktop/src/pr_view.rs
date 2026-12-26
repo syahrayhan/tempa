@@ -379,7 +379,7 @@ fn read(engine: &Engine, dir: &std::path::Path, target: PrTarget, known: Option<
     };
     let pick = match &detail {
         Load::Ready(detail) => engine
-            .pr_merge_method(&detail.repository)
+            .preferred_merge_method(dir, &detail.repository, &detail.merge_methods)
             .unwrap_or_else(|error| {
                 log::warn!("could not read the merge method: {error}");
                 None

@@ -1,12 +1,21 @@
 //! The About page's rows on newer releases of Perihelion.
-use super::{Look, SettingsView, setting_row};
+use super::{Look, SettingsTab, SettingsView, setting_row};
 use crate::motion::Button;
 use crate::updates::update_track;
 use gpui_kit::component::{Disableable as _, Sizable as _, button::ButtonVariants as _, h_flex};
-use gpui_kit::{AnyElement, Context, ParentElement as _, Styled as _};
+use gpui_kit::{AnyElement, Context, ParentElement as _, Styled as _, Window};
 use perihelion_engine::UpdateTrack;
 
 impl SettingsView {
+    /// The menu's "Check for Updates…": the page that has the check, and a check.
+    pub(crate) fn check_for_updates(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.select_tab(SettingsTab::About, window, cx);
+        if self.settings.check_app_updates {
+            self.updates
+                .update(cx, |updates, cx| updates.check_app(true, cx));
+        }
+    }
+
     pub(super) fn app_update_rows(&self, look: &Look, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let on = self.settings.check_app_updates;
         let app = &self.updates.read(cx).app;
@@ -78,6 +87,7 @@ impl SettingsView {
                 Some("Nightly lists only releases published as nightly builds.".into()),
                 track,
             ),
+            self.command_line_row(look, cx),
         ]
     }
 }

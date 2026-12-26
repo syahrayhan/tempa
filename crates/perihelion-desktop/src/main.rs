@@ -1,16 +1,15 @@
+mod cli;
 mod history_cli;
 
 use std::io::IsTerminal as _;
 use std::path::{Path, PathBuf};
 
 use gpui_kit::component::{ThemeMode, TitleBar};
-use gpui_kit::{
-    App, AppContext as _, TaskExt as _, TitlebarOptions, WindowBounds, WindowOptions, px, size,
-};
+use gpui_kit::{App, AppContext as _, TitlebarOptions, WindowOptions, px, size};
 use perihelion_desktop::workspace::{self, Workspace};
-use perihelion_engine::Engine;
+use perihelion_engine::{AppCall, AppCallError, AppClaim, AppCommand, Engine};
 
-use perihelion_desktop::motion_preference;
+use perihelion_desktop::{motion_preference, window_place};
 
 /// The folders [`default_data_dir`] chooses from: today's, and the one from when the app was
 /// called Tempa.
@@ -91,6 +90,19 @@ fn install_panic_hook(data_dir: &std::path::Path) {
 /// `perihelion mcp-server`: serves Perihelion's own MCP server on stdin/stdout for an
 /// agent, reading the same database as the app.
 fn serve_mcp(data_dir: &std::path::Path) -> ! {
+    // Added by hand to an outside client: it gets what the user allowed it, from
+    // the running app, and this process opens nothing.
+    if std::env::var_os(perihelion_engine::AGENT_MCP_ENV).is_none() {
+        let token = std::env::var(perihelion_engine::OUTSIDE_TOKEN_ENV).unwrap_or_default();
+        let stdin = std::io::stdin();
+        let result = perihelion_engine::serve_outside_mcp(
+            data_dir,
+            &token,
+            stdin.lock(),
+            std::io::stdout().lock(),
+        );
+        std::process::exit(i32::from(result.is_err()));
+    }
     let engine = match Engine::open_for_helper(data_dir) {
         Ok(engine) => engine,
         Err(error) => {
@@ -108,6 +120,32 @@ fn serve_mcp(data_dir: &std::path::Path) -> ! {
     std::process::exit(i32::from(result.is_err()));
 }
 
+/// What a second start hands to the running app.
+fn handed_over(args: &[std::ffi::OsString]) -> AppCommand {
+    let prefix = format!("{}:", perihelion_engine::LINK_SCHEME);
+    args.iter()
+        .filter_map(|arg| arg.to_str())
+        .find(|arg| arg.starts_with(&prefix))
+        .map_or(AppCommand::Activate, |link| AppCommand::Open {
+            link: link.to_owned(),
+        })
+}
+
+/// Gives the running app what this start was asked to do, and ends.
+fn hand_over(data_dir: &std::path::Path, command: &AppCommand) -> ! {
+    // It may still be starting.
+    for _ in 0..50 {
+        match perihelion_engine::call_app(data_dir, command) {
+            Ok(_) => std::process::exit(0),
+            Err(AppCallError::NotRunning) => {
+                std::thread::sleep(std::time::Duration::from_millis(100));
+            }
+            Err(error) => give_up(&error.to_string()),
+        }
+    }
+    give_up("Perihelion is already open and does not answer.")
+}
+
 /// How agents start [`serve_mcp`]: this executable with `mcp-server`, and
 /// the data folder in `PERIHELION_DATA_DIR`.
 fn builtin_mcp_spec(data_dir: &std::path::Path) -> Option<perihelion_acp::McpServerSpec> {
@@ -116,10 +154,13 @@ fn builtin_mcp_spec(data_dir: &std::path::Path) -> Option<perihelion_acp::McpSer
         name: perihelion_engine::MCP_SERVER_NAME.to_owned(),
         command: exe.to_string_lossy().into_owned(),
         args: vec![perihelion_engine::MCP_SERVER_ARG.to_owned()],
-        env: vec![(
-            "PERIHELION_DATA_DIR".to_owned(),
-            data_dir.to_string_lossy().into_owned(),
-        )],
+        env: vec![
+            (
+                "PERIHELION_DATA_DIR".to_owned(),
+                data_dir.to_string_lossy().into_owned(),
+            ),
+            (perihelion_engine::AGENT_MCP_ENV.to_owned(), "1".to_owned()),
+        ],
         ..Default::default()
     })
 }
@@ -137,6 +178,18 @@ fn main() {
     if args.first().and_then(|arg| arg.to_str()) == Some(perihelion_engine::MCP_SERVER_ARG) {
         serve_mcp(&data_dir);
     }
+    // `perihelion app` with no app open starts one, for its folder.
+    let folder = cli::dispatch(&args, &data_dir);
+    // Before the data folder is opened: opening it takes the turns a running app
+    // records for dead.
+    let (instance, calls) = match perihelion_engine::claim_app(&data_dir) {
+        Ok(AppClaim::First(instance, calls)) => (Some(instance), calls),
+        Ok(AppClaim::Running) => hand_over(&data_dir, &handed_over(&args)),
+        Err(error) => {
+            eprintln!("perihelion: the command line can't reach this window: {error}");
+            (None, async_channel::unbounded().1)
+        }
+    };
     // Both would write the same chats, and this one would take the other's running turns for dead.
     #[cfg(target_os = "macos")]
     if data_dir == default_data_dirs(&home)[1] && tempa_is_open() {
@@ -194,6 +247,23 @@ fn main() {
     };
 
     let app = gpui_kit::application().with_assets(gpui_kit::assets::AllAssets);
+    // What the system asks the app to open comes before there is a window, so it waits in a
+    // channel: links, and web pages dropped on the Dock icon or chosen with "Open With".
+    let (links, opened) = async_channel::unbounded();
+    app.on_open_urls(move |urls| {
+        if let Some(page) = workspace::opened_page(&urls) {
+            let _ = links.try_send(workspace::Incoming::Page(page));
+        }
+        for url in urls {
+            // Web links come when Perihelion is the default browser, which it can
+            // be where it has a browser of its own.
+            let web = cfg!(target_os = "macos")
+                && (url.starts_with("https:") || url.starts_with("http:"));
+            if web || url.starts_with(&format!("{}:", perihelion_engine::LINK_SCHEME)) {
+                let _ = links.try_send(workspace::Incoming::Link(url));
+            }
+        }
+    });
     // Closing the window leaves Perihelion running, as Mac apps do; clicking the
     // Dock icon then opens it again.
     app.on_reopen({
@@ -238,15 +308,80 @@ fn main() {
             settings.mono_font_size,
             cx,
         );
-        open_main_window(engine, data_dir, cx);
+        perihelion_desktop::zoom::install(&engine, cx);
+        open_main_window(engine.clone(), data_dir.clone(), cx);
+        cx.spawn({
+            let (engine, data_dir) = (engine.clone(), data_dir.clone());
+            async move |cx| {
+                while let Ok(what) = opened.recv().await {
+                    cx.update(|cx| deliver(what, &engine, &data_dir, cx));
+                }
+            }
+        })
+        .detach();
+        if let Some(folder) = folder {
+            workspace::receive(workspace::Incoming::Folder(folder), cx);
+        }
+        cx.spawn(async move |cx| {
+            // Held while commands are taken: it is what says this app runs.
+            let _instance = instance;
+            // Each on its own, so a question to the user holds up no other.
+            while let Ok(call) = calls.recv().await {
+                let (engine, data_dir) = (engine.clone(), data_dir.clone());
+                cx.spawn(async move |cx| answer(call, &engine, &data_dir, cx).await)
+                    .detach();
+            }
+        })
+        .detach();
     });
+}
+
+/// Hands `what` to the window, which is opened again when it was closed.
+fn deliver(what: workspace::Incoming, engine: &Engine, data_dir: &std::path::Path, cx: &mut App) {
+    if workspace::receive(what, cx) {
+        open_main_window(engine.clone(), data_dir.to_path_buf(), cx);
+    }
+}
+
+/// Answers one command of the `perihelion` command line or a second start.
+async fn answer(
+    call: AppCall,
+    engine: &Engine,
+    data_dir: &std::path::Path,
+    cx: &mut gpui_kit::AsyncApp,
+) {
+    let (background, command) = (engine.clone(), call.command.clone());
+    let done = cx
+        .background_spawn(async move { background.run_app_command(&command) })
+        .await;
+    let Some(done) = done else {
+        cx.update(|cx| deliver(workspace::Incoming::Call(call), engine, data_dir, cx));
+        return;
+    };
+    // The window runs the turns: a message opens it again.
+    let message = match &call.command {
+        AppCommand::ThreadStart { .. } | AppCommand::ThreadSend { .. } => true,
+        AppCommand::Mcp { tool, .. } => matches!(tool.as_str(), "create_chat" | "send_message"),
+        _ => false,
+    };
+    let changed = message || matches!(call.command, AppCommand::ProjectAdd { .. });
+    cx.update(|cx| {
+        if changed && (message || !cx.windows().is_empty()) {
+            deliver(workspace::Incoming::Changed, engine, data_dir, cx);
+        }
+    });
+    call.answer(done);
 }
 
 /// Opens Perihelion's window and brings the app to the front.
 fn open_main_window(engine: Engine, data_dir: PathBuf, cx: &mut App) {
+    workspace::opening_window(cx);
+    let (display_id, window_bounds) = window_place::restore(&engine, cx);
+    let (width, height) = window_place::SMALLEST;
     let options = WindowOptions {
-        window_bounds: Some(WindowBounds::centered(None, size(px(1240.), px(800.)), cx)),
-        window_min_size: Some(size(px(820.), px(520.))),
+        window_bounds: Some(window_bounds),
+        display_id,
+        window_min_size: Some(size(px(width), px(height))),
         app_id: Some("io.github.syahrayhan.perihelion".into()),
         titlebar: Some(TitlebarOptions {
             traffic_light_position: Some(workspace::traffic_light_position()),
@@ -254,10 +389,23 @@ fn open_main_window(engine: Engine, data_dir: PathBuf, cx: &mut App) {
         }),
         ..TitleBar::window_options()
     };
-    gpui_kit::open_window(options, cx, move |window, cx| {
-        cx.new(|cx| Workspace::at_home(engine, data_dir, window, cx))
+    let opening = gpui_kit::open_window(options, cx, move |window, cx| {
+        cx.new(|cx| {
+            window_place::keep(engine.clone(), window, cx);
+            Workspace::at_home(engine, data_dir, window, cx)
+        })
+    });
+    cx.spawn(async move |cx| {
+        let opened = opening.await;
+        cx.update(|cx| match opened {
+            Ok((window, view)) => workspace::take_incoming(window, &view, cx),
+            Err(error) => {
+                log::error!("couldn't open the window: {error:#}");
+                workspace::opening_failed(cx);
+            }
+        });
     })
-    .detach_and_log_err(cx);
+    .detach();
     cx.activate(true);
 }
 
@@ -277,6 +425,18 @@ mod tests {
         std::fs::create_dir_all(&now).unwrap();
         std::fs::write(now.join("perihelion.db"), "").unwrap();
         assert_eq!(default_data_dir(home.path()), now);
+    }
+
+    #[test]
+    fn a_second_start_hands_over_a_link_or_comes_to_the_front() {
+        let link = "perihelion://new?prompt=hi";
+        assert_eq!(
+            handed_over(&["-x".into(), link.into()]),
+            AppCommand::Open {
+                link: link.to_owned()
+            }
+        );
+        assert_eq!(handed_over(&["/some/folder".into()]), AppCommand::Activate);
     }
 
     /// Else a new, empty history would take the place of the one on the disk, for good.

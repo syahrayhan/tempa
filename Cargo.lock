@@ -3445,8 +3445,6 @@ dependencies = [
 [[package]]
 name = "gpui-pre-macos"
 version = "0.3.16"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c4dc5323d8d8a3285a457b6122c035341df2130a720f91dfaa808f94777eee78"
 dependencies = [
  "accesskit 0.25.2",
  "accesskit_macos 0.27.3",
@@ -3712,12 +3710,12 @@ dependencies = [
 [[package]]
 name = "gpui-webview"
 version = "0.13.0"
-source = "git+https://github.com/longbridge/gpui-component?rev=67b36e114e8c0a9b84f30719ade0d307207598a5#67b36e114e8c0a9b84f30719ade0d307207598a5"
 dependencies = [
  "anyhow",
  "block2 0.6.2",
  "gdkx11",
  "gpui-kit",
+ "gpui-pre-macos",
  "gtk",
  "log",
  "objc2 0.6.5",
@@ -6025,6 +6023,7 @@ dependencies = [
  "cc",
  "futures-lite",
  "gpui-kit",
+ "gpui-pre-macos",
  "gpui-webview",
  "html5ever 0.27.0",
  "image",
@@ -6069,9 +6068,12 @@ version = "0.1.0"
 dependencies = [
  "aho-corasick",
  "async-channel",
+ "html5ever 0.27.0",
  "jiff 1.1.1",
+ "libc",
  "log",
  "markdown",
+ "markup5ever_rcdom",
  "perihelion-acp",
  "perihelion-core",
  "perihelion-git",

@@ -58,6 +58,7 @@ fn entry(of: &str, number: u64, state: &str) -> PrEntry {
             info: PullRequestInfo {
                 host: PrHost::GitHub,
                 number,
+                ended_at: String::new(),
                 title: format!("Change {number}"),
                 url: format!("https://github.com/{of}/pull/{number}"),
                 state: state.to_string(),

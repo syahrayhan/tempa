@@ -663,7 +663,7 @@ impl Engine {
         id: &str,
         cli: Option<&Path>,
         preferred: &[String],
-    ) -> Result<()> {
+    ) -> Result<bool> {
         if !supported_named_provider(provider) {
             return Err(Error::Invalid(
                 "This provider does not use the supported named logout.".into(),
@@ -677,7 +677,8 @@ impl Engine {
             std::fs::symlink_metadata(dir).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
         }) {
             let _reservation = self.reserve_disconnect(provider, id)?;
-            return self.remove_account_with_fallback(provider, id, Some(preferred));
+            self.remove_account_with_fallback(provider, id, Some(preferred))?;
+            return Ok(false);
         }
         let cli = self.managed_logout_cli(provider, id, cli)?;
         let _reservation = self.reserve_disconnect(provider, id)?;
@@ -707,7 +708,8 @@ impl Engine {
             &vars,
         )
         .map_err(|e| Error::io("signing out the isolated provider account", e))?;
-        self.remove_account_with_fallback(provider, id, Some(preferred))
+        self.remove_account_with_fallback(provider, id, Some(preferred))?;
+        Ok(true)
     }
 
     /// The Perihelion accounts of `provider`, in the order they were added.
@@ -844,7 +846,8 @@ impl Engine {
         }
         // After the folder, which must not leave an account without its
         // settings, and before the account: a secret that stays keeps it.
-        self.forget_account_settings(&perihelion_core::provider_scope(provider, Some(id)))?;
+        let _locks =
+            self.forget_account_settings(&perihelion_core::provider_scope(provider, Some(id)))?;
         book.accounts
             .retain(|a| !(a.provider_id == provider && a.id == id));
         book.pending_supported
@@ -993,7 +996,7 @@ mod tests {
         assert!(!error.contains("directory"), "{error}");
         assert_eq!(engine.provider_accounts("codex").unwrap().len(), 1);
         engine.allow_fake_secret_deletes();
-        again().unwrap();
+        assert!(!again().unwrap(), "no folder, so no sign-out ran");
         assert!(engine.provider_accounts("codex").unwrap().is_empty());
     }
 
@@ -1423,6 +1426,33 @@ mod tests {
         assert_eq!(opencode[1].id, format!("opencode@{}", o1.id));
         assert_eq!(opencode[1].label, "OpenCode (Side)");
         assert!(env_of(opencode[1], "XDG_CONFIG_HOME").is_some());
+    }
+
+    #[test]
+    fn a_save_that_waits_for_a_removal_leaves_nothing_behind() {
+        for _ in 0..20 {
+            let (_temp, engine) = engine();
+            let work = engine.add_provider_account("codex", "Work").unwrap();
+            let scope = perihelion_core::provider_scope("codex", Some(&work.id));
+            let var = crate::EnvVar {
+                name: "KEY".into(),
+                value: "secret".into(),
+                sensitive: true,
+                ..crate::EnvVar::default()
+            };
+            let (other, key) = (engine.clone(), scope.clone());
+            let (started, saving) = std::sync::mpsc::channel();
+            let writer = std::thread::spawn(move || {
+                // Saves until the account is gone.
+                while other.set_provider_env(&key, vec![var.clone()]).is_ok() {
+                    let _ = started.send(());
+                }
+            });
+            saving.recv().unwrap();
+            engine.remove_provider_account("codex", &work.id).unwrap();
+            writer.join().unwrap();
+            assert!(!engine.settings().unwrap().provider_env.contains_key(&scope));
+        }
     }
 
     #[cfg(unix)]

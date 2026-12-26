@@ -23,6 +23,25 @@ pub(super) fn is_tuning_option(id: &str, category: Option<&str>) -> bool {
         || category.is_some_and(|category| TUNING_OPTIONS.contains(&category))
 }
 
+/// An option in T3 Code's words: reasoning effort is "Reasoning" and its
+/// `xhigh` level "Extra High".
+pub(super) fn in_t3_words(mut spec: OptionSpec) -> OptionSpec {
+    if ["effort", "reasoning_effort", "effortLevel"].contains(&spec.id.as_str()) {
+        spec.label = "Reasoning".to_owned();
+        for (value, label) in &mut spec.values {
+            if value == "xhigh" {
+                *label = "Extra High".to_owned();
+            }
+        }
+    }
+    spec
+}
+
+/// Whether `option` can be set to `value`; one without choices takes any.
+pub(super) fn offers(option: &ConfigOption, value: &str) -> bool {
+    option.options.is_empty() || option.options.iter().any(|c| c.value == value)
+}
+
 /// A readable name for a model id that has no label.
 pub(super) fn model_label(id: &str) -> String {
     if id == "default" {
@@ -73,17 +92,22 @@ pub(super) fn with_plan_prefix(text: &str, mode: InteractionMode) -> String {
 /// `text` nobody typed never starts like a command: agents read a leading `/`
 /// or `$` as one.
 pub(super) fn as_plain_message(typed: bool, text: String) -> String {
+    if !typed && starts_like_command(&text) {
+        format!("Message from another agent:\n{text}")
+    } else {
+        text
+    }
+}
+
+/// Whether an agent would read `text` as a command or a skill.
+pub(super) fn starts_like_command(text: &str) -> bool {
     // Blank and invisible characters in front don't hide a command. Hangul
     // fillers count as letters but show nothing.
     let seen = text.trim_start_matches(|c: char| {
         !(c.is_ascii_graphic() || c.is_alphanumeric())
             || matches!(c, '\u{115f}' | '\u{1160}' | '\u{3164}' | '\u{ffa0}')
     });
-    if !typed && seen.starts_with(['/', '$']) {
-        format!("Message from another agent:\n{text}")
-    } else {
-        text
-    }
+    seen.starts_with(['/', '$'])
 }
 
 fn is_plan_mode(mode: &perihelion_acp::ModeOption) -> bool {
@@ -1601,5 +1625,40 @@ mod tests {
         );
         assert_eq!(image_mime(std::path::Path::new("x.svg")), None);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The ids and categories the Codex, Claude, Fx and Kiro adapters report.
+    #[test]
+    fn speed_reasoning_and_backend_options_are_offered_in_t3_words() {
+        for (id, category) in [
+            ("reasoning_effort", Some("thought_level")),
+            ("fast-mode", Some("speed")),
+            ("fast", Some("speed")),
+            ("ultracode", Some("model_config")),
+            ("effortLevel", None),
+            ("provider", None),
+            ("ultrafast", None),
+        ] {
+            assert!(is_tuning_option(id, category), "{id}");
+        }
+        assert!(!is_tuning_option("mode", Some("mode")));
+        assert!(!is_tuning_option("model", Some("model")));
+
+        let spec = |id: &str| {
+            in_t3_words(OptionSpec {
+                id: id.into(),
+                label: "Reasoning effort".into(),
+                current: "xhigh".into(),
+                values: vec![
+                    ("xhigh".into(), "Xhigh".into()),
+                    ("persistent".into(), "Persistent".into()),
+                ],
+            })
+        };
+        let codex = spec("reasoning_effort");
+        assert_eq!(codex.label, "Reasoning");
+        assert_eq!(codex.values[0].1, "Extra High");
+        assert_eq!(codex.values[1].1, "Persistent");
+        assert_eq!(spec("agent").label, "Reasoning effort");
     }
 }

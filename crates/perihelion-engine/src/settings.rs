@@ -787,6 +787,20 @@ pub struct AppSettings {
     pub settled_prs: BTreeMap<String, u64>,
     /// Days without activity after which a chat settles by itself; 0 disables.
     pub auto_settle_days: u32,
+    /// Settle a chat when its pull request merges; a closed one always does.
+    pub auto_settle_merged: bool,
+    /// Quiet days do not settle a chat with a pull request.
+    pub settle_keep_pr: bool,
+    /// Where "Add project" clones to; empty means the home folder.
+    pub add_project_base: String,
+    /// Clones go to `<host>/<owner>/<repo>` under it, like ghq.
+    pub clone_into_host_folders: bool,
+    /// Keep a clean default branch current after a fetch; a project may say
+    /// otherwise.
+    pub auto_pull: bool,
+    /// "merge", "squash" or "rebase" for new pull requests; empty reuses the
+    /// last one picked.
+    pub merge_method: String,
     /// Collect running chats in a "Working" section of the sidebar.
     pub working_section: bool,
     /// List chats under collapsible project folders instead of one flat list.
@@ -812,6 +826,8 @@ pub struct AppSettings {
     pub remove_agent_credits_on_merge: bool,
     /// A clicked pull request, issue or commit link opens in Perihelion, not on its host.
     pub pull_request_links_open_in_app: bool,
+    /// Beta: a chat can be followed in a window of its own.
+    pub thread_popout_windows: bool,
     /// Archive a worktree chat, and remove its clean worktree, once its pull
     /// request has merged.
     pub archive_merged_chats: bool,
@@ -970,6 +986,12 @@ impl Default for AppSettings {
             keep_active: Vec::new(),
             settled_prs: BTreeMap::new(),
             auto_settle_days: 7,
+            auto_settle_merged: true,
+            settle_keep_pr: false,
+            add_project_base: String::new(),
+            clone_into_host_folders: false,
+            auto_pull: false,
+            merge_method: String::new(),
             working_section: true,
             project_folders: false,
             start_worktree_from_remote: false,
@@ -981,6 +1003,7 @@ impl Default for AppSettings {
             issue_views: Vec::new(),
             remove_agent_credits_on_merge: false,
             pull_request_links_open_in_app: true,
+            thread_popout_windows: false,
             archive_merged_chats: false,
             permission_rules: String::new(),
             desktop_notifications: true,

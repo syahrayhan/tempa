@@ -51,6 +51,9 @@ pub struct PullRequestInfo {
     /// Full SHA of the head commit; empty when the host did not send it.
     #[serde(default)]
     pub head_sha: String,
+    /// When it merged, or else closed (RFC 3339); empty while open or unknown.
+    #[serde(default)]
+    pub ended_at: String,
 }
 
 /// Classifies a remote URL (`https://`, `ssh://` or scp-like `git@host:path`) by its host name.
@@ -115,6 +118,15 @@ pub(crate) fn opt_str(v: &Value, key: &str) -> String {
         .to_string()
 }
 
+fn ended_at(v: &Value, merged: &str, closed: &str) -> String {
+    let at = opt_str(v, merged);
+    if at.is_empty() {
+        opt_str(v, closed)
+    } else {
+        at
+    }
+}
+
 pub(crate) fn parse_json(json: &str) -> Result<Value> {
     serde_json::from_str(json).map_err(|e| Error::Parse(format!("invalid PR json: {e}")))
 }
@@ -135,6 +147,7 @@ pub(crate) fn github_pr_from_value(v: &Value) -> Result<PullRequestInfo> {
         head_branch: str_field(v, "headRefName")?,
         base_branch: str_field(v, "baseRefName")?,
         head_sha: opt_str(v, "headRefOid"),
+        ended_at: ended_at(v, "mergedAt", "closedAt"),
     })
 }
 
@@ -164,6 +177,7 @@ pub(crate) fn gitlab_mr_from_value(v: &Value) -> Result<PullRequestInfo> {
         head_branch: str_field(v, "source_branch")?,
         base_branch: str_field(v, "target_branch")?,
         head_sha: opt_str(v, "sha"),
+        ended_at: ended_at(v, "merged_at", "closed_at"),
     })
 }
 
@@ -542,7 +556,7 @@ fn view_pr(dir: &Path, host: PrHost, target: &[&str]) -> Result<Option<PullReque
                 "pr",
                 "view",
                 "--json",
-                "number,title,url,state,isDraft,headRefName,baseRefName,headRefOid",
+                "number,title,url,state,isDraft,headRefName,baseRefName,headRefOid,mergedAt,closedAt",
             ],
             &[
                 "no pull requests found",
@@ -692,7 +706,8 @@ pub fn search_prs(
 ) -> Result<Vec<PullRequestInfo>> {
     let dir = absolute(dir)?;
     let github = repo.host == PrHost::GitHub;
-    let fields = "number,title,url,state,isDraft,headRefName,baseRefName,headRefOid";
+    let fields =
+        "number,title,url,state,isDraft,headRefName,baseRefName,headRefOid,mergedAt,closedAt";
     let (program, args) = list_args(repo, state, query, limit, recently_updated, fields);
     let out = run_cli(&dir, program, &args)?
         .ok_or_else(|| Error::InvalidInput(format!("`{program}` CLI not found on PATH")))?;

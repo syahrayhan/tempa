@@ -13,10 +13,10 @@ use std::{
 
 use gpui_kit::{
     Animation, AnimationExt as _, AnyElement, App, Bounds, ClickEvent, ElementId, Hsla,
-    InteractiveElement, Interactivity, IntoElement, ParentElement, Pixels, RenderOnce,
-    SharedString, StyleRefinement, Styled, Transformation, Window, canvas,
+    InteractiveElement, Interactivity, IntoElement, KeyBinding, NoAction, ParentElement, Pixels,
+    RenderOnce, SharedString, StyleRefinement, Styled, Transformation, Window, canvas,
     component::{
-        Disableable, Icon, Selectable, Sizable, Size, WindowExt as _,
+        ActiveTheme as _, Disableable, Icon, Selectable, Sizable, Size, WindowExt as _,
         button::{Button as KitButton, ButtonVariant, ButtonVariants},
         dialog::{AlertDialog, DialogEntrance, DialogId},
         menu::DropdownMenu,
@@ -75,6 +75,13 @@ impl<Key: Eq + 'static> RenderOnce for ChangeFade<Key> {
         });
         div().flex().opacity(alpha).child(self.child)
     }
+}
+
+/// Enter in a dialog is for what has the focus, as on a web page: it presses the button there,
+/// or submits a form through the field's own event. The kit's binding on the whole dialog says
+/// yes instead, also with the focus on Cancel.
+pub(crate) fn init(cx: &mut App) {
+    cx.bind_keys([KeyBinding::new("enter", NoAction, Some("Dialog"))]);
 }
 
 /// Use the existing alert host, including its enter/exit and Reduce Motion
@@ -328,6 +335,9 @@ pub(crate) struct Button {
     on_click: Option<OnClick>,
     inert: bool,
     loading: bool,
+    ghost: bool,
+    /// Nothing but an icon.
+    bare: bool,
 }
 
 impl Button {
@@ -340,6 +350,8 @@ impl Button {
             on_click: None,
             inert: false,
             loading: false,
+            ghost: false,
+            bare: true,
         }
     }
 
@@ -353,6 +365,12 @@ impl Button {
         handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
     ) -> Self {
         self.on_click = Some(Box::new(handler));
+        self
+    }
+
+    pub(crate) fn label(mut self, label: impl Into<SharedString>) -> Self {
+        self.bare = false;
+        self.inner = self.inner.label(label);
         self
     }
 
@@ -385,7 +403,6 @@ impl Button {
     forward!(accessibility_label(value: impl Into<SharedString>));
     forward!(aria_expanded(value: bool));
     forward!(dropdown_caret(value: bool));
-    forward!(label(value: impl Into<SharedString>));
     forward!(outline());
     forward!(toggled(value: bool));
     forward!(track_focus(value: &gpui_kit::FocusHandle));
@@ -400,6 +417,7 @@ impl Styled for Button {
 
 impl ParentElement for Button {
     fn extend(&mut self, children: impl IntoIterator<Item = gpui_kit::AnyElement>) {
+        self.bare = false;
         self.inner.extend(children);
     }
 }
@@ -429,6 +447,7 @@ impl Selectable for Button {
 
 impl ButtonVariants for Button {
     fn with_variant(mut self, variant: ButtonVariant) -> Self {
+        self.ghost = variant == ButtonVariant::Ghost;
         self.inner = self.inner.with_variant(variant);
         self
     }
@@ -462,6 +481,10 @@ impl RenderOnce for Button {
             .read(cx)
             .clone();
         let mut inner = self.inner;
+        // A bare icon is quieter than text until the pointer is on it.
+        if self.ghost && self.bare && !self.inert && inner.style().text.color.is_none() {
+            inner = inner.text_color(cx.theme().muted_foreground);
+        }
         let enabled = !self.inert && !self.loading && !cx.reduce_motion();
         let now = cx.background_executor().now();
         let open = inner.is_open();
@@ -514,7 +537,8 @@ impl RenderOnce for Button {
 mod tests {
     use super::*;
     use gpui_kit::{
-        AppContext as _, Context, Render, TestAppContext, div, px, test::TestWindowExt as _,
+        AppContext as _, Context, Render, TestAppContext, base::Root, div, px,
+        test::TestWindowExt as _,
     };
 
     #[test]
@@ -646,5 +670,51 @@ mod tests {
             assert_eq!(w.find("normal").bounds(), before);
         })
         .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn enter_in_a_question_presses_the_button_that_has_the_focus(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            super::init(cx);
+        });
+        let said_yes = Rc::new(Cell::new(0));
+        let window = cx.open_window(size(px(600.), px(400.)), |window, cx| {
+            let view = cx.new(|cx| Harness {
+                actions: Rc::default(),
+                focus: cx.focus_handle(),
+            });
+            Root::new(view, window, cx)
+        });
+        for (tabs, yes) in [(0, 0), (1, 1)] {
+            cx.update_window(window.into(), |_, w, app| {
+                let said_yes = said_yes.clone();
+                alert(w, app, move |alert, _, _| {
+                    let said_yes = said_yes.clone();
+                    alert.title("Delete it?").confirm().on_ok(move |_, _, _| {
+                        said_yes.set(said_yes.get() + 1);
+                        true
+                    })
+                });
+            })
+            .unwrap();
+            cx.run_until_parked();
+            let mut keys = vec!["tab"; tabs];
+            keys.push("enter");
+            for key in keys {
+                cx.update_window(window.into(), |_, w, app| {
+                    w.render_frame(app);
+                    assert!(w.has_active_dialog(app));
+                    w.press(key, app);
+                })
+                .unwrap();
+                cx.run_until_parked();
+            }
+            cx.update_window(window.into(), |_, w, app| {
+                assert!(!w.has_active_dialog(app));
+            })
+            .unwrap();
+            assert_eq!(said_yes.get(), yes, "after {tabs} tabs");
+        }
     }
 }

@@ -31,6 +31,14 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
+## GPUI
+
+`vendor/gpui-pre-macos` is a copy of the `gpui-pre-macos` crate 0.3.16, the macOS
+part of GPUI, and `vendor/gpui-webview` one of the `gpui-webview` crate of
+[GPUI Kit](https://github.com/longbridge/gpui-kit), both with a zoom of the whole
+window added, as their `README.md` says. Both are under the Apache License 2.0
+(see `LICENSE`).
+
 ## LiteLLM
 
 The model prices in `crates/perihelion-engine/src/usage/rates.json` come from
@@ -105,6 +113,14 @@ License or the Apache License 2.0. Each definition's own licence is in
 
 The images in `crates/perihelion-desktop/assets/providers/` are trademarks of their
 owners. Perihelion shows them only to say which agent a chat talks to.
+
+## html5minify
+
+`crates/perihelion-engine/src/markdown_depth/html5minify.rs` is the HTML
+minifier of [GPUI Kit](https://github.com/longbridge/gpui-kit), under the Apache
+License 2.0 (see `LICENSE`), without the parts Perihelion does not call. GPUI Kit
+forked it from [html5minify](https://github.com/martingallagher/html5minify) by
+Martin Gallagher, under the MIT License.
 
 ## syntect
 

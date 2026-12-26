@@ -5,10 +5,13 @@ use std::{
     cell::Cell,
     collections::{HashMap, HashSet},
     rc::Rc,
+    sync::{Arc, OnceLock},
 };
 
 use gpui_kit::component::{ActiveTheme as _, ElementExt as _, switch::Switch};
 use gpui_kit::{App, FocusHandle, KeyDownEvent, ScrollHandle, StatefulInteractiveElement as _};
+use perihelion_acp::provider_release::Vendor;
+use perihelion_engine::EnvVar;
 
 use super::super::provider_instance::ProviderInstancePanel;
 use super::super::{Found, Sections, Target, disclosure, setting_row};
@@ -47,6 +50,16 @@ impl Instance<'_> {
     }
 }
 
+/// One queued write of an agent's variables.
+pub(in crate::settings_view) struct EnvWrite {
+    /// Closes once it is done.
+    pub(in crate::settings_view) done: async_channel::Receiver<()>,
+    pub(in crate::settings_view) rows: Vec<EnvVar>,
+    /// What the next write is an edit of: `rows`, or what these were an edit of
+    /// when the write failed.
+    pub(in crate::settings_view) then_base: Arc<OnceLock<Vec<EnvVar>>>,
+}
+
 /// What the page shows.
 #[derive(Default)]
 pub(in crate::settings_view) struct ProviderPage {
@@ -58,10 +71,8 @@ pub(in crate::settings_view) struct ProviderPage {
     pub(in crate::settings_view) drafts: HashMap<String, ProviderInstancePanel>,
     /// Agents removed elsewhere that keep their row for their unsaved forms.
     removed: HashSet<String>,
-    /// Agents whose environment is being written, until the channel closes.
-    pub(in crate::settings_view) saving_env: HashMap<String, async_channel::Receiver<()>>,
-    /// Those of them to write again once that is done.
-    pub(in crate::settings_view) env_again: HashSet<String>,
+    /// Agents whose environment is being written: the last write queued.
+    pub(in crate::settings_view) saving_env: HashMap<String, EnvWrite>,
     /// The row the keyboard moved to on a narrow page, to scroll into view.
     reveal_row: Option<(String, Rc<Cell<bool>>)>,
     rows: HashMap<String, FocusHandle>,
@@ -310,7 +321,7 @@ impl SettingsView {
                     let compact = agent.id == "claude-code";
                     let skills = hidden && !agent.offline;
                     match found.title {
-                        "Auto-compact window" => compact,
+                        "Auto-compact after" => compact,
                         "Hidden skills" => skills,
                         _ => compact || skills,
                     }
@@ -901,6 +912,7 @@ impl SettingsView {
         let extras = [
             self.antigravity_notice(agent, facts, look),
             self.codex_help(agent, facts, look),
+            self.install_help(agent, facts, look, cx),
         ];
         let removed = self.page.removed.contains(&row.id()).then(|| {
             let id = row.id();
@@ -942,6 +954,44 @@ impl SettingsView {
                     ),
             )
             .into_any_element()
+    }
+
+    /// For a missing agent: the vendor's own installer, and the way to the
+    /// Welcome page, which runs it.
+    fn install_help(
+        &self,
+        agent: &AgentChoice,
+        facts: &AgentFacts,
+        look: &Look,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let missing = self.auth.get(&facts.key).is_some_and(|p| p.cli.is_none());
+        let vendor = Vendor::from_id(&agent.id).filter(|_| missing && !agent.offline)?;
+        Some(
+            v_flex()
+                .gap_1p5()
+                .child(div().text_xs().text_color(look.muted).child(
+                    "Not installed. The Welcome page installs it with the vendor's own installer:",
+                ))
+                .child(
+                    div()
+                        .text_xs()
+                        .font_family(look.mono.clone())
+                        .child(vendor.install_script()),
+                )
+                .child(
+                    h_flex().child(
+                        Button::new("provider-install")
+                            .small()
+                            .outline()
+                            .label("Install on the Welcome page")
+                            .on_click(
+                                cx.listener(|_, _, _, cx| cx.emit(SettingsEvent::OpenOnboarding)),
+                            ),
+                    ),
+                )
+                .into_any_element(),
+        )
     }
 
     fn accounts_section(
@@ -1289,6 +1339,7 @@ impl SettingsView {
                 self.agent_update_rows(&look, cx),
             ),
             (Group::UsageAccess, self.render_usage_access(cx)),
+            (Group::UsageProviders, self.render_usage_providers(cx)),
             self.section(
                 &look,
                 Group::Generators,
@@ -1421,6 +1472,41 @@ mod tests {
     }
 
     #[gpui_kit::test]
+    fn a_missing_agent_shows_its_installer_and_the_way_to_run_it(cx: &mut TestAppContext) {
+        let (_data, view, window) = page(1200., cx);
+        cx.update(|app| {
+            view.update(app, |this, cx| {
+                this.auth.insert(
+                    "claude-code".into(),
+                    AuthProbe {
+                        cli: None,
+                        status: AuthStatus::Unknown {
+                            reason: "missing".into(),
+                        },
+                    },
+                );
+                this.show_provider("claude-code", cx);
+            })
+        });
+        let opened = std::rc::Rc::new(std::cell::Cell::new(false));
+        let _subscription = cx.update(|app| {
+            let opened = opened.clone();
+            app.subscribe(&view, move |_, event: &SettingsEvent, _| {
+                if matches!(event, SettingsEvent::OpenOnboarding) {
+                    opened.set(true);
+                }
+            })
+        });
+        cx.update_window(window, |_, window, app| {
+            window.render_frame(app);
+            window.click("provider-install", app);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        assert!(opened.get());
+    }
+
+    #[gpui_kit::test]
     fn the_rows_switch_disables_the_provider_and_brings_it_back(cx: &mut TestAppContext) {
         let (_data, view, window) = page(1280., cx);
         let status = |cx: &mut TestAppContext| {
@@ -1533,7 +1619,7 @@ mod tests {
             "Binary path",
             "Launch arguments",
             "Command",
-            "Auto-compact window",
+            "Auto-compact after",
             "Hidden skills",
         ] {
             assert!(seen.contains(&row), "{row} is not drawn");

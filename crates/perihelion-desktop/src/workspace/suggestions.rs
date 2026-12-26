@@ -1211,11 +1211,12 @@ mod tests {
             let files = vec!["src/main.rs".to_string(), "src/".to_string()];
             view.mention_files = Some((dir, Rc::new(files)));
         });
+        // With a slash: the project is offered too, and its random name may hold any letters.
         assert_eq!(
-            caret_and_pick("look at @mai and fix", 12, cx),
+            caret_and_pick("look at @src/m and fix", 14, cx),
             "look at @src/main.rs and fix"
         );
-        assert_eq!(caret_and_pick("in @sr", 6, cx), "in @src/ ");
+        assert_eq!(caret_and_pick("in @src/", 8, cx), "in @src/ ");
         // In the middle of a message only the model picker opens.
         assert_eq!(caret_and_pick("fix /mod now", 8, cx), "fix  now");
         assert!(view.read_with(cx, |view, _| view.model_menu_open));

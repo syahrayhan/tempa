@@ -33,6 +33,12 @@ pub(crate) struct Inner {
     /// before `settings_writes`, never after.
     pub(crate) secret_writes: Mutex<()>,
     pub(crate) account_runtime: Mutex<HashMap<String, crate::accounts::AccountRuntime>>,
+    /// Per Antigravity account: whether its `agy` last said that Enterprise is
+    /// a Google sign-in.
+    pub(crate) enterprise_google: Mutex<HashMap<String, bool>>,
+    /// Per Antigravity account: one start at a time, as each may write the
+    /// settings the process reads as it starts.
+    pub(crate) antigravity_starts: Mutex<HashMap<String, Arc<Mutex<()>>>>,
     /// Snapshot of `(memory_id -> content fingerprint)` seen by each provider
     /// session, so a live session receives only memories created or edited
     /// after its last snapshot. Never hold this lock across file or SQLite I/O.
@@ -56,6 +62,8 @@ pub(crate) struct Inner {
     pub(crate) builtin_mcp: Mutex<Option<perihelion_acp::McpServerSpec>>,
     /// Watches on linked pull requests; in memory, so quitting ends them.
     pub(crate) watches: Mutex<crate::watch::Watches>,
+    /// The chats with a linked pull request, read once until a link changes.
+    pub(crate) pull_chats: Mutex<Option<(i64, HashSet<String>)>>,
     /// Made on first use: helper processes must not touch the device hub.
     pub(crate) devices: OnceLock<Arc<crate::Devices>>,
     /// The app's end of the bridge to the browser tools, while the app runs.
@@ -151,7 +159,7 @@ impl AgentChoice {
 }
 
 /// Puts the user's binary path and arguments into what `preset` starts.
-fn apply_override(
+pub(crate) fn apply_override(
     preset: &mut perihelion_acp::AgentPreset,
     over: Option<&crate::ProviderOverride>,
 ) {
@@ -356,6 +364,8 @@ impl Engine {
                 settings_writes: Mutex::new(()),
                 secret_writes: Mutex::new(()),
                 account_runtime: Mutex::default(),
+                enterprise_google: Mutex::default(),
+                antigravity_starts: Mutex::default(),
                 injected_memories: Mutex::new(HashMap::new()),
                 scratch_available: OnceLock::new(),
                 preamble_owed: Mutex::default(),
@@ -368,6 +378,7 @@ impl Engine {
                 agent_writers: AtomicBool::new(false),
                 builtin_mcp: Mutex::new(None),
                 watches: Mutex::default(),
+                pull_chats: Mutex::default(),
                 devices: OnceLock::new(),
                 bridge: OnceLock::new(),
                 folders: Mutex::default(),
@@ -829,7 +840,7 @@ impl Engine {
             if options.asks_first {
                 crate::opencode_rules::make_opencode_ask(&mut launch, workdir)?;
             }
-            let result = AgentConnection::spawn(launch, workdir.to_path_buf(), options)?;
+            let result = self.spawn_agent(choice, launch, workdir, options)?;
             if let Some(lease) = use_profile {
                 lease.track_process(result.0.weak_process());
             }
@@ -1041,7 +1052,7 @@ impl Engine {
         }
         let pr = perihelion_git::current_pr(&dir)?;
         if let Some(pr) = &pr {
-            self.auto_link(thread_id, &pr.url, &pr.title);
+            self.auto_link_branch(thread_id, &pr.url, &pr.title);
         }
         Ok(pr)
     }

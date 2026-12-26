@@ -437,6 +437,12 @@ impl Workspace {
                             .child("The agent asks for permission"),
                     )
                     .child(div().text_sm().child(permission.title.clone()))
+                    .children(permission.hook.iter().map(|row| {
+                        div()
+                            .text_xs()
+                            .text_color(palette.text_secondary)
+                            .child(row.clone())
+                    }))
                     .child(
                         h_flex()
                             .flex_wrap()
@@ -1741,6 +1747,7 @@ impl Render for Workspace {
             }))
             .map(|root| self.on_shortcuts(root, cx))
             .map(|root| self.strip_actions(root, cx))
+            .child(crate::zoom::wheel())
             .child(
                 div()
                     .relative()

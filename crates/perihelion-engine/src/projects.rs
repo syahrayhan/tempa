@@ -19,9 +19,23 @@ pub fn expand_home(path: &str) -> PathBuf {
     }
 }
 
-/// Where a clone of `url` goes unless the user picks somewhere else.
-pub fn default_clone_destination(url: &str) -> String {
-    format!("~/{}", perihelion_git::clone_folder_name(url))
+/// Where a clone of `url` goes unless the user picks somewhere else: under
+/// `base` (the home folder when empty, and a bare relative one is under it),
+/// in `<host>/<owner>/<repo>` with `host_folders`.
+pub fn default_clone_destination(url: &str, base: &str, host_folders: bool) -> String {
+    let base = base.trim();
+    let base = match base {
+        "" => "~".to_owned(),
+        _ if base == "~" || base.starts_with("~/") || Path::new(base).is_absolute() => {
+            base.to_owned()
+        }
+        _ => format!("~/{base}"),
+    };
+    let folder = host_folders
+        .then(|| perihelion_git::clone_repository_path(url))
+        .flatten()
+        .unwrap_or_else(|| perihelion_git::clone_folder_name(url));
+    format!("{}/{folder}", base.trim_end_matches('/'))
 }
 
 /// A project made from a name, and what did not work along the way.
@@ -356,6 +370,18 @@ mod tests {
             &mut |_| {},
         );
         assert!(relative.is_err());
-        assert_eq!(default_clone_destination("https://host/o/r.git"), "~/r");
+        assert_eq!(
+            default_clone_destination("https://host/o/r.git", "", false),
+            "~/r"
+        );
+        for (base, host_folders, to) in [
+            ("", true, "~/host/o/r"),
+            ("code/", false, "~/code/r"),
+            ("/srv/src", true, "/srv/src/host/o/r"),
+            ("~", false, "~/r"),
+        ] {
+            let url = "https://host/o/r.git";
+            assert_eq!(default_clone_destination(url, base, host_folders), to);
+        }
     }
 }

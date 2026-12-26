@@ -36,6 +36,13 @@ impl Workspace {
         let input =
             cx.new(|cx| InputState::new(window, cx).placeholder("12, #12 or a web address"));
         input.update(cx, |state, cx| state.focus(window, cx));
+        let id = thread_id.clone();
+        cx.subscribe_in(&input, window, move |this, input, event, window, cx| {
+            if matches!(event, InputEvent::PressEnter { .. }) {
+                this.link_typed(&id, input, window, cx);
+            }
+        })
+        .detach();
         let owner = cx.entity().downgrade();
         window.open_dialog(cx, move |dialog, window, _| {
             let (owner, thread_id, value) = (owner.clone(), thread_id.clone(), input.clone());
@@ -53,21 +60,26 @@ impl Workspace {
                                     .label("Link")
                                     .accessibility_label("Link")
                                     .on_click(move |_, window, cx| {
-                                        let text = value.read(cx).value().to_string();
-                                        window.close_dialog(cx);
                                         let _ = owner.update(cx, |this, cx| {
-                                            this.link_item(
-                                                thread_id.clone(),
-                                                text,
-                                                String::new(),
-                                                cx,
-                                            )
+                                            this.link_typed(&thread_id, &value, window, cx)
                                         });
                                     }),
                             ),
                         ),
                 )
         });
+    }
+
+    fn link_typed(
+        &mut self,
+        thread_id: &ThreadId,
+        input: &Entity<InputState>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let text = input.read(cx).value().to_string();
+        window.close_dialog(cx);
+        self.link_item(thread_id.clone(), text, String::new(), cx);
     }
 
     pub(super) fn link_item(
@@ -426,6 +438,34 @@ mod tests {
             view.unlink_item(id, &item.url, cx);
             assert!(view.engine.watched_threads().is_empty());
         });
+    }
+
+    #[gpui_kit::test]
+    fn enter_in_the_link_dialog_links_what_was_typed(cx: &mut TestAppContext) {
+        use gpui_kit::{component::WindowExt as _, test::TestWindowExt as _};
+        let (owner, window, ids, _dirs) = window_with_chats(cx, &["One"]);
+        cx.update_window(window, |_, window, app| {
+            owner.update(app, |view, cx| {
+                view.open_link_dialog(ids[0].clone(), window, cx)
+            });
+            window.render_frame(app);
+        })
+        .unwrap();
+        for key in ["7", "enter"] {
+            cx.update_window(window, |_, window, app| {
+                window.render_frame(app);
+                window.press(key, app);
+            })
+            .unwrap();
+            cx.run_until_parked();
+        }
+        cx.update_window(window, |_, window, app| {
+            assert!(!window.has_active_dialog(app));
+            // The folder has no remote, so the link is refused, but it was asked for.
+            let notice = owner.read(app).notice.clone().unwrap_or_default();
+            assert!(notice.contains("link it"), "{notice}");
+        })
+        .unwrap();
     }
 
     #[gpui_kit::test]

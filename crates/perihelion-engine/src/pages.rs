@@ -345,6 +345,7 @@ mod tests {
                 info: PullRequestInfo {
                     host: PrHost::GitHub,
                     number,
+                    ended_at: String::new(),
                     title: format!("Change {number}"),
                     url: format!("https://github.com/o/r/pull/{number}"),
                     state: "OPEN".into(),
