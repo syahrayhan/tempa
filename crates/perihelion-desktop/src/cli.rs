@@ -1,11 +1,13 @@
 //! The `perihelion` command in a terminal, as T3 Code's `t3 app`, `t3 project`,
-//! `t3 thread` and `t3 doctor`. It asks the running app over its socket.
+//! `t3 thread` and `t3 doctor`. It asks the running app over its socket. `trace summary`,
+//! as `t3 trace summary`, only reads the diagnostics files.
 
 use std::ffi::OsString;
 use std::io::{IsTerminal as _, Read as _};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use perihelion_engine::diagnostics::trace_summary;
 use perihelion_engine::{AppCallError, AppClaim, AppCommand, Engine, call_app, claim_app};
 use serde_json::{Value, json};
 
@@ -20,6 +22,7 @@ const USAGE: &str = "Usage:
   perihelion thread list [--json]
   perihelion thread settle ID
   perihelion doctor [--fix]               Check the database; --fix reclaims space
+  perihelion trace summary [--limit N]    Summarize local diagnostics: counts and latency
   perihelion mcp-server                   Serve MCP to an outside agent
 
 MESSAGE - reads the message from standard input. With --wait the reply is printed:
@@ -33,6 +36,9 @@ enum Parsed {
     Help,
     Doctor {
         fix: bool,
+    },
+    Trace {
+        limit: usize,
     },
     Send {
         command: AppCommand,
@@ -51,7 +57,7 @@ fn parse(
     let command = first.as_str();
     if !matches!(
         command,
-        "app" | "project" | "thread" | "doctor" | "help" | "--help" | "-h"
+        "app" | "project" | "thread" | "doctor" | "trace" | "help" | "--help" | "-h"
     ) {
         return None;
     }
@@ -65,6 +71,7 @@ fn parse_command(
     stdin: &dyn Fn() -> Result<String, String>,
 ) -> Result<Parsed, String> {
     let mut words = Vec::new();
+    let mut limit = 25;
     let (mut wait, mut json, mut fix, mut worktree) = (false, false, false, false);
     let (mut title, mut provider, mut model) = (None, None, None);
     let mut rest = rest.iter();
@@ -80,6 +87,18 @@ fn parse_command(
             "--fix" => fix = true,
             "--worktree" => worktree = true,
             "--title" => title = Some(value()?),
+            "--limit" => {
+                limit = (value()?.parse().ok())
+                    .filter(|limit| *limit > 0)
+                    .ok_or("--limit needs a number above 0.")?;
+            }
+            "--since" => {
+                return Err(
+                    "--since isn't available: local diagnostics keep the day of a span, \
+                     not its time."
+                        .into(),
+                );
+            }
             "--provider" => provider = Some(value()?),
             "--model" => model = Some(value()?),
             "--help" | "-h" => return Ok(Parsed::Help),
@@ -105,6 +124,7 @@ fn parse_command(
     let command = match (command, words.as_slice()) {
         ("help" | "--help" | "-h", _) => return Ok(Parsed::Help),
         ("doctor", []) => return Ok(Parsed::Doctor { fix }),
+        ("trace", ["summary"]) => return Ok(Parsed::Trace { limit }),
         ("app", []) => AppCommand::App { path: folder(".")? },
         ("app", [path]) => AppCommand::App {
             path: folder(path)?,
@@ -172,6 +192,12 @@ pub(crate) fn dispatch(args: &[OsString], data_dir: &Path) -> Option<PathBuf> {
             Ok(Some(0))
         }
         Parsed::Doctor { fix } => doctor(data_dir, fix).map(Some),
+        Parsed::Trace { limit } => trace_summary(data_dir, limit)
+            .map(|text| {
+                println!("{text}");
+                Some(0)
+            })
+            .map_err(|error| format!("Can't read the local diagnostics: {error}.")),
         Parsed::Send {
             command,
             wait,
@@ -361,8 +387,15 @@ mod tests {
                 json: false,
             }))
         );
+        assert_eq!(
+            parsed(&["trace", "summary", "--limit", "5"], &cwd),
+            Some(Ok(Parsed::Trace { limit: 5 }))
+        );
         for bad in [
-            &["thread", "start", "."][..],
+            &["trace", "summary", "--since", "30m"][..],
+            &["trace", "summary", "--limit", "0"],
+            &["trace"],
+            &["thread", "start", "."],
             &["project", "add", "no-such-folder"],
             &["thread", "list", "--all"],
             &["thread", "send", "id", "hi", "--title"],

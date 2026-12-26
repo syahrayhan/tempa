@@ -9,8 +9,9 @@ use crate::Engine;
 use perihelion_store::Store;
 use serde::{Deserialize, Serialize};
 use std::{
+    cmp::Reverse,
     io,
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{
         Arc,
         atomic::{AtomicBool, AtomicU64, Ordering},
@@ -193,6 +194,66 @@ impl DiagnosticSummary {
         }
         text
     }
+    /// The busiest spans, as T3 Code's `t3 trace summary` prints them. A span is kept with
+    /// its day and the bucket of its duration, so there are no times and no rate per minute.
+    fn table(&self, limit: usize) -> String {
+        let mut spans: Vec<_> = Operation::ALL
+            .into_iter()
+            .zip(&self.stats)
+            .filter(|(_, stat)| stat.count > 0)
+            .collect();
+        spans.sort_by_key(|(op, stat)| (Reverse(stat.count), op.label()));
+        let total: u64 = spans.iter().map(|(_, stat)| stat.count).sum();
+        let header = [
+            "span",
+            "count",
+            "p50",
+            "p90",
+            "max",
+            "interrupted",
+            "failed",
+        ];
+        let mut table = vec![header.map(str::to_string)];
+        table.extend(spans.iter().take(limit).map(|(op, stat)| {
+            [
+                op.label().to_string(),
+                stat.count.to_string(),
+                stat.percentile(50).to_string(),
+                stat.percentile(90).to_string(),
+                stat.percentile(100).to_string(),
+                stat.cancelled.to_string(),
+                stat.failed.to_string(),
+            ]
+        }));
+        let widths: [usize; 7] = std::array::from_fn(|column| {
+            (table.iter().map(|row| row[column].chars().count()))
+                .max()
+                .unwrap_or_default()
+        });
+        let plural = if total == 1 { "span" } else { "spans" };
+        let mut text = format!("{total} {plural} recorded in the last {RETENTION_DAYS} days.\n");
+        for row in table {
+            let cells: Vec<String> = row
+                .iter()
+                .zip(widths)
+                .enumerate()
+                .map(|(column, (cell, width))| match column {
+                    0 => format!("{cell:<width$}"),
+                    _ => format!("{cell:>width$}"),
+                })
+                .collect();
+            text.push('\n');
+            text.push_str(&cells.join("  "));
+        }
+        let hidden = spans.len().saturating_sub(limit);
+        if hidden > 0 {
+            let names = if hidden == 1 { "name" } else { "names" };
+            text.push_str(&format!(
+                "\n\n{hidden} more span {names}. Use --limit to show more."
+            ));
+        }
+        text
+    }
     fn add(&mut self, event: Event) {
         let stat = &mut self.stats[event.operation as usize];
         stat.count += 1;
@@ -200,6 +261,22 @@ impl DiagnosticSummary {
         stat.cancelled += u64::from(event.outcome == Outcome::Cancelled);
         stat.durations[event.duration_bucket as usize] += 1;
     }
+}
+
+/// What `perihelion trace summary` prints for the data folder `dir`. It only reads, so it
+/// needs no running app.
+pub fn trace_summary(dir: &Path, limit: usize) -> io::Result<String> {
+    let mut summary = DiagnosticSummary::default();
+    storage::Slots::new(dir.to_path_buf()).read_events(utc_day(), |event| summary.add(event))?;
+    Ok(if summary.has_samples() {
+        summary.table(limit)
+    } else {
+        format!(
+            "No spans found in {}. Perihelion records them only while \
+             \"Collect local operation diagnostics\" is on in Settings.",
+            dir.join(storage::FOLDER).display()
+        )
+    })
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

@@ -355,3 +355,57 @@ fn slots_reject_links_and_never_read_modify_or_clear_their_targets() {
         std::fs::remove_file(&leaf).unwrap();
     }
 }
+
+#[test]
+fn the_trace_summary_lists_the_busiest_spans_first_and_writes_nothing() {
+    let temp = tempfile::tempdir().unwrap();
+    let data = temp.path().canonicalize().unwrap();
+    assert!(
+        trace_summary(&data, 25)
+            .unwrap()
+            .starts_with("No spans found in ")
+    );
+    assert!(!data.join(storage::FOLDER).exists());
+
+    let mut slots = storage::Slots::new(data.clone());
+    let mut record = |operation, outcome, millis| {
+        let event = Event {
+            schema: SCHEMA,
+            utc_day: utc_day(),
+            operation,
+            outcome,
+            duration_bucket: DurationBucket::bucket(Duration::from_millis(millis)),
+        };
+        assert!(slots.append(event).unwrap());
+    };
+    record(Operation::AgentConnect, Outcome::Success, 50);
+    record(Operation::AgentTurn, Outcome::Success, 1000);
+    record(Operation::AgentTurn, Outcome::Failed, 3000);
+    record(Operation::AgentTurn, Outcome::Cancelled, 70_000);
+    let all = trace_summary(&data, 25).unwrap();
+    let lines: Vec<&str> = all.lines().collect();
+    assert_eq!(lines[0], "4 spans recorded in the last 7 days.");
+    let cells = |line: &str| -> Vec<String> {
+        line.split("  ")
+            .map(str::trim)
+            .filter(|cell| !cell.is_empty())
+            .map(str::to_string)
+            .collect()
+    };
+    assert_eq!(
+        cells(lines[3]),
+        [
+            "Assistant turn",
+            "3",
+            "2–<10 s",
+            "60 s or more",
+            "60 s or more",
+            "1",
+            "1"
+        ]
+    );
+    assert_eq!(cells(lines[4])[0], "Agent startup & handshake");
+    let one = trace_summary(&data, 1).unwrap();
+    assert!(!one.contains("handshake"));
+    assert!(one.ends_with("1 more span name. Use --limit to show more."));
+}
