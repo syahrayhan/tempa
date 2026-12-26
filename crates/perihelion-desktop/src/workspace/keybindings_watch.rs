@@ -101,6 +101,8 @@ mod tests {
 
     #[gpui_kit::test]
     fn conditions_see_what_the_window_shows(cx: &mut TestAppContext) {
+        // A shell is started.
+        cx.executor().allow_parking();
         let (owner, window, ids, _dirs) = memory_window(cx, &["One"]);
         cx.update_window(window, |_, w, app| {
             owner.update(app, |view, cx| view.open_thread(&ids[0], w, cx));

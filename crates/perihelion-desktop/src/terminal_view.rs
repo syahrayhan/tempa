@@ -42,12 +42,14 @@ actions!(
         ScrollToLatest,
         // Their keys are in the shortcut list.
         NextTerminal,
-        PreviousTerminal
+        PreviousTerminal,
+        SplitTerminal,
+        SplitTerminalVertical
     ]
 );
 
 /// Key context of the terminal's focused region.
-const KEY_CONTEXT: &str = "PerihelionTerminal";
+pub(crate) const KEY_CONTEXT: &str = "PerihelionTerminal";
 
 /// Line height as a multiple of the font's ascent plus descent.
 const LINE_SPACING: f32 = 1.15;
@@ -191,6 +193,8 @@ pub struct TerminalView {
     _url_open_task: Task<()>,
     find: Option<find::Find>,
     focus_handle: FocusHandle,
+    /// Around the screen and its find bar.
+    pane: FocusHandle,
     /// Dropping the task stops listening, which ends it with the view or on
     /// restart.
     _events: Task<()>,
@@ -313,6 +317,7 @@ impl TerminalView {
             _url_open_task: Task::ready(()),
             find: None,
             focus_handle: cx.focus_handle(),
+            pane: cx.focus_handle(),
             _events: Task::ready(()),
         }
     }
@@ -349,6 +354,11 @@ impl TerminalView {
     /// The handle that receives keyboard input.
     pub fn focus_handle(&self) -> FocusHandle {
         self.focus_handle.clone()
+    }
+
+    /// Contains the focus while anything of this terminal has it.
+    pub fn pane(&self) -> &FocusHandle {
+        &self.pane
     }
 
     /// Writes `text` to the PTY as if typed, for example to run a command
@@ -1683,6 +1693,7 @@ impl Render for TerminalView {
         div()
             .relative()
             .size_full()
+            .track_focus(&self.pane)
             .child(terminal.context_menu({
                 let view = cx.entity().downgrade();
                 move |menu, window, cx| {
