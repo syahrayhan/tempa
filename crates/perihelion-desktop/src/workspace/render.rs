@@ -862,7 +862,6 @@ impl Workspace {
             }))
             .children(child_threads)
             .children(self.render_announcements())
-            .children(self.render_thread_find(open, cx))
             .child(self.render_conversation(open, cx))
             .into_any_element()
     }
@@ -993,6 +992,7 @@ impl Workspace {
             )
             .child(self.measure_chat(cx))
             .children(self.render_details_card(open, cx))
+            .children(self.render_thread_find(open, cx))
     }
 
     /// The dismissible banner for `self.notice`, shown over every panel.

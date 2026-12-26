@@ -1336,15 +1336,26 @@ impl Workspace {
             items.into_iter().fold(menu, |menu, (surface, reason)| {
                 let owner = owner.clone();
                 menu.item(
-                    PopupMenuItem::element(move |_, _| {
+                    PopupMenuItem::element(move |_, cx| {
+                        let muted = cx.theme().muted_foreground;
                         h_flex()
                             .flex_1()
                             .min_w(px(160.))
                             .gap_2()
                             .items_center()
-                            .child(Icon::new(surface.icon()).size(px(14.)))
+                            .child(
+                                Icon::new(surface.icon())
+                                    .size_4()
+                                    .text_color(muted.opacity(0.8)),
+                            )
                             .child(div().flex_1().child(surface.label()))
-                            .child(Kbd::label(surface.letter()).appearance(false))
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .font_weight(gpui_kit::FontWeight::MEDIUM)
+                                    .text_color(muted)
+                                    .child(surface.letter()),
+                            )
                     })
                     .accessibility_label(surface.label())
                     .disabled(reason.is_some())
