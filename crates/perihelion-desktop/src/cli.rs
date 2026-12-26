@@ -11,18 +11,35 @@ use perihelion_engine::diagnostics::trace_summary;
 use perihelion_engine::{AppCallError, AppClaim, AppCommand, Engine, call_app, claim_app};
 use serde_json::{Value, json};
 
+use crate::policy_cli::{self, PolicyCommand};
+
 const USAGE: &str = "Usage:
   perihelion                              Open Perihelion
   perihelion app [FOLDER]                 Open a folder as a project in the app
   perihelion project add FOLDER           Add a project
   perihelion thread start FOLDER MESSAGE  Start a chat in a project (prints its id)
-      [--title TITLE] [--provider ID] [--model ID] [--worktree] [--wait] [--json]
-  perihelion thread send ID MESSAGE [--wait] [--json]
+      [--title TITLE] [--provider ID] [--model ID] [--option id=value]
+      [--worktree [BASE]] [--wait] [--json]
+  perihelion thread send ID MESSAGE       Send a message, or answer the waiting question
+      [--fresh] [--wait] [--json]
+  perihelion thread configure ID          Print a chat's agent, or set it
+      [--provider ID --model ID [--option id=value]] [--json]
   perihelion thread show ID [--json]
   perihelion thread list [--json]
   perihelion thread settle ID
-  perihelion doctor [--fix]               Check the database; --fix reclaims space
-  perihelion trace summary [--limit N]    Summarize local diagnostics: counts and latency
+  perihelion thread unsettle ID
+  perihelion doctor [--fix] [--dry-run]   Check the database; --fix reclaims space
+  perihelion trace summary [--since 30m] [--limit N]
+                                          Summarize local diagnostics: counts and latency
+  perihelion triage [--agent claude|codex|antigravity] [--model ID]
+                                          Look into a problem with an agent in this terminal
+  perihelion policy show                  The managed policy on this machine
+  perihelion policy check FILE            Validate a policy file before deploying it
+  perihelion policy settings              The settings a policy can manage
+  perihelion policy sign FILE --key KEY --url URL
+                                          Print a policy signed to be published at URL
+  perihelion policy templates DIR [--policy FILE]
+                                          Write the macOS configuration profile
   perihelion mcp-server                   Serve MCP to an outside agent
   perihelion --version                    Print the version
 
@@ -38,10 +55,18 @@ enum Parsed {
     Version,
     Doctor {
         fix: bool,
+        dry_run: bool,
     },
     Trace {
         limit: usize,
+        /// Minutes back, and the words for it.
+        since: Option<(u32, String)>,
     },
+    Triage {
+        agent: Option<String>,
+        model: Option<String>,
+    },
+    Policy(PolicyCommand),
     Send {
         command: AppCommand,
         wait: bool,
@@ -64,13 +89,21 @@ fn parse(
             | "thread"
             | "doctor"
             | "trace"
+            | "triage"
+            | "policy"
             | "help"
             | "--help"
             | "-h"
             | "--version"
             | "-V"
     ) {
-        return None;
+        // Anything else must not start the app: only its own links, a path that
+        // is there, and what macOS adds (`-psn_…`) do.
+        let link = format!("{}:", perihelion_engine::LINK_SCHEME);
+        let opens = command.starts_with("-psn_")
+            || command.starts_with(&link)
+            || (!command.starts_with('-') && cwd.join(command).exists());
+        return (!opens).then(|| Err(format!("Unknown command {command}.\n\n{USAGE}")));
     }
     Some(parse_command(command, rest, cwd, stdin))
 }
@@ -84,9 +117,22 @@ fn parse_command(
     let mut words = Vec::new();
     let mut limit = 25;
     let (mut wait, mut json, mut fix, mut worktree) = (false, false, false, false);
+    let (mut fresh, mut dry_run) = (false, false);
+    let (mut since, mut agent) = (None, None);
+    let (mut key, mut url, mut policy) = (None, None, None);
     let (mut title, mut provider, mut model) = (None, None, None);
-    let mut rest = rest.iter();
+    let mut options: Vec<(String, String)> = Vec::new();
+    // Where a word after `--worktree` landed: it is the base when it is one too many.
+    let mut base_at = None;
+    let mut rest = rest.iter().peekable();
     while let Some(word) = rest.next() {
+        if word == "--worktree" {
+            worktree = true;
+            if rest.peek().is_some_and(|next| !next.starts_with("--")) {
+                base_at = Some(words.len());
+            }
+            continue;
+        }
         let mut value = || {
             rest.next()
                 .cloned()
@@ -96,24 +142,37 @@ fn parse_command(
             "--wait" => wait = true,
             "--json" => json = true,
             "--fix" => fix = true,
-            "--worktree" => worktree = true,
+            "--fresh" => fresh = true,
+            "--option" => {
+                let entry = value()?;
+                let (id, value) = entry
+                    .split_once('=')
+                    .map(|(id, value)| (id.trim(), value.trim()))
+                    .filter(|(id, value)| !id.is_empty() && !value.is_empty())
+                    .ok_or_else(|| format!("--option '{entry}' is not id=value."))?;
+                if options.iter().any(|(known, _)| known == id) {
+                    return Err(format!("--option {id} is given more than once."));
+                }
+                options.push((id.to_owned(), value.to_owned()));
+            }
             "--title" => title = Some(value()?),
             "--limit" => {
                 limit = (value()?.parse().ok())
                     .filter(|limit| *limit > 0)
                     .ok_or("--limit needs a number above 0.")?;
             }
-            "--since" => {
-                return Err(
-                    "--since isn't available: local diagnostics keep the day of a span, \
-                     not its time."
-                        .into(),
-                );
-            }
+            "--since" => since = Some(duration(&value()?)?),
+            "--dry-run" => dry_run = true,
+            "--agent" => agent = Some(value()?),
+            "--key" => key = Some(value()?),
+            "--url" => url = Some(value()?),
+            "--policy" => policy = Some(value()?),
             "--provider" => provider = Some(value()?),
             "--model" => model = Some(value()?),
             "--help" | "-h" => return Ok(Parsed::Help),
-            flag if flag.starts_with("--") => return Err(format!("Unknown option {flag}.")),
+            flag if flag.starts_with("--") => {
+                return Err(format!("Unknown option {flag}.\n\n{USAGE}"));
+            }
             _ => words.push(word.as_str()),
         }
     }
@@ -132,11 +191,35 @@ fn parse_command(
         }
     };
     let id = |word: &str| word.to_owned();
+    let mut base = None;
+    if command == "thread"
+        && words.first() == Some(&"start")
+        && words.len() == 4
+        && let Some(at) = base_at.filter(|at| *at < words.len())
+    {
+        base = Some(words.remove(at).to_owned());
+    }
+    // As T3 Code: options are a model's, so both are named.
+    let sets = matches!(words.first(), Some(&"start" | &"configure"));
+    if command == "thread" && sets {
+        if !options.is_empty() && (provider.is_none() || model.is_none()) {
+            return Err("--option needs --provider and --model.".into());
+        }
+        if words.first() == Some(&"configure") && provider.is_some() != model.is_some() {
+            return Err("--provider and --model go together.".into());
+        }
+    }
     let command = match (command, words.as_slice()) {
         ("help" | "--help" | "-h", _) => return Ok(Parsed::Help),
         ("--version" | "-V", _) => return Ok(Parsed::Version),
-        ("doctor", []) => return Ok(Parsed::Doctor { fix }),
-        ("trace", ["summary"]) => return Ok(Parsed::Trace { limit }),
+        ("doctor", []) => return Ok(Parsed::Doctor { fix, dry_run }),
+        ("trace", ["summary"]) => return Ok(Parsed::Trace { limit, since }),
+        ("triage", []) => return Ok(Parsed::Triage { agent, model }),
+        ("policy", words) => {
+            return policy_cli::read(words, cwd, key, url, policy)
+                .unwrap_or_else(|| Err(format!("That command is not complete.\n\n{USAGE}")))
+                .map(Parsed::Policy);
+        }
         ("app", []) => AppCommand::App { path: folder(".")? },
         ("app", [path]) => AppCommand::App {
             path: folder(path)?,
@@ -151,21 +234,47 @@ fn parse_command(
             provider,
             model,
             worktree,
+            base,
+            options,
         },
         ("thread", ["send", chat, prompt]) => AppCommand::ThreadSend {
             id: id(chat),
             prompt: message(prompt)?,
+            fresh,
         },
+        ("thread", ["configure", chat]) => AppCommand::ThreadConfigure {
+            id: id(chat),
+            provider,
+            model,
+            options,
+        },
+        ("thread", ["unsettle", chat]) => AppCommand::ThreadUnsettle { id: id(chat) },
         ("thread", ["show", chat]) => AppCommand::ThreadShow { id: id(chat) },
         ("thread", ["list"]) => AppCommand::ThreadList,
         ("thread", ["settle", chat]) => AppCommand::ThreadSettle { id: id(chat) },
-        _ => return Err("That command is not complete. See perihelion --help.".into()),
+        _ => return Err(format!("That command is not complete.\n\n{USAGE}")),
     };
     Ok(Parsed::Send {
         command,
         wait,
         json,
     })
+}
+
+/// `30m`, `2h` or `1d` as minutes, with the words for it.
+fn duration(text: &str) -> Result<(u32, String), String> {
+    let split = text.len().saturating_sub(1);
+    let minutes = (text.get(..split).and_then(|n| n.parse::<u32>().ok()))
+        .filter(|n| *n > 0)
+        .and_then(|n| match text.get(split..)? {
+            "s" => Some(n.div_ceil(60)),
+            "m" => Some(n),
+            "h" => n.checked_mul(60),
+            "d" => n.checked_mul(24 * 60),
+            _ => None,
+        })
+        .ok_or("--since needs a time such as 30m, 2h or 1d.")?;
+    Ok((minutes, text.to_owned()))
 }
 
 /// Text of a chat on a terminal, without the codes that would drive it.
@@ -207,14 +316,24 @@ pub(crate) fn dispatch(args: &[OsString], data_dir: &Path) -> Option<PathBuf> {
             println!("perihelion {}", env!("CARGO_PKG_VERSION"));
             Ok(Some(0))
         }
-        Parsed::Doctor { fix } => doctor(data_dir, fix).map(Some),
-        Parsed::Trace { limit } => trace_summary(data_dir, limit)
-            .map(|text| {
-                // A pager that closed early is no fault.
-                let _ = writeln!(std::io::stdout(), "{text}");
-                Some(0)
-            })
-            .map_err(|error| format!("Can't read the local diagnostics: {error}.")),
+        Parsed::Doctor { fix, dry_run } => doctor(data_dir, fix, dry_run).map(Some),
+        Parsed::Policy(command) => policy_cli::run(data_dir, &command).map(Some),
+        Parsed::Triage { agent, model } => {
+            crate::triage_cli::run(data_dir, agent.as_deref(), model.as_deref()).map(Some)
+        }
+        Parsed::Trace { limit, since } => trace_summary(
+            data_dir,
+            limit,
+            since
+                .as_ref()
+                .map(|(minutes, words)| (*minutes, words.as_str())),
+        )
+        .map(|text| {
+            // A pager that closed early is no fault.
+            let _ = writeln!(std::io::stdout(), "{text}");
+            Some(0)
+        })
+        .map_err(|error| format!("Can't read the local diagnostics: {error}.")),
         Parsed::Send {
             command,
             wait,
@@ -283,6 +402,24 @@ fn print_plain(command: &AppCommand, answer: &Value) {
                 );
             }
         }
+        AppCommand::ThreadSend { .. } if answer["delivery"] == "answered" => {
+            println!("Answered.");
+        }
+        AppCommand::ThreadSettle { .. } => println!("Settled."),
+        AppCommand::ThreadUnsettle { .. } => println!("Unsettled."),
+        AppCommand::ThreadConfigure { .. } => {
+            let mut line = format!(
+                "{}/{}",
+                answer["instanceId"]
+                    .as_str()
+                    .map_or("default".into(), plain),
+                answer["model"].as_str().map_or("default".into(), plain),
+            );
+            for option in answer["options"].as_array().into_iter().flatten() {
+                line += &format!("  {}={}", text(option, "id"), text(option, "value"));
+            }
+            println!("{line}");
+        }
         AppCommand::ThreadShow { .. } => {
             println!("# {} [{}]", text(answer, "title"), text(answer, "status"));
             for message in answer["messages"].as_array().into_iter().flatten() {
@@ -322,8 +459,8 @@ fn exit_code(state: &str) -> i32 {
 }
 
 /// Reports on the data folder; `fix` reclaims the room deleted rows left, which
-/// needs the app closed.
-fn doctor(data_dir: &Path, fix: bool) -> Result<i32, String> {
+/// needs the app closed. A dry run only says what it would reclaim.
+fn doctor(data_dir: &Path, fix: bool, dry_run: bool) -> Result<i32, String> {
     let database = perihelion_engine::database_path(data_dir);
     println!("Data folder: {}", data_dir.display());
     if !perihelion_engine::is_there(&database) {
@@ -336,6 +473,18 @@ fn doctor(data_dir: &Path, fix: bool) -> Result<i32, String> {
         database.display(),
         size(&database) / 1_000_000
     );
+    // A dry run only reads: opening the engine would migrate the database.
+    if dry_run {
+        let (check, free) = perihelion_engine::health_read_only(&database)
+            .map_err(|error| format!("The database can't be opened: {error}"))?;
+        println!("Integrity: {check}");
+        println!("Reclaimable: {} MB", free / 1_000_000);
+        if free > 0 {
+            println!("--fix would reclaim it, with Perihelion closed.");
+        }
+        println!("Dry run: nothing changed.");
+        return Ok(i32::from(check != "ok"));
+    }
     // With `fix` held until the end: no app writes under VACUUM.
     let claim = claim_app(data_dir).map_err(|error| error.to_string())?;
     let running = matches!(claim, AppClaim::Running);
@@ -400,6 +549,8 @@ mod tests {
                     provider: Some("codex".into()),
                     model: None,
                     worktree: false,
+                    base: None,
+                    options: Vec::new(),
                 },
                 wait: true,
                 json: false,
@@ -407,19 +558,122 @@ mod tests {
         );
         assert_eq!(
             parsed(&["trace", "summary", "--limit", "5"], &cwd),
-            Some(Ok(Parsed::Trace { limit: 5 }))
+            Some(Ok(Parsed::Trace {
+                limit: 5,
+                since: None
+            }))
+        );
+        assert_eq!(
+            parsed(&["trace", "summary", "--since", "2h"], &cwd),
+            Some(Ok(Parsed::Trace {
+                limit: 25,
+                since: Some((120, "2h".into()))
+            }))
+        );
+        assert_eq!(
+            parsed(&["doctor", "--fix", "--dry-run"], &cwd),
+            Some(Ok(Parsed::Doctor {
+                fix: true,
+                dry_run: true
+            }))
+        );
+        assert_eq!(
+            parsed(&["triage", "--agent", "codex"], &cwd),
+            Some(Ok(Parsed::Triage {
+                agent: Some("codex".into()),
+                model: None
+            }))
         );
         for bad in [
-            &["trace", "summary", "--since", "30m"][..],
+            &["trace", "summary", "--since", "soon"][..],
+            &["trace", "summary", "--since", "0m"],
+            &["triage", "now"],
             &["trace", "summary", "--limit", "0"],
             &["trace"],
             &["thread", "start", "."],
             &["project", "add", "no-such-folder"],
             &["thread", "list", "--all"],
             &["thread", "send", "id", "hi", "--title"],
+            &["thread", "start", ".", "hi", "--option", "effort=high"],
+            &["thread", "configure", "id", "--model", "m"],
+            &["thread", "configure", "id", "--option", "effort"],
+            &["policy"],
+            &["policy", "sign", "p.json", "--url", "https://a.example"],
+            &["policy", "templates", ""],
+            &["thred"],
+            &["--frobnicate"],
         ] {
             assert!(matches!(parsed(bad, &cwd), Some(Err(_))), "{bad:?}");
         }
+    }
+
+    #[test]
+    fn a_worktree_base_and_model_options_are_read_wherever_they_stand() {
+        let folder = tempfile::tempdir().unwrap();
+        let cwd = folder.path().canonicalize().unwrap();
+        let started = |words: &[&str]| match parsed(words, &cwd) {
+            Some(Ok(Parsed::Send {
+                command:
+                    AppCommand::ThreadStart {
+                        prompt,
+                        worktree,
+                        base,
+                        options,
+                        ..
+                    },
+                ..
+            })) => (prompt, worktree, base, options.len()),
+            other => panic!("{words:?}: {other:?}"),
+        };
+        for words in [
+            &["thread", "start", ".", "hi", "--worktree", "main"][..],
+            &["thread", "start", "--worktree", "main", ".", "hi"],
+        ] {
+            assert_eq!(started(words), ("hi".into(), true, Some("main".into()), 0));
+        }
+        for words in [
+            &["thread", "start", ".", "--worktree", "hi"][..],
+            &["thread", "start", "--worktree", ".", "hi"],
+            &["thread", "start", ".", "hi", "--worktree", "--wait"],
+        ] {
+            assert_eq!(started(words), ("hi".into(), true, None, 0));
+        }
+        let with_options = [
+            "thread",
+            "start",
+            ".",
+            "hi",
+            "--provider",
+            "codex",
+            "--model",
+            "m",
+            "--option",
+            "effort=high",
+        ];
+        assert_eq!(started(&with_options), ("hi".into(), false, None, 1));
+        for words in [
+            &["thread", "send", "id", "hi", "--fresh"][..],
+            &["thread", "configure", "id"],
+            &["thread", "unsettle", "id"],
+        ] {
+            assert!(matches!(parsed(words, &cwd), Some(Ok(_))), "{words:?}");
+        }
+        assert_eq!(parsed(&["-psn_0_1"], &cwd), None);
+        std::fs::write(cwd.join("page.html"), "").unwrap();
+        assert_eq!(parsed(&["page.html"], &cwd), None);
+        for bad in ["-v", "nothing:here", "no/such/path", "-"] {
+            assert!(matches!(parsed(&[bad], &cwd), Some(Err(_))), "{bad}");
+        }
+    }
+
+    #[test]
+    fn a_dry_run_leaves_the_database_as_it_is() {
+        let data = tempfile::tempdir().unwrap();
+        let database = perihelion_engine::database_path(data.path());
+        // No tables and no version: opening it any other way would migrate it.
+        std::fs::write(&database, "").unwrap();
+        assert_eq!(doctor(data.path(), false, true), Ok(0));
+        assert_eq!(std::fs::metadata(&database).unwrap().len(), 0);
     }
 
     #[test]

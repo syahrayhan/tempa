@@ -93,6 +93,41 @@ impl AgentCatalog {
     }
 }
 
+/// The agent options the composer offers, by id or category.
+const TUNING_OPTIONS: [&str; 10] = [
+    "thought_level",
+    "effort",
+    "variant",
+    "agent",
+    // Speed: Codex and Claude by category, Fx by id.
+    "speed",
+    "fast",
+    "ultrafast",
+    // Claude's Ultracode, Kiro's reasoning level and Fx's backend.
+    "model_config",
+    "effortLevel",
+    "provider",
+];
+
+/// Whether an agent option is one a person picks, in the composer or from outside.
+/// Never its mode: the chat's runtime mode decides that, and neither a sandbox nor
+/// an approval policy is listed, whatever an agent calls it.
+pub fn is_tuning_option(id: &str, category: Option<&str>) -> bool {
+    id != "mode"
+        && category != Some("mode")
+        && (TUNING_OPTIONS.contains(&id)
+            || category.is_some_and(|category| TUNING_OPTIONS.contains(&category)))
+}
+
+/// An id of an agent whose options are not known yet: what its category would be
+/// is guessed from the name. What is sent is checked again against the session's.
+fn may_be_tuning(id: &str) -> bool {
+    is_tuning_option(id, None)
+        || id.contains("effort")
+        || id.contains("reasoning")
+        || id.starts_with("fast")
+}
+
 /// Where a task stands.
 #[derive(Debug)]
 pub(crate) struct TaskState {
@@ -607,7 +642,7 @@ impl Engine {
         };
         let options = match options_of(&target["options"])? {
             Some(options) => {
-                self.check_options(caller, agent, &options, &catalog.caller_options)?;
+                self.check_options(Some(caller), agent, &options, &catalog.caller_options)?;
                 options
             }
             None if same => catalog.caller_options.clone(),
@@ -624,16 +659,33 @@ impl Engine {
     /// only a full-access caller may pick one, as T3 Code has it.
     pub(crate) fn check_options(
         &self,
-        caller: &ThreadId,
+        caller: Option<&ThreadId>,
         agent: &AgentEntry,
         picked: &[(String, String)],
         held: &[(String, String)],
     ) -> Result<(), String> {
-        let limit = self.chat_runtime_mode(caller);
+        // No calling chat: the user, whom only the policy limits.
+        let limit = caller.map_or_else(
+            || self.cap_runtime_mode(RuntimeMode::FullAccess),
+            |caller| self.chat_runtime_mode(caller),
+        );
+        let there: Vec<&str> = agent
+            .options
+            .iter()
+            .filter(|o| is_tuning_option(&o.id, o.category.as_deref()))
+            .map(|o| o.id.as_str())
+            .collect();
+        let there = match there.as_slice() {
+            [] => String::new(),
+            there => format!(" It takes: {}.", there.join(", ")),
+        };
         for pick in picked {
             let option = agent.options.iter().find(|o| o.id == pick.0);
             if option.is_none() && !agent.options.is_empty() {
-                return Err(format!("Provider {} has no option {}.", agent.id, pick.0));
+                return Err(format!(
+                    "Provider {} has no option {}.{there}",
+                    agent.id, pick.0
+                ));
             }
             // One that is not listed could be anything.
             let is_mode = option.is_none_or(|option| {
@@ -643,11 +695,26 @@ impl Engine {
                     && !kind.contains("reasoning")
             });
             if limit != RuntimeMode::FullAccess && is_mode && !held.contains(pick) {
+                let who = match caller {
+                    Some(_) => "Only a full-access caller may set it",
+                    None => "The managed policy allows no more",
+                };
                 return Err(format!(
-                    "Option {} sets the agent's own mode, which Perihelion cannot hold to {}. Only \
-                     a full-access caller may set it; leave it out.",
+                    "Option {} sets the agent's own mode, which Perihelion cannot hold to {}. \
+                     {who}; leave it out.",
                     pick.0,
                     limit.id()
+                ));
+            }
+            // One it already has is never sent when it is not one of these.
+            let offered = option.map_or_else(
+                || may_be_tuning(&pick.0),
+                |o| is_tuning_option(&o.id, o.category.as_deref()),
+            );
+            if !offered && !held.contains(pick) {
+                return Err(format!(
+                    "Option {} can't be set: it is not one the composer offers for {}.{there}",
+                    pick.0, agent.id
                 ));
             }
         }

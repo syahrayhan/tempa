@@ -227,7 +227,7 @@ impl<'a> Git<'a> {
             _ => Err(Error::Git {
                 command: described,
                 status: code,
-                stderr: crate::clone::redact(String::from_utf8_lossy(&out.stderr).trim()),
+                stderr: crate::clone::redact_urls(String::from_utf8_lossy(&out.stderr).trim()),
             }),
         }
     }
@@ -463,7 +463,7 @@ fn describe(args: &[OsString]) -> String {
         .collect::<Vec<_>>()
         .join(" ");
     // Before the cut, so that no half of a token is left.
-    let joined = crate::clone::redact(&joined);
+    let joined = crate::clone::redact_urls(&joined);
     if joined.chars().count() > 200 {
         let cut: String = joined.chars().take(200).collect();
         format!("{cut}...")
@@ -532,6 +532,19 @@ pub(crate) fn head_sha(dir: &Path) -> Result<Option<String>> {
     let out = Git::new(dir, ["rev-parse", "--verify", "--quiet", "HEAD^{commit}"])
         .allow_exit(1)
         .run()?;
+    Ok((out.code == 0).then(|| out.text()))
+}
+
+/// The full SHA of the commit that `rev` (a branch, tag or commit) names, or `None`.
+pub fn commit_of(dir: &Path, rev: &str) -> Result<Option<String>> {
+    let rev = format!("{rev}^{{commit}}");
+    let out = Git::new(
+        dir,
+        ["rev-parse", "--verify", "--quiet", "--end-of-options"],
+    )
+    .arg(rev)
+    .allow_exit(1)
+    .run()?;
     Ok((out.code == 0).then(|| out.text()))
 }
 

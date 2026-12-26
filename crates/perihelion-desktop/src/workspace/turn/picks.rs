@@ -66,15 +66,14 @@ pub(in crate::workspace) enum Picking {
 }
 
 /// The pick of each option the agent offers now. A preset id it doesn't know
-/// (OpenCode has no `agent` or `variant`) is refused.
+/// (OpenCode has no `agent` or `variant`) is refused, and so is a saved mode.
 fn offered(live: &Live) -> impl Iterator<Item = &(String, String)> {
     let config = live.session_config.as_ref();
     live.options.iter().filter(move |(id, value)| {
         config.is_some_and(|config| {
-            config
-                .config_options
-                .iter()
-                .any(|o| o.id == *id && offers(o, value))
+            config.config_options.iter().any(|o| {
+                o.id == *id && offers(o, value) && is_tuning_option(&o.id, o.category.as_deref())
+            })
         })
     })
 }

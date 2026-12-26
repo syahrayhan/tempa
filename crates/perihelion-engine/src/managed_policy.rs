@@ -28,6 +28,12 @@
 //! }
 //! ```
 
+mod native;
+mod remote;
+mod tool;
+
+pub use tool::{POLICY_SAMPLE, manageable_settings, policy_check, policy_profile, sign_policy};
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Read;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
@@ -114,6 +120,15 @@ pub struct ManagedPolicy {
     settings: BTreeMap<String, Managed>,
     #[serde(default)]
     limits: Limits,
+    /// Replaces this document with the one it points at.
+    #[serde(default)]
+    remote: Option<remote::Remote>,
+    /// As it was written, to sign and to show.
+    #[serde(skip)]
+    document: Value,
+    /// Where it was read from.
+    #[serde(skip)]
+    source: String,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -226,45 +241,135 @@ fn driver_name(driver: &str) -> &str {
     }
 }
 
+fn refused(path: &Path, why: &str) -> Error {
+    Error::Invalid(format!(
+        "The managed policy at {} {why}. Ask your administrator to fix or remove it.",
+        path.display()
+    ))
+}
+
+/// Whether there is a file at `path` that `owner` alone may write, in a folder
+/// of the same kind. `Err`: something is there that can't be trusted.
+fn trusted_file(path: &Path, owner: u32) -> std::result::Result<bool, String> {
+    let meta = match std::fs::symlink_metadata(path) {
+        Ok(meta) => meta,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(error) => return Err(format!("can't be read ({error})")),
+    };
+    let folder = path
+        .parent()
+        .map(std::fs::symlink_metadata)
+        .and_then(std::result::Result::ok);
+    let trusted = |meta: &std::fs::Metadata| meta.uid() == owner && meta.mode() & 0o022 == 0;
+    if !meta.is_file() || !trusted(&meta) || !folder.is_some_and(|f| f.is_dir() && trusted(&f)) {
+        return Err("is not a file only an administrator can write".into());
+    }
+    Ok(true)
+}
+
+fn read_file(path: &Path, owner: u32) -> Result<Option<ManagedPolicy>> {
+    if !trusted_file(path, owner).map_err(|why| refused(path, &why))? {
+        return Ok(None);
+    }
+    let mut text = String::new();
+    std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(path)
+        .and_then(|file| file.take(MAX_BYTES).read_to_string(&mut text))
+        .map_err(|error| refused(path, &format!("can't be read ({error})")))?;
+    let mut policy = ManagedPolicy::parse(&text).map_err(|why| refused(path, &why))?;
+    policy.source = path.display().to_string();
+    Ok(Some(policy))
+}
+
+/// `found`, or the published policy it points at. Without that one this fails,
+/// unless the pointer says it is not required and this is the installed one
+/// (`saved`): then the pointer applies, which restricts nothing.
+fn resolve(
+    found: ManagedPolicy,
+    path: &Path,
+    saved: Option<&Path>,
+    saved_first: bool,
+    fetch: &dyn Fn(&str) -> std::result::Result<String, String>,
+) -> Result<ManagedPolicy> {
+    let Some(pointer) = found.remote.clone() else {
+        return Ok(found);
+    };
+    let parse = |text: &str| {
+        let policy = ManagedPolicy::parse(text)?;
+        match policy.remote {
+            Some(_) => Err("a remote policy cannot point at another one".to_owned()),
+            None => Ok(policy),
+        }
+    };
+    let url = remote::shown(pointer.url());
+    match remote::published(&pointer, saved, saved_first, fetch, &parse) {
+        Ok(mut policy) => {
+            policy.source = url;
+            Ok(policy)
+        }
+        Err(why) if !pointer.required() && saved.is_some() => {
+            log::warn!("no managed policy restrictions apply; {url} is unusable: {why}");
+            Ok(found)
+        }
+        Err(why) => Err(refused(
+            path,
+            &format!("points at {url}, which can't be used: {why}"),
+        )),
+    }
+}
+
 impl ManagedPolicy {
     /// The policy at `path`, which `owner` alone may write; none when there is
-    /// no file. Anything wrong with a file that is there is an error.
+    /// no file. Anything wrong with a file that is there is an error. A pointer
+    /// to a published policy is downloaded, with nothing saved or fallen back on.
     pub fn load(path: &Path, owner: u32) -> Result<Option<Self>> {
-        let refused = |why: String| {
-            Error::Invalid(format!(
-                "The managed policy at {} {why}. Ask your administrator to fix or remove it.",
-                path.display()
-            ))
+        let found = read_file(path, owner)?;
+        found
+            .map(|policy| resolve(policy, path, None, false, &remote::download))
+            .transpose()
+    }
+
+    /// This machine's policy: [`POLICY_PATH`], or on macOS what a device profile
+    /// set for the app. Both at once is refused. The copy of a published policy
+    /// is kept in `data_dir`.
+    pub fn installed(data_dir: &Path) -> Result<Option<Self>> {
+        Self::installed_from(data_dir, false)
+    }
+
+    /// `saved_first`: see [`remote::published`].
+    fn installed_from(data_dir: &Path, saved_first: bool) -> Result<Option<Self>> {
+        let file = read_file(Path::new(POLICY_PATH), 0)?;
+        let profile = Path::new(native::PROFILE_PATH);
+        let set = if cfg!(target_os = "macos") {
+            native::read(profile, 0).map_err(|why| refused(profile, &why))?
+        } else {
+            None
         };
-        let meta = match std::fs::symlink_metadata(path) {
-            Ok(meta) => meta,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-            Err(error) => return Err(refused(format!("can't be read ({error})"))),
+        let (policy, path) = match (file, set) {
+            (Some(_), Some(_)) => {
+                return Err(refused(
+                    profile,
+                    "is set by a configuration profile and by a policy file",
+                ));
+            }
+            (Some(policy), None) => (policy, Path::new(POLICY_PATH)),
+            (None, Some(text)) => {
+                let mut policy = Self::parse(&text).map_err(|why| refused(profile, &why))?;
+                policy.source = native::PROFILE_PATH.to_owned();
+                (policy, profile)
+            }
+            (None, None) => return Ok(None),
         };
-        let folder = path
-            .parent()
-            .map(std::fs::symlink_metadata)
-            .and_then(std::result::Result::ok);
-        let trusted = |meta: &std::fs::Metadata| meta.uid() == owner && meta.mode() & 0o022 == 0;
-        if !meta.is_file() || !trusted(&meta) || !folder.is_some_and(|f| f.is_dir() && trusted(&f))
-        {
-            return Err(refused(
-                "is not a file only an administrator can write".into(),
-            ));
-        }
-        let mut text = String::new();
-        std::fs::OpenOptions::new()
-            .read(true)
-            .custom_flags(libc::O_NOFOLLOW)
-            .open(path)
-            .and_then(|file| file.take(MAX_BYTES).read_to_string(&mut text))
-            .map_err(|error| refused(format!("can't be read ({error})")))?;
-        Self::parse(&text).map(Some).map_err(refused)
+        let saved = data_dir.join(remote::SAVED_NAME);
+        resolve(policy, path, Some(&saved), saved_first, &remote::download).map(Some)
     }
 
     fn parse(text: &str) -> std::result::Result<Self, String> {
-        let policy: Self =
-            serde_json::from_str(text).map_err(|error| format!("is not valid ({error})"))?;
+        let invalid = |error: serde_json::Error| format!("is not valid ({error})");
+        let document: Value = serde_json::from_str(text).map_err(invalid)?;
+        let mut policy: Self = serde_json::from_str(text).map_err(invalid)?;
         if policy.schema_version != 1 {
             return Err("has a schemaVersion this version does not know".into());
         }
@@ -272,10 +377,17 @@ impl ManagedPolicy {
             return Err("names no organization".into());
         }
         if let Some(url) = &policy.support_url
-            && !url.starts_with("https://")
-            && !url.starts_with("http://")
+            && !url.split_once("://").is_some_and(|(scheme, _)| {
+                scheme.eq_ignore_ascii_case("https") || scheme.eq_ignore_ascii_case("http")
+            })
         {
             return Err("has a supportUrl that is not a web address".into());
+        }
+        if let Some(remote) = &policy.remote {
+            if document.get("settings").is_some() || document.get("limits").is_some() {
+                return Err("has settings or limits beside its remote".into());
+            }
+            remote.check()?;
         }
         let defaults = serde_json::to_value(AppSettings::default()).map_err(|e| e.to_string())?;
         for (setting, managed) in &policy.settings {
@@ -296,7 +408,20 @@ impl ManagedPolicy {
                 return Err(format!("has a value {setting} can't take"));
             }
         }
+        policy.document = document;
         Ok(policy)
+    }
+
+    /// Where it was read from: a file, a profile or an address.
+    pub fn source(&self) -> &str {
+        &self.source
+    }
+
+    /// Tells two policies apart, as `policy show` needs.
+    pub fn fingerprint(&self) -> String {
+        let mut digest = crate::sha256::hex(self.document.to_string().as_bytes());
+        digest.truncate(12);
+        digest
     }
 
     pub fn organization(&self) -> &str {
@@ -513,6 +638,24 @@ impl Engine {
         Ok(())
     }
 
+    /// [`ManagedPolicy::installed`], kept until the app is opened again.
+    pub(crate) fn load_installed_policy(&self, helper: bool) -> Result<()> {
+        if let Some(policy) = ManagedPolicy::installed_from(self.data_dir(), helper)? {
+            let _ = self.inner.policy.set(policy);
+        }
+        Ok(())
+    }
+
+    /// Which policy this run holds; nulls without one.
+    pub(crate) fn loaded_policy(&self) -> Value {
+        let policy = self.managed_policy();
+        serde_json::json!({
+            "fingerprint": policy.map(ManagedPolicy::fingerprint),
+            "organization": policy.map(ManagedPolicy::organization),
+            "source": policy.map(ManagedPolicy::source),
+        })
+    }
+
     pub fn managed_policy(&self) -> Option<&ManagedPolicy> {
         self.inner.policy.get()
     }
@@ -707,6 +850,34 @@ mod tests {
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(mode)).unwrap();
         let owner = std::fs::metadata(&path).unwrap().uid();
         (dir, path, owner)
+    }
+
+    #[test]
+    fn a_pointer_replaces_the_policy_and_only_it_can_say_it_is_not_required() {
+        let pointer = r#"{"schemaVersion": 1, "organization": "Org",
+            "remote": {"url": "https://p.example/x", "publicKeys": ["not a key"]}}"#;
+        let (_dir, path, owner) = file(pointer, 0o644);
+        let found = read_file(&path, owner).unwrap().unwrap();
+        let away = |_: &str| Err("away".to_owned());
+        let saved = path.with_file_name("saved");
+        let error = resolve(found.clone(), &path, Some(&saved), false, &away).unwrap_err();
+        assert!(
+            error.to_string().contains("points at https://p.example/x"),
+            "{error}"
+        );
+
+        let optional = pointer.replace("\"publicKeys\"", "\"required\": false, \"publicKeys\"");
+        std::fs::write(&path, &optional).unwrap();
+        let found = read_file(&path, owner).unwrap().unwrap();
+        let open = resolve(found.clone(), &path, Some(&saved), false, &away).unwrap();
+        assert!(open.settings.is_empty());
+        // A check of a draft still says what is wrong.
+        assert!(resolve(found, &path, None, false, &away).is_err());
+
+        for beside in [r#""settings": {},"#, r#""limits": {},"#] {
+            let both = pointer.replace("\"remote\"", &format!("{beside} \"remote\""));
+            assert!(ManagedPolicy::parse(&both).is_err(), "{beside}");
+        }
     }
 
     #[test]

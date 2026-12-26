@@ -96,9 +96,20 @@ impl DurationBucket {
 struct Event {
     schema: u8,
     utc_day: u32,
+    /// Minutes since 1970, for `trace summary --since`; older samples have none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    utc_minute: Option<u32>,
     operation: Operation,
     outcome: Outcome,
     duration_bucket: DurationBucket,
+}
+
+fn utc_minute() -> u32 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |clock| {
+            u32::try_from(clock.as_secs() / 60).unwrap_or(u32::MAX)
+        })
 }
 
 fn utc_day() -> u32 {
@@ -195,8 +206,8 @@ impl DiagnosticSummary {
         text
     }
     /// The busiest spans, as T3 Code's `t3 trace summary` prints them. A span is kept with
-    /// its day and the bucket of its duration, so there are no times and no rate per minute.
-    fn table(&self, limit: usize) -> String {
+    /// the minute it ended, which `--since` reads, and only a bucket of its duration.
+    fn table(&self, limit: usize, window: &str) -> String {
         let mut spans: Vec<_> = Operation::ALL
             .into_iter()
             .zip(&self.stats)
@@ -231,7 +242,7 @@ impl DiagnosticSummary {
                 .unwrap_or_default()
         });
         let plural = if total == 1 { "span" } else { "spans" };
-        let mut text = format!("{total} {plural} recorded in the last {RETENTION_DAYS} days.\n");
+        let mut text = format!("{total} {plural} recorded in the last {window}.\n");
         for row in table {
             let cells: Vec<String> = row
                 .iter()
@@ -264,11 +275,15 @@ impl DiagnosticSummary {
 }
 
 /// What `perihelion trace summary` prints for the data folder `dir`. It only reads, so it
-/// needs no running app.
-pub fn trace_summary(dir: &Path, limit: usize) -> io::Result<String> {
+/// needs no running app. `since` is how far back to look and how it was written.
+pub fn trace_summary(dir: &Path, limit: usize, since: Option<(u32, &str)>) -> io::Result<String> {
     let mut summary = DiagnosticSummary::default();
-    let read =
-        storage::Slots::new(dir.to_path_buf()).read_events(utc_day(), |event| summary.add(event));
+    let from = since.map(|(minutes, _)| utc_minute().saturating_sub(minutes));
+    let read = storage::Slots::new(dir.to_path_buf()).read_events(utc_day(), |event| {
+        if from.is_none_or(|from| event.utc_minute.is_some_and(|at| at >= from)) {
+            summary.add(event);
+        }
+    });
     if !summary.has_samples() {
         read?;
         return Ok(format!(
@@ -277,7 +292,8 @@ pub fn trace_summary(dir: &Path, limit: usize) -> io::Result<String> {
             dir.join(storage::FOLDER).display()
         ));
     }
-    let mut text = summary.table(limit);
+    let all = format!("{RETENTION_DAYS} days");
+    let mut text = summary.table(limit, since.map_or(all.as_str(), |(_, window)| window));
     // One damaged file does not hide the others.
     if let Err(error) = read {
         text.push_str(&format!("\n\nNot every file could be read: {error}."));
@@ -363,6 +379,7 @@ impl Diagnostics {
         let event = Event {
             schema: SCHEMA,
             utc_day: utc_day(),
+            utc_minute: Some(utc_minute()),
             operation,
             outcome,
             duration_bucket: DurationBucket::bucket(watch.started.elapsed()),

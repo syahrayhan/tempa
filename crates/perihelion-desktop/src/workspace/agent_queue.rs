@@ -153,7 +153,7 @@ impl Workspace {
     }
 
     /// The questions `chat`'s turn waits on, oldest first.
-    fn questions_of(&self, chat: &ThreadId) -> Vec<(Asker, String)> {
+    pub(super) fn questions_of(&self, chat: &ThreadId) -> Vec<(Asker, String)> {
         self.cards
             .iter()
             .filter(|card| match &card.asker {

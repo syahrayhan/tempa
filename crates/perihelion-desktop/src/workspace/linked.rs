@@ -54,6 +54,33 @@ pub(super) fn line_entries(
 }
 
 impl Workspace {
+    /// "Link to thread" or "Unlink from thread" for a pull request's address, as T3 Code
+    /// offers on a link in a chat.
+    pub(super) fn thread_link_entry(&self, url: &str, owner: &WeakEntity<Self>) -> Option<Entry> {
+        let item = ItemRef::parse(url).filter(|item| !item.issue)?;
+        // shortcut: a link in a side chat means the focused chat, pass the thread if
+        // side chats get links of their own.
+        let thread_id = self.open.as_ref()?.thread.id.clone();
+        // The stored address, however this one was written.
+        let linked = self.engine.linked_items(&thread_id).unwrap_or_default();
+        let linked = linked.into_iter().find(|known| {
+            ItemRef::parse(&known.url).is_some_and(|known| {
+                !known.issue && known.number == item.number && known.repo.same(&item.repo)
+            })
+        });
+        let (owner, url) = (owner.clone(), url.to_owned());
+        Some(match linked {
+            Some(known) => Entry::new("Unlink from thread").run(move |_, cx| {
+                let _ = owner.update(cx, |this, cx| this.unlink_item(&thread_id, &known.url, cx));
+            }),
+            None => Entry::new("Link to thread").run(move |_, cx| {
+                let _ = owner.update(cx, |this, cx| {
+                    this.link_item(thread_id.clone(), url.clone(), String::new(), cx);
+                });
+            }),
+        })
+    }
+
     /// Asks for a pull request or issue and links it to `thread_id`.
     pub(super) fn open_link_dialog(
         &mut self,
@@ -460,6 +487,54 @@ mod tests {
             view.unlink_item(id, &item.url, cx);
             assert!(view.engine.watched_threads().is_empty());
         });
+    }
+
+    #[gpui_kit::test]
+    fn a_pull_request_link_in_a_chat_links_and_unlinks_it_from_its_menu(cx: &mut TestAppContext) {
+        use gpui_kit::test::TestWindowExt as _;
+        let (owner, window, ids, dirs) = window_with_chats(cx, &["One"]);
+        for args in [
+            vec!["init", "-q"],
+            vec!["remote", "add", "origin", "git@github.com:o/r.git"],
+        ] {
+            let done = std::process::Command::new("git")
+                .args(args)
+                .current_dir(dirs[1].path())
+                .status()
+                .unwrap();
+            assert!(done.success());
+        }
+        cx.update_window(window, |_, window, app| {
+            owner.update(app, |view, cx| view.open_thread(&ids[0], window, cx));
+        })
+        .unwrap();
+        cx.run_until_parked();
+        // As it may be written in a reply.
+        let url = "https://github.com/o/r/pull/7?diff=split";
+        let engine = owner.read_with(cx, |view, _| view.engine.clone());
+        let step = |cx: &mut TestAppContext, label: &str| {
+            cx.update_window(window, |_, window, app| {
+                owner.update(app, |view, cx| {
+                    let weak = cx.weak_entity();
+                    assert!(
+                        view.thread_link_entry("https://github.com/o/r/issues/7", &weak)
+                            .is_none()
+                    );
+                    let entry = view.thread_link_entry(url, &weak).unwrap();
+                    assert_eq!(crate::menus::outline(std::slice::from_ref(&entry)), [label]);
+                    view.show_link_menu(url, Default::default(), window, cx);
+                });
+                window.render_frame(app);
+                window.within("popup-menu").click(0usize, app);
+            })
+            .unwrap();
+            cx.run_until_parked();
+        };
+        step(cx, "Link to thread");
+        let linked = engine.linked_items(&ids[0]).unwrap();
+        assert_eq!(linked[0].url, "https://github.com/o/r/pull/7");
+        step(cx, "Unlink from thread");
+        assert!(engine.linked_items(&ids[0]).unwrap().is_empty());
     }
 
     #[gpui_kit::test]

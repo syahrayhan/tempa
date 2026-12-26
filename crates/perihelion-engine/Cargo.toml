@@ -39,6 +39,8 @@ markdown = "1.0.0"
 # Its HTML parser, at its versions, to count how deep an HTML block goes.
 html5ever = "0.27"
 markup5ever_rcdom = "0.3"
+# Already built for rustls; signs and checks a policy hosted on the web.
+ring = "0.17"
 
 [target.'cfg(unix)'.dependencies]
 rustix = { version = "1", features = ["fs", "net", "process"] }

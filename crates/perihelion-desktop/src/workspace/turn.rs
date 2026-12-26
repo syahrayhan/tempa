@@ -434,7 +434,7 @@ impl Workspace {
         let key = live_key(&thread_id, &choice);
         let fresh = match &message {
             TurnMessage::Composer(_) => self.fresh_session_due(&thread_id),
-            TurnMessage::Queued(_, fresh) => *fresh,
+            TurnMessage::Queued(_, fresh) | TurnMessage::Request { fresh, .. } => *fresh,
             TurnMessage::Task(dispatch) => {
                 dispatch.task.destination == perihelion_engine::TaskDestination::FreshSession
             }

@@ -71,6 +71,43 @@ impl Engine {
             .map(|(thread, _)| thread)
     }
 
+    /// A new thread in a worktree that starts at `base`: a branch, tag or
+    /// commit.
+    pub(crate) fn create_thread_at(
+        &self,
+        project_id: &ProjectId,
+        title: &str,
+        base: &str,
+    ) -> Result<Thread> {
+        let project = self.project_of(project_id)?;
+        if !self.can_have_worktree(&project)? {
+            return Err(Error::Invalid(
+                "A new worktree needs a Git repository with a commit.".into(),
+            ));
+        }
+        let root = Path::new(&project.root_path);
+        let commit = perihelion_git::commit_of(root, base)?
+            .ok_or_else(|| Error::Invalid(format!("There is no branch, tag or commit {base}.")))?;
+        let repo = perihelion_git::Repo::discover(root)?;
+        let thread = self.create_thread(project_id, title, Isolation::ProjectRoot)?;
+        let built = self
+            .worktree_place(&project, &thread.id, title)
+            .and_then(|(dir, branch)| {
+                let dir = self.laid_out_dir(&project, dir);
+                let place = (dir.as_path(), branch.as_str());
+                let (path, _) =
+                    self.build_worktree(&project, &thread.id, &repo, place, Some(&commit), false)?;
+                Ok(self.inner.store.modify_thread(&thread.id, |thread| {
+                    thread.worktree_path = Some(path.to_string_lossy().into_owned());
+                    thread.branch = Some(branch.clone());
+                })?)
+            });
+        if built.is_err() {
+            let _ = self.delete_thread(&thread.id, true);
+        }
+        built
+    }
+
     /// Like [`Engine::create_thread`] with [`Isolation::Worktree`], and then
     /// brings the project checkout's uncommitted changes (edits, staged files
     /// and untracked files that are not ignored) into the new worktree. The

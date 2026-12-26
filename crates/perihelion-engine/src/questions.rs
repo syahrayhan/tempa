@@ -5,7 +5,7 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use perihelion_acp::{Answers, Elicitation, Question, QuestionKind};
+use perihelion_acp::{Answer, Answers, Elicitation, Question, QuestionKind};
 use perihelion_core::{Item, ThreadId};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -317,6 +317,55 @@ impl Engine {
     }
 }
 
+/// What `message` answers `question` with, as T3 Code's `thread send` reads
+/// it: an option it names, else the words themselves where the question takes
+/// its own. `None`: it does not answer it.
+pub fn message_answer(question: &Question, message: &str) -> Option<Answer> {
+    let many = question.kind == QuestionKind::Many;
+    if many && question.min_selections > 1 {
+        return None;
+    }
+    let text = message.trim();
+    let own = || {
+        (question.custom && question.accepts(text)).then(|| Answer {
+            chosen: Vec::new(),
+            text: Some(text.to_owned()),
+        })
+    };
+    if matches!(
+        question.kind,
+        QuestionKind::Text | QuestionKind::Number { .. }
+    ) {
+        return question.accepts(text).then(|| Answer {
+            chosen: Vec::new(),
+            text: Some(text.to_owned()),
+        });
+    }
+    // Values are exact: two options can differ in whitespace only.
+    let mut named: Vec<&str> = question
+        .options
+        .iter()
+        .filter(|option| option.value == message)
+        .map(|option| option.value.as_str())
+        .collect();
+    if named.is_empty() {
+        named = question
+            .options
+            .iter()
+            .filter(|option| option.label.trim() == text || option.value.trim() == text)
+            .map(|option| option.value.as_str())
+            .collect();
+    }
+    named.dedup();
+    match named[..] {
+        [value] => Some(Answer {
+            chosen: vec![value.to_owned()],
+            text: None,
+        }),
+        _ => own(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -357,5 +406,28 @@ mod tests {
             Some("(hidden)")
         );
         assert_eq!(answer_text(&secret, &[], None), None);
+    }
+
+    #[test]
+    fn a_message_answers_a_question_only_when_it_can() {
+        let picked = |kind, message: &str, custom| {
+            let mut q = question(kind, false);
+            q.custom = custom;
+            message_answer(&q, message).map(|a| (a.chosen, a.text))
+        };
+        let red = Some((vec!["r".to_owned()], None));
+        assert_eq!(picked(QuestionKind::One, " Red ", false), red);
+        assert_eq!(picked(QuestionKind::Many, "r", false), red);
+        let words = Some((Vec::new(), Some("blue".to_owned())));
+        assert_eq!(picked(QuestionKind::One, "blue", true), words);
+        assert_eq!(picked(QuestionKind::Text, "blue", false), words);
+        assert_eq!(picked(QuestionKind::One, "blue", false), None);
+        assert_eq!(
+            picked(QuestionKind::Number { integer: true }, "blue", true),
+            None
+        );
+        let mut two = question(QuestionKind::Many, false);
+        two.min_selections = 2;
+        assert!(message_answer(&two, "Red").is_none());
     }
 }

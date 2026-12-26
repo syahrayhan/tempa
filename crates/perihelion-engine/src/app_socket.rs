@@ -49,6 +49,8 @@ impl std::fmt::Debug for ClientToken {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "cmd", rename_all = "kebab-case")]
 pub enum AppCommand {
+    /// The managed policy the app loaded, as `perihelion policy show` asks.
+    Policy,
     /// Come to the front: the app was started again.
     Activate,
     /// Open a `perihelion://` link.
@@ -69,10 +71,27 @@ pub enum AppCommand {
         provider: Option<String>,
         model: Option<String>,
         worktree: bool,
+        /// The branch, tag or commit the new worktree starts at.
+        #[serde(default)]
+        base: Option<String>,
+        /// The agent's options, such as `effort=high`.
+        #[serde(default)]
+        options: Vec<(String, String)>,
     },
     ThreadSend {
         id: String,
         prompt: String,
+        /// Start a new agent session for it, as `/clear` does.
+        #[serde(default)]
+        fresh: bool,
+    },
+    /// The chat's agent, model and options; with `provider`, saves them first.
+    ThreadConfigure {
+        id: String,
+        provider: Option<String>,
+        model: Option<String>,
+        #[serde(default)]
+        options: Vec<(String, String)>,
     },
     ThreadShow {
         id: String,
@@ -82,6 +101,9 @@ pub enum AppCommand {
         id: String,
     },
     ThreadSettle {
+        id: String,
+    },
+    ThreadUnsettle {
         id: String,
     },
     /// An outside MCP client's tool list.

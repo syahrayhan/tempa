@@ -6086,6 +6086,7 @@ dependencies = [
  "perihelion-memory",
  "perihelion-store",
  "resvg",
+ "ring",
  "roxmltree",
  "rusqlite",
  "rustix",

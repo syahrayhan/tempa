@@ -81,6 +81,8 @@ pub(super) enum TurnMessage {
     Request {
         text: String,
         asked: String,
+        /// `send --fresh`: it starts a new session, as `/clear` does.
+        fresh: bool,
     },
     /// Perihelion's own message that carries the chat on without the user.
     CarryOn(String),

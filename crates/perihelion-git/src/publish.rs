@@ -268,7 +268,7 @@ fn push_failed(name: &str, remote: &str, new: &NewRepository, ssh: bool, said: &
     } else {
         format!(
             ". Fix the problem, then push again. {}",
-            crate::clone::redact(said)
+            crate::clone::redact_urls(said)
         )
     };
     Error::InvalidInput(format!("{created}{why}"))
@@ -542,7 +542,7 @@ pub fn publish(dir: &Path, publication: &Publication<'_>, gh: &str) -> Result<Pu
             .map_err(|error| {
                 Error::InvalidInput(format!(
                     "Created {name}, but the remote could not be added. {}",
-                    crate::clone::redact(&error.to_string())
+                    crate::clone::redact_urls(&error.to_string())
                 ))
             })?;
     }

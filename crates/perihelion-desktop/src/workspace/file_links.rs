@@ -98,7 +98,7 @@ impl Workspace {
             })
         };
         if perihelion_engine::is_web_link(url) {
-            let mut rows = Vec::new();
+            let mut rows: Vec<Entry> = self.thread_link_entry(url, owner).into_iter().collect();
             // The embedded browser exists on macOS only, and belongs to a chat.
             if cfg!(target_os = "macos") && self.open.is_some() {
                 rows.push(act(
@@ -136,7 +136,7 @@ impl Workspace {
         rows
     }
 
-    fn show_link_menu(
+    pub(super) fn show_link_menu(
         &mut self,
         url: &str,
         at: Point<Pixels>,

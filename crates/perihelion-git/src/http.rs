@@ -58,6 +58,51 @@ fn quoted(value: &str) -> String {
     format!("\"{}\"", value.replace('\\', "\\\\").replace('"', "\\\""))
 }
 
+/// The answer to a plain `GET` of the `https` address `url`, without a sign-in:
+/// `2xx` only, no redirect, at most `most` bytes within `timeout`.
+pub fn fetch_public(
+    url: &str,
+    most: u64,
+    timeout: Duration,
+) -> std::result::Result<String, String> {
+    let https = url
+        .get(..8)
+        .is_some_and(|scheme| scheme.eq_ignore_ascii_case("https://"));
+    if !https || url.chars().any(char::is_control) {
+        return Err("it is not an https address".to_owned());
+    }
+    let curl = if Path::new("/usr/bin/curl").is_file() {
+        "/usr/bin/curl"
+    } else {
+        "curl"
+    };
+    let mut command = Command::new(curl);
+    command.args(["-q", "--silent", "--globoff", "--config", "-"]);
+    command.args(["--proto", "=https"]);
+    command.args(["--max-time", &timeout.as_secs().max(1).to_string()]);
+    command.args(["--max-filesize", &most.to_string()]);
+    command.args(["--write-out", "\n%{http_code}"]);
+    let out = run_with_input(
+        &mut command,
+        Some(format!("url = {}\n", quoted(url)).into_bytes()),
+        timeout + Duration::from_secs(1),
+        most + 8,
+    )
+    .map_err(|error| error.to_string())?;
+    let text = String::from_utf8(out.stdout).map_err(|_| "the answer is not text".to_owned())?;
+    let (body, status) = text.rsplit_once('\n').unwrap_or_default();
+    if body.len() as u64 > most || out.status.code() == Some(63) {
+        return Err("the answer is too large".to_owned());
+    }
+    if !out.status.success() || !status.starts_with('2') {
+        return Err(match status {
+            "" | "000" => "the server did not answer".to_owned(),
+            status => format!("the server answered {status}"),
+        });
+    }
+    Ok(body.to_owned())
+}
+
 /// Sends `body` (or nothing) to `url`. `http` is used only for an address that says so.
 pub(crate) fn request(
     method: &str,
@@ -171,4 +216,16 @@ pub(crate) fn request(
         user,
         log_steps,
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn https_is_https_in_any_case() {
+        let why = |url| fetch_public(url, 10, Duration::from_secs(1)).unwrap_err();
+        assert_eq!(why("http://127.0.0.1:9/x"), "it is not an https address");
+        assert_eq!(why("HTTPS://127.0.0.1:9/x"), "the server did not answer");
+    }
 }

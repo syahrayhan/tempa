@@ -38,6 +38,7 @@ mod agent_tools;
 mod announce;
 mod antigravity_sign_in;
 mod app_commands;
+mod app_log;
 mod app_socket;
 mod auto_pull;
 mod background;
@@ -200,6 +201,7 @@ pub use agent_browser::{
     BrowserCommand, BrowserRequest, EVALUATE_BYTES, HIDDEN, MAX_AGENT_TABS, Mask, SCREENSHOT_WIDTH,
     SNAPSHOT_TEXT, agent_url, cut, page_block, page_json, page_url_allowed, parse_browser_request,
 };
+pub use app_log::{LogTail, log_tail};
 pub use app_socket::{
     AppAnswer, AppCall, AppCallError, AppClaim, AppCommand, AppInstance, ClientToken, call_app,
     claim_app,
@@ -210,7 +212,10 @@ pub use deep_link::{
     parse_deep_link, reads_as_it_is, repo_link_name,
 };
 pub use github_accounts::{GithubHost, GithubProjectAccount, GithubStatus, LoginScope};
-pub use managed_policy::{ManagedPolicy, POLICY_PATH};
+pub use managed_policy::{
+    ManagedPolicy, POLICY_PATH, POLICY_SAMPLE, manageable_settings, policy_check, policy_profile,
+    sign_policy,
+};
 pub use mcp_config::{McpLaunch, replaced_by};
 pub use mcp_gateway::apps::{
     MCP_APP_HEIGHT, McpApp, McpAppCall, McpAppDone, McpAppRequest, McpAppStep, mcp_app_document,
@@ -310,6 +315,7 @@ pub use composer_text::{
 pub use conflicts::{BaseUpdate, conflict_prompt};
 pub use delegation::{
     AgentCatalog, AgentEntry, ChatPick, DelegatedTask, MAX_ACTIVE_TASKS, MAX_TASK_DEPTH,
+    is_tuning_option,
 };
 pub use devices::{
     AGENT_DEVICE_VERSION, AndroidSdk, ColorFilter as DeviceColorFilter, DEVICE_HUB_PACKAGE,
@@ -391,7 +397,7 @@ pub use project_meta::{ProjectIcon, ProjectMeta};
 pub use projects::{NewProject, default_clone_destination, expand_home, project_folder_name};
 pub use provider_usage::{ProviderUsage, UsageAmount, UsageWindow, limits_cli};
 pub use questions::{
-    AnswerFiles, QuestionEntry, QuestionRecord, QuestionState, answers_with_files,
+    AnswerFiles, QuestionEntry, QuestionRecord, QuestionState, answers_with_files, message_answer,
 };
 pub use recent_threads::{
     Switcher, SwitcherEvent, SwitcherResult, recent_thread_list, record_visit, switcher_key,
@@ -484,7 +490,9 @@ pub use tool_approvals::{ApprovedTracker, McpRequest, ToolApproval};
 pub use tool_calls::{ToolCallVisibility, hidden_items};
 pub use tool_pruning::{PrunePass, PruneReport};
 pub use tour::tour_prompt;
-pub use triage::TRIAGE_PLAYBOOK_NAME;
+pub use triage::{
+    TRIAGE_AGENTS, TRIAGE_PLAYBOOK_NAME, TriageAgent, triage_prompt, write_terminal_playbook,
+};
 pub use turn::{TurnPlan, UserMessageContext};
 pub use turn_changes::RepoTurnChanges;
 pub use watch::{WATCH_FAILURE_LIMIT, WATCH_WAKE_LIMIT, WatchWake};
@@ -497,7 +505,7 @@ pub use worktree_setup::{
 pub use worktree_tools::MovedChat;
 
 /// Offline, text-only history archive operations used by the desktop CLI.
-pub use perihelion_store::{database_path, history_backup, is_there};
+pub use perihelion_store::{database_path, health_read_only, history_backup, is_there};
 pub use usage::{
     CostByType, DEFAULT_RETENTION_DAYS, ModelFilter, ModelPrice, ModelSelector, ModelTotals,
     Period, ProviderTotals, RateTable, Record as UsageRecord, Savings, SourceState, Speed, Tokens,

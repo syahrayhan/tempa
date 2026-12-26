@@ -81,6 +81,7 @@ pub use ci::{
     CiStatus, CiVerdict, actions_ids, check_failed, check_pending, ci_status, ci_verdict,
     failed_check_logs, parse_github_pr_with_head, parse_merge_facts, tail_log,
 };
+pub use clone::redact_urls;
 pub use clone::{
     CloneProgress, CloneStage, clone_folder_name, clone_repository, clone_repository_path,
     parse_clone_url, without_credentials,
@@ -100,11 +101,12 @@ pub use gh_auth::{
     gh_account_key, gh_agent_choices, gh_agent_token, gh_logins, gh_repository, is_github_dot_com,
     is_github_host, is_github_login, set_gh_accounts,
 };
-pub use git::head_branch;
 pub use git::{
     cancellable, cancelled, ignored_paths, is_git_available, is_ignored, run_with_input,
 };
+pub use git::{commit_of, head_branch};
 pub use hosts::{HostCaps, host_caps, repo_caps};
+pub use http::fetch_public;
 pub use issues::{
     Assignee, IssueAction, IssueChoices, IssueComment, IssueDetail, IssueFacts, IssueFilter,
     IssueInfo, IssueState, Mine, NewIssue, Person, change_issue, create_issue, issue_choices,
