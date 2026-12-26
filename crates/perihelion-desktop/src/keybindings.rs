@@ -1189,6 +1189,12 @@ fn bind(item: Shortcut, chord: &str, custom: bool, bindings: &mut Vec<KeyBinding
                 add(Box::new(OpenThreadFind), context);
             }
         }
+        // The PDF viewer finds with the browser's key, as in T3 Code.
+        "preview.find" => {
+            for context in ["PerihelionPdf", "PerihelionPdf > Input"] {
+                add(item.action.boxed_clone(), context);
+            }
+        }
         // The composer's own Enter keys would otherwise win.
         "thread.steerQueuedMessage" => {
             for context in COMPOSER_CONTEXTS {

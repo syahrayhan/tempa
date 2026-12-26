@@ -6,12 +6,77 @@
 #import <AVKit/AVKit.h>
 #import <CoreGraphics/CoreGraphics.h>
 #import <ImageIO/ImageIO.h>
+#import <PDFKit/PDFKit.h>
 #import <math.h>
+
+// Text is read with PDFKit, from the bytes in memory: nothing is shown in a
+// view, so no action, script or link of the document can run.
+static PDFDocument *perihelion_pdf_document(const unsigned char *bytes, size_t length,
+                                            const char *password) {
+    NSData *data = [NSData dataWithBytesNoCopy:(void *)bytes length:length freeWhenDone:NO];
+    PDFDocument *doc = [[PDFDocument alloc] initWithData:data];
+    if (doc.isLocked && password) {
+        [doc unlockWithPassword:[NSString stringWithUTF8String:password] ?: @""];
+    }
+    return doc.isLocked ? nil : doc;
+}
+
+// The text of every page, each ended by a zero byte. Returns 3 past `limit` bytes.
+int perihelion_pdf_text(const unsigned char *bytes, size_t length, const char *password,
+                        size_t limit, void **output, size_t *outLength) {
+    @autoreleasepool {
+        @try {
+            PDFDocument *doc = perihelion_pdf_document(bytes, length, password);
+            if (!doc) return 1;
+            NSMutableData *all = [NSMutableData data];
+            for (NSUInteger i = 0; i < doc.pageCount; i++) {
+                @autoreleasepool {
+                    NSString *text = [[doc pageAtIndex:i] string] ?: @"";
+                    // A zero byte would end the page early; a space keeps offsets.
+                    text = [text stringByReplacingOccurrencesOfString:@"\0" withString:@" "];
+                    [all appendData:[text dataUsingEncoding:NSUTF8StringEncoding
+                                       allowLossyConversion:YES]];
+                    [all appendBytes:"" length:1];
+                    if (all.length > limit) return 3;
+                }
+            }
+            void *out = malloc(MAX(all.length, 1));
+            if (!out) return 1;
+            memcpy(out, all.bytes, all.length);
+            *output = out;
+            *outLength = all.length;
+            return 0;
+        } @catch (NSException *exception) {
+            return 1;
+        }
+    }
+}
+
+// Paints behind the text at `marks`, pairs of a start and a length in UTF-16
+// units of the page's text, over the page already drawn in `ctx`.
+static void perihelion_pdf_mark(CGContextRef ctx, PDFDocument *doc, size_t page,
+                                const size_t *marks, size_t count) {
+    PDFPage *found = [doc pageAtIndex:page - 1];
+    const NSUInteger length = found.string.length;
+    CGContextSaveGState(ctx);
+    CGContextSetBlendMode(ctx, kCGBlendModeMultiply);
+    // T3 Code's `--app-theme-search-match-background` for a light page.
+    CGContextSetRGBFillColor(ctx, 1.0, 0.871, 0.545, 1);
+    for (size_t i = 0; i < count; i++) {
+        const NSRange range = NSMakeRange(marks[2 * i], marks[2 * i + 1]);
+        if (NSMaxRange(range) > length) continue;
+        for (PDFSelection *line in [found selectionForRange:range].selectionsByLine) {
+            CGContextFillRect(ctx, [line boundsForPage:found]);
+        }
+    }
+    CGContextRestoreGState(ctx);
+}
 
 // Rasterize exactly one page. A memory data provider means no document URL,
 // PDFKit annotations, actions, document scripts, or external links to execute.
 int perihelion_pdf_page(const unsigned char *bytes, size_t length, size_t page,
-                   const char *password, size_t *count, void **output, size_t *outLength) {
+                   const char *password, const size_t *marks, size_t markCount,
+                   size_t *count, void **output, size_t *outLength) {
     @autoreleasepool {
         NSData *data = [NSData dataWithBytesNoCopy:(void *)bytes length:length freeWhenDone:NO];
         CGDataProviderRef provider = CGDataProviderCreateWithCFData((__bridge CFDataRef)data);
@@ -49,6 +114,14 @@ int perihelion_pdf_page(const unsigned char *bytes, size_t length, size_t page,
             CGContextFillRect(ctx, target);
             CGContextConcatCTM(ctx, CGPDFPageGetDrawingTransform(p, kCGPDFCropBox, target, 0, true));
             CGContextDrawPDFPage(ctx, p);
+            if (markCount) {
+                @try {
+                    PDFDocument *text = perihelion_pdf_document(bytes, length, password);
+                    if (text) perihelion_pdf_mark(ctx, text, page, marks, markCount);
+                } @catch (NSException *exception) {
+                    // The page shows without its marks.
+                }
+            }
             image = CGBitmapContextCreateImage(ctx);
             if (!image) break;
             NSMutableData *png = [NSMutableData data];

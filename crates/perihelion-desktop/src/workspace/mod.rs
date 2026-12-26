@@ -1087,12 +1087,10 @@ impl Workspace {
             cx.subscribe_in(
                 &find_input,
                 window,
-                |this, state, event: &InputEvent, _, cx| {
-                    if matches!(event, InputEvent::Change)
-                        && let Some(find) = &mut this.thread_find
-                    {
-                        find.set_query(state.read(cx).value().as_ref());
-                        cx.notify();
+                |this, state, event: &InputEvent, window, cx| {
+                    if matches!(event, InputEvent::Change) {
+                        let text = state.read(cx).value();
+                        this.find_typed(&text, window, cx);
                     }
                 },
             ),
@@ -1589,7 +1587,9 @@ impl Workspace {
             }
         };
         // Find is transient; never carry selection/cache across a replaced transcript.
-        self.thread_find = None;
+        if let Some(find) = self.thread_find.take() {
+            find.clear_marks(cx);
+        }
         let workdir = self
             .engine
             .workdir(&view.thread)
