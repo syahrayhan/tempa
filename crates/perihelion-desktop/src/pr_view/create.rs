@@ -26,7 +26,7 @@ use crate::theme;
 pub(super) const UNSUPPORTED: &str =
     "Pull requests are only supported for GitHub and GitLab remotes.";
 /// The usual reason a supported host answers nothing.
-const CLI_HINT: &str = "Check that `gh` or `glab` is installed and signed in.";
+pub(super) const CLI_HINT: &str = "Check that `gh` or `glab` is installed and signed in.";
 
 impl PrView {
     pub(super) fn render_placeholder(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -86,23 +86,11 @@ impl PrView {
     }
 
     fn render_skeleton(&self, cx: &mut Context<Self>) -> AnyElement {
-        // The page's list already knows the title.
-        let title = match self.target {
-            PrTarget::Number(number) => self
-                .prs
-                .iter()
-                .find(|pr| pr.number == number)
-                .map(|pr| pr.title.clone()),
-            PrTarget::Branch => None,
-        };
         v_flex()
             .px_4()
             .py_3()
             .gap_3()
-            .map(|this| match title {
-                Some(title) => this.child(div().text_base().font_semibold().child(title)),
-                None => this.child(Skeleton::new().w(gpui_kit::relative(0.7))),
-            })
+            .child(Skeleton::new().w(gpui_kit::relative(0.7)))
             .child(Skeleton::new().w(gpui_kit::relative(0.45)))
             .child(Skeleton::new().secondary().w(gpui_kit::relative(0.6)))
             .child(div().h(px(1.)).bg(cx.theme().border))

@@ -8,6 +8,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- Pull requests and Issues are now separate pages listing every project's items, with filters, sorting and saved views.
+- What you open from these pages stands in tabs in the right panel.
+- The sidebar has an Issues button and shows Back on these pages. The command palette has "Open issues".
+- With Shift held, pull request rows offer Merge, Ready for review and Reopen as well as Close.
 - F6 reaches the toasts.
 - Browser profiles: separate cookies and logins, a default and an Incognito profile, and cookie import from Chromium browsers, Safari, Firefox and Zen.
 - Record the browser pane to a video, with optional key and mouse press overlays.
@@ -216,6 +220,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 - New worktrees start from the remote's default branch. Turn it off with Settings → Worktrees → "Start from remote".
+- The Pull requests page says why a project could not be read.
 - Notices are now toasts at the top right. They stack, time out, pause under the pointer, and close with ×, Escape or a swipe.
 - Errors show a title and reason, with "Copy error" and "Show more". Failed git steps stay until dismissed.
 - Restore defaults now resets "Start from remote".

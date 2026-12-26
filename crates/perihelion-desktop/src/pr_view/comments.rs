@@ -18,7 +18,7 @@ use perihelion_git::{
 };
 
 use super::summary::avatar;
-use super::{Load, PrView, PrViewEvent, age};
+use super::{Load, PrLayout, PrView, PrViewEvent, age};
 use crate::motion::Button;
 use crate::theme;
 
@@ -365,7 +365,8 @@ impl PrView {
 
         let host = detail.repository.host;
         let github = host == PrHost::GitHub;
-        let ours = github && self.is_branch_pr();
+        // Sending keeps a record on the chat, and a page has none; "Fix" still works there.
+        let ours = github && self.is_branch_pr() && self.layout == PrLayout::Panel;
         let auto_send = self.auto_send.filter(|_| ours);
         let can_send = ours
             && (activity.threads.iter().any(|t| !t.resolved)

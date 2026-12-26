@@ -77,9 +77,6 @@ impl PrView {
         self.hide_new_issue();
         self.tab = super::list::ListTab::Issues;
         self.tracked.shown = None;
-        if !self.issues_loaded && !self.issues_loading {
-            self.load_issues(cx);
-        }
         let wanted = |pane: &Pane| {
             let elsewhere = pane.repository.as_ref().zip(repository.as_ref());
             pane.number == number && elsewhere.is_none_or(|(held, named)| held.same(named))
@@ -250,7 +247,7 @@ impl PrView {
             }
             // The list may show the old title or state.
             if !matches!(action_kind, Some(IssueAction::React { .. })) {
-                self.load_issues(cx);
+                cx.emit(PrViewEvent::IssuesChanged);
             }
         }
         cx.notify();

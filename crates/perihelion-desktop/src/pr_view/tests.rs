@@ -1626,10 +1626,19 @@ fn every_call_of_a_fork_clones_page_names_one_repository(cx: &mut TestAppContext
         });
     });
     cx.run_until_parked();
-    let mut filtered = perihelion_engine::PrListFilter::default();
-    views::read_list(&repo, &filtered, 5).unwrap();
-    filtered.query = "slow".into();
-    views::read_list(&repo, &filtered, 5).unwrap();
+    let parent = perihelion_git::page_repo(&repo).unwrap().unwrap();
+    perihelion_git::list_issues_in(
+        &repo,
+        &parent,
+        perihelion_git::IssueState::Open,
+        "",
+        &Default::default(),
+        5,
+    )
+    .unwrap();
+    for query in ["", "slow"] {
+        perihelion_git::list_pr_rows(&repo, &parent, "open", query, 5, false).unwrap();
+    }
 
     let calls = std::fs::read_to_string(fake.join("calls")).unwrap();
     assert!(!calls.contains("o/r/"), "{calls}");
@@ -1885,4 +1894,37 @@ fn the_guide_tab_walks_the_stops_and_keeps_line_comments(cx: &mut TestAppContext
         deliver(&view, loaded(Load::Ready(detail(NUMBER, "b")), None), app);
         assert_eq!(view.read(app).reading.tab, DetailTab::Summary);
     });
+}
+
+#[gpui_kit::test]
+fn a_pages_column_offers_only_what_it_can_do(cx: &mut TestAppContext) {
+    let (view, window, _data) = open(cx);
+    cx.run_until_parked();
+    let asked = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let seen = asked.clone();
+    let _events = cx.update(|app| {
+        app.subscribe(&view, move |_, event: &PrViewEvent, _| {
+            seen.borrow_mut().push(format!("{event:?}"));
+        })
+    });
+    update(window, cx, |window, app| {
+        view.update(app, |view, cx| view.set_layout(PrLayout::Page, cx));
+        let mut failing = detail(4, "abc");
+        failing.checks[0].status = CheckStatus::Failure;
+        deliver(
+            &view,
+            loaded(Load::Ready(failing), Some(info(4, "abc"))),
+            app,
+        );
+        view.update(app, |view, _| view.reading.checks_open = true);
+        window.render_frame(app);
+        window.click("pr-fix-checks", app);
+    });
+    cx.run_until_parked();
+    let asked = asked.borrow();
+    assert!(
+        asked.iter().any(|event| event.starts_with("AddToChat")),
+        "{asked:?}"
+    );
+    assert!(!asked.iter().any(|event| event == "FixChecks"), "{asked:?}");
 }
