@@ -897,6 +897,7 @@ mod interrupted;
 mod keep_awake;
 mod last_run;
 mod linked;
+mod linked_panel;
 mod list_pages;
 pub(crate) use list_pages::sidebar_order;
 mod markers;

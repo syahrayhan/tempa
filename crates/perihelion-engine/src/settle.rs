@@ -4,7 +4,7 @@
 use std::path::Path;
 
 use perihelion_core::{Thread, ThreadId, TimestampMs};
-use perihelion_git::{ItemRef, PrState, PullRequestInfo};
+use perihelion_git::{ItemRef, PrDetail, PrState, PullRequestInfo};
 
 use crate::engine::Engine;
 use crate::error::Result;
@@ -51,6 +51,8 @@ pub(crate) struct PullRead {
     pub state: String,
     /// When it merged or closed; 0 when unknown.
     pub ended_at: TimestampMs,
+    /// The whole read, for the Linked items tab; `None` when nothing was asked.
+    pub detail: Option<Box<PrDetail>>,
 }
 
 pub(crate) fn ended(state: &str) -> bool {
@@ -60,14 +62,15 @@ pub(crate) fn ended(state: &str) -> bool {
 fn read_pull(dir: &Path, item: &ItemRef) -> Result<PullRead> {
     let detail = perihelion_git::pr_detail_in(dir, Some(&item.repo), item.number)?;
     let (state, at) = match detail.state {
-        PrState::Open | PrState::Draft => ("OPEN", None),
-        PrState::Merged => ("MERGED", detail.merged_at),
-        PrState::Closed => ("CLOSED", detail.closed_at),
+        PrState::Open | PrState::Draft => ("OPEN", None::<&str>),
+        PrState::Merged => ("MERGED", detail.merged_at.as_deref()),
+        PrState::Closed => ("CLOSED", detail.closed_at.as_deref()),
     };
-    let ended_at = at.as_deref().map_or(0, millis);
+    let ended_at = at.map_or(0, millis);
     Ok(PullRead {
         state: state.into(),
         ended_at,
+        detail: Some(Box::new(detail)),
     })
 }
 
@@ -126,6 +129,7 @@ impl Engine {
                     PullRead {
                         state: link.state,
                         ended_at: link.ended_at,
+                        detail: None,
                     }
                 } else {
                     let Some(target) = ItemRef::parse(&item.url) else {
@@ -135,6 +139,9 @@ impl Engine {
                     self.change_pull_link(thread_id, &item.url, |link| {
                         link.state = now.state.clone();
                         link.ended_at = now.ended_at;
+                        if let Some(detail) = &now.detail {
+                            link.seen.take_detail(detail);
+                        }
                     });
                     now
                 };
@@ -179,6 +186,7 @@ mod tests {
             Ok(PullRead {
                 state: state.into(),
                 ended_at: now_ms() + 1000,
+                detail: None,
             })
         }
     }

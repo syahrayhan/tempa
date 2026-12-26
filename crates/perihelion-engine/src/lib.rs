@@ -85,6 +85,7 @@ mod licenses;
 mod limit_sources;
 mod limits;
 mod linked;
+mod linked_lines;
 pub mod markdown_depth;
 pub use find::visible_markdown;
 mod managed_policy;
@@ -339,6 +340,7 @@ pub use limit_sources::{
 };
 pub use limits::{LimitHit, limit_hit, resume_at};
 pub use linked::LinkedItem;
+pub use linked_lines::{LinkedLine, LinkedList, LinkedSort, PullSeen};
 pub use mcp_server::{MCP_SERVER_ARG, MCP_SERVER_NAME, serve_mcp, serve_mcp_as};
 pub use memory::{ContextPreamble, UsedMemory};
 pub use mentionable::{rank_chats, rank_models, rank_projects, rank_pulls};

@@ -13,6 +13,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::engine::{Engine, is_git_repo};
 use crate::error::{Error, Result};
+use crate::linked_lines::PullSeen;
 
 /// One pull request or issue linked to a chat.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -51,6 +52,8 @@ pub(crate) struct PullLink {
     pub state: String,
     /// When it merged or closed; 0 when unknown.
     pub ended_at: i64,
+    /// For the Linked items tab only; settling goes by the fields above.
+    pub seen: PullSeen,
 }
 
 impl PullLink {
@@ -313,11 +316,20 @@ impl Engine {
 
     /// The pull requests linked to `thread_id`, with what was last read of each.
     pub(crate) fn pull_links(&self, thread_id: &ThreadId) -> Result<Vec<(LinkedItem, PullLink)>> {
+        let mut links = self.linked_with_links(thread_id)?;
+        links.retain(|(item, _)| !item.issue);
+        Ok(links)
+    }
+
+    /// Every linked item, an issue with an empty record.
+    pub(crate) fn linked_with_links(
+        &self,
+        thread_id: &ThreadId,
+    ) -> Result<Vec<(LinkedItem, PullLink)>> {
         let mut record = self.link_record(thread_id)?;
         Ok(record
             .items
             .into_iter()
-            .filter(|item| !item.issue)
             .map(|item| {
                 let link = record.pulls.remove(&item.url).unwrap_or_default();
                 (item, link)
@@ -338,6 +350,32 @@ impl Engine {
                 return Ok(());
             }
             change(record.pulls.entry(url.to_owned()).or_default());
+            self.save_link_record(thread_id, &record)
+        });
+        if let Err(error) = saved {
+            log::warn!("couldn't note {url} of {thread_id}: {error}");
+        }
+    }
+
+    /// Keeps what a read of the pull request at `url` said, if it is linked. Saves
+    /// only a change, as reads come every few minutes.
+    pub(crate) fn note_pull(
+        &self,
+        thread_id: &ThreadId,
+        url: &str,
+        read: impl FnOnce(&mut PullSeen),
+    ) {
+        let _links = links_lock();
+        let saved = self.link_record(thread_id).and_then(|mut record| {
+            if !record.items.iter().any(|item| item.url == url) {
+                return Ok(());
+            }
+            let link = record.pulls.entry(url.to_owned()).or_default();
+            let before = link.seen.clone();
+            read(&mut link.seen);
+            if link.seen == before {
+                return Ok(());
+            }
             self.save_link_record(thread_id, &record)
         });
         if let Err(error) = saved {

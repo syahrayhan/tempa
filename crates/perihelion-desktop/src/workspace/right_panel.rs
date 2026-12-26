@@ -33,6 +33,8 @@ pub(super) enum Surface {
     File(u32),
     Diff,
     PullRequest,
+    /// The chat's pull requests and issues.
+    Linked,
     /// One device, by the slot of its tab. Slot 0 asks for whichever there is.
     Device(u8),
     Subagents,
@@ -55,12 +57,13 @@ impl Surface {
 
 impl Surface {
     /// The surfaces a new tab can open, in the order they are offered.
-    const OFFERED: [Self; 8] = [
+    const OFFERED: [Self; 9] = [
         Self::Browser,
         Self::Terminal,
         Self::Files,
         Self::Diff,
         Self::PullRequest,
+        Self::Linked,
         Self::Device(0),
         Self::Subagents,
         Self::SideChat,
@@ -74,6 +77,7 @@ impl Surface {
             Self::File(_) => "File",
             Self::Diff => "Diff",
             Self::PullRequest => "Pull request",
+            Self::Linked => "Linked items",
             Self::Device(_) => "Device",
             Self::Subagents => "Subagents",
             Self::SideChat => "Side chat",
@@ -90,6 +94,7 @@ impl Surface {
             Self::File(_) => IconName::FileText,
             Self::Diff => IconName::FileDiff,
             Self::PullRequest => IconName::GitPullRequest,
+            Self::Linked => IconName::Link,
             Self::Device(_) => IconName::Smartphone,
             Self::Subagents | Self::Thread(_) => IconName::Bot,
             Self::SideChat => IconName::MessagesSquare,
@@ -106,6 +111,7 @@ impl Surface {
             Self::File(_) | Self::AgentBrowser(_) | Self::Thread(_) => "",
             Self::Diff => "D",
             Self::PullRequest => "P",
+            Self::Linked => "L",
             Self::Device(_) => "M",
             Self::Subagents => "A",
             Self::SideChat => "S",
@@ -371,6 +377,15 @@ impl Workspace {
             {
                 Some("Available for Git repositories.")
             }
+            Surface::Linked
+                if (open.repository == Some(false) || self.read_only(&open.thread.id))
+                    && self
+                        .engine
+                        .linked_items(&open.thread.id)
+                        .is_ok_and(|items| items.is_empty()) =>
+            {
+                Some("This thread has no linked items.")
+            }
             Surface::Subagents
                 if open.thread.parent_thread_id.is_none()
                     && !children()
@@ -553,7 +568,7 @@ impl Workspace {
             Some(Surface::Device(slot)) => self.ensure_devices(slot, window, cx),
             Some(Surface::Subagents) => self.refresh_subagent_list(),
             Some(Surface::Thread(slot)) => self.ensure_thread_tab(slot),
-            Some(Surface::SideChat | Surface::AgentBrowser(_)) | None => {}
+            Some(Surface::Linked | Surface::SideChat | Surface::AgentBrowser(_)) | None => {}
         }
         self.sync_browser_visibility(cx);
     }
@@ -951,6 +966,7 @@ impl Workspace {
                     .and_then(|open| self.agent_browsers.view(&(open.thread.id.clone(), slot)))
                     .map(|view| view.clone().into_any_element()),
             ),
+            Some(Surface::Linked) => self.render_linked_panel(cx),
             Some(Surface::Subagents) => self.render_subagents_panel(cx),
             Some(Surface::Thread(slot)) => view(self.render_thread_tab(slot, cx)),
             Some(Surface::SideChat) => view(self.render_side_chat(cx)),
