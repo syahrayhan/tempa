@@ -779,8 +779,13 @@ mod tests {
         cx.update_window(frame.into(), |_, w, app| {
             w.render_frame(app);
             let mut menu = w.within("popup-menu");
-            assert!(menu.find_by_label("Copy thread ID").visible());
-            menu.click(6usize, app);
+            assert!(menu.find_by_label("Copy other").visible());
+            // Below the line after "Copy link"; its first row is the chat's id.
+            menu.click(9usize, app);
+            w.render_frame(app);
+            let mut copy = w.within("submenu");
+            assert!(copy.find_by_label("Thread ID").visible());
+            copy.click(0usize, app);
             assert_eq!(
                 app.read_from_clipboard()
                     .and_then(|item| item.text())

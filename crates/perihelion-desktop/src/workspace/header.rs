@@ -300,8 +300,6 @@ impl Workspace {
         let menu_thread = open.thread.id.clone();
         let rename_id = open.thread.id.clone();
         let flags = self.thread_flags(&open.thread);
-        let changes = open.changes.len();
-        let compare_open = self.compare_bar_open;
         h_flex()
             .flex_1()
             .min_w_0()
@@ -379,10 +377,8 @@ impl Workspace {
                             .tooltip(open.thread.title.clone())
                             .accessibility_label("Thread actions")
                             .dropdown_menu(move |menu, window, cx| {
-                                let menu =
-                                    Self::open_chat_menu(menu, &owner, changes, compare_open);
                                 Self::thread_menu(
-                                    menu.separator(),
+                                    menu,
                                     &owner,
                                     &menu_thread,
                                     flags,
@@ -394,53 +390,6 @@ impl Workspace {
                     ),
             )
             .into_any_element()
-    }
-
-    /// Actions that only make sense for the chat on screen.
-    fn open_chat_menu(
-        menu: PopupMenu,
-        owner: &WeakEntity<Self>,
-        changes: usize,
-        compare_open: bool,
-    ) -> PopupMenu {
-        let review_label = if changes > 0 {
-            format!("Review changes ({changes})")
-        } else {
-            "Review changes".to_owned()
-        };
-        let act = |label: String, run: fn(&mut Self, &mut Window, &mut Context<Self>)| {
-            let owner = owner.clone();
-            render::context_menu::command(label).on_click(move |_, window, cx| {
-                let _ = owner.update(cx, |this, cx| run(this, window, cx));
-            })
-        };
-        menu.item(act("Find in thread".into(), |this, window, cx| {
-            this.open_thread_find(window, cx)
-        }))
-        .item(act(review_label, |this, window, cx| {
-            this.open_review(window, cx)
-        }))
-        .item(act("Rich file preview".into(), |this, window, cx| {
-            this.open_preview(None, window, cx)
-        }))
-        .item(act("Delegate subagent".into(), |this, window, cx| {
-            this.toggle_delegate_bar(window, cx)
-        }))
-        .item(act(
-            if compare_open {
-                "Close compare agents".into()
-            } else {
-                "Compare agents".into()
-            },
-            |this, window, cx| {
-                if this.compare_bar_open {
-                    this.compare_bar_open = false;
-                    cx.notify();
-                } else {
-                    this.open_compare_bar("", window, cx);
-                }
-            },
-        ))
     }
 }
 

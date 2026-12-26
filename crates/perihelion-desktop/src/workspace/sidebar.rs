@@ -13,6 +13,7 @@ use super::header::icon_button;
 use super::render::context_menu;
 use super::thread_row::{ChatRow, RowKind, RowStatus};
 use super::*;
+use crate::menus;
 
 /// Settled chats listed before "Show more".
 pub(super) const SETTLED_PAGE: usize = 10;
@@ -1224,9 +1225,15 @@ impl Workspace {
                     }))
                     .child(body)
                     .context_menu(move |menu, window, cx| match kind {
-                        RowKind::Draft => {
-                            Self::draft_menu(menu, &menu_owner, &menu_id, &menu_project, flags)
-                        }
+                        RowKind::Draft => Self::draft_menu(
+                            menu,
+                            &menu_owner,
+                            &menu_id,
+                            &menu_project,
+                            flags,
+                            window,
+                            cx,
+                        ),
                         _ => {
                             Self::thread_menu(menu, &menu_owner, &menu_id, flags, false, window, cx)
                         }
@@ -1334,8 +1341,12 @@ impl Workspace {
                 }
                 this.child(
                     button("snooze", IconName::Clock, "Snooze")
-                        .dropdown_menu(move |menu, _, cx| {
-                            Self::snooze_items(menu, &menu_owner, &menu_id, cx)
+                        .dropdown_menu(move |menu, window, cx| {
+                            let rows = menu_owner.upgrade().map_or_else(Vec::new, |this| {
+                                let settings = &this.read(cx).settings;
+                                Self::snooze_entries(&menu_owner, &menu_id, settings, now_ms())
+                            });
+                            menus::fill(menu, &rows, window, cx)
                         })
                         .anchor(gpui_kit::Anchor::TopRight)
                         // The open menu takes the pointer, so the row is
@@ -1635,208 +1646,6 @@ impl Workspace {
                     true
                 })
         });
-    }
-
-    /// The menu of a chat that was not sent.
-    fn draft_menu(
-        menu: PopupMenu,
-        owner: &WeakEntity<Self>,
-        thread_id: &ThreadId,
-        project: &Project,
-        flags: ThreadFlags,
-    ) -> PopupMenu {
-        let path = project.root_path.clone();
-        let (defaults_owner, defaults_project) = (owner.clone(), project.clone());
-        let (discard_owner, discard_id) = (owner.clone(), thread_id.clone());
-        menu.item(
-            context_menu::command("Copy path").on_click(move |_, _, cx| {
-                cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(path.clone()));
-            }),
-        )
-        .when(!flags.scratch, |menu| {
-            menu.item(
-                context_menu::command("Project defaults…").on_click(move |_, window, cx| {
-                    let _ = defaults_owner.update(cx, |this, cx| {
-                        this.open_project_defaults(&defaults_project, window, cx)
-                    });
-                }),
-            )
-        })
-        .separator()
-        .item(
-            context_menu::command("Discard draft").on_click(move |_, window, cx| {
-                let _ = discard_owner
-                    .update(cx, |this, cx| this.discard_draft(&discard_id, window, cx));
-            }),
-        )
-    }
-
-    /// The pin / rename / fork / archive / delete menu of a thread row, used by
-    /// the right-click menu and the header's title menu.
-    pub(super) fn thread_menu(
-        menu: PopupMenu,
-        owner: &WeakEntity<Self>,
-        thread_id: &ThreadId,
-        flags: ThreadFlags,
-        in_header: bool,
-        window: &mut Window,
-        cx: &mut Context<PopupMenu>,
-    ) -> PopupMenu {
-        let ThreadFlags {
-            pinned,
-            snoozed,
-            settled,
-            keep_active,
-            busy,
-            approval,
-            confirm_archive,
-            confirm_delete,
-            scratch,
-            regenerating,
-        } = flags;
-        let (auto_owner, auto_id) = (owner.clone(), thread_id.clone());
-        let (settle_owner, settle_id) = (owner.clone(), thread_id.clone());
-        let (pin_owner, pin_id) = (owner.clone(), thread_id.clone());
-        let (rename_owner, rename_id) = (owner.clone(), thread_id.clone());
-        let (title_owner, title_id) = (owner.clone(), thread_id.clone());
-        let copy_id = thread_id.to_string();
-        let link = format!("{}{thread_id}", super::references::THREAD_LINK);
-        let (link_owner, link_id) = (owner.clone(), thread_id.clone());
-        let (fork_owner, fork_id) = (owner.clone(), thread_id.clone());
-        let (split_owner, split_id) = (owner.clone(), thread_id.clone());
-        let (archive_owner, archive_id) = (owner.clone(), thread_id.clone());
-        let (delete_owner, delete_id) = (owner.clone(), thread_id.clone());
-        let menu = menu.item(
-            context_menu::command(if pinned { "Unpin thread" } else { "Pin thread" }).on_click(
-                move |_, _, cx| {
-                    let _ = pin_owner.update(cx, |this, cx| this.toggle_pin(&pin_id, cx));
-                },
-            ),
-        );
-        let unread = owner
-            .upgrade()
-            .and_then(|owner| owner.read(cx).unread(thread_id));
-        let (read_owner, read_id) = (owner.clone(), thread_id.clone());
-        let menu = menu.when_some(unread, |menu, unread| {
-            let label = if unread {
-                "Mark as read"
-            } else {
-                "Mark unread"
-            };
-            menu.item(context_menu::command(label).on_click(move |_, _, cx| {
-                let _ = read_owner.update(cx, |this, cx| this.toggle_read(&read_id, cx));
-            }))
-        });
-        let menu = if approval && !snoozed {
-            menu.item(context_menu::command("Snooze thread").disabled(true))
-        } else {
-            Self::snooze_menu(menu, owner, thread_id, snoozed, window, cx)
-        };
-        let menu = menu.item(
-            context_menu::command(if settled {
-                "Bring back thread"
-            } else {
-                "Settle thread"
-            })
-            .disabled(busy)
-            .on_click(move |_, _, cx| {
-                let _ = settle_owner
-                    .update(cx, |this, cx| this.settle_thread(&settle_id, !settled, cx));
-            }),
-        );
-        let menu = menu
-            .submenu("Auto-settle behavior", window, cx, move |menu, _, _| {
-                let choice = |label: &'static str, follow: bool| {
-                    let (owner, id) = (auto_owner.clone(), auto_id.clone());
-                    context_menu::command(label)
-                        .checked(follow != keep_active)
-                        .on_click(move |_, _, cx| {
-                            let _ =
-                                owner.update(cx, |this, cx| this.set_auto_settle(&id, follow, cx));
-                        })
-                };
-                menu.item(choice("Follow settings", true))
-                    .item(choice("Never", false))
-            })
-            .item(
-                context_menu::command("Rename thread").on_click(move |_, window, cx| {
-                    let _ = rename_owner.update(cx, |this, cx| {
-                        this.start_rename(rename_id.clone(), in_header, window, cx)
-                    });
-                }),
-            )
-            .item(
-                context_menu::command(if regenerating {
-                    "Regenerating…"
-                } else {
-                    "Regenerate title"
-                })
-                .disabled(regenerating)
-                .on_click(move |_, _, cx| {
-                    let _ = title_owner
-                        .update(cx, |this, cx| this.regenerate_title(title_id.clone(), cx));
-                }),
-            )
-            .item(
-                context_menu::command("Copy thread ID").on_click(move |_, _, cx| {
-                    cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(copy_id.clone()));
-                }),
-            )
-            .item(
-                context_menu::command("Copy link").on_click(move |_, _, cx| {
-                    cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(link.clone()));
-                }),
-            )
-            .item(
-                context_menu::command("Fork thread").on_click(move |_, window, cx| {
-                    let _ =
-                        fork_owner.update(cx, |this, cx| this.fork_thread_id(&fork_id, window, cx));
-                }),
-            )
-            .item(
-                context_menu::command("Open in split view").on_click(move |_, _, cx| {
-                    let _ = split_owner.update(cx, |this, cx| this.open_split(&split_id, cx));
-                }),
-            );
-        let menu = Self::popout_menu(menu, owner, thread_id, cx);
-        let menu = Self::move_menu(menu, owner, thread_id, busy);
-        let menu = if scratch {
-            Self::scratch_menu(menu, owner, thread_id, busy)
-        } else {
-            menu
-        };
-        let menu = menu.item(
-            context_menu::command("Link pull request or issue…").on_click(move |_, window, cx| {
-                let _ = link_owner.update(cx, |this, cx| {
-                    this.open_link_dialog(link_id.clone(), window, cx)
-                });
-            }),
-        );
-        menu.separator()
-            .item(
-                context_menu::command("Archive thread").on_click(move |_, window, cx| {
-                    Self::ask_remove(
-                        &archive_owner,
-                        archive_id.clone(),
-                        false,
-                        confirm_archive,
-                        window,
-                        cx,
-                    );
-                }),
-            )
-            .item(
-                context_menu::command("Delete thread…").on_click(move |_, window, cx| {
-                    Self::ask_remove(
-                        &delete_owner,
-                        delete_id.clone(),
-                        true,
-                        confirm_delete,
-                        window,
-                        cx,
-                    );
-                }),
-            )
     }
 }
 
