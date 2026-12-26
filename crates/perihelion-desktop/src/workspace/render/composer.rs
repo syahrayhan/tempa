@@ -4,13 +4,20 @@ use super::*;
 use composer_controls::{Controls, Primary};
 use gpui_kit::component::spinner::Spinner;
 
+fn emphasis(button: Button, default: bool) -> Button {
+    if default {
+        button.outline()
+    } else {
+        button.ghost()
+    }
+}
+
 impl Workspace {
     pub(super) fn render_composer(&self, open: &OpenThread, cx: &mut Context<Self>) -> AnyElement {
         let palette = theme::palette(cx);
         let mut controls = Controls::new(
             self.preparing_open(),
             open.running.is_some(),
-            self.settings.queue_follow_ups,
             self.composer.read(cx).text().chars(),
         );
         // A worktree being made can be stopped, unlike a turn being planned.
@@ -71,8 +78,9 @@ impl Workspace {
             .child(self.picker_and_permissions(busy, cx))
             .when(controls.show_follow_ups && controls.has_draft, |row| {
                 row.child(
+                    // The one Enter does is outlined.
                     Button::new("steer")
-                        .ghost()
+                        .map(|button| emphasis(button, !self.settings.queue_follow_ups))
                         .small()
                         .label("Steer")
                         .tooltip("Stop the agent and send this now")
@@ -80,7 +88,7 @@ impl Workspace {
                 )
                 .child(
                     Button::new("queue")
-                        .outline()
+                        .map(|button| emphasis(button, self.settings.queue_follow_ups))
                         .small()
                         .label("Queue")
                         .tooltip("Send this when the agent finishes")
@@ -99,8 +107,9 @@ impl Workspace {
             .test_support()
             .rounded(px(16.))
             .border_1()
-            .border_color(cx.theme().input)
+            .border_color(palette.outline)
             .bg(palette.surface)
+            .when(!cx.theme().is_dark(), |this| this.shadow_xs())
             .drag_over::<gpui_kit::ExternalPaths>(move |style, _, _, _| {
                 style.border_color(drop_line)
             })

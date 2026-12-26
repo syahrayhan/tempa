@@ -836,7 +836,7 @@ impl SettingsView {
             None => "You can bring it back by importing its JSON file, if you exported it.",
         };
         let owner = cx.entity().downgrade();
-        crate::motion::alert(window, cx, move |alert, _, _| {
+        crate::dialogs::alert(window, cx, move |alert, _, _| {
             let (owner, id) = (owner.clone(), id.clone());
             alert
                 .title(title.clone())
@@ -1676,6 +1676,14 @@ impl SettingsView {
             |this, w, _, cx| this.set(cx, |s| s.chat_width = w),
             cx,
         );
+        let effort = self.segmented(
+            "effort-display",
+            "Effort display",
+            &[("Word", false), ("Bars", true)],
+            self.settings.effort_bars,
+            |this, bars, _, cx| this.set(cx, |s| s.effort_bars = bars),
+            cx,
+        );
         let mut type_rows = self.render_font_rows(&look, cx);
         type_rows.extend([
             setting_row(&look, "Interface font size (px)", None, ui_size),
@@ -1689,6 +1697,15 @@ impl SettingsView {
                 self.settings.composer_context,
                 |s, v| s.composer_context = v,
                 cx,
+            ),
+            setting_row(
+                &look,
+                "Effort display",
+                Some(
+                    "Show reasoning effort in the composer as its name, such as High, or as bars."
+                        .into(),
+                ),
+                effort,
             ),
         ]);
         let section_type =

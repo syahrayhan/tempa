@@ -417,7 +417,7 @@ impl PrView {
                 format!("{comments} will be deleted. This cannot be undone."),
             )
         };
-        crate::motion::alert(window, cx, move |alert, _, _| {
+        crate::dialogs::alert(window, cx, move |alert, _, _| {
             let shared = shared.clone();
             alert
                 .title(title)

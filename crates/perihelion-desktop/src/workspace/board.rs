@@ -327,7 +327,7 @@ impl Workspace {
                 .max_h_full()
                 .p_3()
                 .gap_2p5()
-                .rounded(cx.theme().radius_lg)
+                .rounded(crate::theme::layout::radius_lg())
                 .bg(palette.inset)
                 .child(
                     h_flex()

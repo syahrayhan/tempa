@@ -94,17 +94,14 @@ impl SettingsView {
                 .accessibility_label(format!("Remove {name}"))
                 .on_click(cx.listener(move |_, _, window, cx| {
                     let (view, id, name) = (cx.weak_entity(), id.clone(), name.clone());
-                    crate::motion::alert(window, cx, move |alert, _, _| {
+                    crate::dialogs::alert(window, cx, move |alert, _, _| {
                         let (view, id) = (view.clone(), id.clone());
                         alert
                             .title(format!("Remove {name}?"))
                             .description("The saved connection and its credentials are removed.")
-                            .button_props(
-                                DialogButtonProps::default()
-                                    .ok_text("Remove")
-                                    .ok_variant(ButtonVariant::Danger)
-                                    .show_cancel(true),
-                            )
+                            .ok_text("Remove")
+                            .ok_variant(ButtonVariant::Danger)
+                            .confirm()
                             .on_ok(move |_, _, cx| {
                                 let _ = view.update(cx, |this, cx| {
                                     let removed = this.engine.remove_limit_source(&id);
@@ -181,7 +178,7 @@ impl SettingsView {
                 }
             })
         });
-        window.open_dialog(cx, move |dialog, _, cx| {
+        crate::dialogs::form(window, cx, move |form, _, cx| {
             // They hold the key: gone with the dialog.
             let _ = &entering;
             let field = |title: &'static str, state: &Entity<InputState>| {
@@ -191,64 +188,60 @@ impl SettingsView {
                     .child(Input::new(state).small())
             };
             let save = save.clone();
-            dialog
-                .title(if http {
-                    "Add an HTTP quota source"
-                } else {
-                    "Add a CLIProxyAPI hub"
-                })
-                .w(px(460.))
-                .child(
-                    v_flex()
-                        .gap_3()
-                        .text_sm()
-                        .child(div().text_color(cx.theme().muted_foreground).child(if http {
-                            "Read quotas from an endpoint. A row's providerInstanceId ties it to \
-                             an agent, such as codex, or codex@ and an account's name."
+            form.title(if http {
+                "Add an HTTP quota source"
+            } else {
+                "Add a CLIProxyAPI hub"
+            })
+            .description(if http {
+                "Read quotas from an endpoint. A row's providerInstanceId ties it to an agent, \
+                     such as codex, or codex@ and an account's name."
+            } else {
+                "Show the quota of every Codex and Claude account the hub pools, next to your \
+                     providers. The key stays in your Keychain."
+            })
+            .width(px(448.))
+            .child(
+                v_flex()
+                    .gap_3()
+                    .text_sm()
+                    .child(field(if http { "Endpoint URL" } else { "Hub URL" }, &url))
+                    .child(field(
+                        if http {
+                            "Bearer token (optional)"
                         } else {
-                            "Show the quota of every Codex and Claude account the hub pools, next \
-                             to your providers. The key stays in your Keychain."
-                        }))
-                        .child(field(if http { "Endpoint URL" } else { "Hub URL" }, &url))
-                        .child(field(
-                            if http {
-                                "Bearer token (optional)"
-                            } else {
-                                "Management key"
-                            },
-                            &token,
-                        ))
-                        .child(field("Label (optional)", &label))
-                        .children(
-                            error
-                                .read(cx)
-                                .clone()
-                                .map(|error| div().text_color(cx.theme().danger).child(error)),
-                        ),
-                )
-                .footer(
-                    h_flex()
-                        .gap_2()
-                        .justify_end()
-                        .child(
-                            Button::new("usage-source-cancel")
-                                .ghost()
-                                .small()
-                                .label("Cancel")
-                                .on_click(|_, window, cx| window.close_dialog(cx)),
-                        )
-                        .child(
-                            Button::new("usage-source-save")
-                                .primary()
-                                .small()
-                                .label(if http { "Add source" } else { "Add hub" })
-                                .on_click(move |_, window, cx| {
-                                    if save(window, cx) {
-                                        window.close_dialog(cx);
-                                    }
-                                }),
-                        ),
-                )
+                            "Management key"
+                        },
+                        &token,
+                    ))
+                    .child(field("Label (optional)", &label))
+                    .children(
+                        error
+                            .read(cx)
+                            .clone()
+                            .map(|error| div().text_color(cx.theme().danger).child(error)),
+                    ),
+            )
+            .footer(
+                h_flex()
+                    .gap_2()
+                    .child(
+                        Button::new("usage-source-cancel")
+                            .outline()
+                            .label("Cancel")
+                            .on_click(|_, window, cx| window.close_dialog(cx)),
+                    )
+                    .child(
+                        Button::new("usage-source-save")
+                            .primary()
+                            .label(if http { "Add source" } else { "Add hub" })
+                            .on_click(move |_, window, cx| {
+                                if save(window, cx) {
+                                    window.close_dialog(cx);
+                                }
+                            }),
+                    ),
+            )
         });
         address.update(cx, |address, cx| address.focus(window, cx));
     }

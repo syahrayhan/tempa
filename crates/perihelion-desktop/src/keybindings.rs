@@ -148,6 +148,13 @@ pub(crate) const SHORTCUTS: &[Shortcut] = &[
         &CycleAppearance,
     ),
     on(
+        Place::OutsideTerminal,
+        "chat.citeSelection",
+        "Chat: Cite Selection",
+        "",
+        &CiteSelection,
+    ),
+    on(
         Place::OutsideTerminalAndBrowser,
         "chat.find",
         "Chat: Find",
@@ -233,6 +240,13 @@ pub(crate) const SHORTCUTS: &[Shortcut] = &[
         "Composer: Paste as Text",
         "mod-shift-v",
         &PasteInline,
+    ),
+    on(
+        Place::OutsideTerminal,
+        "composer.previousWorktree",
+        "Composer: Previous Worktree",
+        "mod-shift-l",
+        &PreviousWorktree,
     ),
     on(
         Place::Composer,
@@ -606,6 +620,13 @@ pub(crate) const SHORTCUTS: &[Shortcut] = &[
         "Thread: Pin",
         "mod-shift-p",
         &PinThread,
+    ),
+    on(
+        Place::OutsideTerminal,
+        "thread.popout",
+        "Thread: Pop Out Into Window",
+        "",
+        &PopOutThread,
     ),
     on(
         Place::Anywhere,

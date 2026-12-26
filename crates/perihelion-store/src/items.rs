@@ -4,7 +4,9 @@ use crate::convert::{decode_error, parse_enum};
 use crate::error::expect_changed;
 use crate::html_renders::copy_page_row;
 use crate::{Result, Store, StoreError};
-use perihelion_core::{Item, ItemId, ItemKind, ItemStatus, RunId, RunStatus, ThreadId};
+use perihelion_core::{
+    Item, ItemId, ItemKind, ItemStatus, RunId, RunStatus, ThreadId, TimestampMs,
+};
 use rusqlite::{Connection, OptionalExtension, Row, params};
 use std::collections::HashMap;
 
@@ -152,6 +154,17 @@ impl Store {
             ))?;
             let rows = stmt.query_map([thread_id.as_str()], item_from_row)?;
             Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+        })
+    }
+
+    /// When the newest message of the user in `thread_id` was sent.
+    pub fn last_user_message_at(&self, thread_id: &ThreadId) -> Result<Option<TimestampMs>> {
+        self.with_conn(|conn| {
+            Ok(conn.query_row(
+                "SELECT MAX(created_at) FROM items WHERE thread_id = ?1 AND kind = 'user_message'",
+                [thread_id.as_str()],
+                |row| row.get(0),
+            )?)
         })
     }
 

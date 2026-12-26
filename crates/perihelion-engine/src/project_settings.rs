@@ -91,6 +91,9 @@ pub struct InheritedDefaults {
     pub new_worktree: Resolved<bool>,
     pub submodules: Resolved<Submodules>,
     pub start_from_remote: Resolved<bool>,
+    pub auto_pull: bool,
+    /// Settings' merge method, "" for "Last selected".
+    pub merge_method: &'static str,
 }
 
 /// The first level that says anything.
@@ -145,6 +148,8 @@ impl Engine {
                 None,
                 false,
             ),
+            auto_pull: settings.auto_pull,
+            merge_method: crate::pr_prefs::merge_method_name(&settings.merge_method),
         })
     }
 

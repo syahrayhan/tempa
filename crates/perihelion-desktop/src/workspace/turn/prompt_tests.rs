@@ -744,3 +744,28 @@ fn a_run_waits_for_what_was_sent_while_its_chat_was_made_ready(cx: &mut gpui_kit
     let sent = fake.prompts().remove(1);
     assert!(!sent.contains("hello"), "{sent}");
 }
+
+#[gpui_kit::test]
+fn a_restarted_session_starts_the_agent_again_and_keeps_the_conversation(
+    cx: &mut gpui_kit::TestAppContext,
+) {
+    let fake = Fake::new(cx);
+    fake.send(cx, TurnMessage::Typed("hello".into()));
+    fake.wait(cx, |ws| fake.prompts().len() == 1 && fake.idle(ws));
+
+    fake.act(cx, |ws, _, cx| ws.restart_agent_session(cx));
+    fake.workspace
+        .read_with(cx, |ws, _| assert!(!ws.live.contains_key(&fake.key)));
+    fake.how("hang");
+    fake.send(cx, TurnMessage::Typed("again".into()));
+    fake.wait(cx, |ws| {
+        fake.prompts().len() == 2 && ws.live.contains_key(&fake.key)
+    });
+    assert_eq!(fake.requests("initialize").len(), 2);
+    assert_eq!(fake.requests("session/load").len(), 1);
+
+    // Not while a turn runs.
+    fake.act(cx, |ws, _, cx| ws.restart_agent_session(cx));
+    fake.workspace
+        .read_with(cx, |ws, _| assert!(ws.live.contains_key(&fake.key)));
+}

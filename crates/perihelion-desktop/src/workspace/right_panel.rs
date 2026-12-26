@@ -5,7 +5,9 @@ use super::focus::Area;
 use super::*;
 use crate::motion::FadeIn as _;
 use gpui_kit::base::TestSupportExt as _;
-use gpui_kit::component::{WindowExt as _, kbd::Kbd, menu::PopupMenu, tooltip::Tooltip};
+use gpui_kit::component::{
+    ElementExt as _, WindowExt as _, kbd::Kbd, menu::PopupMenu, tooltip::Tooltip,
+};
 use gpui_kit::{
     ClickEvent, DismissEvent, Div, FocusHandle, KeyDownEvent, MouseDownEvent, anchored, deferred,
 };
@@ -208,6 +210,8 @@ pub(super) struct RightPanel {
     tabs: HashMap<ThreadId, Tabs>,
     menu: Option<OpenMenu>,
     strip: ScrollHandle,
+    /// Where the menu of the "+" button opens: below it.
+    add_menu_at: Rc<Cell<gpui_kit::Point<Pixels>>>,
     /// The list of surfaces shown while the panel has no tab.
     launcher: FocusHandle,
     highlighted: Option<usize>,
@@ -247,6 +251,7 @@ impl RightPanel {
             tabs: HashMap::new(),
             menu: None,
             strip: ScrollHandle::new(),
+            add_menu_at: Rc::default(),
             launcher: cx.focus_handle(),
             highlighted: None,
             tab_focus: HashMap::new(),
@@ -920,9 +925,14 @@ impl Workspace {
             .icon(IconName::Plus)
             .accessibility_label("Add panel surface")
             .tooltip_with_action("Add panel surface", &NewPanelTab, Some(KEY_CONTEXT))
-            .on_click(cx.listener(|this, event: &ClickEvent, window, cx| {
-                this.open_add_menu(event.position(), window, cx)
-            }));
+            .on_click(cx.listener(|this, _, window, cx| this.open_add_menu(window, cx)));
+        let below = self.right.add_menu_at.clone();
+        let add = div()
+            .flex_none()
+            .on_prepaint(move |bounds, _, _| {
+                below.set(bounds.bottom_left() + gpui_kit::point(px(0.), px(6.)))
+            })
+            .child(add);
         h_flex()
             .flex_1()
             .min_w_0()
@@ -1324,27 +1334,34 @@ impl Workspace {
         cx.notify();
     }
 
-    fn open_add_menu(
-        &mut self,
-        at: gpui_kit::Point<Pixels>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    fn open_add_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let at = self.right.add_menu_at.get();
         let owner = cx.entity().downgrade();
         let items = Surface::OFFERED.map(|surface| (surface, self.surface_unavailable(surface)));
         self.open_panel_menu(true, at, window, cx, move |menu| {
             items.into_iter().fold(menu, |menu, (surface, reason)| {
                 let owner = owner.clone();
                 menu.item(
-                    PopupMenuItem::element(move |_, _| {
+                    PopupMenuItem::element(move |_, cx| {
+                        let muted = cx.theme().muted_foreground;
                         h_flex()
                             .flex_1()
                             .min_w(px(160.))
                             .gap_2()
                             .items_center()
-                            .child(Icon::new(surface.icon()).size(px(14.)))
+                            .child(
+                                Icon::new(surface.icon())
+                                    .size_4()
+                                    .text_color(muted.opacity(0.8)),
+                            )
                             .child(div().flex_1().child(surface.label()))
-                            .child(Kbd::label(surface.letter()).appearance(false))
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .font_weight(gpui_kit::FontWeight::MEDIUM)
+                                    .text_color(muted)
+                                    .child(surface.letter()),
+                            )
                     })
                     .accessibility_label(surface.label())
                     .disabled(reason.is_some())
@@ -1364,10 +1381,7 @@ impl Workspace {
         match self.shown_tabs() {
             None => self.toggle_right_panel(window, cx),
             Some(tabs) if tabs.active.is_none() => self.right.launcher.focus(window, cx),
-            Some(_) => {
-                let strip = self.right.strip.bounds();
-                self.open_add_menu(strip.bottom_left(), window, cx)
-            }
+            Some(_) => self.open_add_menu(window, cx),
         }
     }
 
@@ -1461,7 +1475,7 @@ impl Workspace {
                     .absolute()
                     .inset_0()
                     .occlude()
-                    .bg(gpui_kit::black().opacity(0.32))
+                    .bg(cx.theme().background.opacity(0.6))
                     .on_click(
                         cx.listener(|this, _, window, cx| this.close_right_panel(window, cx)),
                     ),
@@ -1895,6 +1909,23 @@ mod tests {
             assert!(window.try_find("right-panel").is_some());
             owner.update(app, |view, cx| view.uncover_chat(window, cx));
             assert!(!owner.read(app).right_panel_shown());
+        })
+        .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn the_menu_of_the_add_button_opens_below_it(cx: &mut gpui_kit::TestAppContext) {
+        let (owner, window, _ids, _dirs) = window_with_chats(cx, &["One"]);
+        cx.update_window(window, |_, window, app| {
+            owner.update(app, |view, cx| {
+                view.open_surface(Surface::Files, window, cx)
+            });
+            window.render_frame(app);
+            window.click("panel-add", app);
+            let button = window.find("panel-add").bounds();
+            let at = owner.read(app).right.menu.as_ref().unwrap().at;
+            assert_eq!(at.x, button.left());
+            assert!(at.y > button.bottom());
         })
         .unwrap();
     }

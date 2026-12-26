@@ -3,7 +3,7 @@
 use std::path::{Path, PathBuf};
 
 use gpui_kit::component::button::ButtonVariants as _;
-use gpui_kit::component::{ActiveTheme as _, Sizable as _, WindowExt as _, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::{
     App, AppContext as _, ClipboardItem, Context, InteractiveElement as _, IntoElement,
     ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, Styled as _, Window,
@@ -27,10 +27,9 @@ pub(crate) fn notice_button(notice: &str, cx: &App) -> Option<Button> {
 
 fn open(window: &mut Window, cx: &mut App) {
     let list = cx.new(RecoveredEdits::new);
-    window.open_dialog(cx, move |frame, window, _| {
-        frame
-            .title("Recovered edits")
-            .w((window.viewport_size().width - px(42.)).min(px(560.)))
+    crate::dialogs::form(window, cx, move |form, _, _| {
+        form.title("Recovered edits")
+            .width(px(576.))
             .child(list.clone())
     });
 }

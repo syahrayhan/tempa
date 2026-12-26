@@ -6,6 +6,7 @@ mod app_updates;
 mod appearance;
 mod archive;
 mod browser;
+mod command_line;
 mod devices;
 mod diagnostics;
 mod keyboard;
@@ -14,6 +15,8 @@ mod maintenance;
 mod mcp;
 mod navigation;
 mod navigation_entries;
+mod new_projects;
+mod outside_agents;
 mod pages;
 mod palette;
 pub use palette::SettingKey;
@@ -32,6 +35,7 @@ mod providers;
 mod registry;
 mod row_layout;
 mod scheduled_tasks;
+mod settle_days;
 mod snooze_options;
 mod storage;
 mod tabs;
@@ -58,7 +62,6 @@ use gpui_kit::assets::IconName;
 use gpui_kit::component::{
     ActiveTheme as _, ElementExt as _, Icon, Sizable as _, StyledExt as _,
     button::{ButtonVariant, ButtonVariants as _},
-    dialog::DialogButtonProps,
     h_flex,
     input::{Input, InputEvent, InputState, MoveDown, MoveUp, TextareaState},
     menu::{DropdownMenu as _, PopupMenuItem},
@@ -169,7 +172,7 @@ impl Look {
             accent: palette.accent,
             active: theme.list_active,
             row: palette.row_active,
-            radius: theme.radius_lg,
+            radius: crate::theme::layout::radius_lg(),
             mono: theme.mono_font_family.clone(),
             added: palette.added,
             faint: palette.text_faint,
@@ -555,6 +558,8 @@ pub struct SettingsView {
     // Threads
     /// "Terminal shell", saved as it is typed.
     terminal_shell: Entity<InputState>,
+    settle_days: settle_days::SettleDays,
+    new_projects: new_projects::NewProjects,
     _terminal_shell_changed: Subscription,
     /// "Custom search URL", saved as it is typed.
     browser_search_url: Entity<InputState>,
@@ -581,6 +586,8 @@ pub struct SettingsView {
     pruning: bool,
     _stats_task: Task<()>,
     _prune_task: Task<()>,
+    command_line: command_line::CommandLine,
+    outside: outside_agents::OutsideAgents,
     diagnostics: diagnostics::DiagnosticsPanel,
     /// Sign-out or account removal in flight per auth key.
     signout_tasks: HashMap<String, Task<()>>,
@@ -611,6 +618,7 @@ pub struct SettingsView {
     archive: archive::ArchivePanel,
     licenses: licenses::LicensePanel,
     show_background_advanced: bool,
+    show_chat_advanced: bool,
     show_add_workflow: bool,
 }
 
@@ -627,6 +635,7 @@ impl SettingsView {
         view.refresh_agents();
         view.probe_all_auth(cx);
         view.open_registry(cx);
+        command_line::look(window, cx);
         view
     }
 
@@ -709,6 +718,8 @@ impl SettingsView {
                 }
             },
         );
+        let settle_days = settle_days::SettleDays::new(window, cx, settings.auto_settle_days);
+        let new_projects = new_projects::NewProjects::new(window, cx, &settings.add_project_base);
         let terminal_shell = new_input(window, cx, "Login shell", &settings.terminal_shell);
         let terminal_shell_changed = cx.subscribe_in(
             &terminal_shell,
@@ -847,6 +858,8 @@ impl SettingsView {
             writing,
             voice: voice_panel,
             panel_animations,
+            settle_days,
+            new_projects,
             terminal_shell,
             _terminal_shell_changed: terminal_shell_changed,
             browser_search_url,
@@ -873,6 +886,8 @@ impl SettingsView {
             pruning: false,
             _stats_task: Task::ready(()),
             _prune_task: Task::ready(()),
+            command_line: Default::default(),
+            outside: outside_agents::OutsideAgents::new(window, cx),
             diagnostics: diagnostics::DiagnosticsPanel::default(),
             signout_tasks: HashMap::new(),
             signing_out: HashSet::new(),
@@ -892,6 +907,7 @@ impl SettingsView {
             archive: archive::ArchivePanel::new(window, cx),
             licenses: licenses::LicensePanel::new(window, cx),
             show_background_advanced: false,
+            show_chat_advanced: false,
             show_add_workflow: false,
         };
         view.reload_tasks(cx);
@@ -967,6 +983,9 @@ impl SettingsView {
             {
                 self.show_background_advanced = true;
             }
+            Group::Composer if found.title == "Show skills in slash menu" => {
+                self.show_chat_advanced = true;
+            }
             // These are steps of the "Add provider" dialog.
             Group::Registry => self.open_wizard(true, false, window, cx),
             Group::Custom => self.open_wizard(false, true, window, cx),
@@ -1039,17 +1058,14 @@ impl SettingsView {
             return;
         }
         let view = cx.weak_entity();
-        crate::motion::alert(window, cx, move |alert, _, _| {
+        crate::dialogs::alert(window, cx, move |alert, _, _| {
             let view = view.clone();
             alert
                 .title("Restore defaults?")
                 .description(format!("This resets: {}.", labels.join(", ")))
-                .button_props(
-                    DialogButtonProps::default()
-                        .ok_text("Restore defaults")
-                        .ok_variant(ButtonVariant::Danger)
-                        .show_cancel(true),
-                )
+                .ok_text("Restore defaults")
+                .ok_variant(ButtonVariant::Danger)
+                .confirm()
                 .on_ok(move |_, window, cx| {
                     let _ = view.update(cx, |this, cx| this.restore_defaults(window, cx));
                     true
@@ -1069,6 +1085,10 @@ impl SettingsView {
             return;
         }
         clear_input(&self.terminal_shell.clone(), window, cx);
+        self.settle_days
+            .show(self.settings.auto_settle_days, window, cx);
+        self.new_projects
+            .show(&self.settings.add_project_base, window, cx);
         self.appearance.show_fonts(&self.settings, window, cx);
         self.writing.show(&self.settings, window, cx);
         self.panel_animations
@@ -1239,7 +1259,7 @@ impl SettingsView {
             .py_2()
             .gap_2p5()
             .items_center()
-            .rounded(theme.radius_lg)
+            .rounded(crate::theme::layout::radius_lg())
             .border_1()
             .border_color(border_color)
             .bg(bg)

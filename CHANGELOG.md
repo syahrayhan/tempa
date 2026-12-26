@@ -8,6 +8,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- Attached pictures are resized (can be turned off); skills in the slash menu can be hidden.
+- Follow-ups can Queue or Steer; new installs steer.
+- File links open in a dialog or the side panel.
+- Selected reply text can be cited with a comment.
+- Reasoning effort can show as bars.
+- Open chats, projects and prompts from `perihelion://` links.
+- One running app, and a `perihelion` command line.
+- Outside agents over MCP, with access tiers and Revoke.
+- Perihelion can be chosen as the default browser.
+- Beta: follow a chat in its own window.
+- Auto-settle for merged, closed and inactive threads, with "Keep threads with a PR".
+- Choose where clones go, optionally in host folders.
+- Automatically pull a project's clean default branch.
+- Default merge method, for all projects or per project.
+- "Restart agent session" in the command palette, and `mod+shift+l` uses the previous worktree.
 - Usage: count only, or leave out, chosen models.
 - Settings: add an HTTP usage source or a CLIProxyAPI hub.
 - Usage limits: see banked Codex and Claude reset credits and use one.
@@ -187,6 +202,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `/side`, "Ask in side chat" for text selected in a reply, "Add to chat" on a side chat answer, and "Fork from this response".
 
 ### Changed
+- Find in thread floats at the top right of the chat instead of pushing it down, and shows which match is selected.
+- Dialogs have T3 Code's backdrop, corners, large title and button bar. Buttons that delete or stop are solid red.
+- Approvals for a push name the repository's `pre-push` hook.
 - Usage: shortening history retention asks before deleting.
 - "Auto-compact window" is now "Auto-compact after".
 - A message waits or comes back, with the reason, when the chosen backend is gone, plan mode is refused, or the agent refuses or does not answer a model or option change.
@@ -248,6 +266,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - CI runs `cargo clippy` and `cargo test` with `--locked`.
 
 ### Fixed
+- A page dropped on the app or opened with it shows also when no chat is open.
 - Antigravity: Gemini Enterprise keeps working after `agy` updates, and a sign-in you edit by hand is left as it is.
 - A failed save of a provider's environment no longer loses the key or overwrites an unreadable `settings.json`.
 - A double click on the chat title renames it.

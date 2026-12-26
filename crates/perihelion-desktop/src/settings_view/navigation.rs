@@ -22,6 +22,7 @@ pub(super) enum Group {
     Portable,
     Composer,
     FollowUps,
+    FileLinks,
     OpeningThreads,
     ChatActivity,
     ScreenReader,
@@ -44,6 +45,9 @@ pub(super) enum Group {
     OwnTools,
     ToolApprovals,
     Mcp,
+    OutsideAgents,
+    Labs,
+    NewProjects,
     Threads,
     Rules,
     Snooze,
@@ -56,6 +60,7 @@ pub(super) enum Group {
     ScheduledTasks,
     Workflows,
     Git,
+    Repositories,
     Writing,
     Trackers,
     NewWorktrees,
@@ -167,12 +172,17 @@ impl Group {
             Self::Composer => (
                 SettingsTab::Chat,
                 "Composer",
-                "send keyboard shortcut enter message slash command menu unsent draft recovery restart local restore",
+                "send keyboard shortcut enter message slash command menu unsent draft recovery restart local restore image picture pixels skills advanced",
             ),
             Self::FollowUps => (
                 SettingsTab::Chat,
                 "Follow-ups",
-                "queue follow-ups steer busy",
+                "queue follow-ups steer busy running",
+            ),
+            Self::FileLinks => (
+                SettingsTab::Chat,
+                "File links",
+                "open file link dialog side panel preview",
             ),
             Self::OpeningThreads => (
                 SettingsTab::Chat,
@@ -279,10 +289,20 @@ impl Group {
                 "Always allowed tools",
                 "always allow in this project approval revoke reset chats tool",
             ),
+            Self::OutsideAgents => (
+                SettingsTab::Tools,
+                "Outside agents",
+                "mcp client claude code codex terminal token revoke sharing access",
+            ),
             Self::Mcp => (
                 SettingsTab::Tools,
                 "MCP Servers",
                 "model context protocol tools command arguments env environment variables",
+            ),
+            Self::NewProjects => (
+                SettingsTab::Threads,
+                "New projects",
+                "add project base directory folder clone destination ghq host owner repository root layout",
             ),
             Self::Threads => (
                 SettingsTab::Threads,
@@ -307,7 +327,7 @@ impl Group {
             Self::Settle => (
                 SettingsTab::Threads,
                 "Auto-settle",
-                "settle inactive days archive merge pull request",
+                "settle inactive days archive merge pull request keep",
             ),
             Self::Titles => (
                 SettingsTab::Threads,
@@ -343,6 +363,11 @@ impl Group {
                 SettingsTab::SourceControl,
                 "Command line tools",
                 "CLI git gh glab github gitlab installed missing",
+            ),
+            Self::Repositories => (
+                SettingsTab::SourceControl,
+                "Repositories",
+                "automatically pull default branch fast forward merge squash rebase method pull request",
             ),
             Self::Writing => (
                 SettingsTab::SourceControl,
@@ -389,6 +414,11 @@ impl Group {
                 SettingsTab::Maintenance,
                 "Diagnostics & Privacy",
                 "local diagnostics operations performance copy export privacy retention clear upload report clipboard",
+            ),
+            Self::Labs => (
+                SettingsTab::Labs,
+                "Labs",
+                "beta experimental pop out popout thread chat window",
             ),
             Self::Licenses => (
                 SettingsTab::About,
@@ -448,6 +478,7 @@ impl Group {
                 "Monospace font size (px)",
                 "Chat column width (px)",
                 "Composer context",
+                "Effort display",
             ],
             Self::Background => &["Background image"],
             Self::Transcription => &["Transcribe with", "Raw audio", "Dictation shortcut"],
@@ -476,8 +507,11 @@ impl Group {
                 "Show / menu",
                 "Rich text composer",
                 "Recover unsent drafts",
+                "Resize image attachments",
+                "Show skills in slash menu",
             ],
-            Self::FollowUps => &["Queue follow-ups"],
+            Self::FollowUps => &["Follow-up behavior"],
+            Self::FileLinks => &["Open file links in"],
             Self::OpeningThreads => &["Open threads at your last message"],
             Self::ChatActivity => &["Tool calls in chat"],
             Self::ScreenReader => &["Screen reader announcements", "Screen reader window title"],
@@ -495,6 +529,7 @@ impl Group {
                 "Share chat history with agents",
                 "Let agents start and message chats",
             ],
+            Self::NewProjects => &["Add project starts in", "Clone into host folders"],
             Self::Threads => &[
                 "New threads",
                 "Permissions",
@@ -505,7 +540,13 @@ impl Group {
             ],
             Self::Snooze => &["Snooze options"],
             Self::UsageLimits => &["Resume after usage limits"],
-            Self::Settle => &["Auto-settle inactive threads", "Archive merged threads"],
+            Self::Settle => &[
+                "Auto-settle merged threads",
+                "Auto-settle inactive threads",
+                "Days of inactivity before auto-settle",
+                "Keep threads with a PR",
+                "Archive merged threads",
+            ],
             Self::Browser => &[
                 "Agent browser access",
                 "Auto-show floating preview",
@@ -537,6 +578,7 @@ impl Group {
             Self::Wifi => &["Pair", "Connect"],
             Self::Titles => &["Text generation model", "Thread title instructions"],
             Self::Trackers => &["Linear", "Jira Cloud"],
+            Self::Repositories => &["Automatically pull", "Default merge method"],
             Self::Writing => &[
                 "Source control writer model",
                 "Commit and pull request writing",
@@ -580,10 +622,17 @@ impl Group {
                 "Delete now",
                 "Device screenshots",
             ],
+            Self::Labs => &["Thread pop-out windows"],
             Self::Licenses => &["Open source licenses"],
             Self::Processes => &["Running processes", "Resource history"],
             Self::Diagnostics => &["Collect local operation diagnostics"],
-            Self::AppUpdates => &["Version", "Check for Perihelion updates", "Update track"],
+            Self::OutsideAgents => &["Add an outside agent"],
+            Self::AppUpdates => &[
+                "Version",
+                "Check for Perihelion updates",
+                "Update track",
+                "perihelion command",
+            ],
             _ => &[],
         }
     }
@@ -593,6 +642,7 @@ impl Group {
     fn row_words(row: &str) -> &'static str {
         match row {
             "Approval needed" => "needs approval",
+            "perihelion command" => "cli terminal shell path install command line tool",
             "Completed" => "task completed",
             "Failed" => "task failed",
             "Group threads by project" => "group chats by project",
@@ -605,6 +655,7 @@ impl Group {
             "Resume after usage limits" => "continue after usage limit",
             "Continue threads after restarts" => "continue interrupted turns",
             "Auto-settle inactive threads" => "settle quiet chats",
+            "Auto-settle merged threads" => "settle chats when a pull request merges or closes",
             "Archive merged threads" => "archive chats when a pull request merges",
             "Git fetch interval" => "auto-fetch interval",
             "Background activity" => "power profile balanced performance battery saver advanced",
@@ -655,6 +706,7 @@ impl Group {
         Self::Portable,
         Self::Composer,
         Self::FollowUps,
+        Self::FileLinks,
         Self::OpeningThreads,
         Self::ChatActivity,
         Self::ScreenReader,
@@ -677,6 +729,8 @@ impl Group {
         Self::OwnTools,
         Self::ToolApprovals,
         Self::Mcp,
+        Self::OutsideAgents,
+        Self::NewProjects,
         Self::Threads,
         Self::Rules,
         Self::Snooze,
@@ -689,6 +743,7 @@ impl Group {
         Self::ScheduledTasks,
         Self::Workflows,
         Self::Git,
+        Self::Repositories,
         Self::Writing,
         Self::Trackers,
         Self::NewWorktrees,
@@ -699,6 +754,7 @@ impl Group {
         Self::Storage,
         Self::Processes,
         Self::Diagnostics,
+        Self::Labs,
         Self::About,
         Self::Licenses,
         Self::Archived,
@@ -763,6 +819,7 @@ impl Group {
                 mono_font_size => "Monospace font size",
                 chat_width => "Chat width",
                 composer_context => "Composer context",
+                effort_bars => "Effort display",
             },
             Self::Transcription => {
                 if current.voice.shortcut != default.voice.shortcut {
@@ -814,8 +871,11 @@ impl Group {
                 send_shortcut => "Send shortcut",
                 show_slash_menu => "Show / menu",
                 rich_text_composer => "Rich text composer",
+                resize_image_attachments => "Resize image attachments",
+                show_skills_in_slash_menu => "Show skills in slash menu",
             },
-            Self::FollowUps => restore! { queue_follow_ups => "Queue follow-ups" },
+            Self::FollowUps => restore! { queue_follow_ups => "Follow-up behavior" },
+            Self::FileLinks => restore! { open_file_links_in_panel => "Open file links in" },
             Self::OpeningThreads => restore! {
                 open_threads_at_last_message => "Open threads at your last message",
             },
@@ -833,12 +893,21 @@ impl Group {
                 show_git_actions => "Git actions",
                 pull_request_links_open_in_app => "Open pull requests in Perihelion",
             },
+            Self::Labs => restore! { thread_popout_windows => "Thread pop-out windows" },
             Self::PullRequests => restore! {
                 open_pr_in_browser => "Open new pull requests in the browser",
+            },
+            Self::NewProjects => restore! {
+                add_project_base => "Add project starts in",
+                clone_into_host_folders => "Clone into host folders",
             },
             Self::Threads => restore! {
                 streaming_mode => "Response streaming",
                 suggest_next_prompt => "Suggest next prompt",
+            },
+            Self::Repositories => restore! {
+                auto_pull => "Automatically pull",
+                merge_method => "Default merge method",
             },
             Self::Writing => restore! {
                 remove_agent_credits_on_merge => "Remove agent credits when merging",
@@ -857,7 +926,11 @@ impl Group {
                     labels.push("Text generation");
                 }
             }
-            Self::Settle => restore! { auto_settle_days => "Auto-settle inactive threads" },
+            Self::Settle => restore! {
+                auto_settle_merged => "Auto-settle merged threads",
+                auto_settle_days => "Auto-settle inactive threads",
+                settle_keep_pr => "Keep threads with a PR",
+            },
             Self::Browser => restore! {
                 browser_auto_float => "Auto-show floating preview",
                 browser_link_target => "Open links in",

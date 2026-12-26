@@ -888,7 +888,7 @@ impl Workspace {
                 .w(width)
                 .h(px(FLOAT.1))
                 .overflow_hidden()
-                .rounded(cx.theme().radius_lg)
+                .rounded(crate::theme::layout::radius_lg())
                 .border_1()
                 .border_color(cx.theme().border)
                 .bg(cx.theme().background)
@@ -1221,6 +1221,7 @@ mod tests {
         assert!(shown(cx));
         on(cx, at, |this, _, _| {
             this.open.as_mut().unwrap().permission = Some(Permission {
+                hook: Vec::new(),
                 request_id: "1".into(),
                 title: "rm -rf build".into(),
                 options: Vec::new(),

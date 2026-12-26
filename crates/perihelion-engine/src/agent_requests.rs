@@ -45,6 +45,13 @@ pub struct AgentRequest {
     /// The chat whose agent asked; its mode limits what this turn may run in.
     #[serde(default)]
     pub caller: Option<ThreadId>,
+    /// The model to run it on, when one was named.
+    #[serde(default)]
+    pub model: Option<String>,
+    /// The user sent it from the `perihelion` command, not an agent: it needs
+    /// no leave to manage chats, and no chat's mode limits it.
+    #[serde(default)]
+    pub user: bool,
     pub created_at: TimestampMs,
 }
 
@@ -73,6 +80,29 @@ impl Engine {
         agent: Option<&str>,
         caller: Option<&ThreadId>,
     ) -> Result<AgentRequest> {
+        self.queue_turn(thread_id, text, agent, None, caller, false)
+    }
+
+    /// [`Engine::request_turn`] for a message the user sent from a terminal.
+    pub fn request_user_turn(
+        &self,
+        thread_id: &ThreadId,
+        text: &str,
+        agent: Option<&str>,
+        model: Option<&str>,
+    ) -> Result<AgentRequest> {
+        self.queue_turn(thread_id, text, agent, model, None, true)
+    }
+
+    fn queue_turn(
+        &self,
+        thread_id: &ThreadId,
+        text: &str,
+        agent: Option<&str>,
+        model: Option<&str>,
+        caller: Option<&ThreadId>,
+        user: bool,
+    ) -> Result<AgentRequest> {
         let thread = self.thread_of(thread_id)?;
         if thread.status == ThreadStatus::Archived {
             return Err(Error::Invalid(format!("chat {thread_id} is archived")));
@@ -91,6 +121,8 @@ impl Engine {
                 .filter(|agent| !agent.is_empty())
                 .map(str::to_owned),
             caller: caller.cloned(),
+            model: model.map(str::to_owned),
+            user,
             created_at,
         };
         self.save_agent_request(&request)?;
@@ -139,6 +171,9 @@ impl Engine {
     /// Why `request` may not run now: either chat's mode can have changed
     /// while it waited.
     pub fn agent_request_refusal(&self, request: &AgentRequest) -> Option<String> {
+        if request.user {
+            return None;
+        }
         self.caller_refusal(request.caller.as_ref(), &request.thread_id)
     }
 

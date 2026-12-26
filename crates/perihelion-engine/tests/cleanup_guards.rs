@@ -182,6 +182,7 @@ fn turning_the_merge_rule_off_during_a_cleanup_stops_it() {
             head_branch: "work".into(),
             base_branch: "main".into(),
             head_sha: head.clone(),
+            ended_at: String::new(),
         }))
     };
     let now = now_ms() + LATER;

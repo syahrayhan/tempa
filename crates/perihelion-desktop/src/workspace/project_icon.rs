@@ -189,6 +189,38 @@ impl IconEditor {
             .child(automatic)
             .children(colors)
     }
+
+    fn buttons(&self, cx: &mut Context<Self>) -> gpui_kit::Div {
+        h_flex()
+            .w_full()
+            .flex_wrap()
+            .justify_end()
+            .gap_2()
+            .children(crate::dialogs::form_error(self.error.clone(), cx))
+            .when(self.chosen, |row| {
+                row.child(
+                    Button::new("icon-reset")
+                        .ghost()
+                        .label("Reset to default")
+                        .on_click(cx.listener(|this, _, window, cx| this.apply(None, window, cx))),
+                )
+                .child(div().flex_1())
+            })
+            .child(
+                Button::new("icon-cancel")
+                    .outline()
+                    .label("Cancel")
+                    .on_click(|_, window, cx| window.close_dialog(cx)),
+            )
+            .when(self.tab != Tab::Image, |row| {
+                row.child(
+                    Button::new("icon-save")
+                        .primary()
+                        .label("Save icon")
+                        .on_click(cx.listener(|this, _, window, cx| this.save(window, cx))),
+                )
+            })
+    }
 }
 
 impl Render for IconEditor {
@@ -218,7 +250,6 @@ impl Render for IconEditor {
         };
         v_flex()
             .gap_3()
-            .child(hint("Choose an emoji, monogram, or image."))
             .child(
                 h_flex()
                     .gap_1()
@@ -227,41 +258,6 @@ impl Render for IconEditor {
                     .child(self.tab("icon-tab-image", "Image", Tab::Image, cx)),
             )
             .child(body)
-            .children(
-                self.error
-                    .clone()
-                    .map(|error| div().text_xs().text_color(cx.theme().danger).child(error)),
-            )
-            .child(
-                h_flex()
-                    .gap_2()
-                    .justify_end()
-                    .when(self.chosen, |row| {
-                        row.child(
-                            Button::new("icon-reset")
-                                .ghost()
-                                .label("Reset to default")
-                                .on_click(
-                                    cx.listener(|this, _, window, cx| this.apply(None, window, cx)),
-                                ),
-                        )
-                        .child(div().flex_1())
-                    })
-                    .child(
-                        Button::new("icon-cancel")
-                            .ghost()
-                            .label("Cancel")
-                            .on_click(|_, window, cx| window.close_dialog(cx)),
-                    )
-                    .when(self.tab != Tab::Image, |row| {
-                        row.child(
-                            Button::new("icon-save")
-                                .primary()
-                                .label("Save icon")
-                                .on_click(cx.listener(|this, _, window, cx| this.save(window, cx))),
-                        )
-                    }),
-            )
     }
 }
 
@@ -314,11 +310,12 @@ impl Workspace {
             chosen,
             error: None,
         });
-        window.open_dialog(cx, move |dialog, window, _| {
-            dialog
-                .title("Choose project icon")
-                .w((window.viewport_size().width - px(42.)).clamp(px(268.), px(420.)))
+        crate::dialogs::form(window, cx, move |form, _, cx| {
+            form.title("Choose project icon")
+                .description("Choose an emoji, monogram, or image.")
+                .width(px(448.))
                 .child(editor.clone())
+                .footer(editor.update(cx, |view, cx| view.buttons(cx)))
         });
     }
 }
