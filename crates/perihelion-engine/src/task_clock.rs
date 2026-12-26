@@ -563,7 +563,18 @@ impl Engine {
         {
             return Ok(thread);
         }
-        self.make_task_chat(&dispatch.task)
+        let thread = self.make_task_chat(&dispatch.task)?;
+        // An agent never writes a task looser than its own chat, so one in Full
+        // access comes from a chat in Full access.
+        if let Some(path) = &thread.worktree_path
+            && dispatch.task.runtime_mode != RuntimeMode::FullAccess
+            && self
+                .task_author(&dispatch.task.id, &dispatch.run_id)?
+                .is_some()
+        {
+            self.note_new_worktree(path, true)?;
+        }
+        Ok(thread)
     }
 
     fn make_task_chat(&self, task: &ScheduledTask) -> Result<Thread> {

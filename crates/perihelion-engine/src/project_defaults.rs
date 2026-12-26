@@ -43,6 +43,9 @@ pub struct ProjectDefaults {
     pub mcp_enabled: std::collections::BTreeMap<String, bool>,
     /// Skills switched off here (`true`) or brought back (`false`), by name.
     pub disabled_skills: std::collections::BTreeMap<String, bool>,
+    /// The project's own actions; None uses those of Settings.
+    #[serde(deserialize_with = "crate::settings::own_items")]
+    pub actions: Option<Vec<crate::ProjectAction>>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

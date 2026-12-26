@@ -350,14 +350,19 @@ impl Workspace {
     /// Shows the shells: in the right panel while they are there, else in the
     /// drawer under the chat.
     pub(super) fn show_terminal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.reveal_terminal(window, cx);
+        self.focus_terminal(window, cx);
+        cx.notify();
+    }
+
+    /// [`Self::show_terminal`] without taking the keys.
+    pub(super) fn reveal_terminal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.terminal_open = self.surface() != Some(Surface::Terminal);
         if self.terminal_open {
             self.close_surface(Surface::Terminal, window, cx);
             self.uncover_chat(window, cx);
         }
         self.ensure_terminal(window, cx);
-        self.focus_terminal(window, cx);
-        cx.notify();
     }
 
     pub(super) fn add_terminal_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -442,7 +447,7 @@ impl Workspace {
 
     /// [`Self::close_terminal_tab`] in folder `cwd`. In another folder than the open chat's
     /// the panels and the focus stay.
-    fn close_terminal_in(
+    pub(super) fn close_terminal_in(
         &mut self,
         cwd: PathBuf,
         ix: usize,
@@ -597,6 +602,7 @@ impl Workspace {
     pub(super) fn close_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         // What stays unsaved is kept with the view, so nothing is asked here.
         self.commit_settings(window, cx);
+        self.load_actions();
         self.composer_scopes = composer_scopes(&self.engine, &self.agents);
         self.panel = self.page();
         self.focus_content(window, cx);
@@ -1138,6 +1144,7 @@ impl Workspace {
             PaletteEvent::NewScratchChat => self.new_scratch_chat(window, cx),
             PaletteEvent::TriageIssue => self.triage_issue(window, cx),
             PaletteEvent::OpenWorkflows => self.open_runs(window, cx),
+            PaletteEvent::RunAction(id) => self.run_action(id, window, cx),
             PaletteEvent::MoveTo(thread, target) => {
                 self.open_move_thread(thread, Some(target.clone()), window, cx)
             }

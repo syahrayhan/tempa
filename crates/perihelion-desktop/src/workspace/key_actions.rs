@@ -4,6 +4,7 @@
 use gpui_kit::{Div, Stateful};
 
 use super::*;
+use crate::script_keys::RunAction;
 
 gpui_kit::actions!(
     perihelion,
@@ -60,7 +61,7 @@ impl Workspace {
                 })))*
             };
         }
-        keys!(root,
+        let root = keys!(root,
             NewTerminalTab => |this, window, cx| this.add_terminal_tab(window, cx),
             CloseTerminalTab => |this, window, cx| this.close_active_terminal(window, cx),
             SplitTerminal => |this, window, cx| this.split_from_key(false, window, cx),
@@ -131,7 +132,13 @@ impl Workspace {
             },
             RunProjectScript => |this, window, cx| this.toggle_run_script(window, cx),
             RunCheckScript => |this, _window, cx| this.run_check_again(cx),
-        )
+        );
+        // It names its action, which the unit keys above do not.
+        root.on_action(cx.listener(|this, run: &RunAction, window, cx| {
+            if !this.covered(cx) {
+                this.run_action(&run.id, window, cx)
+            }
+        }))
     }
 
     fn open_thread_id(&self) -> Option<ThreadId> {
