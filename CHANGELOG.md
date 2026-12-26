@@ -12,6 +12,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Settings → General: time format (system, 12-hour, 24-hour), usage consumed instead of what is left, ask before unpinning, and a quit shortcut that is held, pressed twice or quits at once.
 - Notifications can be limited to threads that need you, and shown inside the app.
 - Drag from Settle, Bring back or Wake over other rows to act on several threads at once.
+- Settings → Devices takes a machine over SSH as a source; its simulators, emulators and phones appear in the device panel.
+- Settings → Devices takes a Simlock pool; its devices can be leased and returned.
+- The device list shows each source's devices, and a source that fails does not hide the others.
 - Read aloud can pause, change speed, and start from a word or from selected text of a reply.
 - The Edit menu has Start Speaking and Stop Speaking (macOS).
 - A side chat links back to the message it was opened from.

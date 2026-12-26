@@ -10,11 +10,13 @@ use std::time::Duration;
 use super::process;
 
 /// What a user sets in a shell profile to steer the Android tools.
-const VARS: [&str; 4] = [
+const VARS: [&str; 6] = [
     "ANDROID_HOME",
     "ANDROID_SDK_ROOT",
     "SERVE_EMU_FFMPEG",
     "EXPO_DEVICE_HUB_EMULATOR_EXTRA_ARGS",
+    "AGENT_DEVICE_DAEMON_BASE_URL",
+    "AGENT_DEVICE_DAEMON_AUTH_TOKEN",
 ];
 
 /// The environment tools are looked up in. Tests build their own.
@@ -29,6 +31,23 @@ pub struct Env {
     pub emulator_args: Option<String>,
     /// The user's `SERVE_EMU_FFMPEG`.
     pub ffmpeg: Option<PathBuf>,
+    /// Where the user's `agent-device` leases from, and with what.
+    pub machine_gateway: Option<MachineGateway>,
+}
+
+/// `AGENT_DEVICE_DAEMON_BASE_URL` and `AGENT_DEVICE_DAEMON_AUTH_TOKEN`.
+#[derive(Clone)]
+pub struct MachineGateway {
+    pub base: String,
+    pub token: String,
+}
+
+impl std::fmt::Debug for MachineGateway {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("MachineGateway")
+            .field("base", &self.base)
+            .finish_non_exhaustive()
+    }
 }
 
 impl Env {
@@ -62,6 +81,12 @@ impl Env {
             emulator_args: var("EXPO_DEVICE_HUB_EMULATOR_EXTRA_ARGS")
                 .and_then(|args| args.into_string().ok()),
             ffmpeg: var("SERVE_EMU_FFMPEG").map(PathBuf::from),
+            machine_gateway: {
+                let text = |name| var(name).and_then(|value| value.into_string().ok());
+                text("AGENT_DEVICE_DAEMON_BASE_URL")
+                    .zip(text("AGENT_DEVICE_DAEMON_AUTH_TOKEN"))
+                    .map(|(base, token)| MachineGateway { base, token })
+            },
             ..Self::default()
         }
     }

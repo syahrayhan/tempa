@@ -24,7 +24,8 @@
 "use strict";
 // The stream client of the device hub. Perihelion injects `window.perihelionDevice`.
 const config = window.perihelionDevice;
-const ios = config.platform === "ios";
+// A leased device speaks the iOS protocol whatever it runs, and has no MJPEG.
+const ios = config.platform === "ios" || config.pooled;
 const vendor = `${config.hub}/vendor/serve-${ios ? "sim" : "emu"}`;
 const device = encodeURIComponent(config.device);
 const url = (path) => `${vendor}${path}${path.includes("?") ? "&" : "?"}token=${encodeURIComponent(config.token)}`;
@@ -180,6 +181,7 @@ async function readVideo() {
     const response = await fetch(url(`/helper/${device}/stream.avcc`), { signal: controller.signal });
     if (!current()) return;
     if (response.status === 401 || response.status === 403) return fail("The device hub refused the connection. Reconnect to try again.");
+    if (config.pooled && response.status === 404) return fail("This device is no longer available. Open it again to continue.");
     if (!response.ok || !response.body) throw new Error(`stream ${response.status}`);
     const reader = response.body.getReader();
     let buffer = new Uint8Array(0);
@@ -233,6 +235,7 @@ async function readVideo() {
 
 // iOS without WebCodecs: the multipart JPEG stream in an image.
 function startMjpeg() {
+  if (config.pooled) return fail("Could not decode the device stream.");
   if (request) request.abort();
   closeDecoder();
   mjpeg = true;
@@ -255,6 +258,7 @@ function startMjpeg() {
 
 // The hub starts a simulator's helper on the first video request.
 async function prime() {
+  if (config.pooled) return;
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 2000);
   try {
@@ -540,7 +544,8 @@ window.perihelion = {
     lastHome = name === "home" && !twice ? now : -Infinity;
     if (twice) name = "recents";
     if (!ios) return send(0, { type: name });
-    const button = { home: "home", recents: "app_switcher" }[name];
+    const back = config.pooled && config.platform === "android" ? "back" : undefined;
+    const button = { home: "home", recents: "app_switcher", back }[name];
     if (button) send(0x04, { button });
   },
   rotate() {

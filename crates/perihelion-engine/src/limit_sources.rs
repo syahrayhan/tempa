@@ -149,7 +149,7 @@ fn loopback(url: &Url) -> bool {
 
 /// An address a token may be sent to: `https`, or `http` to this computer, with
 /// nothing in it that could be a secret and no link-local host.
-fn source_url(text: &str) -> std::result::Result<Url, String> {
+pub(crate) fn source_url(text: &str) -> std::result::Result<Url, String> {
     let refused =
         || "Enter an address that starts with https://, or http:// for this computer.".to_owned();
     let url = Url::parse(text.trim()).map_err(|_| refused())?;
@@ -189,6 +189,18 @@ pub(crate) fn request(
     body: Option<&Value>,
     timeout: Duration,
 ) -> std::result::Result<(u16, Value), String> {
+    send("", url, token, headers, body, timeout)
+}
+
+/// [`request`] with another `method`; empty leaves curl to pick it.
+pub(crate) fn send(
+    method: &str,
+    url: &Url,
+    token: &str,
+    headers: &[&str],
+    body: Option<&Value>,
+    timeout: Duration,
+) -> std::result::Result<(u16, Value), String> {
     let unreached = || "Couldn't reach the server.".to_owned();
     // A name can point where the address itself may not.
     let found = url.socket_addrs(|| None).map_err(|_| unreached())?;
@@ -203,6 +215,9 @@ pub(crate) fn request(
         config.push_str(&format!("{name} = {}\n", quoted(value)));
     };
     line("header", "Accept: application/json");
+    if !method.is_empty() {
+        line("request", method);
+    }
     for header in headers {
         line("header", header);
     }
