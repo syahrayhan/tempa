@@ -430,23 +430,6 @@ impl SettingsView {
         self.delete_profile_data(id.clone(), cx, move |this, cx| {
             this.set(cx, |s| s.remove_browser_profile(&id));
             this.browser_profiles.busy = false;
-            #[cfg(target_os = "macos")]
-            cx.spawn(async move |_, cx| {
-                // The open pages of the profile close at the next frame.
-                cx.background_executor()
-                    .timer(std::time::Duration::from_secs(2))
-                    .await;
-                cx.update(|_| {
-                    if let Some(mtm) = objc2::MainThreadMarker::new() {
-                        crate::browser_view::data_store::forget(&id, mtm, |error| {
-                            if let Some(error) = error {
-                                log::debug!("A profile's store stayed on disk: {error}");
-                            }
-                        });
-                    }
-                });
-            })
-            .detach();
         });
     }
 }

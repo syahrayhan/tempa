@@ -778,6 +778,8 @@ pub(crate) use background_activity::background_work;
 mod board;
 mod browser;
 #[cfg(target_os = "macos")]
+mod browser_cleanup;
+#[cfg(target_os = "macos")]
 mod browser_recording;
 mod checks;
 mod ci;
@@ -1409,6 +1411,8 @@ impl Workspace {
         this.start_cleanup(cx);
         this.ensure_model_list(cx);
         this.watch_updates(cx);
+        #[cfg(target_os = "macos")]
+        this.remove_left_stores(cx);
         cx.spawn(async move |this, cx| {
             cx.background_spawn(async {
                 read_local_offset();

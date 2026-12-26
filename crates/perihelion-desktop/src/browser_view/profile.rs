@@ -38,6 +38,11 @@ impl Profiles {
 }
 
 impl BrowserView {
+    #[cfg(test)]
+    pub(crate) fn profile(&self) -> &str {
+        self.profiles.current()
+    }
+
     /// A page keeps the profile it opened in; a removed one is left at once. Without a page,
     /// the default applies unless one was picked here.
     pub(super) fn follow_profiles(&mut self, settings: &AppSettings, cx: &mut Context<Self>) {
