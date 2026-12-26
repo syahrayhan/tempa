@@ -344,6 +344,7 @@ pub(super) fn snapshot_card(key: &str, picture: AnyElement, shown: &Shown, cx: &
         .px_2()
         .pt_6()
         .pb_2()
+        .rounded_b(px(7.))
         .bg(linear_gradient(
             0.,
             linear_color_stop(gpui_kit::black().opacity(0.85), 0.),
@@ -390,6 +391,8 @@ pub(super) fn card_picture(source: impl Into<ImageSource>) -> gpui_kit::Img {
     img(source)
         .w(px(WIDTH - 2.))
         .h(px(HEIGHT - 2.))
+        // A box does not cut its content to its corners.
+        .rounded(px(7.))
         .object_fit(ObjectFit::Cover)
 }
 
