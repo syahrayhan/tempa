@@ -854,6 +854,13 @@ pub(crate) const SHORTCUTS: &[Shortcut] = &[
         "",
         &ToggleAppearance,
     ),
+    on(
+        Place::Anywhere,
+        "themeEditor.toggle",
+        "Toggle Theme Editor",
+        "mod-alt-shift-t",
+        &ToggleThemeEditor,
+    ),
 ];
 
 pub(crate) const fn primary_label() -> &'static str {

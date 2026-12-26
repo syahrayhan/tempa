@@ -617,6 +617,23 @@ impl Workspace {
         }
     }
 
+    /// `themeEditor.toggle`: the theme editor, or back from it.
+    pub(super) fn toggle_theme_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let editing = self.panel == Panel::Settings
+            && (self.settings_view.as_ref())
+                .is_some_and(|(view, _)| view.read(cx).shows_theme_editor());
+        if editing {
+            return self.close_settings(window, cx);
+        }
+        if self.panel != Panel::Settings {
+            self.show_settings(false, window, cx);
+        }
+        if let Some((view, _)) = &self.settings_view {
+            view.clone()
+                .update(cx, |view, cx| view.edit_current_theme(window, cx));
+        }
+    }
+
     /// Goes back to what Settings was opened over.
     pub(super) fn close_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         // What stays unsaved is kept with the view, so nothing is asked here.
