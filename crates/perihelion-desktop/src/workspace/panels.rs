@@ -730,6 +730,7 @@ impl Workspace {
         #[cfg(target_os = "macos")]
         self.note_removed_profiles(&settings, cx);
         self.apply_device_settings(&settings, cx);
+        crate::broadcast::apply(settings.broadcast_mode, cx);
         if !settings.desktop_notifications {
             crate::dock_badge::clear(cx);
         }

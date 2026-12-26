@@ -47,6 +47,17 @@ impl SettingsView {
                     .into_any_element(),
             );
         }
+        if cfg!(target_os = "macos") {
+            rows.push(self.switch_row(
+                &look,
+                "broadcast-mode",
+                "Broadcast mode",
+                "Hide detected emails, IP addresses and API keys on screen. Some details may still be visible. Sent and copied text stays unchanged.",
+                s.broadcast_mode,
+                |s, v| s.broadcast_mode = v,
+                cx,
+            ));
+        }
         rows.push(self.switch_row(
             &look,
             "thread-popout-windows",

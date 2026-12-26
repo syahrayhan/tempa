@@ -1223,7 +1223,7 @@ impl CellMetrics {
     /// Measures the theme's monospace font: the advance of one glyph and the
     /// line height.
     fn measure(window: &Window, cx: &App) -> Self {
-        let font = font(crate::theme::terminal_font(cx));
+        let font = crate::broadcast::uncovered(font(crate::theme::terminal_font(cx)));
         let font_size = crate::theme::terminal_font_size(cx);
         let text_system = window.text_system();
         let font_id = text_system.resolve_font(&font);

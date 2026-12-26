@@ -870,6 +870,8 @@ pub struct AppSettings {
     pub labs_warning_accepted: bool,
     /// Threads in project folders take a second line.
     pub two_line_folder_rows: bool,
+    /// E-mail addresses, IP addresses and API keys are painted over on screen.
+    pub broadcast_mode: bool,
     pub confirm_archive: bool,
     /// "Unpin confirmation".
     pub confirm_unpin: bool,
@@ -1127,6 +1129,7 @@ impl Default for AppSettings {
             fast_worktree_checkout: false,
             labs_warning_accepted: false,
             two_line_folder_rows: false,
+            broadcast_mode: false,
             confirm_archive: false,
             confirm_unpin: false,
             confirm_delete: true,

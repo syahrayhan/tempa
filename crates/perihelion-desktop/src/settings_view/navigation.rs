@@ -676,6 +676,7 @@ impl Group {
             Self::Labs => &[
                 "Group threads by project",
                 "Two-line folder rows",
+                "Broadcast mode",
                 "Thread pop-out windows",
                 "Fast worktree checkout",
             ],
@@ -975,6 +976,7 @@ impl Group {
             Self::Labs => restore! {
                 project_folders => "Group threads by project",
                 two_line_folder_rows => "Two-line folder rows",
+                broadcast_mode => "Broadcast mode",
                 thread_popout_windows => "Thread pop-out windows",
                 fast_worktree_checkout => "Fast worktree checkout",
             },
