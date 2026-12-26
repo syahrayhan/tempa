@@ -121,6 +121,9 @@ impl Workspace {
             return;
         };
         let workdir = open.workdir.clone();
+        if self.drop_on_question(thread_id, paths, cx) {
+            return;
+        }
         self.attach_to_draft(thread_id, paths.paths(), &workdir, false, cx);
         self.flush_composer_draft(cx);
         cx.notify();

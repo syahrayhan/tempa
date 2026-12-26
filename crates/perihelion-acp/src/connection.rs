@@ -17,6 +17,7 @@ use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
 use crate::account_quota::{AccountQuotaError, AccountQuotaSnapshot};
+use crate::elicitation::{self, Answers, Elicitation};
 use crate::error::{AcpError, Result};
 use crate::event::{
     AgentEvent, AuthMethod, ConfigOption, McpServerSpec, PermissionDecision, PromptBlock,
@@ -175,10 +176,21 @@ struct PendingPermission {
     session_id: String,
 }
 
+/// Most questions one agent may have open at once.
+const MAX_QUESTIONS: usize = 16;
+
+/// A question waiting for the user.
+struct PendingQuestion {
+    rpc_id: Value,
+    session_id: Option<String>,
+    elicitation: Elicitation,
+}
+
 #[derive(Default)]
 struct State {
     pending: HashMap<u64, Pending>,
     permissions: HashMap<String, PendingPermission>,
+    questions: HashMap<String, PendingQuestion>,
     session_roots: HashMap<String, PathBuf>,
     /// Sessions whose modes are a config option, with that option's id.
     mode_options: HashMap<String, String>,
@@ -535,6 +547,12 @@ impl Core {
     }
 
     fn handle_notification(&self, method: &str, params: Option<&Value>) {
+        if method == "$/cancel_request" {
+            return self.cancel_request(params);
+        }
+        if method == "elicitation/complete" {
+            return self.complete_link(params);
+        }
         if method == "auth/status_update" {
             lock(&self.state).image_sessions.clear();
             self.clear_account_quota();
@@ -663,12 +681,14 @@ impl Core {
                     id,
                     Core::permission_response(&PermissionDecision::Cancelled),
                 ),
+                "elicitation/create" => self.respond(id, json!({"action": "cancel"})),
                 _ => self.respond_error(id, -32800, "the user stopped this turn"),
             }
             return;
         }
         match method {
             "session/request_permission" => self.handle_permission_request(id, params),
+            "elicitation/create" => self.handle_elicitation(id, params),
             "fs/read_text_file" => self.handle_read(id, params),
             // Some agents call this without being offered it, as OpenCode does
             // after an allowed edit, and then write the file themselves.
@@ -710,6 +730,123 @@ impl Core {
             self.emit(approval);
         }
         self.emit(request.into_event(request_id));
+    }
+
+    fn handle_elicitation(&self, rpc_id: Value, params: Option<&Value>) {
+        let session_id = params
+            .and_then(|p| p.get("sessionId"))
+            .and_then(Value::as_str)
+            .map(str::to_owned);
+        let parsed = elicitation::parse(params);
+        let (message, elicitation) = match parsed {
+            Ok(parsed) => parsed,
+            Err(refused) => {
+                self.refuse_question(rpc_id, &refused.0);
+                return;
+            }
+        };
+        let request_id = {
+            let mut state = lock(&self.state);
+            // Nothing would ever withdraw a question of another's session.
+            let unknown = session_id
+                .as_ref()
+                .is_some_and(|id| !state.session_roots.contains_key(id));
+            if unknown {
+                drop(state);
+                self.refuse_question(rpc_id, "this client has no such session");
+                return;
+            }
+            if state.questions.len() >= MAX_QUESTIONS {
+                drop(state);
+                self.refuse_question(rpc_id, "too many questions are open");
+                return;
+            }
+            state.next_permission += 1;
+            let request_id = format!("ask-{}", state.next_permission);
+            state.questions.insert(
+                request_id.clone(),
+                PendingQuestion {
+                    rpc_id,
+                    session_id: session_id.clone(),
+                    elicitation: elicitation.clone(),
+                },
+            );
+            request_id
+        };
+        self.emit(AgentEvent::Question {
+            request_id,
+            session_id,
+            message,
+            elicitation: Box::new(elicitation),
+        });
+    }
+
+    /// Turns a question down in words the agent can read, and says so here.
+    fn refuse_question(&self, rpc_id: Value, why: &str) {
+        self.respond_error(rpc_id, -32602, why);
+        self.emit(AgentEvent::Error {
+            message: format!("The agent's question was declined. {why}."),
+        });
+    }
+
+    /// Takes every open question of `session_id`, and those tied to no session.
+    fn take_questions(&self, session_id: &str) -> Vec<(String, PendingQuestion)> {
+        let mut state = lock(&self.state);
+        let ids: Vec<String> = state
+            .questions
+            .iter()
+            .filter(|(_, q)| q.session_id.as_deref().is_none_or(|s| s == session_id))
+            .map(|(id, _)| id.clone())
+            .collect();
+        ids.into_iter()
+            .filter_map(|id| state.questions.remove(&id).map(|q| (id, q)))
+            .collect()
+    }
+
+    /// Cancels the open questions of a session, and says that they are gone.
+    fn withdraw_questions(&self, session_id: &str) {
+        for (request_id, question) in self.take_questions(session_id) {
+            self.respond(question.rpc_id, json!({"action": "cancel"}));
+            self.emit(AgentEvent::QuestionWithdrawn { request_id });
+        }
+    }
+
+    /// `$/cancel_request`: the agent no longer waits for that request.
+    fn cancel_request(&self, params: Option<&Value>) {
+        let Some(rpc_id) = params.and_then(|p| p.get("requestId")) else {
+            return;
+        };
+        let found = {
+            let mut state = lock(&self.state);
+            let id = state
+                .questions
+                .iter()
+                .find(|(_, q)| q.rpc_id == *rpc_id)
+                .map(|(id, _)| id.clone());
+            id.and_then(|id| state.questions.remove(&id).map(|q| (id, q)))
+        };
+        if let Some((request_id, question)) = found {
+            self.respond_error(question.rpc_id, -32800, "the request was cancelled");
+            self.emit(AgentEvent::QuestionWithdrawn { request_id });
+        }
+    }
+
+    /// `elicitation/complete`: the agent's own word that a link visit is over.
+    fn complete_link(&self, params: Option<&Value>) {
+        let Some(link) = params
+            .and_then(|p| p.get("elicitationId"))
+            .and_then(Value::as_str)
+        else {
+            return;
+        };
+        let found = lock(&self.state)
+            .questions
+            .iter()
+            .find(|(_, q)| matches!(&q.elicitation, Elicitation::Link(l) if l.id == link))
+            .map(|(id, _)| id.clone());
+        if let Some(request_id) = found {
+            self.emit(AgentEvent::QuestionCompleted { request_id });
+        }
     }
 
     fn handle_read(&self, id: Value, params: Option<&Value>) {
@@ -902,6 +1039,8 @@ impl Core {
                 self.emit(AgentEvent::Authenticated { method_id });
             }
             Pending::Prompt { session_id, .. } => {
+                // Nobody is left to use an answer once the turn is over.
+                self.withdraw_questions(&session_id);
                 let stop_reason = result
                     .get("stopReason")
                     .and_then(Value::as_str)
@@ -985,6 +1124,7 @@ impl Core {
                 let _ = done.send(Err(message));
             }
             Pending::Prompt { session_id, .. } => {
+                self.withdraw_questions(&session_id);
                 self.emit(AgentEvent::Error { message });
                 self.emit(AgentEvent::PromptFinished {
                     session_id,
@@ -1059,6 +1199,7 @@ impl Core {
         let pending: Vec<Pending> = {
             let mut state = lock(&self.state);
             state.permissions.clear();
+            state.questions.clear();
             state.pending.drain().map(|(_, p)| p).collect()
         };
         for p in pending {
@@ -1268,6 +1409,8 @@ impl AgentConnection {
                     "writeTextFile": false,
                 },
                 "terminal": false,
+                // Questions of the agent: a form, or a page to visit.
+                "elicitation": {"form": {}, "url": {}},
                 // Terminal sign-in methods: Perihelion runs the agent's own
                 // program with the method's arguments in its auth terminal.
                 "auth": {"terminal": true},
@@ -1768,6 +1911,10 @@ impl AgentConnection {
                 Core::permission_response(&PermissionDecision::Cancelled),
             );
         }
+        for (_, question) in self.core.take_questions(session_id) {
+            self.core
+                .respond(question.rpc_id, json!({"action": "cancel"}));
+        }
         self.core
             .send_notification("session/cancel", json!({"sessionId": session_id}))
     }
@@ -1785,6 +1932,31 @@ impl AgentConnection {
         };
         self.core
             .respond(pending.rpc_id, Core::permission_response(&decision));
+        Ok(())
+    }
+
+    /// Answer a [`AgentEvent::Question`]: with the answers of a form (or none
+    /// for a link), or with `None` to dismiss it. A request gets one answer.
+    pub fn respond_question(&self, request_id: &str, answers: Option<&Answers>) -> Result<()> {
+        let (rpc_id, response) = {
+            let mut state = lock(&self.core.state);
+            let Some(question) = state.questions.get(request_id) else {
+                return Err(AcpError::UnknownQuestion);
+            };
+            let response = match (answers, &question.elicitation) {
+                (None, _) => json!({"action": "cancel"}),
+                (Some(_), Elicitation::Link(_)) => json!({"action": "accept"}),
+                (Some(answers), Elicitation::Form(form)) => {
+                    let content = form.content(answers).ok_or(AcpError::IncompleteAnswer)?;
+                    json!({"action": "accept", "content": content})
+                }
+            };
+            let Some(question) = state.questions.remove(request_id) else {
+                return Err(AcpError::UnknownQuestion);
+            };
+            (question.rpc_id, response)
+        };
+        self.core.respond(rpc_id, response);
         Ok(())
     }
 

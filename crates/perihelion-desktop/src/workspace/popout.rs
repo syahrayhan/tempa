@@ -164,6 +164,7 @@ impl Workspace {
                 .text_color(cx.theme().foreground)
                 .child(header)
                 .child(body)
+                .children(self.pane_question(&pane.thread.id))
                 .into_any_element(),
         )
     }

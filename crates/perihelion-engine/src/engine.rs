@@ -27,6 +27,8 @@ pub(crate) struct Inner {
     pub(crate) diagnostics: OnceLock<Option<crate::diagnostics::Diagnostics>>,
     /// What the processes used lately; in memory only.
     pub(crate) resources: Mutex<crate::resource_history::ResourceLog>,
+    /// The chat of every [`crate::TurnRecorder`] alive: those with a turn under way.
+    pub(crate) turns: Mutex<Vec<perihelion_core::ThreadId>>,
     /// Serialize account registry read-modify-write operations across cloned handles.
     pub(crate) account_writes: Mutex<()>,
     /// Serialize settings read-modify-write operations across cloned handles.
@@ -51,10 +53,12 @@ pub(crate) struct Inner {
     /// Sessions that began with an agent command and so have no preamble yet.
     preamble_owed: Mutex<HashSet<ProviderSessionId>>,
     /// Where sensitive environment values are kept.
+    pub(crate) onepassword: Mutex<crate::secret_provider::OnePassword>,
     pub(crate) secrets: crate::secrets::Secrets,
     /// Whether `/clear` armed a fresh session, by chat, as the store has it: asked in every frame.
     pub(crate) fresh_armed: Mutex<HashMap<perihelion_core::ThreadId, bool>>,
     /// Stand-ins for the CLIs that write text, in tests.
+    pub(crate) policy: OnceLock<crate::ManagedPolicy>,
     pub(crate) writer_clis: Mutex<HashMap<&'static str, PathBuf>>,
     /// Review guides being written or that failed.
     pub(crate) guides: Mutex<HashMap<String, crate::text_generation::guide::Job>>,
@@ -212,6 +216,7 @@ impl Engine {
             .map_err(|e| Error::io(format!("creating {}", data_dir.display()), e))?;
         let store = Store::open(database_path(data_dir))?;
         let engine = Engine::with_store(store, data_dir, Secrets::Keychain);
+        engine.load_managed_policy(Path::new(crate::POLICY_PATH), 0)?;
         engine.recover_interrupted_runs()?;
         engine.write_chat_modes()?;
         if let Err(error) = engine.move_workflow_schedules(&crate::local_now()) {
@@ -328,7 +333,9 @@ impl Engine {
     /// runs the app may still be recording alone.
     pub fn open_for_helper(data_dir: &Path) -> Result<Engine> {
         let store = Store::open(database_path(data_dir))?;
-        Ok(Engine::with_store(store, data_dir, Secrets::Keychain))
+        let engine = Engine::with_store(store, data_dir, Secrets::Keychain);
+        engine.load_managed_policy(Path::new(crate::POLICY_PATH), 0)?;
+        Ok(engine)
     }
 
     /// Sets how agents start Perihelion's own MCP server (see
@@ -374,6 +381,7 @@ impl Engine {
                 data_dir: data_dir.to_path_buf(),
                 diagnostics: OnceLock::new(),
                 resources: Default::default(),
+                turns: Mutex::default(),
                 account_writes: Mutex::new(()),
                 settings_writes: Mutex::new(()),
                 secret_writes: Mutex::new(()),
@@ -384,7 +392,12 @@ impl Engine {
                 injected_memories: Mutex::new(HashMap::new()),
                 scratch_available: OnceLock::new(),
                 preamble_owed: Mutex::default(),
+                onepassword: Mutex::new(match &secrets {
+                    Secrets::Keychain => crate::secret_provider::OnePassword::real(),
+                    Secrets::Memory(_) => Default::default(),
+                }),
                 secrets,
+                policy: OnceLock::new(),
                 fresh_armed: Mutex::default(),
                 writer_clis: Mutex::default(),
                 task_owner: OnceLock::new(),
@@ -523,10 +536,16 @@ impl Engine {
     /// any thread worktree) is touched.
     pub fn remove_project(&self, project_id: &ProjectId) -> Result<()> {
         // While the project is still known: what its chats half made goes.
+        let mut chats = Vec::new();
         for thread in self.inner.store.list_threads(project_id)? {
             self.forget_workspace_choice(&thread)?;
+            chats.push(thread.id);
         }
         if self.inner.store.delete_project(project_id)? {
+            for chat in &chats {
+                self.forget_answer_files(chat);
+            }
+            self.release_devices_of(chats);
             self.forget_project_meta(project_id)?;
             let approval = crate::worktree_setup::trust_key(project_id);
             self.inner.store.delete_setting(&approval)?;
@@ -663,6 +682,7 @@ impl Engine {
             }
         }
         self.add_custom_models(&mut choices);
+        self.drop_refused_providers(&mut choices);
         choices
     }
 
@@ -817,6 +837,7 @@ impl Engine {
             }
         }
         self.add_custom_models(&mut choices);
+        self.drop_refused_providers(&mut choices);
         choices
     }
 
@@ -846,6 +867,9 @@ impl Engine {
         use crate::diagnostics::{Operation, Outcome};
         let watch = self.diagnostic_start();
         let result = (|| {
+            if !self.policy_allows_provider(&choice.provider) {
+                return Err(self.refused_by_policy(&choice.label));
+            }
             self.ensure_current_account(choice)?;
             // Read now: the choice may be older than the switch.
             if self.settings()?.is_off(&choice.provider_scope()) || !choice.enabled {

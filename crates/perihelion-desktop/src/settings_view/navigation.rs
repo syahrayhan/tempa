@@ -68,6 +68,8 @@ pub(super) enum Group {
     Repositories,
     Writing,
     Trackers,
+    SecretProviders,
+    SavedSecrets,
     NewWorktrees,
     Branches,
     Cleanup,
@@ -409,6 +411,16 @@ impl Group {
                 "Issue trackers",
                 "linear workspace jira site link connect api key token account team project binding issues",
             ),
+            Self::SecretProviders => (
+                SettingsTab::Secrets,
+                "Secret providers",
+                "1password op cli reference credential key token vault refresh",
+            ),
+            Self::SavedSecrets => (
+                SettingsTab::Secrets,
+                "Saved secrets",
+                "keychain sensitive environment variables api keys tokens stored",
+            ),
             Self::NewWorktrees => (
                 SettingsTab::Worktrees,
                 "Creation",
@@ -443,7 +455,7 @@ impl Group {
             Self::Diagnostics => (
                 SettingsTab::Maintenance,
                 "Diagnostics & Privacy",
-                "local diagnostics operations performance copy export privacy retention clear upload report clipboard",
+                "local diagnostics operations performance copy export privacy retention clear upload report clipboard opentelemetry otlp receiver collector metrics",
             ),
             Self::Labs => (
                 SettingsTab::Labs,
@@ -501,6 +513,7 @@ impl Group {
                 "Terminal close confirmation",
                 "Quit shortcut",
             ],
+            Self::SecretProviders => &["1Password", "Check a reference"],
             Self::Display => &["Show usage consumed", "Time format"],
             Self::Terminal => &["Terminal shell"],
             Self::Interface => &[
@@ -587,6 +600,7 @@ impl Group {
                 "Response streaming",
                 "Suggest next prompt",
                 "Check after each turn",
+                "Fallback model",
             ],
             Self::Snooze => &["Snooze options"],
             Self::UsageLimits => &["Resume after usage limits"],
@@ -611,7 +625,11 @@ impl Group {
                 "Show mouse presses in recordings",
             ],
             Self::Providers => &["Status", "Display name", "Accent color", "Usage access"],
-            Self::AgentUpdates => &["Update all providers", "Automatically update provider CLIs"],
+            Self::AgentUpdates => &[
+                "Update all providers",
+                "Automatically update provider CLIs",
+                "Health check interval",
+            ],
             Self::Accounts => &["Terminal account"],
             Self::Overrides => &["Binary path", "Launch arguments", "Command"],
             Self::Runtime => &[
@@ -687,7 +705,12 @@ impl Group {
             ],
             Self::Licenses => &["Open source licenses"],
             Self::Processes => &["Running processes", "Resource history"],
-            Self::Diagnostics => &["Collect local operation diagnostics"],
+            Self::Diagnostics => &[
+                "Export to an OpenTelemetry receiver",
+                "Receiver endpoint",
+                "Receiver headers",
+                "Collect local operation diagnostics",
+            ],
             Self::OutsideAgents => &["Add an outside agent"],
             Self::AppUpdates => &[
                 "Version",
@@ -703,7 +726,7 @@ impl Group {
     /// that only show after a choice in it.
     fn row_words(row: &str) -> &'static str {
         match row {
-            "Approval needed" => "needs approval",
+            "Approval or input needed" => "approval needed needs approval asks a question",
             "perihelion command" => "cli terminal shell path install command line tool",
             "Only when a thread needs you" => "task completed finished quiet",
             "Failed" => "task failed",
@@ -717,6 +740,7 @@ impl Group {
             "Search engine" => "custom search url",
             "New threads" => "where new threads work git worktree project root",
             "Permissions" => "runtime mode",
+            "Health check interval" => "refresh availability background probes seconds off",
             "Resume after usage limits" => "continue after usage limit",
             "Continue threads after restarts" => "continue interrupted turns",
             "Auto-settle inactive threads" => "settle quiet chats",
@@ -821,6 +845,8 @@ impl Group {
         Self::NewWorktrees,
         Self::Branches,
         Self::Cleanup,
+        Self::SecretProviders,
+        Self::SavedSecrets,
         Self::Updates,
         Self::Activity,
         Self::Storage,
@@ -852,7 +878,7 @@ impl Group {
                 notification_sound => "Notification sound",
                 notify_on_completed => "Only when a thread needs you",
                 in_app_notifications => "In-app notifications",
-                notify_on_approval => "Approval needed",
+                notify_on_approval => "Approval or input needed",
                 notify_on_failed => "Failed",
                 notify_only_in_background => "Only when Perihelion is in the background",
             },

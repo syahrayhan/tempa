@@ -146,7 +146,13 @@ impl SettingsView {
                 &look,
                 "Agents can use devices",
                 Some(
-                    "Agents cannot drive devices in this version yet; your choice is kept.".into(),
+                    format!(
+                        "Let agents open and drive simulators, emulators and connected Android phones. The first use \
+                         downloads agent-device {} from npm. Restart existing agent sessions \
+                         after turning this on.",
+                        perihelion_engine::AGENT_DEVICE_VERSION
+                    )
+                    .into(),
                 ),
                 agents,
             ),

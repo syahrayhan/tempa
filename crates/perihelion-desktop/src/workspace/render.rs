@@ -11,6 +11,7 @@ pub(super) mod details_card;
 pub(super) mod draft_hero;
 mod model_picker;
 pub(super) mod permission_menu;
+mod question_row;
 mod timeline;
 mod tool_images;
 mod transcript_actions;
@@ -118,6 +119,7 @@ impl Workspace {
             | ItemKind::CommandExecution
             | ItemKind::ToolCall
             | ItemKind::FileChange => self.render_step(item, expanded, toggle, window, cx),
+            ItemKind::Question => self.render_question_row(item, expanded, toggle, cx),
             ItemKind::ProposedPlan => {
                 let entries: Vec<(String, String)> = item
                     .detail
@@ -535,6 +537,10 @@ impl Workspace {
             out.push(resume);
         }
 
+        if let Some(fallback) = self.render_model_fallback(open, cx) {
+            out.push(fallback);
+        }
+
         if let Some(interrupted) = self.render_interrupted(open, cx) {
             out.push(interrupted);
         }
@@ -550,6 +556,8 @@ impl Workspace {
         if let Some(queue) = self.render_queue(open, cx) {
             out.push(queue);
         }
+
+        out.extend(self.render_secret_cards(open, cx));
 
         if let Some(plan) = self.render_plan_approval(open, cx) {
             out.push(plan);
@@ -896,7 +904,9 @@ impl Workspace {
             .on_drop(cx.listener(|this, paths: &gpui_kit::ExternalPaths, _, cx| {
                 let Some(open) = &this.open else { return };
                 let (thread, workdir) = (open.thread.id.clone(), open.workdir.clone());
-                this.attach_to_draft(&thread, paths.paths(), &workdir, false, cx);
+                if !this.drop_on_question(&thread, paths, cx) {
+                    this.attach_to_draft(&thread, paths.paths(), &workdir, false, cx);
+                }
             }))
             .children(child_threads)
             .children(self.render_announcements())
@@ -1624,7 +1634,7 @@ impl Render for Workspace {
         let accent = cx.theme().primary;
         v_flex()
             .id("perihelion")
-            .key_context(KEY_CONTEXT)
+            .key_context(self.root_key_context(cx))
             .track_focus(&self.focus_handle)
             .size_full()
             .bg(cx.theme().background)

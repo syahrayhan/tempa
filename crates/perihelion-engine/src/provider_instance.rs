@@ -73,6 +73,9 @@ impl AppSettings {
 
     /// The binary path and arguments `scope` starts with.
     pub fn override_of(&self, scope: &str) -> Option<&ProviderOverride> {
+        if self.managed_launch {
+            return None;
+        }
         let of = |id: &str| self.provider_overrides.iter().find(|o| o.provider_id == id);
         of(scope).or_else(|| of(scope_provider(scope)))
     }
@@ -80,6 +83,9 @@ impl AppSettings {
     /// The variables of `scope`, and the scope they are saved under, which
     /// names their secrets.
     pub fn env_of<'a>(&'a self, scope: &'a str) -> (&'a str, &'a [EnvVar]) {
+        if self.managed_launch {
+            return (scope, &[]);
+        }
         let owner = if self.provider_env.contains_key(scope) {
             scope
         } else {
@@ -179,6 +185,9 @@ impl Engine {
     ) -> Result<AppSettings> {
         // The Keychain work comes first: it may wait on a prompt, and settings
         // changed meanwhile must not be overwritten.
+        if self.policy_caps_modes() {
+            return Err(self.refused_by_policy("changing what an agent starts with"));
+        }
         let _secrets = self.secrets_write();
         self.check_instance(instance)?;
         let settings = self.settings()?;
@@ -206,7 +215,7 @@ impl Engine {
                 .filter(|v| v.keep_saved && v.value.is_empty())
             {
                 if let Some(saved) = shown.iter().find(|o| o.sensitive && o.name == var.name) {
-                    let loaded = self.load_vars(&scope(owner), std::slice::from_ref(saved))?;
+                    let loaded = self.saved_vars(&scope(owner), std::slice::from_ref(saved))?;
                     var.value = loaded
                         .into_iter()
                         .next()
@@ -427,8 +436,8 @@ impl Engine {
                 .collect()
         };
         if shape(own) != shape(&theirs)
-            || self.load_vars(&scope(instance), own)?
-                != self.load_vars(&scope(provider), &theirs)?
+            || self.saved_vars(&scope(instance), own)?
+                != self.saved_vars(&scope(provider), &theirs)?
         {
             return Ok(());
         }

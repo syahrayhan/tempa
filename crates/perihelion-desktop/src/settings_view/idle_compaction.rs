@@ -22,12 +22,18 @@ impl SettingsView {
         };
         let label =
             |mode: Option<IdleCompaction>| mode.map_or("Use default", IdleCompaction::label);
+        let locked = self.locked_by(&[if named {
+            "account_idle_compaction"
+        } else {
+            "idle_compaction"
+        }]);
         let view = cx.entity().downgrade();
         let control = Button::new("idle-compaction-mode")
             .outline()
             .small()
             .label(label(chosen))
             .icon(IconName::ChevronDown)
+            .disabled(locked.is_some())
             .accessibility_label(format!("Compact idle threads: {}", label(chosen)))
             .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
                 named
@@ -47,7 +53,12 @@ impl SettingsView {
                         )
                     })
             });
-        setting_row(look, "Compact idle threads", Some(WHAT.into()), control)
+        setting_row(
+            look,
+            "Compact idle threads",
+            Some(WHAT.into()),
+            managed::managed_note(locked, control),
+        )
     }
 
     /// `None` puts a named account back on the choice for every account.

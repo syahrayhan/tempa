@@ -13,6 +13,7 @@ use gpui_kit::{App, FocusHandle, KeyDownEvent, ScrollHandle, StatefulInteractive
 use perihelion_acp::provider_release::Vendor;
 use perihelion_engine::EnvVar;
 
+use super::super::managed_note;
 use super::super::provider_instance::ProviderInstancePanel;
 use super::super::{Found, Sections, Target, disclosure, setting_row};
 use super::*;
@@ -644,6 +645,7 @@ impl SettingsView {
         Switch::new(SharedString::from(format!("provider-enable-{scope}")))
             .accessibility_label(format!("Enable {}", self.instance_name(row)))
             .checked(self.enabled(row))
+            .disabled(self.locked_by(&["instances"]).is_some())
             .on_click(cx.listener(move |this, on: &bool, _, cx| {
                 this.set_enabled(&scope, &provider, *on, cx)
             }))
@@ -886,11 +888,15 @@ impl SettingsView {
                 look,
                 "Display name",
                 None,
-                div().w(px(240.)).child(
-                    Input::new(&self.instance.name)
-                        .aria_label("Display name")
-                        .px_3()
-                        .h(theme::layout::input_h()),
+                managed_note(
+                    self.locked_by(&["instances"]),
+                    div().w(px(240.)).child(
+                        Input::new(&self.instance.name)
+                            .aria_label("Display name")
+                            .px_3()
+                            .h(theme::layout::input_h())
+                            .disabled(self.locked_by(&["instances"]).is_some()),
+                    ),
                 ),
             )
         });
@@ -904,9 +910,11 @@ impl SettingsView {
                 let switch = Switch::new("instance-usage-access")
                     .accessibility_label(format!("Usage access for {}", self.instance_name(row)))
                     .checked(self.settings.reads_usage(&scope))
+                    .disabled(self.locked_by(&["instances", "usage"]).is_some())
                     .on_click(cx.listener(move |this, on: &bool, _, cx| {
                         this.set_usage_access(&scope, *on, cx)
                     }));
+                let switch = managed_note(self.locked_by(&["instances", "usage"]), switch);
                 setting_row(look, "Usage access", Some(provider.reads().into()), switch)
             });
         let extras = [
@@ -1066,13 +1074,16 @@ impl SettingsView {
                 rows.push(div().px_4().py_3().child(card).into_any_element());
             }
         }
+        let locked = self.locked_by(&["provider_overrides"]);
         let field = |input, label: &'static str| {
-            div().id(label).test_support().w(px(240.)).child(
+            let field = div().id(label).test_support().w(px(240.)).child(
                 Input::new(input)
                     .aria_label(label)
                     .px_3()
-                    .h(theme::layout::input_h()),
-            )
+                    .h(theme::layout::input_h())
+                    .disabled(locked.is_some()),
+            );
+            managed_note(locked.clone(), field)
         };
         if self.is_builtin(agent) {
             rows.push(setting_row(

@@ -1,7 +1,7 @@
 //! How new worktrees are made: submodules, where they go and how their files
 //! are written. Names and wording follow T3 Code's.
 
-use super::{Look, SettingsView, setting_row};
+use super::{Look, SettingsView, managed_note, setting_row};
 use crate::motion::Button;
 use gpui_kit::component::button::ButtonVariants as _;
 use gpui_kit::component::{Disableable as _, Sizable as _, h_flex};
@@ -24,6 +24,7 @@ impl SettingsView {
             cx,
         );
         let chosen = self.settings.worktrees_dir.clone();
+        let locked = self.locked_by(&["worktrees_dir"]);
         let location = h_flex()
             .gap_2()
             .child(
@@ -31,6 +32,7 @@ impl SettingsView {
                     .outline()
                     .small()
                     .label("Choose folder…")
+                    .disabled(locked.is_some())
                     .on_click(cx.listener(|this, _, _, cx| this.pick_worktrees_dir(cx))),
             )
             .child(
@@ -39,7 +41,7 @@ impl SettingsView {
                     .small()
                     .label("Reset")
                     .accessibility_label("Reset worktree location")
-                    .disabled(chosen.is_empty())
+                    .disabled(chosen.is_empty() || locked.is_some())
                     .on_click(
                         cx.listener(|this, _, _, cx| this.set(cx, |s| s.worktrees_dir.clear())),
                     ),
@@ -54,7 +56,7 @@ impl SettingsView {
                 look,
                 "Worktree location",
                 Some(format!("{place}. Worktrees that exist stay where they are.").into()),
-                location,
+                managed_note(locked, location),
             ),
             setting_row(
                 look,

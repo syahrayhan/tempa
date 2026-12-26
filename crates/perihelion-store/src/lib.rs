@@ -51,6 +51,8 @@ const CHECKPOINT_TIMEOUT: Duration = Duration::from_millis(50);
 #[derive(Debug)]
 pub struct Store {
     conn: Mutex<Connection>,
+    /// Drafts are kept whatever the saved settings say: a managed policy decides.
+    pub drafts_by_policy: std::sync::atomic::AtomicBool,
 }
 
 /// Whether something is at `path`. A link to a disk that is away counts, and so does what may
@@ -113,6 +115,7 @@ impl Store {
         migrate(&mut conn)?;
         Ok(Store {
             conn: Mutex::new(conn),
+            drafts_by_policy: false.into(),
         })
     }
 

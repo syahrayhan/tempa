@@ -378,9 +378,19 @@ impl Engine {
         Ok(())
     }
 
-    /// The `(name, value)` pairs behind `vars`, secrets filled in. Only for
-    /// handing to an agent: never save or log the result.
+    /// The `(name, value)` pairs behind `vars`, secrets filled in and
+    /// references read. Only for handing to an agent: never save or log the
+    /// result.
     pub(crate) fn load_vars(&self, scope: &str, vars: &[EnvVar]) -> Result<Vec<(String, String)>> {
+        self.saved_vars(scope, vars)?
+            .into_iter()
+            .map(|(name, value)| Ok((name, self.resolve_secret(value)?)))
+            .collect()
+    }
+
+    /// [`Engine::load_vars`] with references left as saved, for copying and
+    /// comparing rows.
+    pub(crate) fn saved_vars(&self, scope: &str, vars: &[EnvVar]) -> Result<Vec<(String, String)>> {
         vars.iter()
             .map(|var| {
                 if !var.sensitive {
@@ -400,6 +410,65 @@ impl Engine {
                 Ok((var.name.clone(), value))
             })
             .collect()
+    }
+}
+
+/// A secret Perihelion keeps, by name only: no value is read.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SavedSecret {
+    /// What uses it, such as "MCP server Linear".
+    pub owner: String,
+    pub name: String,
+}
+
+impl Engine {
+    /// Every secret value the settings name, for Settings, Secrets.
+    pub fn saved_secrets(&self) -> Result<Vec<SavedSecret>> {
+        let settings = self.settings()?;
+        let mut out = Vec::new();
+        let mut add = |owner: &str, vars: &[EnvVar]| {
+            out.extend(vars.iter().filter(|v| v.sensitive).map(|v| SavedSecret {
+                owner: owner.to_owned(),
+                name: v.name.clone(),
+            }));
+        };
+        for (provider, vars) in &settings.provider_env {
+            add(&format!("Provider {provider}"), vars);
+        }
+        for server in &settings.mcp_servers {
+            let owner = format!("MCP server {}", server.name);
+            add(&owner, &server.env);
+            add(&owner, &server.headers);
+            if let Some(oauth) = &server.oauth {
+                add(&owner, &oauth.client_secret);
+            }
+        }
+        add("GitHub", &settings.github_tokens);
+        add("OpenTelemetry export", &settings.otlp.headers);
+        for source in &settings.usage.limit_sources {
+            add(
+                &format!("Usage provider {}", source.name()),
+                source.token.as_slice(),
+            );
+        }
+        for generator in &settings.text_generators {
+            add(
+                &format!("Text generator {}", generator.label),
+                &generator.key,
+            );
+        }
+        for service in &settings.voice.services {
+            add(
+                &format!("Voice service {}", service.kind.label()),
+                &service.key,
+            );
+        }
+        // An account is never saved without its key.
+        out.extend(self.tracker_accounts()?.into_iter().map(|a| SavedSecret {
+            owner: format!("{} issue tracker", a.kind.name()),
+            name: a.name,
+        }));
+        Ok(out)
     }
 }
 
@@ -502,5 +571,25 @@ pub(crate) mod tests {
             .unwrap();
         assert_eq!(values(&engine), [("A".to_owned(), "a2".to_owned())]);
         assert_eq!(engine.fake_secret_count(), 1);
+    }
+
+    #[test]
+    fn secrets_settings_lists_names_and_never_values() {
+        let data = tempfile::tempdir().unwrap();
+        let engine = Engine::in_memory(data.path()).unwrap();
+        let mut plain = var("MODE", "fast");
+        plain.sensitive = false;
+        engine
+            .set_provider_env("codex", vec![var("API_KEY", "sk-hidden"), plain])
+            .unwrap();
+        let listed = engine.saved_secrets().unwrap();
+        assert_eq!(
+            listed,
+            vec![SavedSecret {
+                owner: "Provider codex".into(),
+                name: "API_KEY".into()
+            }]
+        );
+        assert!(!format!("{listed:?}").contains("sk-hidden"));
     }
 }

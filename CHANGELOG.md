@@ -8,6 +8,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- Settings → Labs collects the features still being tried out.
+- Broadcast mode (Labs, macOS) covers e-mail addresses, IP addresses and API keys on screen.
+- An idle Claude thread over 200,000 tokens can be compacted before your next message or before its cache expires.
+- "Delete old tool calls" (Labs, off) clears old tool input and output once the database is over 1 GiB.
+- Folder rows of the sidebar can take a second line (Labs).
+- Shortcuts live in `keybindings.json`, with `when` conditions and several keys per command.
+- New threads can use a fallback model when the default provider is out of usage.
+- Settings → Providers has a health check interval.
+- An agent can ask you questions while it works: answer them on a card in place of the composer, with choices, your own words or files.
+- A link an agent asks you to open shows its host and opens only when you press it.
+- Agents can ask for a secret in a private card; the value never enters the chat.
+- Pasted API keys can be saved to a private file instead of being sent.
+- 1Password `op://` references work in key and token fields.
+- Settings → Secrets lists the saved secrets by name and the 1Password account.
+- Administrators can lock settings and limit agents with a policy file.
+- Local diagnostics can be exported to your own OpenTelemetry receiver.
+- Agents can use simulators and emulators when Settings → Devices allows it; an opened device floats over its chat.
 - Pictures in a chat open over a dark backdrop, with zoom, pan and arrow keys between them.
 - Draw on a picture in your draft: freehand, arrows, text labels and an eraser.
 - Add a sent or received picture back to the chat.
@@ -257,6 +274,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `/side`, "Ask in side chat" for text selected in a reply, "Add to chat" on a side chat answer, and "Fork from this response".
 
 ### Changed
+- Grouping threads by project, pop-out windows and fast worktree checkout moved to Settings → Labs.
+- Provider handoffs now allow for attachments and unreported context.
 - Notifications are off in new installs. What you chose before stays.
 - Usage limits read "X% left" by default.
 - A file marked as viewed reads "Changed" once its diff moves.

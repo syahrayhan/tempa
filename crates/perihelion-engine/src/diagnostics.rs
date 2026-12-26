@@ -1,6 +1,9 @@
 //! An opt-in local diagnostic sink. There is no general-purpose logging API here:
 //! the only accepted input is a fixed operation/outcome and a bucketed duration.
+mod export;
 mod storage;
+
+pub use export::OtlpExport;
 
 use crate::Engine;
 use perihelion_store::Store;
@@ -22,7 +25,7 @@ pub const RETENTION_DAYS: u32 = 7;
 pub const MAX_LOCAL_KIB: u64 = RETENTION_DAYS as u64 * storage::MAX_SLOT_BYTES / 1024;
 const SCHEMA: u8 = 1;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, PartialOrd, Ord)]
 #[serde(rename_all = "kebab-case")]
 pub(crate) enum Operation {
     AgentConnect,
@@ -48,7 +51,7 @@ impl Operation {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, PartialOrd, Ord)]
 #[serde(rename_all = "kebab-case")]
 pub(crate) enum Outcome {
     Success,
@@ -56,7 +59,7 @@ pub(crate) enum Outcome {
     Cancelled,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, PartialOrd, Ord)]
 #[serde(rename_all = "kebab-case")]
 enum DurationBucket {
     Under100Ms,
@@ -240,6 +243,7 @@ struct State {
 pub(crate) struct Diagnostics {
     state: Arc<State>,
     tx: mpsc::SyncSender<Command>,
+    unsent: std::sync::Mutex<export::Unsent>,
 }
 impl Diagnostics {
     fn start(dir: PathBuf, store: Arc<Store>) -> io::Result<Self> {
@@ -251,7 +255,11 @@ impl Diagnostics {
                 let state = state.clone();
                 move || run_worker(dir, store, state, rx)
             })?;
-        Ok(Self { state, tx })
+        Ok(Self {
+            state,
+            tx,
+            unsent: Default::default(),
+        })
     }
     fn stopwatch(&self) -> Option<Stopwatch> {
         let revision = self.state.revision.load(Ordering::Acquire);
@@ -276,6 +284,7 @@ impl Diagnostics {
             outcome,
             duration_bucket: DurationBucket::bucket(watch.started.elapsed()),
         };
+        self.keep_for_export(event);
         if self
             .tx
             .try_send(Command::Record(watch.revision, event))
@@ -378,6 +387,11 @@ impl Engine {
         control: DiagnosticControl,
     ) -> async_channel::Receiver<DiagnosticReply> {
         self.start_local_diagnostics();
+        if matches!(control, DiagnosticControl::Clear)
+            && let Some(diagnostics) = self.inner.diagnostics.get().and_then(Option::as_ref)
+        {
+            diagnostics.drop_unsent();
+        }
         let (reply, response) = async_channel::bounded(1);
         let error = match self.inner.diagnostics.get().and_then(Option::as_ref) {
             Some(diagnostics) => match diagnostics
