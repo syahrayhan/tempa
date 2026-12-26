@@ -6,7 +6,7 @@ use crate::workspace::open_in;
 use gpui_kit::base::Disableable as _;
 use gpui_kit::component::kbd::Kbd;
 use gpui_kit::{FocusHandle, Focusable as _, Keystroke, Role};
-use perihelion_engine::{KeyRule, SendShortcut, When, keybindings_text};
+use perihelion_engine::{KeyRule, When, keybindings_text};
 
 pub(super) struct KeyboardEditor {
     search: Entity<InputState>,
@@ -331,6 +331,7 @@ impl SettingsView {
         let mut found: Vec<(&str, Vec<AnyElement>)> =
             GROUPS.iter().map(|(title, _)| (*title, vec![])).collect();
         let mut recorder_shown = false;
+        let send = self.settings.send_shortcut;
         for item in SHORTCUTS.iter().copied() {
             let own = keybindings::rules_of(item, rules);
             // A row per rule, as T3; a command without one shows its default.
@@ -344,6 +345,7 @@ impl SettingsView {
                     Some(rule) => (!keybindings::is_off(rule)).then_some(rule.chord.as_str()),
                     None => keys[item.id].as_deref(),
                 };
+                let current = current.map(|chord| keybindings::as_sent(item, chord, send));
                 if !item.matches(&query, current) {
                     continue;
                 }
@@ -362,18 +364,6 @@ impl SettingsView {
                     self.shortcut_row(item, rule, n, current, &look, cx)
                 };
                 found[group_of(item.id)].1.push(row);
-            }
-        }
-        for (id, label, chord) in composer_keys(self.settings.send_shortcut) {
-            let listed = query.split_whitespace().all(|term| {
-                [id, label, chord.as_str()]
-                    .iter()
-                    .any(|text| text.to_ascii_lowercase().contains(term))
-            });
-            if listed {
-                found[group_of(id)]
-                    .1
-                    .push(composer_key_row(id, label, chord, &look));
             }
         }
         found.retain(|(_, rows)| !rows.is_empty());
@@ -469,6 +459,8 @@ impl SettingsView {
                         .map_or_else(|| "Anywhere".to_owned(), When::to_string),
                 )
             }
+            // The send keys differ only by their conditions.
+            _ if item.sends() => item.default_when().map(|when| when.to_string()),
             _ => item.place.when().map(str::to_owned),
         };
         let assigned = current.is_some();
@@ -746,77 +738,6 @@ impl SettingsView {
             )
             .into_any_element()
     }
-}
-
-/// The composer's own send keys. They follow Settings → Send shortcut and
-/// cannot be recorded here.
-fn composer_keys(send: SendShortcut) -> [(&'static str, &'static str, String); 3] {
-    let main = keybindings::primary_label();
-    let modifier_sends = send == SendShortcut::CmdEnter;
-    let chord = if modifier_sends {
-        format!("{main}+Shift+Enter")
-    } else {
-        format!("{main}+Enter")
-    };
-    [
-        (
-            "composer.sendAlternate",
-            "Composer: Opposite Queue or Steer Action",
-            chord.clone(),
-        ),
-        (
-            "composer.sendBackground",
-            "Composer: Start in Background",
-            chord.clone(),
-        ),
-        (
-            "composer.sendAndNextThread",
-            "Composer: Send and Go to Next Thread",
-            chord,
-        ),
-    ]
-}
-
-fn composer_key_row(
-    id: &'static str,
-    label: &'static str,
-    chord: String,
-    look: &Look,
-) -> AnyElement {
-    h_flex()
-        .px_4()
-        .py_3()
-        .gap_2()
-        .items_center()
-        .child(
-            v_flex()
-                .flex_1()
-                .min_w_0()
-                .gap_1()
-                .child(div().text_sm().font_medium().child(label))
-                .child(
-                    div()
-                        .font_family(look.mono.clone())
-                        .text_xs()
-                        .text_color(look.muted)
-                        .child(id),
-                )
-                .child(
-                    div()
-                        .text_xs()
-                        .text_color(look.muted)
-                        .child("Follows the send shortcut"),
-                ),
-        )
-        .child(
-            div()
-                .text_xs()
-                .font_family(look.mono.clone())
-                .text_color(look.fg)
-                .px_2()
-                .child(chord),
-        )
-        .into_any_element()
 }
 
 #[derive(Clone, Copy)]

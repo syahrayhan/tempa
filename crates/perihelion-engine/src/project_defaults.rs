@@ -37,6 +37,10 @@ pub struct ProjectDefaults {
     pub merge_method: Option<String>,
     /// Providers no new turn of this project starts on.
     pub disabled_providers: Vec<String>,
+    /// MCP servers switched on or off here, by name, where that differs from Settings.
+    pub mcp_enabled: std::collections::BTreeMap<String, bool>,
+    /// Skills switched off here (`true`) or brought back (`false`), by name.
+    pub disabled_skills: std::collections::BTreeMap<String, bool>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

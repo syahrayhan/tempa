@@ -36,6 +36,20 @@ pub struct SentAttachmentLocator {
 pub struct SentAttachment {
     pub name: String,
     pub locator: Option<SentAttachmentLocator>,
+    /// The window a SnapShot pictured.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub captured: Option<CapturedFrom>,
+}
+
+/// Shown on a sent picture: the app and its window's title.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CapturedFrom {
+    pub app_name: String,
+    pub window_title: String,
+    /// The whole source of the picture as JSON: its icon, and the text of the
+    /// window for the card's popover and for copying.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<String>,
 }
 
 #[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -47,6 +61,18 @@ pub struct SentAttachments {
 }
 
 impl SentAttachments {
+    /// Drops the text and icons of captured windows from an item's detail.
+    pub fn forget_sources(detail: &mut serde_json::Value) {
+        let entries = detail
+            .get_mut(SENT_ATTACHMENTS_DETAIL_KEY)
+            .and_then(|sent| sent.get_mut("entries"))
+            .and_then(|entries| entries.as_array_mut());
+        for entry in entries.into_iter().flatten() {
+            let captured = entry.get_mut("captured").and_then(|c| c.as_object_mut());
+            captured.map(|captured| captured.remove("source"));
+        }
+    }
+
     /// Copied/forked history is visible text only. Neither a copied item nor
     /// an assistant/tool message has authority to open the original files.
     pub fn from_item(item: &Item, thread: &ThreadId) -> Option<Self> {

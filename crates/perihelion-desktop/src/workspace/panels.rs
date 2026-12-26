@@ -617,23 +617,6 @@ impl Workspace {
         }
     }
 
-    /// `themeEditor.toggle`: the theme editor, or back from it.
-    pub(super) fn toggle_theme_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let editing = self.panel == Panel::Settings
-            && (self.settings_view.as_ref())
-                .is_some_and(|(view, _)| view.read(cx).shows_theme_editor());
-        if editing {
-            return self.close_settings(window, cx);
-        }
-        if self.panel != Panel::Settings {
-            self.show_settings(false, window, cx);
-        }
-        if let Some((view, _)) = &self.settings_view {
-            view.clone()
-                .update(cx, |view, cx| view.edit_current_theme(window, cx));
-        }
-    }
-
     /// Goes back to what Settings was opened over.
     pub(super) fn close_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         // What stays unsaved is kept with the view, so nothing is asked here.
@@ -661,7 +644,12 @@ impl Workspace {
         }
     }
 
-    fn show_settings(&mut self, providers: bool, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn show_settings(
+        &mut self,
+        providers: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let current_project = self.open.as_ref().map(|open| open.project.id.clone());
         self.behind_settings = self.page();
         self.panel = Panel::Settings;
@@ -753,6 +741,10 @@ impl Workspace {
         }
         let recover_changed =
             self.settings.recover_composer_drafts != settings.recover_composer_drafts;
+        if self.settings.send_shortcut != settings.send_shortcut {
+            let rules = crate::keybindings_file::rules(cx).to_vec();
+            crate::keybindings::install_for(&rules, settings.send_shortcut, cx);
+        }
         let plan_changed = self.settings.interaction_mode != settings.interaction_mode;
         let enter_sends = settings.send_shortcut == SendShortcut::Enter;
         self.composer
@@ -763,6 +755,7 @@ impl Workspace {
         let usage = std::mem::take(&mut self.settings.usage);
         self.settings = settings;
         self.settings.usage = usage;
+        crate::snapshot::sync(&self.settings.snap_shot, cx);
         if let Some((review, _)) = &self.review {
             let shown = self.settings.show_git_actions;
             review.update(cx, |review, cx| review.set_git_actions(shown, cx));
@@ -1018,7 +1011,7 @@ impl Workspace {
             return;
         }
         let previous_focus = window.focused(cx).map(|handle| handle.downgrade());
-        let context = self.palette_context();
+        let context = self.palette_context(cx);
         let view =
             cx.new(|cx| CommandPaletteView::with_context(self.engine.clone(), context, window, cx));
         let subscription = cx.subscribe_in(&view, window, Self::palette_event);
@@ -1046,7 +1039,7 @@ impl Workspace {
         }
     }
 
-    fn palette_context(&self) -> PaletteContext {
+    fn palette_context(&self, cx: &App) -> PaletteContext {
         let thread = self.open.as_ref().map(|open| &open.thread);
         PaletteContext {
             project: self.open.as_ref().map(|open| open.project.id.clone()),
@@ -1080,6 +1073,8 @@ impl Workspace {
             browser: self.browser.is_some(),
             popout: self.settings.thread_popout_windows,
             settings: self.panel == Panel::Settings,
+            written: self.open.is_some() && !self.composer.read(cx).value().trim().is_empty(),
+            grouped: self.settings.project_folders,
             folder: self
                 .open
                 .as_ref()
@@ -1096,7 +1091,7 @@ impl Workspace {
     ) {
         if let PaletteEvent::PinProject(project, pinned) = event {
             self.set_project_pinned(project, *pinned, cx);
-            let context = self.palette_context();
+            let context = self.palette_context(cx);
             view.update(cx, |palette, cx| palette.pinned(context, cx));
             return;
         }
@@ -1110,6 +1105,8 @@ impl Workspace {
                 | PaletteEvent::SetTheme(_)
                 | PaletteEvent::ToggleSidebar
                 | PaletteEvent::CopyChatLink
+                | PaletteEvent::CopyPromptLink(_)
+                | PaletteEvent::ToggleThreadGrouping
                 | PaletteEvent::FocusArea(_)
         ) {
             self.close_palette(window, cx);
@@ -1175,6 +1172,11 @@ impl Workspace {
                 self.copy_reference(false, cx);
             }
             PaletteEvent::PopOut => self.pop_out_open(cx),
+            PaletteEvent::CopyPromptLink(with_context) => self.copy_prompt_link(*with_context, cx),
+            PaletteEvent::ToggleThreadGrouping => self.toggle_thread_grouping(cx),
+            PaletteEvent::ToggleThemeEditor => {
+                self.toggle_theme_editor(&ToggleThemeEditor, window, cx)
+            }
             PaletteEvent::ShowSubagents => self.open_surface(Surface::Subagents, window, cx),
             PaletteEvent::OpenFile { thread, .. } if *thread != open => {}
             PaletteEvent::OpenFile { path, line, .. } => {

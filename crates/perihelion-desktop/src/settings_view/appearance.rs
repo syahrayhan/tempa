@@ -365,24 +365,6 @@ fn hex_of(color: Hsla) -> Option<String> {
     ))
 }
 
-impl SettingsView {
-    /// Whether `themeEditor.toggle` has an editor to close.
-    pub(crate) fn shows_theme_editor(&self) -> bool {
-        self.tab == super::SettingsTab::Appearance && self.appearance.editor.is_some()
-    }
-
-    /// Appearance with the editor on the theme on screen, or on the one
-    /// already being edited.
-    pub(crate) fn edit_current_theme(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.select_tab(super::SettingsTab::Appearance, window, cx);
-        if self.appearance.editor.is_none() {
-            let dark = cx.theme().is_dark();
-            let id = theme::theme_for(&self.settings, &self.appearance.themes, dark).to_owned();
-            self.edit_theme(&id, false, window, cx);
-        }
-    }
-}
-
 #[cfg(test)]
 impl SettingsView {
     /// Saves as any change on the page does.
@@ -717,6 +699,25 @@ impl SettingsView {
             self.open_editor(draft, window, cx);
             self.appearance.import = import;
             self.appearance.search = search;
+        }
+    }
+
+    pub(crate) fn theme_editor_open(&self) -> bool {
+        self.appearance.editor.is_some()
+    }
+
+    /// Opens Appearance with the editor: on the unsaved theme if one is kept,
+    /// else on the look in use.
+    pub(crate) fn open_theme_editor(
+        &mut self,
+        dark: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.select_tab(super::SettingsTab::Appearance, window, cx);
+        if self.appearance.editor.is_none() {
+            let id = theme::theme_for(&self.settings, &self.appearance.themes, dark).to_owned();
+            self.edit_theme(&id, false, window, cx);
         }
     }
 

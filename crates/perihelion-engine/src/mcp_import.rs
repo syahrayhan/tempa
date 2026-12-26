@@ -153,7 +153,13 @@ fn codex_entry(name: &str, value: &Value) -> Option<McpServerConfig> {
     // Names Codex passes through from its own environment.
     let passed = |name: &str| format!("${{{name}:-}}");
     if server.url.is_empty() {
-        for name in strings(value.get("env_vars")) {
+        // A name, or `{ name, source }`.
+        let names = value.get("env_vars").and_then(Value::as_array);
+        for name in names.into_iter().flatten().filter_map(|item| {
+            item.as_str()
+                .map(str::to_owned)
+                .or_else(|| text(item, "name"))
+        }) {
             if !server.env.iter().any(|v| v.name == name) {
                 server.env.push(variable(&name, &passed(&name)));
             }
@@ -398,8 +404,16 @@ fn found_in(files: &[(&'static str, PathBuf, Format)], home: &Path) -> Vec<Found
         let source = format!("{agent} · {}", tilde(path));
         for mut server in servers_in(*format, &contents) {
             server.project = server.project.map(|p| tilde(Path::new(&p)));
-            match found.iter_mut().find(|f| f.server == server.server) {
+            // Switched off in one file and on in another is still one server.
+            let same = |known: &FoundMcpServer| {
+                McpServerConfig {
+                    enabled: server.server.enabled,
+                    ..known.server.clone()
+                } == server.server
+            };
+            match found.iter_mut().find(|f| same(f)) {
                 Some(known) => {
+                    known.server.enabled |= server.server.enabled;
                     if !known.sources.contains(&source) {
                         known.sources.push(source.clone());
                     }
@@ -476,12 +490,13 @@ mod tests {
         write(
             home,
             ".codex/config.toml",
-            "[mcp_servers.web]\nurl = \"https://w/mcp\"\nbearer_token_env_var = \"WEB_TOKEN\"\n",
+            "[mcp_servers.web]\nurl = \"https://w/mcp\"\nbearer_token_env_var = \"WEB_TOKEN\"\n\
+             [mcp_servers.pass]\ncommand = \"p\"\nenv_vars = [\"A\", {name = \"B\"}]\n",
         );
         write(
             home,
             ".cursor/mcp.json",
-            r#"{"mcpServers":{"local":{"command":"run","args":["-y"],
+            r#"{"mcpServers":{"local":{"command":"run","args":["-y"],"disabled":true,
                 "env":{"KEY":"other","REF":"${REF}"}}}}"#,
         );
         write(
@@ -492,12 +507,20 @@ mod tests {
         );
         let found = found_in(&config_files(home, &|_| None), home);
         let by_name = |name: &str| found.iter().find(|f| f.server.name == name).unwrap();
-        assert_eq!(found.len(), 4);
+        assert_eq!(found.len(), 5);
+        let passed: Vec<_> = by_name("pass")
+            .server
+            .env
+            .iter()
+            .map(|v| &v.value)
+            .collect();
+        assert_eq!(passed, ["${A:-}", "${B:-}"]);
         assert!(!format!("{found:?}").contains("sk-written"));
 
         assert!(by_name("gh").needs_values());
         // The same server in two files is listed once.
         assert_eq!(by_name("local").sources.len(), 2);
+        assert!(by_name("local").server.enabled);
         assert_eq!(by_name("local").server.env[1].value, "${REF}");
         let web = by_name("web");
         assert_eq!(web.server.headers[0].value, "Bearer ${WEB_TOKEN}");

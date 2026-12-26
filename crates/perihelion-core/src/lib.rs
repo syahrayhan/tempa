@@ -8,7 +8,9 @@ use serde::{Deserialize, Serialize};
 use std::fmt;
 
 pub mod assistant_image;
+mod find;
 mod reply;
+pub use find::find_ranges;
 mod sent_attachment;
 pub use reply::{
     CHAT_REFERENCE_DIVIDER, CITATIONS_CLOSE, CITATIONS_COMMENTED, CITATIONS_OPEN, CITATIONS_PLAIN,
@@ -17,8 +19,8 @@ pub use reply::{
     without_cut_citations,
 };
 pub use sent_attachment::{
-    AttachmentRoot, AttachmentVersion, SENT_ATTACHMENTS_DETAIL_KEY, SENT_ATTACHMENTS_LIMIT,
-    SentAttachment, SentAttachmentLocator, SentAttachments,
+    AttachmentRoot, AttachmentVersion, CapturedFrom, SENT_ATTACHMENTS_DETAIL_KEY,
+    SENT_ATTACHMENTS_LIMIT, SentAttachment, SentAttachmentLocator, SentAttachments,
 };
 
 macro_rules! id_type {

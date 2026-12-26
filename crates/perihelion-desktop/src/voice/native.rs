@@ -31,6 +31,7 @@ unsafe extern "C" {
         language: *const c_char,
     ) -> *mut c_void;
     fn perihelion_speak_word(speaker: *mut c_void, start: *mut usize, length: *mut usize) -> c_int;
+    fn perihelion_speak_pause(speaker: *mut c_void, paused: c_int);
     fn perihelion_speak_stop(speaker: *mut c_void);
 }
 
@@ -183,6 +184,11 @@ impl Sound for Speaker {
         // SAFETY: the live handle and two slots.
         let speaking = unsafe { perihelion_speak_word(self.0.as_ptr(), &mut start, &mut length) };
         (speaking != 0).then_some((start, length))
+    }
+
+    fn set_paused(&self, paused: bool) {
+        // SAFETY: the live handle.
+        unsafe { perihelion_speak_pause(self.0.as_ptr(), c_int::from(paused)) }
     }
 }
 

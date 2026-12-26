@@ -13,6 +13,13 @@ use std::{fs::File, path::Path};
 pub(super) struct Password(Option<std::sync::Arc<std::ffi::CString>>);
 
 impl Password {
+    #[cfg(target_os = "macos")]
+    fn as_ptr(&self) -> *const std::ffi::c_char {
+        self.0
+            .as_ref()
+            .map_or(std::ptr::null(), |typed| typed.as_ptr())
+    }
+
     pub(super) fn new(typed: &str) -> Self {
         Self(std::ffi::CString::new(typed).ok().map(std::sync::Arc::new))
     }
@@ -39,9 +46,19 @@ mod mac {
             len: usize,
             page: usize,
             password: *const c_char,
+            marks: *const usize,
+            mark_count: usize,
             count: *mut usize,
             out: *mut *mut c_void,
             out_len: *mut usize,
+        ) -> i32;
+        fn perihelion_pdf_text(
+            bytes: *const u8,
+            length: usize,
+            password: *const c_char,
+            limit: usize,
+            output: *mut *mut c_void,
+            out_length: *mut usize,
         ) -> i32;
         fn perihelion_preview_free(ptr: *mut c_void);
         fn perihelion_media_probe(path: *const c_char, video: i32, seconds: *mut f64) -> i32;
@@ -110,13 +127,55 @@ mod mac {
         if bytes.len() as u64 > CAP {
             return Err("PDF exceeds the 64 MiB in-app preview limit".into());
         }
-        page(Arc::new(bytes), 1, &Password::default())
+        page(Arc::new(bytes), 1, &Password::default(), &[])
     }
 
-    pub(super) fn page(
+    /// The text of each page, or why it can't be searched.
+    pub(in crate::preview_view) fn text(
+        bytes: &[u8],
+        password: &Password,
+    ) -> Result<Vec<String>, String> {
+        /// As much as T3 Code searches.
+        const CAP: usize = 4 * 1024 * 1024;
+        let (mut output, mut length) = (std::ptr::null_mut(), 0usize);
+        // SAFETY: the input is valid for the synchronous call. The bridge either
+        // returns an owned malloc buffer on success or no buffer on failure.
+        let rc = unsafe {
+            perihelion_pdf_text(
+                bytes.as_ptr(),
+                bytes.len(),
+                password.as_ptr(),
+                CAP,
+                &mut output,
+                &mut length,
+            )
+        };
+        if rc == 3 {
+            return Err(
+                "This PDF has too much text to search. Save it to search in another app.".into(),
+            );
+        }
+        if rc != 0 || output.is_null() {
+            return Err("Could not search this PDF.".into());
+        }
+        let all = unsafe { std::slice::from_raw_parts(output.cast::<u8>(), length) };
+        let mut pages: Vec<String> = all
+            .split(|&byte| byte == 0)
+            .map(|page| String::from_utf8_lossy(page).into_owned())
+            .collect();
+        // Every page ends with a zero byte.
+        pages.pop();
+        unsafe { perihelion_preview_free(output) };
+        Ok(pages)
+    }
+
+    /// Page `index`, with `marks` painted: pairs of a start and a length in
+    /// UTF-16 units of the page's text.
+    pub(in crate::preview_view) fn page(
         bytes: Arc<Vec<u8>>,
         index: usize,
         password: &Password,
+        marks: &[usize],
     ) -> Result<Content, String> {
         let (mut count, mut output, mut length) = (0usize, std::ptr::null_mut(), 0usize);
         // SAFETY: input is valid for the synchronous call. The bridge either
@@ -126,10 +185,9 @@ mod mac {
                 bytes.as_ptr(),
                 bytes.len(),
                 index,
-                password
-                    .0
-                    .as_ref()
-                    .map_or(std::ptr::null(), |typed| typed.as_ptr()),
+                password.as_ptr(),
+                marks.as_ptr(),
+                marks.len() / 2,
                 &mut count,
                 &mut output,
                 &mut length,
@@ -208,6 +266,19 @@ pub(super) fn load(path: &Path, kind: PreviewKind) -> Result<Content, String> {
     }
 }
 
+/// The text of each page of a PDF.
+pub(super) fn text(bytes: &[u8], password: &Password) -> Result<Vec<String>, String> {
+    #[cfg(target_os = "macos")]
+    {
+        mac::text(bytes, password)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = (bytes, password);
+        Err("Could not search this PDF.".into())
+    }
+}
+
 pub(super) fn pdf_from(file: File) -> Result<Content, String> {
     #[cfg(target_os = "macos")]
     {
@@ -232,7 +303,7 @@ impl super::PreviewView {
             let revision = self.revision;
             self._load_task = cx.spawn(async move |this, cx| {
                 let result = cx
-                    .background_spawn(async move { mac::page(bytes, 1, &password) })
+                    .background_spawn(async move { mac::page(bytes, 1, &password, &[]) })
                     .await;
                 let _ = this.update(cx, |this, cx| {
                     if this.revision == revision {
@@ -249,32 +320,37 @@ impl super::PreviewView {
     }
 
     pub(super) fn pdf_step(&mut self, forward: bool, cx: &mut Context<Self>) {
+        let Content::Pdf { index, count, .. } = &self.content else {
+            return;
+        };
+        let next = if forward {
+            index.saturating_add(1)
+        } else {
+            index.saturating_sub(1)
+        };
+        if !(1..=*count).contains(&next) || self.pdf_loading {
+            return;
+        }
+        self.pdf_show(next, cx);
+    }
+
+    /// Draws page `next`, with the matches of an open Find marked.
+    pub(super) fn pdf_show(&mut self, next: usize, cx: &mut Context<Self>) {
         #[cfg(target_os = "macos")]
         {
             let Content::Pdf {
-                bytes,
-                index,
-                count,
-                password,
-                ..
+                bytes, password, ..
             } = &self.content
             else {
                 return;
             };
-            let next = if forward {
-                index.saturating_add(1)
-            } else {
-                index.saturating_sub(1)
-            };
-            if !(1..=*count).contains(&next) || self.pdf_loading {
-                return;
-            }
             let (bytes, password) = (bytes.clone(), password.clone());
+            let marks = self.pdf_marks(next);
             let revision = self.revision;
             self.pdf_loading = true;
             self._load_task = cx.spawn(async move |this, cx| {
                 let result = cx
-                    .background_spawn(async move { mac::page(bytes, next, &password) })
+                    .background_spawn(async move { mac::page(bytes, next, &password, &marks) })
                     .await;
                 let _ = this.update(cx, |this, cx| {
                     if this.revision == revision {
@@ -294,7 +370,7 @@ impl super::PreviewView {
         }
         #[cfg(not(target_os = "macos"))]
         {
-            let _ = (forward, cx);
+            let _ = (next, cx);
         }
     }
 
@@ -316,4 +392,8 @@ mod tests;
 #[cfg(all(test, target_os = "macos"))]
 pub(crate) fn sample_pdf() -> Vec<u8> {
     tests::sample_pdf()
+}
+#[cfg(all(test, target_os = "macos"))]
+pub(super) fn text_pdf(lines: &[&str]) -> Vec<u8> {
+    tests::text_pdf(lines)
 }

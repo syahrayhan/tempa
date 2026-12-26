@@ -106,7 +106,7 @@ pub(crate) enum Secrets {
 
 impl Secrets {
     #[cfg(target_os = "macos")]
-    fn set(&self, account: &str, value: &str) -> std::result::Result<(), String> {
+    pub(crate) fn set(&self, account: &str, value: &str) -> std::result::Result<(), String> {
         match self {
             Self::Keychain => {
                 set_generic_password(SERVICE, account, value.as_bytes()).map_err(|e| e.to_string())
@@ -116,7 +116,7 @@ impl Secrets {
     }
 
     #[cfg(target_os = "macos")]
-    fn get(&self, account: &str) -> std::result::Result<Option<String>, String> {
+    pub(crate) fn get(&self, account: &str) -> std::result::Result<Option<String>, String> {
         match self {
             Self::Keychain => {
                 let read = |service| match get_generic_password(service, account) {
@@ -136,7 +136,7 @@ impl Secrets {
     }
 
     #[cfg(target_os = "macos")]
-    fn delete(&self, account: &str) -> std::result::Result<(), String> {
+    pub(crate) fn delete(&self, account: &str) -> std::result::Result<(), String> {
         match self {
             Self::Keychain => {
                 for service in [OLD_SERVICE, SERVICE] {
@@ -154,7 +154,7 @@ impl Secrets {
     // Without a system secret store a sensitive value is refused rather than
     // written to a file.
     #[cfg(not(target_os = "macos"))]
-    fn set(&self, account: &str, value: &str) -> std::result::Result<(), String> {
+    pub(crate) fn set(&self, account: &str, value: &str) -> std::result::Result<(), String> {
         match self {
             Self::Keychain => Err("sensitive values need the macOS Keychain".to_owned()),
             Self::Memory(map) => fake_set(map, account, value),
@@ -162,7 +162,7 @@ impl Secrets {
     }
 
     #[cfg(not(target_os = "macos"))]
-    fn get(&self, account: &str) -> std::result::Result<Option<String>, String> {
+    pub(crate) fn get(&self, account: &str) -> std::result::Result<Option<String>, String> {
         match self {
             Self::Keychain => Ok(None),
             Self::Memory(map) => Ok(lock(map).get(account).cloned()),
@@ -170,7 +170,7 @@ impl Secrets {
     }
 
     #[cfg(not(target_os = "macos"))]
-    fn delete(&self, account: &str) -> std::result::Result<(), String> {
+    pub(crate) fn delete(&self, account: &str) -> std::result::Result<(), String> {
         match self {
             Self::Keychain => Ok(()),
             Self::Memory(map) => fake_delete(map, account),

@@ -219,7 +219,9 @@ impl Workspace {
                         .when(!prompt.is_empty(), |chips| chips.mb_1p5()),
                 )
             })
-            .when(!prompt.is_empty(), |this| this.child(prompt.to_owned()))
+            .when(!prompt.is_empty(), |this| {
+                this.child(self.found_text(item, prompt, 0, &mut 0, cx))
+            })
             .children(review_comments::sent_comments(&item.id, comments, cx))
             .children(self.render_sent_attachments(item, open, cx))
             .children(beside.map(|actions| {
@@ -377,11 +379,12 @@ impl Workspace {
                 let shown = crate::math::shown(&text, cx);
                 state.update(cx, |state, cx| state.set_text(&shown, cx));
                 open.transcript.note_markdown(row, &state, cx);
+                self.mark_found(item, &state, cx);
                 let view = inline_media::assistant_markdown(&state, cx)
                     .on_link_click(Workspace::link_click(cx));
                 let run = (!streaming)
                     .then(|| (text.clone(), Workspace::command_runner(&open.thread.id, cx)));
-                this.child(code_block::with_bar(view, run))
+                this.child(self.read_on_click(item, code_block::with_bar(view, run), cx))
                     .children(self.ask_in_side_chat_action(
                         item,
                         state.read(cx).selected_text(),

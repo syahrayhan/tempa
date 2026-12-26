@@ -305,6 +305,14 @@ int perihelion_speak_word(void *handle, size_t *start, size_t *length) {
     return !speaker.over;
 }
 
+void perihelion_speak_pause(void *handle, int paused) {
+    PHSpeaker *speaker = (__bridge PHSpeaker *)handle;
+    if (paused)
+        [speaker.synthesizer pauseSpeakingAtBoundary:AVSpeechBoundaryImmediate];
+    else
+        [speaker.synthesizer continueSpeaking];
+}
+
 void perihelion_speak_stop(void *handle) {
     PHSpeaker *speaker = (__bridge_transfer PHSpeaker *)handle;
     speaker.synthesizer.delegate = nil;

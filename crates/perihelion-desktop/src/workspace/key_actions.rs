@@ -40,7 +40,8 @@ gpui_kit::actions!(
         RunSetupScript,
         RunProjectScript,
         RunCheckScript,
-        ToggleThemeEditor
+        StartSpeaking,
+        StopSpeaking
     ]
 );
 
@@ -118,8 +119,9 @@ impl Workspace {
             StashPrompt => |this, window, cx| this.stash_key(window, cx),
             Dictate => |this, window, cx| this.toggle_dictation(true, window, cx),
             PasteInline => |this, window, cx| this.paste_inline(window, cx),
+            StartSpeaking => |this, window, cx| this.start_speaking(window, cx),
+            StopSpeaking => |this, _window, cx| this.stop_reading(cx),
             CheckForUpdates => |this, window, cx| this.check_for_updates(window, cx),
-            ToggleThemeEditor => |this, window, cx| this.toggle_theme_editor(window, cx),
             RunSetupScript => |this, window, cx| {
                 if let Some(scripts) = this.open.as_ref().and_then(|open| open.scripts.clone()) {
                     this.start_setup(&scripts, window, cx)
@@ -206,7 +208,7 @@ impl Workspace {
 
 #[cfg(test)]
 mod tests {
-    use super::super::shortcuts::tests::{memory_window, window_with_chats};
+    use super::super::shortcuts::tests::window_with_chats;
     use super::*;
     use gpui_kit::{TestAppContext, test::TestWindowExt as _};
 
@@ -295,22 +297,6 @@ mod tests {
         .map(|entered| {
             cx.run_until_parked();
             assert!(entered.get());
-        })
-        .unwrap();
-    }
-
-    #[gpui_kit::test]
-    fn the_theme_editor_command_opens_the_editor_and_leaves_it(cx: &mut TestAppContext) {
-        let (owner, window, _ids, _dirs) = memory_window(cx, &["One"]);
-        cx.update_window(window, |_, w, app| {
-            owner.update(app, |this, cx| {
-                this.toggle_theme_editor(w, cx);
-                assert!(this.panel == Panel::Settings);
-                let view = this.settings_view.as_ref().unwrap().0.clone();
-                assert!(view.read(cx).shows_theme_editor());
-                this.toggle_theme_editor(w, cx);
-                assert!(this.panel == Panel::Chat);
-            });
         })
         .unwrap();
     }

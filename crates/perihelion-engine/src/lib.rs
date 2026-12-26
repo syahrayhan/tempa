@@ -66,6 +66,7 @@ mod file_link;
 pub mod file_log;
 mod file_rewind;
 mod fork;
+mod fresh_session;
 mod github_accounts;
 mod history_import;
 mod history_swipe;
@@ -77,14 +78,18 @@ mod kept_files;
 mod keybindings;
 mod layout;
 pub use kept_files::remove_recording;
+mod find;
 mod licenses;
 mod limit_sources;
 mod limits;
 mod linked;
 pub mod markdown_depth;
+pub use find::visible_markdown;
 pub mod math;
 mod mcp_config;
+mod mcp_gateway;
 mod mcp_import;
+mod mcp_oauth;
 mod mcp_server;
 mod memory;
 mod mentionable;
@@ -134,6 +139,7 @@ mod ship;
 mod side_chat;
 mod sidebar;
 mod skills;
+pub mod snapshots;
 mod snooze;
 mod spec;
 mod spotlight;
@@ -172,11 +178,18 @@ pub use app_socket::{
 };
 pub use bridge::{Bridge, BridgeCall, BridgeCalls, BridgeReply, BridgeSession};
 pub use deep_link::{
-    DeepLink, LINK_PROMPT_MAX, LINK_SCHEME, LinkedPrompt, parse_deep_link, reads_as_it_is,
+    DeepLink, LINK_PROMPT_MAX, LINK_SCHEME, LinkWants, LinkedPrompt, new_chat_link,
+    parse_deep_link, reads_as_it_is, repo_link_name,
 };
 pub use github_accounts::{GithubHost, GithubProjectAccount, GithubStatus, LoginScope};
 pub use mcp_config::{McpLaunch, replaced_by};
+pub use mcp_gateway::apps::{
+    MCP_APP_HEIGHT, McpApp, McpAppCall, McpAppDone, McpAppRequest, McpAppStep, mcp_app_document,
+    mcp_app_of,
+};
+pub use mcp_gateway::run_relay_from_env;
 pub use mcp_import::FoundMcpServer;
+pub use mcp_oauth::McpSignIn;
 pub use outside_agents::{
     AGENT_MCP_ENV, ClientTier, OUTSIDE_TOKEN_ENV, OutsideClient, OutsideStep, serve_outside_mcp,
 };
@@ -216,7 +229,7 @@ pub use voice::{
     Access, Capture, CloudKind, CustomWord, Destination, DraftAround, MAX_RECORDING_SAMPLES,
     MAX_WORDS, Microphone, SAMPLE_RATE, ShortcutMode, SpeechService, VoiceHost, VoiceSettings,
     apply_words, base64_encode, merge_words, pick_microphone, remove_fillers, spaced, speakable,
-    speech_only, wav,
+    speech_only, spoken_offset, wav,
 };
 
 pub use accounts::{
@@ -270,6 +283,7 @@ pub use fallback_model::used_up_window;
 pub use file_copy::copy_file_over;
 pub use file_link::{FileLink, is_web_link, parse_file_link};
 pub use fork::MergeBack;
+pub use fresh_session::is_new_session;
 pub use history_import::{
     FoundProject, HistoryHomes, HistoryScan, HistorySource, ImportReport, LeftOut,
 };
@@ -354,7 +368,7 @@ pub use scratch::SCRATCH_PROJECT_NAME;
 pub use settings::{
     AppSettings, BrowserAppearance, BrowserLinkTarget, BrowserSearchEngine, CustomProviderConfig,
     CustomThemeColors, DiffColors, DiffLayout, DiffView, DiffViewScope, FileViewSettings,
-    InstanceSettings, InteractionMode, McpServerConfig, PowerProfile, ProjectOrder,
+    InstanceSettings, InteractionMode, McpOauthClient, McpServerConfig, PowerProfile, ProjectOrder,
     ProviderOverride, QuitShortcut, RuntimeMode, SendShortcut, SettleMark, StreamingMode,
     UpdateTrack, WORKFLOW_ARGS, WorkflowConfig, current_theme_id, is_settled, match_workflow,
     merge_settings, normalize_trigger, workflows_matching,
@@ -367,6 +381,7 @@ pub use side_chat::{
     side_chat_permission,
 };
 pub use sidebar::{Placement, SidebarList, order_key};
+pub use snapshots::{SnapShortcut, SnapShotSettings, SnapSound};
 pub use snooze::{
     MAX_SNOOZE_PRESET_MINUTES, MAX_SNOOZE_PRESETS, SnoozeDay, SnoozeMark, SnoozePreset,
     SnoozePresetSetting, clock_time, default_snooze_presets, next_snooze_preset,

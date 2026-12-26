@@ -60,14 +60,21 @@ impl Engine {
             asks_first: choice.provider == "opencode",
             ..ClientOptions::default()
         };
-        let env = self
-            .thread_of(thread_id)
-            .and_then(|thread| self.worktree_env(&thread));
+        let thread = self.thread_of(thread_id);
+        let project = thread.as_ref().ok().map(|thread| thread.project_id.clone());
+        let env = thread.and_then(|thread| self.worktree_env(&thread));
         match env {
-            Ok(env) => self.connect_with(&with_env(choice, env), workdir, options, true, None),
+            Ok(env) => self.connect_with(
+                &with_env(choice, env),
+                workdir,
+                options,
+                true,
+                project.as_ref(),
+                None,
+            ),
             Err(error) => {
                 log::warn!("starting the side chat without PERIHELION_* variables: {error}");
-                self.connect_with(choice, workdir, options, true, None)
+                self.connect_with(choice, workdir, options, true, project.as_ref(), None)
             }
         }
     }
@@ -94,8 +101,9 @@ impl Engine {
 
         // Every run so far, the running one included.
         let latest = self.next_ordinal(thread_id)?.saturating_sub(1);
-        if latest >= 1 {
-            let items = store.handoff_items(thread_id, 1, latest)?;
+        let first = self.context_start(thread_id)?;
+        if latest >= first {
+            let items = store.handoff_items(thread_id, first, latest)?;
             let window = thread
                 .active_session_id
                 .as_ref()
@@ -119,7 +127,7 @@ impl Engine {
                 items: &items,
                 already_covered: &none,
                 strategy: HandoffStrategy::FullThreadSummary,
-                covered_runs: (1, latest),
+                covered_runs: (first, latest),
                 budget_bytes,
             }) {
                 Ok(selection) if !selection.rendered.is_empty() => {

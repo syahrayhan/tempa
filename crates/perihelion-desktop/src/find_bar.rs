@@ -21,13 +21,14 @@ use crate::{motion::Button, theme};
 pub(crate) const HEIGHT: Pixels = px(36.);
 pub(crate) const GAP: Pixels = px(12.);
 
-/// `count` is empty while nothing is searched; `none` when nothing was found. The buttons
+/// `inset` is its distance from the corner. `count` is empty while nothing is searched; `none` when nothing was found. The buttons
 /// are previous, next and close.
 pub(crate) fn find_bar(
     label: &'static str,
     input: &Entity<InputState>,
     (count, none): (SharedString, bool),
     buttons: [Button; 3],
+    inset: Pixels,
     cx: &App,
 ) -> impl IntoElement {
     let muted = cx.theme().muted_foreground;
@@ -69,9 +70,9 @@ pub(crate) fn find_bar(
         .children(buttons.map(|button| button.rounded(theme::layout::radius_pill())));
     div()
         .absolute()
-        .top(GAP)
-        .left(GAP)
-        .right(GAP)
+        .top(inset)
+        .left(inset)
+        .right(inset)
         .flex()
         .justify_end()
         .child(bar)

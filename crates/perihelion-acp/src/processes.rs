@@ -314,8 +314,9 @@ fn send(process: &Process, name: &str) {
     }
 }
 
-/// When the running process `pid` started; `None` once it has ended.
-fn started_at(pid: u32) -> Option<String> {
+/// When the running process `pid` started, as `ps` prints it; `None` once it
+/// has ended. Blocking.
+pub fn started_at(pid: u32) -> Option<String> {
     let out = Command::new("ps")
         .args(["-o", "stat=,lstart=", "-p", &pid.to_string()])
         .env("LC_ALL", "C")

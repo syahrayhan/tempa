@@ -279,7 +279,7 @@ pub fn parse_browser_request(
     })
 }
 
-fn link_local(ip: IpAddr) -> bool {
+pub(crate) fn link_local(ip: IpAddr) -> bool {
     // The metadata services of the clouds live on these.
     const METADATA_V6: Ipv6Addr = Ipv6Addr::new(0xfd00, 0xec2, 0, 0, 0, 0, 0, 0x254);
     const METADATA_ALIBABA: Ipv4Addr = Ipv4Addr::new(100, 100, 100, 200);
@@ -305,7 +305,7 @@ fn link_local(ip: IpAddr) -> bool {
 
 /// Whether a page an agent drives may load `url`: the web, never a link-local
 /// metadata address.
-fn web_address(url: &url::Url) -> bool {
+pub(crate) fn web_address(url: &url::Url) -> bool {
     matches!(url.scheme(), "http" | "https")
         && match url.host() {
             Some(url::Host::Ipv4(ip)) => !link_local(ip.into()),
@@ -494,15 +494,45 @@ impl Engine {
     /// server, or where the bridge is not supported.
     pub fn start_bridge(&self) -> Option<crate::bridge::BridgeCalls> {
         self.builtin_mcp()?;
+        Some(self.ensure_bridge()?.calls())
+    }
+
+    /// The app's end of the bridge, opened on first use.
+    pub(crate) fn ensure_bridge(&self) -> Option<&crate::bridge::Bridge> {
         if self.inner.bridge.get().is_none() {
             match crate::bridge::Bridge::listen(&self.inner.data_dir) {
                 Ok(bridge) => {
+                    #[cfg(unix)]
+                    {
+                        // Weak, so the bridge does not keep its own engine alive.
+                        let inner = std::sync::Arc::downgrade(&self.inner);
+                        bridge.on_relay(move |relay| {
+                            if let Some(inner) = inner.upgrade() {
+                                let Ok(output) = relay.stream.try_clone() else {
+                                    return;
+                                };
+                                let Ok(input) = relay.stream.try_clone() else {
+                                    return;
+                                };
+                                crate::mcp_gateway::serve(
+                                    Engine { inner },
+                                    relay.chat,
+                                    relay.route,
+                                    relay.env,
+                                    relay.cwd,
+                                    input,
+                                    output,
+                                );
+                                let _ = relay.stream.shutdown(std::net::Shutdown::Both);
+                            }
+                        });
+                    }
                     let _ = self.inner.bridge.set(bridge);
                 }
-                Err(error) => log::warn!("browser tools are not available: {error}"),
+                Err(error) => log::warn!("agent tools are not available: {error}"),
             }
         }
-        Some(self.inner.bridge.get()?.calls())
+        self.inner.bridge.get()
     }
 
     /// Ends the browser requests `chat`'s agent has open, as Stop does.
@@ -539,6 +569,7 @@ impl Engine {
             Some(session) if session.chat == *chat => session.clone(),
             _ => std::sync::Arc::new(bridge.session(chat)),
         };
+        session.allow_browser();
         if !launch
             .servers
             .iter()

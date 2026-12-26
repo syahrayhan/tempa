@@ -384,3 +384,40 @@ fn other_marks_inside_a_fence_do_not_end_it() {
     assert!(!read.contains("rm -rf"), "{}", &read[..80]);
     assert!(read.starts_with("x before") && read.contains("After"));
 }
+
+#[test]
+fn the_screen_s_words_find_their_place_in_what_is_read() {
+    let text = "Ship the fix.\nThen rest, and ship the docs.";
+    let from = |passage, word| spoken_offset(text, passage, word).map(|at| &text[at..]);
+    assert_eq!(from("ship the docs.", None), Some("ship the docs."));
+    assert_eq!(
+        from("Then rest, and ship the docs.", Some("ship")),
+        Some("ship the docs.")
+    );
+    assert_eq!(
+        from("Ship the fix.", Some("fix")),
+        Some("fix.\nThen rest, and ship the docs.")
+    );
+    assert_eq!(from("nothing here", None), None);
+    assert_eq!(from("Ship the fix.", Some("absent")), Some(text));
+    // Code that is not read, though the prose has a word of it.
+    assert_eq!(from("ship --all --now", Some("ship")), None);
+    assert_eq!(from("ship --all --now", None), None);
+    // A selection that starts or ends inside a word.
+    let rest = Some("rest, and ship the docs.");
+    for cut in ["est, and ship", "rest, an", "est, a", "es"] {
+        assert_eq!(from(cut, None), rest, "{cut}");
+    }
+    // Whole words win from an earlier word that only has them in it.
+    let text = "The report says this port is 80. She said no. Then he said yes, it calls a helper.";
+    let from = |passage| spoken_offset(text, passage, None).map(|at| &text[at..]);
+    for whole in ["port", "is", "he said", "he said yes"] {
+        let at = text
+            .find(&format!(" {whole} "))
+            .or(text.find(&format!(" {whole},")));
+        assert_eq!(from(whole), at.map(|at| &text[at + 1..]), "{whole}");
+    }
+    // Code that is not read, though the prose has its letters.
+    assert_eq!(from("ls -a"), None);
+    assert_eq!(from("-epor"), None);
+}

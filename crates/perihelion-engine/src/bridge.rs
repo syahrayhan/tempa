@@ -5,6 +5,10 @@
 //! user can open. Every agent session gets a random token in the environment of
 //! its MCP server; the app checks token and chat on each request, and the token
 //! is worth nothing once the session's [`BridgeSession`] is dropped.
+//!
+//! The relays of the [gateway](crate::mcp_gateway) connect here too: a first
+//! line that names a server hands the whole connection over, for the servers
+//! its token was given.
 
 use std::collections::HashMap;
 use std::io::{BufRead as _, BufReader, Read as _, Write as _};
@@ -16,6 +20,8 @@ use std::time::{Duration, Instant};
 
 use perihelion_core::ThreadId;
 use serde_json::{Value, json};
+
+use crate::mcp_gateway::Route;
 
 /// Environment of the MCP server that names the socket.
 pub(crate) const SOCKET_ENV: &str = "PERIHELION_BRIDGE_SOCKET";
@@ -30,6 +36,8 @@ const MAX_ANSWER: u64 = 12 * 1024 * 1024;
 const MAX_OPEN_PER_CHAT: usize = 4;
 /// Connections handled at once.
 const MAX_CONNECTIONS: usize = 32;
+/// Gateway connections one session's token may hold at once.
+const MAX_RELAYS: usize = 32;
 /// The longest a request may wait for its answer.
 const MAX_WAIT: Duration = Duration::from_secs(75);
 /// The longest a client may take to send its request.
@@ -67,10 +75,37 @@ impl BridgeCall {
     }
 }
 
+/// What one session's token opens.
+struct Grant {
+    chat: ThreadId,
+    /// The browser tools; a token given for the gateway alone has none.
+    browser: bool,
+    /// The command servers the gateway runs for this session, by name.
+    routes: HashMap<String, Route>,
+    /// The open gateway connections, closed with the session.
+    #[cfg(unix)]
+    relays: Vec<std::sync::Weak<std::os::unix::net::UnixStream>>,
+}
+
+/// A relay that asks for one server, checked against its token.
+#[cfg(unix)]
+pub(crate) struct Relay {
+    pub chat: ThreadId,
+    pub route: Route,
+    pub env: std::collections::BTreeMap<String, String>,
+    pub cwd: PathBuf,
+    pub stream: Arc<std::os::unix::net::UnixStream>,
+}
+
+#[cfg(unix)]
+type Gateway = Arc<dyn Fn(Relay) + Send + Sync>;
+
 #[derive(Default)]
 struct Registry {
-    /// Token to the chat of its session.
-    tokens: HashMap<String, ThreadId>,
+    /// Token to what its session may use.
+    tokens: HashMap<String, Grant>,
+    #[cfg(unix)]
+    gateway: Option<Gateway>,
     /// Open requests per chat: the token that sent each, and its stop flag.
     open: HashMap<ThreadId, Vec<(String, Arc<AtomicBool>)>>,
     /// Where requests go, the newest last. One per window of the app.
@@ -155,6 +190,14 @@ pub struct BridgeSession {
 impl Drop for BridgeSession {
     fn drop(&mut self) {
         let mut registry = lock(&self.registry);
+        #[cfg(unix)]
+        if let Some(grant) = registry.tokens.remove(&self.token) {
+            // The server each one runs ends with its connection.
+            for relay in grant.relays.iter().filter_map(std::sync::Weak::upgrade) {
+                let _ = relay.shutdown(std::net::Shutdown::Both);
+            }
+        }
+        #[cfg(not(unix))]
         registry.tokens.remove(&self.token);
         registry.stop(&self.chat, Some(&self.token));
     }
@@ -169,17 +212,53 @@ impl std::fmt::Debug for BridgeSession {
     }
 }
 
+impl BridgeSession {
+    /// Lets this session reach `route` through the gateway.
+    pub(crate) fn route(&self, route: Route) {
+        if let Some(grant) = lock(&self.registry).tokens.get_mut(&self.token) {
+            grant.routes.insert(route.spec.name.clone(), route);
+        }
+    }
+
+    /// Adds the browser tools to what the session's token opens.
+    pub(crate) fn allow_browser(&self) {
+        if let Some(grant) = lock(&self.registry).tokens.get_mut(&self.token) {
+            grant.browser = true;
+        }
+    }
+}
+
 impl Bridge {
     /// A token for one agent session of `chat`.
     pub(crate) fn session(&self, chat: &ThreadId) -> BridgeSession {
+        let session = self.gateway_session(chat);
+        session.allow_browser();
+        session
+    }
+
+    /// Where the connections of gateway relays go.
+    #[cfg(unix)]
+    pub(crate) fn on_relay(&self, gateway: impl Fn(Relay) + Send + Sync + 'static) {
+        lock(&self.registry).gateway = Some(Arc::new(gateway));
+    }
+
+    /// [`Bridge::session`] without the browser tools.
+    pub(crate) fn gateway_session(&self, chat: &ThreadId) -> BridgeSession {
         let token = format!(
             "{}{}",
             uuid::Uuid::new_v4().simple(),
             uuid::Uuid::new_v4().simple()
         );
-        lock(&self.registry)
-            .tokens
-            .insert(token.clone(), chat.clone());
+        lock(&self.registry).tokens.insert(
+            token.clone(),
+            Grant {
+                chat: chat.clone(),
+                browser: false,
+                routes: HashMap::new(),
+                #[cfg(unix)]
+                relays: Vec::new(),
+            },
+        );
         BridgeSession {
             chat: chat.clone(),
             token,
@@ -256,8 +335,24 @@ impl Bridge {
                     let shared = shared.clone();
                     let open = connections.clone();
                     std::thread::spawn(move || {
-                        serve(&stream, &shared);
-                        open.fetch_sub(1, Ordering::SeqCst);
+                        let first = first_line(&stream, MAX_REQUEST);
+                        let hello = first
+                            .as_ref()
+                            .ok()
+                            .and_then(|line| serde_json::from_slice::<Value>(line).ok())
+                            .filter(|hello| hello.get("gateway").is_some());
+                        match hello {
+                            // It stays as long as its agent: not one of the
+                            // short requests counted here.
+                            Some(hello) => {
+                                open.fetch_sub(1, Ordering::SeqCst);
+                                serve_relay(stream, &hello, &shared);
+                            }
+                            None => {
+                                serve(&stream, first, &shared);
+                                open.fetch_sub(1, Ordering::SeqCst);
+                            }
+                        }
                     });
                 }
             })?;
@@ -277,9 +372,52 @@ impl Drop for Bridge {
 }
 
 #[cfg(unix)]
-fn serve(stream: &std::os::unix::net::UnixStream, registry: &Shared) {
+fn serve_relay(stream: std::os::unix::net::UnixStream, hello: &Value, registry: &Shared) {
+    let stream = Arc::new(stream);
+    // Reading has no limit: the agent may say nothing for hours.
+    let _ = stream.set_read_timeout(None);
+    let _ = stream.set_write_timeout(Some(Duration::from_secs(60)));
+    let text = |key: &str| hello.get(key).and_then(Value::as_str).unwrap_or("");
+    let (relay, gateway) = {
+        let mut registry = lock(registry);
+        let Some(gateway) = registry.gateway.clone() else {
+            return;
+        };
+        let Some(grant) = registry.tokens.get_mut(text("token")) else {
+            return;
+        };
+        let Some(route) = grant.routes.get(text("gateway")).cloned() else {
+            return;
+        };
+        grant.relays.retain(|relay| relay.strong_count() > 0);
+        if grant.relays.len() >= MAX_RELAYS {
+            return;
+        }
+        grant.relays.push(Arc::downgrade(&stream));
+        let relay = Relay {
+            chat: grant.chat.clone(),
+            route,
+            env: serde_json::from_value(hello["env"].clone()).unwrap_or_default(),
+            cwd: text("cwd").into(),
+            stream,
+        };
+        (relay, gateway)
+    };
+    // The relay sends nothing more until it hears this: the first line was
+    // read in pieces that could have taken what follows.
+    if (&*relay.stream).write_all(b"{}\n").is_ok() {
+        gateway(relay);
+    }
+}
+
+#[cfg(unix)]
+fn serve(
+    stream: &std::os::unix::net::UnixStream,
+    first: Result<Vec<u8>, String>,
+    registry: &Shared,
+) {
     let _ = stream.set_write_timeout(Some(READ_LIMIT));
-    let reply = handle(stream, registry);
+    let reply = first.and_then(|line| handle(&line, registry));
     let mut line = match reply {
         Ok(content) => json!({"content": content}),
         Err(error) => json!({"error": error}),
@@ -323,10 +461,9 @@ pub(crate) fn first_line(
 }
 
 #[cfg(unix)]
-fn handle(stream: &std::os::unix::net::UnixStream, registry: &Shared) -> BridgeReply {
-    let line = first_line(stream, MAX_REQUEST)?;
+fn handle(line: &[u8], registry: &Shared) -> BridgeReply {
     let request: Value =
-        serde_json::from_slice(&line).map_err(|_| "The request is not valid.".to_owned())?;
+        serde_json::from_slice(line).map_err(|_| "The request is not valid.".to_owned())?;
     let text = |key: &str| request.get(key).and_then(Value::as_str).unwrap_or("");
     let chat = ThreadId::from(text("chat").to_owned());
     let tool = text("tool").to_owned();
@@ -340,7 +477,11 @@ fn handle(stream: &std::os::unix::net::UnixStream, registry: &Shared) -> BridgeR
     let (reply, answer) = sync_channel(1);
     {
         let mut registry = lock(registry);
-        if registry.tokens.get(&token) != Some(&chat) {
+        if !registry
+            .tokens
+            .get(&token)
+            .is_some_and(|grant| grant.browser && grant.chat == chat)
+        {
             return Err(
                 "This agent session may not use the browser. Start a new session of this chat."
                     .into(),

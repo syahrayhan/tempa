@@ -1,7 +1,12 @@
 //! The skills an agent can be asked for by name: the folders holding a
 //! `SKILL.md` in the project and in the agent's config folder.
 
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
+
+use perihelion_acp::{AgentLaunch, ClientOptions};
+use perihelion_core::ProjectId;
+use serde_json::{Map, Value, json};
 
 use crate::engine::{AgentChoice, Engine};
 use crate::error::Result;
@@ -145,6 +150,53 @@ impl Engine {
         skills
     }
 
+    /// The names of the skills Claude and Codex would find for `workdir`, their own
+    /// included, and of those switched off. Reads files, so call it off the UI thread.
+    pub fn skill_names(&self, workdir: Option<&Path>) -> Vec<String> {
+        let nowhere = self.inner.data_dir.clone();
+        let workdir = workdir.unwrap_or(&nowhere);
+        let mut names: BTreeSet<String> = self.disabled_skills(None).into_iter().collect();
+        for choice in self.agents() {
+            names.extend(
+                self.skills(&choice, workdir)
+                    .into_iter()
+                    .map(|skill| skill.name),
+            );
+        }
+        names.into_iter().collect()
+    }
+
+    /// The skills switched off for agents: Settings' list, changed by the project's.
+    pub fn disabled_skills(&self, project: Option<&ProjectId>) -> Vec<String> {
+        let mut off: BTreeSet<String> = self
+            .settings()
+            .map(|settings| settings.disabled_skills)
+            .unwrap_or_default()
+            .into_iter()
+            .collect();
+        if let Some(project) = project {
+            let own = self.project_defaults(project).unwrap_or_default();
+            for (name, hidden) in own.disabled_skills {
+                if hidden {
+                    off.insert(name);
+                } else {
+                    off.remove(&name);
+                }
+            }
+        }
+        off.into_iter().collect()
+    }
+
+    /// Switches a skill off for agents, or on again.
+    pub fn set_skill_disabled(&self, name: &str, disabled: bool) -> Result<AppSettings> {
+        self.update_settings(|settings| {
+            settings.disabled_skills.retain(|known| known != name);
+            if disabled {
+                settings.disabled_skills.push(name.to_owned());
+            }
+        })
+    }
+
     /// Hides a skill from Perihelion's pickers, or shows it again. The agent still
     /// has the skill.
     pub fn set_skill_hidden(&self, name: &str, hidden: bool) -> Result<AppSettings> {
@@ -155,6 +207,95 @@ impl Engine {
             }
         })
     }
+}
+
+/// Tells the agent about to start that `skills` are off. Claude, Codex and OpenCode can
+/// hide one; other agents have no way to, so they can still use it. No file of theirs is
+/// written.
+pub(crate) fn switch_off(
+    provider: &str,
+    skills: &[String],
+    launch: &mut AgentLaunch,
+    options: &mut ClientOptions,
+) {
+    if skills.is_empty() {
+        return;
+    }
+    match provider {
+        "claude-code" => {
+            let overrides: Map<String, Value> = skills
+                .iter()
+                .map(|name| (name.clone(), "off".into()))
+                .collect();
+            options.session_meta = Some(
+                json!({"claudeCode": {"options": {"settings": {"skillOverrides": overrides}}}}),
+            );
+        }
+        "codex" => edit_json(launch, "CODEX_CONFIG", |config| {
+            let list = &mut config["skills"]["config"];
+            if !list.is_array() {
+                *list = json!([]);
+            }
+            if let Some(list) = list.as_array_mut() {
+                list.extend(
+                    skills
+                        .iter()
+                        .map(|name| json!({"name": name, "enabled": false})),
+                );
+            }
+        }),
+        "opencode" => edit_json(launch, "OPENCODE_CONFIG_CONTENT", |config| {
+            deny_skills(&mut config["permission"], skills);
+            // An agent's own rules win over these, so say it there too.
+            if let Some(agents) = config.get_mut("agent").and_then(Value::as_object_mut) {
+                for agent in agents.values_mut() {
+                    if let Some(permission) = agent.get_mut("permission") {
+                        deny_skills(permission, skills);
+                    }
+                }
+            }
+        }),
+        _ => {}
+    }
+}
+
+/// `permission.skill` with `skills` denied, after whatever it already says.
+fn deny_skills(permission: &mut Value, skills: &[String]) {
+    // A word such as "allow" stands for every key, or every skill.
+    if permission.is_string() {
+        *permission = json!({"*": permission.clone()});
+    }
+    let rules = &mut permission["skill"];
+    if rules.is_string() {
+        *rules = json!({"*": rules.clone()});
+    }
+    for name in skills {
+        rules[name.as_str()] = "deny".into();
+    }
+}
+
+/// Changes the JSON object an agent reads from the variable `key`. A value that is not one is
+/// left as the user wrote it.
+fn edit_json(launch: &mut AgentLaunch, key: &str, edit: impl FnOnce(&mut Value)) {
+    let existing = launch
+        .env
+        .iter()
+        .rev()
+        .find(|(name, _)| name == key)
+        .map(|(_, value)| value.clone())
+        .or_else(|| std::env::var(key).ok())
+        .filter(|value| !value.trim().is_empty());
+    let mut value = match existing.as_deref().map(serde_json::from_str::<Value>) {
+        None => json!({}),
+        Some(Ok(value)) if value.is_object() => value,
+        Some(_) => {
+            log::warn!("{key} is not a JSON object, so skills stay on");
+            return;
+        }
+    };
+    edit(&mut value);
+    launch.env.retain(|(name, _)| name != key);
+    launch.env.push((key.to_owned(), value.to_string()));
 }
 
 #[cfg(test)]
@@ -233,5 +374,78 @@ mod tests {
             .set_skill_hidden("perihelion-test-plain", false)
             .unwrap();
         assert!(shown.hidden_skills.is_empty());
+    }
+
+    #[test]
+    fn a_project_hides_more_skills_or_brings_one_back() {
+        let dir = tempfile::tempdir().unwrap();
+        let engine = Engine::in_memory(&dir.path().join("data")).unwrap();
+        let project = engine
+            .create_demo_project(&dir.path().join("demo"))
+            .unwrap();
+        engine.set_skill_disabled("grill-me", true).unwrap();
+        let mut defaults = engine.project_defaults(&project.id).unwrap();
+        defaults.disabled_skills.insert("grill-me".into(), false);
+        defaults.disabled_skills.insert("prepare-pr".into(), true);
+        engine
+            .save_project_defaults(&project.id, &defaults)
+            .unwrap();
+        assert_eq!(engine.disabled_skills(None), ["grill-me"]);
+        assert_eq!(engine.disabled_skills(Some(&project.id)), ["prepare-pr"]);
+    }
+
+    #[test]
+    fn a_skill_switched_off_is_told_to_each_agent_in_its_own_way() {
+        let off = ["grill-me".to_owned()];
+        let start = |provider: &str, env: &[(&str, &str)]| {
+            let mut launch = AgentLaunch {
+                name: "a".into(),
+                program: "a".into(),
+                args: Vec::new(),
+                env: env
+                    .iter()
+                    .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+                    .collect(),
+                env_remove: Vec::new(),
+            };
+            let mut options = ClientOptions::default();
+            switch_off(provider, &off, &mut launch, &mut options);
+            let env: Option<Value> = launch
+                .env
+                .first()
+                .map(|(_, value)| serde_json::from_str(value).unwrap());
+            (env, options.session_meta)
+        };
+        assert_eq!(
+            start("claude-code", &[]).1.unwrap()["claudeCode"]["options"]["settings"],
+            json!({"skillOverrides": {"grill-me": "off"}})
+        );
+        let codex = start("codex", &[("CODEX_CONFIG", r#"{"model":"m"}"#)])
+            .0
+            .unwrap();
+        assert_eq!(
+            codex,
+            json!({"model": "m",
+                "skills": {"config": [{"name": "grill-me", "enabled": false}]}})
+        );
+        let opencode = start(
+            "opencode",
+            &[(
+                "OPENCODE_CONFIG_CONTENT",
+                r#"{"permission":"ask","agent":{"build":{"permission":{"skill":"allow"}}}}"#,
+            )],
+        )
+        .0
+        .unwrap();
+        assert_eq!(
+            opencode["permission"],
+            json!({"*": "ask", "skill": {"grill-me": "deny"}})
+        );
+        assert_eq!(
+            opencode["agent"]["build"]["permission"]["skill"],
+            json!({"*": "allow", "grill-me": "deny"})
+        );
+        // Another agent has no way to hide one; it starts as before.
+        assert_eq!(start("kiro", &[]), (None, None));
     }
 }

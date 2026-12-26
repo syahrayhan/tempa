@@ -166,7 +166,19 @@ impl Workspace {
         let Some(open) = &self.open else { return };
         let thread = open.thread.id.clone();
         let workdir = open.workdir.clone();
+        // The source of a captured picture goes into the stash with its file.
+        let sources = (draft.files.iter())
+            .filter_map(|file| {
+                let source = draft.attachment_origins.get(file)?.snap.as_deref()?;
+                Some(perihelion_engine::SavedFile {
+                    path: workdir.join(file),
+                    copy: None,
+                    snap: serde_json::to_string(source).ok(),
+                })
+            })
+            .collect();
         let prompt = StashedPrompt {
+            files: sources,
             project: open.project.name.clone(),
             thread: Some(thread.clone()),
             // The stash keeps every reference beside the draft, quoted ones too.
@@ -303,7 +315,15 @@ impl Workspace {
                 Some("The quoted reply belongs to another chat, so it was left out.".into());
         }
         let files: Vec<PathBuf> = stashed.files.iter().map(|file| file.path.clone()).collect();
-        let draft = merged(self.current_draft(cx), restored, &files, &open.workdir);
+        let mut draft = merged(self.current_draft(cx), restored, &files, &open.workdir);
+        for file in &stashed.files {
+            composer_attachments::set_source(
+                &mut draft.attachment_origins,
+                &file.path,
+                &open.workdir,
+                file.snap.as_deref(),
+            );
+        }
         // Past a limit, it stays in the stash until there is room.
         if let Some(why) = composer_limits::over_limit(&draft.files, &open.workdir) {
             self.notice = Some(why.into());
@@ -682,6 +702,7 @@ mod tests {
         };
         assert_eq!(preview(&stashed), "why that");
         let queued = super::super::queue::QueuedPrompt {
+            fresh: false,
             id: 1,
             thread_id: "a".into(),
             draft,

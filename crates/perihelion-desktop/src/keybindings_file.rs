@@ -116,8 +116,8 @@ pub(crate) fn apply(engine: &Engine, mut text: Text, cx: &mut App) {
     if cx.try_global::<Loaded>().is_some_and(|it| it.text == text) {
         return;
     }
-    let stored = match engine.settings() {
-        Ok(settings) => settings.keybindings,
+    let (stored, send) = match engine.settings() {
+        Ok(settings) => (settings.keybindings, settings.send_shortcut),
         Err(error) => {
             log::warn!("reading the stored shortcuts failed: {error}");
             Default::default()
@@ -145,7 +145,7 @@ pub(crate) fn apply(engine: &Engine, mut text: Text, cx: &mut App) {
         generation,
     });
     let rules = rules(cx).to_vec();
-    keybindings::install(&rules, cx);
+    keybindings::install_for(&rules, send, cx);
     cx.refresh_windows();
 }
 
@@ -232,7 +232,7 @@ fn edit_entries(entries: &mut Vec<Value>, item: Shortcut, edit: Edit) -> Result<
             .position(|entry| ours(entry).as_ref() == Some(old))
             .ok_or_else(|| CHANGED.to_owned())
     };
-    let default_when = item.place.default_when();
+    let default_when = item.default_when();
     // A row that shows a default has no rule of its own yet.
     let fresh = |entries: &[Value]| {
         if entries.iter().any(|entry| ours(entry).is_some()) {
