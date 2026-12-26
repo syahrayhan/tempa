@@ -149,6 +149,16 @@ impl Engine {
         }))
     }
 
+    /// The latest turn of `chat` somebody asked for: its result stands, also
+    /// after Perihelion compacted the idle chat.
+    pub(crate) fn latest_asked_run(
+        &self,
+        chat: &ThreadId,
+    ) -> perihelion_store::Result<Option<perihelion_core::Run>> {
+        self.store()
+            .latest_run_without(chat, IDLE_COMPACTION_DETAIL_KEY)
+    }
+
     /// The chat as a candidate: a Claude session over the limit whose last
     /// turn completed and was not itself a compaction, with no merge-back or
     /// `/clear` waiting for the next message.

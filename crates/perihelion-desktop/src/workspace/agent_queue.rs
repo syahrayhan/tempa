@@ -105,7 +105,7 @@ impl Workspace {
                 }
                 (None, Some(request)) => {
                     self.engine
-                        .claim_agent_request(&request)
+                        .cancel_agent_request(&request)
                         .map_err(|e| e.to_string())?;
                 }
                 (None, None) => return Err("The queued message was not found.".into()),

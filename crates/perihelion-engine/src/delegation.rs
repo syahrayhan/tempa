@@ -277,8 +277,7 @@ impl Engine {
                     return Ok(state);
                 }
                 let run = self
-                    .store()
-                    .latest_run(&task.child)
+                    .latest_asked_run(&task.child)
                     .map_err(|e| e.to_string())?;
                 let status = match run.map(|run| run.status) {
                     Some(RunStatus::Interrupted) => "interrupted",
@@ -662,8 +661,7 @@ impl Engine {
         state: &TaskState,
     ) -> Result<Value, String> {
         let run = self
-            .store()
-            .latest_run(&task.child)
+            .latest_asked_run(&task.child)
             .map_err(|e| e.to_string())?;
         let approval = state.approval.then(
             || json!({"kind": "permission", "runId": run.as_ref().map(|r| r.id.to_string())}),

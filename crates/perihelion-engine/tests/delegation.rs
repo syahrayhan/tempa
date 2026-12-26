@@ -5,7 +5,7 @@ mod common;
 use common::Fixture;
 use perihelion_core::{Thread, ThreadId};
 use perihelion_engine::{
-    AgentCatalog, AgentEffect, AgentEntry, Isolation, MAX_ACTIVE_TASKS, RuntimeMode,
+    AgentCatalog, AgentEffect, AgentEntry, ChatProgress, Isolation, MAX_ACTIVE_TASKS, RuntimeMode,
 };
 use serde_json::{Value, json};
 
@@ -1022,7 +1022,8 @@ fn a_cancel_or_a_stop_ends_every_kind_of_plan() {
         // A message the app took and has not begun, and one still queued.
         let request = engine.pending_agent_requests().unwrap().remove(0);
         engine.claim_agent_request(&request).unwrap();
-        engine.requeue_agent_request(&request).unwrap();
+        let queued = serde_json::to_string(&request).unwrap();
+        engine.store().set_setting(&request.key, &queued).unwrap();
         // A resume after a usage limit, or a continue at launch.
         engine.set_continuing(&child, true);
         // A turn the closing of the app cut off.
@@ -1160,4 +1161,77 @@ fn only_the_cancelled_request_is_refused_not_words_that_hold_it() {
         .unwrap_err()
         .to_string();
     assert!(why.contains("cancelled"), "{why}");
+}
+
+/// Perihelion compacts the idle `chat` by itself.
+fn compacted(setup: &Setup, chat: &ThreadId) {
+    let engine = &setup.fx.engine;
+    let last = engine.store().latest_run(chat).unwrap().unwrap();
+    let mut session = engine
+        .store()
+        .get_session(&last.session_id)
+        .unwrap()
+        .unwrap();
+    session.native_session_id = Some("native".into());
+    session.last_completed_run_ordinal = last.ordinal;
+    engine.store().upsert_session(&session).unwrap();
+    let context = perihelion_engine::UserMessageContext::default()
+        .with_idle_compaction(perihelion_engine::IdleCompaction::OnReturn);
+    engine
+        .begin_turn_with_context(chat, &setup.fx.a, "/compact", true, context)
+        .unwrap();
+    assert_eq!(engine.chat_progress(chat).unwrap(), ChatProgress::Working);
+    finish(setup, chat);
+}
+
+#[test]
+fn a_compaction_does_not_replace_what_the_chat_answered() {
+    let setup = Setup::new();
+    let engine = &setup.fx.engine;
+    let schema = json!({"type": "object"});
+    let args = json!({"task": "count", "outputSchema": schema});
+    let reply = setup.tool("delegate_task", args).unwrap();
+    let child = ThreadId::from(reply["childThreadId"].as_str().unwrap().to_owned());
+    setup.run_child(&child);
+    let task = json!({"taskId": reply["taskId"]});
+    let before = setup.tool("task_status", task.clone()).unwrap();
+    assert_eq!(before["status"], "completed");
+    assert!(before["summary"].is_string());
+
+    compacted(&setup, &child);
+    let after = setup.tool("task_status", task).unwrap();
+    assert_eq!(after, before);
+
+    // What waits for the end of a turn still knows that turn.
+    let made = setup.tool("worktree_handoff", json!({"branch": "feature/x"}));
+    made.unwrap();
+    finish(&setup, &setup.parent.id);
+    compacted(&setup, &setup.parent.id);
+    assert_eq!(engine.apply_worktree_handoffs().unwrap().len(), 1);
+    assert_eq!(engine.pending_agent_requests().unwrap().len(), 1);
+}
+
+#[test]
+fn a_queued_message_taken_back_ends_the_wait_for_it() {
+    let setup = Setup::new();
+    let engine = &setup.fx.engine;
+    let (task, _child) = setup.delegate("count");
+    let request = engine.pending_agent_requests().unwrap().remove(0);
+    engine.cancel_agent_request(&request).unwrap();
+    let status = setup.tool("task_status", json!({"taskId": task})).unwrap();
+    assert_eq!(status["status"], "failed");
+}
+
+#[test]
+fn a_request_put_back_is_not_refused_with_a_later_one_of_the_same_words() {
+    let setup = Setup::new();
+    let engine = &setup.fx.engine;
+    let (task, child) = setup.delegate("fix it");
+    let request = engine.pending_agent_requests().unwrap().remove(0);
+    engine.claim_agent_request(&request).unwrap();
+    engine.requeue_agent_request(&request).unwrap();
+    setup.tool("task_cancel", json!({"taskId": task})).unwrap();
+    engine
+        .begin_turn(&child, &setup.fx.a, &request.text, false)
+        .unwrap();
 }

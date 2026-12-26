@@ -226,7 +226,26 @@ impl Engine {
         if cancelled.as_ref() == Some(&request.text) {
             return Ok(());
         }
+        // Queued again, so no longer in the app's hands.
+        self.inner
+            .store
+            .delete_setting(&claimed_key(&request.thread_id))?;
         self.save_agent_request(request)
+    }
+
+    /// Takes `request` off the queue for good, so nobody waits for its answer.
+    pub fn cancel_agent_request(&self, request: &AgentRequest) -> Result<()> {
+        let _stops = stop_lock();
+        let chat = &request.thread_id;
+        if self.inner.store.delete_setting(&request.key)?
+            && !self
+                .pending_agent_requests()?
+                .iter()
+                .any(|other| other.thread_id == *chat)
+        {
+            self.agent_turn_failed(chat, "This message was cancelled before it started.");
+        }
+        Ok(())
     }
 
     /// Ends everything `chat` has planned: its queued messages, the one the app
@@ -503,7 +522,7 @@ impl Engine {
             .get_setting(&last_request_key(thread_id))?
             .and_then(|value| value.parse().ok())
             .unwrap_or(0);
-        let run = self.inner.store.latest_run(thread_id)?;
+        let run = self.latest_asked_run(thread_id)?;
         let Some(run) = run.filter(|run| run.started_at >= asked_at) else {
             if let Some(reason) = self.inner.store.get_setting(&refused_key(thread_id))? {
                 return Ok(ChatProgress::Refused(reason));

@@ -302,7 +302,8 @@ impl Engine {
                 thread.updated_at = now_ms();
             })
             .map_err(error)?;
-        let completed = latest.is_some_and(|run| {
+        let asked = self.latest_asked_run(chat).map_err(error)?;
+        let completed = asked.is_some_and(|run| {
             run.id.to_string() == handoff.run && run.status == RunStatus::Completed
         });
         // Read again with stops held off: one may have come since.

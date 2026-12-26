@@ -151,7 +151,7 @@ impl Engine {
     pub(crate) fn output_of(&self, chat: &ThreadId) -> Option<String> {
         let saved = self.store().get_setting(&output_key(chat)).ok()??;
         let (run, output) = saved.split_once(' ')?;
-        let latest = self.store().latest_run(chat).ok()??;
+        let latest = self.latest_asked_run(chat).ok()??;
         (latest.id.to_string() == run).then(|| output.to_owned())
     }
 

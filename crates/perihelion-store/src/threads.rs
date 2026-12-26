@@ -486,14 +486,30 @@ impl Store {
 
     /// The run with the highest ordinal in a thread, if any.
     pub fn latest_run(&self, thread_id: &ThreadId) -> Result<Option<Run>> {
+        self.latest_run_where(thread_id, "?2 IS NULL", None)
+    }
+
+    /// The newest run whose user message has nothing under `detail`.
+    pub fn latest_run_without(&self, thread_id: &ThreadId, detail: &str) -> Result<Option<Run>> {
+        let bare = "NOT EXISTS (SELECT 1 FROM items WHERE run_id = runs.id
+             AND kind = 'user_message' AND json_extract(detail, '$.' || ?2) IS NOT NULL)";
+        self.latest_run_where(thread_id, bare, Some(detail))
+    }
+
+    fn latest_run_where(
+        &self,
+        thread_id: &ThreadId,
+        condition: &str,
+        detail: Option<&str>,
+    ) -> Result<Option<Run>> {
         self.with_conn(|conn| {
             Ok(conn
                 .query_row(
                     &format!(
-                        "SELECT {RUN_COLS} FROM runs WHERE thread_id = ?1
+                        "SELECT {RUN_COLS} FROM runs WHERE thread_id = ?1 AND {condition}
                          ORDER BY ordinal DESC LIMIT 1"
                     ),
-                    [thread_id.as_str()],
+                    params![thread_id.as_str(), detail],
                     run_from_row,
                 )
                 .optional()?)

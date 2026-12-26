@@ -297,10 +297,11 @@ impl Engine {
                 continue;
             };
             let latest = self.store().latest_run(&chat).map_err(|e| e.to_string())?;
-            let ours = latest.filter(|latest| latest.id.to_string() == run);
-            if ours.as_ref().is_some_and(|run| run.finished_at.is_none()) {
+            if latest.is_some_and(|run| run.finished_at.is_none()) {
                 continue;
             }
+            let ours = self.latest_asked_run(&chat).map_err(|e| e.to_string())?;
+            let ours = ours.filter(|latest| latest.id.to_string() == run);
             let queued = self
                 .pending_agent_requests()
                 .map_err(|e| e.to_string())?
