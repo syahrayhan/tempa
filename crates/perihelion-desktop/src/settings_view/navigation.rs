@@ -388,7 +388,7 @@ impl Group {
             Self::Hosts => (
                 SettingsTab::SourceControl,
                 "Source control providers",
-                "host github gitlab forgejo gitea codeberg bitbucket atlassian data center token email server fj gt glab gh switch off rescan sign in",
+                "host github gitlab forgejo gitea codeberg bitbucket atlassian azure devops data center token email server fj gt glab gh az switch off rescan sign in",
             ),
             Self::Github => (
                 SettingsTab::SourceControl,
@@ -649,6 +649,7 @@ impl Group {
                 "Bitbucket access token",
                 "Atlassian email and API token",
                 "Bitbucket Data Center",
+                "Azure DevOps",
             ],
             Self::Trackers => &["Linear", "Jira Cloud"],
             Self::Repositories => &["Automatically pull", "Default merge method"],

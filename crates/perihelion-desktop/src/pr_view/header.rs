@@ -75,6 +75,9 @@ fn checkout_command(detail: &PrDetail) -> String {
             )
         }
         PrHost::Bitbucket => bitbucket_checkout(detail),
+        // `az` checks out a branch of the repository itself, never a fork's.
+        PrHost::AzureDevOps if detail.is_fork => String::new(),
+        PrHost::AzureDevOps => format!("az repos pr checkout --id {number}"),
         _ => format!("gh pr checkout {number}"),
     }
 }

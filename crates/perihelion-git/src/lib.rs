@@ -12,6 +12,7 @@
 //!
 //! Free functions such as [`status`] take any directory inside the work tree they operate on.
 
+mod azure;
 mod bitbucket;
 mod bitbucket_dc;
 mod branch;

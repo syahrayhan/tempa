@@ -543,6 +543,8 @@ impl PrView {
     /// is shown now. The host reads a line number against the base of the pull request.
     fn takes_line_comments(&self, number: u64) -> bool {
         self.shown_number() == Some(number)
+            && matches!(&self.detail, Load::Ready(detail)
+                if perihelion_git::host_caps(detail.repository.host).comment)
             && self
                 .line_boxes
                 .get(&number)

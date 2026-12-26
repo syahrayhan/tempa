@@ -103,6 +103,10 @@ fn state(host: PrHost, sign_in: Option<&HostSignIn>) -> String {
         PrHost::Bitbucket => ("curl", "Add a token below"),
         PrHost::GitHub => ("gh", "gh auth login"),
         PrHost::GitLab => ("glab", "glab auth login"),
+        PrHost::AzureDevOps => (
+            "the Azure CLI (az), then run az extension add --name azure-devops",
+            "az login",
+        ),
         _ => (
             "fj or gt",
             "fj --host <server> auth add-token or gt auth login",

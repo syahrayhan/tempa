@@ -43,6 +43,9 @@ impl ItemRef {
     }
 
     pub fn url(repo: &RepoId, number: u64, issue: bool) -> String {
+        if repo.host == PrHost::AzureDevOps {
+            return crate::azure::web_url(repo, number);
+        }
         if repo.host == PrHost::Bitbucket && repo.domain != "bitbucket.org" {
             let server = crate::forge::source_hosts()
                 .map(|hosts| hosts.bitbucket.server)
@@ -66,6 +69,7 @@ fn pull_word(base: &str) -> &'static str {
     match host_of_web(base) {
         PrHost::Forgejo => "pulls",
         PrHost::Bitbucket => "pull-requests",
+        PrHost::AzureDevOps => "pullrequest",
         _ => "pull",
     }
 }
@@ -238,6 +242,12 @@ pub fn repo_of_remote(remote: &str) -> Option<RepoId> {
         return None;
     }
     let (domain, path, ssh) = remote_parts(remote)?;
+    // Azure's addresses have their own shapes, over `ssh` under other host names.
+    if host == PrHost::AzureDevOps {
+        let path = path.trim_matches('/');
+        let (domain, path) = crate::azure::address(domain, path)?;
+        return Some(RepoId { host, domain, path });
+    }
     let domain = if ssh {
         web_host_of(domain)?
     } else {
@@ -258,6 +268,7 @@ pub fn repo_of_remote(remote: &str) -> Option<RepoId> {
         PrHost::GitLab => "-/merge_requests",
         PrHost::Forgejo => "pulls",
         PrHost::Bitbucket => "pull-requests",
+        PrHost::AzureDevOps => "pullrequest",
         _ => "pull",
     };
     let mut repo = RepoId::from_pr_url(&format!("https://{domain}/{path}/{kind}/1"))?;

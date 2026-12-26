@@ -95,11 +95,12 @@ pub(crate) fn host_of_server(domain: &str) -> Option<PrHost> {
 }
 
 /// The hosts that can be read today, in the order Settings shows them.
-pub const SOURCE_HOSTS: [PrHost; 4] = [
+pub const SOURCE_HOSTS: [PrHost; 5] = [
     PrHost::GitHub,
     PrHost::GitLab,
     PrHost::Forgejo,
     PrHost::Bitbucket,
+    PrHost::AzureDevOps,
 ];
 
 /// Whether the program a host is read through is there, and who it is signed in as.
@@ -142,6 +143,7 @@ pub fn host_sign_in(host: PrHost) -> HostSignIn {
         },
         PrHost::Forgejo => crate::forgejo::sign_in(),
         PrHost::Bitbucket => bitbucket_sign_in(),
+        PrHost::AzureDevOps => crate::azure::sign_in(),
         _ => HostSignIn::Missing,
     }
 }
@@ -283,6 +285,7 @@ pub(crate) fn forge(host: PrHost) -> Option<&'static dyn Forge> {
     match host {
         PrHost::Forgejo => Some(&crate::forgejo::Forgejo),
         PrHost::Bitbucket => Some(&crate::bitbucket::Cloud),
+        PrHost::AzureDevOps => Some(&crate::azure::Azure),
         _ => None,
     }
 }

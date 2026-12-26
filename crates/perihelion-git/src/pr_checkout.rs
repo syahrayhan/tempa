@@ -26,7 +26,7 @@ const INSTRUCTIONS: [&str; 6] = [
 ];
 
 /// The remote of `dir` that names `repo`.
-fn remote_of(dir: &Path, repo: &RepoId) -> Result<String> {
+pub(crate) fn remote_of(dir: &Path, repo: &RepoId) -> Result<String> {
     let names = Git::new(dir, ["remote"]).run()?.text();
     for name in names.lines().filter(|name| !name.starts_with('-')) {
         let url = Git::new(dir, ["remote", "get-url", "--", name])

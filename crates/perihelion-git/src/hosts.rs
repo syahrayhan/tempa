@@ -10,6 +10,10 @@ use crate::pr_detail::RepoId;
 pub struct HostCaps {
     /// Pull requests are read and changed at all.
     pub pull_requests: bool,
+    /// Comments, approvals and reviews can be written from here.
+    pub comment: bool,
+    /// Labels are put on and taken off from here.
+    pub labels: bool,
     pub issues: bool,
     /// A review can ask for changes, not only comment or approve.
     pub request_changes: bool,
@@ -36,6 +40,8 @@ pub struct HostCaps {
 pub fn host_caps(host: PrHost) -> HostCaps {
     let all = HostCaps {
         pull_requests: true,
+        comment: true,
+        labels: true,
         issues: true,
         request_changes: true,
         reply: true,
@@ -76,6 +82,7 @@ pub fn host_caps(host: PrHost) -> HostCaps {
         },
         // Cloud's words; [`repo_caps`] adds what a Data Center server does beyond them.
         PrHost::Bitbucket => HostCaps {
+            labels: false,
             issues: false,
             reactions: false,
             membership: false,
@@ -87,7 +94,24 @@ pub fn host_caps(host: PrHost) -> HostCaps {
             stacks: false,
             ..all
         },
-        PrHost::AzureDevOps | PrHost::Other => HostCaps::default(),
+        // T3 Code's list: the conversation is written on Azure's own pages.
+        PrHost::AzureDevOps => HostCaps {
+            comment: false,
+            labels: false,
+            issues: false,
+            request_changes: false,
+            reply: false,
+            resolve: false,
+            reactions: false,
+            membership: false,
+            revert: false,
+            delete_branch: false,
+            feedback: false,
+            artifacts: false,
+            stacks: false,
+            ..all
+        },
+        PrHost::Other => HostCaps::default(),
     }
 }
 

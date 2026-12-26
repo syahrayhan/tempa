@@ -39,6 +39,9 @@ impl RepoId {
     /// or Forgejo's `https://domain/owner/repo/pulls/N`.
     /// `None` when the URL has another shape or a part that could be read as a flag.
     pub fn from_pr_url(url: &str) -> Option<Self> {
+        if crate::pr::pr_host_from_url(url) == PrHost::AzureDevOps {
+            return Self::from_azure_url(url);
+        }
         let rest = url
             .strip_prefix("https://")
             .or_else(|| url.strip_prefix("http://"))?;
@@ -100,6 +103,23 @@ impl RepoId {
             host,
             domain: domain.to_string(),
             path: path.to_string(),
+        })
+    }
+}
+
+impl RepoId {
+    /// `…/_git/repo/pullrequest/N`, whose names may hold spaces.
+    fn from_azure_url(url: &str) -> Option<Self> {
+        let rest = url.strip_prefix("https://")?;
+        let (authority, path) = rest.split_once('/')?;
+        let domain = authority.rsplit_once('@').map_or(authority, |(_, d)| d);
+        let (path, number) = path.trim_end_matches('/').rsplit_once("/pullrequest/")?;
+        number.parse::<u64>().ok()?;
+        let (domain, path) = crate::azure::address(domain, path)?;
+        Some(Self {
+            host: PrHost::AzureDevOps,
+            domain,
+            path,
         })
     }
 }

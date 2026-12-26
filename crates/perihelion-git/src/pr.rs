@@ -355,6 +355,9 @@ fn cli_command(dir: &Path, program: &str, args: &[String]) -> Result<Command> {
         .env("GH_PROMPT_DISABLED", "1")
         .env("GH_NO_UPDATE_NOTIFIER", "1")
         .env("GLAB_NO_PROMPT", "1")
+        .env("AZURE_CORE_NO_COLOR", "true")
+        // `az` would otherwise install an extension, or ask to, in the middle of a call.
+        .env("AZURE_EXTENSION_USE_DYNAMIC_INSTALL", "no")
         .env("GIT_TERMINAL_PROMPT", "0");
     for var in ["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE"]
         .into_iter()
@@ -1051,11 +1054,17 @@ pub fn pr_comment(dir: &Path, number: u64, body: &str) -> Result<String> {
 pub fn pr_number_from_url(url: &str) -> Option<u64> {
     let path = url.trim().split(['?', '#']).next()?.trim_end_matches('/');
     let (rest, last) = path.rsplit_once('/')?;
-    ["/pull", "/pulls", "/pull-requests", "/merge_requests"]
-        .iter()
-        .any(|word| rest.ends_with(word))
-        .then(|| last.parse().ok())
-        .flatten()
+    [
+        "/pull",
+        "/pulls",
+        "/pull-requests",
+        "/pullrequest",
+        "/merge_requests",
+    ]
+    .iter()
+    .any(|word| rest.ends_with(word))
+    .then(|| last.parse().ok())
+    .flatten()
 }
 
 /// Runs `gh_args` or `glab_args` depending on the `origin` host and returns the CLI's output.
