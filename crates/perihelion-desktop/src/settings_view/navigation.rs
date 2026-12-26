@@ -532,8 +532,6 @@ impl Group {
                 "Panel animations",
                 "Composer context",
                 "Thread details",
-                "Thread groups",
-                "Group color background",
             ],
             Self::Motion => &["Reduced motion"],
             Self::Type => &[
@@ -717,6 +715,8 @@ impl Group {
                 "Device screenshots",
             ],
             Self::Labs => &[
+                "Thread groups",
+                "Group color background",
                 "Group threads by project",
                 "Two-line folder rows",
                 "Broadcast mode",
@@ -938,8 +938,6 @@ impl Group {
                 panel_animation_ms => "Panel animations",
                 composer_context => "Composer context",
                 hidden_details => "Thread details",
-                thread_groups_enabled => "Thread groups",
-                thread_group_tint => "Group color background",
             },
             Self::Motion => restore! { always_reduce_motion => "Reduced motion" },
             Self::Type => restore! {
@@ -1035,6 +1033,8 @@ impl Group {
                 pull_request_links_open_in_app => "Open pull requests in Perihelion",
             },
             Self::Labs => restore! {
+                thread_groups_enabled => "Thread groups",
+                thread_group_tint => "Group color background",
                 project_folders => "Group threads by project",
                 two_line_folder_rows => "Two-line folder rows",
                 broadcast_mode => "Broadcast mode",
