@@ -29,6 +29,8 @@ pub(super) struct IdleCompactions {
     checked: Option<(Option<ThreadId>, Instant)>,
     /// The open chat whose cache is gone, offered a compaction before sending.
     offer: Option<Offer>,
+    /// Chats whose next message goes with the full history, as the user asked.
+    kept: HashSet<ThreadId>,
     /// Runs already compacted or tried.
     done: HashSet<(ThreadId, u32)>,
     /// Chats whose running turn is a compaction, which ends without an alert.
@@ -39,8 +41,6 @@ pub(super) struct IdleCompactions {
 struct Offer {
     thread: ThreadId,
     chat: IdleClaudeChat,
-    /// The user asked to send with the full history.
-    keep: bool,
 }
 
 impl IdleCompactions {
@@ -52,6 +52,7 @@ impl IdleCompactions {
             self.running.remove(thread);
         }
         self.offer.take_if(|offer| offer.thread == *thread);
+        self.kept.remove(thread);
     }
 
     /// Whether the turn that just ended on `thread` was a compaction.
@@ -59,9 +60,10 @@ impl IdleCompactions {
         self.running.remove(thread)
     }
 
-    fn accepted(&self, thread: &ThreadId) -> Option<&IdleClaudeChat> {
-        let offer = self.offer.as_ref()?;
-        (offer.thread == *thread && !offer.keep).then_some(&offer.chat)
+    fn toggle_keep(&mut self, thread: &ThreadId) {
+        if !self.kept.remove(thread) {
+            self.kept.insert(thread.clone());
+        }
     }
 }
 
@@ -173,16 +175,12 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let open = self.open.as_ref().map(|open| &open.thread.id);
-        let before = self.idle_compaction.offer.as_ref();
         let offer = checks
             .iter()
             .find(|(id, check)| check.cold && open == Some(id))
             .map(|(id, check)| Offer {
                 thread: id.clone(),
                 chat: check.chat.clone(),
-                keep: before.is_some_and(|offer| {
-                    offer.keep && offer.thread == *id && offer.chat.run == check.chat.run
-                }),
             });
         if offer != self.idle_compaction.offer {
             self.idle_compaction.offer = offer;
@@ -281,6 +279,18 @@ impl Workspace {
         Some((target, choice))
     }
 
+    /// The compaction offered on `thread`.
+    fn offered(&self, thread: &ThreadId) -> Option<&IdleClaudeChat> {
+        let offer = self.idle_compaction.offer.as_ref()?;
+        (offer.thread == *thread).then_some(&offer.chat)
+    }
+
+    /// The offered compaction, unless the user keeps the history.
+    fn accepted(&self, thread: &ThreadId) -> Option<&IdleClaudeChat> {
+        let kept = self.idle_compaction.kept.contains(thread);
+        self.offered(thread).filter(|_| !kept)
+    }
+
     fn compact_idle(
         &mut self,
         thread: &Thread,
@@ -317,7 +327,7 @@ impl Workspace {
         let Some(id) = self.open.as_ref().map(|open| open.thread.id.clone()) else {
             return false;
         };
-        let Some(chat) = self.idle_compaction.accepted(&id).cloned() else {
+        let Some(chat) = self.accepted(&id).cloned() else {
             return false;
         };
         let Some(thread) = self.listed(&id).cloned() else {
@@ -344,12 +354,13 @@ impl Workspace {
         open: &OpenThread,
         cx: &mut Context<Self>,
     ) -> Option<Button> {
-        let offer = self.idle_compaction.offer.as_ref()?;
-        if offer.thread != open.thread.id || open.running.is_some() {
+        let chat = self.offered(&open.thread.id)?;
+        if open.running.is_some() {
             return None;
         }
-        let tokens = compact(offer.chat.used_tokens.into());
-        let keep = offer.keep;
+        let tokens = compact(chat.used_tokens.into());
+        let keep = self.idle_compaction.kept.contains(&open.thread.id);
+        let id = open.thread.id.clone();
         let (word, tip) = if keep {
             (
                 "Keep",
@@ -371,18 +382,16 @@ impl Workspace {
                 .toggled(!keep)
                 .accessibility_label(format!("Compact {tokens} tokens of history before sending"))
                 .tooltip(tip)
-                .on_click(cx.listener(|this, _, _, cx| {
-                    if let Some(offer) = &mut this.idle_compaction.offer {
-                        offer.keep = !offer.keep;
-                        cx.notify();
-                    }
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.idle_compaction.toggle_keep(&id);
+                    cx.notify();
                 })),
         )
     }
 
     /// The send button's tooltip while sending compacts first.
     pub(super) fn compaction_send_hint(&self, open: &OpenThread) -> Option<String> {
-        let chat = self.idle_compaction.accepted(&open.thread.id)?;
+        let chat = self.accepted(&open.thread.id)?;
         let tokens = compact(chat.used_tokens.into());
         open.running
             .is_none()
@@ -470,7 +479,6 @@ mod tests {
             ws.idle_compaction.offer = Some(super::Offer {
                 thread: id.clone(),
                 chat: check.chat,
-                keep: false,
             });
         });
         say(cx, "Second");
@@ -494,5 +502,44 @@ mod tests {
             );
             assert!(ws.idle_compaction.offer.is_none());
         });
+    }
+
+    #[gpui_kit::test]
+    fn keep_is_remembered_after_visiting_another_chat(cx: &mut TestAppContext) {
+        let (ws, window, ids, _dirs) = window_with_chats(cx, &["Long", "Other"]);
+        let check = || IdleCheck {
+            chat: IdleClaudeChat {
+                run: 1,
+                finished_at: 0,
+                used_tokens: 250_000,
+                model: "opus".into(),
+                scope: "claude-code".into(),
+                native_session_id: "session".into(),
+            },
+            due: false,
+            cold: true,
+        };
+        cx.update_window(window, |_, window, app| {
+            ws.update(app, |ws, cx| {
+                let mut look = |ws: &mut super::Workspace, open: usize, window: &mut _| {
+                    ws.open_thread(&ids[open], window, cx);
+                    let checks = vec![(ids[0].clone(), check())];
+                    ws.apply_idle_checks(checks, window, cx);
+                };
+                look(ws, 0, window);
+                assert!(ws.accepted(&ids[0]).is_some());
+                ws.idle_compaction.toggle_keep(&ids[0]);
+                look(ws, 1, window);
+                assert!(ws.offered(&ids[0]).is_none());
+                look(ws, 0, window);
+                assert!(ws.offered(&ids[0]).is_some());
+                assert!(ws.accepted(&ids[0]).is_none(), "still kept");
+                // Until its next turn.
+                ws.idle_compaction.note_turn(&ids[0], false);
+                look(ws, 0, window);
+                assert!(ws.accepted(&ids[0]).is_some());
+            });
+        })
+        .unwrap();
     }
 }
