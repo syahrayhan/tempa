@@ -976,6 +976,43 @@ mod tests {
     }
 
     #[test]
+    fn a_chat_started_in_another_project_is_followed_by_its_starter_only() {
+        let tmp = tempfile::tempdir().unwrap();
+        let engine = Engine::in_memory(&tmp.path().join("data")).unwrap();
+        allow(&engine, false, true);
+        let [here, there] = ["here", "there"].map(|name| {
+            let dir = tmp.path().join(name);
+            std::fs::create_dir(&dir).unwrap();
+            (engine.add_project(&dir).unwrap(), dir)
+        });
+        let chat = |title: &str| {
+            let chat = engine.create_thread(&here.0.id, title, Isolation::ProjectRoot);
+            chat.unwrap().id
+        };
+        let (caller, other) = (chat("caller"), chat("other"));
+        let args = json!({"title": "t", "message": "m", "worktree": false,
+            "projectId": there.0.id.as_str()});
+        let said = create_chat(&engine, &here.1, Some(&caller), &args).unwrap();
+        assert!(said.contains("in the project there"), "{said}");
+        let made = engine.threads(&there.0.id).unwrap().remove(0).id;
+        let follow = |by: &ThreadId| followed_chat(&engine, &here.1, Some(by), made.as_str());
+        assert!(follow(&caller).is_ok());
+        assert!(follow(&other).is_err());
+        assert!(
+            send_message(
+                &engine,
+                &here.1,
+                Some(&caller),
+                made.as_str(),
+                "x",
+                None,
+                &Value::Null
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
     fn handshake_and_tool_list() {
         let tmp = tempfile::tempdir().unwrap();
         let engine = Engine::in_memory(&tmp.path().join("data")).unwrap();
