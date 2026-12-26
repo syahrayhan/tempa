@@ -432,3 +432,74 @@ fn a_daemon_left_by_an_earlier_run_is_ended() {
     own.kill().unwrap();
     own.wait().unwrap();
 }
+
+/// `agent-device` starts its daemon detached and in the state folder, then
+/// waits for it to register. This one never does.
+const SLOW_START: &str = r#"case "$1" in --version) echo v22.12.0;; *)
+d="$(dirname "$1")/daemon.sh"
+printf 'while :; do sleep 0.1; done\n' > "$d"
+perl -MPOSIX -e 'setsid(); exec "/bin/sh", $ARGV[0]' "$d" >/dev/null 2>&1 &
+echo $! > "$(dirname "$0")/daemon.pid"
+sleep 30;; esac"#;
+
+fn alive(pid: &str) -> bool {
+    let out = Command::new("kill").args(["-0", pid]).output().unwrap();
+    out.status.success()
+}
+
+#[test]
+fn a_daemon_is_not_left_when_its_start_is_given_up() {
+    let fixture = Fixture::new();
+    let chat = fixture.chat("One");
+    let bin = fixture.dir.path().join("bin");
+    script(&bin.join("node"), SLOW_START);
+    // Neither is a daemon of this data folder: the user's own `agent-device`
+    // that happens to work in it, and one of ours that works elsewhere.
+    let root = fixture.dir.path().join("data/devices");
+    let mut own = idle(
+        &fixture.dir.path().join("own/daemon.sh"),
+        &root.join("agent-device"),
+    );
+    let mut pool = idle(
+        &root.join("tools/agent-device/other.sh"),
+        &fixture.dir.path().join("elsewhere"),
+    );
+    let context = DeviceContext::default();
+    let pid = std::thread::scope(|scope| {
+        let asked = scope.spawn(|| {
+            let args = json!({"deviceId": "BBB"});
+            fixture
+                .engine
+                .device_request(&chat, "device_open", &args, &context)
+        });
+        let deadline = std::time::Instant::now() + Duration::from_secs(20);
+        let pid = loop {
+            let text = std::fs::read_to_string(bin.join("daemon.pid")).unwrap_or_default();
+            if text.ends_with('\n') {
+                break text.trim().to_owned();
+            }
+            assert!(std::time::Instant::now() < deadline, "no daemon started");
+            std::thread::sleep(Duration::from_millis(20));
+        };
+        // Until it is `sh` on the daemon's script, not the program before it.
+        std::thread::sleep(Duration::from_millis(500));
+        assert!(alive(&pid));
+        context.stopped.store(true, Ordering::SeqCst);
+        assert!(asked.join().unwrap().is_err());
+        pid
+    });
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while alive(&pid) && std::time::Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let left = alive(&pid);
+    if left {
+        process::signal(pid.parse().unwrap(), "KILL");
+    }
+    assert!(!left, "the daemon still runs");
+    for other in [&mut own, &mut pool] {
+        assert!(other.try_wait().unwrap().is_none());
+        other.kill().unwrap();
+        other.wait().unwrap();
+    }
+}

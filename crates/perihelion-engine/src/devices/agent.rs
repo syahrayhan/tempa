@@ -395,14 +395,18 @@ impl Devices {
         }
         let ran = process::run_while(command, None, DAEMON_TIMEOUT, cancelled);
         match self.daemon_file() {
-            Some((daemon, _)) if healthy(daemon.port) => {
+            Some((daemon, _)) if !cancelled() && healthy(daemon.port) => {
                 *slot = Some(daemon.clone());
                 Ok(daemon)
             }
-            _ => Err(match ran {
-                Err(error) => format!("agent-device could not start: {error}"),
-                Ok(out) => format!("agent-device could not start ({}).", out.status),
-            }),
+            left => {
+                // It runs detached: ending the program's group did not reach it.
+                self.end_daemons(left.and_then(|(daemon, _)| daemon.pid));
+                Err(match ran {
+                    Err(error) => format!("agent-device could not start: {error}"),
+                    Ok(out) => format!("agent-device could not start ({}).", out.status),
+                })
+            }
         }
     }
 
@@ -557,19 +561,37 @@ impl Devices {
         let daemon = lock(&self.agents.daemon)
             .take()
             .or_else(|| self.daemon_file().map(|(daemon, _)| daemon));
-        let Some(pid) = daemon.and_then(|daemon| daemon.pid) else {
+        self.end_daemons(daemon.and_then(|daemon| daemon.pid));
+    }
+
+    /// Ends the daemons of this data folder: the one with `pid`, and any that
+    /// works in its state folder, as one that has not registered yet does. The
+    /// command must be of the `agent-device` installed here, so the user's own
+    /// is never ended.
+    fn end_daemons(&self, pid: Option<u32>) {
+        // No folder: nothing of ours was ever started.
+        let Ok(state) = self.daemon_dir().canonicalize() else {
             return;
         };
-        // The number may be someone else's by now.
-        let ours = self.root.join("tools/agent-device");
-        let ours = ours.to_string_lossy();
-        if process::processes().is_some_and(|running| {
-            running
+        // Node names its script by the real path.
+        let ours = [Some(self.root.clone()), self.root.canonicalize().ok()]
+            .map(|root| root.map(|root| root.join("tools/agent-device")));
+        let mut ended = false;
+        for (other, command) in process::processes().unwrap_or_default() {
+            let installed_here = ours
                 .iter()
-                .any(|(other, command)| *other == pid && command.contains(&*ours))
-        }) {
-            process::signal(pid, "TERM");
-            let _ = std::fs::remove_file(self.daemon_dir().join("daemon.json"));
+                .flatten()
+                .any(|ours| command.contains(&*ours.to_string_lossy()));
+            // The number in `daemon.json` may be someone else's by now.
+            if installed_here
+                && (Some(other) == pid || process::cwd(other).as_ref() == Some(&state))
+            {
+                process::signal(other, "TERM");
+                ended = true;
+            }
+        }
+        if ended {
+            let _ = std::fs::remove_file(state.join("daemon.json"));
         }
     }
 
