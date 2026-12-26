@@ -131,10 +131,12 @@ fn trigger(cx: &mut App) {
                     settings.include_app_text
                 });
                 let captured_at = perihelion_core::now_ms();
-                let (taken, accessibility) = cx
+                let (taken, app_icon, accessibility) = cx
                     .background_spawn(async move {
+                        let icon = system.app_icon(taken.pid);
+                        let icon = icon.and_then(|picture| super::icon::data_url(&picture));
                         let text = app_text(&*system, &taken, include);
-                        (taken, text)
+                        (taken, icon, text)
                     })
                     .await;
                 let source = SnapShotSource {
@@ -142,6 +144,7 @@ fn trigger(cx: &mut App) {
                     window_title: taken.title.clone(),
                     captured_at,
                     app_identifier: taken.bundle_id.clone(),
+                    app_icon,
                     accessibility,
                 };
                 Ok(Box::new(Captured { taken, source }))

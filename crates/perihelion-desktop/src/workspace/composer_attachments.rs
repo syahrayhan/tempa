@@ -1,9 +1,10 @@
 //! One local viewer for composer chips and explicitly selected sent files.
 //! Opening a preview never changes a message, sends a turn or uploads data.
+use super::snapshot_card::{card_picture, clean, sent_source, sent_thumbnail, snapshot_card};
 use super::*;
 use crate::attachment_preview::{
-    PickedAttachment, Picture, PreviewResult, SentPreview, THUMB_EDGE, VIEW_EDGE, file_size,
-    image_format, read_picture, read_sent_preview, record_attachment,
+    CARD_EDGE, PickedAttachment, Picture, PreviewResult, SentPreview, THUMB_EDGE, VIEW_EDGE,
+    file_size, image_format, read_picture, read_sent_preview, record_attachment,
 };
 use crate::preview_view::PreviewView;
 use gpui_kit::{
@@ -96,7 +97,8 @@ impl AttachmentSelection {
                     let source = input.snap.as_deref()?;
                     Some(perihelion_core::CapturedFrom {
                         app_name: safe_label(&source.app_name),
-                        window_title: safe_label(&source.window_title),
+                        window_title: clean(&source.window_title),
+                        source: serde_json::to_string(source).ok(),
                     })
                 }),
                 locator: origin
@@ -109,13 +111,7 @@ impl AttachmentSelection {
 }
 
 fn safe_label(name: &str) -> String {
-    let name: String = name
-        .chars()
-        .filter(|c| {
-            !c.is_control() && !matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
-        })
-        .take(160)
-        .collect();
+    let name = clean(name);
     if name.trim().is_empty() {
         "Attachment".to_owned()
     } else {
@@ -302,16 +298,21 @@ impl Workspace {
             .1
             .iter()
             .filter(|file| !previews.thumbnails.contains_key(*file))
-            .cloned()
+            .map(|file| {
+                let captured =
+                    (self.attachment_origins.get(file)).is_some_and(|origin| origin.snap.is_some());
+                let edge = if captured { CARD_EDGE } else { THUMB_EDGE };
+                (file.clone(), edge)
+            })
             .collect();
         if missing.is_empty() {
             return;
         }
         previews.thumbnail_load = Some(cx.spawn(async move |this, cx| {
-            for file in missing {
+            for (file, edge) in missing {
                 let path = workdir.join(&file);
                 let result = cx
-                    .background_spawn(async move { read_picture(&path, THUMB_EDGE) })
+                    .background_spawn(async move { read_picture(&path, edge) })
                     .await;
                 let applied = this.update(cx, |this, cx| {
                     let previews = &mut this.attachment_previews;
@@ -342,10 +343,12 @@ impl Workspace {
                 .flex_wrap()
                 .gap_2()
                 .children(self.attached_files.iter().enumerate().map(|(ix, file)| {
-                    let captured = (self.attachment_origins.get(file))
-                        .and_then(|origin| origin.snap.as_deref())
-                        .map(|s| captured_label(&s.app_name, &s.window_title));
-                    let name = captured.clone().unwrap_or_else(|| file_name(file));
+                    let snap =
+                        (self.attachment_origins.get(file)).and_then(|origin| origin.snap.clone());
+                    let name = snap.as_deref().map_or_else(
+                        || file_name(file),
+                        |s| captured_label(&s.app_name, &s.window_title),
+                    );
                     let path = file.clone();
                     let to_remove = file.clone();
                     let thumb = self.attachment_previews.thumbnails.get(file);
@@ -354,7 +357,7 @@ impl Workspace {
                             .ghost()
                             .small()
                             .min_w_0()
-                            .max_w(px(if captured.is_some() { 260. } else { 164. }))
+                            .max_w(px(164.))
                             .accessibility_label(format!("Preview {name}"))
                             .tooltip(match thumb {
                                 Some(Err(message)) => format!("{name}: {message}"),
@@ -363,6 +366,35 @@ impl Workspace {
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 this.open_attachment_preview(&path, window, cx)
                             }));
+                    let remove = Button::new(SharedString::from(format!("detach-{ix}")))
+                        .xsmall()
+                        .icon(IconName::X)
+                        .accessibility_label(format!("Remove {name}"))
+                        .tooltip(format!("Remove {name}"))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.attached_files.retain(|file| file != &to_remove);
+                            this.attachment_origins.remove(&to_remove);
+                            if let Some(open) = &this.open {
+                                let removed = std::slice::from_ref(&to_remove);
+                                this.drop_recordings(&open.thread.id, removed);
+                            }
+                            this.schedule_composer_draft_save(cx);
+                            cx.notify();
+                        }));
+                    if let Some(source) = snap {
+                        let picture = preview.p_0().max_w_full().w_full().h_full().when_some(
+                            thumb.and_then(|thumb| thumb.as_ref().ok()),
+                            |button, picture| button.child(card_picture(picture.frame.clone())),
+                        );
+                        return snapshot_card(
+                            &format!("draft-{ix}"),
+                            picture.into_any_element(),
+                            &source,
+                            cx,
+                        )
+                        .child(div().absolute().top_1().right_1().child(remove))
+                        .into_any_element();
+                    }
                     if let Some(Ok(picture)) = thumb {
                         preview = preview.h(px(62.)).px_1().child(
                             img(picture.frame.clone())
@@ -387,24 +419,8 @@ impl Workspace {
                         .rounded(cx.theme().radius)
                         .bg(palette.inset)
                         .child(preview)
-                        .child(
-                            Button::new(SharedString::from(format!("detach-{ix}")))
-                                .ghost()
-                                .xsmall()
-                                .icon(IconName::X)
-                                .accessibility_label(format!("Remove {name}"))
-                                .tooltip(format!("Remove {name}"))
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.attached_files.retain(|file| file != &to_remove);
-                                    this.attachment_origins.remove(&to_remove);
-                                    if let Some(open) = &this.open {
-                                        let removed = std::slice::from_ref(&to_remove);
-                                        this.drop_recordings(&open.thread.id, removed);
-                                    }
-                                    this.schedule_composer_draft_save(cx);
-                                    cx.notify();
-                                })),
-                        )
+                        .child(remove.ghost())
+                        .into_any_element()
                 }))
                 .into_any_element(),
         )
@@ -448,6 +464,38 @@ impl Workspace {
                 captured_label(&from.app_name, &from.window_title)
             });
             let tag = SharedString::from(format!("sent-attachment-{}-{ix}", item.id));
+            if let Some(source) = entry.captured.as_ref().map(sent_source) {
+                let key = format!("{}-{ix}", item.id);
+                let picture = match &entry.locator {
+                    Some(locator) => {
+                        let item_id = item.id.clone();
+                        let thread = open.thread.id.clone();
+                        let created_at = item.created_at;
+                        Button::new(tag)
+                            .ghost()
+                            .p_0()
+                            .size_full()
+                            .accessibility_label(format!("Preview sent attachment {name}"))
+                            .tooltip(format!("Preview {name} from this message"))
+                            .child(card_picture(sent_thumbnail(locator, &open.workdir)))
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.open_sent_attachment(
+                                    &thread, &item_id, created_at, ix, window, cx,
+                                );
+                            }))
+                            .into_any_element()
+                    }
+                    None => div()
+                        .id(tag)
+                        .test_support()
+                        .p_2()
+                        .text_xs()
+                        .text_color(cx.theme().muted_foreground)
+                        .child("Preview unavailable")
+                        .into_any_element(),
+                };
+                return snapshot_card(&key, picture, &source, cx).into_any_element();
+            }
             let Some(locator) = entry.locator else {
                 return div()
                     .id(tag)

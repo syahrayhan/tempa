@@ -24,6 +24,10 @@ pub struct SnapShotSource {
     pub captured_at: i64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub app_identifier: Option<String>,
+    /// The app's icon as a `data:image/png;base64,` URL, for the card of the
+    /// picture. Never part of the prompt.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub app_icon: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub accessibility: Option<Accessibility>,
 }
@@ -197,6 +201,7 @@ mod tests {
             window_title: text.into(),
             captured_at: 1,
             app_identifier: None,
+            app_icon: None,
             accessibility: Some(Accessibility::FlatText {
                 text: text.into(),
                 truncated: false,

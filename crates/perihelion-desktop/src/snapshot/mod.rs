@@ -21,6 +21,7 @@ use perihelion_engine::snapshots::{
 #[cfg(test)]
 pub(crate) mod fake;
 mod feedback;
+pub(crate) mod icon;
 #[cfg(target_os = "macos")]
 mod mac;
 mod service;
@@ -55,6 +56,8 @@ impl Permission {
 pub trait System: Send + Sync {
     fn supported(&self) -> bool;
     fn front_app(&self) -> Option<FrontApp>;
+    /// The picture of the icon of the app `pid`, in any size and format.
+    fn app_icon(&self, pid: i32) -> Option<Vec<u8>>;
     /// The display `bounds` are on: its number and where it is.
     fn screen_of(&self, bounds: &Bounds) -> Option<(u32, Bounds)>;
     /// Lets clicks pass through `window`, the one that shows the flash.
@@ -84,6 +87,9 @@ impl System for Unsupported {
         false
     }
     fn front_app(&self) -> Option<FrontApp> {
+        None
+    }
+    fn app_icon(&self, _: i32) -> Option<Vec<u8>> {
         None
     }
     fn screen_of(&self, _: &Bounds) -> Option<(u32, Bounds)> {

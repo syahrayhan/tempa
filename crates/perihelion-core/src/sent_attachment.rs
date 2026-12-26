@@ -46,6 +46,10 @@ pub struct SentAttachment {
 pub struct CapturedFrom {
     pub app_name: String,
     pub window_title: String,
+    /// The whole source of the picture as JSON: its icon, and the text of the
+    /// window for the card's popover and for copying.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<String>,
 }
 
 #[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]

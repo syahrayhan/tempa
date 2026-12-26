@@ -68,6 +68,7 @@ fn the_deepest_tree_reads_back_from_a_draft_and_a_stash_entry() {
         window_title: "main.rs".into(),
         captured_at: 1,
         app_identifier: None,
+        app_icon: None,
         accessibility: Some(accessibility),
     };
     let picture = work.path().join("window.png");
@@ -126,6 +127,7 @@ fn a_captured_window_reaches_the_agent_and_not_the_stored_message() {
         window_title: "main.rs".into(),
         captured_at: 1,
         app_identifier: None,
+        app_icon: None,
         accessibility: None,
     };
     let plan = engine

@@ -113,7 +113,9 @@ impl Workspace {
 mod tests {
     use super::*;
     use crate::snapshot::fake::{Fake, window};
+    use gpui_kit::test::TestWindowExt as _;
     use gpui_kit::{TestAppContext, base::Root, size};
+    use perihelion_core::{SENT_ATTACHMENTS_DETAIL_KEY, SentAttachments};
     use perihelion_engine::SnapShortcut;
 
     struct Fixture {
@@ -227,6 +229,71 @@ mod tests {
         let restored = attached(cx, &again);
         assert_eq!(restored.len(), 1);
         assert_eq!(restored[0].1.as_deref(), Some(&*source));
+    }
+
+    /// Stores a sent message with what the draft on screen has attached, as
+    /// sending does, without starting an agent.
+    fn sent(cx: &mut TestAppContext, fixture: &Fixture) -> Item {
+        let id = ItemId::generate();
+        let (entries, more) = cx.update(|app| {
+            fixture.workspace.update(app, |ws, cx| {
+                let workdir = ws.open.as_ref().unwrap().workdir.clone();
+                let draft = ws.current_draft(cx);
+                composer_attachments::AttachmentSelection::from_draft(&draft).record(&workdir)
+            })
+        });
+        let attachments = SentAttachments {
+            thread_id: fixture.thread.clone(),
+            message_id: id.clone(),
+            entries,
+            more,
+        };
+        let item = Item {
+            id,
+            thread_id: fixture.thread.clone(),
+            run_id: None,
+            run_ordinal: 0,
+            session_id: None,
+            kind: ItemKind::UserMessage,
+            text: "Why is this red?".into(),
+            detail: Some(serde_json::json!({ SENT_ATTACHMENTS_DETAIL_KEY: attachments })),
+            status: ItemStatus::Completed,
+            run_status: None,
+            created_at: 1,
+        };
+        fixture.engine.store().insert_item(&item).unwrap();
+        item
+    }
+
+    #[gpui_kit::test]
+    fn the_card_shows_the_apps_icon_before_and_after_sending(cx: &mut TestAppContext) {
+        let fixture = open(cx);
+        let frame = cx.update(|app| app.windows()[0]);
+        press(&fixture.fake);
+        cx.run_until_parked();
+        let files = attached(cx, &fixture.workspace);
+        let source = files[0].1.clone().unwrap();
+        let icon = source.app_icon.clone().expect("the app's icon");
+        assert!(icon.starts_with("data:image/png;base64,"));
+        cx.update_window(frame, |_, window, app| {
+            window.render_frame(app);
+            assert!(window.find("snapshot-icon-draft-0").visible());
+        })
+        .unwrap();
+
+        let item = sent(cx, &fixture);
+        let saved = SentAttachments::from_item(&item, &fixture.thread).unwrap();
+        let from = saved.entries[0].captured.clone().unwrap();
+        assert_eq!(snapshot_card::sent_source(&from), *source);
+        let again = show(cx, fixture.engine.clone(), fixture._folders[0].path());
+        let frame = cx.update(|app| *app.windows().last().unwrap());
+        cx.update_window(frame, |_, window, app| {
+            again.update(app, |ws, cx| ws.open_thread(&fixture.thread, window, cx));
+            window.render_frame(app);
+            let card = format!("snapshot-icon-{}-0", item.id);
+            assert!(window.find(SharedString::from(card)).visible());
+        })
+        .unwrap();
     }
 
     #[gpui_kit::test]

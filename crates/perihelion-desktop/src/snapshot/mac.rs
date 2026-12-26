@@ -10,8 +10,8 @@ use async_channel::Sender;
 
 use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
-use objc2::{Message, msg_send};
-use objc2_app_kit::NSWorkspace;
+use objc2::{Message, class, msg_send};
+use objc2_app_kit::{NSRunningApplication, NSWorkspace};
 use objc2_foundation::{NSArray, NSDictionary, NSNumber, NSString};
 use perihelion_engine::snapshots::{
     Accessibility, Bounds, CaptureError, Chord, Element, ElementState, FrontApp, READ_TIMEOUT,
@@ -404,6 +404,15 @@ impl System for Mac {
             bundle_id: app.bundleIdentifier().map(|id| id.to_string()),
             windows: windows(pid),
         })
+    }
+
+    fn app_icon(&self, pid: i32) -> Option<Vec<u8>> {
+        // SAFETY: the class method takes a pid_t and returns nil for an app it
+        // does not know. NSRunningApplication may be asked from any thread.
+        let app: Option<Retained<NSRunningApplication>> = unsafe {
+            msg_send![class!(NSRunningApplication), runningApplicationWithProcessIdentifier: pid]
+        };
+        Some(app?.icon()?.TIFFRepresentation()?.to_vec())
     }
 
     fn scale_factor(&self, bounds: &Bounds) -> f64 {

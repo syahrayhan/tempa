@@ -107,6 +107,14 @@ impl System for Fake {
         })
     }
 
+    fn app_icon(&self, _: i32) -> Option<Vec<u8>> {
+        let mut bytes = std::io::Cursor::new(Vec::new());
+        image::DynamicImage::new_rgb8(128, 128)
+            .write_to(&mut bytes, image::ImageFormat::Png)
+            .unwrap();
+        Some(bytes.into_inner())
+    }
+
     fn screen_of(&self, _: &Bounds) -> Option<(u32, Bounds)> {
         Some((
             1,
