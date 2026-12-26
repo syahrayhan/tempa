@@ -160,6 +160,10 @@ impl Workspace {
             cx.notify();
             return false;
         }
+        if self.several_models().is_none() && self.compact_before_send(&draft, window, cx) {
+            self.clear_composer(window, cx);
+            return true;
+        }
         let Some(open) = &self.open else {
             return false;
         };
@@ -352,7 +356,13 @@ impl Workspace {
             TurnMessage::Task(dispatch) => Some(dispatch.clone()),
             _ => None,
         };
-        let own = task.is_none();
+        let compaction = match &message {
+            TurnMessage::Compact(why) => Some(*why),
+            _ => None,
+        };
+        let own = task.is_none() && compaction.is_none();
+        self.idle_compaction
+            .note_turn(&target.thread_id, compaction.is_some());
         if own {
             self.notice = None;
         }
@@ -416,6 +426,9 @@ impl Workspace {
         let mut context = perihelion_engine::UserMessageContext::default();
         if fresh {
             context = context.with_fresh_session();
+        }
+        if let Some(why) = compaction {
+            context = context.with_idle_compaction(why);
         }
         if let Some(reply) = editable.as_ref().and_then(|draft| draft.reply.as_ref()) {
             if reply.thread != thread_id {
@@ -516,7 +529,9 @@ impl Workspace {
                     let _profile_use = engine.preflight_supported_prompt(&turn_choice)?;
                     // Skills are read from disk, so one runs before any
                     // session has listed it.
-                    let (draft, command) = if typed && message.starts_with(['/', '$']) {
+                    let (draft, command) = if compaction.is_some() {
+                        (message, true)
+                    } else if typed && message.starts_with(['/', '$']) {
                         let skills = engine.skills(&turn_choice, &agent_dir);
                         agent_commands::as_agent_command(
                             &turn_choice.provider,
@@ -564,6 +579,12 @@ impl Workspace {
                     } else {
                         None
                     };
+                    // Without its session the whole history would be sent again.
+                    if compaction.is_some() && !native_alive {
+                        return Err(perihelion_engine::Error::Invalid(
+                            "the agent session could not be resumed".into(),
+                        ));
+                    }
                     if let Some(selected) = selected {
                         context = context.with_captures(selected.captures.clone());
                         let (files, more) = selected.record(&agent_dir);
@@ -657,6 +678,10 @@ impl Workspace {
                             this.task_turn_started(dispatch, &thread_id, started, cx);
                         }
                         if !started {
+                            // What waited for the compaction goes without it.
+                            if compaction.is_some() {
+                                this.dispatch_queued_soon(cx);
+                            }
                             if own {
                                 this.resume_failed(&thread_id, cx);
                                 if let Some(draft) = editable {
@@ -675,6 +700,10 @@ impl Workspace {
                             }
                             this.ask_for_plan(&key, cx);
                         }
+                    }
+                    Err(error) if compaction.is_some() => {
+                        log::warn!("compacting an idle chat: {error}");
+                        this.dispatch_queued_soon(cx);
                     }
                     Err(error) => {
                         let reason = error.to_string();
@@ -1505,8 +1534,11 @@ impl Workspace {
                 review.update(cx, |review, cx| review.refresh(cx));
             }
             self.refresh_compare_strip(cx);
+            // A compaction of an idle chat asks for nothing.
+            let compacted = self.idle_compaction.finished(&thread_id);
             let scheduled = finished_turn.filter(|turn| self.is_task_turn(&thread_id, *turn));
-            if let Some(turn) = scheduled {
+            if compacted {
+            } else if let Some(turn) = scheduled {
                 self.end_task_turn(thread_id.clone(), turn, notification, cx);
             } else {
                 if let Some((kind, what)) = notification {
@@ -1520,8 +1552,9 @@ impl Workspace {
             if self.queue.has(&thread_id) {
                 self.dispatch_queued_soon(cx);
             }
-            let limited = self.handle_usage_limit(&thread_id, scheduled.is_some(), cx);
-            if !limited && !self.queue.is_paused(&thread_id) {
+            let limited =
+                !compacted && self.handle_usage_limit(&thread_id, scheduled.is_some(), cx);
+            if !compacted && !limited && !self.queue.is_paused(&thread_id) {
                 self.after_turn(&thread_id, cx);
             }
         } else if asked

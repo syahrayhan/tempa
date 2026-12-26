@@ -881,6 +881,18 @@ pub struct AppSettings {
     pub worktrees_dir: String,
     /// Clone a new worktree's unchanged files copy-on-write (macOS).
     pub fast_worktree_checkout: bool,
+    /// The warning at the top of Settings, Labs was dismissed.
+    pub labs_warning_accepted: bool,
+    /// Threads in project folders take a second line.
+    pub two_line_folder_rows: bool,
+    /// E-mail addresses, IP addresses and API keys are painted over on screen.
+    pub broadcast_mode: bool,
+    /// Remove what old tool calls carried once the database passes 1 GiB.
+    pub delete_old_tool_calls: bool,
+    /// When idle Claude chats are compacted, and what single accounts do
+    /// instead, keyed by provider scope.
+    pub idle_compaction: crate::IdleCompaction,
+    pub account_idle_compaction: BTreeMap<String, crate::IdleCompaction>,
     pub confirm_archive: bool,
     /// "Unpin confirmation".
     pub confirm_unpin: bool,
@@ -1154,6 +1166,12 @@ impl Default for AppSettings {
             worktree_submodules: None,
             worktrees_dir: String::new(),
             fast_worktree_checkout: false,
+            labs_warning_accepted: false,
+            two_line_folder_rows: false,
+            broadcast_mode: false,
+            delete_old_tool_calls: false,
+            idle_compaction: Default::default(),
+            account_idle_compaction: BTreeMap::new(),
             confirm_archive: false,
             confirm_unpin: false,
             confirm_delete: true,

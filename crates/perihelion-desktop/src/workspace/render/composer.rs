@@ -100,6 +100,7 @@ impl Workspace {
                         })),
                 )
             })
+            .children(self.render_compaction_chip(open, cx))
             .children(self.render_dictation(cx))
             .child(self.render_primary_action(open, &controls, hint, cx));
 
@@ -259,7 +260,10 @@ impl Workspace {
                 Primary::Send => round("send")
                     .primary()
                     .icon(Icon::new(IconName::ArrowUp).size(px(16.)))
-                    .accessibility_label("Send")
+                    .accessibility_label(match self.compaction_send_hint(open) {
+                        Some(_) => "Compact and send",
+                        None => "Send",
+                    })
                     .disabled(
                         !controls.has_draft
                             && !self.recording()
@@ -268,7 +272,10 @@ impl Workspace {
                                 .iter()
                                 .any(|file| util::is_wav(std::path::Path::new(file))),
                     )
-                    .tooltip(hint)
+                    .tooltip(
+                        self.compaction_send_hint(open)
+                            .map_or_else(|| hint.into(), SharedString::from),
+                    )
                     .on_click(cx.listener(|this, _, window, cx| this.submit(window, cx))),
             },
         )

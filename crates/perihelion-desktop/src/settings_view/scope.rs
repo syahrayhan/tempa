@@ -96,6 +96,7 @@ impl SettingsTab {
                 | Self::Chat
                 | Self::Diffs
                 | Self::SnapShots
+                | Self::Labs
                 | Self::About
         )
     }

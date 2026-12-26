@@ -16,6 +16,7 @@ pub(super) mod timeline;
 mod tool_images;
 mod transcript_actions;
 
+use super::idle_compaction;
 use super::*;
 use crate::command_palette::{PALETTE_HEIGHT, PALETTE_WIDTH};
 use crate::motion::{FadeIn as _, Row};
@@ -98,6 +99,7 @@ impl Workspace {
         let palette = theme::palette(cx);
         let expanded = open.expanded.contains(&item.id);
         let item_id = item.id.clone();
+        crate::broadcast::note(item.id.as_str(), &item.text, cx);
         let toggle = cx.listener(move |this, _, _, cx| {
             if let Some(open) = &mut this.open {
                 if !open.expanded.remove(&item_id) {
@@ -108,7 +110,8 @@ impl Workspace {
         });
 
         match item.kind {
-            ItemKind::UserMessage => self.render_prompt(open, item, roomy, toggle, window, cx),
+            ItemKind::UserMessage => idle_compaction::marker(item, cx)
+                .unwrap_or_else(|| self.render_prompt(open, item, roomy, toggle, window, cx)),
             ItemKind::AssistantMessage => match perihelion_engine::html_render_of(item) {
                 Some(visual) => self.render_visual(open, item, visual, cx),
                 None => self.render_reply(open, item, row, window, cx),
