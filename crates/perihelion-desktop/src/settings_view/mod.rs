@@ -6,6 +6,7 @@ mod app_updates;
 mod appearance;
 mod archive;
 mod browser;
+mod command_line;
 mod devices;
 mod diagnostics;
 mod keyboard;
@@ -15,6 +16,7 @@ mod mcp;
 mod navigation;
 mod navigation_entries;
 mod new_projects;
+mod outside_agents;
 mod pages;
 mod palette;
 pub use palette::SettingKey;
@@ -582,6 +584,8 @@ pub struct SettingsView {
     pruning: bool,
     _stats_task: Task<()>,
     _prune_task: Task<()>,
+    command_line: command_line::CommandLine,
+    outside: outside_agents::OutsideAgents,
     diagnostics: diagnostics::DiagnosticsPanel,
     /// Sign-out or account removal in flight per auth key.
     signout_tasks: HashMap<String, Task<()>>,
@@ -611,6 +615,7 @@ pub struct SettingsView {
     archive: archive::ArchivePanel,
     licenses: licenses::LicensePanel,
     show_background_advanced: bool,
+    show_chat_advanced: bool,
     show_add_workflow: bool,
 }
 
@@ -627,6 +632,7 @@ impl SettingsView {
         view.refresh_agents();
         view.probe_all_auth(cx);
         view.open_registry(cx);
+        command_line::look(window, cx);
         view
     }
 
@@ -877,6 +883,8 @@ impl SettingsView {
             pruning: false,
             _stats_task: Task::ready(()),
             _prune_task: Task::ready(()),
+            command_line: Default::default(),
+            outside: outside_agents::OutsideAgents::new(window, cx),
             diagnostics: diagnostics::DiagnosticsPanel::default(),
             signout_tasks: HashMap::new(),
             signing_out: HashSet::new(),
@@ -895,6 +903,7 @@ impl SettingsView {
             archive: archive::ArchivePanel::new(window, cx),
             licenses: licenses::LicensePanel::new(window, cx),
             show_background_advanced: false,
+            show_chat_advanced: false,
             show_add_workflow: false,
         };
         view.reload_tasks(cx);
@@ -969,6 +978,9 @@ impl SettingsView {
                 ) =>
             {
                 self.show_background_advanced = true;
+            }
+            Group::Composer if found.title == "Show skills in slash menu" => {
+                self.show_chat_advanced = true;
             }
             // These are steps of the "Add provider" dialog.
             Group::Registry => self.open_wizard(true, false, window, cx),

@@ -97,7 +97,11 @@ impl Workspace {
             self.run_slash(command, &args, window, cx);
             return;
         }
-        self.send(window, cx);
+        if !self.settings.queue_follow_ups && self.can_steer(&text) {
+            self.steer(window, cx);
+        } else {
+            self.send(window, cx);
+        }
     }
 
     /// Sends a workflow's prompt in the open thread, as if typed: it queues
@@ -156,12 +160,9 @@ impl Workspace {
             return false;
         };
         if open.running.is_some() {
-            if self.settings.queue_follow_ups {
-                self.queue.push_draft(open.thread.id.clone(), draft);
-                self.clear_composer(window, cx);
-                return true;
-            }
-            return false;
+            self.queue.push_draft(open.thread.id.clone(), draft);
+            self.clear_composer(window, cx);
+            return true;
         }
         if self.several_models().is_some() {
             self.send_to_models(draft, window, cx);
@@ -1390,9 +1391,7 @@ impl Workspace {
         }
 
         let mut approval_changed = false;
-        if let Some(split) = &mut self.split
-            && split.thread.id == thread_id
-        {
+        for split in self.panes_of(&thread_id) {
             for change in &changes {
                 upsert(&mut split.items, change.item.clone());
             }
@@ -1433,6 +1432,7 @@ impl Workspace {
             {
                 self.reload_split();
             }
+            self.reload_popouts();
             self.reload_projects();
             self.refresh_side_data(cx);
             if let Some((review, _)) = &self.review {
@@ -2174,9 +2174,12 @@ impl Workspace {
                             .update(cx, |state, cx| state.focus(window, cx));
                     }
                 } else {
+                    // The memory outlives the chips.
+                    let written = cite::written_out(note, &self.attached_references);
+                    let cites = self.take_cites(note);
                     self.save_memory(
-                        note.to_string(),
-                        Some(format!("/remember {note}")),
+                        written,
+                        Some((format!("/remember {note}"), cites)),
                         false,
                         window,
                         cx,

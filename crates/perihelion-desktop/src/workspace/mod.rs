@@ -71,8 +71,8 @@ pub(crate) use shortcuts::{
     ChangeTheme, ComposerMode, CopyPullRequest, CopyPullRequestNumber, CycleAppearance,
     FocusNextArea, FocusPreviousArea, JumpThread1, JumpThread2, JumpThread3, JumpThread4,
     JumpThread5, JumpThread6, JumpThread7, JumpThread8, JumpThread9, NavigateBack, NavigateForward,
-    NextThread, OpenBranchMenu, OpenUsage, OpenWorkspaceMenu, PreviousThread, PreviousWorktree,
-    ReopenClosedPanel, StopTurn, UndoThreadAction,
+    NextThread, OpenBranchMenu, OpenUsage, OpenWorkspaceMenu, PopOutThread, PreviousThread,
+    PreviousWorktree, ReopenClosedPanel, StopTurn, UndoThreadAction,
 };
 pub(crate) use turn::kept_models;
 pub(crate) use util::{age, favorite_key, local_clock, short_path};
@@ -105,7 +105,8 @@ gpui_kit::actions!(
         ToggleSideChat,
         MinimizeWindow,
         ZoomWindow,
-        CloseWindow
+        CloseWindow,
+        CiteSelection
     ]
 );
 
@@ -648,6 +649,12 @@ pub struct Workspace {
     notice: Option<SharedString>,
     toasts: toasts::Toasts,
     link_menu: Option<file_links::LinkMenu>,
+    file_dialog: Option<file_dialog::FileDialog>,
+    /// Cites of this run, so a pasted marker brings its chip.
+    cites_made: Vec<references::ChatReference>,
+    cite_comment: Option<cite::CiteComment>,
+    /// The reply and words last drawn as selected, for the cite shortcut.
+    citable: std::cell::RefCell<Option<(ItemId, String)>>,
     /// A popover, menu, list or dialog is open, as of the frame being drawn;
     /// `None` before the first one. See [`Self::note_popups`].
     popup_open: Option<bool>,
@@ -769,7 +776,12 @@ pub struct Workspace {
     side_chat_input: Entity<InputState>,
     /// A second chat shown beside the open one.
     split: Option<split::SplitPane>,
+    popouts: HashMap<ThreadId, popout::Popout>,
     _subscriptions: Vec<Subscription>,
+    /// The call a dialog asks the user about, for an outside MCP client. It goes with the dialog.
+    asking_for_client: std::rc::Weak<std::cell::RefCell<Option<perihelion_engine::AppCall>>>,
+    /// Goes with the dialog that asks to add the folder of a link.
+    asking_to_add: std::rc::Weak<()>,
 }
 
 mod account_quota;
@@ -802,11 +814,14 @@ mod conflicts;
 mod cross_review;
 mod devices;
 pub use devices::stop_devices_on_quit;
+mod cite;
 mod dictation;
 mod discover;
 mod drafts;
 mod drag;
 mod edit_from_here;
+mod effort_bars;
+mod file_dialog;
 mod file_links;
 mod file_tabs;
 mod focus;
@@ -818,6 +833,10 @@ pub(crate) use history_swipe::scrolls_sideways;
 mod identity;
 pub(crate) use identity::{account_accent, provider_mark};
 mod import;
+mod incoming;
+mod outside_calls;
+mod popout;
+pub use incoming::{Incoming, opening_failed, opening_window, receive, take_incoming};
 mod inline_media;
 pub(crate) use identity::project_tile;
 pub(crate) use inline_media::assistant_markdown;
@@ -845,9 +864,7 @@ mod proactive;
 pub(crate) use app_menu::{
     About, BringAllToFront, CheckForUpdates, Hide, HideOthers, ShowAll, ToggleFullScreen,
 };
-pub use opened_pages::{
-    opened_page, opening_failed, opening_window, show_opened_page, take_opened_pages,
-};
+pub use opened_pages::opened_page;
 mod processes;
 mod project_actions;
 mod project_defaults;
@@ -1072,6 +1089,7 @@ impl Workspace {
                     // The slash and `@` menus follow the text.
                     InputEvent::Change => {
                         this.composer_word_changed(cx);
+                        this.sync_cites(cx);
                         this.schedule_composer_draft_save(cx);
                         cx.notify()
                     }
@@ -1316,6 +1334,10 @@ impl Workspace {
             notice: startup_notice,
             toasts: toasts::Toasts::new(cx),
             link_menu: None,
+            file_dialog: None,
+            cites_made: Vec::new(),
+            cite_comment: None,
+            citable: Default::default(),
             popup_open: None,
             revision: 0,
             window_handle: window.window_handle(),
@@ -1388,7 +1410,10 @@ impl Workspace {
             side_quotes: HashMap::new(),
             side_chat_input,
             split: None,
+            popouts: HashMap::new(),
             settings,
+            asking_for_client: Default::default(),
+            asking_to_add: Default::default(),
             keys: Default::default(),
             undo: Default::default(),
             _subscriptions: subscriptions,
@@ -1734,6 +1759,8 @@ impl Workspace {
             self.widen_project_scope(cx);
         }
         self.reload_thread_repos();
+        // A followed chat left mid-turn keeps what was sent to it.
+        self.reload_popouts();
         self.show_chat_modes();
         self.restore_view_position(other_chat);
         if !skip_project_model_probe {
@@ -1816,6 +1843,12 @@ impl Workspace {
                     open.changes = changes.clone();
                     open.repository = Some(repository);
                     open.linked_repositories = linked;
+                }
+                if let Some(dialog) = &this.file_dialog {
+                    dialog.view.update(cx, |view, cx| {
+                        view.set_changes(changes.clone(), cx);
+                        view.refresh(cx);
+                    });
                 }
                 if let Some((explorer, _)) = &this.file_explorer {
                     explorer.update(cx, |explorer, cx| explorer.set_changes(changes, cx));

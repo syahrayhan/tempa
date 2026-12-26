@@ -187,7 +187,7 @@ impl ReviewView {
         });
         let subscription = cx.subscribe(&working, |this, _, event, cx| {
             match event {
-                EditEvent::Changed => this.edited(cx),
+                EditEvent::Changed | EditEvent::Renewed => this.edited(cx),
                 EditEvent::Saved => {
                     this.load_changes(cx);
                     cx.emit(ReviewEvent::ChangesReverted);
