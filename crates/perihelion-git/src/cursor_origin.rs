@@ -471,7 +471,10 @@ impl Forge for CursorOrigin {
                 .send("PATCH", &path, Some(&body))
                 .and_then(|reply| api.value(&reply));
             let why = match asked {
-                Ok(made) if made["visibility"] == "private" => break made,
+                // An answer without the field is taken at its word, as T3 Code does.
+                Ok(made) if made["visibility"].as_str().is_none_or(|v| v == "private") => {
+                    break made;
+                }
                 Ok(_) => String::new(),
                 Err(_) if tries < 3 => {
                     std::thread::sleep(RETRY);
@@ -479,9 +482,9 @@ impl Forge for CursorOrigin {
                 }
                 Err(error) => format!(" {error}"),
             };
-            // Nothing is pushed to a repository that was not said to be private.
+            // Nothing is pushed to a repository that may be open.
             return Err(Error::Unsure(format!(
-                "Created {owner}/{repo}, but Cursor Origin did not say it is private, so it may \
+                "Created {owner}/{repo}, but Cursor Origin did not make it private, so it may \
                  be public or open to your whole team. Nothing was pushed. Set it to private on \
                  cursor.com.{why}"
             )));

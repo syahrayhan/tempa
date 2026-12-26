@@ -89,7 +89,7 @@ fn answer(line: &str) -> (u16, String, String) {
         ("PATCH", "/repos/ana/harbor/pulls/7") => "{}".to_owned(),
         ("POST", "/repos/ana/harbor/pulls/7/reviews") => return (0, String::new(), String::new()),
         ("POST", "/repos/ana") => "{}".to_owned(),
-        ("PATCH", "/repos/ana/harbor") => r#"{"visibility":"private"}"#.to_owned(),
+        ("PATCH", "/repos/ana/harbor") => "{}".to_owned(),
         ("PATCH", "/repos/cy/harbor") => r#"{"visibility":"public"}"#.to_owned(),
         ("POST", "/repos/bo" | "/repos/cy") => "{}".to_owned(),
         _ => return (404, String::new(), r#"{"message":"not found"}"#.to_owned()),
@@ -266,7 +266,7 @@ fn a_repository_is_made_private_or_the_user_is_told_it_is_not() {
         .unwrap_err();
     assert!(open.unsure(), "{open}");
     assert!(open.to_string().contains("may be public"), "{open}");
-    // A success that does not say private is no better.
+    // A success that names another visibility is no better.
     let public = CursorOrigin
         .create_repository(dir, "cy/harbor", true)
         .unwrap_err();
