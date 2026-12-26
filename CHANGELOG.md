@@ -8,6 +8,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- SnapShots (macOS, off by default): a shortcut that works in any app puts a picture of the window in front into your draft, with the app's name, the window's title and, if you want, its text.
+- Settings → SnapShots: setup, a recorder for the shortcut, capture sound, flash and animation.
 - A Tools drawer for the open simulator or emulator: apps, appearance, text size, accessibility, location, permissions, push messages and an event log.
 - Fold and unfold foldable Android emulators.
 - Right-click menus for the terminal, picture and video previews, a pull request's number, an archived chat, a branch and the workspace path.
