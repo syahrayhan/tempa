@@ -740,3 +740,24 @@ fn a_floating_box_keeps_below_the_toasts(cx: &mut TestAppContext) {
         assert_eq!(bounds(cx), before, "{name}");
     }
 }
+
+#[gpui_kit::test]
+fn what_a_link_warns_of_stays_and_what_it_cannot_do_is_an_error(cx: &mut TestAppContext) {
+    let t = Fixture::new(cx);
+    let follow = |cx: &mut TestAppContext, link: &str| {
+        t.with(cx, |view, window, cx| view.open_deep_link(link, window, cx));
+        t.pass(cx, SECOND);
+    };
+    let kinds = |cx: &mut TestAppContext| {
+        t.draw(cx, |_, app| {
+            let view = t.owner.read(app);
+            let kinds = view.toasts.manager.iter().map(|(_, toast, _)| toast.kind);
+            kinds.collect::<Vec<_>>()
+        })
+    };
+    follow(cx, "perihelion://new?prompt=Fix%E2%80%AE%20it");
+    t.pass(cx, SECOND * 60);
+    assert_eq!(kinds(cx), [Kind::Warning]);
+    follow(cx, "perihelion://chat/no-such-chat");
+    assert_eq!(kinds(cx), [Kind::Warning, Kind::Error]);
+}
