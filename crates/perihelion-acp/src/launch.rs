@@ -244,7 +244,35 @@ pub fn presets() -> Vec<AgentPreset> {
             &[DEFAULT_MODEL],
             &[],
         ),
+        muse(),
     ]
+}
+
+/// Muse Code speaks no ACP: this program runs as its adapter, see
+/// [`crate::muse`].
+fn muse() -> AgentPreset {
+    let own = std::env::current_exe().map_or_else(
+        |_| "perihelion".to_owned(),
+        |exe| exe.to_string_lossy().into_owned(),
+    );
+    let mut preset = preset(
+        "muse",
+        "Muse Code",
+        &own,
+        &[crate::muse::SUBCOMMAND, "muse", "muse"],
+        "Runs `muse serve`. Requires Muse Code to be installed; sign in with `muse login`.",
+        &[DEFAULT_MODEL],
+        &[(
+            "reasoning_effort",
+            "Reasoning",
+            &["low", "medium", "high", "xhigh", "max"],
+            "high",
+        )],
+    )
+    .with_cli("muse");
+    // A key counts only when it is set for this agent in Settings.
+    preset.launch.env_remove = vec!["META_API_KEY".to_owned()];
+    preset
 }
 
 /// Whether the launch program exists: found on the login-shell `PATH`, or an
@@ -261,8 +289,11 @@ pub fn is_available(launch: &AgentLaunch) -> bool {
 /// only available when its vendor CLI is installed too: `npx` alone says
 /// nothing about the agent.
 pub fn is_preset_available(preset: &AgentPreset) -> bool {
-    is_available(&preset.launch)
-        && (preset.launch.program != "npx" || resolve_program_nowait(&preset.cli).is_some())
+    let needs = match crate::muse::program_of(&preset.launch) {
+        Some(program) => Some(program),
+        None => (preset.launch.program == "npx").then_some(preset.cli.as_str()),
+    };
+    is_available(&preset.launch) && needs.is_none_or(|cli| resolve_program_nowait(cli).is_some())
 }
 
 /// Launch description of the bundled offline demo agent `perihelion-mock-agent`.
@@ -298,7 +329,10 @@ mod tests {
     fn presets_have_expected_commands() {
         let presets = presets();
         let by_id = |id: &str| presets.iter().find(|p| p.id == id).expect("preset exists");
-        assert_eq!(presets.len(), 9);
+        assert_eq!(presets.len(), 10);
+        let muse = by_id("muse");
+        assert_eq!(muse.launch.args, ["agent-adapter", "muse", "muse"]);
+        assert_eq!(muse.launch.env_remove, ["META_API_KEY"]);
         assert_eq!(by_id("gemini").launch.program, "gemini");
         assert_eq!(by_id("gemini").launch.args, ["--acp"]);
         assert_eq!(by_id("opencode").launch.args, ["acp"]);
@@ -329,7 +363,8 @@ mod tests {
                 "kiro",
                 "cursor",
                 "fx",
-                "pi"
+                "pi",
+                "muse"
             ]
         );
 
@@ -385,7 +420,8 @@ mod tests {
     fn every_preset_names_its_vendor_cli() {
         for p in presets() {
             assert!(!p.cli.is_empty(), "{}", p.id);
-            if p.launch.program == "npx" {
+            // An adapter is not the vendor's program.
+            if p.launch.program == "npx" || crate::muse::program_of(&p.launch).is_some() {
                 assert_ne!(p.cli, p.launch.program, "{}", p.id);
             } else {
                 assert_eq!(p.cli, p.launch.program, "{}", p.id);
@@ -414,6 +450,25 @@ mod tests {
         p.launch.program = "npx".to_owned();
         p.cli = "perihelion-definitely-not-installed".to_owned();
         assert!(!is_preset_available(&p));
+    }
+
+    #[test]
+    fn muse_needs_its_own_program_and_takes_a_chosen_one() {
+        let mut muse = muse();
+        muse.launch.program = std::env::current_exe()
+            .expect("current exe")
+            .to_string_lossy()
+            .into_owned();
+        assert!(crate::muse::set_program(
+            &mut muse.launch,
+            "perihelion-definitely-not-installed"
+        ));
+        assert!(!is_preset_available(&muse));
+        let own = muse.launch.program.clone();
+        assert!(crate::muse::set_program(&mut muse.launch, &own));
+        assert!(is_preset_available(&muse));
+        let mut other = presets().remove(0).launch;
+        assert!(!crate::muse::set_program(&mut other, "x"));
     }
 
     #[test]

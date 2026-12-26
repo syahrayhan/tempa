@@ -29,13 +29,19 @@ const TTL: Duration = Duration::from_secs(6 * 60 * 60);
 const RETRY: Duration = Duration::from_secs(5 * 60);
 
 /// The agent CLIs Perihelion knows how to check, in the order they are updated.
-pub(crate) const VENDORS: [Vendor; 3] = [Vendor::Codex, Vendor::Claude, Vendor::Antigravity];
+pub(crate) const VENDORS: [Vendor; 4] = [
+    Vendor::Codex,
+    Vendor::Claude,
+    Vendor::Antigravity,
+    Vendor::Muse,
+];
 
 pub(crate) fn provider_id(vendor: Vendor) -> &'static str {
     match vendor {
         Vendor::Codex => "codex",
         Vendor::Claude => "claude-code",
         Vendor::Antigravity => "antigravity",
+        Vendor::Muse => "muse",
     }
 }
 
@@ -44,6 +50,7 @@ pub(crate) fn provider_name(vendor: Vendor) -> &'static str {
         Vendor::Codex => "Codex",
         Vendor::Claude => "Claude Code",
         Vendor::Antigravity => "Antigravity",
+        Vendor::Muse => "Muse Code",
     }
 }
 

@@ -20,6 +20,24 @@ use items::{Model, text_of};
 /// The argument that makes Perihelion's program be this adapter.
 pub const SUBCOMMAND: &str = "agent-adapter";
 
+/// The `muse` program of a launch that runs this adapter.
+pub fn program_of(launch: &crate::AgentLaunch) -> Option<&str> {
+    match launch.args.as_slice() {
+        [command, agent, program, ..] if command == SUBCOMMAND && agent == "muse" => Some(program),
+        _ => None,
+    }
+}
+
+/// Runs another `muse` program through the adapter; false when `launch` does
+/// not run it.
+pub fn set_program(launch: &mut crate::AgentLaunch, program: &str) -> bool {
+    let runs = program_of(launch).is_some();
+    if runs {
+        program.clone_into(&mut launch.args[2]);
+    }
+    runs
+}
+
 /// T3 Code's limit for one request to Muse, and the shorter one for its start.
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 const START_TIMEOUT: Duration = Duration::from_secs(20);

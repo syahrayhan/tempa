@@ -117,6 +117,10 @@ impl Engine {
 /// Claude Code and Codex approve ordinary edits themselves in their edit mode,
 /// so what they still send then is what they held back, and the user decides.
 pub fn folder_check_applies(provider: &str, config: Option<&SessionConfig>) -> bool {
+    // Muse is not offered Auto-accept edits: a chat in that mode is asked.
+    if provider == "muse" {
+        return false;
+    }
     if !matches!(provider, "claude-code" | "codex") {
         return true;
     }
@@ -426,6 +430,8 @@ fn known_mode_ids(provider: &str, mode: RuntimeMode) -> Option<&'static [&'stati
         ],
         "antigravity" => [&["default"], &["auto_edit"], &["auto"], &["yolo"]],
         "gemini" => [&["default"], &["autoEdit"], &[], &["yolo"]],
+        // Muse has no mode that accepts edits, as in T3 Code.
+        "muse" => [&["supervised"], &[], &["auto"], &["full-access"]],
         // Its modes are agents, not permission levels.
         "opencode" => [&[], &[], &[], &[]],
         _ => return None,
