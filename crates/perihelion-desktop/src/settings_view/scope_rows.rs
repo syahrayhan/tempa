@@ -65,7 +65,12 @@ macro_rules! field {
     };
 }
 
-const FIELDS: [Field; 14] = [
+const FIELDS: [Field; 15] = [
+    field!("Add action", actions, |s| match s.project_actions.len() {
+        0 => "None".to_owned(),
+        1 => "1 action".to_owned(),
+        n => format!("{n} actions"),
+    }),
     Field {
         built_in: Some("New worktree"),
         file: |d| {
@@ -157,6 +162,9 @@ pub(super) fn overlay(global: &AppSettings, own: &ProjectDefaults) -> AppSetting
     if let Some(on) = own.auto_pull {
         s.auto_pull = on;
     }
+    if let Some(actions) = &own.actions {
+        s.project_actions.clone_from(actions);
+    }
     if let Some(method) = &own.merge_method {
         s.merge_method.clone_from(method);
     }
@@ -203,6 +211,11 @@ fn record(before: &AppSettings, after: &AppSettings, own: &mut ProjectDefaults) 
         agent_browser_access,
         agent_browser_access,
         Some(after.agent_browser_access)
+    );
+    changed!(
+        project_actions,
+        actions,
+        Some(after.project_actions.clone())
     );
     changed!(
         cleanup,

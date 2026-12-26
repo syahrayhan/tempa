@@ -138,6 +138,7 @@ impl Engine {
         }
         let (thread, _) =
             self.create_thread_inner(project_id, title, isolation, false, None, from)?;
+        self.hold_agent_worktree(&thread, from)?;
         if let Some(from) = from {
             self.group_started_thread(from, &thread.id);
         }
@@ -155,15 +156,16 @@ impl Engine {
         if isolation == Isolation::Worktree {
             self.refuse_agent_layout(&parent.project_id, Some(&parent.id))?;
         }
-        self.create_thread_inner(
+        let (thread, _) = self.create_thread_inner(
             &parent.project_id,
             title,
             isolation,
             false,
             Some(parent.id.clone()),
             Some(&parent.id),
-        )
-        .map(|(thread, _)| thread)
+        )?;
+        self.hold_agent_worktree(&thread, Some(&parent.id))?;
+        Ok(thread)
     }
 
     pub(crate) fn create_thread_inner(
@@ -211,6 +213,9 @@ impl Engine {
             }
             None => None,
         };
+        if let Some(path) = &thread.worktree_path {
+            self.note_new_worktree(path, false)?;
+        }
         if let Err(error) = self.inner.store.insert_thread(&thread) {
             if let Some(path) = &worktree_path {
                 self.remove_linked_worktrees(&project.id, path);

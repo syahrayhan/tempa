@@ -20,11 +20,15 @@ log.workspace = true
 toml = "0.8"
 async-channel.workspace = true
 jiff.workspace = true
+# Already built for perihelion-desktop; reads the size of a repository's picture.
+image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "webp", "gif"] }
 # Already built for regex; hides a page's secrets from agents.
 aho-corasick = "1"
 # Already built for png and for perihelion-desktop; unpack the themes of an Open VSX package.
 miniz_oxide = "0.8"
 roxmltree = "0.21.2"
+# Already built for perihelion-desktop; draws a repository's SVG icon once, small.
+resvg = { version = "0.49.0", default-features = false }
 # Already built for perihelion-desktop; checks the addresses agents may open.
 url = "2"
 # Already built for perihelion-store; reads OpenCode and Antigravity histories.

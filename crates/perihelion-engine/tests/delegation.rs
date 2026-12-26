@@ -491,6 +491,45 @@ fn a_scheduled_task_is_never_looser_than_its_maker() {
 }
 
 #[test]
+fn an_agents_schedule_starts_no_action_below_full_access() {
+    let setup = Setup::new();
+    let engine = &setup.fx.engine;
+    let action = perihelion_engine::ProjectAction {
+        id: "up".into(),
+        name: "Up".into(),
+        command: "true".into(),
+        run_on_worktree_create: true,
+        run_on_settle: true,
+        ..Default::default()
+    };
+    engine
+        .update_settings(|settings| settings.project_actions = vec![action])
+        .unwrap();
+    for (mode, runs) in [
+        (RuntimeMode::ApprovalRequired, false),
+        (RuntimeMode::FullAccess, true),
+    ] {
+        engine
+            .set_chat_runtime_mode(&setup.parent.id, mode)
+            .unwrap();
+        let ask = json!({
+            "prompt": "check the build",
+            "schedule": {"type": "interval", "everyMs": 3_600_000},
+            "bindToCurrentThread": false,
+        });
+        let task = setup.tool("schedule_task", ask).unwrap();
+        let task = task["scheduledTaskId"].as_str().unwrap();
+        let now = perihelion_engine::local_now();
+        let due = engine.run_scheduled_task_now(task, &now).unwrap().unwrap();
+        let chat = engine.prepare_task_run(&due).unwrap().thread;
+        assert!(chat.worktree_path.is_some());
+        let on_create = engine.take_worktree_action(&chat.id).unwrap();
+        assert_eq!(on_create.is_some(), runs, "{mode:?}");
+        assert_eq!(engine.settle_action(&chat).unwrap().is_some(), runs);
+    }
+}
+
+#[test]
 fn a_handoff_moves_the_chat_once_its_turn_ends() {
     let setup = Setup::new();
     let engine = &setup.fx.engine;
@@ -532,6 +571,39 @@ fn a_handoff_moves_the_chat_once_its_turn_ends() {
     assert!(waiting[0].user, "it needs no leave to manage chats");
     assert!(waiting[0].text.contains("feature/x"));
     assert!(!engine.worktree_handoff_pending(&setup.parent.id));
+}
+
+#[test]
+fn the_actions_of_a_worktree_an_agent_moves_to_need_full_access() {
+    for (mode, runs) in [
+        (RuntimeMode::FullAccess, true),
+        (RuntimeMode::ApprovalRequired, false),
+    ] {
+        let setup = Setup::new();
+        let engine = &setup.fx.engine;
+        let action = perihelion_engine::ProjectAction {
+            id: "up".into(),
+            name: "Up".into(),
+            command: "true".into(),
+            run_on_worktree_create: true,
+            run_on_settle: true,
+            ..Default::default()
+        };
+        engine
+            .update_settings(|s| s.project_actions = vec![action])
+            .unwrap();
+        let parent = &setup.parent.id;
+        engine.set_chat_runtime_mode(parent, mode).unwrap();
+        setup
+            .tool("worktree_handoff", json!({"branch": "feature/x"}))
+            .unwrap();
+        finish(&setup, parent);
+        let moved = engine.apply_worktree_handoffs().unwrap().remove(0).thread;
+        let made = engine.take_worktree_action(parent).unwrap();
+        assert_eq!(made.is_some(), runs, "{mode:?}");
+        let settled = engine.settle_action(&moved).unwrap();
+        assert_eq!(settled.is_some(), runs, "{mode:?}");
+    }
 }
 
 #[test]
