@@ -296,6 +296,98 @@ mod tests {
         .unwrap();
     }
 
+    fn click(cx: &mut TestAppContext, frame: gpui_kit::AnyWindowHandle, id: &str) {
+        let id = SharedString::from(id.to_owned());
+        cx.update_window(frame, |_, window, app| {
+            window.render_frame(app);
+            window.click(id, app);
+        })
+        .unwrap();
+        cx.run_until_parked();
+    }
+
+    fn shows(cx: &mut TestAppContext, frame: gpui_kit::AnyWindowHandle, id: &str) {
+        let id = SharedString::from(id.to_owned());
+        cx.update_window(frame, |_, window, app| {
+            window.render_frame(app);
+            assert!(window.find(id).visible());
+        })
+        .unwrap();
+    }
+
+    /// The bytes of the picture on the clipboard.
+    fn copied(cx: &mut TestAppContext) -> Vec<u8> {
+        let item = cx.read_from_clipboard().expect("something copied");
+        match item.entries().first() {
+            Some(gpui_kit::ClipboardEntry::Image(image)) => image.bytes.clone(),
+            other => panic!("not a picture: {other:?}"),
+        }
+    }
+
+    #[gpui_kit::test]
+    fn a_copied_snapshot_pasted_back_is_a_capture_again(cx: &mut TestAppContext) {
+        let fixture = open(cx);
+        let frame = cx.update(|app| app.windows()[0]);
+        press(&fixture.fake);
+        cx.run_until_parked();
+        let files = attached(cx, &fixture.workspace);
+        let source = files[0].1.clone().unwrap();
+
+        click(cx, frame, "snapshot-contents-draft-0");
+        shows(cx, frame, "snapshot-data-draft-0");
+        click(cx, frame, "snapshot-copy-draft-0");
+        let picture = copied(cx);
+        let workdir = cx.update(|app| {
+            let ws = fixture.workspace.read(app);
+            ws.open.as_ref().unwrap().workdir.clone()
+        });
+        assert_eq!(picture, std::fs::read(workdir.join(&files[0].0)).unwrap());
+
+        cx.update(|app| {
+            fixture.workspace.update(app, |ws, cx| {
+                // Another picture is only a picture.
+                let mut other = picture.clone();
+                other.push(0);
+                let pasted = vec![("png", picture.clone()), ("png", other)];
+                ws.paste_attachments(pasted, Vec::new(), cx);
+            })
+        });
+        cx.run_until_parked();
+        let files = attached(cx, &fixture.workspace);
+        assert_eq!(files.len(), 3);
+        assert_eq!(files[1].1.as_deref(), Some(&*source));
+        assert_eq!(files[2].1, None);
+    }
+
+    #[gpui_kit::test]
+    fn the_enlarged_picture_and_the_sent_message_show_and_copy_its_data(cx: &mut TestAppContext) {
+        let fixture = open(cx);
+        let frame = cx.update(|app| app.windows()[0]);
+        press(&fixture.fake);
+        cx.run_until_parked();
+
+        click(cx, frame, "preview-attachment-0");
+        click(cx, frame, "snapshot-view-toggle");
+        shows(cx, frame, "snapshot-data-viewer");
+        click(cx, frame, "snapshot-copy-viewer");
+        let picture = copied(cx);
+        click(cx, frame, "close-attachment-preview");
+
+        let item = sent(cx, &fixture);
+        cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(String::new()));
+        let again = show(cx, fixture.engine.clone(), fixture._folders[0].path());
+        let frame = cx.update(|app| *app.windows().last().unwrap());
+        cx.update_window(frame, |_, window, app| {
+            again.update(app, |ws, cx| ws.open_thread(&fixture.thread, window, cx));
+        })
+        .unwrap();
+        cx.run_until_parked();
+        click(cx, frame, &format!("snapshot-contents-{}-0", item.id));
+        shows(cx, frame, &format!("snapshot-data-{}-0", item.id));
+        click(cx, frame, &format!("snapshot-copy-{}-0", item.id));
+        assert_eq!(copied(cx), picture);
+    }
+
     #[gpui_kit::test]
     fn a_source_that_cannot_be_read_costs_only_itself(cx: &mut TestAppContext) {
         let fixture = open(cx);

@@ -146,6 +146,11 @@ fn read_bytes(file: File) -> PreviewResult<Vec<u8>> {
     Ok(bytes)
 }
 
+/// The bytes of a picture file as they are, within the preview limits.
+pub(crate) fn picture_bytes(path: &Path) -> PreviewResult<Vec<u8>> {
+    read_bytes(local_file(path)?)
+}
+
 /// [`read_picture`] for bytes already in hand, within the same limits.
 pub(crate) fn picture_of(bytes: Vec<u8>, format: ImageFormat, edge: u32) -> PreviewResult<Picture> {
     let _permit = DECODE

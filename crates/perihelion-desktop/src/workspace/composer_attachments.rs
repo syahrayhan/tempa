@@ -1,6 +1,9 @@
 //! One local viewer for composer chips and explicitly selected sent files.
 //! Opening a preview never changes a message, sends a turn or uploads data.
-use super::snapshot_card::{card_picture, clean, sent_source, sent_thumbnail, snapshot_card};
+use super::snapshot_card::{
+    Copied, PictureAt, Shown, card_picture, clean, data_view, details, sent_source, sent_thumbnail,
+    snapshot_card,
+};
 use super::*;
 use crate::attachment_preview::{
     CARD_EDGE, PickedAttachment, Picture, PreviewResult, SentPreview, THUMB_EDGE, VIEW_EDGE,
@@ -17,6 +20,7 @@ use perihelion_core::{
 };
 use std::cell::{Cell, RefCell};
 use std::path::Path;
+use std::sync::Arc;
 
 pub(super) type AttachmentOrigins = HashMap<String, PickedAttachment>;
 
@@ -137,10 +141,14 @@ pub(super) struct DraftAttachmentPreviews {
     thumbnails: HashMap<String, PreviewResult<Picture>>,
     thumbnail_load: Option<Task<()>>,
     viewer: Option<ActiveViewer>,
+    pub(super) copied: Option<Copied>,
+    pub(super) copied_mark: Rc<RefCell<Option<SharedString>>>,
 }
 
 struct ViewerState {
     closed: Cell<bool>,
+    /// A captured picture's data is shown in its place.
+    data: Cell<bool>,
     content: RefCell<Option<PreviewResult<SentPreview>>>,
     rich: RefCell<Option<Entity<PreviewView>>>,
 }
@@ -386,10 +394,13 @@ impl Workspace {
                             thumb.and_then(|thumb| thumb.as_ref().ok()),
                             |button, picture| button.child(card_picture(picture.frame.clone())),
                         );
+                        let at = (self.open.as_ref())
+                            .map(|open| PictureAt::Draft(open.workdir.join(file)));
+                        let shown = self.snapshot_shown(source, at, cx);
                         return snapshot_card(
                             &format!("draft-{ix}"),
                             picture.into_any_element(),
-                            &source,
+                            &shown,
                             cx,
                         )
                         .child(div().absolute().top_1().right_1().child(remove))
@@ -494,7 +505,10 @@ impl Workspace {
                         .child("Preview unavailable")
                         .into_any_element(),
                 };
-                return snapshot_card(&key, picture, &source, cx).into_any_element();
+                let at = (entry.locator.clone())
+                    .map(|locator| PictureAt::Sent(locator, open.workdir.clone()));
+                let shown = self.snapshot_shown(Arc::new(source), at, cx);
+                return snapshot_card(&key, picture, &shown, cx).into_any_element();
             }
             let Some(locator) = entry.locator else {
                 return div()
@@ -553,17 +567,16 @@ impl Workspace {
                 file: file.to_owned(),
             },
         };
-        self.show_attachment_viewer(
-            scope,
-            file_name(file),
-            ViewerLoad::Draft(
-                open.workdir.join(file),
-                self.attachment_origins.get(file).cloned(),
-                open.workdir.clone(),
-            ),
-            window,
-            cx,
+        let load = ViewerLoad::Draft(
+            open.workdir.join(file),
+            self.attachment_origins.get(file).cloned(),
+            open.workdir.clone(),
         );
+        let at = PictureAt::Draft(open.workdir.join(file));
+        let snapshot = (self.attachment_origins.get(file))
+            .and_then(|origin| origin.snap.clone())
+            .map(|source| self.snapshot_shown(source, Some(at), cx));
+        self.show_attachment_viewer(scope, file_name(file), load, snapshot, window, cx);
     }
 
     fn open_sent_attachment(
@@ -595,13 +608,13 @@ impl Workspace {
                 created_at,
             },
         };
-        self.show_attachment_viewer(
-            scope,
-            safe_label(&entry.name),
-            ViewerLoad::Sent(locator, open.workdir.clone()),
-            window,
-            cx,
-        );
+        let snapshot = entry.captured.as_ref().map(sent_source).map(|source| {
+            let at = PictureAt::Sent(locator.clone(), scope.workdir.clone());
+            (Arc::new(source), at)
+        });
+        let load = ViewerLoad::Sent(locator, scope.workdir.clone());
+        let snapshot = snapshot.map(|(source, at)| self.snapshot_shown(source, Some(at), cx));
+        self.show_attachment_viewer(scope, safe_label(&entry.name), load, snapshot, window, cx);
     }
 
     fn show_attachment_viewer(
@@ -609,6 +622,7 @@ impl Workspace {
         scope: ViewerScope,
         name: String,
         source: ViewerLoad,
+        snapshot: Option<Shown>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -619,6 +633,7 @@ impl Workspace {
         let sent = matches!(scope.source, ViewerSource::Sent { .. });
         let state = Rc::new(ViewerState {
             closed: Cell::new(false),
+            data: Cell::new(false),
             content: RefCell::new(None),
             rich: RefCell::new(None),
         });
@@ -658,11 +673,54 @@ impl Workspace {
                 None => div().text_sm().child("Loading local preview…").into_any_element(),
             }
             };
+            let (bar, content) = match &snapshot {
+                None => (None, content),
+                Some(shown) => {
+                    let toggle = match details(&shown.source) {
+                        Some((_, json)) => {
+                            let data = view.data.get();
+                            let label = match (data, json) {
+                                (true, _) => "Show screenshot",
+                                (false, true) => "Show accessibility JSON",
+                                (false, false) => "Show extracted text",
+                            };
+                            let view = view.clone();
+                            Button::new("snapshot-view-toggle")
+                                .outline()
+                                .small()
+                                .icon(if data {
+                                    IconName::Image
+                                } else {
+                                    IconName::FileText
+                                })
+                                .label(label)
+                                .on_click(move |_, window, _| {
+                                    view.data.set(!view.data.get());
+                                    window.refresh();
+                                })
+                                .into_any_element()
+                        }
+                        None => shown.contents_button("viewer").into_any_element(),
+                    };
+                    let bar = h_flex()
+                        .gap_2()
+                        .child(toggle)
+                        .children(shown.copy_button("viewer"));
+                    let content = if view.data.get() {
+                        data_view("viewer", &shown.source, height, window, cx)
+                            .h(height)
+                            .into_any_element()
+                    } else {
+                        content
+                    };
+                    (Some(bar), content)
+                }
+            };
             let close = view.clone();
             let dismiss = view.clone();
             form.title(name.clone())
                 .width(width)
-                .child(content)
+                .child(v_flex().gap_2().children(bar).child(content))
                 .on_close(move |_, window, cx| {
                     close.closed.set(true);
                     #[cfg(target_os = "macos")]
