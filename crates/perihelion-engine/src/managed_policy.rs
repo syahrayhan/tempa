@@ -883,6 +883,32 @@ mod tests {
     }
 
     #[test]
+    fn a_projects_cleanup_off_outlives_a_lock() {
+        let data = tempfile::tempdir().unwrap();
+        let repo = tempfile::tempdir().unwrap();
+        let engine = Engine::in_memory(data.path()).unwrap();
+        let project = engine.add_project(repo.path()).unwrap();
+        let off = ProjectDefaults {
+            cleanup: Some(crate::ProjectCleanup::Off),
+            ..ProjectDefaults::default()
+        };
+        engine.save_project_defaults(&project.id, &off).unwrap();
+        let policy = r#"{"schemaVersion":1,"organization":"x",
+            "settings":{"cleanup.worktree_on_merge":{"value":true,"locked":true}}}"#;
+        let (_dir, path, owner) = file(policy, 0o644);
+        engine.load_managed_policy(&path, owner).unwrap();
+        let mut shown = engine.project_defaults(&project.id).unwrap();
+        assert_ne!(shown.cleanup, off.cleanup, "the policy removes worktrees");
+        // Something else of the project is saved.
+        shown.mcp_enabled.insert("docs".into(), false);
+        engine.save_project_defaults(&project.id, &shown).unwrap();
+        let saved = engine
+            .store()
+            .get_setting(&format!("project_defaults:{}", project.id));
+        assert!(!saved.unwrap().unwrap().contains("worktree_on_merge"));
+    }
+
+    #[test]
     fn a_lock_on_one_cleanup_rule_holds_that_rule_alone() {
         let data = tempfile::tempdir().unwrap();
         let repo = tempfile::tempdir().unwrap();

@@ -533,7 +533,8 @@ impl Engine {
 
     /// Removes a project from Perihelion. Its threads, items and memories are
     /// deleted from the database; nothing on disk (the project directory or
-    /// any thread worktree) is touched.
+    /// any thread worktree) is touched. Its own MCP servers are switched off;
+    /// [`Engine::forget_project_servers`] removes them, off the UI thread.
     pub fn remove_project(&self, project_id: &ProjectId) -> Result<()> {
         // While the project is still known: what its chats half made goes.
         let mut chats = Vec::new();

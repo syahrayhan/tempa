@@ -179,8 +179,16 @@ impl Engine {
         // lifted.
         let mut defaults = defaults.clone();
         crate::managed_policy::copy_fields(&mut defaults, &previous, &self.locked_overrides());
-        if let Some(crate::ProjectCleanup::Custom(rules)) = &previous.cleanup {
-            self.keep_locked_rules(&mut defaults.cleanup, rules);
+        let mut shown = previous.clone();
+        self.drop_locked_overrides(&mut shown);
+        if defaults.cleanup == shown.cleanup {
+            defaults.cleanup = previous.cleanup;
+        } else if let Some(own) = previous.cleanup {
+            let rules = match own {
+                crate::ProjectCleanup::Off => crate::CleanupRules::default(),
+                crate::ProjectCleanup::Custom(rules) => rules,
+            };
+            self.keep_locked_rules(&mut defaults.cleanup, &rules);
         }
         if let Some(chat) = &defaults.chat
             && previous.chat.as_ref() != Some(chat)

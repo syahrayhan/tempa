@@ -38,11 +38,12 @@ impl Engine {
             .collect()
     }
 
-    /// Deletes what a removed project chose for itself, its MCP servers too.
+    /// Deletes what a removed project chose for itself. Its MCP servers are
+    /// only switched off: [`Engine::forget_project_servers`] removes them.
     pub(crate) fn forget_project_choices(&self, project: &ProjectId) -> Result<()> {
         self.store().delete_setting(&key(project))?;
         self.store().delete_setting(&project_key(project))?;
-        self.forget_project_servers(project)
+        self.stop_project_servers(project)
     }
 
     /// The agents to choose from in a chat of `project`.
@@ -141,6 +142,9 @@ mod tests {
         assert_eq!(engine.fake_secret_count(), 2);
 
         engine.remove_project(&id).unwrap();
+        let servers = engine.settings().unwrap().mcp_servers;
+        assert!(servers.iter().all(|server| !server.enabled));
+        engine.forget_project_servers(&id).unwrap();
 
         assert!(engine.projects().unwrap().is_empty());
         for gone in [key(&id), project_key(&id)] {
