@@ -60,16 +60,27 @@ impl Engine {
         // It shares the parent's worktree, and only what the parent kept of it.
         self.leave_out_like(&child.id, &parent.id)?;
         self.set_thread_folder(&child.id, self.thread_folder(&parent.id)?.as_deref())?;
-        if let Some(item_id) = &up_to
-            && let Err(error) = store.copy_items_for_fork(&parent.id, item_id, &child.id)
-        {
-            if let Err(cleanup) = store.delete_thread(&child.id) {
-                log::warn!(
-                    "could not remove the half-made fork {}: {cleanup}",
-                    child.id
-                );
+        let copies = match &up_to {
+            Some(item_id) => store.copy_items_for_fork(&parent.id, item_id, &child.id),
+            None => Ok(Vec::new()),
+        };
+        let copies = match copies {
+            Ok(copies) => copies,
+            Err(error) => {
+                if let Err(cleanup) = store.delete_thread(&child.id) {
+                    log::warn!(
+                        "could not remove the half-made fork {}: {cleanup}",
+                        child.id
+                    );
+                }
+                return Err(error.into());
             }
-            return Err(error.into());
+        };
+        for mut copy in copies {
+            if self.own_answer_files(&mut copy) {
+                store.update_item_detail(&copy.id, copy.detail.as_ref())?;
+                store.update_item_text_status(&copy.id, &copy.text, copy.status)?;
+            }
         }
         self.inherit_runtime_mode(&child.id, &parent.id)?;
         Ok(child)
@@ -153,12 +164,13 @@ impl Engine {
             if let Some(detail) = &mut detail {
                 SentAttachments::forget_sources(detail);
             }
-            let copy = next_item(
+            let mut copy = next_item(
                 original.kind,
                 original.text.clone(),
                 detail,
                 original.status,
             );
+            self.own_answer_files(&mut copy);
             store.insert_item(&copy)?;
             store.copy_html_page(&original.id, &copy.id)?;
         }

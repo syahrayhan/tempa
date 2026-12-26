@@ -248,6 +248,7 @@ fn is_turn_kind(kind: ItemKind) -> bool {
             | ItemKind::AssistantMessage
             | ItemKind::ProposedPlan
             | ItemKind::Error
+            | ItemKind::Question
     )
 }
 
@@ -263,6 +264,7 @@ fn is_handed_off(kind: ItemKind) -> bool {
             | ItemKind::RunInterruptResult
             | ItemKind::FileChange
             | ItemKind::ProposedPlan
+            | ItemKind::Question
     )
 }
 

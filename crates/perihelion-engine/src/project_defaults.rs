@@ -114,21 +114,32 @@ fn valid_model_id(id: &str) -> bool {
 
 impl Engine {
     pub fn project_defaults(&self, id: &ProjectId) -> Result<ProjectDefaults> {
+        let mut defaults = self.stored_project_defaults(id)?;
+        self.drop_locked_overrides(&mut defaults);
+        Ok(defaults)
+    }
+
+    /// What the project's defaults say, whatever a policy makes of it.
+    fn stored_project_defaults(&self, id: &ProjectId) -> Result<ProjectDefaults> {
         self.project_of(id)?;
         let value = self.store().get_setting(&project_key(id))?;
-        value
+        Ok(value
             .map(|v| {
                 serde_json::from_str(&v)
                     .map_err(|_| Error::Invalid("Invalid saved project defaults".into()))
             })
-            .transpose()
-            .map(Option::unwrap_or_default)
+            .transpose()?
+            .unwrap_or_default())
     }
 
     /// Stores local defaults only. A new chat default requires a scoped
     /// supported-provider sign-in that was already verified.
     pub fn save_project_defaults(&self, id: &ProjectId, defaults: &ProjectDefaults) -> Result<()> {
-        let previous = self.project_defaults(id)?;
+        let previous = self.stored_project_defaults(id)?;
+        // What a policy locks stays as the user last left it, for when it is
+        // lifted.
+        let mut defaults = defaults.clone();
+        crate::managed_policy::copy_fields(&mut defaults, &previous, &self.locked_overrides());
         if let Some(chat) = &defaults.chat
             && previous.chat.as_ref() != Some(chat)
         {
@@ -150,10 +161,10 @@ impl Engine {
         {
             return Err(Error::Invalid("That shell is not installed".into()));
         }
-        if *defaults == ProjectDefaults::default() {
+        if defaults == ProjectDefaults::default() {
             self.store().delete_setting(&project_key(id))?;
         } else {
-            let value = serde_json::to_string(defaults)
+            let value = serde_json::to_string(&defaults)
                 .map_err(|_| Error::Invalid("Couldn't serialize project defaults".into()))?;
             self.store().set_setting(&project_key(id), &value)?;
         }
@@ -183,6 +194,10 @@ impl Engine {
     }
 
     pub fn new_chat_project_default(&self, id: &ThreadId) -> Result<Option<ProjectChatDefault>> {
+        // A snapshot from before the policy does not outlive it.
+        if self.locked_overrides().contains(&"chat") {
+            return Ok(None);
+        }
         self.store()
             .get_setting(&thread_key(id))?
             .map(|v| {

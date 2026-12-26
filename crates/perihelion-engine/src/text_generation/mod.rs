@@ -242,6 +242,9 @@ impl Engine {
     }
 
     fn writer_cli(&self, provider: &str) -> Option<PathBuf> {
+        if !self.policy_allows_provider(provider) {
+            return None;
+        }
         if !self.inner.agent_writers.load(Ordering::Relaxed) {
             return self
                 .inner

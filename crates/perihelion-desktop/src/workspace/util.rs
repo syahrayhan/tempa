@@ -932,6 +932,7 @@ pub(super) fn export_thread_markdown(title: &str, items: &[Item]) -> String {
             ItemKind::AssistantMessage => ("Assistant", text.to_string()),
             ItemKind::ProposedPlan => ("Plan", text.to_string()),
             ItemKind::Error => ("Error", text.to_string()),
+            ItemKind::Question => ("Question", text.to_string()),
             ItemKind::CommandExecution => ("Command", format!("```\n{text}\n```")),
             ItemKind::FileChange => ("File change", text.to_string()),
             ItemKind::ToolCall => ("Tool", text.to_string()),

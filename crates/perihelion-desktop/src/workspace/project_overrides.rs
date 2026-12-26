@@ -271,15 +271,19 @@ impl Editor {
             apply: |d, value| d.auto_pull = value,
         };
         let mut rows = vec![
-            choice(new_threads, cx),
-            choice(start_from_remote, cx),
-            choice(submodules, cx),
-            choice(cleanup, cx),
+            self.unless_fixed("new_worktree", "New threads", choice(new_threads, cx)),
+            self.unless_fixed(
+                "start_from_remote",
+                "Start from remote",
+                choice(start_from_remote, cx),
+            ),
+            self.unless_fixed("submodules", "Submodules", choice(submodules, cx)),
+            self.unless_fixed("cleanup", "Automatic worktree cleanup", choice(cleanup, cx)),
         ];
         if let Some(ProjectCleanup::Custom(rules)) = draft.cleanup {
             rows.extend(cleanup_rows(rules, cx));
         }
-        rows.push(choice(auto_pull, cx));
+        rows.push(self.unless_fixed("auto_pull", "Automatically pull", choice(auto_pull, cx)));
         let from = MERGE_METHODS
             .iter()
             .find(|(_, name)| *name == inherited.merge_method)
@@ -305,7 +309,11 @@ impl Editor {
                 .map(|_| (|d: &mut ProjectDefaults| d.merge_method = None) as fn(&mut _)),
             apply: |d, value| d.merge_method = value,
         };
-        rows.push(choice(merge_method, cx));
+        rows.push(self.unless_fixed(
+            "merge_method",
+            "Default merge method",
+            choice(merge_method, cx),
+        ));
 
         let mut providers: Vec<(String, String)> = Vec::new();
         for agent in agents {
@@ -385,6 +393,14 @@ impl Editor {
                     }))
                     .into_any_element(),
             );
+            return rows;
+        }
+        let fixed = self
+            .managed
+            .as_ref()
+            .is_some_and(|(_, fields)| fields.contains(&"disabled_skills"));
+        if fixed && !self.tools.skills.is_empty() {
+            rows.push(self.unless_fixed("disabled_skills", "Skills", div()));
             return rows;
         }
         for name in &self.tools.skills {

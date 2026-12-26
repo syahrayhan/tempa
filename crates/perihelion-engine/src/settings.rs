@@ -625,6 +625,8 @@ pub fn merge_settings(
             || key == "provider_env"
             || key == "text_generators"
             || key == "github_tokens"
+            || key == "secret_provider"
+            || key == "otlp"
             || key == "github_logins"
         {
             continue;
@@ -998,6 +1000,14 @@ pub struct AppSettings {
     pub provider_env: BTreeMap<String, Vec<crate::EnvVar>>,
     /// One row per GitHub host with a saved token; see [`Engine::set_github_token`].
     pub github_tokens: Vec<crate::EnvVar>,
+    /// The 1Password account `op://` references are read from.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub secret_provider: Option<crate::SecretProvider>,
+    /// The managed policy keeps provider launch settings out; never saved.
+    #[serde(skip)]
+    pub managed_launch: bool,
+    /// Where the local diagnostics are also sent; see [`Engine::set_otlp_export`].
+    pub otlp: crate::diagnostics::OtlpExport,
     /// The `gh` logins chosen per host; see [`Engine::set_github_login`].
     pub github_logins: BTreeMap<String, perihelion_git::HostLogins>,
     /// Per provider scope; see [`Engine::set_instance`].
@@ -1185,6 +1195,9 @@ impl Default for AppSettings {
             provider_overrides: Vec::new(),
             provider_env: BTreeMap::new(),
             github_tokens: Vec::new(),
+            secret_provider: None,
+            managed_launch: false,
+            otlp: Default::default(),
             github_logins: BTreeMap::new(),
             instances: BTreeMap::new(),
             custom_models: BTreeMap::new(),
@@ -1276,6 +1289,11 @@ impl Engine {
     /// Reads the saved application settings, falling back to defaults when
     /// absent or unreadable.
     pub fn settings(&self) -> Result<AppSettings> {
+        Ok(self.apply_policy(self.stored_settings()?))
+    }
+
+    /// The settings as saved, without the managed policy over them.
+    fn stored_settings(&self) -> Result<AppSettings> {
         let raw = self.inner.store.get_setting(SETTINGS_KEY)?;
         let Some(raw) = raw else {
             return Ok(AppSettings::default());
@@ -1364,13 +1382,20 @@ impl Engine {
     }
 
     pub(crate) fn write_settings(&self, settings: &AppSettings) -> Result<()> {
+        let kept;
+        let settings = if self.managed_policy().is_some() {
+            kept = self.keep_under_policy(settings, &self.stored_settings().unwrap_or_default())?;
+            &kept
+        } else {
+            settings
+        };
         let json = serde_json::to_string(settings)
             .map_err(|e| crate::error::Error::Invalid(format!("serializing settings: {e}")))?;
         #[cfg(test)]
         if json.contains(FAIL_SETTINGS_WRITE) {
             return Err(crate::error::Error::Invalid("the write failed".into()));
         }
-        if settings.recover_composer_drafts {
+        if self.apply_policy(settings.clone()).recover_composer_drafts {
             self.inner.store.set_setting(SETTINGS_KEY, &json)?;
         } else {
             self.inner
@@ -1621,6 +1646,15 @@ impl Engine {
         self.update_settings(|s| s.onboarding_completed = false)
     }
 
+    /// What to hand back after writing `settings`: under a managed policy,
+    /// what reads back.
+    fn saved(&self, settings: AppSettings) -> Result<AppSettings> {
+        match self.managed_policy() {
+            Some(_) => self.settings(),
+            None => Ok(settings),
+        }
+    }
+
     /// Re-reads the settings, applies `change` and saves them, under one lock
     /// so no other change is lost. Do slow work before calling, not in `change`.
     pub fn update_settings(&self, change: impl FnOnce(&mut AppSettings)) -> Result<AppSettings> {
@@ -1628,7 +1662,7 @@ impl Engine {
         let mut settings = self.settings()?;
         change(&mut settings);
         self.write_settings(&settings)?;
-        Ok(settings)
+        self.saved(settings)
     }
 
     /// [`Engine::update_settings`] for what is kept per instance: refused, under
@@ -1643,7 +1677,7 @@ impl Engine {
         let mut settings = self.settings()?;
         change(&mut settings);
         self.write_settings(&settings)?;
-        Ok(settings)
+        self.saved(settings)
     }
 
     /// [`Engine::check_provider`] for an instance: its account must exist too.

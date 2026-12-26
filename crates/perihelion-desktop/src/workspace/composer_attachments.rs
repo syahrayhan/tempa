@@ -208,6 +208,8 @@ pub(super) fn find_sent_item<'a>(
 enum ViewerLoad {
     Draft(PathBuf, Option<PickedAttachment>, PathBuf),
     Sent(SentAttachmentLocator, PathBuf),
+    /// A file the app kept itself, in a folder of its own.
+    Kept(PathBuf),
 }
 
 impl ViewerLoad {
@@ -226,9 +228,23 @@ impl ViewerLoad {
                 file_size(&path).map(|bytes| SentPreview::File { bytes })
             }
             Self::Sent(locator, workdir) => read_sent_preview(&locator, &workdir),
+            Self::Kept(path) => {
+                let (locator, folder) = kept_file(&path).ok_or(KEPT_GONE)?;
+                read_sent_preview(&locator, &folder)
+            }
         }
     }
 }
+
+/// How a file the app kept itself is read: as a sent one in the folder it lies in.
+pub(super) fn kept_file(path: &Path) -> Option<(SentAttachmentLocator, PathBuf)> {
+    let folder = path.parent()?;
+    let file = PickedAttachment::local(path, folder)?;
+    Some((record_attachment(&file, folder)?, folder.to_owned()))
+}
+
+/// The words of a sent attachment that is gone.
+pub(super) const KEPT_GONE: &str = "The original attachment is no longer available in this chat.";
 
 struct ActiveViewer {
     scope: ViewerScope,
@@ -685,6 +701,31 @@ impl Workspace {
         };
         let load = ViewerLoad::Sent(locator, scope.workdir.clone());
         self.show_attachment_viewer(scope, safe_label(&entry.name), load, window, cx);
+    }
+
+    /// Opens a file kept with the answer of `item`, as a sent attachment.
+    pub(super) fn open_answer_file(
+        &mut self,
+        item: &ItemId,
+        created_at: i64,
+        path: PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if image_format(&path).is_some() {
+            return self.open_answer_picture(item, created_at, path, window, cx);
+        }
+        let Some(open) = &self.open else { return };
+        let scope = ViewerScope {
+            thread: open.thread.id.clone(),
+            workdir: open.workdir.clone(),
+            source: ViewerSource::Sent {
+                item: item.clone(),
+                created_at,
+            },
+        };
+        let name = safe_label(&file_name(&path.to_string_lossy()));
+        self.show_attachment_viewer(scope, name, ViewerLoad::Kept(path), window, cx);
     }
 
     fn show_attachment_viewer(

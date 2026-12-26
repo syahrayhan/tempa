@@ -84,6 +84,7 @@ mod limits;
 mod linked;
 pub mod markdown_depth;
 pub use find::visible_markdown;
+mod managed_policy;
 pub mod math;
 mod mcp_config;
 mod mcp_gateway;
@@ -115,6 +116,7 @@ mod projects;
 mod provider_auto_update;
 mod provider_instance;
 mod provider_usage;
+mod questions;
 mod recent_threads;
 mod recorder;
 mod references;
@@ -130,6 +132,9 @@ mod runs;
 mod schedule;
 mod scheduled_tasks;
 mod scratch;
+mod secret_keys;
+mod secret_provider;
+mod secret_requests;
 mod secrets;
 mod settings;
 mod settle;
@@ -182,6 +187,7 @@ pub use deep_link::{
     parse_deep_link, reads_as_it_is, repo_link_name,
 };
 pub use github_accounts::{GithubHost, GithubProjectAccount, GithubStatus, LoginScope};
+pub use managed_policy::{ManagedPolicy, POLICY_PATH};
 pub use mcp_config::{McpLaunch, replaced_by};
 pub use mcp_gateway::apps::{
     MCP_APP_HEIGHT, McpApp, McpAppCall, McpAppDone, McpAppRequest, McpAppStep, mcp_app_document,
@@ -214,7 +220,11 @@ pub use provider_instance::{
     EnvMerge, account_denied, literal_args, merge_env_rows, scope_provider,
 };
 pub use references::{ChatExcerpt, ChatReferencePreview, REFERENCE_DIVIDER};
+pub use secret_keys::{PastedKey, key_name_problem, pasted_key_reference, pasted_keys};
+pub use secret_provider::{SecretProvider, is_secret_reference};
+pub use secret_requests::{REQUEST_SECRET_TOOL, SecretAsk, SecretField, Unsaved as SecretUnsaved};
 pub use secrets::EnvVar;
+pub use secrets::SavedSecret;
 pub use settle::PullNow;
 pub use skills::{Skill, skill_instructions};
 pub use text_generation::guide::{
@@ -335,10 +345,13 @@ pub use project_defaults::{ProjectChatDefault, ProjectDefaults, ProjectShell};
 pub use project_meta::{ProjectIcon, ProjectMeta};
 pub use projects::{NewProject, default_clone_destination, expand_home, project_folder_name};
 pub use provider_usage::{ProviderUsage, UsageAmount, UsageWindow, limits_cli};
+pub use questions::{
+    AnswerFiles, QuestionEntry, QuestionRecord, QuestionState, answers_with_files,
+};
 pub use recent_threads::{
     Switcher, SwitcherEvent, SwitcherResult, recent_thread_list, record_visit, switcher_key,
 };
-pub use recorder::{ItemChange, PendingPermission, TurnRecorder};
+pub use recorder::{ItemChange, PendingPermission, PendingQuestion, QuestionOutcome, TurnRecorder};
 pub use registry::{
     ACP_REGISTRY_URL, AGENT_SIGN_IN_TIMEOUT, AcpRegistry, BinaryTarget, Distribution,
     InstallMethod, PackageDistribution, REGISTRY_PROVIDER_PREFIX, RegistryAgent, RegistryEntry,

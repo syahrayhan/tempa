@@ -2,20 +2,20 @@
 //! close, with a small window that shows it.
 
 use gpui_kit::component::{
-    ActiveTheme as _, Sizable as _,
+    ActiveTheme as _, Disableable as _, Sizable as _,
     button::ButtonVariants as _,
     h_flex,
     slider::{Slider, SliderEvent, SliderState},
     v_flex,
 };
 use gpui_kit::{
-    AnyElement, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement as _,
-    ParentElement as _, StatefulInteractiveElement as _, Styled as _, Subscription, Window,
-    base::TestSupportExt as _, div, prelude::FluentBuilder as _, px, relative,
+    AnyElement, AppContext as _, Context, Entity, InteractiveElement as _, ParentElement as _,
+    StatefulInteractiveElement as _, Styled as _, Subscription, Window, base::TestSupportExt as _,
+    div, prelude::FluentBuilder as _, px, relative,
 };
 use perihelion_engine::AppSettings;
 
-use super::{Look, SettingsView, setting_row};
+use super::{Look, SettingsView, managed_note, setting_row};
 use crate::motion::{Button, MAX_PANEL_MS, Slide, panel_time};
 
 const STEP_MS: u16 = 25;
@@ -83,6 +83,7 @@ impl SettingsView {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let ms = self.settings.panel_animation_ms;
+        let locked = self.locked_by(&["panel_animation_ms"]);
         let theme = cx.theme();
         let shown = self.panel_animations.shown;
         let line = |width: f32, strength: f32| {
@@ -162,7 +163,8 @@ impl SettingsView {
                     .child(
                         div().w(px(132.)).child(
                             Slider::new(&self.panel_animations.slider)
-                                .accessibility_label("Panel animation duration"),
+                                .accessibility_label("Panel animation duration")
+                                .disabled(locked.is_some()),
                         ),
                     ),
             )
@@ -173,6 +175,7 @@ impl SettingsView {
                         .xsmall()
                         .label("Reset")
                         .accessibility_label("Reset panel animations to default")
+                        .disabled(locked.is_some())
                         .on_click(cx.listener(|this, _, window, cx| {
                             let ms = AppSettings::default().panel_animation_ms;
                             this.set(cx, |s| s.panel_animation_ms = ms);
@@ -188,7 +191,7 @@ impl SettingsView {
             look,
             "Panel animations",
             Some("Set how fast panels open and close.".into()),
-            control.into_any_element(),
+            managed_note(locked, control),
         )
     }
 }

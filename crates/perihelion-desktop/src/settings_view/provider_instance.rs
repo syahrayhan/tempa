@@ -18,9 +18,11 @@ use gpui_kit::{
 };
 use perihelion_engine::{AppSettings, EnvMerge, EnvVar, merge_env_rows};
 
+use super::managed_note;
 use super::providers::EnvWrite;
 use super::{Look, SettingsEvent, SettingsView, read_text, setting_row};
 use crate::theme;
+use gpui_kit::component::Disableable as _;
 
 /// One editable `name = value` row.
 pub(super) struct VarRow {
@@ -1044,12 +1046,15 @@ impl SettingsView {
     }
 
     pub(super) fn render_compact_window(&self, look: &Look) -> AnyElement {
+        let locked = self.locked_by(&["claude_auto_compact_window"]);
         let control = div().id("compact-window").test_support().w(px(140.)).child(
             Input::new(&self.instance.compact)
                 .aria_label("Auto-compact window in tokens")
                 .px_3()
-                .h(theme::layout::input_h()),
+                .h(theme::layout::input_h())
+                .disabled(locked.is_some()),
         );
+        let control = managed_note(locked, control);
         setting_row(
             look,
             "Auto-compact after",
@@ -1084,6 +1089,7 @@ impl SettingsView {
                                 .small()
                                 .label("Show")
                                 .accessibility_label(format!("Show the skill {name}"))
+                                .disabled(self.locked_by(&["hidden_skills"]).is_some())
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     match this.engine.set_skill_hidden(&shown, false) {
                                         Ok(saved) => {

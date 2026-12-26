@@ -22,6 +22,8 @@ pub(super) struct Editor {
     saved: ProjectDefaults,
     pub(super) draft: ProjectDefaults,
     pub(super) error: Option<String>,
+    /// Who manages this Mac, with the fields their policy lets no project answer.
+    pub(super) managed: Option<(String, Vec<&'static str>)>,
     /// What the project inherits, read off the UI thread once.
     pub(super) inherited: Option<InheritedDefaults>,
     /// The project's MCP servers and skills, read with `inherited`.
@@ -37,6 +39,27 @@ pub(super) struct Editor {
 }
 
 impl Editor {
+    /// `row`, or who fixed `field` where a policy did.
+    pub(super) fn unless_fixed(
+        &self,
+        field: &str,
+        title: &'static str,
+        row: impl IntoElement,
+    ) -> AnyElement {
+        match &self.managed {
+            Some((by, fields)) if fields.contains(&field) => v_flex()
+                .gap_1()
+                .child(div().text_sm().font_medium().child(title))
+                .child(
+                    div()
+                        .text_xs()
+                        .child(format!("Managed by {by}. This project follows Settings.")),
+                )
+                .into_any_element(),
+            _ => row.into_any_element(),
+        }
+    }
+
     /// Saved on leaving the field or Enter, as T3 Code does, apart from the defaults.
     fn rename(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let typed = self.name.read(cx).value().trim().to_string();
@@ -234,6 +257,10 @@ impl Workspace {
                 draft: saved.clone(),
                 saved,
                 error: None,
+                managed: self.engine.managed_policy().map(|policy| {
+                    let by = policy.organization().to_owned();
+                    (by, self.engine.locked_overrides())
+                }),
                 inherited: None,
                 tools: ProjectTools::default(),
                 all_skills: false,
@@ -421,7 +448,7 @@ impl Render for Editor {
                             .child(Input::new(&self.name).aria_label("Project name")),
                     ),
             )
-            .child(v_flex().gap_1()
+            .child(self.unless_fixed("chat", "Account", v_flex().gap_1()
                 .child(div().text_sm().font_medium().child("Account"))
                 .child(div().text_xs().text_color(muted)
                     .child(format!("Global: {global_label} · {global_model}")))
@@ -457,8 +484,8 @@ impl Render for Editor {
                                 });
                             }))
                         })
-                    })))
-            .child(v_flex().gap_1()
+                    }))))
+            .child(self.unless_fixed("chat", "Model", v_flex().gap_1()
                 .child(div().text_sm().font_medium().child("Model"))
                 .child(Button::new("project-defaults-model").outline().label(model_label)
                     .accessibility_label("Project model")
@@ -489,8 +516,8 @@ impl Render for Editor {
                                 });
                             }))
                         })
-                    })))
-            .child(v_flex().gap_1()
+                    }))))
+            .child(self.unless_fixed("runtime_mode", "Permissions", v_flex().gap_1()
                 .child(div().text_sm().font_medium().child("Permissions"))
                 .child(Button::new("project-defaults-permissions").outline().label(mode_label)
                     .accessibility_label("Project permissions")
@@ -509,8 +536,8 @@ impl Render for Editor {
                                         });
                                     }))
                             })
-                    })))
-            .child(v_flex().gap_1()
+                    }))))
+            .child(self.unless_fixed("shell", "Interactive terminal shell", v_flex().gap_1()
                 .child(div().text_sm().font_medium().child("Interactive terminal shell"))
                 .child(Button::new("project-defaults-shell").outline().label(shell_label)
                     .accessibility_label("Project terminal shell")
@@ -529,17 +556,17 @@ impl Render for Editor {
                                         });
                                     }))
                             })
-                    })))
+                    }))))
             .when(ws.settings.review_guides, |el| {
-                el.child(v_flex().gap_1()
+                el.child(self.unless_fixed("review_guide_instructions", "Review guide instructions", v_flex().gap_1()
                     .child(div().text_sm().font_medium().child("Review guide instructions"))
                     .child(div().text_xs().text_color(muted)
                         .child("Used for this project's guides instead of the ones in Settings."))
-                    .child(Textarea::new(&self.guide)))
+                    .child(Textarea::new(&self.guide))))
             })
             .children(self.override_rows(cleanup, &agents, cx))
             .children(github)
-            .child(v_flex().gap_1()
+            .child(self.unless_fixed("agent_browser_access", "Agent browser access", v_flex().gap_1()
                 .child(div().text_sm().font_medium().child("Agent browser access"))
                 .child(div().text_xs().text_color(muted)
                     .child("Allow agents in this project to use the shared browser. Applies when the agent session next starts."))
@@ -559,7 +586,7 @@ impl Render for Editor {
                                     });
                                 }))
                             })
-                    })))
+                    }))))
             .children(self.tool_rows(cx));
 
         options.into_any_element()
@@ -1050,5 +1077,32 @@ mod tests {
         assert_eq!(rows(12, false), 2 + 12);
         assert_eq!(rows(300, false), 2 + 1);
         assert_eq!(rows(300, true), 2 + 300);
+    }
+
+    #[cfg(unix)]
+    #[gpui_kit::test]
+    fn a_locked_value_has_no_control_in_a_projects_settings(cx: &mut gpui_kit::TestAppContext) {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+
+        let data = tempfile::tempdir().unwrap();
+        let engine = Engine::in_memory(data.path()).unwrap();
+        let path = data.path().join("policy.json");
+        std::fs::write(
+            &path,
+            r#"{"schemaVersion":1,"organization":"Example Corp",
+                "settings":{"new_thread_worktree":{"value":false,"locked":true}}}"#,
+        )
+        .unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+        std::fs::set_permissions(data.path(), std::fs::Permissions::from_mode(0o755)).unwrap();
+        let owner = std::fs::metadata(&path).unwrap().uid();
+        engine.load_managed_policy(&path, owner).unwrap();
+        let (frame, _) = open_editor(&engine, cx);
+        cx.update_window(frame.into(), |_, window, app| {
+            window.render_frame(app);
+            assert!(window.try_find("project-from-remote").is_some());
+            assert!(window.try_find("project-new-threads").is_none());
+        })
+        .unwrap();
     }
 }

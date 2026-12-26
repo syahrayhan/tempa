@@ -19,36 +19,44 @@ impl SettingsView {
             .count();
         let shown = format!("{on} of {} on", NAVIGATION_ENTRIES.len());
         let view = cx.weak_entity();
-        let menu = Button::new("navigation-entries")
+        let button = Button::new("navigation-entries")
             .outline()
             .small()
             .h(px(32.))
             .min_w(px(160.))
             .label(shown.clone())
-            .accessibility_label(format!("Navigation entries: {shown}"))
-            .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
-                NAVIGATION_ENTRIES
-                    .into_iter()
-                    .fold(menu, |menu, (key, label, icon)| {
-                        let view = view.clone();
-                        let checked = !hidden.iter().any(|h| h == key);
-                        menu.item(
-                            PopupMenuItem::new(label)
-                                .icon(icon)
-                                .checked(checked)
-                                .on_click(move |_, _, cx| {
-                                    let _ = view.update(cx, |this, cx| {
-                                        this.set(cx, |s| {
-                                            s.hidden_navigation.retain(|h| h != key);
-                                            if checked {
-                                                s.hidden_navigation.push(key.into());
-                                            }
-                                        })
-                                    });
-                                }),
-                        )
-                    })
-            });
+            .accessibility_label(format!("Navigation entries: {shown}"));
+        let locked = self.locked_by(&["hidden_navigation"]);
+        // A disabled button still opens a menu, so it gets none.
+        let menu = if locked.is_some() {
+            managed_note(locked, button.disabled(true))
+        } else {
+            button
+                .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
+                    NAVIGATION_ENTRIES
+                        .into_iter()
+                        .fold(menu, |menu, (key, label, icon)| {
+                            let view = view.clone();
+                            let checked = !hidden.iter().any(|h| h == key);
+                            menu.item(
+                                PopupMenuItem::new(label)
+                                    .icon(icon)
+                                    .checked(checked)
+                                    .on_click(move |_, _, cx| {
+                                        let _ = view.update(cx, |this, cx| {
+                                            this.set(cx, |s| {
+                                                s.hidden_navigation.retain(|h| h != key);
+                                                if checked {
+                                                    s.hidden_navigation.push(key.into());
+                                                }
+                                            })
+                                        });
+                                    }),
+                            )
+                        })
+                })
+                .into_any_element()
+        };
         setting_row(
             look,
             "Navigation entries",
