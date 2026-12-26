@@ -3,7 +3,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
-use std::sync::{Arc, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use perihelion_acp::AgentLaunch;
 use perihelion_git::{GhAccounts, GhLogin, HostLogins};
@@ -259,6 +259,9 @@ impl Engine {
 
     /// Hands the saved sign-in choices to the calls `perihelion-git` makes.
     pub(crate) fn apply_github_accounts(&self) {
+        // Read and stored as one, so two changes at once can't leave the older one in place.
+        static APPLYING: Mutex<()> = Mutex::new(());
+        let _applying = APPLYING.lock().unwrap_or_else(PoisonError::into_inner);
         let settings = match self.settings() {
             Ok(settings) => settings,
             Err(error) => {
@@ -396,6 +399,16 @@ mod tests {
     const FAKE: &str = r#"#!/bin/sh
 dir=${0%/*}
 echo "$* | GH_TOKEN=$GH_TOKEN GH_ENTERPRISE_TOKEN=$GH_ENTERPRISE_TOKEN" >> "$dir/calls"
+# Without a named host, gh takes only remotes on github.com or GH_HOST.
+case "$*" in
+  *--hostname*|*" -R "*) ;;
+  *)
+    host=$(git remote get-url origin 2>/dev/null | sed -E 's#^(https://|git@)([^/:]+).*#\2#')
+    case "$host" in
+      ""|github.com|"$GH_HOST") ;;
+      *) echo "none of the git remotes point to a known GitHub host" >&2; exit 1 ;;
+    esac ;;
+esac
 case "$*" in
   "api --hostname "*" user --jq .login")
     case "$GH_TOKEN$GH_ENTERPRISE_TOKEN" in
@@ -407,6 +420,7 @@ case "$*" in
   "auth token --hostname github.com --user locked") echo "keyring is locked" >&2; exit 1 ;;
   "auth token "*) echo "no oauth token found for github.com account" >&2; exit 1 ;;
   "auth status --json hosts") echo '{"hosts":{"github.com":[{"host":"github.com","login":"me","state":"success","active":true}]}}' ;;
+  "repo view --json url") echo '{"url":"https://github.acme.test/o/r"}' ;;
   *) echo '{"default_branch":"main"}' ;;
 esac
 "#;
@@ -716,6 +730,87 @@ esac
                 engine.set_github_token("github.com", "good-token").unwrap();
                 assert_eq!(handed("claude-code", &project, &[]).unwrap(), none);
                 assert!(engine.github_login_changed(1));
+            },
+        );
+    }
+
+    /// A repository at `fake/name` with these remotes.
+    fn checkout(fake: &Path, name: &str, remotes: &[(&str, &str)]) -> PathBuf {
+        let dir = fake.join(name);
+        std::fs::create_dir_all(&dir).unwrap();
+        perihelion_git::init_repository(&dir).unwrap();
+        for (remote, url) in remotes {
+            let added = std::process::Command::new("git")
+                .args(["remote", "add", remote, url])
+                .current_dir(&dir)
+                .status()
+                .unwrap();
+            assert!(added.success());
+        }
+        dir
+    }
+
+    #[test]
+    fn a_call_with_placeholders_takes_the_repository_gh_would_fill_in() {
+        with_fake_gh(
+            "a_call_with_placeholders_takes_the_repository_gh_would_fill_in",
+            |fake, engine| {
+                use LoginScope::{Host, Repository};
+                let fork = checkout(
+                    &fake,
+                    "fork",
+                    &[
+                        ("origin", "https://github.com/o/r.git"),
+                        ("upstream", "https://github.com/up/r.git"),
+                    ],
+                );
+                engine
+                    .set_github_login("github.com", Host, Some("work"))
+                    .unwrap();
+                engine
+                    .set_github_login("github.com", Repository("up/r".into()), Some("bot"))
+                    .unwrap();
+                // The fake's answer is no feedback; only the call matters.
+                let _ = perihelion_git::pr_feedback(&fork, 1);
+                let said = calls(&fake);
+                let asked = said.lines().find(|l| l.starts_with("api graphql")).unwrap();
+                assert!(asked.contains("owner={owner}"), "{said}");
+                assert!(said.contains("GH_TOKEN=bot-token "), "{said}");
+                assert!(!said.contains("GH_TOKEN=work-token"), "{said}");
+            },
+        );
+    }
+
+    #[test]
+    fn a_saved_token_alone_reaches_an_enterprise_server() {
+        with_fake_gh(
+            "a_saved_token_alone_reaches_an_enterprise_server",
+            |fake, engine| {
+                let server = checkout(
+                    &fake,
+                    "server",
+                    &[("origin", "https://github.acme.test/o/r.git")],
+                );
+                engine
+                    .set_github_token("github.acme.test", "good-ent")
+                    .unwrap();
+                calls(&fake);
+                let known = |error: Option<perihelion_git::Error>| {
+                    let said = error.map(|e| e.to_string()).unwrap_or_default();
+                    assert!(!said.contains("known GitHub host"), "{said}");
+                };
+                // What the fake answers is not read here, only that it took the call.
+                known(perihelion_git::list_open_prs(&server, 5).err());
+                known(perihelion_git::create_pr(&server, "t", "b", false).err());
+                known(perihelion_git::pr_comment(&server, 1, "hello").err());
+                known(perihelion_git::ci_status(&server).err());
+                known(perihelion_git::pr_checks(&server).err());
+                let said = calls(&fake);
+                for call in ["pr list", "pr create", "pr comment", "pr view", "pr checks"] {
+                    let line = said.lines().find(|l| l.starts_with(call));
+                    let line = line.unwrap_or_else(|| panic!("no `{call}` in {said}"));
+                    assert!(line.ends_with("GH_ENTERPRISE_TOKEN=good-ent"), "{line}");
+                }
             },
         );
     }

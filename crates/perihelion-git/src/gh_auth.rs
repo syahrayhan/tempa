@@ -22,7 +22,7 @@ use crate::git::{Git, run_with_input};
 use crate::{Error, RepoId, Result};
 
 /// Time limit for a call that only reads the login, so a stuck keyring does not hang the rest.
-const AUTH_TIMEOUT: Duration = Duration::from_secs(15);
+const AUTH_TIMEOUT: Duration = Duration::from_secs(if cfg!(test) { 2 } else { 15 });
 
 /// Reads the token saved for a host; `Err` says why it cannot be read.
 pub type ReadToken = dyn Fn(&str) -> std::result::Result<Option<String>, String> + Send + Sync;
@@ -218,12 +218,17 @@ pub(crate) fn target(dir: &Path, args: &[String]) -> Target {
     if let (None, Some(owner), Some(name)) = (&repository, owner, name) {
         repository = Some(format!("{owner}/{name}"));
     }
+    // `gh` fills `{owner}` and `{repo}` (or `:owner` and `:repo`) from the repository it picks.
+    let filled = repository.as_ref().is_some_and(|r| r.contains(['{', ':']));
+    if filled {
+        repository = None;
+    }
     if args.first().is_some_and(|a| a == "repo") && args.get(1).is_some_and(|a| a == "create") {
         // Nothing exists yet: the name says the owner, `GH_HOST` the server.
         repository = args.get(2).filter(|n| n.contains('/')).cloned();
         host = host.or_else(|| Some(default_host()));
     }
-    if host.is_none() || (repository.is_none() && !api) {
+    if host.is_none() || (repository.is_none() && (!api || filled)) {
         let base = base_repository(dir, host.as_deref());
         if let Some(base) = base {
             host = host.or(Some(base.0));
@@ -451,8 +456,14 @@ pub fn gh_repository(dir: &Path) -> Option<(String, String)> {
 }
 
 fn signed_in(host: &str, token: String) -> Vec<(&'static str, String)> {
-    // `gh` prints requests when `GH_DEBUG` is set.
-    vec![(token_variable(host), token), ("GH_DEBUG", String::new())]
+    vec![
+        (token_variable(host), token),
+        // `gh` takes only remotes of hosts it knows, and must not take one on another host
+        // than this token's.
+        ("GH_HOST", host.to_owned()),
+        // `gh` prints requests when `GH_DEBUG` is set.
+        ("GH_DEBUG", String::new()),
+    ]
 }
 
 /// A `gh` command for what is asked of the sign-in itself, with no repository.
@@ -474,6 +485,10 @@ fn run_auth(mut cmd: Command) -> Result<Option<std::process::Output>> {
     match run_with_input(&mut cmd, None, AUTH_TIMEOUT, 1024 * 1024) {
         Ok(out) => Ok(Some(out)),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        // These calls only ask about the sign-in: nothing was sent, so not `Error::unsure`.
+        Err(e) if e.kind() == std::io::ErrorKind::TimedOut => Err(Error::InvalidInput(
+            "gh didn't answer about its sign-in in time. Check `gh auth status`.".to_owned(),
+        )),
         Err(e) => Err(Error::Io(e)),
     }
 }
@@ -636,6 +651,16 @@ mod tests {
             assert_eq!(of(&args).repository.as_deref(), Some("acme/app"));
         }
         assert_eq!(of(&args).repository, None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_sign_in_question_that_hangs_sent_nothing() {
+        let mut hung = Command::new("sleep");
+        hung.arg("30");
+        let error = run_auth(hung).unwrap_err();
+        assert!(!error.unsure(), "{error}");
+        assert!(error.to_string().contains("in time"), "{error}");
     }
 
     #[test]
