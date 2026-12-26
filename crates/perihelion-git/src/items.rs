@@ -52,6 +52,10 @@ impl ItemRef {
                 .unwrap_or_default();
             return crate::bitbucket_dc::web_url(&server, repo, number);
         }
+        if repo.host == PrHost::CursorOrigin {
+            let page = crate::cursor_origin::WEB;
+            return format!("{page}/{}/pull/{number}", repo.path);
+        }
         let kind = match (repo.host, issue) {
             (PrHost::GitLab, true) => "-/issues",
             (PrHost::GitLab, false) => "-/merge_requests",

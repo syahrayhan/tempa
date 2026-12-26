@@ -392,7 +392,7 @@ fn conversation(repo: &RepoId, number: u64, comments: &[Value]) -> (Vec<PrThread
 }
 
 /// A file name as a patch header writes it, quoted when it holds what a header cannot.
-fn quoted_path(path: &str) -> String {
+pub(crate) fn quoted_path(path: &str) -> String {
     if !path
         .chars()
         .any(|c| c.is_control() || c == '"' || c == '\\')

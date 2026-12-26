@@ -81,11 +81,12 @@ pub enum PublishHost {
     AzureDevOps,
     GitCafe,
     TanStackSource,
+    CursorOrigin,
 }
 
 impl PublishHost {
     /// In T3 Code's order.
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 9] = [
         Self::GitHub,
         Self::GitLab,
         Self::Forgejo,
@@ -94,6 +95,7 @@ impl PublishHost {
         Self::AzureDevOps,
         Self::GitCafe,
         Self::TanStackSource,
+        Self::CursorOrigin,
     ];
 
     /// The host Settings switch off and sign in to.
@@ -107,6 +109,7 @@ impl PublishHost {
             Self::AzureDevOps => PrHost::AzureDevOps,
             Self::GitCafe => PrHost::GitCafe,
             Self::TanStackSource => PrHost::TanStackSource,
+            Self::CursorOrigin => PrHost::CursorOrigin,
         }
     }
 
@@ -123,7 +126,11 @@ impl PublishHost {
     #[must_use]
     pub fn path_hint(self) -> &'static str {
         match self {
-            Self::GitHub | Self::Forgejo | Self::GitCafe | Self::TanStackSource => "owner/repo",
+            Self::GitHub
+            | Self::Forgejo
+            | Self::GitCafe
+            | Self::TanStackSource
+            | Self::CursorOrigin => "owner/repo",
             Self::GitLab => "group/project",
             Self::Bitbucket => "workspace/repository",
             Self::BitbucketDataCenter => "PROJECT/repository",
@@ -134,13 +141,13 @@ impl PublishHost {
     /// Azure DevOps has no visibility of its own: the project's permissions decide.
     #[must_use]
     pub fn has_visibility(self) -> bool {
-        self != Self::AzureDevOps
+        !matches!(self, Self::AzureDevOps | Self::CursorOrigin)
     }
 
-    /// TanStack Source serves git over HTTPS only.
+    /// TanStack Source and Cursor Origin serve git over HTTPS only.
     #[must_use]
     pub fn has_ssh(self) -> bool {
-        self != Self::TanStackSource
+        !matches!(self, Self::TanStackSource | Self::CursorOrigin)
     }
 
     /// Refuses a path this host can't take, before anything is asked.

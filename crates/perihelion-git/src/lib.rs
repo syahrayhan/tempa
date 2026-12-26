@@ -22,6 +22,7 @@ mod checkpoint;
 mod ci;
 mod clone;
 mod commit;
+mod cursor_origin;
 mod error;
 #[cfg(test)]
 mod fake_server;

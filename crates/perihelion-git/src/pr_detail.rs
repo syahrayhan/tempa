@@ -39,6 +39,15 @@ impl RepoId {
     /// or Forgejo's `https://domain/owner/repo/pulls/N`.
     /// `None` when the URL has another shape or a part that could be read as a flag.
     pub fn from_pr_url(url: &str) -> Option<Self> {
+        // Cursor Origin's pages are on cursor.com; its remotes name the git host.
+        let page = [
+            "https://cursor.com/codebase/",
+            "https://www.cursor.com/codebase/",
+        ]
+        .iter()
+        .find_map(|prefix| url.strip_prefix(prefix))
+        .map(|rest| format!("https://{}/{rest}", crate::cursor_origin::DOMAIN));
+        let url = page.as_deref().unwrap_or(url);
         if crate::pr::pr_host_from_url(url) == PrHost::AzureDevOps {
             return Self::from_azure_url(url);
         }
@@ -60,9 +69,9 @@ impl RepoId {
             number.trim_end_matches("/overview").parse::<u64>().ok()?;
             Some((path, host))
         })?;
-        // GitCafe serves both `/pull/N` and `/pulls/N`.
+        // GitCafe serves both `/pull/N` and `/pulls/N`; some hosts are told by name alone.
         let host = match crate::pr::pr_host_from_url(url) {
-            named @ (PrHost::GitCafe | PrHost::TanStackSource) => named,
+            named @ (PrHost::GitCafe | PrHost::TanStackSource | PrHost::CursorOrigin) => named,
             _ => host,
         };
         // `github.com/o/r/pulls/1` is not an address of GitHub's, and no Forgejo lives there.

@@ -672,6 +672,7 @@ impl Group {
                 "GitCafe token",
                 "TanStack Source",
                 "TanStack Source token",
+                "Cursor Origin",
             ],
             Self::Trackers => &["Linear", "Jira Cloud"],
             Self::Repositories => &["Automatically pull", "Default merge method"],

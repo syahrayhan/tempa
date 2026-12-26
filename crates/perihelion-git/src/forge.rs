@@ -152,7 +152,7 @@ pub(crate) fn host_of_server(domain: &str) -> Option<PrHost> {
 }
 
 /// The hosts that can be read today, in the order Settings shows them.
-pub const SOURCE_HOSTS: [PrHost; 7] = [
+pub const SOURCE_HOSTS: [PrHost; 8] = [
     PrHost::GitHub,
     PrHost::GitLab,
     PrHost::Forgejo,
@@ -160,6 +160,7 @@ pub const SOURCE_HOSTS: [PrHost; 7] = [
     PrHost::AzureDevOps,
     PrHost::GitCafe,
     PrHost::TanStackSource,
+    PrHost::CursorOrigin,
 ];
 
 /// Whether the program a host is read through is there, and who it is signed in as.
@@ -226,6 +227,7 @@ pub fn host_sign_in(host: PrHost) -> HostSignIn {
             crate::tanstack::DOMAIN,
             crate::tanstack::viewer_name,
         ),
+        PrHost::CursorOrigin => crate::cursor_origin::sign_in(),
         _ => HostSignIn::Missing,
     }
 }
@@ -393,6 +395,7 @@ pub(crate) fn forge(host: PrHost) -> Option<&'static dyn Forge> {
         PrHost::AzureDevOps => Some(&crate::azure::Azure),
         PrHost::GitCafe => Some(&crate::gitcafe::GitCafe),
         PrHost::TanStackSource => Some(&crate::tanstack::TanStack),
+        PrHost::CursorOrigin => Some(&crate::cursor_origin::CursorOrigin),
         _ => None,
     }
 }

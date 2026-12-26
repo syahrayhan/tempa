@@ -26,6 +26,8 @@ pub struct HostCaps {
     /// A conversation can be resolved.
     pub resolve: bool,
     pub reactions: bool,
+    /// Someone is asked for a review from here.
+    pub ask_review: bool,
     /// The host says who belongs to the project beside a comment.
     pub membership: bool,
     /// A closed pull request can be opened again.
@@ -53,6 +55,7 @@ pub fn host_caps(host: PrHost) -> HostCaps {
         reply: true,
         resolve: true,
         reactions: true,
+        ask_review: true,
         membership: true,
         reopen: true,
         draft: true,
@@ -144,6 +147,21 @@ pub fn host_caps(host: PrHost) -> HostCaps {
             stacks: false,
             ..all
         },
+        // T3 Code's list: no issues, no labels, nobody is asked for a review.
+        PrHost::CursorOrigin => HostCaps {
+            labels: false,
+            issues: false,
+            issue_writes: false,
+            reactions: false,
+            ask_review: false,
+            membership: false,
+            revert: false,
+            delete_branch: false,
+            feedback: false,
+            artifacts: false,
+            stacks: false,
+            ..all
+        },
         PrHost::Other => HostCaps::default(),
     }
 }
@@ -172,6 +190,7 @@ impl PrHost {
             Self::AzureDevOps => "Azure DevOps",
             Self::GitCafe => "GitCafe",
             Self::TanStackSource => "TanStack Source",
+            Self::CursorOrigin => "Cursor Origin",
             Self::Other => "Git",
         }
     }

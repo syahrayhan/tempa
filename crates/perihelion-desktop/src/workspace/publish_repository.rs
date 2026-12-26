@@ -88,6 +88,7 @@ fn destination(to: PublishHost, found: Option<&HostSignIn>) -> (String, String) 
         PublishHost::AzureDevOps => "dev.azure.com".to_owned(),
         PublishHost::GitCafe => "git.cafe".to_owned(),
         PublishHost::TanStackSource => "source.tanstack.com".to_owned(),
+        PublishHost::CursorOrigin => "origin.cursor.com".to_owned(),
         PublishHost::GitHub => std::env::var("GH_HOST").unwrap_or_else(|_| "github.com".to_owned()),
         _ => server.trim_end_matches('/').to_owned(),
     };
@@ -97,7 +98,8 @@ fn destination(to: PublishHost, found: Option<&HostSignIn>) -> (String, String) 
         | PublishHost::GitLab
         | PublishHost::Forgejo
         | PublishHost::GitCafe
-        | PublishHost::TanStackSource => account.to_owned(),
+        | PublishHost::TanStackSource
+        | PublishHost::CursorOrigin => account.to_owned(),
         _ => String::new(),
     };
     (server, account)
@@ -191,7 +193,8 @@ impl PublishForm {
             dir: self.dir.clone(),
             to: self.to,
             name,
-            private: self.private,
+            // Where the choice is not shown, what was picked for another host is not sent.
+            private: self.private || !self.to.has_visibility(),
             protocol: self.protocol,
             remote: if remote.is_empty() {
                 "origin".to_owned()
@@ -391,7 +394,11 @@ impl Render for PublishForm {
                 })
         });
         let visibility = if !self.to.has_visibility() {
-            note("The project's permissions decide who can see it.".into()).into_any_element()
+            let who = match self.to {
+                PublishHost::CursorOrigin => "Cursor Origin repositories are private.",
+                _ => "The project's permissions decide who can see it.",
+            };
+            note(who.into()).into_any_element()
         } else {
             v_flex()
                 .gap_1()

@@ -30,6 +30,8 @@ pub enum PrHost {
     GitCafe,
     /// source.tanstack.com.
     TanStackSource,
+    /// origin.cursor.com.
+    CursorOrigin,
     /// Anything else, or no `origin` remote.
     Other,
 }
@@ -77,6 +79,8 @@ pub fn pr_host_from_url(url: &str) -> PrHost {
         PrHost::GitCafe
     } else if host == crate::tanstack::DOMAIN {
         PrHost::TanStackSource
+    } else if host == crate::cursor_origin::DOMAIN {
+        PrHost::CursorOrigin
     } else if host.contains("gitlab") {
         PrHost::GitLab
     } else if host.contains("github") {
