@@ -839,7 +839,7 @@ fn describe_progress(id: &ThreadId, progress: &ChatProgress) -> String {
                     let chars: Vec<char> = reply.trim().chars().collect();
                     let shown: String = chars.iter().take(REPLY_CHARS).collect();
                     out.push_str("\n\nFinal reply:\n");
-                    out.push_str(&shown);
+                    out.push_str(&as_data(&shown));
                     if chars.len() > REPLY_CHARS {
                         out.push_str(&format!(
                             "\n(cut; read_chat with chat_id={id} has all of it)"

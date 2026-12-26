@@ -28,6 +28,22 @@ impl Setup {
         Self { fx, parent }
     }
 
+    /// The same, with its database in a file, as the app has it.
+    fn on_disk() -> Self {
+        let mut fx = Fixture::new();
+        fx.engine = perihelion_engine::Engine::open(&fx.data_dir).unwrap();
+        fx.project_dir = fx._tmp.path().join("on-disk");
+        fx.project = fx.engine.create_demo_project(&fx.project_dir).unwrap();
+        let mut settings = fx.engine.settings().unwrap();
+        settings.agents_manage_chats = true;
+        fx.engine.save_settings(&settings).unwrap();
+        let parent = fx.thread("Parent", Isolation::ProjectRoot);
+        fx.engine
+            .begin_turn(&parent.id, &fx.a, "go", false)
+            .unwrap();
+        Self { fx, parent }
+    }
+
     fn catalog(&self) -> AgentCatalog {
         let entry = |choice: &perihelion_engine::AgentChoice| AgentEntry {
             id: choice.provider.clone(),
@@ -919,4 +935,70 @@ fn schedules_and_tasks_stay_in_the_callers_project() {
         .tool_as(&stranger.id, "task_status", json!({"taskId": task}))
         .unwrap_err();
     assert!(error.contains("No delegated task"), "{error}");
+}
+
+#[test]
+fn a_handoff_that_cannot_move_is_kept_and_holds_back_no_other() {
+    let setup = Setup::on_disk();
+    let engine = &setup.fx.engine;
+    let other = setup.fx.thread("Other", Isolation::ProjectRoot);
+    engine
+        .begin_turn(&other.id, &setup.fx.a, "go", false)
+        .unwrap();
+    for (chat, branch) in [(&setup.parent.id, "feature/a"), (&other.id, "feature/b")] {
+        setup
+            .tool_as(chat, "worktree_handoff", json!({"branch": branch}))
+            .unwrap();
+        finish(&setup, chat);
+    }
+    let db =
+        rusqlite::Connection::open(perihelion_engine::database_path(&setup.fx.data_dir)).unwrap();
+    db.execute_batch(&format!(
+        "CREATE TRIGGER stuck BEFORE UPDATE OF worktree_path ON threads \
+         WHEN NEW.id = '{}' BEGIN SELECT RAISE(ABORT, 'stuck'); END",
+        setup.parent.id
+    ))
+    .unwrap();
+    let moved = engine.apply_worktree_handoffs().unwrap();
+    assert_eq!(moved.len(), 1);
+    assert_eq!(moved[0].thread.id, other.id);
+    assert!(engine.worktree_handoff_pending(&setup.parent.id));
+    db.execute_batch("DROP TRIGGER stuck").unwrap();
+    let moved = engine.apply_worktree_handoffs().unwrap();
+    assert_eq!(moved[0].thread.id, setup.parent.id);
+    assert!(!engine.worktree_handoff_pending(&setup.parent.id));
+}
+
+#[test]
+fn an_agent_does_not_archive_a_chat_at_work() {
+    let setup = Setup::new();
+    let engine = &setup.fx.engine;
+    let busy = setup.fx.thread("Busy", Isolation::ProjectRoot);
+    engine
+        .begin_turn(&busy.id, &setup.fx.a, "go", false)
+        .unwrap();
+    let archive = json!({"chat_id": busy.id.as_str(), "action": "archive"});
+    let error = setup.tool("organize_chat", archive.clone()).unwrap_err();
+    assert!(error.contains("Stop the agent"), "{error}");
+    finish(&setup, &busy.id);
+    setup.tool("organize_chat", archive).unwrap();
+}
+
+#[test]
+fn a_child_lost_when_the_app_closed_does_not_stay_queued() {
+    let setup = Setup::on_disk();
+    let engine = &setup.fx.engine;
+    let (task, _) = setup.delegate("never starts");
+    let request = engine.pending_agent_requests().unwrap().remove(0);
+    engine.claim_agent_request(&request).unwrap();
+    // The next start of the app.
+    perihelion_engine::Engine::open(&setup.fx.data_dir).unwrap();
+    let status = engine.chat_progress(&request.thread_id).unwrap();
+    assert!(
+        matches!(status, perihelion_engine::ChatProgress::Refused(_)),
+        "{status:?}"
+    );
+    let wakes = setup.wakes();
+    assert_eq!(wakes.len(), 1);
+    assert!(wakes[0].text.contains(&task));
 }

@@ -3,6 +3,7 @@
 //! once it has ended. Uncommitted changes stay where they are, as in T3.
 
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, PoisonError};
 
 use perihelion_core::{RunStatus, Thread, ThreadId, ThreadStatus, now_ms};
 use serde::{Deserialize, Serialize};
@@ -230,63 +231,88 @@ impl Engine {
     }
 
     /// Moves the chats whose turn has ended to the worktree made for them, and
-    /// lets a turn that completed carry on there.
+    /// lets a turn that completed carry on there. One that could not move is
+    /// tried again the next time.
     pub fn apply_worktree_handoffs(&self) -> Result<Vec<MovedChat>, String> {
+        // One window moves them at a time.
+        static MOVES: Mutex<()> = Mutex::new(());
+        let _moves = MOVES.lock().unwrap_or_else(PoisonError::into_inner);
         let waiting = self.store().settings_with_prefix(PREFIX).map_err(error)?;
         let mut moved = Vec::new();
         for (key, row) in waiting {
             let chat = ThreadId::from(key[PREFIX.len()..].to_owned());
-            let latest = self.store().latest_run(&chat).map_err(error)?;
-            if latest.as_ref().is_some_and(|run| run.finished_at.is_none()) {
-                continue;
+            match self.hand_over(&chat, &row) {
+                Ok(Handed::Running) => continue,
+                Ok(Handed::Moved(chat)) => moved.push(*chat),
+                Ok(Handed::Dropped) => {}
+                Err(error) => {
+                    log::warn!("couldn't move {chat} to its worktree: {error}");
+                    continue;
+                }
             }
-            if !self.store().delete_setting(&key).map_err(error)? {
-                continue;
+            // Only now: until then the chat counts as at work.
+            if let Err(error) = self.store().delete_setting(&key) {
+                log::warn!("couldn't forget the handoff of {chat}: {error}");
             }
-            let Ok(handoff) = serde_json::from_str::<Handoff>(&row) else {
-                continue;
-            };
-            // A chat deleted or archived meanwhile stays; so does the folder.
-            let Some(thread) = self.store().get_thread(&chat).map_err(error)? else {
-                continue;
-            };
-            if thread.status == ThreadStatus::Archived || thread.worktree_path.is_some() {
-                continue;
-            }
-            self.leave_folder(&thread).map_err(error)?;
-            let thread = self
-                .store()
-                .modify_thread(&chat, |thread| {
-                    thread.worktree_path = Some(handoff.path.display().to_string());
-                    thread.branch = Some(handoff.branch.clone());
-                    thread.updated_at = now_ms();
-                })
-                .map_err(error)?;
-            let completed = latest.is_some_and(|run| {
-                run.id.to_string() == handoff.run && run.status == RunStatus::Completed
-            });
-            if completed {
-                let text = format!(
-                    "This chat now works in the worktree {} on the branch {}. Continue the task \
-                     there.",
-                    handoff.path.display(),
-                    handoff.branch
-                );
-                // It touches only this chat, so it runs with agents' chats
-                // turned off too; Stop still drops it.
-                let extras = RequestExtras {
-                    user: true,
-                    wake: true,
-                    ..RequestExtras::default()
-                };
-                self.queue_request(&chat, &text, None, Some(&chat), extras)
-                    .map_err(error)?;
-            }
-            moved.push(MovedChat {
-                thread,
-                run_setup: handoff.setup,
-            });
         }
         Ok(moved)
     }
+
+    fn hand_over(&self, chat: &ThreadId, row: &str) -> Result<Handed, String> {
+        let latest = self.store().latest_run(chat).map_err(error)?;
+        if latest.as_ref().is_some_and(|run| run.finished_at.is_none()) {
+            return Ok(Handed::Running);
+        }
+        let Ok(handoff) = serde_json::from_str::<Handoff>(row) else {
+            return Ok(Handed::Dropped);
+        };
+        // A chat deleted or archived meanwhile stays; so does the folder.
+        let Some(thread) = self.store().get_thread(chat).map_err(error)? else {
+            return Ok(Handed::Dropped);
+        };
+        let path = handoff.path.display().to_string();
+        let elsewhere = thread.worktree_path.as_ref().is_some_and(|at| *at != path);
+        if thread.status == ThreadStatus::Archived || elsewhere {
+            return Ok(Handed::Dropped);
+        }
+        self.leave_folder(&thread).map_err(error)?;
+        let thread = self
+            .store()
+            .modify_thread(chat, |thread| {
+                thread.worktree_path = Some(path.clone());
+                thread.branch = Some(handoff.branch.clone());
+                thread.updated_at = now_ms();
+            })
+            .map_err(error)?;
+        let completed = latest.is_some_and(|run| {
+            run.id.to_string() == handoff.run && run.status == RunStatus::Completed
+        });
+        if completed {
+            let text = format!(
+                "This chat now works in the worktree {path} on the branch {}. Continue the task \
+                 there.",
+                handoff.branch
+            );
+            // It touches only this chat, so it runs with agents' chats
+            // turned off too; Stop still drops it.
+            let extras = RequestExtras {
+                user: true,
+                wake: true,
+                ..RequestExtras::default()
+            };
+            self.queue_request(chat, &text, None, Some(chat), extras)
+                .map_err(error)?;
+        }
+        Ok(Handed::Moved(Box::new(MovedChat {
+            thread,
+            run_setup: handoff.setup,
+        })))
+    }
+}
+
+/// What became of one waiting handoff.
+enum Handed {
+    Running,
+    Moved(Box<MovedChat>),
+    Dropped,
 }

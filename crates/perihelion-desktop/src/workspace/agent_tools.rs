@@ -217,7 +217,25 @@ impl Workspace {
 
     /// Stop on a chat stops what it delegated.
     pub(super) fn stop_delegated(&mut self, parent: &ThreadId, cx: &mut Context<Self>) {
-        match self.engine.stop_delegated_tasks(parent) {
+        let engine = self.engine.clone();
+        let chat = parent.clone();
+        let stopping = cx.background_spawn(async move { engine.stop_delegated_tasks(&chat) });
+        let parent = parent.clone();
+        cx.spawn(async move |this, cx| {
+            let stopped = stopping.await;
+            let _ = this.update(cx, |this, cx| this.stop_children(&parent, stopped, cx));
+        })
+        .detach();
+    }
+
+    /// Stops the turns of the children [`Engine::stop_delegated_tasks`] named.
+    pub(super) fn stop_children(
+        &mut self,
+        parent: &ThreadId,
+        stopped: Result<Vec<ThreadId>, String>,
+        cx: &mut Context<Self>,
+    ) {
+        match stopped {
             Ok(children) => {
                 for child in children {
                     self.stop_chat_turn(&child, cx);
@@ -281,9 +299,16 @@ mod tests {
                     .unwrap();
                 assert_eq!(this.engine.pending_agent_requests().unwrap().len(), 1);
                 this.stop_delegated(&ids[0], cx);
-                assert!(this.engine.pending_agent_requests().unwrap().is_empty());
+                // The store is not read on the UI thread.
+                assert_eq!(this.engine.pending_agent_requests().unwrap().len(), 1);
             });
         })
         .unwrap();
+        cx.run_until_parked();
+        cx.update(|app| {
+            owner.update(app, |this, _| {
+                assert!(this.engine.pending_agent_requests().unwrap().is_empty());
+            });
+        });
     }
 }

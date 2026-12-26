@@ -262,6 +262,29 @@ impl Engine {
         }
     }
 
+    /// Once, as the app starts: what it had planned is gone, and a message it
+    /// took and never began will not run.
+    pub(crate) fn settle_lost_turns(&self) -> Result<()> {
+        let store = &self.inner.store;
+        for (key, _) in store.settings_with_prefix(CONTINUES_PREFIX)? {
+            store.delete_setting(&key)?;
+        }
+        for (key, _) in store.settings_with_prefix("agent_claimed:")? {
+            let chat = ThreadId::from(key["agent_claimed:".len()..].to_owned());
+            store.delete_setting(&key)?;
+            if store.get_thread(&chat)?.is_some()
+                && self.chat_progress(&chat)? == ChatProgress::Queued
+                && !self
+                    .pending_agent_requests()?
+                    .iter()
+                    .any(|request| request.thread_id == chat)
+            {
+                self.agent_turn_failed(&chat, "Perihelion closed before this message started.");
+            }
+        }
+        Ok(())
+    }
+
     /// Why `request` may not run now: either chat's mode can have changed
     /// while it waited.
     pub fn agent_request_refusal(&self, request: &AgentRequest) -> Option<String> {

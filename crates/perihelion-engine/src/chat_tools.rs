@@ -235,6 +235,11 @@ impl Engine {
             "settle" => self.settle_threads(&[id], true),
             "unsettle" => self.settle_threads(&[id], false),
             "archive" => {
+                // As the sidebar, which does not archive a chat at work.
+                let run = self.store().latest_run(chat).map_err(|e| e.to_string())?;
+                if run.is_some_and(|run| run.finished_at.is_none()) {
+                    return Err("Stop the agent before removing this thread.".into());
+                }
                 self.archive_thread(chat, false).map_err(error)?;
                 return done(vec![AgentEffect::Reload]);
             }
