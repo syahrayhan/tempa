@@ -8,6 +8,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- Search Open VSX for color themes and install them from Settings → Appearance.
+- Theme previews show the composer field and panel rows.
+- The theme editor can show where a color is used.
+- Settings → Maintenance shows up to an hour of CPU, memory and disk history.
 - Attached pictures are resized (can be turned off); skills in the slash menu can be hidden.
 - Follow-ups can Queue or Steer; new installs steer.
 - File links open in a dialog or the side panel.
@@ -202,6 +206,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `/side`, "Ask in side chat" for text selected in a reply, "Add to chat" on a side chat answer, and "Fork from this response".
 
 ### Changed
+- Restore defaults now resets "Start from remote".
 - Find in thread floats at the top right of the chat instead of pushing it down, and shows which match is selected.
 - Dialogs have T3 Code's backdrop, corners, large title and button bar. Buttons that delete or stop are solid red.
 - Approvals for a push name the repository's `pre-push` hook.

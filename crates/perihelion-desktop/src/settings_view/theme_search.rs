@@ -237,7 +237,7 @@ impl SettingsView {
         }
         let title = format!("Update “{}”?", extension.name);
         let owner = cx.entity().downgrade();
-        crate::motion::alert(window, cx, move |alert, _, _| {
+        crate::dialogs::alert(window, cx, move |alert, _, _| {
             let (owner, extension) = (owner.clone(), extension.clone());
             alert
                 .title(title.clone())
