@@ -79,6 +79,7 @@ impl Engine {
         self.offer_browser_tools(launch, thread_id);
         self.offer_device_tools(launch, thread_id);
         self.offer_html_render(&mut launch.servers);
+        self.offer_secret_requests(launch, thread_id);
         self.name_caller_chat(&mut launch.servers, thread_id);
         match connection.restore_session(
             &native,

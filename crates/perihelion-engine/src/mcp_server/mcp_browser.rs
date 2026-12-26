@@ -10,6 +10,7 @@ use serde_json::{Value, json};
 use crate::agent_browser::parse_browser_request;
 use crate::bridge::{SOCKET_ENV, TOKEN_ENV, TOOLS_ENV};
 use crate::engine::Engine;
+use crate::secret_requests::{REQUEST_SECRET_TOOL, SecretAsk};
 
 /// Added to the server's instructions for a session with browser tools.
 pub(super) const INSTRUCTIONS: &str = " The preview_* tools drive tabs of Perihelion's browser that \
@@ -46,6 +47,34 @@ impl Link {
             browser: has("browser"),
             devices: has("devices"),
         })
+    }
+
+    #[cfg(test)]
+    pub(super) fn without_browser() -> Self {
+        Self {
+            socket: "/nowhere".into(),
+            token: "t".into(),
+            browser: false,
+            devices: false,
+        }
+    }
+
+    /// Opens a secret card in the app and waits for what the user did with it.
+    pub(super) fn request_secret(
+        &self,
+        chat: &ThreadId,
+        args: &Value,
+    ) -> Result<Vec<Value>, String> {
+        // Refused here too, so a bad request never reaches the app.
+        let ask = SecretAsk::parse(args)?;
+        crate::bridge::call(
+            &self.socket,
+            &self.token,
+            chat,
+            REQUEST_SECRET_TOOL,
+            args,
+            ask.wait + MARGIN,
+        )
     }
 }
 

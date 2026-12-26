@@ -186,6 +186,12 @@ impl Engine {
         let Some(own) = self.builtin_mcp() else {
             return;
         };
+        if self
+            .managed_policy()
+            .is_some_and(|p| !p.allows_mcp_gateway())
+        {
+            return;
+        }
         let theirs = |server: &McpServerSpec| {
             !crate::linked::same_server(server, &own)
                 && !server.env.iter().any(|(name, _)| name == GATEWAY_ENV)
@@ -662,6 +668,7 @@ pub(crate) fn serve(
         GATEWAY_ENV,
         SOCKET_ENV,
         TOKEN_ENV,
+        crate::bridge::TOOLS_ENV,
         crate::AGENT_MCP_ENV,
         "PERIHELION_DATA_DIR",
     ] {

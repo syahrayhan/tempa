@@ -37,14 +37,20 @@ impl NewProjects {
 
 impl SettingsView {
     pub(super) fn new_project_rows(&self, look: &Look, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let locked = self.locked_by(&["add_project_base"]);
         vec![
             setting_row(
                 look,
                 "Add project starts in",
                 Some("Leave empty to use \"~/\". Clones go in this folder unless you choose another.".into()),
-                div()
-                    .w(px(288.))
-                    .child(Input::new(&self.new_projects.base).id("add-project-base")),
+                managed_note(
+                    locked.clone(),
+                    div().w(px(288.)).child(
+                        Input::new(&self.new_projects.base)
+                            .id("add-project-base")
+                            .disabled(locked.is_some()),
+                    ),
+                ),
             ),
             self.switch_row(
                 look,

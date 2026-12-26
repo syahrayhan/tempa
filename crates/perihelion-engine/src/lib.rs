@@ -84,6 +84,7 @@ mod limits;
 mod linked;
 pub mod markdown_depth;
 pub use find::visible_markdown;
+mod managed_policy;
 pub mod math;
 mod mcp_config;
 mod mcp_gateway;
@@ -130,6 +131,9 @@ mod runs;
 mod schedule;
 mod scheduled_tasks;
 mod scratch;
+mod secret_keys;
+mod secret_provider;
+mod secret_requests;
 mod secrets;
 mod settings;
 mod settle;
@@ -182,6 +186,7 @@ pub use deep_link::{
     parse_deep_link, reads_as_it_is, repo_link_name,
 };
 pub use github_accounts::{GithubHost, GithubProjectAccount, GithubStatus, LoginScope};
+pub use managed_policy::{ManagedPolicy, POLICY_PATH};
 pub use mcp_config::{McpLaunch, replaced_by};
 pub use mcp_gateway::apps::{
     MCP_APP_HEIGHT, McpApp, McpAppCall, McpAppDone, McpAppRequest, McpAppStep, mcp_app_document,
@@ -214,7 +219,11 @@ pub use provider_instance::{
     EnvMerge, account_denied, literal_args, merge_env_rows, scope_provider,
 };
 pub use references::{ChatExcerpt, ChatReferencePreview, REFERENCE_DIVIDER};
+pub use secret_keys::{PastedKey, key_name_problem, pasted_key_reference, pasted_keys};
+pub use secret_provider::{SecretProvider, is_secret_reference};
+pub use secret_requests::{REQUEST_SECRET_TOOL, SecretAsk, SecretField, Unsaved as SecretUnsaved};
 pub use secrets::EnvVar;
+pub use secrets::SavedSecret;
 pub use settle::PullNow;
 pub use skills::{Skill, skill_instructions};
 pub use text_generation::guide::{

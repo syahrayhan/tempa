@@ -645,6 +645,9 @@ impl Workspace {
         if !known {
             return call.answer(Err("This chat is gone.".into()));
         }
+        if call.tool == perihelion_engine::REQUEST_SECRET_TOOL {
+            return self.on_secret_request(call, window, cx);
+        }
         if call.tool.starts_with("device_") {
             return self.on_device_call(call, window, cx);
         }

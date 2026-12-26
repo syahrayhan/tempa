@@ -1,7 +1,7 @@
 //! Settings → Appearance → Contrast: how strongly text and lines stand out.
 
 use gpui_kit::component::{
-    ActiveTheme as _, Sizable as _,
+    ActiveTheme as _, Disableable as _, Sizable as _,
     button::ButtonVariants as _,
     h_flex,
     slider::{Slider, SliderEvent, SliderState},
@@ -12,7 +12,7 @@ use gpui_kit::{
 };
 use perihelion_engine::AppSettings;
 
-use super::{Look, SettingsView, setting_row};
+use super::{Look, SettingsView, managed_note, setting_row};
 use crate::motion::Button;
 use crate::theme;
 
@@ -67,6 +67,7 @@ impl Contrast {
 impl SettingsView {
     pub(super) fn render_contrast(&self, look: &Look, cx: &mut Context<Self>) -> AnyElement {
         let percent = self.settings.appearance_contrast;
+        let locked = self.locked_by(&["appearance_contrast"]);
         let theme = cx.theme();
         let control = h_flex()
             .gap_3()
@@ -84,9 +85,11 @@ impl SettingsView {
                     .child(format!("{percent}%")),
             )
             .child(
-                div()
-                    .w(px(132.))
-                    .child(Slider::new(&self.contrast.slider).accessibility_label("Contrast")),
+                div().w(px(132.)).child(
+                    Slider::new(&self.contrast.slider)
+                        .accessibility_label("Contrast")
+                        .disabled(locked.is_some()),
+                ),
             )
             .when(percent != 100, |row| {
                 row.child(
@@ -95,6 +98,7 @@ impl SettingsView {
                         .xsmall()
                         .label("Reset")
                         .accessibility_label("Reset contrast to default")
+                        .disabled(locked.is_some())
                         .on_click(cx.listener(|this, _, window, cx| {
                             this.set(cx, |s| s.appearance_contrast = 100);
                             this.contrast.show(100, window, cx);
@@ -106,7 +110,7 @@ impl SettingsView {
             look,
             "Contrast",
             Some("Adjust the contrast of colors and borders across the interface.".into()),
-            control,
+            managed_note(locked, control),
         )
     }
 }
