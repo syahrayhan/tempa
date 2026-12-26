@@ -198,7 +198,7 @@ impl SettingsView {
     ) {
         let now = match &old {
             Some(rule) => rule.when.as_ref().map(When::to_string),
-            None => item.place.when_expression().map(str::to_owned),
+            None => item.default_when().as_ref().map(When::to_string),
         };
         let input = new_input(window, cx, "Condition", &now.unwrap_or_default());
         let changed = cx.subscribe(&input, |_, _, event: &InputEvent, cx| {
@@ -950,6 +950,38 @@ mod tests {
             assert_eq!(host.read(app).hits, 2);
             assert_eq!(written(&engine), Some("[]".into()));
         });
+    }
+
+    #[gpui_kit::test]
+    fn saving_the_shown_condition_of_a_send_key_keeps_its_rule(cx: &mut TestAppContext) {
+        let data = tempfile::tempdir().unwrap();
+        let engine = Engine::in_memory(data.path()).unwrap();
+        cx.update(|app| {
+            gpui_kit::init(app);
+            workspace::init(app);
+        });
+        let mut settings = None;
+        let handle = cx.open_window(size(px(1110.), px(950.)), |window, app| {
+            let view = app.new(|cx| SettingsView::new_unprobed(engine.clone(), None, window, cx));
+            settings = Some(view.clone());
+            Root::new(view, window, app)
+        });
+        let settings = settings.unwrap();
+        cx.update_window(handle.into(), |_, window, app| {
+            let sends = keybindings::SHORTCUTS.iter().filter(|item| item.sends());
+            for item in sends.filter(|item| item.default_chord().is_some()) {
+                settings.update(app, |this, cx| {
+                    this.edit_condition(*item, None, window, cx);
+                    this.persist_keybinding(*item, None, Choice::Condition, window, cx);
+                });
+                let rules = keybindings::rules_of(*item, keybindings_file::rules(app));
+                assert!(!rules.is_empty(), "{}", item.id);
+                for rule in rules {
+                    assert_eq!(rule.when, item.default_when(), "{}", item.id);
+                }
+            }
+        })
+        .unwrap();
     }
 
     /// The entries of the file, on one line.
