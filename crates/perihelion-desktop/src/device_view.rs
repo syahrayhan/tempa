@@ -619,6 +619,7 @@ impl DeviceView {
                 }
             })
             .with_navigation_handler(move |to| to == only)
+            .with_permission_handler(|_| wry::PermissionResponse::Deny)
             .with_new_window_req_handler(|_, _| wry::NewWindowResponse::Deny);
         match gpui_webview::WebView::build(builder, window, cx) {
             Ok(page) => self.page = Some(cx.new(|_| page)),
