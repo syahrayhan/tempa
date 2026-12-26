@@ -1590,3 +1590,44 @@ fn an_agent_is_not_asked_for_subagents_unless_the_client_shows_them() {
             .any(|event| matches!(event, AgentEvent::Subagent { .. }))
     );
 }
+
+#[cfg(unix)]
+#[test]
+fn a_taken_back_permission_request_is_answered_and_closed() {
+    let answer = |id: u32, result: serde_json::Value| serde_json::json!({"jsonrpc": "2.0", "id": id, "result": result});
+    let ask = serde_json::json!({"jsonrpc": "2.0", "id": 7, "method": "session/request_permission",
+        "params": {"sessionId": "s", "toolCall": {"toolCallId": "t", "title": "run"},
+            "options": [{"optionId": "yes", "name": "Allow", "kind": "allow_once"}]}});
+    let take_back = serde_json::json!({"jsonrpc": "2.0", "method": "$/cancel_request",
+        "params": {"requestId": 7}});
+    let script = format!(
+        "read -r a; echo '{}'; read -r a; echo '{}'; read -r a; echo '{ask}'; echo '{take_back}'; \
+         read -r a; case $a in *-32800*) echo '{}';; esac; cat >/dev/null",
+        answer(1, serde_json::json!({"protocolVersion": 1})),
+        answer(2, serde_json::json!({"sessionId": "s"})),
+        answer(3, serde_json::json!({"stopReason": "end_turn"})),
+    );
+    let mut h = Harness::start_launch(
+        perihelion_acp::AgentLaunch {
+            program: "/bin/sh".into(),
+            args: vec!["-c".into(), script],
+            ..Default::default()
+        },
+        ClientOptions::default(),
+    );
+    let session = h.new_session_after_init();
+    h.conn.prompt(&session, "go").unwrap();
+    let before = h.collect_until(is_permission_request);
+    let id = permission_id(before.last().unwrap());
+    let after = h.collect_until(|e| matches!(e, AgentEvent::PromptFinished { .. }));
+    assert!(
+        after.iter().any(
+            |e| matches!(e, AgentEvent::PermissionWithdrawn { request_id } if *request_id == id)
+        )
+    );
+    assert!(matches!(
+        h.conn
+            .respond_permission(&id, PermissionDecision::Cancelled),
+        Err(AcpError::UnknownPermissionRequest(_))
+    ));
+}

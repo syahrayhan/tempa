@@ -82,7 +82,7 @@ pub(super) fn to_set_up(main: &[WelcomeAgent]) -> Vec<&WelcomeAgent> {
     main.iter()
         .filter(|agent| match agent.state {
             WelcomeState::SignedOut => true,
-            WelcomeState::NotInstalled => Vendor::from_id(&agent.id).is_some(),
+            WelcomeState::NotInstalled => Vendor::installer(&agent.id).is_some(),
             _ => false,
         })
         .collect()
@@ -247,7 +247,7 @@ impl OnboardingView {
         let Some(id) = self.setup.queue.pop_front() else {
             return;
         };
-        let Some(vendor) = Vendor::from_id(&id) else {
+        let Some(vendor) = Vendor::installer(&id) else {
             return;
         };
         let cancel = Arc::new(Cancel::default());
@@ -372,7 +372,7 @@ impl OnboardingView {
         let confirm = self.setup.confirm_all.then(|| {
             let steps = todo.iter().map(|agent| {
                 let install = (agent.state == WelcomeState::NotInstalled)
-                    .then(|| Vendor::from_id(&agent.id))
+                    .then(|| Vendor::installer(&agent.id))
                     .flatten();
                 muted(
                     look,
@@ -544,7 +544,7 @@ impl OnboardingView {
     fn open_agent(&self, agent: &WelcomeAgent, look: &Look, cx: &mut Context<Self>) -> AnyElement {
         let id = agent.id.clone();
         let name = agent.label.clone();
-        let vendor = Vendor::from_id(&id);
+        let vendor = Vendor::installer(&id);
         let installed = agent.state != WelcomeState::NotInstalled;
         let step = if installed { 2 } else { 1 };
         let bars = h_flex().gap_1().children((1..=2).map(|n| {

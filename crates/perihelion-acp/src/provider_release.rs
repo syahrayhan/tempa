@@ -16,6 +16,7 @@ pub enum Vendor {
     Codex,
     Claude,
     Antigravity,
+    Muse,
 }
 
 impl Vendor {
@@ -24,14 +25,21 @@ impl Vendor {
             "codex" => Some(Self::Codex),
             "claude-code" => Some(Self::Claude),
             "antigravity" => Some(Self::Antigravity),
+            "muse" => Some(Self::Muse),
             _ => None,
         }
+    }
+    /// [`Self::from_id`] for an agent Perihelion can install itself. Muse Code
+    /// publishes no install line that Perihelion runs.
+    pub fn installer(id: &str) -> Option<Self> {
+        Self::from_id(id).filter(|vendor| *vendor != Self::Muse)
     }
     fn cli(self) -> &'static str {
         match self {
             Self::Codex => "codex",
             Self::Claude => "claude",
             Self::Antigravity => "agy",
+            Self::Muse => "muse",
         }
     }
     pub fn guide(self) -> &'static str {
@@ -39,6 +47,7 @@ impl Vendor {
             Self::Codex => "https://developers.openai.com/codex/cli/",
             Self::Claude => "https://code.claude.com/docs/en/setup#update-claude-code",
             Self::Antigravity => "https://antigravity.google/docs/cli/reference/",
+            Self::Muse => "https://dev.meta.ai/docs/muse-code",
         }
     }
     fn channel(self, latest_channel: bool) -> &'static str {
@@ -63,6 +72,13 @@ impl Vendor {
                 ),
                 _ => None,
             },
+            Self::Muse => match std::env::var("MUSE_CHANNEL").as_deref() {
+                Ok("muse-canary") => Some("https://api.meta.ai/muse-code/channels/muse-canary"),
+                Ok("muse-stable" | "") | Err(_) => {
+                    Some("https://api.meta.ai/muse-code/channels/muse-stable")
+                }
+                Ok(_) => None,
+            },
         }
     }
 }
@@ -82,7 +98,7 @@ impl Vendor {
         match self {
             Self::Codex => Some("@openai/codex"),
             Self::Claude => Some("@anthropic-ai/claude-code"),
-            Self::Antigravity => None,
+            Self::Antigravity | Self::Muse => None,
         }
     }
     /// The vendor's own install line for this system, as T3 Code runs it. It
@@ -95,6 +111,8 @@ impl Vendor {
                 }
                 Self::Claude => "irm https://claude.ai/install.ps1 | iex",
                 Self::Antigravity => "irm https://antigravity.google/cli/install.ps1 | iex",
+                // Not offered, see [`Self::installer`].
+                Self::Muse => "",
             }
         } else {
             match self {
@@ -103,6 +121,8 @@ impl Vendor {
                 }
                 Self::Claude => "curl -fsSL https://claude.ai/install.sh | bash",
                 Self::Antigravity => "curl -fsSL https://antigravity.google/cli/install.sh | bash",
+                // Not offered, see [`Self::installer`].
+                Self::Muse => "",
             }
         }
     }
@@ -234,6 +254,13 @@ fn source(vendor: Vendor, found: &Path, canonical: &Path, home: Option<&Path>) -
     if any("/nix/store/") {
         return Source::Manual(None);
     }
+    // Only Muse's own launcher has an update channel.
+    if vendor == Vendor::Muse {
+        return match is_muse_launcher(canonical) {
+            true => Source::Native { codex_home: None },
+            false => Source::Unknown,
+        };
+    }
     let npm = package.and_then(|package| npm_prefix(&real, package));
     // The vendor's own installer, unless an npm install hides behind the path.
     let native = match vendor {
@@ -247,6 +274,7 @@ fn source(vendor: Vendor, found: &Path, canonical: &Path, home: Option<&Path>) -
         Vendor::Antigravity => home
             .is_some_and(|h| canonical == h.join(".local/bin/agy"))
             .then_some(Source::Native { codex_home: None }),
+        Vendor::Muse => None,
     };
     if let Some(native) = native.filter(|_| npm.is_none()) {
         return native;
@@ -295,6 +323,45 @@ fn source(vendor: Vendor, found: &Path, canonical: &Path, home: Option<&Path>) -
     Source::Unknown
 }
 
+fn is_muse_launcher(path: &Path) -> bool {
+    // A script, not the program itself, which is far larger.
+    path.metadata().is_ok_and(|file| file.len() <= 128 * 1024)
+        && std::fs::read_to_string(path)
+            .is_ok_and(|s| s.contains("muse-code/launcher-") && s.contains("MUSE_SYNC_UPDATE"))
+}
+
+/// The launcher has no `update` command: started with these, it brings its
+/// own install up to date first.
+const MUSE_UPDATE: [(&str, &str); 3] = [
+    ("MUSE_NO_AUTO_UPDATE", "0"),
+    ("MUSE_SYNC_UPDATE", "1"),
+    ("MUSE_UPDATE_INTERVAL_SECONDS", "0"),
+];
+
+/// Muse's `1.2.3-R4.1` as a version whose revision orders as numbers.
+fn muse_version(found: Version) -> Version {
+    let Some(revision) = found.pre.as_str().strip_prefix('R') else {
+        return found;
+    };
+    let (major, minor) = revision.split_once('.').unwrap_or((revision, "0"));
+    match semver::Prerelease::new(&format!("release.{major}.{minor}")) {
+        Ok(pre) => Version { pre, ..found },
+        Err(_) => found,
+    }
+}
+
+/// A version as its vendor writes it.
+fn written(version: &Version) -> String {
+    let text = version.to_string();
+    match text.split_once("-release.") {
+        Some((number, revision)) => {
+            let revision = revision.strip_suffix(".0").unwrap_or(revision);
+            format!("{number}-R{revision}")
+        }
+        None => text,
+    }
+}
+
 /// pnpm 10 skips unapproved install scripts; the approval flag needs 10.4.
 fn pnpm_allows_builds(version: &[u8]) -> bool {
     installed_version(version).is_some_and(|v| v >= Version::new(10, 4, 0))
@@ -340,6 +407,7 @@ fn invocation(
             cask: true, name, ..
         } => ("brew", args(&["upgrade", "--cask", name])),
         Source::Brew { name, .. } => ("brew", args(&["upgrade", name])),
+        Source::Native { .. } if vendor == Vendor::Muse => (vendor.cli(), args(&["--version"])),
         Source::Native { .. } => (vendor.cli(), args(&["update"])),
         Source::Manual(_) | Source::Unknown => return None,
     })
@@ -377,7 +445,14 @@ fn plan(
     let Some((name, args)) = invocation(vendor, source, allow_builds, release) else {
         return (None, None);
     };
-    let command = shown(name, &args);
+    let mut command = shown(name, &args);
+    if vendor == Vendor::Muse {
+        let vars: String = MUSE_UPDATE
+            .iter()
+            .map(|(key, value)| format!("{key}={value} "))
+            .collect();
+        command.insert_str(0, &vars);
+    }
     let program = match source {
         Source::Native { .. } => Some(cli.to_owned()),
         Source::Brew { prefix, .. } => [resolve_program(name), Some(prefix.join("bin/brew"))]
@@ -397,6 +472,10 @@ fn plan(
         Source::Native {
             codex_home: Some(home),
         } => vec![("CODEX_HOME", home.clone())],
+        Source::Native { .. } if vendor == Vendor::Muse => MUSE_UPDATE
+            .iter()
+            .map(|(key, value)| (*key, PathBuf::from(value)))
+            .collect(),
         _ => Vec::new(),
     };
     let update = program.map(|program| UpdateCommand { program, args, env });
@@ -569,12 +648,12 @@ impl ReleaseCheck {
         let installed = self
             .installed
             .as_ref()
-            .map(ToString::to_string)
+            .map(written)
             .unwrap_or_else(|| "unknown".into());
         let latest = self
             .release
             .as_ref()
-            .map(ToString::to_string)
+            .map(written)
             .unwrap_or_else(|| "unavailable".into());
         let suffix = if self.is_newer() {
             " · New release"
@@ -607,6 +686,12 @@ fn parse_release(vendor: Vendor, bytes: &[u8]) -> Option<Version> {
     }
     let ver = match vendor {
         Vendor::Claude => version(std::str::from_utf8(bytes).ok()?),
+        Vendor::Muse => {
+            let val: serde_json::Value = serde_json::from_slice(bytes).ok()?;
+            // Muse's releases are all revisions, which count as pre-releases.
+            let found = muse_version(version(val.get("version")?.as_str()?)?);
+            return found.pre.starts_with("release.").then_some(found);
+        }
         Vendor::Codex | Vendor::Antigravity => {
             let val: serde_json::Value = serde_json::from_slice(bytes).ok()?;
             if vendor == Vendor::Codex && val.get("name")?.as_str()? != "@openai/codex" {
@@ -711,7 +796,15 @@ pub fn check(vendor: Vendor, cli: &Path) -> ReleaseCheck {
         .arg("--version")
         .current_dir(std::env::temp_dir())
         .env("PATH", login_path())
-        .env("HOME", version_home(&trusted, home.as_deref()))
+        .env(
+            "HOME",
+            match (vendor, &home) {
+                // Muse's launcher finds its install there.
+                (Vendor::Muse, Some(home)) => home.clone(),
+                _ => version_home(&trusted, home.as_deref()),
+            },
+        )
+        .env("MUSE_NO_AUTO_UPDATE", "1")
         .env("DISABLE_AUTOUPDATER", "1")
         .env("DISABLE_TELEMETRY", "1")
         .env("AGY_CLI_DISABLE_AUTO_UPDATE", "true")
@@ -723,7 +816,8 @@ pub fn check(vendor: Vendor, cli: &Path) -> ReleaseCheck {
     let installed = run_with_timeout(&mut cmd, Duration::from_secs(3))
         .ok()
         .filter(|o| o.status.success())
-        .and_then(|o| installed_version(&o.stdout));
+        .and_then(|o| installed_version(&o.stdout))
+        .map(muse_version);
     let found = trusted
         .canonicalize()
         .map(|real| source(vendor, &trusted, &real, home.as_deref()))
@@ -751,6 +845,50 @@ pub fn check(vendor: Vendor, cli: &Path) -> ReleaseCheck {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn muse_revisions_order_as_numbers_and_read_as_muse_writes_them() {
+        let release = |text: &str| {
+            parse_release(
+                Vendor::Muse,
+                format!(r#"{{"version":"{text}"}}"#).as_bytes(),
+            )
+        };
+        assert!(release("1.2.3").is_none());
+        let installed = muse_version(installed_version(b"muse 1.2.3-R9").expect("version"));
+        let check = ReleaseCheck {
+            latest_channel: true,
+            installed: Some(installed),
+            release: release("1.2.3-R10.1"),
+            ..Default::default()
+        };
+        assert!(check.is_newer());
+        assert_eq!(
+            check.label(Vendor::Muse),
+            "Installed: 1.2.3-R9 · vendor latest: 1.2.3-R10.1 · New release"
+        );
+    }
+
+    #[test]
+    fn only_muses_launcher_updates_itself() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let cli = dir.path().join("muse");
+        let owner = |cli: &Path| source(Vendor::Muse, cli, cli, None);
+        std::fs::write(&cli, "#!/bin/sh\n").expect("write");
+        assert_eq!(owner(&cli), Source::Unknown);
+        std::fs::write(&cli, "#!/bin/sh\n# muse-code/launcher-1 MUSE_SYNC_UPDATE\n")
+            .expect("write");
+        let (command, update) = plan(Vendor::Muse, &cli, &owner(&cli), None);
+        assert_eq!(
+            command.as_deref(),
+            Some(
+                "MUSE_NO_AUTO_UPDATE=0 MUSE_SYNC_UPDATE=1 MUSE_UPDATE_INTERVAL_SECONDS=0 muse --version"
+            )
+        );
+        let update = update.expect("runs the launcher");
+        assert_eq!((update.program, update.env.len()), (cli, 3));
+        assert_eq!(Vendor::installer("muse"), None);
+    }
 
     #[cfg(unix)]
     #[test]

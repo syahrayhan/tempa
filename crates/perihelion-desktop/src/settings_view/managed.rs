@@ -93,8 +93,13 @@ const DROP_DOWNS: &[(&str, &[&str])] = &[
     ("voice-cleanup-model", &["voice.cleanup_model"]),
     ("voice-destination", &["voice.destination"]),
     ("voice-language", &["voice.language"]),
-    ("voice-read-aloud", &["voice.read_aloud"]),
+    (
+        "voice-read-aloud",
+        &["voice.read_aloud", "voice.read_cloud"],
+    ),
+    ("voice-read-model", &["voice.read_model"]),
     ("voice-read-speed", &["voice.read_speed"]),
+    ("voice-read-voice", &["voice.read_voice"]),
     ("voice-shortcut", &["voice.shortcut"]),
     ("writing-style", &["text_generation.style"]),
 ];

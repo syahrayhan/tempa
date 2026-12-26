@@ -168,7 +168,7 @@ fn page_of(reply: &Value, uri: &str) -> Option<(String, Value)> {
         let html = match (content["text"].as_str(), content["blob"].as_str()) {
             (Some(text), _) => text.to_owned(),
             (None, Some(blob)) if blob.len() <= MAX_HTML / 3 * 4 + 4 => {
-                String::from_utf8_lossy(&base64_decode(blob)?).into_owned()
+                String::from_utf8_lossy(&crate::voice::base64_decode(blob)?).into_owned()
             }
             _ => continue,
         };
@@ -181,28 +181,6 @@ fn page_of(reply: &Value, uri: &str) -> Option<(String, Value)> {
         }
     }
     None
-}
-
-pub(crate) fn base64_decode(text: &str) -> Option<Vec<u8>> {
-    let (mut bytes, mut held, mut bits) = (Vec::with_capacity(text.len() / 4 * 3), 0u32, 0);
-    for byte in text.bytes() {
-        let six = match byte {
-            b'A'..=b'Z' => byte - b'A',
-            b'a'..=b'z' => byte - b'a' + 26,
-            b'0'..=b'9' => byte - b'0' + 52,
-            b'+' | b'-' => 62,
-            b'/' | b'_' => 63,
-            b'=' | b'\r' | b'\n' => continue,
-            _ => return None,
-        };
-        held = (held << 6 | u32::from(six)) & 0xFFF;
-        bits += 6;
-        if bits >= 8 {
-            bits -= 8;
-            bytes.push((held >> bits) as u8);
-        }
-    }
-    Some(bytes)
 }
 
 /// Only scheme-qualified origins, so a server cannot widen the policy.
@@ -447,7 +425,9 @@ fn files_of(params: &Value) -> Option<Vec<(String, Vec<u8>)>> {
         let resource = &content["resource"];
         let bytes = match (resource["text"].as_str(), resource["blob"].as_str()) {
             (Some(text), _) => text.as_bytes().to_vec(),
-            (None, Some(blob)) if blob.len() <= MAX_FILES / 3 * 4 + 4 => base64_decode(blob)?,
+            (None, Some(blob)) if blob.len() <= MAX_FILES / 3 * 4 + 4 => {
+                crate::voice::base64_decode(blob)?
+            }
             _ => return None,
         };
         size += bytes.len();

@@ -12,7 +12,7 @@ use ring::signature::{ED25519, Ed25519KeyPair, UnparsedPublicKey};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use crate::mcp_gateway::apps::base64_decode;
+use crate::voice::base64_decode;
 use crate::voice::base64_encode;
 
 /// T3 Code's, so that one signed policy can serve both.

@@ -435,6 +435,34 @@ fn nothing_is_sent_to_an_agent_left_looser_than_the_chat(cx: &mut gpui_kit::Test
     }
 }
 
+#[gpui_kit::test]
+fn a_muse_reply_says_it_keeps_its_mode_until_it_ends(cx: &mut gpui_kit::TestAppContext) {
+    let fake = Fake::new(cx);
+    fake.how("hang");
+    fake.send(cx, TurnMessage::Typed("go".into()));
+    fake.wait(cx, |_| fake.prompts().len() == 1);
+    fake.act(cx, |ws, _, cx| {
+        // The fake stands in for a running Muse session in Auto.
+        let live = ws.live.get_mut(&fake.key).unwrap();
+        live.provider = "muse".into();
+        live.session_config = Some(SessionConfig {
+            available_modes: ["supervised", "auto", "full-access"]
+                .map(|id| perihelion_acp::ModeOption {
+                    id: id.into(),
+                    name: id.into(),
+                    description: None,
+                })
+                .into(),
+            current_mode_id: Some("auto".into()),
+            ..Default::default()
+        });
+        ws.notice = None;
+        ws.set_runtime_mode(RuntimeMode::ApprovalRequired, cx);
+        let notice = ws.notice.clone().unwrap_or_default();
+        assert!(notice.contains("keeps its mode until it ends"), "{notice}");
+    });
+}
+
 /// A request already on its way when Stop was pressed gets no card, and the
 /// next message is sent as usual.
 #[gpui_kit::test]

@@ -172,6 +172,11 @@ fn builtin_mcp_spec(data_dir: &std::path::Path) -> Option<perihelion_acp::McpSer
 }
 
 fn main() {
+    let args: Vec<_> = std::env::args_os().skip(1).collect();
+    // An agent on these pipes: nothing else of the app is opened for it.
+    if let Some(rest) = perihelion_acp::muse::adapter_args(&args) {
+        std::process::exit(perihelion_acp::muse::run(rest));
+    }
     let home = std::env::var_os("HOME")
         .map(PathBuf::from)
         .unwrap_or_else(std::env::temp_dir);
@@ -179,7 +184,6 @@ fn main() {
         .or_else(|| std::env::var_os("TEMPA_DATA_DIR"))
         .map(PathBuf::from)
         .unwrap_or_else(|| default_data_dir(&home));
-    let args: Vec<_> = std::env::args_os().skip(1).collect();
     history_cli::dispatch(&args, &data_dir, &default_data_dirs(&home));
     if args.first().and_then(|arg| arg.to_str()) == Some(perihelion_engine::MCP_SERVER_ARG) {
         serve_mcp(&data_dir);
