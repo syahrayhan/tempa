@@ -96,7 +96,7 @@ impl SettingsView {
         });
     }
 
-    fn prune_worktrees(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn prune_worktrees(&mut self, cx: &mut Context<Self>) {
         self.cleaning = true;
         self.start_status(super::storage::REMOVING);
         cx.emit(SettingsEvent::RemoveUnused);

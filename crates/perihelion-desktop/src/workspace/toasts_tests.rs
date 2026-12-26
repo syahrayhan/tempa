@@ -570,3 +570,33 @@ fn only_what_was_started_spins(cx: &mut TestAppContext) {
     t.pass(cx, SECOND * 60);
     assert_eq!(t.toasts(cx), ["Pushing…"]);
 }
+
+#[gpui_kit::test]
+fn a_cleanup_that_is_cancelled_or_fails_stops_spinning(cx: &mut TestAppContext) {
+    let t = Fixture::new(cx);
+    t.with(cx, |view, window, cx| view.open_settings(window, cx));
+    t.draw(cx, |_, _| ());
+    let settings = t.with(cx, |view, _, _| {
+        view.settings_view.as_ref().unwrap().0.clone()
+    });
+    for failed in [false, true] {
+        t.draw(cx, |window, app| {
+            let up = |app: &App| {
+                let view = t.owner.read(app);
+                view.toasts.shown(&[]).iter().any(|(_, toast, status)| {
+                    *status != ToastTransitionStatus::Ending
+                        && toast.said == "Removing unused worktrees…"
+                })
+            };
+            settings.update(app, |view, cx| view.prune_worktrees(cx));
+            window.render_frame(app);
+            assert!(up(app));
+            settings.update(app, |view, cx| match failed {
+                false => view.cleanup_cancelled(cx),
+                true => view.show_cleanup(Err("disk full".into()), cx),
+            });
+            window.render_frame(app);
+            assert!(!up(app), "failed: {failed}");
+        });
+    }
+}
