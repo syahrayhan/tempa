@@ -522,6 +522,34 @@ fn what_is_opened_has_a_tab_until_it_is_closed(cx: &mut TestAppContext) {
     .unwrap();
 }
 
+#[gpui_kit::test]
+fn a_followed_link_takes_its_tab_along(cx: &mut TestAppContext) {
+    let (page, window, _data) = open(PageKind::PullRequests, cx);
+    cx.update_window(window.into(), |_, window, app| {
+        page.update(app, |page, cx| {
+            page.prs = (1..=3).map(|n| entry("o/r", n, "OPEN")).collect();
+            for at in [0, 1, 2] {
+                page.pick(at, window, cx);
+            }
+            // The panel over the whole width: the list is not drawn.
+            page.toggle_panel_size(cx);
+            let view = page.detail.as_ref().unwrap().view.clone();
+            let follow = |page: &mut ListPage, number, cx: &mut Context<ListPage>| {
+                view.update(cx, |view, cx| view.show_of(Some(repo("o/r")), number, cx));
+                let _ = page.render_tabs(cx);
+            };
+            follow(page, 9, cx);
+            assert!(page.shows_pr(&repo("o/r"), 9));
+            assert_eq!(page.tabs.len(), 3);
+            // One that is open already is not open twice.
+            follow(page, 1, cx);
+            assert!(page.shows_pr(&repo("o/r"), 1));
+            assert_eq!(page.tabs.len(), 2);
+        });
+    })
+    .unwrap();
+}
+
 #[test]
 fn a_row_names_the_first_thing_it_waits_on() {
     use perihelion_git::{ChecksState, ReviewDecision};

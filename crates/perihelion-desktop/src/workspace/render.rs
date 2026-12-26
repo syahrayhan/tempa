@@ -1529,7 +1529,7 @@ impl Render for Workspace {
         let sidebar_w = self.sidebar_on_screen(window, cx);
         let dock_max_w = (window.viewport_size().width - sidebar_w - CHAT_MIN_W)
             .max(theme::layout::right_dock_min_w());
-        let dock_first_w = self.place_dock(dock_max_w, window, cx);
+        let dock_first_w = self.place_dock(right_dock.is_some(), dock_max_w, window, cx);
         let main_header = self.render_main_header(right_dock.is_none(), window, cx);
         let sidebar = v_flex()
             .size_full()

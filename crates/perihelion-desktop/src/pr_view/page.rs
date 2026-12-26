@@ -1781,7 +1781,6 @@ fn open_in_browser(url: &str) -> impl Fn(&ClickEvent, &mut Window, &mut App) + '
 
 impl Render for ListPage {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        self.follow_view(cx);
         let rows = match self.kind {
             PageKind::PullRequests => self.render_pr_rows(cx),
             PageKind::Issues => self.render_issue_rows(cx),

@@ -53,8 +53,8 @@ pub(super) struct ListPages {
     issues: Option<Page>,
     /// The dock was last drawn beside a page, not beside a chat.
     dock_of_page: bool,
-    /// The width it had beside the other of the two.
-    other_dock_w: Option<Pixels>,
+    /// The width it last had beside a chat, and beside a page.
+    dock_w: [Option<Pixels>; 2],
 }
 
 impl ListPages {
@@ -164,6 +164,7 @@ impl Workspace {
     /// own, at first half the window as in T3 Code.
     pub(super) fn place_dock(
         &mut self,
+        shown: bool,
         widest: Pixels,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -173,11 +174,16 @@ impl Workspace {
             true => window.viewport_size().width * 0.5,
             false => theme::layout::right_dock_w(),
         };
-        if self.list_pages.dock_of_page != of_page {
-            self.list_pages.dock_of_page = of_page;
-            let now = self.columns.read(cx).sizes().get(2).copied();
-            let back = std::mem::replace(&mut self.list_pages.other_dock_w, now);
+        let now = self.columns.read(cx).sizes().get(2).copied();
+        let pages = &mut self.list_pages;
+        // A hidden dock has no width, and takes none either.
+        if let Some(width) = now.filter(|width| *width > Pixels::ZERO) {
+            pages.dock_w[usize::from(pages.dock_of_page)] = Some(width);
+        }
+        if shown && pages.dock_of_page != of_page {
+            pages.dock_of_page = of_page;
             if now.is_some() {
+                let back = pages.dock_w[usize::from(of_page)];
                 let width = back.unwrap_or(first).min(widest);
                 cx.defer_in(window, move |this, window, cx| {
                     this.columns
@@ -405,5 +411,62 @@ mod tests {
             this.leave_list_page(window, cx);
             assert_eq!(this.surface(), Some(Surface::Files));
         });
+    }
+
+    #[gpui_kit::test]
+    fn chats_and_pages_keep_their_own_panel_width_while_it_is_hidden(cx: &mut TestAppContext) {
+        let (owner, window, _, _dirs) = window_with_chats(cx, &["One"]);
+        let resize = |width: f32| {
+            move |this: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>| {
+                this.columns.update(cx, |columns, cx| {
+                    columns.resize_panel(2, px(width), window, cx)
+                });
+            }
+        };
+        let width = |cx: &mut TestAppContext| {
+            owner.read_with(cx, |this, cx| this.columns.read(cx).sizes()[2])
+        };
+        let close = |this: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>| {
+            this.toggle_right_panel(window, cx);
+            assert!(!this.right_panel_shown());
+        };
+        act(&owner, window, cx, |this, window, cx| {
+            this.open_surface(Surface::Files, window, cx)
+        });
+        act(&owner, window, cx, resize(450.));
+        assert_eq!(width(cx), px(450.));
+        // From a chat whose panel is closed to a page that opens its own, and back.
+        act(&owner, window, cx, close);
+        assert_eq!(width(cx), px(0.));
+        act(&owner, window, cx, |this, window, cx| {
+            this.show_list_page(PageKind::Issues, window, cx);
+        });
+        act(&owner, window, cx, |this, window, cx| {
+            let (page, source) = (this.shown_page().unwrap().clone(), this.open_source());
+            page.update(cx, |page, cx| {
+                let issue = crate::pr_view::IssueKey::Tracker("a".into(), "ENG-1".into());
+                page.show_issue_of(source.unwrap(), issue, window, cx);
+            });
+        });
+        assert_eq!(width(cx), px(600.), "half the window");
+        act(&owner, window, cx, resize(500.));
+        act(&owner, window, cx, |this, window, cx| {
+            this.leave_list_page(window, cx)
+        });
+        assert_eq!(width(cx), px(0.));
+        act(&owner, window, cx, |this, window, cx| {
+            this.toggle_right_panel(window, cx);
+        });
+        assert_eq!(width(cx), px(450.));
+        // The page's closed one comes back at its own width too.
+        act(&owner, window, cx, |this, window, cx| {
+            this.show_list_page(PageKind::Issues, window, cx);
+            this.toggle_right_panel(window, cx);
+        });
+        assert_eq!(width(cx), px(0.));
+        act(&owner, window, cx, |this, window, cx| {
+            this.toggle_right_panel(window, cx);
+        });
+        assert_eq!(width(cx), px(500.));
     }
 }

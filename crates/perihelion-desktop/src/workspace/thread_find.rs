@@ -93,7 +93,7 @@ impl Workspace {
             return;
         }
         if let Some(page) = self.shown_page().cloned() {
-            if self.palette.is_none() && !self.right_panel_maximized() {
+            if self.palette.is_none() && !self.chat_covered(window) {
                 page.update(cx, |page, cx| page.focus_search(window, cx));
             }
             return;

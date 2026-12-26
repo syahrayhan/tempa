@@ -554,13 +554,18 @@ impl ListPage {
         let newest = filter.newest;
         let owner = cx.entity().downgrade();
         let sort_owner = owner.clone();
+        // A project that is gone has no row to bring it back with.
+        let mut current = filter.clone();
+        current.hidden_projects.retain(|id| {
+            let listed = |source: &PageSource| source.project.as_str() == id;
+            self.sources.iter().any(listed)
+        });
         let count = usize::from(filter.state != PrListState::Open)
             + usize::from(filter.who != IssueWho::All)
             + usize::from(filter.assignee.is_some())
             + filter.labels.len()
             + usize::from(filter.host.is_some())
-            + usize::from(!filter.hidden_projects.is_empty());
-        let current = filter.clone();
+            + usize::from(!current.hidden_projects.is_empty());
         let mut labels: Vec<String> = self
             .choices
             .values()

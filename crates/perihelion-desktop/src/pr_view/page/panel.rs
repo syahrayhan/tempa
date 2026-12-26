@@ -193,7 +193,8 @@ impl ListPage {
         cx.notify();
     }
 
-    /// Links inside a pull request lead to others in the same view; the tab goes with them.
+    /// Links inside a pull request lead to others in the same view; the tab goes with them,
+    /// in place of one that already named the same.
     pub(super) fn follow_view(&mut self, cx: &App) {
         let (Some(at), Some(detail)) = (self.active, &self.detail) else {
             return;
@@ -213,6 +214,12 @@ impl ListPage {
             *number = now;
             if let Some(of) = &view.repository {
                 *repo = of.clone();
+            }
+            let now = tab.of.clone();
+            let twin = |(ix, tab): (usize, &Tab)| ix != at && tab.of == now;
+            if let Some(twin) = self.tabs.iter().enumerate().position(twin) {
+                self.tabs.remove(twin);
+                self.active = Some(if twin < at { at - 1 } else { at });
             }
         }
     }
@@ -255,7 +262,9 @@ impl ListPage {
     }
 
     /// The tabs, for the panel's header.
-    pub(crate) fn render_tabs(&self, cx: &mut Context<Self>) -> AnyElement {
+    pub(crate) fn render_tabs(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        // Not when the list is drawn: a panel over the whole width leaves it out.
+        self.follow_view(cx);
         let tabs: Vec<AnyElement> = (0..self.tabs.len())
             .map(|at| self.render_tab(at, cx))
             .collect();
