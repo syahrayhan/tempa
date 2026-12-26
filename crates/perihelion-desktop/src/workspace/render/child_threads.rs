@@ -454,7 +454,7 @@ mod tests {
             .unwrap();
         let mut settings = engine.settings().unwrap();
         settings.default_provider_id = Some("perihelion-demo".into());
-        settings.chat_width = 1_000;
+        settings.message_width = perihelion_engine::ChatWidth::Wide;
         engine.save_settings(&settings).unwrap();
         for agent in engine.workspace_agents() {
             engine

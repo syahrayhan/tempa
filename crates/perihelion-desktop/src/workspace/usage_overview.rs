@@ -87,7 +87,8 @@ struct UsageBlock {
 }
 
 fn stamp(at: OffsetDateTime) -> String {
-    format!("{} {:02}:{:02} UTC", at.date(), at.hour(), at.minute())
+    let time = perihelion_engine::time_of_day(at.hour().into(), at.minute().into());
+    format!("{} {time} UTC", at.date())
 }
 
 fn freshness(at: Option<OffsetDateTime>, now: OffsetDateTime, expired: bool) -> String {
@@ -133,6 +134,16 @@ fn percent(value: f64) -> Option<String> {
     })
 }
 
+/// A share of a limit, given as how much is used: what is left of it, or what is
+/// used with "Show usage consumed" on. `None` for a reading that is no share.
+pub(super) fn share_text(used: f64, consumed: bool) -> Option<String> {
+    let text = percent(used)?;
+    match consumed {
+        true => Some(format!("{text} used")),
+        false => Some(format!("{} left", percent((100. - used).max(0.))?)),
+    }
+}
+
 fn banked(reading: &ProviderUsage) -> Option<&perihelion_engine::ResetCredits> {
     match reading {
         ProviderUsage::Reported { credits, .. } => credits.as_ref(),
@@ -144,8 +155,19 @@ fn codex_scope(account: &Option<String>) -> String {
     perihelion_core::provider_scope("codex", account.as_deref())
 }
 
-fn codex_block(reading: &ProviderUsage, at: OffsetDateTime, now: OffsetDateTime) -> UsageBlock {
-    block("Codex official account rate limits", reading, at, now)
+fn codex_block(
+    reading: &ProviderUsage,
+    at: OffsetDateTime,
+    now: OffsetDateTime,
+    consumed: bool,
+) -> UsageBlock {
+    block(
+        "Codex official account rate limits",
+        reading,
+        at,
+        now,
+        consumed,
+    )
 }
 
 fn block(
@@ -153,6 +175,7 @@ fn block(
     reading: &ProviderUsage,
     at: OffsetDateTime,
     now: OffsetDateTime,
+    consumed: bool,
 ) -> UsageBlock {
     let mut expired = false;
     let mut used = Vec::new();
@@ -162,11 +185,10 @@ fn block(
             for window in windows.iter().take(MAX_METERS) {
                 let mut segments = vec![
                     match window.amount {
-                        UsageAmount::UsedPercent(value) => {
-                            percent(value).map(|p| format!("{p} used"))
-                        }
+                        UsageAmount::UsedPercent(value) => share_text(value, consumed),
+                        // A negative share left is no reading either.
                         UsageAmount::RemainingPercent(value) => {
-                            percent(value).map(|p| format!("{p} remaining"))
+                            percent(value).and_then(|_| share_text(100. - value, consumed))
                         }
                         UsageAmount::RemainingCount(count) => Some(format!("{count} remaining")),
                     }
@@ -182,11 +204,13 @@ fn block(
                     expired |= reset <= now;
                     segments.push(format!("resets {}", stamp(reset)));
                 }
-                used.push(match window.amount {
+                let share = match window.amount {
                     UsageAmount::UsedPercent(value) => Some(value as f32 / 100.),
                     UsageAmount::RemainingPercent(value) => Some(1. - value as f32 / 100.),
                     UsageAmount::RemainingCount(_) => None,
-                });
+                };
+                // The bar fills with what is used, or drains with what is left.
+                used.push(share.map(|share| if consumed { share } else { 1. - share }));
                 lines.push(format!(
                     "{}: {}",
                     public_label(&window.label, "Account window"),
@@ -209,7 +233,10 @@ fn block(
     }
 }
 
-fn acp_lines(snapshot: &AccountQuotaSnapshot) -> (Vec<String>, Vec<OffsetDateTime>) {
+fn acp_lines(
+    snapshot: &AccountQuotaSnapshot,
+    consumed: bool,
+) -> (Vec<String>, Vec<OffsetDateTime>) {
     let mut lines = Vec::new();
     let mut resets = Vec::new();
     for (pool_index, pool) in snapshot.pools.iter().enumerate() {
@@ -240,11 +267,22 @@ fn acp_lines(snapshot: &AccountQuotaSnapshot) -> (Vec<String>, Vec<OffsetDateTim
                 })
                 .map_or(String::new(), |unit| format!(" {unit}"));
             let mut values = Vec::new();
-            if let Some(p) = meter.used_percent.and_then(percent) {
-                values.push(format!("{p} used"));
+            if let Some(share) = meter
+                .used_percent
+                .and_then(|used| share_text(used, consumed))
+            {
+                values.push(share);
             }
             if let Some(used) = meter.used.filter(|v| v.is_finite()) {
-                values.push(format!("{used}{unit} used"));
+                match meter.limit.filter(|v| v.is_finite()) {
+                    // What is left is only said once.
+                    Some(limit) if !consumed => {
+                        if meter.remaining.is_none() {
+                            values.push(format!("{}{unit} left", (limit - used).max(0.)));
+                        }
+                    }
+                    _ => values.push(format!("{used}{unit} used")),
+                }
             }
             if let Some(left) = meter.remaining.filter(|v| v.is_finite()) {
                 values.push(format!("{left}{unit} remaining"));
@@ -344,7 +382,12 @@ impl Workspace {
                         // A probe that found the same login again keeps it.
                         .filter(|reading| reading.origin.cli == origin.cli)
                     {
-                        blocks.push(codex_block(&snapshot.reading, snapshot.at, now));
+                        blocks.push(codex_block(
+                            &snapshot.reading,
+                            snapshot.at,
+                            now,
+                            self.settings.show_usage_consumed,
+                        ));
                         credits = banked(&snapshot.reading);
                     }
                     if self.usage_overview.checking.contains(&origin.account_id) {
@@ -366,7 +409,8 @@ impl Workspace {
                         ProviderUsage::Reported { source, .. } => (*source).to_owned(),
                         _ => format!("{} limits", choice.provider),
                     };
-                    blocks.push(block(&source, reading, *at, now));
+                    let consumed = self.settings.show_usage_consumed;
+                    blocks.push(block(&source, reading, *at, now, consumed));
                     credits = banked(reading).or(credits);
                 }
                 if self.usage_overview.reading.contains(&key) {
@@ -385,7 +429,7 @@ impl Workspace {
                     } else if let Some(error) = binding.error {
                         (vec![format!("Usage unavailable: {error}")], Vec::new())
                     } else if let Some(snapshot) = live.connection.cached_account_quota() {
-                        acp_lines(&snapshot)
+                        acp_lines(&snapshot, self.settings.show_usage_consumed)
                     } else {
                         (
                             vec!["Not checked yet. Use Refresh usage.".into()],
@@ -998,7 +1042,15 @@ mod tests {
                 },
             ],
         };
-        let block = codex_block(&reported, old, now);
+        let left = codex_block(&reported, old, now, false);
+        assert!(
+            left.lines[0].contains("Primary: 95% left"),
+            "{:?}",
+            left.lines
+        );
+        assert_eq!(left.used[0], Some(0.95));
+        let block = codex_block(&reported, old, now, true);
+        assert_eq!(block.used[0], Some(0.05));
         assert!(
             block
                 .provenance
@@ -1007,7 +1059,8 @@ mod tests {
         assert!(block.lines[0].contains("Primary: 5% used · 300 min window"));
         assert_eq!(block.lines[1], "Account window: 2 remaining");
         assert!(
-            codex_block(&ProviderUsage::Unsupported, now, now).lines[0].contains("does not report")
+            codex_block(&ProviderUsage::Unsupported, now, now, false).lines[0]
+                .contains("does not report")
         );
         assert!(
             codex_block(
@@ -1015,7 +1068,8 @@ mod tests {
                     reason: "Fixture timeout."
                 },
                 now,
-                now
+                now,
+                false
             )
             .lines[0]
                 .contains("unavailable")
@@ -1027,7 +1081,7 @@ mod tests {
                 {"meterId":"private id"}
             ]}]
         })).unwrap();
-        let (lines, _) = acp_lines(&acp);
+        let (lines, _) = acp_lines(&acp, true);
         assert_eq!(
             lines,
             [
@@ -1143,7 +1197,7 @@ mod tests {
                 let rows = this.usage_rows(&[], now);
                 assert_eq!(rows.len(), 1);
                 assert!(rows[0].title.ends_with("Terminal login"));
-                assert!(rows[0].blocks[0].lines[0].contains("Session: 25% used"));
+                assert!(rows[0].blocks[0].lines[0].contains("Session: 75% left"));
 
                 // A sign-in changes while a read is on its way: what it
                 // read is dropped and the read starts again.
@@ -1407,13 +1461,13 @@ printf '{"id":2,"result":{"rateLimits":{"primary":{"usedPercent":%s}}}}\n' "$pct
                 row("Work").blocks[0]
                     .lines
                     .iter()
-                    .any(|line| line.contains("11% used"))
+                    .any(|line| line.contains("89% left"))
             );
             assert!(
                 row("Personal").blocks[0]
                     .lines
                     .iter()
-                    .any(|line| line.contains("77% used"))
+                    .any(|line| line.contains("23% left"))
             );
             assert_eq!(row("Second provider").status, "Provider CLI unavailable");
             let rendered = rows
@@ -1438,7 +1492,7 @@ printf '{"id":2,"result":{"rateLimits":{"primary":{"usedPercent":%s}}}}\n' "$pct
                 this.settings_view = Some((view, sub));
                 let rows = this.usage_rows(&this.verified_codex(cx), OffsetDateTime::now_utc());
                 let row = rows.iter().find(|row| row.title.contains("Work")).unwrap();
-                assert!(row.blocks[0].lines.iter().any(|l| l.contains("11% used")));
+                assert!(row.blocks[0].lines.iter().any(|l| l.contains("89% left")));
             });
             w.press("escape", app);
             assert!(workspace.read(app).panel == Panel::Chat);
@@ -1597,7 +1651,7 @@ printf '{"id":2,"result":{"rateLimits":{"primary":{"usedPercent":11}}}}\n'
                     this.usage_rows(&[], now).iter().any(|row| {
                         row.blocks
                             .iter()
-                            .any(|b| b.lines.iter().any(|l| l.contains("25% used")))
+                            .any(|b| b.lines.iter().any(|l| l.contains("75% left")))
                     })
                 };
                 assert!(shown(this));

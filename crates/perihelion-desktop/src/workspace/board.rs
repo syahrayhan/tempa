@@ -483,7 +483,7 @@ mod tests {
             app.set_reduce_motion(true);
             workspace.update(app, |ws, cx| {
                 ws.open_thread(&other.id, window, cx);
-                ws.mark_unseen(&failed.id);
+                ws.mark_unseen(&failed.id, cx);
                 ws.toggle_board(cx);
                 assert_eq!(placement(ws), Some((BoardColumn::NeedsYou, detail.clone())));
             });

@@ -154,12 +154,17 @@ fn typed_text_is_still_there_when_settings_opens_again(cx: &mut TestAppContext) 
     });
     // Another part of the app saves something meanwhile.
     let engine = Engine::open(dirs[0].path()).unwrap();
-    engine.update_settings(|s| s.chat_width = 901).unwrap();
+    engine
+        .update_settings(|s| s.message_width = perihelion_engine::ChatWidth::Wide)
+        .unwrap();
     frame(window, cx, |w, app| w.press(&key(","), app));
     frame(window, cx, |_, app| {
         assert_eq!(second, view(app));
         assert_eq!(second.read(app).workflow_prompt(app), "Review");
-        assert_eq!(second.read(app).chat_width(), 901);
+        assert_eq!(
+            second.read(app).chat_width(),
+            perihelion_engine::ChatWidth::Wide
+        );
     });
 }
 
@@ -301,5 +306,70 @@ fn a_page_of_every_project_trades_the_links_for_back(cx: &mut TestAppContext) {
         window.render_frame(app);
         assert!(owner.read(app).panel == super::Panel::Chat);
         assert!(window.try_find("open-issues").is_some());
+    });
+}
+
+#[gpui_kit::test]
+fn unpinning_asks_only_when_the_confirmation_is_on(cx: &mut TestAppContext) {
+    let (owner, window, ids, _dirs) = window_with_chats(cx, &["One"]);
+    let pins = |app: &App| owner.read(app).settings.pinned_threads.len();
+    let toggle = |w: &mut Window, app: &mut App| {
+        owner.update(app, |view, cx| view.request_toggle_pin(&ids[0], w, cx))
+    };
+    frame(window, cx, toggle);
+    frame(window, cx, toggle);
+    frame(window, cx, |_, app| {
+        assert_eq!(pins(app), 0, "off by default")
+    });
+
+    frame(window, cx, |_, app| {
+        owner.update(app, |view, _| {
+            view.settings = view
+                .engine
+                .update_settings(|s| s.confirm_unpin = true)
+                .unwrap();
+        })
+    });
+    frame(window, cx, toggle);
+    frame(window, cx, toggle);
+    frame(window, cx, |w, app| {
+        assert!(gpui_kit::component::WindowExt::has_active_dialog(w, app));
+        assert_eq!(pins(app), 1, "kept until confirmed");
+    });
+}
+
+#[gpui_kit::test]
+fn another_chat_is_told_of_in_the_app_only_when_asked(cx: &mut TestAppContext) {
+    use crate::notifications::NoticeKind;
+    let (owner, window, ids, _dirs) = window_with_chats(cx, &["One", "Two"]);
+    let told = |cx: &mut TestAppContext, chat: usize| {
+        frame(window, cx, |_, app| {
+            owner.update(app, |view, cx| {
+                view.notify_thread(&ids[chat], NoticeKind::Completed, "finished", cx)
+            })
+        });
+        frame(window, cx, |_, app| {
+            let view = owner.read(app);
+            view.toasts.any(&view.chats_on_screen())
+        })
+    };
+    cx.update_window(window, |_, window, _| window.activate_window())
+        .unwrap();
+    frame(window, cx, |w, app| {
+        owner.update(app, |view, cx| view.open_thread(&ids[0], w, cx))
+    });
+    assert!(!told(cx, 1), "off by default");
+    frame(window, cx, |_, app| {
+        owner.update(app, |view, _| view.settings.in_app_notifications = true)
+    });
+    assert!(!told(cx, 0), "the chat on screen");
+    assert!(told(cx, 1));
+    // Opening it reads it.
+    frame(window, cx, |w, app| {
+        owner.update(app, |view, cx| view.open_thread(&ids[1], w, cx))
+    });
+    frame(window, cx, |_, app| {
+        let view = owner.read(app);
+        assert!(!view.toasts.any(&view.chats_on_screen()));
     });
 }

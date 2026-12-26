@@ -255,14 +255,20 @@ fn clock(now: &ZonedDateTime, days: i64, hour: i8, minute: i8) -> Option<ZonedDa
 /// weekday, or its date once a week is not enough to tell.
 fn when_label(now: &ZonedDateTime, wake: &ZonedDateTime) -> String {
     let week_out = clock(now, 7, 0, 0);
-    let format = if wake.date() == now.date() {
-        "%H:%M"
-    } else if week_out.is_some_and(|week| *wake < week) {
-        "%a %H:%M"
+    let time = time_of(wake);
+    if wake.date() == now.date() {
+        return time;
+    }
+    let day = if week_out.is_some_and(|week| *wake < week) {
+        "%a"
     } else {
-        "%b %-d %H:%M"
+        "%b %-d"
     };
-    wake.strftime(format).to_string()
+    format!("{} {time}", wake.strftime(day))
+}
+
+fn time_of(wake: &ZonedDateTime) -> String {
+    crate::clock::time_of_day(wake.hour().into(), wake.minute().into())
 }
 
 /// How a duration reads in the menu, in its largest whole unit.
@@ -321,7 +327,7 @@ fn resolve(setting: &SnoozePresetSetting, now: &ZonedDateTime) -> Option<SnoozeP
         }
     };
     let when = if names_day {
-        wake.strftime("%H:%M").to_string()
+        time_of(&wake)
     } else {
         when_label(now, &wake)
     };

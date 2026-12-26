@@ -124,8 +124,8 @@ impl SettingsView {
         read_text(&self.search, cx)
     }
 
-    pub(crate) fn chat_width(&self) -> u16 {
-        self.settings.chat_width
+    pub(crate) fn chat_width(&self) -> perihelion_engine::ChatWidth {
+        self.settings.message_width
     }
 
     pub(crate) fn restore_for_test(&mut self, window: &mut Window, cx: &mut Context<Self>) {
