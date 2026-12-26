@@ -628,6 +628,7 @@ pub fn merge_settings(
             || key == "secret_provider"
             || key == "otlp"
             || key == "github_logins"
+            || key == "bitbucket"
         {
             continue;
         }
@@ -857,6 +858,9 @@ pub struct AppSettings {
     // Models
     pub default_provider_id: Option<String>,
     pub default_model_id: Option<String>,
+    /// What a new chat starts on while the default model's provider is out
+    /// of usage.
+    pub fallback_model: Option<crate::TaskAgent>,
     pub favorite_models: Vec<String>,
     // Thread details card
     /// Whether the card shows beside the chat when there is room.
@@ -1019,6 +1023,11 @@ pub struct AppSettings {
     pub otlp: crate::diagnostics::OtlpExport,
     /// The `gh` logins chosen per host; see [`Engine::set_github_login`].
     pub github_logins: BTreeMap<String, perihelion_git::HostLogins>,
+    /// What Settings hold for Bitbucket, the tokens in the secret store; see
+    /// [`Engine::set_bitbucket`].
+    pub bitbucket: Vec<crate::EnvVar>,
+    /// Source hosts switched off in Settings; see [`Engine::apply_source_hosts`].
+    pub source_hosts_off: Vec<perihelion_git::PrHost>,
     /// Per provider scope; see [`Engine::set_instance`].
     pub instances: BTreeMap<String, InstanceSettings>,
     /// Model ids the user added per provider id.
@@ -1136,6 +1145,7 @@ impl Default for AppSettings {
             continue_interrupted_turns: false,
             default_provider_id: None,
             default_model_id: None,
+            fallback_model: None,
             favorite_models: Vec::new(),
             show_details: true,
             hidden_details: Vec::new(),
@@ -1212,6 +1222,8 @@ impl Default for AppSettings {
             managed_launch: false,
             otlp: Default::default(),
             github_logins: BTreeMap::new(),
+            bitbucket: Vec::new(),
+            source_hosts_off: Vec::new(),
             instances: BTreeMap::new(),
             custom_models: BTreeMap::new(),
             claude_auto_compact_window: None,

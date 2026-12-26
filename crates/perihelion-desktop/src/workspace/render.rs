@@ -542,6 +542,10 @@ impl Workspace {
             out.push(resume);
         }
 
+        if let Some(fallback) = self.render_model_fallback(open, cx) {
+            out.push(fallback);
+        }
+
         if let Some(interrupted) = self.render_interrupted(open, cx) {
             out.push(interrupted);
         }
@@ -1271,155 +1275,6 @@ impl Workspace {
             )
             .into_any_element()
     }
-
-    pub(super) fn render_terminal(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let cwd = &self.terminal_dir();
-        let terminal = self.active_terminal_view()?;
-        let tabs = self.terminals.get(cwd)?.len();
-        let active = self
-            .active_terminal
-            .get(cwd)
-            .copied()
-            .unwrap_or(0)
-            .min(tabs - 1);
-        let palette = theme::palette(cx);
-        let labels: Vec<SharedString> = self
-            .terminals
-            .get(cwd)?
-            .iter()
-            .enumerate()
-            .map(|(ix, shell)| self.terminal_label(ix, shell, cx))
-            .collect();
-        Some(
-            v_flex()
-                .size_full()
-                .when(self.terminal_open, |this| this.border_t_1())
-                .border_color(cx.theme().border)
-                .bg(palette.terminal)
-                .child(
-                    h_flex()
-                        .h(theme::layout::terminal_bar_h())
-                        .flex_none()
-                        .px_3()
-                        .gap_1p5()
-                        .border_b_1()
-                        .border_color(cx.theme().border)
-                        .children(labels.into_iter().enumerate().map(|(ix, label)| {
-                            h_flex()
-                                .gap_0p5()
-                                .child(
-                                    Button::new(SharedString::from(format!("terminal-tab-{ix}")))
-                                        .ghost()
-                                        .xsmall()
-                                        .label(label)
-                                        .toggled(ix == active)
-                                        .selected(ix == active)
-                                        .on_click(cx.listener(move |this, _, window, cx| {
-                                            this.select_terminal_tab(ix, window, cx)
-                                        })),
-                                )
-                                .when(ix == active, |this| {
-                                    this.child(
-                                        Button::new(SharedString::from(format!(
-                                            "terminal-tab-close-{ix}"
-                                        )))
-                                        .ghost()
-                                        .xsmall()
-                                        .icon(IconName::X)
-                                        .accessibility_label("Close shell")
-                                        .tooltip("Close this shell")
-                                        .on_click(
-                                            cx.listener(move |this, _, window, cx| {
-                                                this.ask_close_terminal(ix, window, cx)
-                                            }),
-                                        ),
-                                    )
-                                })
-                        }))
-                        .child(
-                            Button::new("terminal-add")
-                                .ghost()
-                                .xsmall()
-                                .icon(IconName::Plus)
-                                .accessibility_label("New shell")
-                                .tooltip("New shell")
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    this.add_terminal_tab(window, cx)
-                                })),
-                        )
-                        .child(
-                            Button::new("terminal-to-chat")
-                                .ghost()
-                                .xsmall()
-                                .icon(IconName::MessageSquare)
-                                .label("Send to chat")
-                                .tooltip("Put this shell's recent output in the message box")
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    this.terminal_to_chat(window, cx)
-                                })),
-                        )
-                        .child(
-                            Button::new("terminal-clear")
-                                .ghost()
-                                .xsmall()
-                                .label("Clear")
-                                .tooltip("Clear the screen")
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    if let Some(terminal) = this.active_terminal_view().cloned() {
-                                        terminal.update(cx, |terminal, cx| terminal.clear(cx));
-                                    }
-                                })),
-                        )
-                        .child(
-                            Button::new("terminal-restart")
-                                .ghost()
-                                .xsmall()
-                                .icon(IconName::RefreshCw)
-                                .accessibility_label("Restart shell")
-                                .tooltip("Restart this shell")
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    if let Some(terminal) = this.active_terminal_view().cloned() {
-                                        terminal
-                                            .update(cx, |terminal, cx| terminal.restart_shell(cx));
-                                    }
-                                })),
-                        )
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .truncate()
-                                .pl_2()
-                                .text_xs()
-                                .font_family(cx.theme().mono_font_family.clone())
-                                .text_color(cx.theme().muted_foreground)
-                                .child(short_path(cwd)),
-                        )
-                        .when(self.terminal_open, |this| {
-                            this.child(
-                                Button::new("terminal-close")
-                                    .ghost()
-                                    .xsmall()
-                                    .icon(IconName::X)
-                                    .accessibility_label("Hide terminal")
-                                    .tooltip("Hide terminal")
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.toggle_terminal(window, cx)
-                                    })),
-                            )
-                        }),
-                )
-                .child(
-                    div()
-                        .flex_1()
-                        .min_h_0()
-                        .px_4()
-                        .py_2()
-                        .child(terminal.clone()),
-                )
-                .into_any_element(),
-        )
-    }
 }
 
 impl Render for Workspace {
@@ -1440,6 +1295,7 @@ impl Render for Workspace {
             self.close_composer_menus(window, cx);
         }
         self.areas.note_focused_row(window, cx);
+        self.note_focused_shell(window, cx);
         let browser = self.surface() == Some(Surface::Browser);
         let split_frame = self.motion.split.frame(
             (self.page() == Panel::Chat && self.open.is_some() && self.split.is_some())
@@ -1638,7 +1494,7 @@ impl Render for Workspace {
         let accent = cx.theme().primary;
         v_flex()
             .id("perihelion")
-            .key_context(KEY_CONTEXT)
+            .key_context(self.root_key_context(cx))
             .track_focus(&self.focus_handle)
             .size_full()
             .bg(cx.theme().background)
@@ -1649,13 +1505,13 @@ impl Render for Workspace {
                 }
             }))
             .on_action(cx.listener(|this, _: &NextTerminal, window, cx| {
-                if !this.covered(cx) {
-                    this.cycle_terminal_tab(1, window, cx)
+                if !this.covered(cx) && !this.cycle_terminal_tab(1, window, cx) {
+                    cx.propagate()
                 }
             }))
             .on_action(cx.listener(|this, _: &PreviousTerminal, window, cx| {
-                if !this.covered(cx) {
-                    this.cycle_terminal_tab(-1, window, cx)
+                if !this.covered(cx) && !this.cycle_terminal_tab(-1, window, cx) {
+                    cx.propagate()
                 }
             }))
             .on_action(cx.listener(|this, _: &NewChat, window, cx| this.start_chat(window, cx)))

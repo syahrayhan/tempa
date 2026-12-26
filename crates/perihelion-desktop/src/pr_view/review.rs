@@ -16,7 +16,7 @@ use gpui_kit::{
     prelude::FluentBuilder as _, px,
 };
 use perihelion_git::{
-    DraftComment, PrAction, PrDetail, PrHost, PrState, ReviewResult, ReviewSubmission, Verdict,
+    DraftComment, PrAction, PrDetail, PrState, ReviewResult, ReviewSubmission, Verdict,
 };
 
 use super::drafts::{Check, Field, Sending};
@@ -32,7 +32,7 @@ fn verdicts(detail: &PrDetail) -> Vec<(Verdict, &'static str)> {
     let own = detail.viewer.is_empty() || detail.viewer == detail.author;
     if !own && matches!(detail.state, PrState::Open | PrState::Draft) {
         all.push((Verdict::Approve, "Approve"));
-        if detail.repository.host == PrHost::GitHub {
+        if perihelion_git::host_caps(detail.repository.host).request_changes {
             all.push((Verdict::RequestChanges, "Request changes"));
         }
     }
@@ -591,11 +591,7 @@ impl PrView {
         if detail.info.number != number || !shared.read(cx).interrupted() {
             return None;
         }
-        let host = if detail.repository.host == PrHost::GitLab {
-            "GitLab"
-        } else {
-            "GitHub"
-        };
+        let host = detail.repository.host.name();
         let decide = |discard: bool, label: &'static str| {
             Button::new(SharedString::from(format!("{id}-{discard}")))
                 .outline()

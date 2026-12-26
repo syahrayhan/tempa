@@ -105,10 +105,7 @@ fn resolve(origin: &RepoId, input: &str) -> Result<ItemRef> {
             issue: false,
         },
         Err(_) => ItemRef::parse(input).ok_or_else(|| {
-            Error::Invalid(
-                "enter a pull request or issue number, or its web address on GitHub or GitLab"
-                    .into(),
-            )
+            Error::Invalid("enter a pull request or issue number, or its web address".into())
         })?,
     };
     if !item.repo.domain.eq_ignore_ascii_case(&origin.domain) {
@@ -227,7 +224,9 @@ impl Engine {
             .ok_or_else(|| {
                 let why = perihelion_git::origin_alias_refusal(Path::new(&dir));
                 Error::Invalid(
-                    why.unwrap_or_else(|| "this chat has no GitHub or GitLab remote".into()),
+                    why.unwrap_or_else(|| {
+                        "this chat has no remote on a host Perihelion reads".into()
+                    }),
                 )
             })
     }

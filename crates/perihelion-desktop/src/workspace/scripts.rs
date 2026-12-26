@@ -138,6 +138,7 @@ impl Workspace {
         let view = cx.new(|cx| TerminalView::script(cwd, SETUP_TAB, &setup, env, window, cx));
         cx.subscribe(&view, |_, _, _: &TerminalExited, cx| cx.notify())
             .detach();
+        self.offer_to_chat(&view, window, cx);
         self.terminals.entry(workdir).or_default().push(view);
     }
 
@@ -432,10 +433,14 @@ impl Workspace {
         // The Run/Stop button follows the script's state.
         cx.subscribe(&view, |_, _, _: &TerminalExited, cx| cx.notify())
             .detach();
+        self.offer_to_chat(&view, window, cx);
         let tabs = self.terminals.entry(cwd.clone()).or_default();
         let ix = match existing.filter(|ix| *ix < tabs.len()) {
             Some(ix) => {
-                tabs[ix] = view;
+                let old = std::mem::replace(&mut tabs[ix], view);
+                if let Some(groups) = self.terminal_groups.get_mut(&cwd) {
+                    groups.replace(old.entity_id(), tabs[ix].entity_id());
+                }
                 ix
             }
             None => {

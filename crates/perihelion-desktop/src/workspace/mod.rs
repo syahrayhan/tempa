@@ -62,7 +62,9 @@ use crate::review_view::{
     ANOTHER_GIT_STEP, GitBusy, ReviewEvent, ReviewView, ViewChange, git_busy, release_git,
 };
 use crate::settings_view::{SettingsEvent, SettingsView};
-use crate::terminal_view::{NextTerminal, PreviousTerminal, TerminalView};
+use crate::terminal_view::{
+    NextTerminal, PreviousTerminal, SplitTerminal, SplitTerminalVertical, TerminalView,
+};
 use crate::theme;
 use crate::working_copy::{Recovery, init_recovery, save_pending};
 
@@ -185,7 +187,8 @@ pub fn init_with_settings(settings: &AppSettings, cx: &mut App) {
         },
         Some("PerihelionComposer"),
     )]);
-    crate::keybindings::install_for(&settings.keybindings, settings.send_shortcut, cx);
+    let stored = crate::keybindings::rules_from(&settings.keybindings).0;
+    crate::keybindings::install_for(&stored, settings.send_shortcut, cx);
 }
 
 /// A project and its threads, as the sidebar lists them.
@@ -468,6 +471,8 @@ pub struct Workspace {
     composer_scopes: HashSet<String>,
     /// Providers the open chat's project turned off.
     off_providers: Vec<String>,
+    /// The providers the open project turns on although Settings turns them off.
+    project_agents: std::collections::BTreeSet<String>,
     agent_ix: usize,
     /// A missing named Codex or Claude binding is not permission to use another account.
     blocked_named_scope: Option<String>,
@@ -585,6 +590,7 @@ pub struct Workspace {
     recent: recent_threads::RecentThreads,
     swipe: history_swipe::SwipeState,
     selected_model: Option<String>,
+    model_fallback: model_fallback::ModelFallback,
     selected_options: HashMap<String, String>,
     /// Composer picks per thread, restored when the thread is reopened.
     thread_models: HashMap<ThreadId, ChatModelChoice>,
@@ -637,6 +643,11 @@ pub struct Workspace {
     /// Shells per working directory, kept while their thread is off screen.
     terminals: HashMap<PathBuf, Vec<Entity<TerminalView>>>,
     active_terminal: HashMap<PathBuf, usize>,
+    /// Which of them share the screen, and where the open group is scrolled to.
+    terminal_groups: HashMap<PathBuf, terminal_groups::Groups<gpui_kit::EntityId>>,
+    terminal_scroll: ScrollHandle,
+    /// The active pane when the group was last drawn: it scrolls to a new one.
+    terminal_shown: std::cell::Cell<Option<gpui_kit::EntityId>>,
     terminal_open: bool,
     memories: Vec<Memory>,
     live: HashMap<String, Live>,
@@ -897,6 +908,7 @@ pub(crate) use mentions::rank_paths_by_words;
 mod app_menu;
 mod merged;
 mod missing_folder;
+mod model_fallback;
 mod move_project;
 mod multi_model;
 mod multitask;
@@ -933,6 +945,7 @@ mod restart_session;
 pub(crate) use recent_threads::{RecentThreadNext, RecentThreadPrevious};
 mod cleanup_preview;
 mod key_actions;
+mod keybindings_watch;
 pub(crate) use key_actions::*;
 mod read_state;
 mod references;
@@ -974,6 +987,9 @@ mod storage_cleanup;
 mod subagent_view;
 mod subagents_panel;
 mod suggestions;
+mod terminal_context;
+mod terminal_groups;
+mod terminal_panes;
 mod thread_find;
 mod thread_groups;
 mod thread_menu;
@@ -1083,6 +1099,8 @@ impl Workspace {
         });
         let side_chat_input =
             cx.new(|cx| InputState::new(window, cx).placeholder("Ask about this thread (/btw)"));
+        // Before the settings are read: it moves stored shortcuts out of them.
+        crate::keybindings_file::load(&engine, cx);
         let (mut settings, settings_error) = match engine.settings() {
             Ok(settings) => (settings, None),
             Err(error) => (
@@ -1271,6 +1289,7 @@ impl Workspace {
             agents,
             composer_scopes,
             off_providers: Vec::new(),
+            project_agents: Default::default(),
             agent_ix,
             blocked_named_scope: None,
             projects: Vec::new(),
@@ -1352,6 +1371,7 @@ impl Workspace {
             recent: Default::default(),
             swipe: Default::default(),
             selected_model: settings.default_model_id.clone(),
+            model_fallback: Default::default(),
             selected_options: HashMap::new(),
             thread_models: HashMap::new(),
             view_positions: HashMap::new(),
@@ -1382,6 +1402,9 @@ impl Workspace {
             interaction_mode: settings.interaction_mode,
             terminals: HashMap::new(),
             active_terminal: HashMap::new(),
+            terminal_groups: HashMap::new(),
+            terminal_scroll: ScrollHandle::new(),
+            terminal_shown: Default::default(),
             terminal_open: false,
             memories: Vec::new(),
             live: HashMap::new(),
@@ -1521,6 +1544,7 @@ impl Workspace {
         this.start_keep_awake(cx);
         crate::snapshot::sync(&this.settings.snap_shot, cx);
         this.start_provider_health(cx);
+        this.watch_keybindings(cx);
         this.start_auto_pull(cx);
         this.start_cleanup(cx);
         this.ensure_model_list(cx);
@@ -1632,6 +1656,7 @@ impl Workspace {
 
     fn open_thread(&mut self, thread_id: &ThreadId, window: &mut Window, cx: &mut Context<Self>) {
         self.open_thread_inner(thread_id, true, window, cx);
+        self.settle_model_fallback(cx);
     }
 
     /// Inspecting an activity should not start queued work. Ordinary chat navigation retains its previous behavior.
@@ -1680,6 +1705,7 @@ impl Workspace {
         if let Some(previous) = &self.open
             // A sent chat keeps the pick it was sent with, not the next draft's.
             && self.moving_draft.as_ref() != Some(&previous.thread.id)
+            && !self.on_model_fallback()
         {
             self.thread_models.insert(
                 previous.thread.id.clone(),
@@ -1706,6 +1732,7 @@ impl Workspace {
             .engine
             .providers_off(&view.thread.project_id)
             .unwrap_or_default();
+        self.sync_project_agents(&view.thread.project_id);
         self.agent_ix = default_agent_ix(&self.settings, &self.agents, &self.off_providers);
         self.selected_model = None;
         self.selected_options.clear();

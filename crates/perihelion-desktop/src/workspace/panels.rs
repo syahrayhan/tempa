@@ -273,6 +273,7 @@ impl Workspace {
         });
         let open = Workspace::link_opener(cx);
         view.update(cx, |view, _| view.set_link_opener(open));
+        self.offer_to_chat(&view, window, cx);
         let tabs = self.terminals.entry(cwd.clone()).or_default();
         tabs.push(view);
         self.active_terminal.insert(cwd, tabs.len() - 1);
@@ -378,22 +379,6 @@ impl Workspace {
         cx.notify();
     }
 
-    /// Shows the shell tab `step` places from the active one, wrapping around.
-    pub(super) fn cycle_terminal_tab(
-        &mut self,
-        step: isize,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let cwd = self.terminal_dir();
-        let Some(count) = self.terminals.get(&cwd).map(Vec::len).filter(|&n| n > 1) else {
-            return;
-        };
-        let ix = self.active_terminal.get(&cwd).copied().unwrap_or(0);
-        let next = (ix.min(count - 1) as isize + step).rem_euclid(count as isize) as usize;
-        self.select_terminal_tab(next, window, cx);
-    }
-
     /// Closes shell tab `ix`, asking first while its shell runs, when the settings say so.
     pub(super) fn ask_close_terminal(
         &mut self,
@@ -465,27 +450,32 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let shown = cwd == self.terminal_dir();
+        let groups = self.terminal_groups.get(&cwd).cloned().unwrap_or_default();
         let Some(tabs) = self.terminals.get_mut(&cwd) else {
             return;
         };
-        if ix < tabs.len() {
-            tabs.remove(ix);
-        }
+        let ids: Vec<_> = tabs.iter().map(Entity::entity_id).collect();
+        let Some(&closed) = ids.get(ix) else {
+            return;
+        };
+        let active = self.active_terminal.get(&cwd).copied().unwrap_or(0);
+        let next = match ids.get(active.min(ids.len() - 1)) {
+            Some(&active) if active != closed => Some(active),
+            _ => groups.after_close(&ids, closed),
+        };
+        tabs.remove(ix);
         if tabs.is_empty() {
             self.terminals.remove(&cwd);
             self.active_terminal.remove(&cwd);
+            self.terminal_groups.remove(&cwd);
             if shown {
                 self.terminal_open = false;
                 self.close_surface(Surface::Terminal, window, cx);
                 self.focus_content(window, cx);
             }
         } else {
-            let last = tabs.len() - 1;
-            let active = self.active_terminal.entry(cwd).or_insert(0);
-            if ix < *active {
-                *active -= 1;
-            }
-            *active = (*active).min(last);
+            let at = tabs.iter().position(|tab| Some(tab.entity_id()) == next);
+            self.active_terminal.insert(cwd, at.unwrap_or(0));
             if shown {
                 self.focus_terminal(window, cx);
             }
@@ -693,11 +683,6 @@ impl Workspace {
                         this.settings.default_diff_layout = settings.default_diff_layout;
                         this.transcript_scroll.remeasure();
                     }
-                    SettingsEvent::KeybindingsChanged(keys) => {
-                        let send = this.settings.send_shortcut;
-                        crate::keybindings::install_for(keys, send, cx);
-                        this.settings.keybindings.clone_from(keys);
-                    }
                     SettingsEvent::ProvidersChanged => this.reload_agents(),
                     SettingsEvent::OpenOnboarding => this.open_onboarding(window, cx),
                     SettingsEvent::RunWorkflow(id) => this.run_workflow(id.clone(), window, cx),
@@ -735,10 +720,9 @@ impl Workspace {
         }
         let recover_changed =
             self.settings.recover_composer_drafts != settings.recover_composer_drafts;
-        if self.settings.keybindings != settings.keybindings
-            || self.settings.send_shortcut != settings.send_shortcut
-        {
-            crate::keybindings::install_for(&settings.keybindings, settings.send_shortcut, cx);
+        if self.settings.send_shortcut != settings.send_shortcut {
+            let rules = crate::keybindings_file::rules(cx).to_vec();
+            crate::keybindings::install_for(&rules, settings.send_shortcut, cx);
         }
         let plan_changed = self.settings.interaction_mode != settings.interaction_mode;
         let enter_sends = settings.send_shortcut == SendShortcut::Enter;
@@ -778,6 +762,7 @@ impl Workspace {
                 }
             }
         }
+        self.settle_model_fallback(cx);
     }
 
     /// Widest the transcript and composer column may grow.
@@ -811,12 +796,17 @@ impl Workspace {
             live.quota = None;
             live.connection.forget_account_quota();
         }
+        self.reload_off_providers();
+        self.project_agents = (self.open.as_ref())
+            .map(|open| self.engine.project_agents_on(&open.project.id))
+            .unwrap_or_default();
         self.set_agents(self.engine.workspace_agents());
     }
 
     /// Takes `agents` as the list to pick from. Unlike [`Self::reload_agents`]
     /// it keeps what is known about accounts and limits.
-    pub(super) fn set_agents(&mut self, agents: Vec<AgentChoice>) {
+    pub(super) fn set_agents(&mut self, mut agents: Vec<AgentChoice>) {
+        self.turn_on_for_project(&mut agents);
         let current = self.blocked_named_scope.clone().or_else(|| {
             self.agents
                 .get(self.agent_ix)

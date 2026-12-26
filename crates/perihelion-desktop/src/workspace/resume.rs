@@ -74,6 +74,7 @@ impl Workspace {
                 None
             }
         };
+        self.note_provider_limit(thread_id, hit.as_ref());
         let Some(hit) = hit else {
             // A try that failed before it could work is offered again.
             let failed = matches!(
@@ -240,7 +241,8 @@ impl Workspace {
         let thread = self.engine.store().get_thread(thread_id).ok()??;
         let workdir = self.engine.workdir(&thread).ok()?;
         let off = self.engine.providers_off(&thread.project_id).ok()?;
-        let choice = self.agents.iter().find(|agent| {
+        let agents = self.agents_for(&thread.project_id);
+        let choice = agents.iter().find(|agent| {
             agent.provider_scope() == run.scope
                 && composer_pick_allowed(&self.engine, agent)
                 && !off.contains(&agent.provider)

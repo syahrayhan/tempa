@@ -178,11 +178,23 @@ impl Workspace {
         cx.notify();
     }
 
+    pub(super) fn shows_shells(&self, area: Area) -> bool {
+        area == Area::Terminal || area == Area::Dock && self.surface() == Some(Surface::Terminal)
+    }
+
     /// Focuses what `area` last had, or its main control.
     fn focus_area(&mut self, area: Area, window: &mut Window, cx: &mut Context<Self>) {
         let handle = self.area_handle(area, cx);
+        let shell = self
+            .active_terminal_view()
+            .filter(|_| self.shows_shells(area))
+            .cloned();
         if let Some(last) = &self.areas.last[area as usize]
             && handle.contains(last, window)
+            // Another pane may be the active one by now: keys go to that one.
+            && self
+                .shell_around(last, window, cx)
+                .is_none_or(|ix| self.terminals_here().get(ix) == shell.as_ref())
         {
             last.clone().focus(window, cx);
             return;
@@ -193,9 +205,7 @@ impl Workspace {
             self.areas.focus_row(&row, window, cx);
             return;
         }
-        if area == Area::Terminal
-            && let Some(terminal) = self.active_terminal_view()
-        {
+        if let Some(terminal) = shell {
             terminal.read(cx).focus_handle().focus(window, cx);
             return;
         }

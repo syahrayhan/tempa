@@ -68,6 +68,7 @@ impl SettingsView {
         self.appearance.show_fonts(&self.settings, window, cx);
         self.writing.show(&self.settings, window, cx);
         self.current_project = current_project;
+        self.scope.stale = true;
         self.projects = self.engine.projects().unwrap_or_default();
         self.custom_providers = self.engine.custom_providers().unwrap_or_default();
         self.refresh_agents();

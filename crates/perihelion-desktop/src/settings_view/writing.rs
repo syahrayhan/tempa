@@ -10,7 +10,7 @@ use perihelion_engine::{BranchNaming, GeneratorKind, TextGenerator, TextModel, W
 /// What the text generation settings hold between frames.
 pub(super) struct WritingPanel {
     /// The agents a model can be picked from.
-    agents: Vec<AgentChoice>,
+    pub(super) agents: Vec<AgentChoice>,
     title_instructions: Entity<InputState>,
     prefix: Entity<InputState>,
     branch_instructions: Entity<TextareaState>,
@@ -201,6 +201,7 @@ fn stacked_row(
     desc: &'static str,
     control: impl IntoElement,
 ) -> AnyElement {
+    let scoped = scope_rows::row(look, title, control.into_any_element());
     v_flex()
         .px_4()
         .py_3()
@@ -209,9 +210,12 @@ fn stacked_row(
             v_flex()
                 .gap_0p5()
                 .child(div().text_sm().child(title))
-                .child(div().text_xs().text_color(look.muted).child(desc)),
+                .child(div().text_xs().text_color(look.muted).child(desc))
+                .children(
+                    (scoped.note).map(|note| div().text_xs().text_color(look.muted).child(note)),
+                ),
         )
-        .child(control)
+        .child(scoped.control)
         .into_any_element()
 }
 
@@ -835,7 +839,38 @@ fn answer(look: &Look, failed: bool, text: SharedString, cx: &App) -> AnyElement
 mod tests {
     use super::*;
     use crate::writer::test_server::model_server;
-    use gpui_kit::{TestAppContext, base::Root, size};
+    use gpui_kit::{TestAppContext, base::Root, size, test::TestWindowExt as _};
+
+    #[gpui_kit::test]
+    fn a_refused_write_puts_the_saved_text_back(cx: &mut TestAppContext) {
+        let data = tempfile::tempdir().unwrap();
+        let engine = Engine::in_memory(&data.path().join("data")).unwrap();
+        let dir = data.path().join("a");
+        std::fs::create_dir(&dir).unwrap();
+        let project = engine.add_project(&dir).unwrap().id;
+        cx.update(gpui_kit::init);
+        let mut view = None;
+        let frame = cx.open_window(size(px(1000.), px(800.)), |window, app| {
+            let entity = app.new(|cx| SettingsView::new_unprobed(engine.clone(), None, window, cx));
+            view = Some(entity.clone());
+            Root::new(entity, window, app)
+        });
+        let view = view.unwrap();
+        cx.update_window(frame.into(), |_, window, app| {
+            view.update(app, |view, cx| {
+                view.select_tab(SettingsTab::Worktrees, window, cx);
+                view.set_scope(Some(project.clone()), window, cx);
+                let prefix = view.writing.prefix.clone();
+                prefix.update(cx, |input, cx| input.set_value("typed", window, cx));
+                view.set(cx, |s| s.text_generation.branch_prefix = "typed".into());
+            });
+            window.render_frame(app);
+            let saved = engine.settings().unwrap().text_generation.branch_prefix;
+            assert_ne!(saved, "typed");
+            assert_eq!(view.read(app).writing.prefix.read(app).value(), saved);
+        })
+        .unwrap();
+    }
 
     #[gpui_kit::test]
     fn a_generator_is_added_with_its_models_and_removed(cx: &mut TestAppContext) {

@@ -124,12 +124,20 @@ impl SettingsView {
             .icon(IconName::Plus)
             .label("New task")
             .on_click(cx.listener(|this, _, window, cx| {
-                this.open_task_dialog(ScheduledTask::default(), window, cx)
+                let task = ScheduledTask {
+                    project_id: this.scoped().cloned(),
+                    ..ScheduledTask::default()
+                };
+                this.open_task_dialog(task, window, cx)
             }))
             .into_any_element();
         let muted = look.muted;
         let now = now_ms();
-        let rows: Vec<AnyElement> = match self.tasks.clone() {
+        let mut shown = self.tasks.clone();
+        if let (Some(tasks), Some(project)) = (&mut shown, self.scoped()) {
+            tasks.retain(|task| task.project_id.as_ref() == Some(project));
+        }
+        let rows: Vec<AnyElement> = match shown {
             // Not read yet: no examples that a saved task would replace.
             None => Vec::new(),
             Some(tasks) if tasks.is_empty() => self.empty_tasks(look, cx),
@@ -901,11 +909,23 @@ impl TaskEditor {
             .into_any_element()
     }
 
+    /// The agents a run can use in the task's project.
+    fn offered_agents(&self) -> Vec<AgentChoice> {
+        let agents = self.agents.clone();
+        let Some(project) = &self.draft.project_id else {
+            return agents.into_iter().filter(|a| a.available).collect();
+        };
+        let off = self.engine.providers_off(project).unwrap_or_default();
+        (self.engine.agents_for(project, agents).into_iter())
+            .filter(|a| a.available && !off.contains(&a.provider))
+            .collect()
+    }
+
     fn render_agent(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let scope = self.draft.agent.as_ref().map(|agent| agent.scope.clone());
         let mut agents: Vec<(SharedString, Option<String>)> =
             vec![("Project default".into(), None)];
-        for agent in self.agents.iter().filter(|agent| agent.available) {
+        for agent in self.offered_agents().iter() {
             agents.push((agent.label.clone().into(), Some(agent.provider_scope())));
         }
         let mut fields = vec![self.choose(

@@ -13,7 +13,7 @@ use gpui_kit::{
 };
 use perihelion_engine::fix_check_prompt;
 use perihelion_git::{
-    CheckStatus, ChecksState, DetailCheck, PrAction, PrDetail, PrHost, check_summary, checks_state,
+    CheckStatus, ChecksState, DetailCheck, PrAction, PrDetail, check_summary, checks_state,
 };
 
 use super::{Load, PrLayout, PrView, PrViewEvent};
@@ -264,8 +264,8 @@ impl PrView {
 
     /// The "Checks" section of the summary, with auto-fix for the branch's pull request.
     pub(super) fn render_checks(&self, detail: &PrDetail, cx: &mut Context<Self>) -> AnyElement {
-        let github = detail.repository.host == PrHost::GitHub;
-        let ours = github && self.is_branch_pr();
+        let fixable = perihelion_git::host_caps(detail.repository.host).feedback;
+        let ours = fixable && self.is_branch_pr();
         // A page has no chat of its own, so there the task goes to a composer instead.
         let page = self.layout == PrLayout::Page;
         let can_fix = (ours || page) && detail.checks.iter().any(failing);

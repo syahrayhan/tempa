@@ -61,6 +61,7 @@ pub mod diagnostics;
 mod discover;
 mod engine;
 mod error;
+mod fallback_model;
 mod file_copy;
 mod file_link;
 pub mod file_log;
@@ -75,6 +76,7 @@ mod import;
 mod interrupted;
 mod keep_awake;
 mod kept_files;
+mod keybindings;
 mod layout;
 pub use kept_files::remove_recording;
 mod find;
@@ -109,6 +111,7 @@ mod pr_timeline;
 mod pr_views;
 mod preview;
 mod processes;
+mod project_agents;
 mod project_defaults;
 mod project_meta;
 mod project_settings;
@@ -146,6 +149,8 @@ mod sidebar;
 mod skills;
 pub mod snapshots;
 mod snooze;
+mod source_hosts;
+pub use source_hosts::BitbucketField;
 mod spec;
 mod spotlight;
 mod stash;
@@ -297,6 +302,7 @@ pub use devices::{
 };
 pub use engine::{AgentChoice, Engine, StorageStats, disabled_message};
 pub use error::{Error, Result};
+pub use fallback_model::used_up_window;
 pub use file_copy::copy_file_over;
 pub use file_link::{FileLink, is_web_link, parse_file_link};
 pub use fork::MergeBack;
@@ -315,6 +321,10 @@ pub use html_render::{
 pub use import::{ImportableSession, LIST_TIMEOUT};
 pub use interrupted::{InterruptedTurn, continue_prompt};
 pub use keep_awake::KeepAwake;
+pub use keybindings::{
+    KEYBINDINGS_FILE, KeyRule, KeybindingsFile, MAX_KEY_RULES, When, WhenEdit, change_keybindings,
+    chord_from_key, key_from_chord, keybindings_text, parse_keybindings, read_rule, rule_entry,
+};
 pub use layout::WorktreeLayout;
 pub use licenses::{Notice, Notices, open_source_notices};
 pub use limit_sources::{

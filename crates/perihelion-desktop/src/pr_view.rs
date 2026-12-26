@@ -351,9 +351,9 @@ fn open_link(url: &str, cx: &mut App) {
     let _ = crate::links::open_url(url, cx);
 }
 
-/// Only GitHub and GitLab have CLI support in `perihelion-git`.
+/// The hosts `perihelion-git` reads pull requests of.
 fn host_supported(host: PrHost) -> bool {
-    matches!(host, PrHost::GitHub | PrHost::GitLab)
+    perihelion_git::host_caps(host).pull_requests
 }
 
 /// Reads the branch's pull request and the one asked for, of `known` when its repository is

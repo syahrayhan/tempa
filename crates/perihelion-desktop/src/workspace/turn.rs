@@ -2480,7 +2480,7 @@ fn probe_session_config(engine: &Engine, choice: &AgentChoice) -> Option<Session
 }
 
 /// Store key for one chat's composer picks.
-fn chat_pick_key(thread_id: &ThreadId) -> String {
+pub(super) fn chat_pick_key(thread_id: &ThreadId) -> String {
     format!("chat_model:{thread_id}")
 }
 

@@ -15,7 +15,7 @@ use gpui_kit::{
     ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription,
     Task, Window, div, prelude::FluentBuilder as _, px,
 };
-use perihelion_git::{PrAction, PrDetail, PrLabel};
+use perihelion_git::{PrAction, PrDetail, PrHost, PrLabel};
 
 use super::{Load, PrView, error_text};
 use crate::motion::Button;
@@ -197,7 +197,18 @@ impl PrView {
                     .into_any_element();
             }
         };
-        let query = picker.query.read(cx).value().trim().to_lowercase();
+        let typed = picker.query.read(cx).value().trim().to_string();
+        let query = typed.to_lowercase();
+        let mut choices = choices;
+        // Azure DevOps lists nobody to choose from, so the name typed is the choice.
+        if kind == Kind::Reviewers && detail.repository.host == PrHost::AzureDevOps {
+            let names = detail.reviewers.iter().map(|r| r.login.clone());
+            for name in names.chain(Some(typed).filter(|typed| !typed.is_empty())) {
+                if !choices.iter().any(|c| c.name == name) {
+                    choices.push(PrLabel { name, color: None });
+                }
+            }
+        }
         let author = (kind == Kind::Reviewers).then(|| detail.author.clone());
         let matching: Vec<&PrLabel> = choices
             .iter()

@@ -773,6 +773,13 @@ impl Workspace {
             cx.notify();
             return;
         }
+        let (engine, id) = (self.engine.clone(), project_id.clone());
+        cx.background_spawn(async move {
+            if let Err(error) = engine.forget_project_servers(&id) {
+                log::warn!("couldn't remove the MCP servers of a project: {error}");
+            }
+        })
+        .detach();
         let keys: Vec<String> = self
             .live
             .iter()
