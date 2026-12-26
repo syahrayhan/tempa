@@ -229,6 +229,12 @@ fn files_of_an_answer_go_with_the_messages_and_the_chat() {
     let again = engine.keep_answer_files(&asked.thread.id, &files).unwrap();
     engine.delete_thread(&asked.thread.id, false).unwrap();
     assert!(!again["question_0"][0].exists() && file.exists());
+
+    let other = engine.create_thread(&asked.thread.project_id, "Other", Isolation::ProjectRoot);
+    let other = other.unwrap();
+    let kept = engine.keep_answer_files(&other.id, &files).unwrap();
+    engine.remove_project(&other.project_id).unwrap();
+    assert!(!kept["question_0"][0].exists() && file.exists());
 }
 
 #[test]

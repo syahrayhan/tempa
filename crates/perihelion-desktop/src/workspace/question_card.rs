@@ -34,6 +34,9 @@ use crate::theme;
 /// How long a single choice shows before the card goes on.
 const ADVANCE_AFTER: Duration = Duration::from_millis(200);
 
+/// Said when the first Enter in a card that took the keyboard by itself is held back.
+const AGAIN: &str = "Press Enter again to use this as your answer.";
+
 const NOT_A_FILE: &str = "A folder, or a file that is no longer there, can't be attached.";
 
 /// What the user did with the card.
@@ -101,8 +104,8 @@ pub(super) struct QuestionCard {
     /// The question each window last drew, to move the focus along.
     shown: HashMap<WindowId, usize>,
     focus: FocusHandle,
-    /// The user has clicked, picked or moved in the card. A card takes the
-    /// focus by itself, so until then keys may be meant for the composer.
+    /// The user has clicked, picked, moved or pressed Enter in the card. A card
+    /// takes the focus by itself, so until then keys may be meant for the composer.
     acted: bool,
     /// Where the focus goes back to once the card is done.
     composer: Option<FocusHandle>,
@@ -285,6 +288,7 @@ impl QuestionCard {
         if self.sent || self.adding > 0 || !self.complete(self.current) {
             return;
         }
+        self.note = None;
         if self.current + 1 < self.questions().len() {
             return self.go(self.current + 1, cx);
         }
@@ -631,7 +635,17 @@ impl QuestionCard {
             InputEvent::PressEnter { shift: false, .. }
                 if ix == self.current && (ix + 1 < self.questions().len() || !self.blank()) =>
             {
-                self.forward(window, cx)
+                // The card may have come between two keys of a message, so its
+                // first Enter only says what the next one does.
+                // shortcut: an Enter held down repeats and is taken for the
+                // next one; look at `is_held` if that ever sends an answer.
+                if self.acted {
+                    self.forward(window, cx)
+                } else {
+                    self.acted = true;
+                    self.note = Some(AGAIN);
+                    cx.notify();
+                }
             }
             _ => {}
         }

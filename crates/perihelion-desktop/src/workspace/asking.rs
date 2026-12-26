@@ -32,10 +32,14 @@ impl Workspace {
         question: PendingQuestion,
         cx: &mut Context<Self>,
     ) -> Card {
-        // Only the chat on screen may move the focus to its card.
+        // Only the chat on screen may move the focus to its card, and only from
+        // the input the card stands in for.
         let composer = (self.open.as_ref())
             .is_some_and(|open| open.thread.id == *thread)
-            .then(|| self.composer.focus_handle(cx));
+            .then(|| match &asker {
+                Asker::Turn(..) => self.composer.focus_handle(cx),
+                Asker::Side(_) => self.side_chat_input.focus_handle(cx),
+            });
         let resize = self.settings.resize_image_attachments;
         let (message, elicitation) = (question.message, question.elicitation);
         let view = cx.new(|cx| QuestionCard::new(message, elicitation, composer, resize, cx));

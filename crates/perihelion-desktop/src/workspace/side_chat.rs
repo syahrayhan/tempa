@@ -1123,6 +1123,53 @@ mod tests {
     }
 
     #[gpui_kit::test]
+    fn a_side_agents_card_takes_the_focus_from_its_own_input_alone(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        use gpui_kit::test::TestWindowExt as _;
+        let (view, window, ids, dirs) =
+            crate::workspace::shortcuts::tests::window_with_chats(cx, &["One"]);
+        for in_side in [false, true] {
+            cx.update_window(window, |_, w, app| {
+                view.update(app, |ws, cx| {
+                    let chat = listening(dirs[0].path());
+                    let generation = chat.generation;
+                    ws.open_thread(&ids[0], w, cx);
+                    ws.side_chats.insert(ids[0].clone(), chat);
+                    ws.open_surface(Surface::SideChat, w, cx);
+                    if !in_side {
+                        ws.composer.update(cx, |composer, cx| composer.focus(w, cx));
+                    }
+                    let question = AgentEvent::Question {
+                        request_id: "ask-1".into(),
+                        session_id: Some("s".into()),
+                        message: "Sign in".into(),
+                        elicitation: Box::new(perihelion_acp::Elicitation::Link(
+                            perihelion_acp::Link {
+                                id: "v1".into(),
+                                url: "https://example.com/".into(),
+                                host: "example.com".into(),
+                            },
+                        )),
+                    };
+                    ws.on_side_event(&ids[0], generation, question, cx);
+                });
+            })
+            .unwrap();
+            cx.run_until_parked();
+            cx.update_window(window, |_, w, app| {
+                w.render_frame(app);
+                assert!(w.find("question-done").visible());
+                let ws = view.read(app);
+                let composer = ws.composer.focus_handle(app).is_focused(w);
+                let side = ws.side_chat_input.focus_handle(app).is_focused(w);
+                assert_eq!((composer, side), (!in_side, false));
+            })
+            .unwrap();
+        }
+    }
+
+    #[gpui_kit::test]
     fn context_from_leads_back_to_the_message(cx: &mut gpui_kit::TestAppContext) {
         use super::super::shortcuts::tests::window_with_chats;
         use gpui_kit::test::TestWindowExt as _;

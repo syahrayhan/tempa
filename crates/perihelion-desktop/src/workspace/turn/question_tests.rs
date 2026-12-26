@@ -283,6 +283,33 @@ fn enter_does_not_send_an_untouched_form(cx: &mut TestAppContext) {
     assert!(fake.answers()[0].contains("\"content\":{}"));
 }
 
+/// Types `keys` and Enter as someone does whose message the card cut in two.
+fn no_answer_at_the_first_enter(cx: &mut TestAppContext, kind: &str, keys: &[&str], answer: &str) {
+    let schema = format!(
+        r#"{{"type":"object","properties":{{"n":{{"type":"{kind}","title":"How many to delete?"}}}},"required":["n"]}}"#
+    );
+    let fake = asked_by(cx, &asks(&schema));
+    for key in keys {
+        press(&fake, cx, key);
+    }
+    press(&fake, cx, "enter");
+    assert!(fake.answers().is_empty(), "{:?}", fake.answers());
+    // The card says what the next Enter does, and nothing typed is lost.
+    press(&fake, cx, "enter");
+    fake.wait(cx, |ws| ws.cards.is_empty() && fake.idle(ws));
+    assert!(fake.answers()[0].contains(answer), "{:?}", fake.answers());
+}
+
+#[gpui_kit::test]
+fn the_end_of_a_message_typed_into_a_new_card_is_no_answer(cx: &mut TestAppContext) {
+    no_answer_at_the_first_enter(cx, "string", &["t", "h", "e"], "\"n\":\"the\"");
+}
+
+#[gpui_kit::test]
+fn a_number_typed_into_a_new_card_is_no_answer(cx: &mut TestAppContext) {
+    no_answer_at_the_first_enter(cx, "integer", &["1"], "\"n\":1");
+}
+
 #[gpui_kit::test]
 fn a_question_the_turn_lets_go_of_is_still_answered(cx: &mut TestAppContext) {
     let fake = asked(cx);
