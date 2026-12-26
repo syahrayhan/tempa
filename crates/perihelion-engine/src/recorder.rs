@@ -113,6 +113,20 @@ pub struct TurnRecorder {
     finished: bool,
 }
 
+impl Drop for TurnRecorder {
+    fn drop(&mut self) {
+        let mut turns = self
+            .engine
+            .inner
+            .turns
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(at) = turns.iter().position(|chat| *chat == self.thread_id) {
+            turns.swap_remove(at);
+        }
+    }
+}
+
 impl TurnRecorder {
     /// Which turn of the thread this records.
     pub fn run_ordinal(&self) -> u32 {
@@ -126,6 +140,12 @@ impl TurnRecorder {
             .map(|item| item.created_at)
             .max()
             .unwrap_or_else(now_ms);
+        engine
+            .inner
+            .turns
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push(plan.thread_id.clone());
         TurnRecorder {
             engine,
             thread_id: plan.thread_id.clone(),

@@ -73,8 +73,6 @@ const VALUE_FLAGS: &str = "--activity --all --android-device-allowlist --app --a
 pub struct DeviceContext {
     /// Devices the user or this agent has in Device tabs of the chat.
     pub open: Vec<Device>,
-    /// Chats with a turn under way: their claims are not taken over.
-    pub running: Vec<ThreadId>,
     /// Set once the user stops the turn or the agent's session ends.
     pub stopped: Arc<AtomicBool>,
 }
@@ -754,10 +752,10 @@ impl Devices {
         // agent-device refuses a device another session holds: the claims of
         // chats that no longer run are let go.
         let mut holders = Vec::new();
+        // Which chats run is asked here, under the lock: a turn may have
+        // started while the device installed and booted.
         let idle = self.take_claims(|claim| {
-            claim.chat != *chat
-                && claim.device.id == opened.id
-                && !context.running.contains(&claim.chat)
+            claim.chat != *chat && claim.device.id == opened.id && !engine.turn_running(&claim.chat)
         });
         idle.iter().for_each(|claim| self.release(claim));
         for claim in lock(&self.agents.claims).iter() {
@@ -891,6 +889,10 @@ fn pick(
 }
 
 impl Engine {
+    fn turn_running(&self, chat: &ThreadId) -> bool {
+        lock(&self.inner.turns).contains(chat)
+    }
+
     /// Whether agents may use devices now: devices are on and set up, and the
     /// switch for agents is on.
     pub fn agent_device_access(&self) -> bool {

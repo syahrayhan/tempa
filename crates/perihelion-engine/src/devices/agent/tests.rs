@@ -78,6 +78,13 @@ esac"#
             .device_request(chat, tool, &args, &DeviceContext::default())
     }
 
+    /// A turn of `chat`, under way for as long as this is held.
+    fn turn(&self, chat: &ThreadId) -> crate::TurnRecorder {
+        let demo = self.engine.agents().into_iter().find(|agent| agent.offline);
+        let plan = self.engine.begin_turn(chat, &demo.unwrap(), "go", false);
+        self.engine.recorder(&plan.unwrap())
+    }
+
     /// The sessions the daemon was told to close.
     fn released(&self) -> usize {
         let asked = self.daemon.lock().unwrap();
@@ -163,17 +170,14 @@ fn an_agent_opens_looks_at_and_closes_a_device_of_its_chat() {
     assert_eq!(shot.content[1]["mimeType"], "image/png");
 
     // While the first chat runs, the second is warned; once idle it takes over.
-    let running = DeviceContext {
-        running: vec![one.clone()],
-        ..DeviceContext::default()
-    };
+    let turn = fixture.turn(&one);
     let shared = fixture
-        .engine
-        .device_request(&two, "device_open", &json!({"deviceId": "AAA"}), &running)
+        .ask(&two, "device_open", json!({"deviceId": "AAA"}))
         .unwrap();
     let start = read(&shared)["quickStart"].as_str().unwrap().to_owned();
     assert!(start.starts_with("Chat 'One' ("), "{start}");
     assert_eq!(fixture.released(), 0);
+    drop(turn);
     let taken = fixture
         .ask(&two, "device_open", json!({"deviceId": "AAA"}))
         .unwrap();
@@ -544,4 +548,28 @@ fn another_machines_device_with_the_same_id_is_another_device() {
         .device_request(&chat, "device_close", &args, &context)
         .unwrap();
     assert_eq!(closed.closed, [local]);
+}
+
+/// Which chats run is asked once the claims are settled, not when the call
+/// arrives: a turn may start while the device installs and boots.
+#[test]
+fn a_chat_that_started_running_meanwhile_keeps_its_device() {
+    let fixture = Fixture::new();
+    let (one, two) = (fixture.chat("One"), fixture.chat("Two"));
+    let args = json!({"deviceId": "BBB"});
+    fixture.ask(&one, "device_open", args.clone()).unwrap();
+    let devices = fixture.engine.devices();
+    let (turn, shared) = std::thread::scope(|scope| {
+        let held = lock(&devices.agents.lifecycle);
+        let asked = scope.spawn(|| fixture.ask(&two, "device_open", args.clone()));
+        let turn = fixture.turn(&one);
+        drop(held);
+        (turn, asked.join().unwrap().unwrap())
+    });
+    let start = read(&shared)["quickStart"].as_str().unwrap().to_owned();
+    assert!(start.starts_with("Chat 'One' ("), "{start}");
+    assert_eq!(fixture.released(), 0);
+    drop(turn);
+    fixture.ask(&two, "device_open", args).unwrap();
+    assert_eq!(fixture.released(), 1);
 }

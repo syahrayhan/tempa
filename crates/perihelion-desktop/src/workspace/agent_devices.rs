@@ -1,8 +1,6 @@
 //! Answers the device tools of agents, and shows what they open: floating over
 //! its chat, or in that chat's panel. The work is the engine's.
 
-use std::collections::HashSet;
-
 use perihelion_engine::{BridgeCall, Device, DeviceContext};
 
 use super::right_panel::Surface;
@@ -16,15 +14,8 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let chat = call.chat.clone();
-        let running: HashSet<ThreadId> = self
-            .live
-            .values()
-            .filter(|live| live.recorder.is_some())
-            .map(|live| live.thread_id.clone())
-            .collect();
         let context = DeviceContext {
             open: self.devices.open_in(&chat, cx),
-            running: running.into_iter().collect(),
             stopped: call.stop_flag(),
         };
         let engine = self.engine.clone();

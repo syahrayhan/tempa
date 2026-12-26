@@ -27,6 +27,8 @@ pub(crate) struct Inner {
     pub(crate) diagnostics: OnceLock<Option<crate::diagnostics::Diagnostics>>,
     /// What the processes used lately; in memory only.
     pub(crate) resources: Mutex<crate::resource_history::ResourceLog>,
+    /// The chat of every [`crate::TurnRecorder`] alive: those with a turn under way.
+    pub(crate) turns: Mutex<Vec<perihelion_core::ThreadId>>,
     /// Serialize account registry read-modify-write operations across cloned handles.
     pub(crate) account_writes: Mutex<()>,
     /// Serialize settings read-modify-write operations across cloned handles.
@@ -374,6 +376,7 @@ impl Engine {
                 data_dir: data_dir.to_path_buf(),
                 diagnostics: OnceLock::new(),
                 resources: Default::default(),
+                turns: Mutex::default(),
                 account_writes: Mutex::new(()),
                 settings_writes: Mutex::new(()),
                 secret_writes: Mutex::new(()),
