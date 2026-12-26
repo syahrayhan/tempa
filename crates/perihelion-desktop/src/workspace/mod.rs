@@ -773,6 +773,7 @@ pub struct Workspace {
     snoozing_row_drawn: Cell<bool>,
     /// Terminals at work per folder, as the sidebar's rows last showed them.
     busy_terminals: RefCell<HashMap<PathBuf, usize>>,
+    actions: run_actions::Actions,
     /// Width of the chat's area at its last layout.
     chat_area: Rc<Cell<Pixels>>,
     /// The details card is open over a chat too narrow to sit beside.
@@ -969,10 +970,12 @@ mod review;
 mod review_comments;
 mod rewind;
 mod right_panel;
+mod run_actions;
 mod runs;
 mod scheduled_tasks;
 mod scratch;
 mod scripts;
+pub(crate) use scripts::rows as command_rows;
 mod scroll;
 mod secret_cards;
 mod secret_keys;
@@ -1494,6 +1497,7 @@ impl Workspace {
             snoozing_row: None,
             snoozing_row_drawn: Cell::default(),
             busy_terminals: RefCell::default(),
+            actions: Default::default(),
             chat_area: Rc::default(),
             details_over_chat: false,
             card_inset: Cell::new(px(0.)),
@@ -1559,6 +1563,7 @@ impl Workspace {
         cx.observe_self(Self::leave_welcome).detach();
         this.watch_window_title(window, cx);
         this.start_snooze_watch(window, cx);
+        this.start_settle_watch(window, cx);
         this.start_keep_awake(cx);
         crate::snapshot::sync(&this.settings.snap_shot, cx);
         this.start_provider_health(cx);

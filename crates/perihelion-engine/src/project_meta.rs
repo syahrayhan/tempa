@@ -2,13 +2,18 @@
 //! pinned or archived, and its icon. Stored as one setting per project, with a
 //! picture's file in the data folder.
 
-use std::path::PathBuf;
+use std::collections::HashMap;
+use std::hash::{Hash as _, Hasher as _};
+use std::io::{Cursor, Read as _};
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 
-use perihelion_core::{ProjectId, now_ms};
+use perihelion_core::{Project, ProjectId, now_ms};
 use serde::{Deserialize, Serialize};
 
 use crate::engine::Engine;
 use crate::error::{Error, Result};
+use crate::worktree_setup::ProjectConfig;
 
 /// The user's choices about one project.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -39,18 +44,98 @@ pub enum ProjectIcon {
 /// The most a stored project picture may weigh.
 const MAX_ICON_BYTES: usize = 1024 * 1024;
 
+/// The widest and tallest a picture of the repository may be.
+const MAX_ICON_SIDE: u32 = 4096;
+/// The most memory reading one of its frames may take.
+const MAX_ICON_ALLOC: u64 = 128 * 1024 * 1024;
+/// The side the still copy of it is scaled down to.
+const ICON_EDGE: u32 = 256;
+
+/// Per project, the file last looked at and the copy made of it, `None` when it
+/// was refused.
+pub(crate) type FileIcons = Mutex<HashMap<ProjectId, (String, Option<PathBuf>)>>;
+
 fn settings_key(project_id: &ProjectId) -> String {
     format!("project_meta.{}", project_id.as_str())
 }
 
 impl Engine {
-    /// The project's choices; the defaults when none were made.
+    /// The project's choices; the defaults when none were made. Without a
+    /// chosen icon it is the one `iconPath` of the repository's file names, as
+    /// [`Self::refresh_file_icons`] last found it.
     pub fn project_meta(&self, project_id: &ProjectId) -> Result<ProjectMeta> {
         let mut meta = self.stored_project_meta(project_id)?;
-        if let Some(ProjectIcon::Image(file)) = &mut meta.icon {
-            *file = self.icons_dir().join(&*file);
+        match &mut meta.icon {
+            Some(ProjectIcon::Image(file)) => *file = self.icons_dir().join(&*file),
+            Some(_) => {}
+            None => {
+                let icons = self.file_icons();
+                let copy = icons.get(project_id).and_then(|(_, copy)| copy.clone());
+                meta.icon = copy.map(ProjectIcon::Image);
+            }
         }
         Ok(meta)
+    }
+
+    fn file_icons(
+        &self,
+    ) -> std::sync::MutexGuard<'_, HashMap<ProjectId, (String, Option<PathBuf>)>> {
+        (self.inner.file_icons.lock()).unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Looks at the picture each project's `iconPath` names and copies a new or
+    /// changed one. Whether an icon changed. Blocking.
+    pub fn refresh_file_icons(&self) -> bool {
+        let mut changed = false;
+        for project in self.projects().unwrap_or_default() {
+            changed |= self.refresh_file_icon(&project);
+        }
+        changed
+    }
+
+    /// The repository wrote the path: the picture must be a file inside the
+    /// project, small, and point nowhere else.
+    fn refresh_file_icon(&self, project: &Project) -> bool {
+        let Some((path, key)) = icon_source(Path::new(&project.root_path)) else {
+            let gone = self.file_icons().remove(&project.id);
+            return gone.is_some_and(|(_, copy)| copy.is_some());
+        };
+        let seen = self.file_icons().get(&project.id).cloned();
+        if seen.as_ref().is_some_and(|(last, _)| *last == key) {
+            return false;
+        }
+        let copy = self.copy_icon(&project.id, &path, &key);
+        let had = seen.and_then(|(_, copy)| copy);
+        let changed = had != copy;
+        self.file_icons().insert(project.id.clone(), (key, copy));
+        changed
+    }
+
+    fn copy_icon(&self, project_id: &ProjectId, path: &Path, key: &str) -> Option<PathBuf> {
+        let dir = self.icons_dir();
+        let stem = format!("{}.file-{key}", project_id.as_str());
+        // Made by an earlier run.
+        let copy = dir.join(format!("{stem}.png"));
+        if copy.is_file() {
+            return Some(copy);
+        }
+        let png = still_picture(&read_picture(path)?)?;
+        std::fs::create_dir_all(&dir).ok()?;
+        self.remove_file_icons(project_id);
+        std::fs::write(&copy, png).ok()?;
+        Some(copy)
+    }
+
+    fn remove_file_icons(&self, project_id: &ProjectId) {
+        let prefix = format!("{}.file-", project_id.as_str());
+        let Ok(entries) = std::fs::read_dir(self.icons_dir()) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            if entry.file_name().to_string_lossy().starts_with(&prefix) {
+                let _ = std::fs::remove_file(entry.path());
+            }
+        }
     }
 
     fn icons_dir(&self) -> PathBuf {
@@ -189,9 +274,83 @@ impl Engine {
     /// Drops what is kept about a project that left Perihelion.
     pub(crate) fn forget_project_meta(&self, project_id: &ProjectId) -> Result<()> {
         self.remove_icon_file(self.stored_project_meta(project_id)?.icon);
+        self.remove_file_icons(project_id);
+        self.file_icons().remove(project_id);
         self.inner.store.delete_setting(&settings_key(project_id))?;
         Ok(())
     }
+}
+
+/// The bytes of the file at `path`, which must still not be a link or a pipe.
+fn read_picture(path: &Path) -> Option<Vec<u8>> {
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use rustix::fs::OFlags;
+        use std::os::unix::fs::OpenOptionsExt as _;
+        options.custom_flags((OFlags::NOFOLLOW | OFlags::NONBLOCK).bits() as i32);
+    }
+    let mut bytes = Vec::new();
+    options
+        .open(path)
+        .and_then(|file| file.take(MAX_ICON_BYTES as u64 + 1).read_to_end(&mut bytes))
+        .ok()?;
+    (bytes.len() <= MAX_ICON_BYTES).then_some(bytes)
+}
+
+/// Where the file `iconPath` names really is, and what tells it from the file
+/// last read.
+fn icon_source(root: &Path) -> Option<(PathBuf, String)> {
+    let named = ProjectConfig::load(root).ok()?.icon_path?;
+    let root = root.canonicalize().ok()?;
+    // Where it really is: a link can lead anywhere.
+    let path = root.join(named.trim()).canonicalize().ok()?;
+    let meta = std::fs::symlink_metadata(&path).ok()?;
+    if !path.starts_with(&root) || !meta.is_file() || meta.len() > MAX_ICON_BYTES as u64 {
+        return None;
+    }
+    let changed = meta.modified().ok()?.duration_since(std::time::UNIX_EPOCH);
+    let mut name = std::hash::DefaultHasher::new();
+    path.hash(&mut name);
+    let key = format!(
+        "{:x}-{}-{}",
+        name.finish(),
+        meta.len(),
+        changed.ok()?.as_nanos()
+    );
+    Some((path, key))
+}
+
+/// What is shown for a picture of the repository, as a small PNG: the first
+/// frame alone, scaled down, or an SVG of plain shapes. gpui would decode and
+/// keep every frame of an animation, and give each group of an SVG a canvas as
+/// large as the file asks for.
+fn still_picture(bytes: &[u8]) -> Option<Vec<u8>> {
+    use image::ImageFormat;
+    let mut reader = image::ImageReader::new(Cursor::new(bytes))
+        .with_guessed_format()
+        .ok()?;
+    match reader.format() {
+        None => {
+            let text = std::str::from_utf8(bytes).ok()?;
+            let drawn = crate::svg_to_png(text, ICON_EDGE as u16, true);
+            return drawn.ok().map(|(png, _)| png);
+        }
+        Some(ImageFormat::Png | ImageFormat::Jpeg | ImageFormat::WebP | ImageFormat::Gif) => {}
+        Some(_) => return None,
+    }
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(MAX_ICON_SIDE);
+    limits.max_image_height = Some(MAX_ICON_SIDE);
+    limits.max_alloc = Some(MAX_ICON_ALLOC);
+    reader.limits(limits);
+    let still = reader.decode().ok()?;
+    let mut png = Cursor::new(Vec::new());
+    (still.thumbnail(ICON_EDGE, ICON_EDGE))
+        .write_to(&mut png, ImageFormat::Png)
+        .ok()?;
+    Some(png.into_inner())
 }
 
 #[cfg(test)]
@@ -271,5 +430,127 @@ mod tests {
         assert!(!first.exists(), "the replaced picture is gone");
         engine.set_project_icon(&id, None).unwrap();
         assert_eq!(icon(&engine), None);
+    }
+
+    #[test]
+    fn the_files_icon_stays_inside_the_project_and_small() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("code");
+        std::fs::create_dir_all(root.join("assets")).unwrap();
+        let engine = Engine::in_memory(&dir.path().join("data")).unwrap();
+        let id = engine.add_project(&root).unwrap().id;
+        let icon = || {
+            engine.refresh_file_icons();
+            engine.project_meta(&id).unwrap().icon
+        };
+        let name = |path: &str| {
+            let file = serde_json::json!({ "iconPath": path });
+            std::fs::write(root.join("perihelion.json"), file.to_string()).unwrap();
+        };
+        let svg = |body: &str| format!("<svg xmlns='http://www.w3.org/2000/svg' {body}</svg>");
+        let small = svg("width='64' height='64'><rect width='1' height='1'/>");
+        std::fs::write(root.join("assets/logo.svg"), &small).unwrap();
+        std::fs::write(dir.path().join("outside.svg"), &small).unwrap();
+
+        name("assets/logo.svg");
+        let Some(ProjectIcon::Image(copy)) = icon() else {
+            panic!("no icon");
+        };
+        assert!(copy.starts_with(dir.path().join("data")));
+        assert_eq!(image::image_dimensions(&copy).unwrap(), (256, 256));
+        // What the user chose wins.
+        engine
+            .set_project_icon(&id, Some(ProjectIcon::Emoji("\u{1f680}".into())))
+            .unwrap();
+        assert!(matches!(icon(), Some(ProjectIcon::Emoji(_))));
+        engine.set_project_icon(&id, None).unwrap();
+
+        // Out of the project, by path or by link.
+        name("../outside.svg");
+        assert_eq!(icon(), None);
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(dir.path().join("outside.svg"), root.join("link.svg"))
+                .unwrap();
+            name("link.svg");
+            assert_eq!(icon(), None);
+        }
+        for (file, bytes) in [
+            (
+                "reads.svg",
+                svg("width='1' height='1'><image href='/etc/hosts'/>"),
+            ),
+            (
+                "deep.svg",
+                svg(&format!(
+                    "width='4096' height='4096'>{}{}",
+                    "<g opacity='.9'>".repeat(100),
+                    "</g>".repeat(100)
+                )),
+            ),
+            (
+                "masked.svg",
+                svg("width='9' height='9'><mask id='a'/><g mask='url(#a)'/>"),
+            ),
+            ("text.png", "not a picture".to_owned()),
+            ("big.svg", svg(&format!(">{}", " ".repeat(MAX_ICON_BYTES)))),
+        ] {
+            std::fs::write(root.join(file), bytes).unwrap();
+            name(file);
+            assert_eq!(icon(), None, "{file}");
+        }
+        // However large it says it is, a small picture is made of it.
+        let huge = svg("width='100000' height='50000'><rect width='9' height='9'/>");
+        std::fs::write(root.join("huge.svg"), huge).unwrap();
+        name("huge.svg");
+        let Some(ProjectIcon::Image(copy)) = icon() else {
+            panic!("no icon");
+        };
+        assert_eq!(image::image_dimensions(copy).unwrap(), (256, 128));
+    }
+
+    #[test]
+    fn the_files_picture_is_one_small_frame_read_once() {
+        use image::codecs::gif::GifEncoder;
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("code");
+        std::fs::create_dir_all(&root).unwrap();
+        let engine = Engine::in_memory(&dir.path().join("data")).unwrap();
+        let id = engine.add_project(&root).unwrap().id;
+        let copy = || match engine.project_meta(&id).unwrap().icon {
+            Some(ProjectIcon::Image(copy)) => Some(copy),
+            _ => None,
+        };
+        let name = serde_json::json!({ "iconPath": "logo.gif" }).to_string();
+        std::fs::write(root.join("perihelion.json"), name).unwrap();
+        let mut gif = Vec::new();
+        let frames = (0..20).map(|_| image::Frame::new(image::RgbaImage::new(600, 600)));
+        GifEncoder::new(&mut gif).encode_frames(frames).unwrap();
+        let logo = root.join("logo.gif");
+        std::fs::write(&logo, &gif).unwrap();
+        // Asking reads nothing.
+        assert_eq!(copy(), None);
+        assert!(engine.refresh_file_icons());
+        let shown = copy().unwrap();
+        assert_eq!(shown.extension().unwrap(), "png");
+        assert_eq!(image::image_dimensions(&shown).unwrap(), (256, 256));
+        // The same file is not read again, not even to make its copy anew.
+        std::fs::remove_file(&shown).unwrap();
+        assert!(!engine.refresh_file_icons());
+        assert!(!shown.exists());
+        // Nor a refused one: same size and time, so still refused.
+        let changed = std::fs::metadata(&logo).unwrap().modified().unwrap();
+        let later = changed + std::time::Duration::from_secs(5);
+        let write = |bytes: &[u8]| {
+            std::fs::write(&logo, bytes).unwrap();
+            let file = std::fs::File::options().write(true).open(&logo).unwrap();
+            file.set_modified(later).unwrap();
+        };
+        write(&vec![0; gif.len()]);
+        assert!(engine.refresh_file_icons());
+        assert_eq!(copy(), None);
+        write(&gif);
+        assert!(!engine.refresh_file_icons());
+        assert_eq!(copy(), None);
     }
 }

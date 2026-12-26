@@ -1116,7 +1116,9 @@ const SHELL_KEYS: [&str; 1] = ["mod-b"];
 
 fn owned(binding: &KeyBinding) -> bool {
     let ours = |name: &str| {
-        name == OpenThreadFind.name() || SHORTCUTS.iter().any(|item| item.action.name() == name)
+        name == OpenThreadFind.name()
+            || name == crate::script_keys::RunAction::name_for_type()
+            || SHORTCUTS.iter().any(|item| item.action.name() == name)
     };
     match binding.action().as_any().downcast_ref::<Unbind>() {
         Some(unbind) => ours(unbind.0.as_ref()),
@@ -1218,7 +1220,7 @@ pub(crate) fn item_for(command: &str) -> Option<Shortcut> {
         .iter()
         .find(|(_, name)| *name == command)
         .map_or(command, |(id, _)| id);
-    SHORTCUTS.iter().copied().find(|item| item.id == id)
+    (SHORTCUTS.iter().copied().find(|item| item.id == id)).or_else(|| crate::script_keys::item(id))
 }
 
 /// The condition that turns a rule off: how T3 writes "unassigned".

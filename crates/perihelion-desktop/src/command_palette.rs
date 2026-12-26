@@ -105,6 +105,8 @@ pub enum PaletteEvent {
     TriageIssue,
     /// The list of workflow and scheduled task runs.
     OpenWorkflows,
+    /// The action of the open chat's project with this id.
+    RunAction(String),
     InitializeGit(ThreadId),
     /// `None` moves the chat out of every project.
     MoveTo(ThreadId, Option<ProjectId>),

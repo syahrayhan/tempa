@@ -274,6 +274,8 @@ impl Engine {
                 self.set_chat_runtime_mode(&thread.id, RuntimeMode::ApprovalRequired)
                     .map_err(|error| error.to_string())?;
             }
+            self.hold_agent_worktree(&thread, Some(&thread.id))
+                .map_err(|error| error.to_string())?;
             self.request_user_turn(&thread.id, &message, agent.as_deref(), None)
                 .map_err(|error| error.to_string())?;
             return Ok(OutsideStep::Answer(Ok(
