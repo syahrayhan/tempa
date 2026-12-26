@@ -105,8 +105,13 @@ impl SettingsView {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // What the form for a server holds stays with the project it was
+        // typed for.
+        self.mcp.only = project.as_ref().map(ToString::to_string);
         self.scope.project = project;
         self.notice = None;
+        // The skills listed are those of the picked project's folder.
+        self.load_mcp_sign_ins(cx);
         cx.notify();
     }
 
@@ -235,6 +240,9 @@ impl SettingsView {
                 }
                 if !gone && group == Group::Providers {
                     return (group, self.project_agents_section(look, cx));
+                }
+                if !gone && group == Group::Mcp {
+                    return (group, self.project_tools_section(look, cx));
                 }
                 let notice = div()
                     .px_4()

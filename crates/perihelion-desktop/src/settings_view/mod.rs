@@ -45,6 +45,7 @@ mod scheduled_tasks;
 mod scope;
 mod scope_agents;
 mod scope_rows;
+mod scope_tools;
 mod secrets;
 mod settle_days;
 mod snapshot_recorder;
