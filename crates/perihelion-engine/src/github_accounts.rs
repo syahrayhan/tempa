@@ -782,6 +782,36 @@ esac
     }
 
     #[test]
+    fn the_reader_of_a_list_is_the_login_chosen_for_its_repository() {
+        with_fake_gh(
+            "the_reader_of_a_list_is_the_login_chosen_for_its_repository",
+            |fake, engine| {
+                use LoginScope::{Host, Repository};
+                let of = |path: &str| perihelion_git::RepoId {
+                    path: path.into(),
+                    ..repo("github.com")
+                };
+                let key = |path: &str| perihelion_git::gh_account_key(&of(path));
+                assert_eq!(key("up/r"), key("o/r"));
+                engine
+                    .set_github_login("github.com", Host, Some("work"))
+                    .unwrap();
+                engine
+                    .set_github_login("github.com", Repository("up/r".into()), Some("bot"))
+                    .unwrap();
+                assert_eq!(key("o/r"), key("o/other"));
+                assert_ne!(key("Up/R"), key("o/r"));
+                calls(&fake);
+                // The fake names nobody; only the call matters.
+                let _ = perihelion_git::viewer_login(&fake, &of("Up/R"));
+                assert!(calls(&fake).contains("GH_TOKEN=bot-token "));
+                let _ = perihelion_git::viewer_login(&fake, &of("o/r"));
+                assert!(calls(&fake).contains("GH_TOKEN=work-token "));
+            },
+        );
+    }
+
+    #[test]
     fn a_saved_token_alone_reaches_an_enterprise_server() {
         with_fake_gh(
             "a_saved_token_alone_reaches_an_enterprise_server",

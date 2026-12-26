@@ -348,6 +348,21 @@ pub(crate) fn gh_env(dir: &Path, args: &[String]) -> Result<Vec<(&'static str, S
     Ok(token.map_or_else(Vec::new, |token| signed_in(host, token)))
 }
 
+/// What to keep an answer by that depends on who is signed in: one name for all repositories of
+/// a server, unless Settings choose other logins for some.
+pub fn gh_account_key(repo: &RepoId) -> String {
+    let host = repo.domain.to_ascii_lowercase();
+    let accounts = ACCOUNTS.read().unwrap_or_else(PoisonError::into_inner);
+    let logins = accounts
+        .as_ref()
+        .filter(|accounts| !accounts.saved.contains(&host))
+        .and_then(|accounts| accounts.hosts.get(&host));
+    match logins.map(|logins| logins.chosen(Some(&repo.path)).join(" ")) {
+        Some(chosen) if !chosen.is_empty() => format!("{host} {chosen}"),
+        _ => host,
+    }
+}
+
 /// What Settings choose that the `GH_TOKEN` of an agent depends on: the logins of github.com and
 /// GHE.com hosts without a saved token. Compare two to see whether a running agent is out of date.
 pub fn gh_agent_choices() -> BTreeMap<String, HostLogins> {
