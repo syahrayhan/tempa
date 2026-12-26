@@ -170,7 +170,10 @@ fn handle(
                 "protocolVersion": version,
                 "capabilities": {"tools": {}},
                 "serverInfo": {"name": MCP_SERVER_NAME, "version": env!("CARGO_PKG_VERSION")},
-                "instructions": instructions(link.is_some_and(|link| link.browser)),
+                "instructions": instructions(
+                    link.is_some_and(|link| link.browser),
+                    link.is_some_and(|link| link.devices),
+                ),
             })
         }
         "ping" => json!({}),
@@ -202,7 +205,7 @@ fn handle(
 }
 
 /// What the server tells every agent about its tools.
-fn instructions(browser: bool) -> String {
+fn instructions(browser: bool, devices: bool) -> String {
     let mut said = String::from(
         "Search and read the user's earlier Perihelion chats, including chats with other coding \
          agents and in other projects. Use it when the user refers to earlier work or a \
@@ -215,6 +218,9 @@ fn instructions(browser: bool) -> String {
     );
     if browser {
         said.push_str(mcp_browser::INSTRUCTIONS);
+    }
+    if devices {
+        said.push_str(mcp_device::INSTRUCTIONS);
     }
     said
 }

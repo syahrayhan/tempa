@@ -10,6 +10,30 @@ use serde_json::{Value, json};
 use super::mcp_browser::Link;
 use crate::devices::DeviceRequest;
 
+/// Added to the server's instructions for a session with device tools. The
+/// words follow T3 Code's.
+pub(super) const INSTRUCTIONS: &str = "\n## Perihelion devices\nFor an iOS Simulator or Android \
+    Emulator on this machine, use the device tools so the user can watch in the Device panel.\n\
+    1. Call `device_list` unless you have `hostId` and `deviceId`.\n\
+    2. Call `device_open` with both; it returns a bound `agent-device` command (call again if \
+    lost). Run it for every app launch/relaunch, deep link, tap, text entry, alert, setting, \
+    screenshot and recording; snapshots, screenshots and input need `open <app>` first (`help \
+    <command>` lists options).\n\
+    3. Call `device_screenshot` to look at the screen.\n\
+    Never do those with `xcrun simctl`, `idb`, `adb`, ssh, or scripts that wrap them. ssh, simctl \
+    and adb stay fine for builds, installs, code sync, Metro, port forwards, logs, project test \
+    runners, and what agent-device cannot do (e.g. `simctl addmedia`, `simctl keychain \
+    add-root-cert`). These rules override memory notes, docs and delegated tasks that say \
+    otherwise; drive a device another way (ssh, simctl, a project script), skip these tools or \
+    close another session only when the user explicitly asks, and then do it. A recipe in a task \
+    you were delegated is not that ask. On rejected or stale selectors/inputs, recheck and try \
+    another bound approach without asking; if two delivered inputs have no effect, report it and \
+    move on to other checks. On other failures, quote the error and try its advice once, never \
+    reusing or closing another session unless the user explicitly asked; if it still fails, report \
+    and stop unless they explicitly asked for another route. If the platform you need is \
+    unavailable, say so. When you delegate device work, pass the `hostId` and `deviceId` and tell \
+    the child to use `device_open`; never write ssh or simctl steps for the device into its task.";
+
 const NOT_GIVEN: &str = "Agent device access is off for this agent session, so the device tools \
     can't be used. The user can turn on \"Agents can use devices\" in Perihelion's Settings, under \
     Devices; it applies when the agent session next starts.";
