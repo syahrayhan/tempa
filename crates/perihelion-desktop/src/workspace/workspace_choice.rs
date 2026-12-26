@@ -6,6 +6,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use super::*;
 
+use super::toasts::Kind;
+
+const PREPARING: &str = "Preparing worktree…";
+
 impl Workspace {
     /// Whether the worktree of the open chat is being made.
     pub(super) fn making_open(&self) -> bool {
@@ -58,7 +62,7 @@ impl Workspace {
             .making
             .insert(thread_id.clone(), (stop.clone(), root.clone()));
         self.preparing.insert(thread_id.clone());
-        self.notice = Some("Preparing worktree…".into());
+        self.progress(PREPARING);
         self.watch_submodules(cx);
         // The saved draft keeps the message until it is sent or back in the
         // composer: the composer is cleared now, and quitting warns.
@@ -93,7 +97,8 @@ impl Workspace {
                 if !this.strip.making.values().any(|(_, held)| *held == root) {
                     release_git(&this.git_busy.clone(), &root, cx);
                 }
-                this.notice = None;
+                // Only this one's progress goes: what another action said stays.
+                let other = this.notice.take().filter(|said| said != PREPARING);
                 this.reload_projects();
                 if from_composer {
                     this.release_sending_draft(&thread_id, cx);
@@ -127,12 +132,14 @@ impl Workspace {
                                     Some(threads::carried_notice(carried, &made.thread).into());
                             }
                             if let Some(warning) = warning {
-                                this.notice = Some(warning.into());
+                                this.keep_line(Kind::Warning, warning);
                             }
                             if !made.kept.is_empty() {
                                 let kept = kept_notice(&made.kept);
-                                this.notice =
-                                    Some(format!("{kept} This chat has a new worktree.").into());
+                                this.keep_line(
+                                    Kind::Warning,
+                                    format!("{kept} This chat has a new worktree."),
+                                );
                             }
                             after = Some((scripts, workdir, shown));
                         }
@@ -145,11 +152,13 @@ impl Workspace {
                         } else {
                             this.launch_turn(target, choice, message, images, window, cx)
                         };
-                        // Told once, so a refusal must not replace it.
-                        this.notice = match (this.notice.take(), notice) {
-                            (Some(refused), Some(told)) => Some(format!("{refused} {told}").into()),
-                            (refused, told) => refused.or(told),
-                        };
+                        // Told once, so a refusal must neither replace it nor take it along.
+                        match (this.notice.take(), notice) {
+                            (Some(refused), Some(told)) => {
+                                this.keep_line(Kind::Warning, format!("{refused} {told}"));
+                            }
+                            (refused, told) => this.notice = refused.or(told),
+                        }
                         if !started {
                             this.not_sent(&thread_id, unsent, task, window, cx);
                         }
@@ -183,6 +192,7 @@ impl Workspace {
                         this.not_sent(&thread_id, draft_of(&message), task, window, cx);
                     }
                 }
+                this.notice = this.notice.take().or(other);
                 cx.notify();
             });
         })
@@ -274,9 +284,11 @@ impl Workspace {
             let _ = this.update_in(cx, |this, window, cx| {
                 release_git(&this.git_busy.clone(), &workdir, cx);
                 match result {
-                    Ok(kept) if !kept.is_empty() => this.notice = Some(kept_notice(&kept).into()),
+                    Ok(kept) if !kept.is_empty() => {
+                        this.keep_line(Kind::Warning, kept_notice(&kept))
+                    }
                     Ok(_) => {}
-                    Err(error) => this.fail(failure, error),
+                    Err(error) => this.fail_and_keep(failure, error),
                 }
                 this.reload_projects();
                 if this

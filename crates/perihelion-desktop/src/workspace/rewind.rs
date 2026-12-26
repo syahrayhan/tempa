@@ -110,7 +110,7 @@ impl Workspace {
         let rewind = match rewound {
             Ok(rewind) => rewind,
             Err(error) => {
-                self.fail("Couldn't rewind the thread", error);
+                self.fail_and_keep("Couldn't rewind the thread", error);
                 cx.notify();
                 return;
             }
@@ -163,7 +163,10 @@ impl Workspace {
                 done = format!("{}: {done}", asked.title);
             }
         }
-        self.notice = Some(done.into());
+        match rewind.failed.is_empty() {
+            true => self.notice = Some(done.into()),
+            false => self.keep_line(super::toasts::Kind::Warning, done),
+        }
         cx.notify();
     }
 

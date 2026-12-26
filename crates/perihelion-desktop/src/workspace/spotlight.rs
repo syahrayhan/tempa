@@ -107,7 +107,7 @@ impl Workspace {
                             open.spotlight = spot;
                         }
                     }
-                    Err(error) => this.fail(
+                    Err(error) => this.fail_and_keep(
                         match action {
                             SpotlightAction::Start => "Couldn't spotlight this chat",
                             SpotlightAction::Refresh => "Couldn't refresh the spotlight",
