@@ -370,6 +370,7 @@ mod tests {
         let (url, server) = receive("500 Nope");
         engine.set_otlp_export(true, &url).unwrap();
         diagnostics.keep_for_export(Event {
+            utc_minute: None,
             schema: 1,
             utc_day: 1,
             operation: Operation::AgentTurn,

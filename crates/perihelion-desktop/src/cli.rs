@@ -26,8 +26,11 @@ const USAGE: &str = "Usage:
   perihelion thread list [--json]
   perihelion thread settle ID
   perihelion thread unsettle ID
-  perihelion doctor [--fix]               Check the database; --fix reclaims space
-  perihelion trace summary [--limit N]    Summarize local diagnostics: counts and latency
+  perihelion doctor [--fix] [--dry-run]   Check the database; --fix reclaims space
+  perihelion trace summary [--since 30m] [--limit N]
+                                          Summarize local diagnostics: counts and latency
+  perihelion triage [--agent claude|codex|antigravity] [--model ID]
+                                          Look into a problem with an agent in this terminal
   perihelion mcp-server                   Serve MCP to an outside agent
   perihelion --version                    Print the version
 
@@ -43,9 +46,16 @@ enum Parsed {
     Version,
     Doctor {
         fix: bool,
+        dry_run: bool,
     },
     Trace {
         limit: usize,
+        /// Minutes back, and the words for it.
+        since: Option<(u32, String)>,
+    },
+    Triage {
+        agent: Option<String>,
+        model: Option<String>,
     },
     Send {
         command: AppCommand,
@@ -69,6 +79,7 @@ fn parse(
             | "thread"
             | "doctor"
             | "trace"
+            | "triage"
             | "help"
             | "--help"
             | "-h"
@@ -93,7 +104,8 @@ fn parse_command(
     let mut words = Vec::new();
     let mut limit = 25;
     let (mut wait, mut json, mut fix, mut worktree) = (false, false, false, false);
-    let mut fresh = false;
+    let (mut fresh, mut dry_run) = (false, false);
+    let (mut since, mut agent) = (None, None);
     let (mut title, mut provider, mut model) = (None, None, None);
     let mut options: Vec<(String, String)> = Vec::new();
     // Where a word after `--worktree` landed: it is the base when it is one too many.
@@ -135,13 +147,9 @@ fn parse_command(
                     .filter(|limit| *limit > 0)
                     .ok_or("--limit needs a number above 0.")?;
             }
-            "--since" => {
-                return Err(
-                    "--since isn't available: local diagnostics keep the day of a span, \
-                     not its time."
-                        .into(),
-                );
-            }
+            "--since" => since = Some(duration(&value()?)?),
+            "--dry-run" => dry_run = true,
+            "--agent" => agent = Some(value()?),
             "--provider" => provider = Some(value()?),
             "--model" => model = Some(value()?),
             "--help" | "-h" => return Ok(Parsed::Help),
@@ -187,8 +195,9 @@ fn parse_command(
     let command = match (command, words.as_slice()) {
         ("help" | "--help" | "-h", _) => return Ok(Parsed::Help),
         ("--version" | "-V", _) => return Ok(Parsed::Version),
-        ("doctor", []) => return Ok(Parsed::Doctor { fix }),
-        ("trace", ["summary"]) => return Ok(Parsed::Trace { limit }),
+        ("doctor", []) => return Ok(Parsed::Doctor { fix, dry_run }),
+        ("trace", ["summary"]) => return Ok(Parsed::Trace { limit, since }),
+        ("triage", []) => return Ok(Parsed::Triage { agent, model }),
         ("app", []) => AppCommand::App { path: folder(".")? },
         ("app", [path]) => AppCommand::App {
             path: folder(path)?,
@@ -230,6 +239,22 @@ fn parse_command(
     })
 }
 
+/// `30m`, `2h` or `1d` as minutes, with the words for it.
+fn duration(text: &str) -> Result<(u32, String), String> {
+    let split = text.len().saturating_sub(1);
+    let minutes = (text.get(..split).and_then(|n| n.parse::<u32>().ok()))
+        .filter(|n| *n > 0)
+        .and_then(|n| match text.get(split..)? {
+            "s" => Some(n.div_ceil(60)),
+            "m" => Some(n),
+            "h" => n.checked_mul(60),
+            "d" => n.checked_mul(24 * 60),
+            _ => None,
+        })
+        .ok_or("--since needs a time such as 30m, 2h or 1d.")?;
+    Ok((minutes, text.to_owned()))
+}
+
 /// Text of a chat on a terminal, without the codes that would drive it.
 fn plain(text: &str) -> String {
     text.chars()
@@ -269,14 +294,23 @@ pub(crate) fn dispatch(args: &[OsString], data_dir: &Path) -> Option<PathBuf> {
             println!("perihelion {}", env!("CARGO_PKG_VERSION"));
             Ok(Some(0))
         }
-        Parsed::Doctor { fix } => doctor(data_dir, fix).map(Some),
-        Parsed::Trace { limit } => trace_summary(data_dir, limit)
-            .map(|text| {
-                // A pager that closed early is no fault.
-                let _ = writeln!(std::io::stdout(), "{text}");
-                Some(0)
-            })
-            .map_err(|error| format!("Can't read the local diagnostics: {error}.")),
+        Parsed::Doctor { fix, dry_run } => doctor(data_dir, fix, dry_run).map(Some),
+        Parsed::Triage { agent, model } => {
+            crate::triage_cli::run(data_dir, agent.as_deref(), model.as_deref()).map(Some)
+        }
+        Parsed::Trace { limit, since } => trace_summary(
+            data_dir,
+            limit,
+            since
+                .as_ref()
+                .map(|(minutes, words)| (*minutes, words.as_str())),
+        )
+        .map(|text| {
+            // A pager that closed early is no fault.
+            let _ = writeln!(std::io::stdout(), "{text}");
+            Some(0)
+        })
+        .map_err(|error| format!("Can't read the local diagnostics: {error}.")),
         Parsed::Send {
             command,
             wait,
@@ -402,8 +436,8 @@ fn exit_code(state: &str) -> i32 {
 }
 
 /// Reports on the data folder; `fix` reclaims the room deleted rows left, which
-/// needs the app closed.
-fn doctor(data_dir: &Path, fix: bool) -> Result<i32, String> {
+/// needs the app closed. A dry run only says what it would reclaim.
+fn doctor(data_dir: &Path, fix: bool, dry_run: bool) -> Result<i32, String> {
     let database = perihelion_engine::database_path(data_dir);
     println!("Data folder: {}", data_dir.display());
     if !perihelion_engine::is_there(&database) {
@@ -421,7 +455,7 @@ fn doctor(data_dir: &Path, fix: bool) -> Result<i32, String> {
     let running = matches!(claim, AppClaim::Running);
     println!("Perihelion is {}", if running { "open" } else { "closed" });
     // Only looked at: an app started now opens as usual.
-    let _claim = fix.then_some(claim);
+    let _claim = (fix && !dry_run).then_some(claim);
     let engine = Engine::open_for_helper(data_dir)
         .map_err(|error| format!("The database can't be opened: {error}"))?;
     let mut code = 0;
@@ -435,7 +469,12 @@ fn doctor(data_dir: &Path, fix: bool) -> Result<i32, String> {
         code = 1;
     }
     println!("Reclaimable: {} MB", free / 1_000_000);
-    if fix {
+    if dry_run {
+        if free > 0 {
+            println!("--fix would reclaim it, with Perihelion closed.");
+        }
+        println!("Dry run: nothing changed.");
+    } else if fix {
         if running {
             return Err("Quit Perihelion first, then run perihelion doctor --fix.".into());
         }
@@ -489,10 +528,36 @@ mod tests {
         );
         assert_eq!(
             parsed(&["trace", "summary", "--limit", "5"], &cwd),
-            Some(Ok(Parsed::Trace { limit: 5 }))
+            Some(Ok(Parsed::Trace {
+                limit: 5,
+                since: None
+            }))
+        );
+        assert_eq!(
+            parsed(&["trace", "summary", "--since", "2h"], &cwd),
+            Some(Ok(Parsed::Trace {
+                limit: 25,
+                since: Some((120, "2h".into()))
+            }))
+        );
+        assert_eq!(
+            parsed(&["doctor", "--fix", "--dry-run"], &cwd),
+            Some(Ok(Parsed::Doctor {
+                fix: true,
+                dry_run: true
+            }))
+        );
+        assert_eq!(
+            parsed(&["triage", "--agent", "codex"], &cwd),
+            Some(Ok(Parsed::Triage {
+                agent: Some("codex".into()),
+                model: None
+            }))
         );
         for bad in [
-            &["trace", "summary", "--since", "30m"][..],
+            &["trace", "summary", "--since", "soon"][..],
+            &["trace", "summary", "--since", "0m"],
+            &["triage", "now"],
             &["trace", "summary", "--limit", "0"],
             &["trace"],
             &["thread", "start", "."],

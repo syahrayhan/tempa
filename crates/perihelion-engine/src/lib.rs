@@ -475,7 +475,9 @@ pub use tool_approvals::{ApprovedTracker, McpRequest, ToolApproval};
 pub use tool_calls::{ToolCallVisibility, hidden_items};
 pub use tool_pruning::{PrunePass, PruneReport};
 pub use tour::tour_prompt;
-pub use triage::TRIAGE_PLAYBOOK_NAME;
+pub use triage::{
+    TRIAGE_AGENTS, TRIAGE_PLAYBOOK_NAME, TriageAgent, triage_prompt, write_terminal_playbook,
+};
 pub use turn::{TurnPlan, UserMessageContext};
 pub use turn_changes::RepoTurnChanges;
 pub use watch::{WATCH_FAILURE_LIMIT, WATCH_WAKE_LIMIT, WatchWake};

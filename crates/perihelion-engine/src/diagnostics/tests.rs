@@ -167,7 +167,8 @@ fn recorder_persists_fixed_buckets_only_and_clear_does_not_touch_other_logs() {
                 "operation",
                 "outcome",
                 "schema",
-                "utc_day"
+                "utc_day",
+                "utc_minute"
             ]
         );
     }
@@ -290,6 +291,7 @@ fn slots_enforce_capacity_and_remove_expired_files() {
     let event = Event {
         schema: SCHEMA,
         utc_day: today,
+        utc_minute: None,
         operation: Operation::FirstResponse,
         outcome: Outcome::Success,
         duration_bucket: DurationBucket::Under500Ms,
@@ -324,6 +326,7 @@ fn slots_reject_links_and_never_read_modify_or_clear_their_targets() {
     let event = Event {
         schema: SCHEMA,
         utc_day: utc_day(),
+        utc_minute: None,
         operation: Operation::FirstResponse,
         outcome: Outcome::Success,
         duration_bucket: DurationBucket::Under100Ms,
@@ -361,7 +364,7 @@ fn the_trace_summary_lists_the_busiest_spans_first_and_writes_nothing() {
     let temp = tempfile::tempdir().unwrap();
     let data = temp.path().canonicalize().unwrap();
     assert!(
-        trace_summary(&data, 25)
+        trace_summary(&data, 25, None)
             .unwrap()
             .starts_with("No spans found in ")
     );
@@ -372,6 +375,7 @@ fn the_trace_summary_lists_the_busiest_spans_first_and_writes_nothing() {
         let event = Event {
             schema: SCHEMA,
             utc_day: utc_day(),
+            utc_minute: None,
             operation,
             outcome,
             duration_bucket: DurationBucket::bucket(Duration::from_millis(millis)),
@@ -382,7 +386,7 @@ fn the_trace_summary_lists_the_busiest_spans_first_and_writes_nothing() {
     record(Operation::AgentTurn, Outcome::Success, 1000);
     record(Operation::AgentTurn, Outcome::Failed, 3000);
     record(Operation::AgentTurn, Outcome::Cancelled, 70_000);
-    let all = trace_summary(&data, 25).unwrap();
+    let all = trace_summary(&data, 25, None).unwrap();
     let lines: Vec<&str> = all.lines().collect();
     assert_eq!(lines[0], "4 spans recorded in the last 7 days.");
     let cells = |line: &str| -> Vec<String> {
@@ -405,14 +409,42 @@ fn the_trace_summary_lists_the_busiest_spans_first_and_writes_nothing() {
         ]
     );
     assert_eq!(cells(lines[4])[0], "Agent startup & handshake");
-    let one = trace_summary(&data, 1).unwrap();
+    let one = trace_summary(&data, 1, None).unwrap();
     assert!(!one.contains("handshake"));
     assert!(one.ends_with("1 more span name. Use --limit to show more."));
 
     let today = utc_day() % RETENTION_DAYS;
     let other = format!("slot-{}.ndjson", (today + 1) % RETENTION_DAYS);
     std::fs::create_dir(data.join(storage::FOLDER).join(other)).unwrap();
-    let rest = trace_summary(&data, 25).unwrap();
+    let rest = trace_summary(&data, 25, None).unwrap();
     assert!(rest.starts_with(&all), "a damaged file hides no other");
     assert!(rest.contains("Not every file could be read"));
+}
+
+#[test]
+fn a_trace_summary_since_a_while_ago_leaves_older_and_undated_samples_out() {
+    let folder = tempfile::tempdir().unwrap();
+    let data = folder.path().to_path_buf();
+    let mut slots = storage::Slots::new(data.clone());
+    for minute in [Some(utc_minute()), Some(utc_minute() - 120), None] {
+        let event = Event {
+            schema: SCHEMA,
+            utc_day: utc_day(),
+            utc_minute: minute,
+            operation: Operation::AgentTurn,
+            outcome: Outcome::Success,
+            duration_bucket: DurationBucket::Under100Ms,
+        };
+        assert!(slots.append(event).unwrap());
+    }
+    let all = trace_summary(&data, 25, None).unwrap();
+    assert!(
+        all.starts_with("3 spans recorded in the last 7 days."),
+        "{all}"
+    );
+    let lately = trace_summary(&data, 25, Some((30, "30m"))).unwrap();
+    assert!(
+        lately.starts_with("1 span recorded in the last 30m."),
+        "{lately}"
+    );
 }
