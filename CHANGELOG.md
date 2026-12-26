@@ -8,6 +8,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- A Tools drawer for the open simulator or emulator: apps, appearance, text size, accessibility, location, permissions, push messages and an event log.
+- Fold and unfold foldable Android emulators.
 - Pull requests and Issues are now separate pages listing every project's items, with filters, sorting and saved views.
 - What you open from these pages stands in tabs in the right panel.
 - The sidebar has an Issues button and shows Back on these pages. The command palette has "Open issues".
@@ -287,6 +289,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - CI runs `cargo clippy` and `cargo test` with `--locked`.
 
 ### Fixed
+- Quitting no longer leaves a device hub running that was still starting.
 - A page dropped on the app or opened with it shows also when no chat is open.
 - Antigravity: Gemini Enterprise keeps working after `agy` updates, and a sign-in you edit by hand is left as it is.
 - A failed save of a provider's environment no longer loses the key or overwrites an unreadable `settings.json`.
