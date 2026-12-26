@@ -102,7 +102,7 @@ const BAD_BACKGROUND: &str = "That image is damaged, or larger than 8192 pixels 
                               or 24 megapixels. The background is unchanged.";
 
 /// Decodes `bytes` within the preview limits, upright.
-fn decode(bytes: Vec<u8>, format: ImageFormat) -> PreviewResult<DynamicImage> {
+pub(crate) fn decode(bytes: Vec<u8>, format: ImageFormat) -> PreviewResult<DynamicImage> {
     let mut reader = ImageReader::with_format(Cursor::new(bytes), format);
     let mut limits = Limits::default();
     limits.max_image_width = Some(MAX_SIDE);

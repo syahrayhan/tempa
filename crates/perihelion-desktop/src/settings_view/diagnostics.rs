@@ -170,7 +170,7 @@ impl SettingsView {
                     })),
             );
         let body = v_flex().gap_3()
-            .child(card(look, vec![setting_row(look, "Collect local operation diagnostics", Some("Off by default. Perihelion never uploads this data.".into()), switch)]))
+            .child(card(look, vec![setting_row(look, "Collect local operation diagnostics", Some("Off by default. This data stays on this Mac unless you set a receiver below.".into()), switch)]))
             .child(div().text_sm().text_color(look.muted).child(format!(
                 "Keeps up to {RETENTION_DAYS} days of coarse timings and outcomes ({MAX_LOCAL_KIB} KiB total). Older files are removed while Perihelion runs. Turning collection off keeps existing samples until expiry or Clear."
             )))
@@ -191,6 +191,7 @@ impl SettingsView {
                 .rounded(look.radius).bg(look.surface).p_3().font_family(look.mono.clone())
                 .text_xs().text_color(look.muted)
                 .child(summary.map(DiagnosticSummary::redacted_text).unwrap_or_else(|| if busy { "Loading local diagnostic summary…".into() } else { "Refresh to view the redacted summary.".into() })))
+            .child(card(look, self.otlp_rows(look, cx)))
             .into_any_element();
         section_with_action(look, Group::Diagnostics.title(), None, body)
     }

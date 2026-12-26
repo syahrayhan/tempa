@@ -724,8 +724,8 @@ impl Workspace {
     /// The key that opens the `number`th chat, shown while the modifier is held.
     fn jump_label(&self, number: usize, cx: &App) -> Option<String> {
         let id = format!("thread.jump.{number}");
-        let keys = crate::keybindings::effective(&self.settings.keybindings, cx);
-        let chord = (*keys.get(id.as_str())?)?;
+        let keys = crate::keybindings::effective(crate::keybindings_file::rules(cx));
+        let chord = keys.get(id.as_str())?.as_deref()?;
         Some(crate::keybindings::display_chord(chord))
     }
 
@@ -989,6 +989,10 @@ impl Workspace {
             return status("Setting up".into(), IconName::CircleDashed, palette.info);
         }
         if thread.status == ThreadStatus::NeedsApproval {
+            if self.question_card_of(&thread.id).is_some() {
+                let asks = IconName::MessageCircleQuestionMark;
+                return status("Input".into(), asks, palette.warning);
+            }
             return status("Approval".into(), IconName::ShieldAlert, palette.warning);
         }
         if self.resumes.contains_key(&thread.id) {
@@ -1201,6 +1205,15 @@ impl Workspace {
         let label = [Some(row.title.clone()), status, Some(row.project.clone())];
         let label = label.into_iter().flatten().collect::<Vec<_>>().join(", ");
         let selected = row.selected;
+        let picked = kind != RowKind::Draft && self.selection.contains(&thread.id);
+        // Between the open row and a hovered one; in a light theme white with a line.
+        let picked_fill = match cx.theme().is_dark() {
+            true => palette.row_active.opacity(0.65),
+            false => palette.row_active,
+        };
+        if picked {
+            row.recedes = false;
+        }
         let draft = (row.draft && !selected).then(|| {
             palette
                 .warning
@@ -1232,7 +1245,7 @@ impl Workspace {
                     .role(gpui_kit::Role::Button)
                     .aria_label(label)
                     .border_1()
-                    .border_color(if selected && !cx.theme().is_dark() {
+                    .border_color(if (selected || picked) && !cx.theme().is_dark() {
                         cx.theme().sidebar_border.opacity(0.7)
                     } else {
                         gpui_kit::transparent_black()
@@ -1245,14 +1258,17 @@ impl Workspace {
                     .rounded(cx.theme().radius)
                     .map(|this| match (selected, draft) {
                         (true, _) => this.bg(palette.row_active),
+                        _ if picked => this.bg(picked_fill),
                         (false, Some(color)) => this.bg(color),
                         (false, None) => this.hover(|style| style.bg(palette.row_hover)),
                     })
                     .when(swept, |this| this.bg(cx.theme().primary.opacity(0.12)))
                     .when(steps_back, |this| this.opacity(0.7))
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.open_thread(&thread_id, window, cx)
-                    }))
+                    .on_click(
+                        cx.listener(move |this, event: &gpui_kit::ClickEvent, window, cx| {
+                            this.click_row(&thread_id, kind, event.modifiers(), window, cx)
+                        }),
+                    )
                     // Hover is tracked in state, not toggled with `group_hover` on
                     // `display`: a child that is hidden in prepaint but shown in paint
                     // was never prepainted, and gpui aborts with "must call prepaint
@@ -1278,9 +1294,7 @@ impl Workspace {
                             window,
                             cx,
                         ),
-                        _ => {
-                            Self::thread_menu(menu, &menu_owner, &menu_id, flags, false, window, cx)
-                        }
+                        _ => Self::row_menu(menu, &menu_owner, &menu_id, flags, window, cx),
                     }),
             );
         self.draggable_row(row, thread, cx).into_any_element()
@@ -1407,7 +1421,10 @@ impl Workspace {
                         .dropdown_menu(move |menu, window, cx| {
                             let rows = menu_owner.upgrade().map_or_else(Vec::new, |this| {
                                 let settings = &this.read(cx).settings;
-                                Self::snooze_entries(&menu_owner, &menu_id, settings, now_ms())
+                                {
+                                    let chat = std::slice::from_ref(&menu_id);
+                                    Self::snooze_entries(&menu_owner, chat, settings, now_ms())
+                                }
                             });
                             menus::fill(menu, &rows, window, cx)
                         })

@@ -87,7 +87,21 @@ impl Workspace {
         revert: Revert,
         cx: &mut Context<Self>,
     ) {
-        let round = self.undo.push(verb, revert);
+        self.offer_undos(verb, [revert], cx);
+    }
+
+    /// [`Self::offer_undo`] for several changes made at once.
+    pub(super) fn offer_undos(
+        &mut self,
+        verb: &'static str,
+        reverts: impl IntoIterator<Item = Revert>,
+        cx: &mut Context<Self>,
+    ) {
+        let mut round = None;
+        for revert in reverts {
+            round = Some(self.undo.push(verb, revert));
+        }
+        let Some(round) = round else { return };
         cx.spawn(async move |this, cx| {
             cx.background_executor().timer(UNDO_FOR).await;
             let _ = this.update(cx, |this, cx| {
@@ -108,14 +122,23 @@ impl Workspace {
     pub(super) fn undo_last(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let reverts = std::mem::take(&mut self.undo.reverts);
         // Newest first, so each chat goes back to where it was before.
+        let places: Vec<_> = reverts
+            .iter()
+            .rev()
+            .filter_map(|revert| match revert {
+                Revert::Place(id, place) => Some((id.as_str(), *place)),
+                _ => None,
+            })
+            .collect();
+        if !places.is_empty() {
+            match self.engine.restore_placements(&places) {
+                Ok(settings) => self.settings = settings,
+                Err(error) => self.fail("Couldn't undo", error),
+            }
+        }
         for revert in reverts.into_iter().rev() {
             match revert {
-                Revert::Place(id, place) => {
-                    match self.engine.restore_placement(id.as_str(), place) {
-                        Ok(settings) => self.settings = settings,
-                        Err(error) => self.fail("Couldn't undo", error),
-                    }
-                }
+                Revert::Place(..) => {}
                 Revert::Draft(id, draft) => self.recover_draft(&id, *draft, window, cx),
                 Revert::Archive(id, was_open, status, updated_at) => {
                     match self.engine.undo_archive(&id, status, updated_at) {
@@ -151,8 +174,8 @@ impl Workspace {
         if !self.undo.pending() {
             return None;
         }
-        let keys = crate::keybindings::effective(&self.settings.keybindings, cx);
-        let label = match keys.get("thread.undo").copied().flatten() {
+        let keys = crate::keybindings::effective(crate::keybindings_file::rules(cx));
+        let label = match keys.get("thread.undo").and_then(|key| key.as_deref()) {
             // The sign, since the word leaves no room for what was done.
             Some(chord) => {
                 let chord = crate::keybindings::display_chord(chord).replace("Cmd+", "⌘");
@@ -249,6 +272,41 @@ mod tests {
         cx.executor().advance_clock(UNDO_FOR * 2);
         cx.run_until_parked();
         cx.update(|app| assert!(!owner.read(app).undo.pending()));
+    }
+
+    #[gpui_kit::test]
+    fn undo_after_a_users_own_shortcut_takes_back_the_action_too(cx: &mut TestAppContext) {
+        use gpui_kit::test::TestWindowExt as _;
+        let (owner, window, _ids, _dirs) = window_with_chats(cx, &["One", "Two"]);
+        cx.update(|app| {
+            let overrides = [("thread.pin".to_owned(), Some("mod-g".to_owned()))].into();
+            crate::keybindings::install(&crate::keybindings::rules_from(&overrides).0, app);
+            owner.update(app, |view, _| assert!(!view.undo.pending()));
+        });
+        cx.update_window(window, |_, window, app| {
+            owner.update(app, |view, cx| {
+                view.composer
+                    .update(cx, |state, cx| state.focus(window, cx));
+            });
+            window.render_frame(app);
+            // Typed, so the text field has something of its own to undo.
+            window.input("hey", app);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        let main = if cfg!(target_os = "macos") {
+            "cmd"
+        } else {
+            "ctrl"
+        };
+        press(cx, (&owner, window), &format!("{main}-g"));
+        cx.update(|app| assert_eq!(owner.read(app).settings.pinned_threads.len(), 1));
+        press(cx, (&owner, window), &format!("{main}-z"));
+        cx.update(|app| {
+            let view = owner.read(app);
+            assert!(view.settings.pinned_threads.is_empty());
+            assert_eq!(view.composer.read(app).value().as_ref(), "hey");
+        });
     }
 
     #[gpui_kit::test]

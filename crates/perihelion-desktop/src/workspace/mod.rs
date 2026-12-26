@@ -185,7 +185,8 @@ pub fn init_with_settings(settings: &AppSettings, cx: &mut App) {
         },
         Some("PerihelionComposer"),
     )]);
-    crate::keybindings::install_for(&settings.keybindings, settings.send_shortcut, cx);
+    let stored = crate::keybindings::rules_from(&settings.keybindings).0;
+    crate::keybindings::install_for(&stored, settings.send_shortcut, cx);
 }
 
 /// A project and its threads, as the sidebar lists them.
@@ -510,6 +511,8 @@ pub struct Workspace {
     devices: devices::DeviceTabs,
     /// The browser tabs agents drive.
     agent_browsers: agent_browser::AgentBrowsers,
+    secret_cards: secret_cards::SecretCards,
+    key_chips: secret_keys::KeyChips,
     visuals: visuals::Visuals,
     /// The browser pane beside the chat, created when first opened.
     browser: Option<(Entity<BrowserView>, Subscription)>,
@@ -569,6 +572,7 @@ pub struct Workspace {
     recent: recent_threads::RecentThreads,
     swipe: history_swipe::SwipeState,
     selected_model: Option<String>,
+    model_fallback: model_fallback::ModelFallback,
     selected_options: HashMap<String, String>,
     /// Composer picks per thread, restored when the thread is reopened.
     thread_models: HashMap<ThreadId, ChatModelChoice>,
@@ -683,6 +687,7 @@ pub struct Workspace {
     dragged_row: Option<WeakEntity<drag::DraggedThread>>,
     /// A drag from a row's "Settle", "Bring back" or "Wake", while it lasts.
     sweep: Option<WeakEntity<settle_sweep::Sweep>>,
+    selection: selection::Selection,
     attachment_previews: composer_attachments::DraftAttachmentPreviews,
     attached_references: Vec<references::ChatReference>,
     reply_draft: Option<reply::ReplyDraft>,
@@ -780,6 +785,8 @@ pub struct Workspace {
     quit_keys: quit::QuitKeys,
     /// Side chats (`/btw`) per thread; each has its own read-only agent.
     side_chats: HashMap<ThreadId, side_chat::SideChat>,
+    /// What running turns ask, the oldest first.
+    cards: Vec<asking::Card>,
     /// A passage quoted into a chat's side chat and not asked yet.
     side_quotes: HashMap<ThreadId, String>,
     /// The message each side chat was opened from.
@@ -799,10 +806,12 @@ mod account_quota;
 mod add_project;
 mod agent_browser;
 mod agent_commands;
+mod agent_devices;
 mod agent_images;
 mod agent_requests;
 mod announcer;
 mod archive;
+mod asking;
 mod at_mentions;
 mod auto_pull;
 mod background;
@@ -868,11 +877,14 @@ pub(crate) use list_pages::sidebar_order;
 mod markers;
 mod mcp_apps;
 mod mcp_sign_in;
+mod media_viewer;
+pub(crate) use media_viewer::open_diagram;
 mod mentions;
 pub(crate) use mentions::rank_paths_by_words;
 mod app_menu;
 mod merged;
 mod missing_folder;
+mod model_fallback;
 mod move_project;
 mod multi_model;
 mod multitask;
@@ -885,6 +897,7 @@ mod palette_extras;
 mod panels;
 mod plan;
 mod proactive;
+mod question_card;
 pub(crate) use app_menu::{
     About, BringAllToFront, CheckForUpdates, Hide, HideOthers, ShowAll, ToggleFullScreen,
 };
@@ -908,6 +921,7 @@ mod restart_session;
 pub(crate) use recent_threads::{RecentThreadNext, RecentThreadPrevious};
 mod cleanup_preview;
 mod key_actions;
+mod keybindings_watch;
 pub(crate) use key_actions::*;
 mod read_state;
 mod references;
@@ -924,6 +938,10 @@ mod scheduled_tasks;
 mod scratch;
 mod scripts;
 mod scroll;
+mod secret_cards;
+mod secret_keys;
+mod selection;
+mod selection_menu;
 mod send_keys;
 use send_keys::SendKey;
 #[cfg(test)]
@@ -1051,6 +1069,8 @@ impl Workspace {
         });
         let side_chat_input =
             cx.new(|cx| InputState::new(window, cx).placeholder("Ask about this thread (/btw)"));
+        // Before the settings are read: it moves stored shortcuts out of them.
+        crate::keybindings_file::load(&engine, cx);
         let (mut settings, settings_error) = match engine.settings() {
             Ok(settings) => (settings, None),
             Err(error) => (
@@ -1277,6 +1297,8 @@ impl Workspace {
             pull_requests: Vec::new(),
             devices: Default::default(),
             agent_browsers: Default::default(),
+            secret_cards: Default::default(),
+            key_chips: Default::default(),
             visuals: Default::default(),
             browser: None,
             right: right_panel::RightPanel::new(cx),
@@ -1312,6 +1334,7 @@ impl Workspace {
             recent: Default::default(),
             swipe: Default::default(),
             selected_model: settings.default_model_id.clone(),
+            model_fallback: Default::default(),
             selected_options: HashMap::new(),
             thread_models: HashMap::new(),
             view_positions: HashMap::new(),
@@ -1378,6 +1401,7 @@ impl Workspace {
             voice: Default::default(),
             dragged_row: None,
             sweep: None,
+            selection: Default::default(),
             attachment_previews: Default::default(),
             attached_references: Vec::new(),
             reply_draft: None,
@@ -1438,6 +1462,7 @@ impl Workspace {
             open_comparison: None,
             quit_keys: Default::default(),
             side_chats: HashMap::new(),
+            cards: Vec::new(),
             side_quotes: HashMap::new(),
             side_sources: HashMap::new(),
             side_chat_input,
@@ -1479,6 +1504,7 @@ impl Workspace {
         this.start_keep_awake(cx);
         crate::snapshot::sync(&this.settings.snap_shot, cx);
         this.start_provider_health(cx);
+        this.watch_keybindings(cx);
         this.start_auto_pull(cx);
         this.start_cleanup(cx);
         this.ensure_model_list(cx);
@@ -1537,6 +1563,11 @@ impl Workspace {
                 // Pinned projects come first in every picker.
                 self.projects.sort_by_key(|entry| !entry.meta.pinned);
                 self.reload_row_details();
+                let projects = &self.projects;
+                self.selection.retain(|id| {
+                    let mut threads = projects.iter().flat_map(|entry| &entry.threads);
+                    threads.any(|thread| thread.id == *id)
+                });
                 self.reload_thread_repos();
                 self.refresh_sidebar_search();
                 if self.page() == Panel::Board {
@@ -1581,6 +1612,7 @@ impl Workspace {
 
     fn open_thread(&mut self, thread_id: &ThreadId, window: &mut Window, cx: &mut Context<Self>) {
         self.open_thread_inner(thread_id, true, window, cx);
+        self.settle_model_fallback(cx);
     }
 
     /// Inspecting an activity should not start queued work. Ordinary chat navigation retains its previous behavior.
@@ -1628,6 +1660,7 @@ impl Workspace {
         if let Some(previous) = &self.open
             // A sent chat keeps the pick it was sent with, not the next draft's.
             && self.moving_draft.as_ref() != Some(&previous.thread.id)
+            && !self.on_model_fallback()
         {
             self.thread_models.insert(
                 previous.thread.id.clone(),

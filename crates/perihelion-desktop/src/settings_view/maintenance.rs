@@ -3,6 +3,7 @@
 
 use super::{Group, Look, Sections, SettingsView, setting_row};
 use crate::motion::Button;
+use gpui_kit::component::Disableable as _;
 use gpui_kit::component::Sizable as _;
 use gpui_kit::{AnyElement, Context, IntoElement as _, SharedString};
 use perihelion_engine::{AppSettings, Background, PowerProfile};
@@ -196,6 +197,17 @@ impl SettingsView {
             "Reset background activity",
             Some("Back to the balanced profile.".into()),
             Button::new("reset-background")
+                .disabled(
+                    self.locked_by(&[
+                        "power_profile",
+                        "auto_fetch_secs",
+                        "provider_health_secs",
+                        "pause_when_locked",
+                        "pause_when_low_power",
+                        "pause_when_on_battery",
+                    ])
+                    .is_some(),
+                )
                 .outline()
                 .small()
                 .label("Reset all")

@@ -108,7 +108,8 @@ impl Workspace {
             .find(|live| live.thread_id == *thread_id && live.recorder.is_some());
         (
             live.is_some(),
-            live.is_some_and(|live| live.permission().is_some()),
+            live.is_some_and(|live| live.permission().is_some())
+                || self.question_card_of(thread_id).is_some(),
         )
     }
 
@@ -233,6 +234,7 @@ impl Workspace {
                 .border_color(cx.theme().border)
                 .child(header)
                 .child(body)
+                .children(self.pane_question(&split.thread.id))
                 .into_any_element(),
         )
     }

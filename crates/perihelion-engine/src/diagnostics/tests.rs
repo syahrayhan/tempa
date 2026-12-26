@@ -213,6 +213,7 @@ fn busy_writer_drops_samples_without_waiting_and_clear_rejects_in_flight_timings
     let diag = Diagnostics {
         state: state.clone(),
         tx,
+        unsent: Default::default(),
     };
     let watch = diag.stopwatch().unwrap();
     let (done, completed) = mpsc::channel();

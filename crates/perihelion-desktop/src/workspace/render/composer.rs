@@ -14,6 +14,9 @@ fn emphasis(button: Button, default: bool) -> Button {
 
 impl Workspace {
     pub(super) fn render_composer(&self, open: &OpenThread, cx: &mut Context<Self>) -> AnyElement {
+        if let Some(card) = self.question_card_of(&open.thread.id) {
+            return self.render_question_composer(open, card, cx);
+        }
         let palette = theme::palette(cx);
         let mut controls = Controls::new(
             self.preparing_open(),
@@ -131,6 +134,10 @@ impl Workspace {
             .when_some(self.render_chat_references(cx), |this, panel| {
                 this.child(div().px_3().pt_3().child(panel))
             })
+            .children(
+                self.render_key_chips(cx)
+                    .map(|chips| div().px_3().pt_3().child(chips)),
+            )
             .child(
                 div()
                     .px_1()
@@ -146,7 +153,7 @@ impl Workspace {
                             .readonly(self.dictation_sends())
                             .on_paste({
                                 let workspace = cx.entity().downgrade();
-                                move |item, _, cx| {
+                                move |item, window, cx| {
                                     let mut images = Vec::new();
                                     let mut paths = Vec::new();
                                     for entry in item.entries() {
@@ -164,7 +171,8 @@ impl Workspace {
                                         return item.text().is_some_and(|text| {
                                             workspace
                                                 .update(cx, |this, cx| {
-                                                    this.paste_chat_reference(&text, cx)
+                                                    this.paste_secret_keys(&text, window, cx)
+                                                        || this.paste_chat_reference(&text, cx)
                                                         || this.paste_large_text(&text, cx)
                                                 })
                                                 .unwrap_or(false)

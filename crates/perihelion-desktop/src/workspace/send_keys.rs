@@ -201,9 +201,10 @@ impl Workspace {
 
 #[cfg(test)]
 mod tests {
-    use super::super::shortcuts::tests::window_with_chats;
+    use super::super::shortcuts::tests::{memory_window, window_with_chats};
     use super::*;
-    use gpui_kit::{TestAppContext, test::TestWindowExt as _};
+    use crate::keybindings::Overrides;
+    use gpui_kit::{AnyWindowHandle, TestAppContext, test::TestWindowExt as _};
 
     #[gpui_kit::test]
     fn a_follow_up_queues_or_steers_as_chosen(cx: &mut TestAppContext) {
@@ -247,7 +248,7 @@ mod tests {
 
     #[gpui_kit::test]
     fn the_send_keys_can_be_rebound_and_share_a_chord(cx: &mut TestAppContext) {
-        use crate::keybindings::{self, Overrides, SHORTCUTS};
+        use crate::keybindings::{self, SHORTCUTS};
         let (owner, window, ids, _dirs) = window_with_chats(cx, &["One"]);
         let main = if cfg!(target_os = "macos") {
             "cmd"
@@ -283,7 +284,7 @@ mod tests {
         assert_eq!(write(cx, "one", format!("{main}-enter")), ["one"]);
         assert_eq!(write(cx, "two", format!("{main}-enter")), ["two", "one"]);
         // Its own key instead; two send keys may share it, other actions may not.
-        let chosen = Overrides::from([
+        let chosen = keybindings::rules_from(&Overrides::from([
             (
                 "composer.sendAlternate".into(),
                 Some("mod-shift-j".to_owned()),
@@ -292,7 +293,8 @@ mod tests {
                 "composer.sendAndNextThread".into(),
                 Some("mod-shift-j".into()),
             ),
-        ]);
+        ]))
+        .0;
         cx.update(|app| {
             let item = |id: &str| *SHORTCUTS.iter().find(|item| item.id == id).unwrap();
             let alternate = item("composer.sendAlternate");
@@ -300,8 +302,11 @@ mod tests {
             let taken = keybindings::validate(alternate, "mod-n", &chosen, app).unwrap_err();
             assert!(taken.contains("Chat: New"), "{taken}");
             keybindings::install(&chosen, app);
-            let keys = keybindings::effective(&chosen, app);
-            assert_eq!(keys["composer.sendAlternate"], Some("mod-shift-j"));
+            let keys = keybindings::effective(&chosen);
+            assert_eq!(
+                keys["composer.sendAlternate"].as_deref(),
+                Some("mod-shift-j")
+            );
             let shifted = keybindings::as_sent(alternate, "mod-enter", SendShortcut::CmdEnter);
             assert_eq!(shifted, "mod-shift-enter");
         });
@@ -313,6 +318,129 @@ mod tests {
         assert_eq!(
             write(cx, "four", format!("{main}-enter")),
             ["three", "two", "one", "four"]
+        );
+    }
+
+    /// A window on a chat with a running turn that queues follow-ups.
+    fn busy_chat(
+        cx: &mut TestAppContext,
+    ) -> (
+        gpui_kit::Entity<Workspace>,
+        AnyWindowHandle,
+        [tempfile::TempDir; 2],
+    ) {
+        let (owner, window, ids, dirs) = memory_window(cx, &["One"]);
+        cx.update_window(window, |_, w, app| {
+            owner.update(app, |view, cx| {
+                view.open_thread(&ids[0], w, cx);
+                view.open.as_mut().unwrap().running = Some("turn".into());
+                view.settings.queue_follow_ups = true;
+            });
+        })
+        .unwrap();
+        (owner, window, dirs)
+    }
+
+    /// Presses the main modifier and `chord` over `text` in the composer, and reads
+    /// the queue after it.
+    fn press(
+        cx: &mut TestAppContext,
+        owner: &gpui_kit::Entity<Workspace>,
+        window: AnyWindowHandle,
+        text: &str,
+        chord: &str,
+    ) -> Vec<String> {
+        let main = if cfg!(target_os = "macos") {
+            "cmd"
+        } else {
+            "ctrl"
+        };
+        cx.update_window(window, |_, w, app| {
+            owner.update(app, |view, cx| {
+                view.composer.update(cx, |input, cx| {
+                    input.set_value(text.to_owned(), w, cx);
+                    input.focus(w, cx);
+                });
+            });
+            w.render_frame(app);
+            w.press(&format!("{main}-{chord}"), app);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        owner.read_with(cx, |view, _| {
+            (view.queue.drafts().map(|(_, d)| d.text.clone())).collect()
+        })
+    }
+
+    #[gpui_kit::test]
+    fn a_stored_send_key_moves_into_the_file_and_still_sends(cx: &mut TestAppContext) {
+        use crate::keybindings_file;
+        let (owner, window, _dirs) = busy_chat(cx);
+        let engine = owner.read_with(cx, |view, _| view.engine.clone());
+        engine
+            .update_settings(|settings| {
+                settings
+                    .keybindings
+                    .insert("composer.sendAlternate".into(), Some("mod-shift-j".into()));
+            })
+            .unwrap();
+        // The file is read again only when it changed.
+        std::fs::write(keybindings_file::path(&engine), "[]").unwrap();
+        cx.update(|app| {
+            let text = perihelion_engine::keybindings_text(&keybindings_file::path(&engine));
+            keybindings_file::apply(&engine, text, app);
+        });
+        assert!(engine.settings().unwrap().keybindings.is_empty());
+        let file = std::fs::read_to_string(keybindings_file::path(&engine)).unwrap();
+        let file: serde_json::Value = serde_json::from_str(&file).unwrap();
+        assert_eq!(
+            file,
+            serde_json::json!([{
+                "key": "mod+shift+j",
+                "command": "composer.sendAlternate",
+                "when": "composerFocus && turnRunning",
+            }])
+        );
+        // "Steer" goes ahead of what waits; a plain send would queue behind it.
+        assert_eq!(press(cx, &owner, window, "one", "shift-j"), ["one"]);
+        assert_eq!(press(cx, &owner, window, "two", "shift-j"), ["two", "one"]);
+    }
+
+    #[gpui_kit::test]
+    fn a_send_key_shares_send_first_queued_s_key_as_before(cx: &mut TestAppContext) {
+        use crate::keybindings;
+        let (owner, window, _dirs) = busy_chat(cx);
+        // Sending needs the modifier: the other send chord is "send first queued"'s.
+        cx.update(|app| {
+            owner.update(app, |view, _| {
+                view.settings.send_shortcut = SendShortcut::CmdEnter;
+            });
+            keybindings::install_for(&[], SendShortcut::CmdEnter, app);
+        });
+        assert_eq!(press(cx, &owner, window, "one", "shift-enter"), ["one"]);
+        assert_eq!(
+            press(cx, &owner, window, "two", "shift-enter"),
+            ["two", "one"]
+        );
+        // With nothing written the send key passes it on, and the first one goes now:
+        // it moves ahead and the turn is stopped for it.
+        owner.update(cx, |view, _| {
+            let chat = view.open.as_ref().unwrap().thread.id.clone();
+            let second = view.queue.for_thread(&chat).nth(1).unwrap().id;
+            view.queue.move_to_front(second);
+        });
+        assert_eq!(press(cx, &owner, window, "", "shift-enter"), ["one", "two"]);
+        // A send key chosen on that key takes it from "send first queued", as before.
+        let chosen = Overrides::from([(
+            "composer.sendAlternate".into(),
+            Some("mod-shift-enter".to_owned()),
+        )]);
+        let chosen = keybindings::rules_from(&chosen).0;
+        let keys = keybindings::effective(&chosen);
+        assert_eq!(keys["thread.steerQueuedMessage"], None);
+        assert_eq!(
+            keys["composer.sendAlternate"].as_deref(),
+            Some("mod-shift-enter")
         );
     }
 

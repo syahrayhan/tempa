@@ -168,6 +168,9 @@ impl Workspace {
                 cx.stop_propagation();
             }
         }))
+        // GPUI still gives a key that an interceptor stopped to the first listener on
+        // the path: this one, so the next does not see a key that ran a user's rule.
+        .capture_key_down(|_, _, _| {})
         .capture_key_down(cx.listener(|this, _, _, _| this.undo.claims_undo = false))
         .on_modifiers_changed(
             cx.listener(|this, event: &ModifiersChangedEvent, window, cx| {
@@ -274,6 +277,7 @@ impl Workspace {
             return;
         }
         if let Some(id) = self.visible_threads().get(ix).cloned() {
+            self.selection.clear();
             self.open_thread(&id, window, cx);
             self.focus_content(window, cx);
         }
@@ -289,6 +293,7 @@ impl Workspace {
             .as_ref()
             .and_then(|open| order.iter().position(|id| *id == open.thread.id));
         if let Some(ix) = cycled(current, order.len(), forward) {
+            self.selection.clear();
             self.open_thread(&order[ix], window, cx);
             self.focus_content(window, cx);
         }
@@ -297,6 +302,16 @@ impl Workspace {
     /// Escape stops the running turn only while nothing else wants the key: no
     /// menu, dialog, find bar or text field other than an empty composer.
     fn stop_from_key(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // A selection in the sidebar goes first, as in T3 Code.
+        if !self.selection.is_empty()
+            && self.panel == Panel::Chat
+            && self.palette.is_none()
+            && !self.composer_menu_open(window)
+        {
+            self.selection.clear();
+            cx.notify();
+            return;
+        }
         let composer = self.composer.focus_handle(cx).is_focused(window)
             && self.composer.read(cx).value().is_empty();
         let idle_focus = composer || self.idle_focus(window);
@@ -501,9 +516,35 @@ pub(super) mod tests {
         Vec<ThreadId>,
         [tempfile::TempDir; 2],
     ) {
+        window_on(cx, titles, Engine::open)
+    }
+
+    /// [`window_with_chats`] with nothing of the machine's: no Keychain.
+    pub(in super::super) fn memory_window(
+        cx: &mut TestAppContext,
+        titles: &[&str],
+    ) -> (
+        Entity<Workspace>,
+        AnyWindowHandle,
+        Vec<ThreadId>,
+        [tempfile::TempDir; 2],
+    ) {
+        window_on(cx, titles, Engine::in_memory)
+    }
+
+    fn window_on(
+        cx: &mut TestAppContext,
+        titles: &[&str],
+        engine: fn(&std::path::Path) -> perihelion_engine::Result<Engine>,
+    ) -> (
+        Entity<Workspace>,
+        AnyWindowHandle,
+        Vec<ThreadId>,
+        [tempfile::TempDir; 2],
+    ) {
         let data = tempfile::tempdir().unwrap();
         let folder = tempfile::tempdir().unwrap();
-        let engine = Engine::open(data.path()).unwrap();
+        let engine = engine(data.path()).unwrap();
         let project = engine.add_project(folder.path()).unwrap();
         let mut ids: Vec<ThreadId> = titles
             .iter()

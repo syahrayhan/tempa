@@ -52,8 +52,8 @@ pub enum DeviceEvent {
     /// Move the device into the box over the chat, and back.
     Float,
     Dock,
-    /// A device with this id is now open here.
-    Opened(String),
+    /// This device is now open here.
+    Opened(Device),
     SettingsChanged(Box<AppSettings>),
 }
 
@@ -181,6 +181,24 @@ impl DeviceView {
         self.device.as_ref().map(|device| device.id.as_str())
     }
 
+    pub fn device(&self) -> Option<&Device> {
+        self.device.as_ref()
+    }
+
+    /// Shows a device that is open already, as one an agent opened.
+    pub fn show(&mut self, device: Device, cx: &mut Context<Self>) {
+        if self.device.as_ref() == Some(&device) {
+            return;
+        }
+        self.forget_device();
+        self.drop_page();
+        self.shot = None;
+        self.landscape = false;
+        self.device = Some(device);
+        self.read_fold(cx);
+        cx.notify();
+    }
+
     /// The tab's title: the device's name once one is open.
     pub fn title(&self) -> Option<SharedString> {
         Some(self.device.as_ref()?.name.clone().into())
@@ -266,7 +284,8 @@ impl DeviceView {
         let saved = self.engine.settings().and_then(|mut settings| {
             change(&mut settings);
             self.engine.save_settings(&settings)?;
-            Ok(settings)
+            // Read again: a managed policy may hold a value.
+            self.engine.settings()
         });
         let ok = saved.is_ok();
         match saved {
@@ -401,7 +420,7 @@ impl DeviceView {
                 devices.open(&device)
             },
             |this, device, cx| {
-                cx.emit(DeviceEvent::Opened(device.id.clone()));
+                cx.emit(DeviceEvent::Opened(device.clone()));
                 this.forget_device();
                 this.drop_page();
                 this.shot = None;
@@ -935,6 +954,11 @@ impl DeviceView {
                                 Switch::new("device-agents")
                                     .accessibility_label("Allow agent control")
                                     .checked(self.settings.agent_device_access)
+                                    .disabled(
+                                        self.engine
+                                            .managed_policy()
+                                            .is_some_and(|p| p.locks("agent_device_access")),
+                                    )
                                     .on_click(cx.listener(|this, on: &bool, _, cx| {
                                         let on = *on;
                                         this.save(|s| s.agent_device_access = on, cx);
@@ -943,10 +967,13 @@ impl DeviceView {
                             .child(div().text_sm().child("Allow agent control")),
                     )
                     .child(note(
-                        "Leave this off to keep manual device controls without giving agents \
-                         access. Agents cannot drive devices in this version yet; your choice is \
-                         kept."
-                            .into(),
+                        format!(
+                            "Leave this off to keep manual device controls without giving agents \
+                             access. With it on, the first use downloads agent-device {} from npm, \
+                             and it applies when an agent session next starts.",
+                            perihelion_engine::AGENT_DEVICE_VERSION
+                        )
+                        .into(),
                     ))
                     .child(
                         Button::new("device-setup-done")

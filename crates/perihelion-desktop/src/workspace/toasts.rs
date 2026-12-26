@@ -438,7 +438,7 @@ impl Workspace {
         let kind = match kind {
             NoticeKind::Completed => Kind::Success,
             NoticeKind::Failed => Kind::Error,
-            NoticeKind::Approval | NoticeKind::Other => Kind::Warning,
+            NoticeKind::Approval | NoticeKind::Input | NoticeKind::Other => Kind::Warning,
         };
         self.toasts.alert(kind, title, detail, thread.clone(), cx);
         cx.notify();

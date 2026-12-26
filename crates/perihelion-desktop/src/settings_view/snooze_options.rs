@@ -249,6 +249,7 @@ impl SettingsView {
                     .small()
                     .label("Reset")
                     .accessibility_label("Reset snooze options to default")
+                    .disabled(self.locked_by(&["snooze_presets"]).is_some())
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.set(cx, |s| s.snooze_presets = default_snooze_presets());
                     })),
@@ -286,6 +287,8 @@ impl SettingsView {
             format!("Menu now: {}", names.join(" · "))
         };
         let full = presets.len() >= MAX_SNOOZE_PRESETS;
+        let locked = self.locked_by(&["snooze_presets"]);
+        let fixed = locked.is_some();
         let list = v_flex()
             .px_4()
             .py_3()
@@ -302,7 +305,7 @@ impl SettingsView {
                             .small()
                             .icon(IconName::Plus)
                             .label("Add option")
-                            .disabled(full)
+                            .disabled(full || fixed)
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.set(cx, |s| {
                                     let next = next_snooze_preset(&s.snooze_presets);
@@ -365,9 +368,12 @@ impl SettingsView {
             cx,
         );
         let input = |label: &'static str| {
-            div()
-                .w(px(80.))
-                .child(Input::new(field).aria_label(label).small())
+            div().w(px(80.)).child(
+                Input::new(field)
+                    .aria_label(label)
+                    .small()
+                    .disabled(self.locked_by(&["snooze_presets"]).is_some()),
+            )
         };
         let value = match preset {
             SnoozePresetSetting::After { minutes } => {
@@ -420,6 +426,7 @@ impl SettingsView {
                     .xsmall()
                     .icon(IconName::Close)
                     .accessibility_label(format!("Remove snooze option {number}"))
+                    .disabled(self.locked_by(&["snooze_presets"]).is_some())
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.set(cx, |s| {
                             if ix < s.snooze_presets.len() {

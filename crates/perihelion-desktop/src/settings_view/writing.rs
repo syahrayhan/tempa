@@ -10,7 +10,7 @@ use perihelion_engine::{BranchNaming, GeneratorKind, TextGenerator, TextModel, W
 /// What the text generation settings hold between frames.
 pub(super) struct WritingPanel {
     /// The agents a model can be picked from.
-    agents: Vec<AgentChoice>,
+    pub(super) agents: Vec<AgentChoice>,
     title_instructions: Entity<InputState>,
     prefix: Entity<InputState>,
     branch_instructions: Entity<TextareaState>,
@@ -277,10 +277,14 @@ impl SettingsView {
                 look,
                 "Thread title instructions",
                 Some("Added to the prompt that writes thread titles.".into()),
-                div().w(px(280.)).child(
-                    Input::new(&self.writing.title_instructions)
-                        .px_3()
-                        .h(theme::layout::input_h()),
+                managed_note(
+                    self.locked_by(&["custom_title_instructions"]),
+                    div().w(px(280.)).child(
+                        Input::new(&self.writing.title_instructions)
+                            .px_3()
+                            .h(theme::layout::input_h())
+                            .disabled(self.locked_by(&["custom_title_instructions"]).is_some()),
+                    ),
                 ),
             ),
         ]
@@ -316,15 +320,29 @@ impl SettingsView {
                 look,
                 "Branch prefix",
                 Some("For example, perihelion or perihelion/ produces perihelion/add-search. Leave empty for no prefix.".into()),
-                div()
-                    .w(px(220.))
-                    .child(Input::new(&self.writing.prefix).px_3().h(theme::layout::input_h())),
+                managed_note(
+                    self.locked_by(&["text_generation.branch_prefix"]),
+                    div().w(px(220.)).child(
+                        Input::new(&self.writing.prefix)
+                            .px_3()
+                            .h(theme::layout::input_h())
+                            .disabled(
+                                self.locked_by(&["text_generation.branch_prefix"]).is_some(),
+                            ),
+                    ),
+                ),
             )),
             BranchNaming::Custom => rows.push(stacked_row(
                 look,
                 "Branch naming instructions",
                 "Appended to the naming prompt. The model returns the complete branch name; no prefix or suffix is added.",
-                Textarea::new(&self.writing.branch_instructions),
+                managed_block(
+                    self.locked_by(&["text_generation.branch_instructions"]),
+                    Textarea::new(&self.writing.branch_instructions).disabled(
+                        self.locked_by(&["text_generation.branch_instructions"])
+                            .is_some(),
+                    ),
+                ),
             )),
             BranchNaming::Semantic => {}
         }
@@ -401,7 +419,13 @@ impl SettingsView {
                 look,
                 "Custom commit and pull request instructions",
                 "Given to the model with the changes.",
-                Textarea::new(&self.writing.custom_instructions),
+                managed_block(
+                    self.locked_by(&["text_generation.custom_instructions"]),
+                    Textarea::new(&self.writing.custom_instructions).disabled(
+                        self.locked_by(&["text_generation.custom_instructions"])
+                            .is_some(),
+                    ),
+                ),
             ));
         }
         rows.push(setting_row(
@@ -480,7 +504,11 @@ impl SettingsView {
             look,
             "Review guide instructions",
             "Your preferences for review guides: what to show first, dwell on, or skip. The guide's format and coverage stay the same. A project can set its own in its defaults.",
-            Textarea::new(&self.writing.guide_instructions),
+            managed_block(
+                self.locked_by(&["review_guide_instructions"]),
+                Textarea::new(&self.writing.guide_instructions)
+                    .disabled(self.locked_by(&["review_guide_instructions"]).is_some()),
+            ),
         ));
         rows
     }

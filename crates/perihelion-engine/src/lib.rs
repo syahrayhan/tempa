@@ -61,6 +61,7 @@ pub mod diagnostics;
 mod discover;
 mod engine;
 mod error;
+mod fallback_model;
 mod file_copy;
 mod file_link;
 pub mod file_log;
@@ -75,6 +76,7 @@ mod import;
 mod interrupted;
 mod keep_awake;
 mod kept_files;
+mod keybindings;
 mod layout;
 pub use kept_files::remove_recording;
 mod find;
@@ -84,6 +86,7 @@ mod limits;
 mod linked;
 pub mod markdown_depth;
 pub use find::visible_markdown;
+mod managed_policy;
 pub mod math;
 mod mcp_config;
 mod mcp_gateway;
@@ -115,6 +118,7 @@ mod projects;
 mod provider_auto_update;
 mod provider_instance;
 mod provider_usage;
+mod questions;
 mod recent_threads;
 mod recorder;
 mod references;
@@ -130,6 +134,9 @@ mod runs;
 mod schedule;
 mod scheduled_tasks;
 mod scratch;
+mod secret_keys;
+mod secret_provider;
+mod secret_requests;
 mod secrets;
 mod settings;
 mod settle;
@@ -184,6 +191,7 @@ pub use deep_link::{
     parse_deep_link, reads_as_it_is, repo_link_name,
 };
 pub use github_accounts::{GithubHost, GithubProjectAccount, GithubStatus, LoginScope};
+pub use managed_policy::{ManagedPolicy, POLICY_PATH};
 pub use mcp_config::{McpLaunch, replaced_by};
 pub use mcp_gateway::apps::{
     MCP_APP_HEIGHT, McpApp, McpAppCall, McpAppDone, McpAppRequest, McpAppStep, mcp_app_document,
@@ -216,7 +224,11 @@ pub use provider_instance::{
     EnvMerge, account_denied, literal_args, merge_env_rows, scope_provider,
 };
 pub use references::{ChatExcerpt, ChatReferencePreview, REFERENCE_DIVIDER};
+pub use secret_keys::{PastedKey, key_name_problem, pasted_key_reference, pasted_keys};
+pub use secret_provider::{SecretProvider, is_secret_reference};
+pub use secret_requests::{REQUEST_SECRET_TOOL, SecretAsk, SecretField, Unsaved as SecretUnsaved};
 pub use secrets::EnvVar;
+pub use secrets::SavedSecret;
 pub use settle::PullNow;
 pub use skills::{Skill, skill_instructions};
 pub use text_generation::guide::{
@@ -274,18 +286,19 @@ pub use composer_text::{
 };
 pub use conflicts::{BaseUpdate, conflict_prompt};
 pub use devices::{
-    AndroidSdk, ColorFilter as DeviceColorFilter, DEVICE_HUB_PACKAGE, DEVICE_HUB_VERSION,
-    Decision as PermissionDecision, Device, DeviceAction, DeviceDetail, DeviceEventLine,
-    DeviceSettings, DeviceSource, DeviceSourceKind, Devices, Env as DeviceEnv, Fold as DeviceFold,
-    HostReport, HubAccess, LOCAL_SOURCE as LOCAL_DEVICE_SOURCE, Listing,
-    MachineGateway as DeviceMachineGateway, Orientation as DeviceOrientation,
-    Permission as DevicePermission, Platform, PlatformAvailability, ScreenFrame,
-    SourceListing as DeviceSourceListing, SourceState as DeviceSourceState,
-    SourceStatus as DeviceSourceStatus, TextSize as DeviceTextSize, Toggle as DeviceToggle,
-    ToolVersions, clear_screenshot_files,
+    AGENT_DEVICE_VERSION, AndroidSdk, ColorFilter as DeviceColorFilter, DEVICE_HUB_PACKAGE,
+    DEVICE_HUB_VERSION, Decision as PermissionDecision, Device, DeviceAction, DeviceContext,
+    DeviceDetail, DeviceEventLine, DeviceOutcome, DeviceSettings, DeviceSource, DeviceSourceKind,
+    Devices, Env as DeviceEnv, Fold as DeviceFold, HostReport, HubAccess,
+    LOCAL_SOURCE as LOCAL_DEVICE_SOURCE, Listing, MachineGateway as DeviceMachineGateway,
+    Orientation as DeviceOrientation, Permission as DevicePermission, Platform,
+    PlatformAvailability, ScreenFrame, SourceListing as DeviceSourceListing,
+    SourceState as DeviceSourceState, SourceStatus as DeviceSourceStatus,
+    TextSize as DeviceTextSize, Toggle as DeviceToggle, ToolVersions, clear_screenshot_files,
 };
 pub use engine::{AgentChoice, Engine, StorageStats, disabled_message};
 pub use error::{Error, Result};
+pub use fallback_model::used_up_window;
 pub use file_copy::copy_file_over;
 pub use file_link::{FileLink, is_web_link, parse_file_link};
 pub use fork::MergeBack;
@@ -304,6 +317,10 @@ pub use html_render::{
 pub use import::{ImportableSession, LIST_TIMEOUT};
 pub use interrupted::{InterruptedTurn, continue_prompt};
 pub use keep_awake::KeepAwake;
+pub use keybindings::{
+    KEYBINDINGS_FILE, KeyRule, KeybindingsFile, MAX_KEY_RULES, When, change_keybindings,
+    chord_from_key, key_from_chord, keybindings_text, parse_keybindings, read_rule, rule_entry,
+};
 pub use layout::WorktreeLayout;
 pub use licenses::{Notice, Notices, open_source_notices};
 pub use limit_sources::{
@@ -337,10 +354,13 @@ pub use project_defaults::{ProjectChatDefault, ProjectDefaults, ProjectShell};
 pub use project_meta::{ProjectIcon, ProjectMeta};
 pub use projects::{NewProject, default_clone_destination, expand_home, project_folder_name};
 pub use provider_usage::{ProviderUsage, UsageAmount, UsageWindow, limits_cli};
+pub use questions::{
+    AnswerFiles, QuestionEntry, QuestionRecord, QuestionState, answers_with_files,
+};
 pub use recent_threads::{
     Switcher, SwitcherEvent, SwitcherResult, recent_thread_list, record_visit, switcher_key,
 };
-pub use recorder::{ItemChange, PendingPermission, TurnRecorder};
+pub use recorder::{ItemChange, PendingPermission, PendingQuestion, QuestionOutcome, TurnRecorder};
 pub use registry::{
     ACP_REGISTRY_URL, AGENT_SIGN_IN_TIMEOUT, AcpRegistry, BinaryTarget, Distribution,
     InstallMethod, PackageDistribution, REGISTRY_PROVIDER_PREFIX, RegistryAgent, RegistryEntry,

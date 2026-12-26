@@ -123,6 +123,7 @@ impl Engine {
     /// Saves a chat's unsent message with copies of its files.
     pub fn save_composer_draft(&self, thread: &ThreadId, draft: &SavedComposerDraft) -> Result<()> {
         let old = self.inner.store.saved_composer_draft(thread).ok().flatten();
+        self.drafts_under_policy();
         self.inner.store.save_composer_draft(thread, draft)?;
         self.keep_draft_files(old.as_slice(), std::slice::from_ref(draft))
     }
@@ -134,10 +135,22 @@ impl Engine {
         drafts: &[SavedComposerDraft],
     ) -> Result<()> {
         let old = self.inner.store.spare_composer_drafts(thread);
+        self.drafts_under_policy();
         self.inner
             .store
             .save_spare_composer_drafts(thread, drafts)?;
         self.keep_draft_files(&old.unwrap_or_default(), drafts)
+    }
+
+    /// The store asks the saved settings whether drafts are kept; a managed policy can
+    /// say it instead of them.
+    fn drafts_under_policy(&self) {
+        let on = self.managed_policy().is_some()
+            && self.settings().is_ok_and(|s| s.recover_composer_drafts);
+        self.inner
+            .store
+            .drafts_by_policy
+            .store(on, std::sync::atomic::Ordering::Relaxed);
     }
 
     fn keep_draft_files(

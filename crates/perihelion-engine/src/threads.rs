@@ -431,6 +431,7 @@ impl Engine {
         let thread = self.thread_of(thread_id)?;
         self.end_spotlight_of(&thread)?;
         self.unwatch_all(thread_id);
+        self.release_devices_of(vec![thread_id.clone()]);
         self.inner
             .store
             .delete_setting(&crate::linked::link_key(thread_id))?;
@@ -472,6 +473,7 @@ impl Engine {
         }
         self.inner.store.delete_thread(thread_id)?;
         self.sweep_kept_files();
+        self.forget_answer_files(thread_id);
         Ok(kept)
     }
 

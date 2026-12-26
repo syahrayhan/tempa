@@ -14,10 +14,12 @@ mod diagnostics;
 mod keyboard;
 mod licenses;
 mod maintenance;
+mod managed;
 mod mcp;
 mod navigation;
 mod navigation_entries;
 mod new_projects;
+mod otlp;
 mod outside_agents;
 mod pages;
 mod palette;
@@ -36,10 +38,12 @@ mod resource_history;
 pub(crate) use provider_usage::VerifiedCodex;
 pub(crate) use providers::{WelcomeAgent, WelcomeState, extract_email};
 mod github;
+mod health_interval;
 mod providers;
 mod registry;
 mod row_layout;
 mod scheduled_tasks;
+mod secrets;
 mod settle_days;
 mod snapshot_recorder;
 mod snapshots;
@@ -68,7 +72,7 @@ use std::{
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
-    ActiveTheme as _, ElementExt as _, Icon, Sizable as _, StyledExt as _,
+    ActiveTheme as _, Disableable as _, ElementExt as _, Icon, Sizable as _, StyledExt as _,
     button::{ButtonVariant, ButtonVariants as _},
     h_flex,
     input::{Input, InputEvent, InputState, MoveDown, MoveUp, TextareaState},
@@ -89,6 +93,7 @@ use perihelion_engine::{
     AgentChoice, AppSettings, CustomProviderConfig, Engine, ProviderAccount, StorageStats,
 };
 
+use managed::{managed_block, managed_note};
 use navigation::{Found, Group};
 use pages::SettingsTab;
 type Sections = Vec<(Group, AnyElement)>;
@@ -120,7 +125,6 @@ pub enum SettingsEvent {
     /// Refresh appearance without resetting a running chat's session controls.
     PortableAppearanceChanged(Box<AppSettings>),
     /// A shortcut edit should not reset the active chat’s permission or send mode.
-    KeybindingsChanged(crate::keybindings::Overrides),
     ProvidersChanged,
     /// A sign-in moved or was probed: the profiles the composer can offer and
     /// the limits shown may be out of date.
@@ -573,6 +577,7 @@ pub struct SettingsView {
     /// "Terminal shell", saved as it is typed.
     terminal_shell: Entity<InputState>,
     settle_days: settle_days::SettleDays,
+    health_interval: health_interval::HealthInterval,
     new_projects: new_projects::NewProjects,
     _terminal_shell_changed: Subscription,
     /// "Custom search URL", saved as it is typed.
@@ -605,6 +610,8 @@ pub struct SettingsView {
     _prune_task: Task<()>,
     command_line: command_line::CommandLine,
     outside: outside_agents::OutsideAgents,
+    secrets: secrets::SecretsPage,
+    otlp: otlp::OtlpRows,
     diagnostics: diagnostics::DiagnosticsPanel,
     /// Sign-out or account removal in flight per auth key.
     signout_tasks: HashMap<String, Task<()>>,
@@ -684,6 +691,7 @@ impl SettingsView {
         cx: &mut Context<Self>,
     ) -> Self {
         let mut settings = engine.settings().unwrap_or_default();
+        let otlp_endpoint = settings.otlp.endpoint.clone();
         let saved_settings = settings.clone();
         // Not in `saved_settings`: what the launch could not save goes out with the next save.
         theme::update_older_settings(&engine, &mut settings);
@@ -694,6 +702,7 @@ impl SettingsView {
             |this: &mut Self, _, event: &InputEvent, window, cx| match event {
                 InputEvent::Change => {
                     this.picked = 0;
+                    this.secrets.forget_saved();
                     escape_clears(&this.search, cx);
                     cx.notify();
                 }
@@ -740,6 +749,7 @@ impl SettingsView {
             },
         );
         let settle_days = settle_days::SettleDays::new(window, cx, settings.auto_settle_days);
+        let health_interval = health_interval::HealthInterval::new(window, cx, &settings);
         let new_projects = new_projects::NewProjects::new(window, cx, &settings.add_project_base);
         let terminal_shell = new_input(window, cx, "Login shell", &settings.terminal_shell);
         let terminal_shell_changed = cx.subscribe_in(
@@ -884,6 +894,7 @@ impl SettingsView {
             panel_animations,
             contrast,
             settle_days,
+            health_interval,
             new_projects,
             terminal_shell,
             _terminal_shell_changed: terminal_shell_changed,
@@ -916,6 +927,8 @@ impl SettingsView {
             _prune_task: Task::ready(()),
             command_line: Default::default(),
             outside: outside_agents::OutsideAgents::new(window, cx),
+            secrets: secrets::SecretsPage::new(window, cx),
+            otlp: otlp::OtlpRows::new(&otlp_endpoint, window, cx),
             diagnostics: diagnostics::DiagnosticsPanel::default(),
             signout_tasks: HashMap::new(),
             signing_out: HashSet::new(),
@@ -1024,6 +1037,8 @@ impl SettingsView {
     }
 
     fn select_tab(&mut self, tab: SettingsTab, window: &mut Window, cx: &mut Context<Self>) {
+        self.health_interval.show(&self.settings, window, cx);
+        self.secrets.forget_saved();
         if !self.search.read(cx).value().is_empty() {
             clear_input(&self.search.clone(), window, cx);
             escape_clears(&self.search, cx);
@@ -1082,7 +1097,8 @@ impl SettingsView {
 
     /// Asks before putting the interface preferences back, naming each of them.
     fn confirm_restore(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let labels = Group::restore_all(&mut self.settings.clone());
+        let mut labels = Group::restore_all(&mut self.settings.clone());
+        labels.extend(crate::keybindings_file::customized(cx));
         if labels.is_empty() {
             self.status = Some("Every preference already has its default.".into());
             cx.notify();
@@ -1130,10 +1146,10 @@ impl SettingsView {
         crate::motion_preference::choose(self.settings.always_reduce_motion, cx);
         self.apply_themes(window, cx);
         theme::apply_typography(self.settings.font_size, self.settings.mono_font_size, cx);
-        cx.emit(SettingsEvent::KeybindingsChanged(
-            self.settings.keybindings.clone(),
-        ));
-        self.status = Some("Defaults restored.".into());
+        match crate::keybindings_file::reset_all(&self.engine, cx) {
+            Ok(()) => self.status = Some("Defaults restored.".into()),
+            Err(error) => self.notice = Some(error.into()),
+        }
         cx.notify();
     }
 
@@ -1149,11 +1165,17 @@ impl SettingsView {
         let saved = self.engine.update_settings(|current| {
             *current = perihelion_engine::merge_settings(base, ours, current);
         });
+        let asked = self.settings.clone();
         let saved = match saved {
             Ok(settings) => {
                 self.settings = settings.clone();
                 self.saved_settings = settings;
-                self.notice = None;
+                // A locked value stayed as it was.
+                self.notice = self
+                    .engine
+                    .managed_policy()
+                    .filter(|_| self.engine.policy_locks_change(&self.settings, &asked))
+                    .map(|p| format!("{} manages that setting.", p.organization()).into());
                 cx.emit(SettingsEvent::SettingsChanged(Box::new(
                     self.settings.clone(),
                 )));
@@ -1211,7 +1233,10 @@ impl SettingsView {
             .unwrap_or_default();
         let muted = cx.theme().muted_foreground;
         let view = cx.weak_entity();
-        Button::new(id)
+        let writes = managed::drop_down_writes(id);
+        debug_assert!(writes.is_some(), "say what {id} writes in managed.rs");
+        let locked = self.locked_by(writes.unwrap_or_default());
+        let button = Button::new(id)
             .outline()
             .small()
             .h(px(32.))
@@ -1229,7 +1254,12 @@ impl SettingsView {
                             .size(px(14.))
                             .text_color(muted),
                     ),
-            )
+            );
+        // A disabled button still opens a menu, so it gets none.
+        if locked.is_some() {
+            return managed_note(locked, button.disabled(true));
+        }
+        button
             .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
                 options.iter().fold(
                     menu.scrollable(true).min_w(px(160.)).max_h(px(320.)),
@@ -1258,14 +1288,16 @@ impl SettingsView {
         apply: fn(&mut AppSettings, bool),
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        Switch::new(id)
+        let managed = self.managed_by(on, apply);
+        let switch = Switch::new(id)
             .accessibility_label(label)
             .checked(on)
+            .disabled(managed.is_some())
             .on_click(cx.listener(move |this, checked: &bool, _, cx| {
                 let checked = *checked;
                 this.set(cx, |s| apply(s, checked));
-            }))
-            .into_any_element()
+            }));
+        managed_note(managed, switch)
     }
 
     /// A status saying something was started. Whoever starts it also ends it:
@@ -1602,6 +1634,7 @@ impl Render for SettingsView {
                                     .pt_6()
                                     .pb_12()
                                     .gap_6()
+                                    .children(self.policy_banner(&look))
                                     .children(body),
                             ),
                     ),
