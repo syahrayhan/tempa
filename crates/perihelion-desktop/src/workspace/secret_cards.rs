@@ -471,7 +471,8 @@ mod tests {
         engine.offer_html_render(&mut launch.servers);
         engine.offer_secret_requests(&mut launch, &chat);
         let env: HashMap<_, _> = launch.servers[0].env.iter().cloned().collect();
-        assert!(env.contains_key("PERIHELION_BRIDGE_NO_BROWSER"));
+        // The secret cards alone: neither the browser nor the devices.
+        assert!(!env.contains_key("PERIHELION_BRIDGE_TOOLS"));
 
         let wait_for_card = |cx: &mut TestAppContext| {
             for _ in 0..600 {
