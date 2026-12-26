@@ -946,6 +946,7 @@ mod spotlight;
 mod stash;
 mod storage_cleanup;
 mod suggestions;
+mod terminal_groups;
 mod thread_find;
 mod thread_menu;
 mod thread_repos;
