@@ -925,6 +925,7 @@ pub struct AppSettings {
     /// One row per GitHub host with a saved token; see [`Engine::set_github_token`].
     pub github_tokens: Vec<crate::EnvVar>,
     /// The 1Password account `op://` references are read from.
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub secret_provider: Option<crate::SecretProvider>,
     /// The managed policy keeps provider launch settings out; never saved.
     #[serde(skip)]
