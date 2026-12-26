@@ -95,7 +95,7 @@ fn an_agent_starts_a_chat_and_reads_its_reply() {
     );
     assert!(!error, "{text}");
     assert!(
-        text.contains("done.") && text.contains("Final reply:"),
+        text.contains("done.") && text.contains("Final reply:\n<agent_output"),
         "{text}"
     );
 

@@ -25,6 +25,13 @@ impl Store {
         self.insert_page(thread_id, ItemKind::AssistantMessage, text, detail, page)
     }
 
+    /// Adds a message the agent sends while it works. It takes an empty page,
+    /// which is what brings it into the running transcript.
+    pub fn insert_agent_message(&self, thread_id: &ThreadId, text: &str) -> Result<Option<Item>> {
+        let detail = serde_json::json!({"sent_to_user": true});
+        self.insert_page(thread_id, ItemKind::AssistantMessage, text, detail, "")
+    }
+
     /// Adds the page of an MCP app to the chat's running turn: a line of the
     /// turn's work, not one of the agent's replies.
     pub fn insert_app_page(

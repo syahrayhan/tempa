@@ -34,6 +34,7 @@
 mod accounts;
 mod agent_browser;
 mod agent_requests;
+mod agent_tools;
 mod announce;
 mod antigravity_sign_in;
 mod app_commands;
@@ -44,6 +45,7 @@ mod bridge;
 mod browser;
 mod browser_import;
 mod browser_profiles;
+mod chat_tools;
 mod check;
 mod ci_fix;
 mod claude_chrome;
@@ -55,6 +57,7 @@ mod compare;
 mod composer_text;
 mod conflicts;
 mod deep_link;
+mod delegation;
 mod demo;
 mod devices;
 pub mod diagnostics;
@@ -100,6 +103,7 @@ mod merged;
 mod multitask;
 mod open_vsx;
 mod opencode_rules;
+mod outputs;
 mod outside_agents;
 mod pages;
 pub mod palette_search;
@@ -134,6 +138,7 @@ mod rewind;
 mod row_layout;
 mod runs;
 mod schedule;
+mod schedule_tools;
 mod scheduled_tasks;
 mod scratch;
 mod secret_keys;
@@ -179,6 +184,7 @@ mod window_state;
 mod workspace_choice;
 mod workspace_folder;
 mod worktree_setup;
+mod worktree_tools;
 
 pub use agent_browser::{
     BrowserCommand, BrowserRequest, EVALUATE_BYTES, HIDDEN, MAX_AGENT_TABS, Mask, SCREENSHOT_WIDTH,
@@ -254,6 +260,7 @@ pub use accounts::{
     is_managed_provider, supported_named_provider, supports_accounts,
 };
 pub use agent_requests::{AgentRequest, ChatProgress};
+pub use agent_tools::{AgentAnswer, AgentEffect, is_agent_tool};
 pub use announce::{Activity, Announcer, Heard, ScreenReaderAnnouncements, TurnStatus};
 pub use auto_pull::Checkout;
 pub use background::{Background, HostPower, host_power};
@@ -288,6 +295,9 @@ pub use composer_text::{
     new_line as composer_new_line, styles as composer_styles,
 };
 pub use conflicts::{BaseUpdate, conflict_prompt};
+pub use delegation::{
+    AgentCatalog, AgentEntry, ChatPick, DelegatedTask, MAX_ACTIVE_TASKS, MAX_TASK_DEPTH,
+};
 pub use devices::{
     AGENT_DEVICE_VERSION, AndroidSdk, ColorFilter as DeviceColorFilter, DEVICE_HUB_PACKAGE,
     DEVICE_HUB_VERSION, Decision as PermissionDecision, Device, DeviceAction, DeviceContext,
@@ -456,6 +466,7 @@ pub use worktree_setup::{
     PORT_BLOCK, PROJECT_CONFIG_FILE, ProjectConfig, ProjectScripts, WorktreeScripts,
     copy_into_worktree,
 };
+pub use worktree_tools::MovedChat;
 
 /// Offline, text-only history archive operations used by the desktop CLI.
 pub use perihelion_store::{database_path, history_backup, is_there};

@@ -193,13 +193,33 @@ impl Workspace {
     pub(super) fn dispatch_queued(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(open) = &self.open else { return };
         let thread_id = open.thread.id.clone();
-        if open.running.is_some() || self.preparing.contains(&thread_id) {
+        if open.running.is_some()
+            || self.preparing.contains(&thread_id)
+            // It goes out once the chat is in its worktree.
+            || self.engine.worktree_handoff_pending(&thread_id)
+        {
             return;
         }
         let Some(item) = self.queue.pop_next(&thread_id) else {
             return;
         };
         let workdir = open.workdir.clone();
+        let held = item.agent.as_ref().and_then(|agent| {
+            self.engine
+                .agent_write_refusal(agent, &thread_id)
+                .or_else(|| {
+                    let provider = &self.agents.get(self.agent_ix)?.provider;
+                    self.engine
+                        .agent_turn_refusal(Some(agent), &thread_id, provider)
+                })
+        });
+        if let Some(reason) = held {
+            self.notice = Some(reason.into());
+            self.queue.put_back(item);
+            self.queue.pause(thread_id);
+            cx.notify();
+            return;
+        }
         if !self.check_reply_draft(&item.draft, cx) {
             self.queue.put_back(item);
             self.queue.pause(thread_id);
@@ -354,6 +374,13 @@ impl Workspace {
             TurnMessage::Task(dispatch) => Some(dispatch.clone()),
             _ => None,
         };
+        // Said to the engine, which refuses what a stop has ended.
+        let mut context = perihelion_engine::UserMessageContext::default();
+        match &message {
+            TurnMessage::CarryOn(_) => context = context.carrying_on(),
+            TurnMessage::Request { asked, .. } => context = context.answering(asked.clone()),
+            _ => {}
+        }
         let compaction = match &message {
             TurnMessage::Compact(why) => Some(*why),
             _ => None,
@@ -372,6 +399,8 @@ impl Workspace {
                 .is_some_and(|resume| !resume.fired)
         {
             self.resumes.remove(&target.thread_id);
+            // Gone even if this message's turn does not start.
+            self.engine.set_continuing(&target.thread_id, false);
         }
         // A pause is over once nothing waits behind it.
         if own && !self.queue.has(&target.thread_id) {
@@ -421,7 +450,6 @@ impl Workspace {
         if editable.is_some() && !self.settings.share_chats_with_agents {
             text = references::without_chat_reading(text);
         }
-        let mut context = perihelion_engine::UserMessageContext::default();
         if fresh {
             context = context.with_fresh_session();
         }
@@ -608,6 +636,8 @@ impl Workspace {
                         )?,
                     };
                     let blocks = encode_images(&images);
+                    // Before the servers' secrets are read for nothing.
+                    engine.end_stopped_turn(&plan)?;
                     // A new session takes the MCP servers. Reading their
                     // secrets happens here, off the UI thread.
                     let opens = needs_connection || plan.needs_new_native_session || !native_alive;
@@ -627,6 +657,8 @@ impl Workspace {
                     }
                     let own_server = opens
                         .then(|| engine.hands_own_server(&turn_choice, &agent_dir, &mcp.servers));
+                    // Stop may have come while the servers were read.
+                    engine.end_stopped_turn(&plan)?;
                     // A command that carries history goes as an ordinary message.
                     let held = guarded && plan.prompt_text.starts_with(['/', '$']);
                     Ok::<_, perihelion_engine::Error>((
@@ -705,6 +737,7 @@ impl Workspace {
                     }
                     Err(error) => {
                         let reason = error.to_string();
+                        this.engine.agent_turn_failed(&thread_id, &reason);
                         this.ask_about_scripts_again(&thread_id, &error, cx);
                         this.fail_about(&thread_id, "Couldn't start the turn", error);
                         // Offer another folder when the worktree stays gone.
@@ -1628,9 +1661,11 @@ impl Workspace {
                 goal.paused = true;
             }
         }
-        // Stop also ends the chat's watches.
-        if let Some(open) = &self.open {
-            self.engine.unwatch_all(&open.thread.id);
+        // Stop also ends the chat's watches and what it delegated.
+        if let Some(chat) = self.open.as_ref().map(|open| open.thread.id.clone()) {
+            self.end_app_plans(&chat, cx);
+            self.engine.unwatch_all(&chat);
+            self.stop_delegated(&chat, cx);
         }
         self.stop_turn(cx);
     }
@@ -1786,7 +1821,7 @@ impl Workspace {
     }
 
     /// The options the session under `key` last listed.
-    fn kept_options(&self, key: &str) -> Option<Vec<perihelion_acp::ConfigOption>> {
+    pub(super) fn kept_options(&self, key: &str) -> Option<Vec<perihelion_acp::ConfigOption>> {
         let known = self.known_configs.get(key).cloned().or_else(|| {
             let raw = self.engine.store().get_setting(&model_cache_key(key));
             serde_json::from_str(&raw.ok().flatten()?).ok()
@@ -1977,6 +2012,11 @@ impl Workspace {
             return;
         };
         let choice = self.composer_pick();
+        self.keep_chat_pick(thread_id, choice);
+    }
+
+    /// Keeps `choice` as `thread_id`'s pick, in memory and in the store.
+    pub(super) fn keep_chat_pick(&mut self, thread_id: ThreadId, choice: ChatModelChoice) {
         if let Err(error) = self
             .engine
             .store()

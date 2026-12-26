@@ -152,6 +152,7 @@ impl Workspace {
             return;
         };
         resume.at = Some(at);
+        self.engine.set_continuing(thread_id, true);
         let delay = (at - now_ms()).max(0) as u64;
         let id = thread_id.clone();
         cx.spawn(async move |this, cx| {
@@ -179,6 +180,7 @@ impl Workspace {
         let Some(resume) = self.resumes.get_mut(thread_id) else {
             return;
         };
+        let by_itself = planned.is_some();
         if resume.fired || planned.is_some_and(|at| resume.at != Some(at)) {
             return;
         }
@@ -189,7 +191,7 @@ impl Workspace {
         let id = thread_id.clone();
         cx.defer(move |cx| {
             let _ = handle.update(cx, |_, window, cx| {
-                this.update(cx, |this, cx| this.send_resume(&id, window, cx))
+                this.update(cx, |this, cx| this.send_resume(&id, by_itself, window, cx))
             });
         });
         cx.notify();
@@ -197,13 +199,24 @@ impl Workspace {
 
     /// Starts the resume turn with the chat's own agent, account, model and
     /// modes, on screen or not.
-    fn send_resume(&mut self, thread_id: &ThreadId, window: &mut Window, cx: &mut Context<Self>) {
+    fn send_resume(
+        &mut self,
+        thread_id: &ThreadId,
+        by_itself: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         // A turn of the user's own got there first.
         if self.thread_busy(thread_id) {
             return;
         }
         let started = self.resume_turn(thread_id).is_some_and(|(target, choice)| {
             let prompt = RESUME_PROMPT.to_owned();
+            let prompt = if by_itself {
+                TurnMessage::CarryOn(prompt)
+            } else {
+                TurnMessage::Text(prompt)
+            };
             self.launch_turn(target, choice, prompt, Vec::new(), window, cx)
         });
         if started {
@@ -223,6 +236,7 @@ impl Workspace {
         };
         resume.fired = false;
         resume.at = None;
+        self.engine.set_continuing(thread_id, false);
         self.queue.pause(thread_id.clone());
         self.notify_thread(
             thread_id,
@@ -268,6 +282,7 @@ impl Workspace {
     /// planned resume is not what the user wants any more.
     pub(super) fn drop_resume(&mut self) {
         if let Some(open) = &self.open {
+            self.engine.set_continuing(&open.thread.id, false);
             self.resumes.remove(&open.thread.id);
         }
     }
@@ -277,6 +292,7 @@ impl Workspace {
         if let Some(resume) = self.resumes.get_mut(thread_id) {
             resume.at = None;
         }
+        self.engine.set_continuing(thread_id, false);
         cx.notify();
     }
 
@@ -421,5 +437,143 @@ mod tests {
         assert_eq!(wait_label(61_000), "in 2 minutes");
         assert_eq!(wait_label(45 * 60_000), "in 45 minutes");
         assert_eq!(wait_label(2 * 3_600_000), "in about 2 hours");
+    }
+
+    #[gpui_kit::test]
+    fn a_planned_resume_counts_as_still_working(cx: &mut gpui_kit::TestAppContext) {
+        use super::super::shortcuts::tests::window_with_chats;
+        use gpui_kit::AppContext as _;
+        use perihelion_engine::ChatProgress;
+
+        let (owner, window, ids, _dirs) = window_with_chats(cx, &["Child"]);
+        cx.update_window(window, |_, _, app| {
+            owner.update(app, |this, cx| {
+                let chat = &ids[0];
+                let engine = this.engine.clone();
+                let working = || engine.chat_progress(chat).unwrap() == ChatProgress::Working;
+                this.resumes.insert(
+                    chat.clone(),
+                    PendingResume {
+                        at: None,
+                        resets_at: None,
+                        retry: 0,
+                        tries: 0,
+                        message: String::new(),
+                        fired: false,
+                    },
+                );
+                assert!(!working(), "it waits for the user");
+                this.schedule_resume(chat, now_ms() + 60_000, cx);
+                assert!(working());
+                this.cancel_resume(chat, cx);
+                assert!(!working());
+            });
+        })
+        .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn a_message_of_the_users_own_ends_the_planned_resume_at_once(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        use super::super::shortcuts::tests::memory_window;
+        use gpui_kit::AppContext as _;
+        use perihelion_engine::ChatProgress;
+
+        let (owner, window, ids, _dirs) = memory_window(cx, &["Child"]);
+        cx.update_window(window, |_, window, app| {
+            owner.update(app, |this, cx| {
+                let chat = ids[0].clone();
+                this.resumes.insert(
+                    chat.clone(),
+                    PendingResume {
+                        at: None,
+                        resets_at: None,
+                        retry: 0,
+                        tries: 0,
+                        message: String::new(),
+                        fired: false,
+                    },
+                );
+                this.schedule_resume(&chat, now_ms() + 60_000, cx);
+                let mut choice = this.agents[0].clone();
+                (choice.enabled, choice.available, choice.needs_account) = (true, true, false);
+                let target = TurnTarget {
+                    thread_id: chat.clone(),
+                    workdir: this
+                        .engine
+                        .workdir(&this.engine.thread_view(&chat).unwrap().thread)
+                        .unwrap(),
+                    model: None,
+                    options: Vec::new(),
+                };
+                // Checked before the turn begins, which may still fail.
+                assert!(this.launch_turn(
+                    target,
+                    choice,
+                    TurnMessage::Typed("go".into()),
+                    Vec::new(),
+                    window,
+                    cx
+                ));
+                assert!(!this.resumes.contains_key(&chat));
+                assert_ne!(
+                    this.engine.chat_progress(&chat).unwrap(),
+                    ChatProgress::Working
+                );
+            });
+        })
+        .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn a_stopped_chat_is_not_carried_on_by_the_app(cx: &mut gpui_kit::TestAppContext) {
+        use super::super::shortcuts::tests::window_with_chats;
+        use gpui_kit::AppContext as _;
+
+        let (owner, window, ids, _dirs) = window_with_chats(cx, &["Child", "Other"]);
+        // One chat is on screen, one is not.
+        cx.update_window(window, |_, _, app| {
+            owner.update(app, |this, cx| {
+                for chat in ids.clone() {
+                    this.resumes.insert(
+                        chat.clone(),
+                        PendingResume {
+                            at: None,
+                            resets_at: None,
+                            retry: 0,
+                            tries: 0,
+                            message: String::new(),
+                            fired: false,
+                        },
+                    );
+                    this.schedule_resume(&chat, now_ms() + 60_000, cx);
+                    this.interrupted.insert(
+                        chat.clone(),
+                        perihelion_engine::InterruptedTurn {
+                            thread_id: chat.clone(),
+                            run_id: perihelion_core::RunId::generate(),
+                            request: "work".into(),
+                            provider: "claude".into(),
+                            model: String::new(),
+                            interrupted_at: 1,
+                            recoveries: 0,
+                            awaiting_approval: false,
+                        },
+                    );
+                    this.stop_chat_turn(&chat, cx);
+                    assert!(!this.interrupted.contains_key(&chat));
+                    // "Resume now" stays.
+                    assert!(this.resumes[&chat].at.is_none());
+                }
+            });
+        })
+        .unwrap();
+        cx.executor().advance_clock(Duration::from_secs(600));
+        cx.run_until_parked();
+        cx.update(|app| {
+            let resumes = &owner.read(app).resumes;
+            assert!(ids.iter().all(|chat| !resumes[chat].fired));
+        });
     }
 }

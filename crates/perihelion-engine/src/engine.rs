@@ -218,6 +218,9 @@ impl Engine {
         let engine = Engine::with_store(store, data_dir, Secrets::Keychain);
         engine.load_managed_policy(Path::new(crate::POLICY_PATH), 0)?;
         engine.recover_interrupted_runs()?;
+        if let Err(error) = engine.settle_lost_turns() {
+            log::warn!("couldn't settle the messages that never started: {error}");
+        }
         engine.write_chat_modes()?;
         if let Err(error) = engine.move_workflow_schedules(&crate::local_now()) {
             log::warn!("couldn't move the workflow schedules to tasks: {error}");
