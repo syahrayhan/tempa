@@ -65,7 +65,7 @@ impl Fake {
         let data = tempfile::tempdir().unwrap();
         let folder = tempfile::tempdir().unwrap();
         let log = data.path().join("requests");
-        let engine = Engine::open(data.path()).unwrap();
+        let engine = Engine::in_memory(data.path()).unwrap();
         let project = engine.add_project(folder.path()).unwrap();
         let thread = engine
             .create_thread(&project.id, "Chat", Isolation::ProjectRoot)
@@ -768,4 +768,80 @@ fn a_restarted_session_starts_the_agent_again_and_keeps_the_conversation(
     fake.act(cx, |ws, _, cx| ws.restart_agent_session(cx));
     fake.workspace
         .read_with(cx, |ws, _| assert!(ws.live.contains_key(&fake.key)));
+}
+
+#[gpui_kit::test]
+fn a_cleared_chat_s_next_message_starts_a_new_session(cx: &mut gpui_kit::TestAppContext) {
+    let fake = Fake::new(cx);
+    fake.send(cx, TurnMessage::Typed("the word is heron".into()));
+    fake.wait(cx, |ws| fake.prompts().len() == 1 && fake.idle(ws));
+
+    fake.act(cx, |ws, w, cx| {
+        // The composer sends with its picked agent.
+        let ix = ws
+            .agents
+            .iter()
+            .position(|a| a.provider == fake.choice.provider);
+        ws.agent_ix = ix.unwrap();
+        ws.composer
+            .update(cx, |state, cx| state.set_value("/clear", w, cx));
+        ws.submit(w, cx);
+        ws.composer
+            .update(cx, |state, cx| state.set_value("what did I say?", w, cx));
+        ws.submit(w, cx);
+    });
+    fake.wait(cx, |ws| fake.prompts().len() == 2 && fake.idle(ws));
+    // A new process and a new session: nothing is resumed and nothing handed over.
+    assert_eq!(fake.requests("initialize").len(), 2);
+    assert_eq!(fake.requests("session/new").len(), 2);
+    assert_eq!(fake.requests("session/load").len(), 0);
+    let sent = fake.prompts().remove(1);
+    assert!(!sent.contains("heron"), "{sent}");
+    fake.workspace.read_with(cx, |ws, _| {
+        let open = ws.open.as_ref().unwrap();
+        let dividers = open
+            .items
+            .iter()
+            .filter(|item| perihelion_engine::is_new_session(item));
+        assert_eq!(dividers.count(), 1);
+        assert!(!ws.fresh_session_due(&open.thread.id));
+    });
+}
+
+#[gpui_kit::test]
+fn a_clear_during_a_turn_waits_in_the_queue(cx: &mut gpui_kit::TestAppContext) {
+    let fake = Fake::new(cx);
+    fake.how("hang");
+    fake.send(cx, TurnMessage::Typed("the word is heron".into()));
+    fake.wait(cx, |ws| {
+        fake.prompts().len() == 1 && ws.live.contains_key(&fake.key)
+    });
+
+    fake.act(cx, |ws, w, cx| {
+        for text in ["/clear", "start over", "and then"] {
+            ws.composer
+                .update(cx, |state, cx| state.set_value(text, w, cx));
+            // Steer never joins the running turn with a fresh session.
+            if text == "start over" {
+                ws.steer(w, cx);
+            } else {
+                ws.submit(w, cx);
+            }
+        }
+        let open = ws.open.as_ref().unwrap();
+        assert!(open.running.is_some());
+        let fresh: Vec<bool> = ws
+            .queue
+            .for_thread(&open.thread.id)
+            .map(|item| item.fresh)
+            .collect();
+        // "and then" steers, ahead of the queue, on the session that is running.
+        assert_eq!(fresh.iter().filter(|fresh| **fresh).count(), 1);
+        let queued: Vec<(&str, bool)> = ws
+            .queue
+            .for_thread(&open.thread.id)
+            .map(|item| (item.draft.text.as_str(), item.fresh))
+            .collect();
+        assert!(queued.contains(&("start over", true)), "{queued:?}");
+    });
 }

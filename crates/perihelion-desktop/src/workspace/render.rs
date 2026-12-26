@@ -320,6 +320,9 @@ impl Workspace {
         let detail = item.detail.clone().unwrap_or_default();
         let text = |name: &str| detail.get(name).and_then(|value| value.as_str());
         let number = |name: &str| detail.get(name).and_then(|value| value.as_u64());
+        if perihelion_engine::is_new_session(item) {
+            return fresh_session::divider(cx);
+        }
         let Some(to_provider) = text("to_provider") else {
             // A merge-back marker carries only its summary line.
             return h_flex()
@@ -517,6 +520,10 @@ impl Workspace {
 
         if let Some(missing) = self.render_missing_folder(open, cx) {
             out.push(missing);
+        }
+
+        if let Some(fresh) = self.render_fresh_session(open, cx) {
+            out.push(fresh);
         }
 
         if let Some(queue) = self.render_queue(open, cx) {

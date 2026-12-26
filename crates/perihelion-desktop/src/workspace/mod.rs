@@ -834,6 +834,7 @@ mod file_links;
 mod file_tabs;
 mod focus;
 mod folders;
+mod fresh_session;
 mod git;
 mod header;
 mod history_swipe;

@@ -65,6 +65,7 @@ mod file_link;
 pub mod file_log;
 mod file_rewind;
 mod fork;
+mod fresh_session;
 mod history_import;
 mod history_swipe;
 mod html_render;
@@ -261,6 +262,7 @@ pub use error::{Error, Result};
 pub use file_copy::copy_file_over;
 pub use file_link::{FileLink, is_web_link, parse_file_link};
 pub use fork::MergeBack;
+pub use fresh_session::is_new_session;
 pub use history_import::{
     FoundProject, HistoryHomes, HistoryScan, HistorySource, ImportReport, LeftOut,
 };

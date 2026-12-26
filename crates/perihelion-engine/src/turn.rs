@@ -16,6 +16,7 @@ use serde_json::json;
 
 use crate::engine::{AgentChoice, Engine};
 use crate::error::Result;
+use crate::fresh_session::is_new_session;
 use crate::memory::UsedMemory;
 use crate::recorder::TurnRecorder;
 
@@ -27,11 +28,19 @@ pub struct UserMessageContext {
     more_attachments: usize,
     as_typed: bool,
     downgrade_prefix: Option<String>,
+    fresh_session: bool,
 }
 
 impl UserMessageContext {
     pub fn with_reply_to(mut self, source: ReplyContext) -> Self {
         self.reply_to = Some(source);
+        self
+    }
+
+    /// The message starts a new agent session that is not told what was said
+    /// before (`/clear`); a divider stands above it.
+    pub fn with_fresh_session(mut self) -> Self {
+        self.fresh_session = true;
         self
     }
 
@@ -128,21 +137,27 @@ pub struct TurnPlan {
 }
 
 impl Engine {
-    /// The first turn whose words a handoff of `thread_id` may carry.
-    fn context_start(&self, thread_id: &ThreadId) -> Result<u32> {
+    /// The first turn whose words a handoff of `thread_id` may carry: after
+    /// the latest fresh start that was not rewound away.
+    pub(crate) fn context_start(&self, thread_id: &ThreadId) -> Result<u32> {
         let stored = self
             .store()
-            .get_setting(&format!("context_from:{thread_id}"))?;
-        Ok(stored.and_then(|value| value.parse().ok()).unwrap_or(1))
+            .get_setting(&format!("context_from:{thread_id}"))?
+            .and_then(|value| value.parse().ok());
+        let cleared = self
+            .store()
+            .list_items(thread_id)?
+            .iter()
+            .filter(|item| is_new_session(item) && item.run_status != Some(RunStatus::RolledBack))
+            .map(|item| item.run_ordinal)
+            .max();
+        Ok(stored.max(cleared).unwrap_or(1))
     }
 
     /// Makes the next turn of `thread_id` start a new agent session that is
     /// not told what was said before. The chat keeps its history on screen.
     pub fn start_fresh_context(&self, thread_id: &ThreadId) -> Result<()> {
-        for mut session in self.store().list_sessions(thread_id)? {
-            session.drop_native();
-            self.store().upsert_session(&session)?;
-        }
+        self.drop_native_sessions(thread_id)?;
         let from = self.next_ordinal(thread_id)?;
         Ok(self
             .store()
@@ -213,6 +228,11 @@ impl Engine {
         self.ensure_current_account(choice)?;
         let _profile_use = self.use_agent_profile(choice)?;
         self.validated_account_launch(choice)?;
+        if context.fresh_session && self.merge_back_pending(thread_id)? {
+            return Err(crate::error::Error::Invalid(
+                "Send a message without /clear to apply the merged context first.".into(),
+            ));
+        }
         let before = self.thread_of(thread_id)?.status;
         if let Some(expected) = &context.reply_to {
             let source = self.store().get_item(&expected.source_id)?;
@@ -282,6 +302,10 @@ impl Engine {
             None => None,
         };
         let mut warnings = Vec::new();
+        let fresh = context.fresh_session;
+        if fresh {
+            self.drop_native_sessions(thread_id)?;
+        }
 
         // 1. The provider session.
         let mut session = match store.find_session(
@@ -332,6 +356,9 @@ impl Engine {
         })?;
 
         let mut new_items = Vec::new();
+        if fresh {
+            new_items.extend(self.divide_session(&run, &session.id)?);
+        }
         let reply = context.reply_to.clone();
         let as_typed = context.as_typed;
         let downgrade_prefix = context.downgrade_prefix.clone();
@@ -468,9 +495,9 @@ impl Engine {
                 detail => *detail = Some(json!({ "memories_used": used })),
             }
             store.update_item_detail(&user_item.id, user_item.detail.as_ref())?;
-            // `new_items[0]` is the user's message (pushed first, above).
-            debug_assert_eq!(new_items[0].id, user_item.id);
-            new_items[0].detail = user_item.detail.clone();
+            if let Some(sent) = new_items.iter_mut().find(|item| item.id == user_item.id) {
+                sent.detail = user_item.detail.clone();
+            }
         }
         // Record the snapshot only after all DB updates succeed.
         if let Some((entries, replace)) = pending_snapshot {
