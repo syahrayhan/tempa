@@ -424,6 +424,7 @@ const FAKE_NODE: &str = r#"[ "$1" = --version ] && { echo v22.12.0; exit 0; }
 here="$(dirname "$0")"
 [ -f "$here/stubborn" ] && trap '' TERM
 echo "$$" >> "$here/hubs"
+while [ -f "$here/hold" ]; do sleep 0.05; done
 echo "  Local:   http://localhost:$3/?token=secret"
 echo "$3" > "$here/port.tmp" && mv "$here/port.tmp" "$here/port"
 sleep 60 & wait"#;
@@ -574,6 +575,61 @@ fn quitting_right_after_turning_devices_off_ends_the_hub() {
         assert!(records(dir.path()).is_empty());
         assert_eq!(devices.start(&|_| {}).unwrap_err(), OFF);
     }
+}
+
+/// Starts a held hub on another thread and returns once its process runs.
+fn start_held(
+    dir: &Path,
+    devices: &Arc<Devices>,
+) -> std::thread::JoinHandle<Result<HubAccess, String>> {
+    std::fs::write(dir.join("bin/stubborn"), "").unwrap();
+    std::fs::write(dir.join("bin/hold"), "").unwrap();
+    let starting = devices.clone();
+    let start = std::thread::spawn(move || starting.start(&|_| {}));
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while hubs(dir).is_empty() && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    start
+}
+
+#[test]
+fn stopping_a_hub_that_is_still_starting_removes_its_record() {
+    let dir = tempfile::tempdir().unwrap();
+    let devices = hub_fixture(dir.path());
+    let start = start_held(dir.path(), &devices);
+    assert_eq!(records(dir.path()).len(), 1);
+    devices.stop();
+    assert!(records(dir.path()).is_empty());
+    assert!(start.join().unwrap().is_err());
+}
+
+#[test]
+fn quitting_while_a_late_hub_is_ending_ends_it_too() {
+    let dir = tempfile::tempdir().unwrap();
+    let devices = hub_fixture(dir.path());
+    // Holding the slot lets a stop land after the hub became ready.
+    let start = {
+        let start = start_held(dir.path(), &devices);
+        let slot = lock(&devices.hub);
+        std::fs::remove_file(dir.path().join("bin/hold")).unwrap();
+        devices.stops.fetch_add(1, Ordering::SeqCst);
+        drop(slot);
+        start
+    };
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while lock(&devices.spawned).is_some() && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    devices.close();
+    let hub = hubs(dir.path()).remove(0);
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while process_alive(&hub) && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(!process_alive(&hub), "the hub outlived the quit");
+    assert!(records(dir.path()).is_empty());
+    assert_eq!(start.join().unwrap().unwrap_err(), OFF);
 }
 
 #[test]
