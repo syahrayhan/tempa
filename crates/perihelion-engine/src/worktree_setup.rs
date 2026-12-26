@@ -373,6 +373,7 @@ impl Engine {
                 .collect(),
             ..ClientOptions::default()
         };
+        let project = thread.as_ref().ok().map(|thread| thread.project_id.clone());
         let env = thread.and_then(|thread| self.worktree_env(&thread));
         match env {
             Ok(env) => self.connect_with(
@@ -380,11 +381,19 @@ impl Engine {
                 workdir,
                 options,
                 true,
+                project.as_ref(),
                 Some(thread_id),
             ),
             Err(error) => {
                 log::warn!("starting the agent without PERIHELION_* variables: {error}");
-                self.connect_with(choice, workdir, options, true, Some(thread_id))
+                self.connect_with(
+                    choice,
+                    workdir,
+                    options,
+                    true,
+                    project.as_ref(),
+                    Some(thread_id),
+                )
             }
         }
     }

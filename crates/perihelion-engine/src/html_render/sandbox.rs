@@ -145,11 +145,20 @@ pub enum PageEvent {
     /// The user clicked a web link; ask before opening it.
     Link(String),
     Escape,
+    /// A message of the MCP app in the page's frame, still as sent: it can be
+    /// large, so it is read off the UI thread.
+    App(String),
 }
+
+/// Room for a `ui/download-file` of an app at its limit.
+const MAX_APP_MESSAGE: usize = 36 * 1024 * 1024;
 
 /// Reads a message of the page. It is the page's word only, so it is held to
 /// sizes and addresses that make sense.
 pub fn page_event(message: &str) -> Option<PageEvent> {
+    if message.starts_with("{\"kind\":\"app\"") {
+        return (message.len() <= MAX_APP_MESSAGE).then(|| PageEvent::App(message.to_owned()));
+    }
     if message.len() > 4096 {
         return None;
     }

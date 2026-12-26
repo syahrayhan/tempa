@@ -456,6 +456,13 @@ impl Engine {
             }
         }
 
+        if !command {
+            match self.take_mcp_app_notes(thread_id) {
+                Ok(notes) => prompt_text.push_str(&notes),
+                Err(error) => warnings.push(format!("could not read the apps' notes: {error}")),
+            }
+        }
+
         // The user's message shows which memories went with it.
         let mut user_item = user_item;
         if !memories_used.is_empty() {

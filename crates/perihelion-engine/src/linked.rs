@@ -82,7 +82,17 @@ fn tool_repo_key(thread_id: &ThreadId) -> String {
 
 /// Whether two specs start the same server; its environment also names the calling chat.
 pub(crate) fn same_server(a: &McpServerSpec, b: &McpServerSpec) -> bool {
-    a.name == b.name && a.command == b.command && a.args == b.args && a.url == b.url
+    // A gateway relay runs the same command for a server of the user's.
+    let relay = |spec: &McpServerSpec| {
+        let gateway = crate::mcp_gateway::GATEWAY_ENV;
+        spec.env.iter().any(|(name, _)| name == gateway)
+    };
+    !relay(a)
+        && !relay(b)
+        && a.name == b.name
+        && a.command == b.command
+        && a.args == b.args
+        && a.url == b.url
 }
 
 /// What `input` (a web address, or `12` / `#12`) names, on the host of `origin`.

@@ -564,11 +564,12 @@ impl Workspace {
                     // secrets happens here, off the UI thread.
                     let opens = needs_connection || plan.needs_new_native_session || !native_alive;
                     let mut mcp = if opens {
-                        mcp.unwrap_or_else(|| engine.mcp_launch())
+                        mcp.unwrap_or_else(|| engine.mcp_launch_of_chat(&planned))
                     } else {
                         Default::default()
                     };
                     if opens {
+                        engine.offer_gateway(&mut mcp, &planned, &turn_choice, &agent_dir);
                         engine.offer_forge_tools(&mut mcp.servers, &planned);
                         engine.offer_browser_tools(&mut mcp, &planned);
                         engine.offer_html_render(&mut mcp.servers);
