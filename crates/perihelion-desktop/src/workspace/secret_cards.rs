@@ -337,24 +337,21 @@ impl Workspace {
                     .clone()
                     .zip(card.ask.url_host())
                     .map(|(url, host)| {
-                        h_flex()
-                            .gap_2()
-                            .items_center()
-                            .child(div().flex_none().text_xs().font_medium().child(host))
-                            .child(
-                                div().min_w_0().child(
-                                    Button::new(("secret-link", id))
-                                        .link()
-                                        .xsmall()
-                                        .label(url.clone())
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            if let Err(why) = crate::links::open_url(&url, cx) {
-                                                this.notice = Some(why.into());
-                                                cx.notify();
-                                            }
-                                        })),
-                                ),
-                            )
+                        // The site alone, as in T3 Code: a long address would hide it.
+                        h_flex().child(
+                            Button::new(("secret-link", id))
+                                .link()
+                                .xsmall()
+                                .label(host)
+                                .icon(IconName::ArrowUpRight)
+                                .tooltip(url.clone())
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    if let Err(why) = crate::links::open_url(&url, cx) {
+                                        this.notice = Some(why.into());
+                                        cx.notify();
+                                    }
+                                })),
+                        )
                     }),
             )
             .children(fields)

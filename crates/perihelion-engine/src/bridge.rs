@@ -527,7 +527,6 @@ pub(crate) fn first_line(
 }
 
 #[cfg(unix)]
-#[cfg(unix)]
 fn handle(
     line: &[u8],
     stream: &std::os::unix::net::UnixStream,

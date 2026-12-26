@@ -151,28 +151,32 @@ impl SettingsView {
                 .rounded(look.radius)
                 .border_1()
                 .border_color(look.border)
+                .bg(look.surface)
                 .text_xs()
-                .child(div().text_sm().font_medium().child(format!(
-                    "{} manages some settings on this Mac.",
-                    policy.organization()
-                )))
-                .children(
-                    policy
-                        .in_words()
-                        .into_iter()
-                        .map(|line| div().text_color(look.muted).child(line)),
+                .text_color(look.muted)
+                .child(
+                    h_flex()
+                        .gap_2()
+                        .child(Icon::new(IconName::Building).xsmall().flex_none())
+                        .child(div().min_w_0().child(format!(
+                            "This computer is managed by {}.",
+                            policy.organization()
+                        )))
+                        .when_some(support, |this, url| {
+                            this.child(
+                                Button::new("managed-policy-support")
+                                    .link()
+                                    .xsmall()
+                                    .label("Get help")
+                                    .on_click(move |_, _, cx| cx.open_url(&url)),
+                            )
+                        }),
                 )
-                .when_some(support, |this, url| {
-                    this.child(
-                        h_flex().child(
-                            Button::new("managed-policy-support")
-                                .ghost()
-                                .small()
-                                .label("Get help")
-                                .on_click(move |_, _, cx| cx.open_url(&url)),
-                        ),
-                    )
-                })
+                .children(
+                    (policy.in_words().into_iter())
+                        // Under the words above, beside the icon.
+                        .map(|line| div().pl(px(20.)).child(line)),
+                )
                 .into_any_element(),
         )
     }

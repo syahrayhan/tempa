@@ -36,6 +36,8 @@ const MAX_FIELDS: usize = 8;
 const LABEL_CHARS: usize = 200;
 const REASON_CHARS: usize = 2_000;
 const URL_CHARS: usize = 2_000;
+/// How much of a host the card shows.
+const HOST_CHARS: usize = 48;
 
 /// One input of a card.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -61,13 +63,18 @@ pub struct SecretAsk {
 }
 
 impl SecretAsk {
-    /// Where the link goes, with its port, for the card to show beside it.
+    /// Where the link goes, with its port, for the card to show. A long one by
+    /// its end: whose site it is stands there.
     pub fn url_host(&self) -> Option<String> {
         let url = url::Url::parse(self.url.as_deref()?).ok()?;
-        let host = url.host_str()?;
+        // A parsed host is ASCII: any byte index is a character's.
+        let mut host = url.host_str()?.to_owned();
+        if host.len() > HOST_CHARS {
+            host.replace_range(..host.len() - HOST_CHARS, "\u{2026}");
+        }
         Some(match url.port() {
             Some(port) => format!("{host}:{port}"),
-            None => host.to_owned(),
+            None => host,
         })
     }
 
@@ -341,6 +348,10 @@ fn private_dir(dir: &std::path::Path) -> std::io::Result<()> {
 }
 
 fn sweep(dir: &std::path::Path, now: SystemTime) {
+    // A link in its place leads to files that are not ours.
+    if !std::fs::symlink_metadata(dir).is_ok_and(|meta| meta.is_dir()) {
+        return;
+    }
     let Ok(entries) = std::fs::read_dir(dir) else {
         return;
     };
@@ -409,6 +420,16 @@ mod tests {
         assert_eq!(card.reason.chars().count(), REASON_CHARS);
         assert_eq!(card.fields[0].placeholder.chars().count(), LABEL_CHARS);
         assert_eq!(card.url_host().as_deref(), Some("localhost:3000"));
+        let deep = format!(
+            "https://github.com.{}.evil.example:444/",
+            "login.".repeat(30) + "x"
+        );
+        let host = ask(json!({"label": "L", "reason": "r", "url": deep}))
+            .unwrap()
+            .url_host()
+            .unwrap();
+        assert!(host.starts_with('\u{2026}') && host.ends_with(".x.evil.example:444"));
+        assert_eq!(host.chars().count(), 1 + HOST_CHARS + ":444".len());
         let fields = ask(json!({"label": "L", "reason": "r", "fields": [
             {"name": "a", "label": hidden, "placeholder": long}]}))
         .unwrap()
@@ -462,6 +483,13 @@ mod tests {
         let folder = file.parent().unwrap();
         sweep(folder, SystemTime::now());
         assert!(file.exists(), "still young");
+        #[cfg(unix)]
+        {
+            let link = dir.path().join("link");
+            std::os::unix::fs::symlink(folder, &link).unwrap();
+            sweep(&link, SystemTime::now() + FILE_LIFE);
+            assert!(file.exists(), "reached by a link");
+        }
         sweep(folder, SystemTime::now() + FILE_LIFE);
         assert!(!file.exists());
     }

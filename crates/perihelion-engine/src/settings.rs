@@ -1395,7 +1395,7 @@ impl Engine {
         if json.contains(FAIL_SETTINGS_WRITE) {
             return Err(crate::error::Error::Invalid("the write failed".into()));
         }
-        if settings.recover_composer_drafts {
+        if self.apply_policy(settings.clone()).recover_composer_drafts {
             self.inner.store.set_setting(SETTINGS_KEY, &json)?;
         } else {
             self.inner

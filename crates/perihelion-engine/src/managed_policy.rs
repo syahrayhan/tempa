@@ -189,6 +189,23 @@ pub(crate) fn copy_fields(into: &mut ProjectDefaults, from: &ProjectDefaults, fi
     *into = serde_json::from_value(value).unwrap_or_default();
 }
 
+/// The agent T3 Code's `driver` stands for, as the app calls it.
+fn driver_name(driver: &str) -> &str {
+    match driver {
+        "claudeAgent" | "claude-code" => "Claude",
+        "codex" => "Codex",
+        "antigravity" => "Antigravity",
+        "cursor" => "Cursor",
+        "fx" => "FX",
+        "gemini" => "Gemini",
+        "kiro" => "Kiro",
+        "opencode" => "OpenCode",
+        "pi" => "Pi",
+        "acpRegistry" => "agents you add",
+        other => other,
+    }
+}
+
 impl ManagedPolicy {
     /// The policy at `path`, which `owner` alone may write; none when there is
     /// no file. Anything wrong with a file that is there is an error.
@@ -287,7 +304,8 @@ impl ManagedPolicy {
             .as_ref()
             .and_then(|p| p.allowed_drivers.as_ref())
         {
-            lines.push(format!("Agents allowed: {}.", allowed.join(", ")));
+            let names: Vec<&str> = allowed.iter().map(|driver| driver_name(driver)).collect();
+            lines.push(format!("Agents allowed: {}.", names.join(", ")));
         }
         for (off, what) in [
             (!self.allows_cookie_import(), "Importing browser cookies"),
@@ -765,6 +783,32 @@ mod tests {
                 assert_eq!(left[field], fields[field], "{field} beat a lock on {path}");
             }
         }
+    }
+
+    #[test]
+    fn drafts_are_kept_when_the_policy_says_so_against_the_users_own_choice() {
+        let data = tempfile::tempdir().unwrap();
+        let repo = tempfile::tempdir().unwrap();
+        let engine = Engine::in_memory(data.path()).unwrap();
+        let project = engine.add_project(repo.path()).unwrap();
+        let chat = engine
+            .create_thread(&project.id, "A", crate::Isolation::ProjectRoot)
+            .unwrap();
+        let policy = r#"{"schemaVersion":1,"organization":"x",
+            "settings":{"recover_composer_drafts":{"value":true,"locked":true}}}"#;
+        let (_dir, path, owner) = file(policy, 0o644);
+        engine.load_managed_policy(&path, owner).unwrap();
+        let draft = crate::SavedComposerDraft {
+            text: "Unsent".into(),
+            ..Default::default()
+        };
+        engine.save_composer_draft(&chat.id, &draft).unwrap();
+        // Another setting saved meanwhile clears nothing.
+        engine
+            .update_settings(|s| s.auto_pull = !s.auto_pull)
+            .unwrap();
+        let kept = engine.store().saved_composer_draft(&chat.id).unwrap();
+        assert_eq!(kept, Some(draft));
     }
 
     #[test]
