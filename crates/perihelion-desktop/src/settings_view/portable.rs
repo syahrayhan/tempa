@@ -1,14 +1,15 @@
 //! Explicit local transfer for a typed, versioned UI-only settings allowlist.
 use super::portable_interface::Interface;
 use super::*;
+use crate::keybindings::Shortcut;
 use gpui_kit::component::input::Textarea;
 use gpui_kit::{
     ClipboardItem,
     component::{Disableable as _, ThemeMode},
 };
-use perihelion_engine::{ChatWidth, CustomTheme, DiffLayout, KeyRule};
+use perihelion_engine::{ChatWidth, CustomTheme, DiffLayout, KeyRule, read_rule, rule_entry};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::BTreeSet;
 
 /// The shortcuts of the first version that could export a preset, with their keys then.
 const FIRST_KEYS: [(&str, &str); 9] = [
@@ -46,10 +47,13 @@ struct PortablePreset {
     chat_width: Option<u16>,
     default_diff_layout: DiffLayout,
     keybindings: crate::keybindings::Overrides,
-    /// The conditions that are not the command's own, or that share a key; empty for none.
-    /// Older versions have no such field and take an export without it.
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    conditions: BTreeMap<String, String>,
+    /// Every rule of the commands one key in `keybindings` can't describe, as the file
+    /// writes them. Older versions have no such field and take an export without it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    rules: Vec<serde_json::Value>,
+    /// Commands with a key of the preset that can't be used here.
+    #[serde(skip)]
+    left_out: BTreeSet<&'static str>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     interface: Option<Interface>,
 }
@@ -66,26 +70,34 @@ impl PortablePreset {
         };
         let rules = crate::keybindings_file::with_stored(&settings.keybindings, cx);
         let keys = crate::keybindings::effective(&rules);
-        // What differs from the defaults, by its key or by its condition.
-        let exported: Vec<_> = (crate::keybindings::SHORTCUTS.iter())
-            .filter_map(|shortcut| {
-                let key = keys[shortcut.id].clone();
-                let when = crate::keybindings::shown_when(*shortcut, &rules);
-                let own = key.is_some() && when != shortcut.default_when();
-                (own || key.as_deref() != shortcut.default_chord())
-                    .then_some((shortcut, key, when, own))
-            })
+        let exported: crate::keybindings::Overrides = (crate::keybindings::SHORTCUTS.iter())
+            .filter(|item| keys[item.id].as_deref() != item.default_chord())
+            .map(|item| (item.id.to_owned(), keys[item.id].clone()))
             .collect();
-        let conditions = (exported.iter())
-            .filter(|(item, key, _, own)| {
-                *own || key.is_some()
-                    && (exported.iter())
-                        .any(|(other, other_key, ..)| other.id != item.id && other_key == key)
-            })
-            .map(|(item, _, when, _)| {
-                let when = when.as_ref().map(ToString::to_string).unwrap_or_default();
-                (item.id.to_owned(), when)
-            })
+        // Whether `exported` alone gives the command's rules back.
+        let plain = |item: &Shortcut| {
+            let key = keys[item.id].as_deref();
+            match crate::keybindings::rules_of(*item, &rules).as_slice() {
+                [] => true,
+                [rule] if crate::keybindings::is_off(rule) => {
+                    key.is_none() && Some(rule.chord.as_str()) == item.default_chord()
+                }
+                [rule] => {
+                    crate::keybindings::is_default_when(*item, rule)
+                        && key == Some(rule.chord.as_str())
+                        && !exported.iter().any(|(other, taken)| {
+                            other != item.id
+                                && taken.as_deref() == key
+                                && !(item.sends() && other.starts_with("composer.send"))
+                        })
+                }
+                _ => false,
+            }
+        };
+        let listed = (crate::keybindings::SHORTCUTS.iter())
+            .filter(|item| !plain(item))
+            .flat_map(|item| crate::keybindings::rules_of(*item, &rules))
+            .map(rule_entry)
             .collect();
         Self {
             version: 1,
@@ -99,39 +111,109 @@ impl PortablePreset {
             chat_width: None,
             default_diff_layout: settings.default_diff_layout,
             interface: Some(Interface::from_settings(settings)),
-            keybindings: (exported.into_iter())
-                .map(|(item, key, ..)| (item.id.to_owned(), key))
-                .collect(),
-            conditions,
+            keybindings: exported,
+            rules: listed,
+            left_out: BTreeSet::new(),
         }
     }
 
-    /// The keys and conditions as rules of the file; `None` for a condition that is not
-    /// one, or that names no key of the preset.
-    fn rules(&self) -> Option<Vec<KeyRule>> {
-        let mut rules = crate::keybindings::rules_from(&self.keybindings).0;
-        for (id, text) in &self.conditions {
-            self.keybindings.get(id)?.as_ref()?;
-            let item = crate::keybindings::item_for(id)?;
-            let when = match text.as_str() {
-                "" => None,
-                text => Some(perihelion_engine::When::parse(text)?),
-            };
-            (rules.iter_mut())
-                .filter(|rule| {
-                    crate::keybindings::item_for(&rule.command)
-                        .is_some_and(|found| found.id == item.id)
-                })
-                .for_each(|rule| rule.when = when.clone());
-        }
-        Some(rules)
+    /// The rules [`Self::rules`] lists; `None` when one can't be read.
+    fn listed(&self) -> Option<Vec<KeyRule>> {
+        (self.rules.iter())
+            .map(|entry| read_rule(entry).ok())
+            .collect()
+    }
+
+    /// The keys of the preset as rules of the file, and the commands whose whole list
+    /// of rules it gives.
+    fn wanted(&self) -> (Vec<KeyRule>, BTreeSet<&'static str>) {
+        let mut listed = self.listed().unwrap_or_default();
+        let ids: BTreeSet<_> = (listed.iter())
+            .filter_map(|rule| Some(crate::keybindings::item_for(&rule.command)?.id))
+            .collect();
+        let mut plain = self.keybindings.clone();
+        plain.retain(|id, _| !ids.contains(id.as_str()));
+        listed.extend(crate::keybindings::rules_from(&plain).0);
+        (listed, ids)
     }
 
     fn import_keys(&self, engine: &Engine, cx: &mut App) -> Result<(), String> {
+        let (rules, listed) = self.wanted();
+        crate::keybindings_file::import(engine, &rules, &listed, &self.left_out, cx)
+    }
+
+    /// Takes out the keys that can't be used here, each on its own, and notes whose
+    /// they were: the rest of the preset still applies.
+    fn leave_out_keys(&mut self, cx: &App) -> Result<(), &'static str> {
+        const UNKNOWN: &str = "The preset contains an unknown shortcut action.";
+        let shortcut = |id: &str| {
+            (crate::keybindings::SHORTCUTS.iter())
+                .find(|item| item.id == id)
+                .ok_or(UNKNOWN)
+        };
+        let mut listed = BTreeSet::new();
+        let mut kept = Vec::new();
         let rules = self
-            .rules()
-            .ok_or("The preset has a condition that can't be read.")?;
-        crate::keybindings_file::import(engine, &rules, &self.conditions, cx)
+            .listed()
+            .ok_or("The preset has an unreadable shortcut.")?;
+        for (rule, entry) in rules.into_iter().zip(std::mem::take(&mut self.rules)) {
+            let item = crate::keybindings::item_for(&rule.command).ok_or(UNKNOWN)?;
+            listed.insert(item.id);
+            if crate::keybindings::is_off(&rule)
+                || crate::keybindings::acceptable(item, &rule.chord, cx)
+            {
+                kept.push(entry);
+            } else {
+                self.left_out.insert(item.id);
+            }
+        }
+        self.rules = kept;
+        // What `rules` lists is not read from `keybindings` again, even with every
+        // rule of it left out: that key would pass no check.
+        (self.keybindings).retain(|id, _| !listed.contains(id.as_str()));
+        // A key of `keybindings` alone can't be shared, nor take the default of a
+        // command the preset says nothing of. Which commands give theirs up depends on
+        // the defaults of the version that wrote it.
+        let current: Vec<_> = (crate::keybindings::SHORTCUTS.iter())
+            .map(|item| (item.id, item.default))
+            .collect();
+        let mut seen: Vec<(Shortcut, String)> = Vec::new();
+        let mut refused = Vec::new();
+        for (id, chord) in &self.keybindings {
+            let item = *shortcut(id)?;
+            let Some(chord) = chord else { continue };
+            let named = |defaults: &[(&str, &str)]| {
+                defaults.iter().all(|(other, key)| {
+                    key != chord
+                        || *other == item.id
+                        || self.keybindings.contains_key(*other)
+                        || listed.contains(other)
+                })
+            };
+            let twice = seen.iter().any(|(other, taken)| {
+                taken == chord
+                    && !(other.sends() && item.sends())
+                    && other.place.overlaps(item.place)
+            });
+            if twice
+                || !(named(&current) || named(&FIRST_KEYS))
+                || !crate::keybindings::acceptable(item, chord, cx)
+            {
+                refused.push(item.id);
+            } else {
+                seen.push((item, chord.clone()));
+            }
+        }
+        for id in refused {
+            self.keybindings.remove(id);
+            self.left_out.insert(id);
+        }
+        self.keybindings.retain(|id, chord| {
+            !crate::keybindings::SHORTCUTS
+                .iter()
+                .any(|action| action.id == id && chord.as_deref() == action.default_chord())
+        });
+        Ok(())
     }
 
     /// What leaves the device: custom themes stay local, so the default theme
@@ -214,59 +296,7 @@ impl PortablePreset {
         {
             return Err("The preset contains an unsupported font size or chat width.");
         }
-        const REFUSED: &str = "The preset contains a reserved, invalid, or conflicting shortcut.";
-        let rules = preset.rules().ok_or(REFUSED)?;
-        let keys = crate::keybindings::effective(&rules);
-        // An export names the shortcuts that give up their key for its choices. Which
-        // ones do depends on the defaults of the version that wrote it.
-        let named = |defaults: &[(&str, &str)]| {
-            defaults.iter().all(|(id, key)| {
-                preset.keybindings.contains_key(*id)
-                    // Only a rule with the command's own condition takes a key.
-                    || !rules.iter().any(|rule| {
-                        rule.chord == *key
-                            && crate::keybindings::item_for(&rule.command).is_some_and(|item| {
-                                crate::keybindings::is_default_when(item, rule)
-                            })
-                    })
-            })
-        };
-        let current: Vec<_> = crate::keybindings::SHORTCUTS
-            .iter()
-            .map(|item| (item.id, item.default))
-            .collect();
-        if !named(&current) && !named(&FIRST_KEYS) {
-            return Err(REFUSED);
-        }
-        for (id, chord) in &preset.keybindings {
-            let (Some(effective), Some(item)) =
-                (keys.get(id.as_str()), crate::keybindings::item_for(id))
-            else {
-                return Err("The preset contains an unknown shortcut action.");
-            };
-            // Send keys may share a key, and so may commands whose conditions are written.
-            let twice = chord.is_some()
-                && !preset.conditions.contains_key(id)
-                && preset.keybindings.iter().any(|(other, key)| {
-                    other != id
-                        && key == chord
-                        && !preset.conditions.contains_key(other)
-                        && crate::keybindings::item_for(other).is_some_and(|other| {
-                            !(other.sends() && item.sends()) && other.place.overlaps(item.place)
-                        })
-                });
-            let allowed = (chord.as_deref())
-                .is_none_or(|chord| crate::keybindings::acceptable(item, chord, cx));
-            if effective != chord || twice || !allowed {
-                return Err(REFUSED);
-            }
-        }
-        preset.keybindings.retain(|id, chord| {
-            preset.conditions.contains_key(id)
-                || !crate::keybindings::SHORTCUTS
-                    .iter()
-                    .any(|action| action.id == id && chord.as_deref() == action.default_chord())
-        });
+        preset.leave_out_keys(cx)?;
         Ok(preset)
     }
 
@@ -357,10 +387,7 @@ impl PortablePreset {
             rows.extend(new.changes(old));
         }
         // What each action ends up with: a choice also takes its key from another action.
-        let (old_rules, new_rules) = (
-            before.rules().unwrap_or_default(),
-            self.rules().unwrap_or_default(),
-        );
+        let ((old_rules, _), (new_rules, listed)) = (before.wanted(), self.wanted());
         let (old, new) = (
             crate::keybindings::effective(&old_rules),
             crate::keybindings::effective(&new_rules),
@@ -376,13 +403,26 @@ impl PortablePreset {
                 show(old[action.id].as_deref()),
                 show(new[action.id].as_deref()),
             );
+            let mine = crate::keybindings::rules_of(*action, &new_rules);
+            if self.left_out.contains(action.id) {
+                // The key itself is the preset's text, so it is not shown.
+                rows.push(format!(
+                    "{}: a shortcut can't be used here and is left out",
+                    action.label
+                ));
+                if mine.is_empty() {
+                    continue;
+                }
+            }
             if old != new {
                 rows.push(format!("{}: {old} → {new}", action.label));
-            } else if self.conditions.contains_key(action.id)
-                && crate::keybindings::shown_when(*action, &old_rules)
-                    != crate::keybindings::shown_when(*action, &new_rules)
+            } else if listed.contains(action.id)
+                && !crate::keybindings_file::same_keys(
+                    &crate::keybindings::rules_of(*action, &old_rules),
+                    &mine,
+                )
             {
-                rows.push(format!("{}: condition changes", action.label));
+                rows.push(format!("{}: shortcuts change", action.label));
             }
         }
         rows
@@ -629,14 +669,22 @@ mod tests {
             unknown["permission_rules"] = "PRIVATE_RULE".into();
             assert!(PortablePreset::decode(&unknown.to_string(), app).is_err());
             assert!(PortablePreset::decode(&"x".repeat(PRESET_MAX_BYTES + 1), app).is_err());
+            // A key that can't be taken is left out, and only it.
             for invalid in ["mod-q", "mod-b", "malformed"] {
                 let mut invalid_preset = preset.clone();
+                invalid_preset.chat_width = Some(800);
                 invalid_preset
                     .keybindings
                     .insert("chat.new".into(), Some(invalid.into()));
+                let json = serde_json::to_string(&invalid_preset).unwrap();
+                let read = PortablePreset::decode(&json, app).unwrap();
+                assert!(!read.keybindings.contains_key("chat.new"), "{invalid}");
+                assert_eq!(read.left_out, BTreeSet::from(["chat.new"]), "{invalid}");
+                assert_eq!(read.chat_width, Some(800));
+                let rows = read.changes(&preset);
                 assert!(
-                    PortablePreset::decode(&serde_json::to_string(&invalid_preset).unwrap(), app)
-                        .is_err()
+                    rows.iter().any(|row| row.ends_with("is left out")),
+                    "{rows:?}"
                 );
             }
             // Older versions had other defaults: `mod-d` was free, `mod-\\` the sidebar's.
@@ -911,6 +959,75 @@ mod tests {
                 crate::keybindings::shown_when(terminal, rules),
                 perihelion_engine::When::parse("!terminalFocus")
             );
+        });
+    }
+
+    #[gpui_kit::test]
+    fn every_command_keeps_all_its_keys_through_an_export(cx: &mut gpui_kit::TestAppContext) {
+        use crate::keybindings_file::{self, Edit};
+        cx.update(gpui_kit::init);
+        cx.update(|app| {
+            let fresh = |app: &mut App| {
+                let dir = tempfile::tempdir().unwrap();
+                let engine = Engine::in_memory(dir.path()).unwrap();
+                let text = perihelion_engine::keybindings_text(&keybindings_file::path(&engine));
+                keybindings_file::apply(&engine, text, app);
+                (dir, engine)
+            };
+            for item in crate::keybindings::SHORTCUTS {
+                let (_dir, engine) = fresh(app);
+                // Save the condition as shown, then add a key, as Settings does.
+                if item.default_chord().is_some() {
+                    let edit = Edit::When {
+                        old: None,
+                        when: item.default_when(),
+                    };
+                    keybindings_file::change(&engine, *item, edit, app).unwrap();
+                }
+                for chord in ["mod-f13", "mod-f14"] {
+                    let edit = Edit::Add {
+                        chord: chord.into(),
+                    };
+                    keybindings_file::change(&engine, *item, edit, app).unwrap();
+                }
+                let keys = |app: &App| {
+                    crate::keybindings::rules_of(*item, keybindings_file::rules(app))
+                        .into_iter()
+                        .map(|rule| (rule.chord.clone(), rule.when.clone()))
+                        .collect::<Vec<_>>()
+                };
+                let wanted = keys(app);
+                let preset = PortablePreset::from_settings(&AppSettings::default(), &[], app);
+                let json = serde_json::to_string(&preset).unwrap();
+                let read = PortablePreset::decode(&json, app)
+                    .unwrap_or_else(|error| panic!("{}: {error} {json}", item.id));
+                assert!(read.left_out.is_empty(), "{} {json}", item.id);
+                let (_other, engine) = fresh(app);
+                read.import_keys(&engine, app).unwrap();
+                assert_eq!(keys(app), wanted, "{} {json}", item.id);
+            }
+            // One key of a list that can't be taken: the others still come.
+            let (_dir, engine) = fresh(app);
+            let mut preset = PortablePreset::from_settings(&AppSettings::default(), &[], app);
+            preset.rules = ["mod+q", "mod+f13"]
+                .map(|key| serde_json::json!({"key": key, "command": "chat.new"}))
+                .into();
+            let read =
+                PortablePreset::decode(&serde_json::to_string(&preset).unwrap(), app).unwrap();
+            assert_eq!(read.left_out, BTreeSet::from(["chat.new"]));
+            read.import_keys(&engine, app).unwrap();
+            let keys = crate::keybindings::effective(keybindings_file::rules(app));
+            assert_eq!(keys["chat.new"].as_deref(), Some("mod-f13"));
+
+            // With none of the list left, its `keybindings` entry doesn't get in either.
+            let (_dir, engine) = fresh(app);
+            preset.rules.truncate(1);
+            (preset.keybindings).insert("chat.new".into(), Some("mod-q".into()));
+            let read =
+                PortablePreset::decode(&serde_json::to_string(&preset).unwrap(), app).unwrap();
+            assert_eq!(read.left_out, BTreeSet::from(["chat.new"]));
+            read.import_keys(&engine, app).unwrap();
+            assert!(keybindings_file::rules(app).is_empty());
         });
     }
 }

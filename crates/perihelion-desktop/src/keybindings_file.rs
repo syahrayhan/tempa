@@ -7,7 +7,7 @@ use perihelion_engine::{
     parse_keybindings, read_rule, rule_entry,
 };
 use serde_json::Value;
-use std::collections::BTreeMap;
+use std::collections::BTreeSet;
 
 use crate::keybindings::{self, Overrides, Shortcut};
 
@@ -76,28 +76,42 @@ pub(crate) fn reset_all(engine: &Engine, cx: &mut App) -> Result<(), String> {
     Ok(())
 }
 
-/// Puts the keys of a preset into the file. A command whose key stays keeps its rules.
+/// Whether two lists of one command's rules give the same keys under the same conditions.
+pub(crate) fn same_keys(a: &[&KeyRule], b: &[&KeyRule]) -> bool {
+    let keys = |rules: &[&KeyRule]| -> Vec<_> {
+        (rules.iter())
+            .map(|rule| (rule.chord.clone(), rule.when.clone()))
+            .collect()
+    };
+    keys(a) == keys(b)
+}
+
+/// Puts the keys of a preset into the file. A command whose keys stay keeps its rules, as
+/// does one in `left_out` that the preset gives no other key. Of a command in `listed`
+/// the preset gives every rule, of any other one key.
 pub(crate) fn import(
     engine: &Engine,
     wanted: &[KeyRule],
-    conditioned: &BTreeMap<String, String>,
+    listed: &BTreeSet<&str>,
+    left_out: &BTreeSet<&str>,
     cx: &mut App,
 ) -> Result<(), String> {
     let (now, next) = (
         keybindings::effective(rules(cx)),
         keybindings::effective(wanted),
     );
-    let changed: Vec<&str> = (now.iter())
-        // A condition counts only where the preset gives one: it says nothing of others.
-        .filter(|(id, key)| {
-            next[**id] != **key
-                || conditioned.contains_key(**id)
-                    && keybindings::item_for(id).is_some_and(|item| {
-                        keybindings::shown_when(item, rules(cx))
-                            != keybindings::shown_when(item, wanted)
-                    })
+    let changed: Vec<&str> = (keybindings::SHORTCUTS.iter())
+        .filter(|item| {
+            let mine = keybindings::rules_of(**item, wanted);
+            if left_out.contains(item.id) && mine.is_empty() {
+                false
+            } else if listed.contains(item.id) {
+                !same_keys(&keybindings::rules_of(**item, rules(cx)), &mine)
+            } else {
+                now[item.id] != next[item.id]
+            }
         })
-        .map(|(id, _)| *id)
+        .map(|item| item.id)
         .collect();
     if changed.is_empty() {
         return Ok(());

@@ -1276,7 +1276,10 @@ fn system_key(chord: &str) -> bool {
 
 /// Whether a preset may give `item` this key: its own, or one that nothing else uses.
 pub(crate) fn acceptable(item: Shortcut, chord: &str, cx: &App) -> bool {
-    chord == item.default || item.takes(chord) || reserved_reason(chord, cx).is_none()
+    chord == item.default
+        || item.also.contains(&chord)
+        || item.takes(chord)
+        || reserved_reason(chord, cx).is_none()
 }
 
 /// The user's rules for `item` that are used, in the file's order.
@@ -1359,6 +1362,7 @@ fn every_key(rules: &[KeyRule]) -> Vec<Bound<'_>> {
 }
 
 /// The condition of the key [`effective`] shows.
+#[cfg(test)]
 pub(crate) fn shown_when(item: Shortcut, rules: &[KeyRule]) -> Option<When> {
     let shown = resolve(rules)
         .into_iter()
