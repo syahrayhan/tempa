@@ -144,6 +144,16 @@ macro_rules! settings_enum {
 }
 
 settings_enum! {
+    /// "Time format": how a time of day is written; see [`crate::format_time`].
+    TimeFormat {
+        #[default]
+        System => ("system", "System default"),
+        Hour12 => ("12-hour", "12-hour"),
+        Hour24 => ("24-hour", "24-hour"),
+    }
+}
+
+settings_enum! {
     /// Which key combination sends the composer message.
     SendShortcut {
         #[default]
@@ -655,6 +665,8 @@ pub struct AppSettings {
     pub always_reduce_motion: bool,
     /// How long panels take to open and close, in milliseconds. 0: at once.
     pub panel_animation_ms: u16,
+    #[serde(deserialize_with = "or_default")]
+    pub time_format: TimeFormat,
     pub chat_width: u16,
     /// Keep the workspace and branch line under the composer of a started thread.
     pub composer_context: bool,
@@ -943,6 +955,7 @@ impl Default for AppSettings {
             mono_font_size: 13,
             always_reduce_motion: false,
             panel_animation_ms: 0,
+            time_format: TimeFormat::default(),
             chat_width: 736,
             composer_context: false,
             effort_bars: false,

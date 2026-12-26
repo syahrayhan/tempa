@@ -1041,6 +1041,7 @@ impl Workspace {
             ),
         };
         theme::update_older_settings(&engine, &mut settings);
+        perihelion_engine::set_time_format(settings.time_format);
         composer.update(cx, |state, cx| {
             state.set_submit_on_enter(settings.send_shortcut == SendShortcut::Enter, cx)
         });
@@ -1466,6 +1467,7 @@ impl Workspace {
         cx.spawn(async move |this, cx| {
             cx.background_spawn(async {
                 read_local_offset();
+                read_system_clock();
                 open_in::find_installed();
             })
             .await;

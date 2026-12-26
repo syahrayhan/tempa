@@ -188,7 +188,10 @@ pub fn usage_report(
     let (mut periods, window): (Vec<Period>, String) = if range == UsageRange::Day {
         let periods = (0..24)
             .map(|hour| Period {
-                label: zoned(since + hour * HOUR_MS).strftime("%H:%M").to_string(),
+                label: {
+                    let at = zoned(since + hour * HOUR_MS);
+                    crate::clock::time_of_day(at.hour().into(), at.minute().into())
+                },
                 models: Vec::new(),
             })
             .collect();

@@ -189,7 +189,12 @@ fn plural(n: i64, unit: &str) -> String {
 }
 
 /// `6 days ago (Dec 7, 2026 at 8:05 PM)`: age plus the local wall-clock time.
-pub(super) fn format_marker_time(now_ms: i64, then_ms: i64, offset_ms: i64) -> String {
+pub(super) fn format_marker_time(
+    now_ms: i64,
+    then_ms: i64,
+    offset_ms: i64,
+    twelve: bool,
+) -> String {
     let age = (now_ms - then_ms).max(0);
     let days = age / DAY_MS;
     let relative = match age / 1000 {
@@ -204,11 +209,10 @@ pub(super) fn format_marker_time(now_ms: i64, then_ms: i64, offset_ms: i64) -> S
     let (year, month, day) = civil_from_days(local.div_euclid(DAY_MS));
     let minutes_of_day = local.rem_euclid(DAY_MS) / 60_000;
     let (hour, minute) = (minutes_of_day / 60, minutes_of_day % 60);
-    let meridiem = if hour < 12 { "AM" } else { "PM" };
-    let hour12 = if hour % 12 == 0 { 12 } else { hour % 12 };
     format!(
-        "{relative} ({} {day}, {year} at {hour12}:{minute:02} {meridiem})",
-        MONTHS[month as usize - 1]
+        "{relative} ({} {day}, {year} at {})",
+        MONTHS[month as usize - 1],
+        perihelion_engine::format_time(hour, minute, twelve)
     )
 }
 
@@ -436,7 +440,13 @@ impl Workspace {
                     ))
                     .child(meta_row(
                         Icon::new(IconName::Clock).xsmall().into_any_element(),
-                        format_marker_time(now_ms(), item.created_at, local_offset_ms()).into(),
+                        format_marker_time(
+                            now_ms(),
+                            item.created_at,
+                            local_offset_ms(),
+                            perihelion_engine::twelve_hour(),
+                        )
+                        .into(),
                     )),
             )
             .child(divider())
@@ -719,11 +729,11 @@ mod tests {
     #[test]
     fn marker_time_leap_day_and_noon() {
         assert_eq!(
-            format_marker_time(T0, T0, 0),
+            format_marker_time(T0, T0, 0, true),
             "just now (Feb 29, 2000 at 12:00 AM)"
         );
         assert_eq!(
-            format_marker_time(T0 + 12 * HOUR, T0 + 12 * HOUR, 0),
+            format_marker_time(T0 + 12 * HOUR, T0 + 12 * HOUR, 0, true),
             "just now (Feb 29, 2000 at 12:00 PM)"
         );
     }
@@ -733,13 +743,13 @@ mod tests {
         // 03:30 UTC at UTC-5 is 22:30 on the previous day.
         let then = T0 + 3 * HOUR + 30 * 60_000;
         assert_eq!(
-            format_marker_time(then, then, -5 * HOUR),
+            format_marker_time(then, then, -5 * HOUR, true),
             "just now (Feb 28, 2000 at 10:30 PM)"
         );
         // And a positive offset can cross forward into the next year.
         let nye = 946_684_800_000 - HOUR; // 1999-12-31 23:00 UTC
         assert_eq!(
-            format_marker_time(nye, nye, 2 * HOUR),
+            format_marker_time(nye, nye, 2 * HOUR, true),
             "just now (Jan 1, 2000 at 1:00 AM)"
         );
     }
@@ -747,7 +757,7 @@ mod tests {
     #[test]
     fn marker_time_relative_labels() {
         let rel = |age: i64| {
-            let text = format_marker_time(T0 + age, T0, 0);
+            let text = format_marker_time(T0 + age, T0, 0, true);
             text.split(" (").next().unwrap().to_string()
         };
         assert_eq!(rel(0), "just now");
@@ -766,7 +776,9 @@ mod tests {
         assert_eq!(rel(800 * DAY_MS), "2 years ago");
         // Clock skew: a prompt from the future reads as just now.
         assert_eq!(
-            format_marker_time(T0 - 5000, T0, 0).split(" (").next(),
+            format_marker_time(T0 - 5000, T0, 0, true)
+                .split(" (")
+                .next(),
             Some("just now")
         );
     }
@@ -777,7 +789,7 @@ mod tests {
         let then = (20_794 * DAY_MS) + 20 * HOUR + 5 * 60_000;
         assert_eq!(civil_from_days(20_794), (2026, 12, 7));
         assert_eq!(
-            format_marker_time(then + 6 * DAY_MS, then, 0),
+            format_marker_time(then + 6 * DAY_MS, then, 0, true),
             "6 days ago (Dec 7, 2026 at 8:05 PM)"
         );
     }

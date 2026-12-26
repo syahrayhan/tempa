@@ -7,6 +7,7 @@ pub(super) enum Group {
     System,
     Sidebar,
     Confirmations,
+    Display,
     Terminal,
     Transcription,
     SpeechServices,
@@ -103,6 +104,11 @@ impl Group {
                 SettingsTab::General,
                 "Confirmations",
                 "confirm archive delete quit shortcut ask",
+            ),
+            Self::Display => (
+                SettingsTab::General,
+                "Display",
+                "time format clock 12-hour 24-hour am pm",
             ),
             Self::Terminal => (
                 SettingsTab::General,
@@ -467,6 +473,7 @@ impl Group {
                 "Terminal close confirmation",
                 "Quit shortcut",
             ],
+            Self::Display => &["Time format"],
             Self::Terminal => &["Terminal shell"],
             Self::Motion => &["Reduced motion", "Panel animations"],
             Self::Type => &[
@@ -702,6 +709,7 @@ impl Group {
         Self::System,
         Self::Sidebar,
         Self::Confirmations,
+        Self::Display,
         Self::Terminal,
         Self::Transcription,
         Self::SpeechServices,
@@ -807,6 +815,7 @@ impl Group {
                 confirm_terminal_close => "Terminal close confirmation",
                 quit_shortcut => "Quit shortcut",
             },
+            Self::Display => restore! { time_format => "Time format" },
             Self::Terminal => restore! { terminal_shell => "Terminal shell" },
             Self::Theme => restore! {
                 follow_system_appearance => "Follow the system appearance",

@@ -1,4 +1,5 @@
 //! Explicit local transfer for a typed, versioned UI-only settings allowlist.
+use super::portable_interface::Interface;
 use super::*;
 use gpui_kit::component::input::Textarea;
 use gpui_kit::{
@@ -41,6 +42,8 @@ struct PortablePreset {
     chat_width: u16,
     default_diff_layout: DiffLayout,
     keybindings: crate::keybindings::Overrides,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    interface: Option<Interface>,
 }
 
 impl PortablePreset {
@@ -65,6 +68,7 @@ impl PortablePreset {
             always_reduce_motion: settings.always_reduce_motion,
             chat_width: settings.chat_width.clamp(640, 1200),
             default_diff_layout: settings.default_diff_layout,
+            interface: Some(Interface::from_settings(settings)),
             keybindings: crate::keybindings::SHORTCUTS
                 .iter()
                 .filter_map(|shortcut| {
@@ -216,6 +220,9 @@ impl PortablePreset {
                 .any(|action| action.id == id)
         });
         settings.keybindings.extend(self.keybindings.clone());
+        if let Some(interface) = &self.interface {
+            interface.apply(settings);
+        }
     }
 
     fn changes(&self, before: &Self, cx: &App) -> Vec<String> {
@@ -257,6 +264,9 @@ impl PortablePreset {
             "Default diff layout",
             |v: &DiffLayout| v.label()
         );
+        if let (Some(old), Some(new)) = (&before.interface, &self.interface) {
+            rows.extend(new.changes(old));
+        }
         // What each action ends up with: a choice also takes its key from another action.
         let (old, new) = (
             crate::keybindings::effective(&before.keybindings, cx),

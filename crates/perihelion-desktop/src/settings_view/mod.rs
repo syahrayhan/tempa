@@ -24,6 +24,7 @@ pub use palette::SettingKey;
 pub(crate) use palette::setting_entries;
 mod panel_animations;
 mod portable;
+mod portable_interface;
 mod processes;
 mod provider_instance;
 mod provider_models;

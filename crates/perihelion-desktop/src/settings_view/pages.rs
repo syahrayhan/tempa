@@ -20,7 +20,7 @@ use gpui_kit::{
 };
 use perihelion_engine::{
     DiffColors, DiffLayout, InteractionMode, ProjectOrder, QuitShortcut, RuleAction, RuntimeMode,
-    ScreenReaderAnnouncements, SendShortcut, StreamingMode, ToolCallVisibility,
+    ScreenReaderAnnouncements, SendShortcut, StreamingMode, TimeFormat, ToolCallVisibility,
     parse_permission_rules,
 };
 
@@ -318,6 +318,23 @@ impl SettingsView {
             ),
         ];
 
+        let display = vec![setting_row(
+            &look,
+            "Time format",
+            Some("System default follows your OS clock preference.".into()),
+            self.choice(
+                "time-format",
+                "Time format",
+                TimeFormat::ALL
+                    .iter()
+                    .map(|&format| (format.label().into(), format))
+                    .collect(),
+                s.time_format,
+                |s, v| s.time_format = v,
+                cx,
+            ),
+        )];
+
         let shell_note = if s.terminal_shell.is_empty() || s.terminal_shell_program().is_some() {
             "Executable name or full path, without arguments. Used for new terminals when the project does not choose one."
         } else {
@@ -332,6 +349,7 @@ impl SettingsView {
             self.section(&look, Group::System, notifications),
             self.section(&look, Group::Sidebar, sidebar),
             self.section(&look, Group::Confirmations, confirmations),
+            self.section(&look, Group::Display, display),
             self.section(
                 &look,
                 Group::Terminal,

@@ -623,16 +623,45 @@ pub(super) fn local_offset_ms() -> i64 {
     LOCAL_OFFSET.get().copied().unwrap_or_default()
 }
 
-/// The local time of day of `at` (milliseconds since 1970) as `3:07 PM`.
+/// The local time of day of `at` (milliseconds since 1970), as "Time format" asks.
 pub(crate) fn local_clock(at: i64) -> String {
-    clock_label(at, local_offset_ms())
+    let (hour, minute) = clock_at(at, local_offset_ms());
+    perihelion_engine::time_of_day(hour, minute)
 }
 
-fn clock_label(at: i64, offset_ms: i64) -> String {
+fn clock_at(at: i64, offset_ms: i64) -> (i64, i64) {
     let minutes = (at + offset_ms).div_euclid(60_000).rem_euclid(24 * 60);
-    let (hour, minute) = (minutes / 60, minutes % 60);
-    let half = if hour < 12 { "AM" } else { "PM" };
-    format!("{}:{minute:02} {half}", (hour + 11) % 12 + 1)
+    (minutes / 60, minutes % 60)
+}
+
+/// Whether a clock pattern counts to twelve: ICU's `h a`, or `%I:%M %p`.
+#[cfg(any(not(target_os = "macos"), test))]
+fn counts_to_twelve(t_fmt: &str) -> bool {
+    ["%I", "%l", "%r", "%p"].iter().any(|p| t_fmt.contains(p))
+}
+
+/// Asks the computer whether it writes times with AM and PM: macOS's own
+/// "24-hour time", and the locale elsewhere. Call it off the UI thread.
+pub(super) fn read_system_clock() {
+    #[cfg(target_os = "macos")]
+    {
+        use objc2_foundation::{NSDateFormatter, NSLocale, ns_string};
+        // "j" is the hour as this Mac writes it, with its "24-hour time" switch.
+        let pattern = NSDateFormatter::dateFormatFromTemplate_options_locale(
+            ns_string!("j"),
+            0,
+            Some(&NSLocale::currentLocale()),
+        );
+        let twelve = pattern.is_some_and(|pattern| pattern.to_string().contains('a'));
+        perihelion_engine::set_system_twelve_hour(twelve);
+    }
+    // Windows has no `locale`, and keeps 24-hour.
+    #[cfg(not(target_os = "macos"))]
+    if let Ok(out) = std::process::Command::new("locale").arg("t_fmt").output() {
+        perihelion_engine::set_system_twelve_hour(counts_to_twelve(&String::from_utf8_lossy(
+            &out.stdout,
+        )));
+    }
 }
 
 /// Asks the system for the UTC offset once. Starts a process, so call it off
@@ -1013,10 +1042,12 @@ mod tests {
     #[test]
     fn the_clock_follows_the_machine_offset() {
         let hour = 3_600_000;
-        assert_eq!(clock_label(0, 0), "12:00 AM");
-        assert_eq!(clock_label(8 * hour + 7 * 60_000, 7 * hour), "3:07 PM");
-        assert_eq!(clock_label(0, -hour), "11:00 PM");
-        assert_eq!(clock_label(12 * hour, 0), "12:00 PM");
+        assert!(counts_to_twelve("%I:%M:%S %p") && counts_to_twelve("%r"));
+        assert!(!counts_to_twelve("%H:%M:%S") && !counts_to_twelve("%T"));
+        assert_eq!(clock_at(0, 0), (0, 0));
+        assert_eq!(clock_at(8 * hour + 7 * 60_000, 7 * hour), (15, 7));
+        assert_eq!(clock_at(0, -hour), (23, 0));
+        assert_eq!(clock_at(12 * hour, 0), (12, 0));
     }
 
     #[test]

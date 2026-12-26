@@ -748,6 +748,7 @@ impl Workspace {
         self.composer
             .update(cx, |state, cx| state.set_submit_on_enter(enter_sends, cx));
         self.transcript_scroll.remeasure();
+        perihelion_engine::set_time_format(settings.time_format);
         let fetched_every = perihelion_engine::Background::of(&self.settings).git_fetch_secs;
         // The caller's copy may predate an answer given on the Usage page.
         let usage = std::mem::take(&mut self.settings.usage);

@@ -49,6 +49,7 @@ mod ci_fix;
 mod claude_chrome;
 mod cleanup;
 mod cli_path;
+mod clock;
 mod code_workspace;
 mod compare;
 mod composer_text;
@@ -242,6 +243,7 @@ pub use cleanup::{
     CleanupScope, FolderUse, KeepWhen, LocalCommits, PrOf, ProjectCleanup, RemovalClaim,
 };
 pub use cli_path::{CliCommand, CliPath};
+pub use clock::{format_time, set_system_twelve_hour, set_time_format, time_of_day, twelve_hour};
 pub use code_workspace::{WorkspaceFolder, WorkspaceImport};
 pub use compare::{
     CandidateStatus, CompareCandidate, Comparison, ComparisonPick, MAX_COMPARE_AGENTS,
@@ -343,8 +345,8 @@ pub use settings::{
     CustomThemeColors, DiffColors, DiffLayout, DiffView, DiffViewScope, FileViewSettings,
     InstanceSettings, InteractionMode, McpServerConfig, PowerProfile, ProjectOrder,
     ProviderOverride, QuitShortcut, RuntimeMode, SendShortcut, SettleMark, StreamingMode,
-    UpdateTrack, WORKFLOW_ARGS, WorkflowConfig, current_theme_id, is_settled, match_workflow,
-    merge_settings, normalize_trigger, workflows_matching,
+    TimeFormat, UpdateTrack, WORKFLOW_ARGS, WorkflowConfig, current_theme_id, is_settled,
+    match_workflow, merge_settings, normalize_trigger, workflows_matching,
 };
 pub use ship::{
     MAX_CONFLICT_ROUNDS, MAX_FEEDBACK_ROUNDS, MAX_SHIP_FIXES, ShipState, ShipStep, waits_on_checks,

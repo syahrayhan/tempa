@@ -87,7 +87,8 @@ struct UsageBlock {
 }
 
 fn stamp(at: OffsetDateTime) -> String {
-    format!("{} {:02}:{:02} UTC", at.date(), at.hour(), at.minute())
+    let time = perihelion_engine::time_of_day(at.hour().into(), at.minute().into());
+    format!("{} {time} UTC", at.date())
 }
 
 fn freshness(at: Option<OffsetDateTime>, now: OffsetDateTime, expired: bool) -> String {
