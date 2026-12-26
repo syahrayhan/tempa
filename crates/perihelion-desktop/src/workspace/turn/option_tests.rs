@@ -702,3 +702,147 @@ fn a_model_the_session_never_took_takes_no_second_message(cx: &mut gpui_kit::Tes
         "did not switch to \u{201c}m2\u{201d}",
     );
 }
+
+/// A project action the first message of a new worktree waits for.
+fn waits_for(ws: &mut Workspace) {
+    ws.settings = ws
+        .engine
+        .update_settings(|s| {
+            s.recover_composer_drafts = true;
+            s.project_actions = vec![perihelion_engine::ProjectAction {
+                id: "up".into(),
+                name: "Up".into(),
+                command: "sleep 60".into(),
+                run_on_worktree_create: true,
+                run_async: false,
+                ..Default::default()
+            }];
+        })
+        .unwrap();
+}
+
+/// Lets the shells and the timers of a waiting message run until `done`.
+fn advance(fake: &Fake, cx: &mut gpui_kit::TestAppContext, done: impl Fn(&Workspace) -> bool) {
+    let started = std::time::Instant::now();
+    loop {
+        cx.executor().advance_clock(Duration::from_millis(100));
+        cx.run_until_parked();
+        if fake.workspace.read_with(cx, |ws, _| done(ws)) {
+            return;
+        }
+        assert!(started.elapsed() < Duration::from_secs(20), "timed out");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+#[cfg(unix)]
+#[gpui_kit::test]
+fn a_new_worktrees_action_leaves_the_checkout_and_the_keys_and_stop_ends_the_wait(
+    cx: &mut gpui_kit::TestAppContext,
+) {
+    let fake = Fake::with_agent(cx, AGENT);
+    fake.how("m1");
+    commit(fake.folder.path());
+    let mut thread = None;
+    fake.act(cx, |ws, w, cx| {
+        waits_for(ws);
+        let project = ws.projects[0].project.id.clone();
+        let made = ws
+            .engine
+            .create_unstarted_thread(&project, "New chat", Isolation::Worktree, false, None)
+            .unwrap();
+        let choice = WorkspaceChoice::NewWorktree {
+            base: None,
+            from_origin: false,
+        };
+        ws.engine
+            .set_workspace_choice(&made.id, choice, &[])
+            .unwrap();
+        ws.reload_projects();
+        ws.open_thread(&made.id, w, cx);
+        ws.composer.update(cx, |input, cx| input.focus(w, cx));
+        let target = TurnTarget {
+            thread_id: made.id.clone(),
+            workdir: fake.folder.path().into(),
+            model: Some("m1".into()),
+            options: Vec::new(),
+        };
+        let message = TurnMessage::from("go".to_owned());
+        assert!(ws.launch_turn(target, fake.choice.clone(), message, Vec::new(), w, cx));
+        thread = Some(made.id);
+    });
+    let thread = thread.unwrap();
+    advance(&fake, cx, |ws| {
+        ws.actions.waiting.contains_key(&thread) && !ws.terminals.is_empty()
+    });
+    fake.act(cx, |ws, w, cx| {
+        // Only the new worktree is busy, and the message box keeps the keys.
+        assert!(ws.git_busy.read(cx).is_empty());
+        assert!(ws.composer.focus_handle(cx).is_focused(w));
+        assert!(ws.making_open() && ws.unsent_warning("quit").is_some());
+        ws.stop(cx);
+    });
+    advance(&fake, cx, |ws| {
+        ws.actions.waiting.is_empty() && ws.preparing.is_empty()
+    });
+    assert!(fake.prompts().is_empty());
+}
+
+#[cfg(unix)]
+#[gpui_kit::test]
+fn a_message_to_several_models_is_kept_until_their_worktree_actions_end(
+    cx: &mut gpui_kit::TestAppContext,
+) {
+    let fake = Fake::with_agent(cx, AGENT);
+    fake.how("m1");
+    commit(fake.folder.path());
+    let source = fake.thread.clone();
+    fake.act(cx, |ws, w, cx| {
+        waits_for(ws);
+        ws.reload_agents();
+        ws.agent_ix = ws
+            .agents
+            .iter()
+            .position(|a| a.provider == fake.choice.provider)
+            .unwrap();
+        ws.open.as_mut().unwrap().repository = Some(true);
+        let picks = ["m1", "default"].map(|model| ModelPick {
+            scope: fake.choice.provider_scope(),
+            model: model.into(),
+            label: model.into(),
+        });
+        ws.multi_models.insert(fake.thread.clone(), picks.into());
+        ws.composer
+            .update(cx, |input, cx| input.set_value("go", w, cx));
+        let draft = ws.current_draft(cx);
+        ws.send_to_models(draft, w, cx);
+    });
+    let kept = |ws: &Workspace| ws.engine.store().saved_composer_draft(&source).unwrap();
+    advance(&fake, cx, |ws| {
+        ws.actions.waiting.len() == 2 && !ws.preparing.contains(&source)
+    });
+    fake.act(cx, |ws, _, _| {
+        assert_eq!(kept(ws).map(|draft| draft.text).as_deref(), Some("go"));
+        assert!(
+            ws.unsent_warning("quit")
+                .unwrap()
+                .contains("project action")
+        );
+    });
+    // Closing their terminals lets them go.
+    fake.act(cx, |ws, w, cx| {
+        let tabs: Vec<_> = (ws.terminals.values().flatten())
+            .map(|tab| tab.entity_id())
+            .collect();
+        for tab in tabs {
+            ws.close_action_tab(tab, w, cx);
+        }
+    });
+    advance(&fake, cx, |ws| {
+        ws.actions.waiting.is_empty() && fake.prompts().len() == 2
+    });
+    fake.act(cx, |ws, _, _| {
+        assert!(kept(ws).is_none());
+        assert!(ws.unsent_warning("quit").is_none());
+    });
+}

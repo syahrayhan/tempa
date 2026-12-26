@@ -688,6 +688,9 @@ impl Engine {
         match done {
             Ok(made) => {
                 self.inner.store.delete_setting(&key(thread_id))?;
+                if let Some(path) = &made.thread.worktree_path {
+                    self.note_new_worktree(path, false)?;
+                }
                 Ok(Some(made))
             }
             Err(error) => {

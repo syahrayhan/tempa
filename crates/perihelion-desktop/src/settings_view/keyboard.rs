@@ -446,7 +446,7 @@ impl SettingsView {
             GROUPS.iter().map(|(title, _)| (*title, vec![])).collect();
         let mut recorder_shown = false;
         let send = self.settings.send_shortcut;
-        for item in SHORTCUTS.iter().copied() {
+        for item in (SHORTCUTS.iter().copied()).chain(crate::script_keys::listed(&self.engine)) {
             let own = keybindings::rules_of(item, rules);
             // A row per rule, as T3; a command without one shows its default.
             let rows: Vec<Option<&KeyRule>> = if own.is_empty() {

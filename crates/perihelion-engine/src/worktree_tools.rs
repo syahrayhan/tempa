@@ -212,6 +212,11 @@ impl Engine {
             }
             return Err(error);
         }
+        // Nor does one of its actions.
+        if asked || !allowed {
+            self.note_new_worktree(&path.display().to_string(), !allowed)
+                .map_err(error)?;
+        }
         let setup = if handoff.setup {
             "scheduled"
         } else {

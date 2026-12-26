@@ -110,6 +110,12 @@ impl Workspace {
 
     /// What `leaving` now would do to a message still on its way.
     pub(super) fn unsent_warning(&self, leaving: &str) -> Option<String> {
+        if !self.actions.waiting.is_empty() {
+            return Some(format!(
+                "A message is still waiting for a project action. If you {leaving} now, it \
+                 will not be sent and may be lost."
+            ));
+        }
         if self.sending_draft.is_empty() {
             return None;
         }
