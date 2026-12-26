@@ -42,6 +42,7 @@ mod providers;
 mod registry;
 mod row_layout;
 mod scheduled_tasks;
+mod scope;
 mod secrets;
 mod settle_days;
 mod snapshot_recorder;
@@ -488,6 +489,8 @@ struct AuthTerminal {
 pub struct SettingsView {
     engine: Engine,
     tab: SettingsTab,
+    /// The project the pages edit.
+    scope: scope::Scope,
     search: Entity<InputState>,
     /// The search result Enter opens.
     picked: usize,
@@ -835,6 +838,7 @@ impl SettingsView {
         let mut view = Self {
             engine,
             tab: SettingsTab::General,
+            scope: scope::Scope::new(window, cx),
             search,
             picked: 0,
             _search_changed: search_changed,
@@ -1150,6 +1154,13 @@ impl SettingsView {
     }
 
     fn try_save_settings(&mut self, cx: &mut Context<Self>) -> bool {
+        // A page of one project never writes what all of them share.
+        if self.scoped().is_some() {
+            self.settings = self.saved_settings.clone();
+            self.notice = Some("Pick All projects to change this for every project.".into());
+            cx.notify();
+            return false;
+        }
         // The chat saves some settings too (modes, theme, model): keep what it
         // saved since this view loaded, and change only what was edited here.
         let (base, ours) = (&self.saved_settings, &self.settings);
@@ -1571,9 +1582,11 @@ impl Render for SettingsView {
             self.sync_accent_pickers(window, cx);
         }
         self.sync_snooze_editor(window, cx);
+        self.sync_scope(window, cx);
         let look = self.look(cx);
+        let page = self.render_page(self.tab, cx);
         let body = self
-            .render_page(self.tab, cx)
+            .scoped_page(page, &look)
             .into_iter()
             .map(|(_, body)| body);
         h_flex()
@@ -1625,6 +1638,7 @@ impl Render for SettingsView {
                                     .pt_6()
                                     .pb_12()
                                     .gap_6()
+                                    .children(self.scope_sentence(&look))
                                     .children(self.policy_banner(&look))
                                     .children(body),
                             ),
