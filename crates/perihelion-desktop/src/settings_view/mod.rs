@@ -59,7 +59,6 @@ use gpui_kit::assets::IconName;
 use gpui_kit::component::{
     ActiveTheme as _, ElementExt as _, Icon, Sizable as _, StyledExt as _,
     button::{ButtonVariant, ButtonVariants as _},
-    dialog::DialogButtonProps,
     h_flex,
     input::{Input, InputEvent, InputState, MoveDown, MoveUp, TextareaState},
     menu::{DropdownMenu as _, PopupMenuItem},
@@ -170,7 +169,7 @@ impl Look {
             accent: palette.accent,
             active: theme.list_active,
             row: palette.row_active,
-            radius: theme.radius_lg,
+            radius: crate::theme::layout::radius_lg(),
             mono: theme.mono_font_family.clone(),
             added: palette.added,
             faint: palette.text_faint,
@@ -1057,17 +1056,14 @@ impl SettingsView {
             return;
         }
         let view = cx.weak_entity();
-        crate::motion::alert(window, cx, move |alert, _, _| {
+        crate::dialogs::alert(window, cx, move |alert, _, _| {
             let view = view.clone();
             alert
                 .title("Restore defaults?")
                 .description(format!("This resets: {}.", labels.join(", ")))
-                .button_props(
-                    DialogButtonProps::default()
-                        .ok_text("Restore defaults")
-                        .ok_variant(ButtonVariant::Danger)
-                        .show_cancel(true),
-                )
+                .ok_text("Restore defaults")
+                .ok_variant(ButtonVariant::Danger)
+                .confirm()
                 .on_ok(move |_, window, cx| {
                     let _ = view.update(cx, |this, cx| this.restore_defaults(window, cx));
                     true

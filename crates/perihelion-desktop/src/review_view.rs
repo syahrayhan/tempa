@@ -1015,7 +1015,7 @@ impl ReviewView {
         let place = self
             .git_repository()
             .map_or_else(String::new, |name| format!(" in {name}"));
-        crate::motion::alert(window, cx, move |alert, _, _| {
+        crate::dialogs::alert(window, cx, move |alert, _, _| {
             let owner = owner.clone();
             let change = change.clone();
             let title = if deletes {
@@ -1212,7 +1212,7 @@ impl ReviewView {
         let place = self
             .git_repository()
             .map_or_else(String::new, |name| format!(" in {name}"));
-        crate::motion::alert(window, cx, move |alert, _, _| {
+        crate::dialogs::alert(window, cx, move |alert, _, _| {
             let owner = owner.clone();
             let checkpoint = checkpoint.clone();
             alert

@@ -107,8 +107,9 @@ impl Workspace {
             .test_support()
             .rounded(px(16.))
             .border_1()
-            .border_color(cx.theme().input)
+            .border_color(palette.outline)
             .bg(palette.surface)
+            .when(!cx.theme().is_dark(), |this| this.shadow_xs())
             .drag_over::<gpui_kit::ExternalPaths>(move |style, _, _, _| {
                 style.border_color(drop_line)
             })

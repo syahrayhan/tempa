@@ -37,6 +37,29 @@ impl PreviewPixels {
     }
 }
 
+/// How many pictures of one tool call are kept, and how large each may be.
+pub const TOOL_IMAGES: usize = 4;
+pub const TOOL_IMAGE_BYTES: usize = 16 * 1024 * 1024;
+/// The key of `Item::detail` that says how many pictures a tool call returned.
+pub const TOOL_IMAGES_KEY: &str = "images";
+
+/// A picture a tool call returned, as the agent sent it: the bytes of its
+/// result, never a path or a URL it named.
+#[derive(Clone, PartialEq, Eq)]
+pub struct ToolImage {
+    pub mime: String,
+    pub bytes: Arc<[u8]>,
+}
+
+impl fmt::Debug for ToolImage {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ToolImage")
+            .field("mime", &self.mime)
+            .field("len", &self.bytes.len())
+            .finish_non_exhaustive()
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Dimensions {
     pub width: u32,
@@ -106,7 +129,7 @@ impl OwnedAssistantImage {
 }
 
 #[cfg(feature = "image-normalization")]
-pub use normalization::normalize_image;
+pub use normalization::{normalize_image, tool_image};
 
 #[cfg(feature = "image-normalization")]
 mod normalization {
@@ -121,6 +144,31 @@ mod normalization {
     const MAX_SIDE: u32 = 2048;
     const MAX_PIXELS: u64 = 3_000_000;
     static DECODE: Mutex<()> = Mutex::new(());
+
+    /// The picture in the base64 bytes of a tool result, typed by what the
+    /// bytes are and not by what the agent called them.
+    pub fn tool_image(encoded: &str) -> Option<ToolImage> {
+        if encoded.len() > TOOL_IMAGE_BYTES.div_ceil(3) * 4 {
+            return None;
+        }
+        let bytes = base64::engine::general_purpose::STANDARD
+            .decode(encoded)
+            .ok()?;
+        if bytes.len() > TOOL_IMAGE_BYTES {
+            return None;
+        }
+        let mime = match image::guess_format(&bytes).ok()? {
+            ImageFormat::Png => "image/png",
+            ImageFormat::Jpeg => "image/jpeg",
+            ImageFormat::WebP => "image/webp",
+            ImageFormat::Gif => "image/gif",
+            _ => return None,
+        };
+        Some(ToolImage {
+            mime: mime.to_owned(),
+            bytes: bytes.into(),
+        })
+    }
 
     /// Accept only base64 bytes (not a data URI), in their declared raster
     /// format. Retain scaled color samples only, excluding all metadata.

@@ -2,6 +2,7 @@
 //! and what it may do without asking.
 
 use super::*;
+use crate::find_bar::menu_search;
 use crate::workspace::multi_model::ModelPick;
 use gpui_kit::ClickEvent;
 use perihelion_engine::AgentChoice;
@@ -476,7 +477,7 @@ impl Workspace {
                     .relative()
                     .opacity(frame.opacity())
                     .popover_style(cx)
-                    .rounded(cx.theme().radius_lg)
+                    .rounded(cx.theme().radius)
                     .overflow_hidden()
                     .w(px(552.))
                     .child(
@@ -647,20 +648,7 @@ impl Workspace {
             .border_l_1()
             .border_color(cx.theme().border.opacity(0.7))
             .bg(cx.theme().muted.opacity(0.4))
-            .child(
-                div().px_3().pt_2p5().child(
-                    div()
-                        .h(px(33.))
-                        .border_b_1()
-                        .border_color(cx.theme().border.opacity(0.7))
-                        .child(
-                            Input::new(&self.model_search)
-                                .appearance(false)
-                                .small()
-                                .prefix(Icon::new(IconName::Search).small().text_color(muted)),
-                        ),
-                ),
-            )
+            .child(menu_search(&self.model_search, cx))
             .child(
                 v_flex()
                     .id("model-choices")

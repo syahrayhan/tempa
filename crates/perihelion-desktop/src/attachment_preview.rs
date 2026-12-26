@@ -137,6 +137,18 @@ fn read_open_picture(file: File, format: ImageFormat, edge: u32) -> PreviewResul
     if bytes.len() as u64 > MAX_BYTES {
         return Err("Image is too large to preview (limit: 16 MB).");
     }
+    scaled_picture(bytes, format, edge)
+}
+
+/// [`read_picture`] for bytes already in hand, within the same limits.
+pub(crate) fn picture_of(bytes: Vec<u8>, format: ImageFormat, edge: u32) -> PreviewResult<Picture> {
+    let _permit = DECODE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    scaled_picture(bytes, format, edge)
+}
+
+fn scaled_picture(bytes: Vec<u8>, format: ImageFormat, edge: u32) -> PreviewResult<Picture> {
     let decoded = decode(bytes, format)?;
     let (width, height) = (decoded.width(), decoded.height());
     // Show the first frame only. Neither the thumbnail nor the viewer keeps

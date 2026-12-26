@@ -58,7 +58,7 @@ impl SettingsView {
             state.set_masked(true, window, cx);
             state
         });
-        window.open_dialog(cx, move |dialog, _, _| {
+        crate::dialogs::form(window, cx, move |form, _, _| {
             let with_key = owner.clone();
             let key_account = account.clone();
             let typed = key.clone();
@@ -120,9 +120,9 @@ impl SettingsView {
                                 });
                             }),
                     );
-            dialog.title("Connect Codex").child(body).footer(
+            form.title("Connect Codex").child(body).footer(
                 Button::new("guided-codex-cancel")
-                    .ghost()
+                    .outline()
                     .label("Cancel")
                     .on_click(|_, window, app| window.close_dialog(app)),
             )

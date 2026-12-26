@@ -274,7 +274,7 @@ fn confirm_stop(
         "Perihelion ends process {pid} and every process it started. What it is doing for {owner} is lost."
     );
     let started = started.to_string();
-    crate::motion::alert(window, cx, move |alert, _, _| {
+    crate::dialogs::alert(window, cx, move |alert, _, _| {
         let (view, started) = (view.clone(), started.clone());
         alert
             .title(title.clone())

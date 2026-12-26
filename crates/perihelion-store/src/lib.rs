@@ -24,6 +24,7 @@ mod scheduled_tasks;
 mod schema;
 mod search;
 mod threads;
+mod tool_images;
 
 #[cfg(test)]
 mod tests;

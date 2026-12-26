@@ -133,7 +133,7 @@ impl SettingsView {
                 &look,
                 "agent-browser-access",
                 "Agent browser access",
-                "Allow agents to use the shared browser. Projects can override it.",
+                "Allow agents to use the shared browser. Projects can override it. New Claude chats also get Claude in Chrome when its extension is installed; turning this off keeps Perihelion from turning it on.",
                 s.agent_browser_access,
                 |s, v| s.agent_browser_access = v,
                 cx,
