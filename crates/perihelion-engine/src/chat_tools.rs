@@ -357,6 +357,17 @@ impl Engine {
                 ));
             }
         }
+        let held = pick
+            .filter(|pick| pick.agent == agent.id)
+            .map(|pick| pick.options.clone())
+            .unwrap_or_default();
+        let options = options_of(&selection["options"])?.unwrap_or_else(|| held.clone());
+        self.check_options(caller, agent, &options, &held)?;
+        if let Some(caller) = caller
+            && let Some(refusal) = self.agent_turn_refusal(Some(caller), chat, &agent.provider)
+        {
+            return Err(refusal.replace("run it", "change it"));
+        }
         // A chat never set runs what its last turn used.
         let current = match pick {
             Some(pick) => Some(pick.agent.clone()),
@@ -372,17 +383,6 @@ impl Engine {
         };
         if current.is_some_and(|current| current != agent.id) && self.has_turn_running(chat)? {
             return Err("A turn is running. Change the provider when it ends.".into());
-        }
-        let held = pick
-            .filter(|pick| pick.agent == agent.id)
-            .map(|pick| pick.options.clone())
-            .unwrap_or_default();
-        let options = options_of(&selection["options"])?.unwrap_or_else(|| held.clone());
-        self.check_options(caller, agent, &options, &held)?;
-        if let Some(caller) = caller
-            && let Some(refusal) = self.agent_turn_refusal(Some(caller), chat, &agent.provider)
-        {
-            return Err(refusal.replace("run it", "change it"));
         }
         let effect = AgentEffect::Configure {
             chat: chat.clone(),

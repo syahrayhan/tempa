@@ -687,17 +687,6 @@ impl Engine {
                     agent.id, pick.0
                 ));
             }
-            // One it already has is never sent when it is not one of these.
-            let offered = option.map_or_else(
-                || may_be_tuning(&pick.0),
-                |o| is_tuning_option(&o.id, o.category.as_deref()),
-            );
-            if !offered && !held.contains(pick) {
-                return Err(format!(
-                    "Option {} can't be set: it is not one the composer offers for {}.{there}",
-                    pick.0, agent.id
-                ));
-            }
             // One that is not listed could be anything.
             let is_mode = option.is_none_or(|option| {
                 let kind = option.category.as_deref().unwrap_or(&option.id);
@@ -708,9 +697,20 @@ impl Engine {
             if limit != RuntimeMode::FullAccess && is_mode && !held.contains(pick) {
                 return Err(format!(
                     "Option {} sets the agent's own mode, which Perihelion cannot hold to {}. Only \
-                     a full-access caller may set it; leave it out.",
+                     a full-access caller may set it; leave it out.{there}",
                     pick.0,
                     limit.id()
+                ));
+            }
+            // One it already has is never sent when it is not one of these.
+            let offered = option.map_or_else(
+                || may_be_tuning(&pick.0),
+                |o| is_tuning_option(&o.id, o.category.as_deref()),
+            );
+            if !offered && !held.contains(pick) {
+                return Err(format!(
+                    "Option {} can't be set: it is not one the composer offers for {}.{there}",
+                    pick.0, agent.id
                 ));
             }
         }
