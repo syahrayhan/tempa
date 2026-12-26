@@ -83,12 +83,12 @@ impl Workspace {
 
 #[cfg(test)]
 mod tests {
-    use super::super::shortcuts::tests::window_with_chats;
+    use super::super::shortcuts::tests::memory_window;
     use gpui_kit::{AppContext as _, TestAppContext, test::TestWindowExt as _};
 
     #[gpui_kit::test]
     fn conditions_see_what_the_window_shows(cx: &mut TestAppContext) {
-        let (owner, window, ids, _dirs) = window_with_chats(cx, &["One"]);
+        let (owner, window, ids, _dirs) = memory_window(cx, &["One"]);
         cx.update_window(window, |_, w, app| {
             owner.update(app, |view, cx| view.open_thread(&ids[0], w, cx));
             w.render_frame(app);

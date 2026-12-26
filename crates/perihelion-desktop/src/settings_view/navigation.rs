@@ -550,6 +550,7 @@ impl Group {
                 "Response streaming",
                 "Suggest next prompt",
                 "Check after each turn",
+                "Fallback model",
             ],
             Self::Snooze => &["Snooze options"],
             Self::UsageLimits => &["Resume after usage limits"],

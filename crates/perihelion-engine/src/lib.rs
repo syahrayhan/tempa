@@ -60,6 +60,7 @@ pub mod diagnostics;
 mod discover;
 mod engine;
 mod error;
+mod fallback_model;
 mod file_copy;
 mod file_link;
 pub mod file_log;
@@ -265,6 +266,7 @@ pub use devices::{
 };
 pub use engine::{AgentChoice, Engine, StorageStats, disabled_message};
 pub use error::{Error, Result};
+pub use fallback_model::used_up_window;
 pub use file_copy::copy_file_over;
 pub use file_link::{FileLink, is_web_link, parse_file_link};
 pub use fork::MergeBack;

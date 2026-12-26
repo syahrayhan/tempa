@@ -511,6 +511,10 @@ impl Workspace {
             out.push(resume);
         }
 
+        if let Some(fallback) = self.render_model_fallback(open, cx) {
+            out.push(fallback);
+        }
+
         if let Some(interrupted) = self.render_interrupted(open, cx) {
             out.push(interrupted);
         }

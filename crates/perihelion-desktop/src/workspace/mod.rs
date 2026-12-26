@@ -567,6 +567,7 @@ pub struct Workspace {
     recent: recent_threads::RecentThreads,
     swipe: history_swipe::SwipeState,
     selected_model: Option<String>,
+    model_fallback: model_fallback::ModelFallback,
     selected_options: HashMap<String, String>,
     /// Composer picks per thread, restored when the thread is reopened.
     thread_models: HashMap<ThreadId, ChatModelChoice>,
@@ -861,6 +862,7 @@ pub(crate) use mentions::rank_paths_by_words;
 mod app_menu;
 mod merged;
 mod missing_folder;
+mod model_fallback;
 mod move_project;
 mod multi_model;
 mod multitask;
@@ -1299,6 +1301,7 @@ impl Workspace {
             recent: Default::default(),
             swipe: Default::default(),
             selected_model: settings.default_model_id.clone(),
+            model_fallback: Default::default(),
             selected_options: HashMap::new(),
             thread_models: HashMap::new(),
             view_positions: HashMap::new(),
@@ -1565,6 +1568,7 @@ impl Workspace {
 
     fn open_thread(&mut self, thread_id: &ThreadId, window: &mut Window, cx: &mut Context<Self>) {
         self.open_thread_inner(thread_id, true, window, cx);
+        self.settle_model_fallback(cx);
     }
 
     /// Inspecting an activity should not start queued work. Ordinary chat navigation retains its previous behavior.
@@ -1610,6 +1614,7 @@ impl Workspace {
         if let Some(previous) = &self.open
             // A sent chat keeps the pick it was sent with, not the next draft's.
             && self.moving_draft.as_ref() != Some(&previous.thread.id)
+            && !self.on_model_fallback()
         {
             self.thread_models.insert(
                 previous.thread.id.clone(),

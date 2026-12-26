@@ -757,6 +757,9 @@ pub struct AppSettings {
     // Models
     pub default_provider_id: Option<String>,
     pub default_model_id: Option<String>,
+    /// What a new chat starts on while the default model's provider is out
+    /// of usage.
+    pub fallback_model: Option<crate::TaskAgent>,
     pub favorite_models: Vec<String>,
     // Thread details card
     /// Whether the card shows beside the chat when there is room.
@@ -1005,6 +1008,7 @@ impl Default for AppSettings {
             continue_interrupted_turns: false,
             default_provider_id: None,
             default_model_id: None,
+            fallback_model: None,
             favorite_models: Vec::new(),
             show_details: true,
             hidden_details: Vec::new(),

@@ -472,9 +472,35 @@ pub(super) mod tests {
         Vec<ThreadId>,
         [tempfile::TempDir; 2],
     ) {
+        window_on(cx, titles, Engine::open)
+    }
+
+    /// [`window_with_chats`] with nothing of the machine's: no Keychain.
+    pub(in super::super) fn memory_window(
+        cx: &mut TestAppContext,
+        titles: &[&str],
+    ) -> (
+        Entity<Workspace>,
+        AnyWindowHandle,
+        Vec<ThreadId>,
+        [tempfile::TempDir; 2],
+    ) {
+        window_on(cx, titles, Engine::in_memory)
+    }
+
+    fn window_on(
+        cx: &mut TestAppContext,
+        titles: &[&str],
+        engine: fn(&std::path::Path) -> perihelion_engine::Result<Engine>,
+    ) -> (
+        Entity<Workspace>,
+        AnyWindowHandle,
+        Vec<ThreadId>,
+        [tempfile::TempDir; 2],
+    ) {
         let data = tempfile::tempdir().unwrap();
         let folder = tempfile::tempdir().unwrap();
-        let engine = Engine::open(data.path()).unwrap();
+        let engine = engine(data.path()).unwrap();
         let project = engine.add_project(folder.path()).unwrap();
         let mut ids: Vec<ThreadId> = titles
             .iter()

@@ -10,7 +10,7 @@ use perihelion_engine::{BranchNaming, GeneratorKind, TextGenerator, TextModel, W
 /// What the text generation settings hold between frames.
 pub(super) struct WritingPanel {
     /// The agents a model can be picked from.
-    agents: Vec<AgentChoice>,
+    pub(super) agents: Vec<AgentChoice>,
     title_instructions: Entity<InputState>,
     prefix: Entity<InputState>,
     branch_instructions: Entity<TextareaState>,

@@ -772,6 +772,7 @@ impl Workspace {
                 }
             }
         }
+        self.settle_model_fallback(cx);
     }
 
     /// Widest the transcript and composer column may grow.
