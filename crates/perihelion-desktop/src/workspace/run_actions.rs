@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use async_channel::{Receiver, TryRecvError};
 use gpui_kit::{AsyncWindowContext, EntityId};
-use perihelion_engine::{ProjectAction, stop_process};
+use perihelion_engine::{ProjectAction, normalize_address, stop_process};
 
 use super::workspace_choice::{draft_of, task_of};
 use super::*;
@@ -123,11 +123,13 @@ impl Workspace {
         Some(view)
     }
 
-    /// Puts `view`'s tab on screen with the terminal.
+    /// Puts `view`'s tab on screen with the terminal, and the action's preview
+    /// beside it.
     fn show_action(
         &mut self,
         dir: PathBuf,
         view: &Entity<TerminalView>,
+        action: &ProjectAction,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -136,6 +138,16 @@ impl Workspace {
         let Some(ix) = ix else { return };
         self.active_terminal.insert(dir, ix);
         self.show_terminal(window, cx);
+        // The preview is the app's own browser, which only macOS has.
+        if cfg!(target_os = "macos")
+            && action.auto_open_preview
+            && let Some(url) = &action.preview_url
+        {
+            let url = normalize_address(url);
+            if url.starts_with("http://") || url.starts_with("https://") {
+                self.open_in_app_browser(&url, window, cx);
+            }
+        }
     }
 
     /// Runs the action `id` of the open chat's project, as asked for.
@@ -152,7 +164,7 @@ impl Workspace {
         let env = self.shell_env_for(&dir);
         if let Some(view) = self.start_action(dir.clone(), &thread, &action, env, false, window, cx)
         {
-            self.show_action(dir, &view, window, cx);
+            self.show_action(dir, &view, &action, window, cx);
         }
     }
 
@@ -171,7 +183,7 @@ impl Workspace {
         let view = self.start_action(dir.clone(), thread, action, env, false, window, cx)?;
         let shown = (self.open.as_ref()).is_some_and(|open| open.thread.id == *thread);
         if shown && self.terminal_dir() == dir {
-            self.show_action(dir, &view, window, cx);
+            self.show_action(dir, &view, action, window, cx);
         }
         if action.run_async || !view.read(cx).is_alive() {
             return None;
@@ -607,5 +619,32 @@ mod tests {
             ws.close_action_tab(tab, window, cx);
         });
         until(cx, &owner, |ws, _| said(ws));
+    }
+
+    // The app's own browser is macOS only.
+    #[cfg(target_os = "macos")]
+    #[gpui_kit::test]
+    fn an_action_opens_its_preview_only_when_it_says_so(cx: &mut TestAppContext) {
+        let web = |id: &str, url: &str, open| ProjectAction {
+            preview_url: Some(url.into()),
+            auto_open_preview: open,
+            ..action(id, "true")
+        };
+        let actions = vec![
+            web("quiet", "localhost:4000", false),
+            web("file", "file:///etc/hosts", true),
+            web("web", "localhost:5173", true),
+        ];
+        let (owner, _, workdir, _dirs) = window(cx, actions);
+        let shown = |cx: &mut TestAppContext, id: &'static str| {
+            let dir = workdir.clone();
+            update(cx, &owner, move |ws, window, cx| {
+                ws.run_action(id, window, cx);
+                ws.browser_urls.get(&dir).cloned()
+            })
+        };
+        assert_eq!(shown(cx, "quiet"), None);
+        assert_eq!(shown(cx, "file"), None);
+        assert_eq!(shown(cx, "web").as_deref(), Some("http://localhost:5173"));
     }
 }
