@@ -8,6 +8,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- Muse Code is available as an agent, with streaming, tool calls, approvals, questions, models and reasoning levels.
+- Settings shows Muse Code's version and can update it when its own launcher installed it.
 - Usage history of Pi, GitHub Copilot and Muse Code, read from their local session files once you allow it.
 - Cursor usage limits, for a login with `CURSOR_API_KEY` set in Settings.
 - Project actions in Settings → Projects: add, edit, reorder and delete them, give them a shortcut, and import them from `perihelion.json`.
