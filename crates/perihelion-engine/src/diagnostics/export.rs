@@ -111,7 +111,7 @@ fn body(unsent: &Unsent) -> Value {
 }
 
 /// The protocol `curl` may use for `endpoint`, once it is safe to send to.
-fn protocol(endpoint: &str, with_headers: bool) -> Result<&'static str> {
+fn protocol(endpoint: &str) -> Result<&'static str> {
     let refused = |why: &str| Err(Error::Invalid(why.into()));
     let (protocol, rest) = match endpoint.split_once("://") {
         Some(("https", rest)) => ("=https", rest),
@@ -133,8 +133,8 @@ fn protocol(endpoint: &str, with_headers: bool) -> Result<&'static str> {
         _ => host,
     };
     let local = ["localhost", "127.0.0.1", "[::1]"].contains(&name);
-    if protocol == "=http" && with_headers && !local {
-        return refused("Use https: headers would cross the network unprotected.");
+    if protocol == "=http" && !local {
+        return refused("Use https: what is sent would cross the network unprotected.");
     }
     Ok(protocol)
 }
@@ -143,9 +143,8 @@ impl Engine {
     /// Saves where to send and whether to.
     pub fn set_otlp_export(&self, enabled: bool, endpoint: &str) -> Result<AppSettings> {
         let endpoint = endpoint.trim().to_owned();
-        let headers = !self.settings()?.otlp.headers.is_empty();
         if enabled || !endpoint.is_empty() {
-            protocol(&endpoint, headers)?;
+            protocol(&endpoint)?;
         }
         // Nothing recorded before the choice is sent.
         if let Some(diagnostics) = self.inner.diagnostics.get().and_then(Option::as_ref) {
@@ -174,7 +173,7 @@ impl Engine {
             .collect();
         if !value.is_empty() {
             if !export.endpoint.is_empty() {
-                protocol(&export.endpoint, true)?;
+                protocol(&export.endpoint)?;
             }
             rows.push(EnvVar {
                 name: name.to_owned(),
@@ -199,7 +198,7 @@ impl Engine {
 
     /// Posts `body` to the saved endpoint. Blocks. Errors never hold a header.
     fn post_otlp(&self, export: &OtlpExport, body: &Value) -> Result<()> {
-        let protocol = protocol(&export.endpoint, !export.headers.is_empty())?;
+        let protocol = protocol(&export.endpoint)?;
         let headers = self.load_vars(SCOPE, &export.headers)?;
         let mut config = format!("url = {}\n", quoted(&export.endpoint));
         let mut line = |name: &str, value: &str| {
@@ -325,6 +324,28 @@ mod tests {
             String::from_utf8_lossy(&got).into_owned()
         });
         (url, server)
+    }
+
+    #[test]
+    fn plain_http_goes_to_this_computer_only() {
+        let data = tempfile::tempdir().unwrap();
+        let engine = Engine::in_memory(data.path()).unwrap();
+        // With no header to protect, the counts still are.
+        for far in [
+            "http://collector.example.com/v1/metrics",
+            "http://10.0.0.7:4318",
+            "http://localhost.example.com",
+        ] {
+            assert!(engine.set_otlp_export(true, far).is_err(), "{far}");
+        }
+        for fine in [
+            "http://localhost:4318",
+            "http://127.0.0.1:4318",
+            "http://[::1]:4318",
+            "https://collector.example.com",
+        ] {
+            assert!(engine.set_otlp_export(true, fine).is_ok(), "{fine}");
+        }
     }
 
     #[test]
