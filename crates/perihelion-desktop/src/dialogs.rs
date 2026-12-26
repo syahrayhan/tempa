@@ -371,6 +371,24 @@ fn heading(title: SharedString) -> impl IntoElement {
         .child(title)
 }
 
+/// Why the form was refused, above its buttons, where it is in sight at any scroll position.
+pub(crate) fn form_error(
+    error: Option<impl Into<SharedString>>,
+    cx: &App,
+) -> Option<impl IntoElement> {
+    let error = error?.into();
+    Some(
+        div()
+            .id("form-error")
+            .w_full()
+            .max_h(px(96.))
+            .overflow_y_scroll()
+            .text_sm()
+            .text_color(cx.theme().danger)
+            .child(error),
+    )
+}
+
 /// The bar along the bottom of a dialog, for its buttons.
 fn footer(cx: &App) -> gpui_kit::Div {
     div()
