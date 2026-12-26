@@ -984,3 +984,126 @@ fn authors_and_labels_are_counted_and_the_most_used_lead(cx: &mut TestAppContext
         assert_eq!(facets.labels, of(&[("ui", 3), ("bug", 2), ("gone", 0)]));
     });
 }
+
+/// Presses `keys`, then draws what they changed.
+fn press(keys: &str, window: WindowHandle<Root>, cx: &mut TestAppContext) {
+    cx.simulate_keystrokes(window.into(), keys);
+    cx.run_until_parked();
+    draw(window, cx);
+}
+
+fn listed(name: &str, window: WindowHandle<Root>, cx: &mut TestAppContext) -> bool {
+    let mut listed = false;
+    cx.update_window(window.into(), |_, window, _| {
+        listed = gpui_kit::base::test_support::snapshots(window)
+            .iter()
+            .any(|element| element.label() == Some(name));
+    })
+    .unwrap();
+    listed
+}
+
+#[gpui_kit::test]
+fn the_author_and_labels_rows_open_a_search_that_narrows_the_list(cx: &mut TestAppContext) {
+    let (page, window, _data) = open(PageKind::PullRequests, cx);
+    page.update(cx, |page, cx| {
+        let mut first = entry("o/r", 1, "MERGED");
+        first.row.author = "ana".into();
+        first.row.labels = (0..1000)
+            .map(|n| (format!("label-{n:04}"), String::new()))
+            .collect();
+        let mut second = entry("o/r", 2, "OPEN");
+        second.row.author = "bo".into();
+        page.prs = vec![first, second];
+        cx.notify();
+    });
+    // "Filters", past State and Involvement to Author.
+    click("pr-filters", window, cx);
+    draw(window, cx);
+    press("down down down enter", window, cx);
+    draw(window, cx);
+    page.update(cx, |page, _| {
+        let picker = page.picker.as_ref().expect("the author picker is open");
+        assert_eq!(picker.which, picker::Which::Author);
+    });
+    assert!(listed("Anyone", window, cx));
+    assert!(listed("ana", window, cx));
+    cx.simulate_input(window.into(), "bo");
+    cx.run_until_parked();
+    draw(window, cx);
+    assert!(!listed("ana", window, cx), "the search narrows");
+    // A search highlights "Anyone", which stays first; one down is the match.
+    press("down enter", window, cx);
+    page.update(cx, |page, _| {
+        assert_eq!(page.pr_filter.author.as_deref(), Some("bo"));
+        assert!(page.picker.is_none(), "one author closes the picker");
+    });
+
+    page.update(cx, |page, cx| page.narrow_prs(cx, |f| f.author = None));
+    click("pr-filters", window, cx);
+    draw(window, cx);
+    press("down down down down enter", window, cx);
+    draw(window, cx);
+    // Of a thousand labels only those in view are built.
+    assert!(listed("label-0000", window, cx));
+    assert!(!listed("label-0900", window, cx));
+    cx.simulate_input(window.into(), "label-0900");
+    cx.run_until_parked();
+    draw(window, cx);
+    press("down enter", window, cx);
+    page.update(cx, |page, _| {
+        assert_eq!(page.pr_filter.labels, ["label-0900"]);
+        assert!(page.picker.is_some(), "several labels can be picked");
+    });
+    press("escape", window, cx);
+    page.update(cx, |page, _| {
+        assert!(page.picker.is_none());
+        assert_eq!(page.pr_filter.labels, ["label-0900"]);
+    });
+}
+
+#[gpui_kit::test]
+fn the_issue_pickers_search_what_the_page_read(cx: &mut TestAppContext) {
+    let (page, window, _data) = open(PageKind::Issues, cx);
+    page.update(cx, |page, cx| {
+        let people = ["ana", "bo"].map(|name| perihelion_git::Person {
+            id: name.into(),
+            name: name.into(),
+        });
+        let choices = IssueChoices {
+            labels: vec!["bug".into(), "ui".into()],
+            people: people.into(),
+        };
+        page.choices.insert("o/r".into(), choices);
+        cx.notify();
+    });
+    // Past State and Involvement: Labels, then Assignee.
+    click("issue-filters", window, cx);
+    draw(window, cx);
+    press("down down down down enter", window, cx);
+    draw(window, cx);
+    page.update(cx, |page, _| {
+        let picker = page.picker.as_ref().expect("the assignee picker is open");
+        assert_eq!(picker.which, picker::Which::Assignee);
+    });
+    cx.simulate_input(window.into(), "bo");
+    cx.run_until_parked();
+    draw(window, cx);
+    press("down enter", window, cx);
+    page.update(cx, |page, _| {
+        assert_eq!(page.issue_filter.assignee.as_deref(), Some("bo"));
+        assert!(page.picker.is_none());
+    });
+}
+
+#[test]
+fn a_menu_row_says_what_is_picked_and_the_author_picked_leads() {
+    use picker::Which;
+    let one = ["bug".to_string()];
+    let two = ["bug".to_string(), "ui".to_string()];
+    assert_eq!(Which::Author.said(&[]), "Anyone");
+    assert_eq!(Which::Labels.said(&[]), "Any");
+    assert_eq!(Which::Labels.said(&one), "1 selected");
+    assert_eq!(Which::IssueLabels.said(&one), "bug");
+    assert_eq!(Which::IssueLabels.said(&two), "2 labels");
+}

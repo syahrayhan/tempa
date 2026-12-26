@@ -19,9 +19,10 @@ use perihelion_git::{Assignee, IssueFacts, IssueInfo, IssueState, ItemRef, Mine,
 
 use super::filters::{
     Choice, SEARCH_ALONE_W, bar_button, choose, filters_button, named, options, pick_one,
-    said_list, said_value, sort_button, toggle,
+    said_value, sort_button, toggle,
 };
 use super::panel::Opened;
+use super::picker::{Offered, Which, picker_row};
 use super::rows::{host_icon, host_name};
 use super::{Lane, Line, ListPage, PageEvent, Placed, Spans, key};
 use crate::pr_view::{error_text, moment};
@@ -612,11 +613,14 @@ impl ListPage {
                     )
                 })
                 .into_any_element(),
-            filters_button("issue-filters", count, cx)
-                .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, window, cx| {
-                    issue_filter_menu(menu, &owner, &current, &facets, window, cx)
-                })
-                .into_any_element(),
+            self.with_picker(
+                filters_button("issue-filters", count, cx)
+                    .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, window, cx| {
+                        issue_filter_menu(menu, &owner, &current, &facets, window, cx)
+                    })
+                    .into_any_element(),
+                cx,
+            ),
             self.views_button(cx).into_any_element(),
             self.host_menu(
                 hosts,
@@ -663,52 +667,31 @@ fn issue_filter_menu(
         this.narrow_issues(cx, |filter| filter.who = v)
     });
     let menu = who(state(menu, window, cx), window, cx);
-    let (o, now, f) = (owner.clone(), current.labels.clone(), facets.clone());
-    let said = said_list("Labels", &now);
-    let menu = menu.separator().submenu_with_icon(
-        Some(Icon::new(IconName::Tag)),
-        said,
-        window,
-        cx,
-        move |menu, _, _| {
-            let menu = menu.scrollable(true).max_h(px(320.));
-            if f.0.is_empty() {
-                return menu.item(PopupMenuItem::new("No labels found").disabled(true));
-            }
-            f.0.iter().fold(menu, |menu, name| {
-                let (owner, label) = (o.clone(), name.clone());
-                menu.item(
-                    PopupMenuItem::new(name.clone())
-                        .checked(now.contains(name))
-                        .on_click(move |_, _, cx| {
-                            let label = label.clone();
-                            let _ = owner.update(cx, |this, cx| {
-                                this.narrow_issues(cx, |filter| toggle(&mut filter.labels, label));
-                            });
-                        }),
-                )
-            })
-        },
+    let f = facets.clone();
+    let labels = picker_row(
+        owner,
+        Which::IssueLabels,
+        current.labels.clone(),
+        move || f.0.iter().cloned().map(Offered::from).collect(),
     );
-    let (o, now, f) = (owner.clone(), current.assignee.clone(), facets.clone());
-    let menu = menu.submenu_with_icon(
-        Some(Icon::new(IconName::UserRound)),
-        said_value("Assignee", now.as_deref().unwrap_or("Anyone")),
-        window,
-        cx,
-        move |menu, _, _| {
-            let list = named(
+    let (f, now) = (facets.clone(), current.assignee.clone());
+    let assignee = picker_row(
+        owner,
+        Which::Assignee,
+        current.assignee.iter().cloned().collect(),
+        move || {
+            named(
                 "Anyone",
                 &IconName::UserRound,
                 f.1.iter().cloned(),
                 now.as_ref(),
-            );
-            let menu = menu.scrollable(true).max_h(px(320.));
-            choose(menu, &o, &list, &now, |this, v, cx| {
-                this.narrow_issues(cx, |filter| filter.assignee = v)
-            })
+            )
+            .into_iter()
+            .filter_map(|(.., name)| name.map(Offered::from))
+            .collect()
         },
     );
+    let menu = menu.separator().item(labels).item(assignee);
     let (o, hidden, f) = (
         owner.clone(),
         current.hidden_projects.clone(),
