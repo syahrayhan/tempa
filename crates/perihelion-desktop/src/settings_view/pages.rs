@@ -306,15 +306,6 @@ impl SettingsView {
         );
         let sidebar = vec![
             self.navigation_entries_row(&look, cx),
-            self.switch_row(
-                &look,
-                "project-folders",
-                "Group threads by project",
-                "Folders in place of one list with the newest thread first.",
-                s.project_folders,
-                |s, v| s.project_folders = v,
-                cx,
-            ),
             setting_row(
                 &look,
                 "Project order",
@@ -723,21 +714,6 @@ impl SettingsView {
             self.section(&look, Group::Diffs, diffs),
             self.section(&look, Group::PullRequests, pull_requests),
         ]
-    }
-
-    /// Features still being tried out, each off until switched on.
-    fn labs_page(&self, cx: &mut Context<Self>) -> Sections {
-        let look = self.look(cx);
-        let rows = vec![self.switch_row(
-            &look,
-            "thread-popout-windows",
-            "Thread pop-out windows",
-            "Follow a chat in a window of its own. You keep typing in the main window.",
-            self.settings.thread_popout_windows,
-            |s, v| s.thread_popout_windows = v,
-            cx,
-        )];
-        vec![self.section(&look, Group::Labs, rows)]
     }
 
     fn tools_page(&self, cx: &mut Context<Self>) -> Sections {

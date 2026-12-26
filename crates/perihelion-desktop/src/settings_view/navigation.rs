@@ -448,7 +448,7 @@ impl Group {
             Self::Labs => (
                 SettingsTab::Labs,
                 "Labs",
-                "beta experimental pop out popout thread chat window",
+                "beta experimental pop out popout thread chat window sidebar folders worktree",
             ),
             Self::Licenses => (
                 SettingsTab::About,
@@ -490,7 +490,6 @@ impl Group {
             ],
             Self::Sidebar => &[
                 "Navigation entries",
-                "Group threads by project",
                 "Project order",
                 "Working section",
                 "Sidebar thread rows",
@@ -645,12 +644,7 @@ impl Group {
                 "Review guide model",
                 "Review guide instructions",
             ],
-            Self::NewWorktrees => &[
-                "Worktree location",
-                "Start from remote",
-                "Submodules",
-                "Fast worktree checkout",
-            ],
+            Self::NewWorktrees => &["Worktree location", "Start from remote", "Submodules"],
             Self::Branches => &["Worktree branch naming"],
             Self::Cleanup => &[
                 "Unused worktrees",
@@ -679,7 +673,11 @@ impl Group {
                 "Delete now",
                 "Device screenshots",
             ],
-            Self::Labs => &["Thread pop-out windows"],
+            Self::Labs => &[
+                "Group threads by project",
+                "Thread pop-out windows",
+                "Fast worktree checkout",
+            ],
             Self::Licenses => &["Open source licenses"],
             Self::Processes => &["Running processes", "Resource history"],
             Self::Diagnostics => &["Collect local operation diagnostics"],
@@ -851,7 +849,6 @@ impl Group {
             },
             Self::Sidebar => restore! {
                 hidden_navigation => "Navigation entries",
-                project_folders => "Group threads by project",
                 project_order => "Project order",
                 working_section => "Working section",
                 sidebar_row_layout => "Sidebar thread rows",
@@ -974,7 +971,11 @@ impl Group {
                 show_git_actions => "Git actions",
                 pull_request_links_open_in_app => "Open pull requests in Perihelion",
             },
-            Self::Labs => restore! { thread_popout_windows => "Thread pop-out windows" },
+            Self::Labs => restore! {
+                project_folders => "Group threads by project",
+                thread_popout_windows => "Thread pop-out windows",
+                fast_worktree_checkout => "Fast worktree checkout",
+            },
             Self::PullRequests => restore! {
                 open_pr_in_browser => "Open new pull requests in the browser",
             },

@@ -12,6 +12,7 @@ mod device_sources;
 mod devices;
 mod diagnostics;
 mod keyboard;
+mod labs;
 mod licenses;
 mod maintenance;
 mod mcp;

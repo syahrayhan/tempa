@@ -866,6 +866,8 @@ pub struct AppSettings {
     pub worktrees_dir: String,
     /// Clone a new worktree's unchanged files copy-on-write (macOS).
     pub fast_worktree_checkout: bool,
+    /// The warning at the top of Settings, Labs was dismissed.
+    pub labs_warning_accepted: bool,
     pub confirm_archive: bool,
     /// "Unpin confirmation".
     pub confirm_unpin: bool,
@@ -1121,6 +1123,7 @@ impl Default for AppSettings {
             worktree_submodules: None,
             worktrees_dir: String::new(),
             fast_worktree_checkout: false,
+            labs_warning_accepted: false,
             confirm_archive: false,
             confirm_unpin: false,
             confirm_delete: true,
