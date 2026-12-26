@@ -1,6 +1,6 @@
 # Perihelion website
 
-The landing page at <https://syahrayhan.github.io/tempa/>: plain HTML, CSS and JavaScript modules. No build step, no analytics, and no request to another host. A push to `develop` that touches `website/` publishes it (`.github/workflows/pages.yml`).
+The landing page at <https://syahrayhan.github.io/perihelion/>: plain HTML, CSS and JavaScript modules. No build step, no analytics, and no request to another host. A push to `develop` that touches `website/` publishes it (`.github/workflows/pages.yml`).
 
 ```sh
 python3 -m http.server --directory website 8080
