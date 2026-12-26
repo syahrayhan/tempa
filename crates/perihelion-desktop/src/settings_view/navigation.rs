@@ -461,7 +461,7 @@ impl Group {
             Self::Diagnostics => (
                 SettingsTab::Maintenance,
                 "Diagnostics & Privacy",
-                "local diagnostics operations performance copy export privacy retention clear upload report clipboard opentelemetry otlp receiver collector metrics",
+                "local diagnostics operations performance logs failures errors warnings copy export privacy retention clear upload report clipboard opentelemetry otlp receiver collector metrics",
             ),
             Self::Labs => (
                 SettingsTab::Labs,
@@ -736,6 +736,8 @@ impl Group {
                 "Receiver endpoint",
                 "Receiver headers",
                 "Collect local operation diagnostics",
+                "Recent failures",
+                "Live logs",
             ],
             Self::OutsideAgents => &["Add an outside agent"],
             Self::AppUpdates => &[

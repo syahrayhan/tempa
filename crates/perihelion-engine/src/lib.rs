@@ -38,6 +38,7 @@ mod agent_tools;
 mod announce;
 mod antigravity_sign_in;
 mod app_commands;
+mod app_log;
 mod app_socket;
 mod auto_pull;
 mod background;
@@ -198,6 +199,7 @@ pub use agent_browser::{
     BrowserCommand, BrowserRequest, EVALUATE_BYTES, HIDDEN, MAX_AGENT_TABS, Mask, SCREENSHOT_WIDTH,
     SNAPSHOT_TEXT, agent_url, cut, page_block, page_json, page_url_allowed, parse_browser_request,
 };
+pub use app_log::{LogTail, log_tail};
 pub use app_socket::{
     AppAnswer, AppCall, AppCallError, AppClaim, AppCommand, AppInstance, ClientToken, call_app,
     claim_app,

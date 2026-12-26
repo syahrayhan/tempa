@@ -227,7 +227,7 @@ impl<'a> Git<'a> {
             _ => Err(Error::Git {
                 command: described,
                 status: code,
-                stderr: crate::clone::redact(String::from_utf8_lossy(&out.stderr).trim()),
+                stderr: crate::clone::redact_urls(String::from_utf8_lossy(&out.stderr).trim()),
             }),
         }
     }
@@ -463,7 +463,7 @@ fn describe(args: &[OsString]) -> String {
         .collect::<Vec<_>>()
         .join(" ");
     // Before the cut, so that no half of a token is left.
-    let joined = crate::clone::redact(&joined);
+    let joined = crate::clone::redact_urls(&joined);
     if joined.chars().count() > 200 {
         let cut: String = joined.chars().take(200).collect();
         format!("{cut}...")

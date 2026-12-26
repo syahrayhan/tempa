@@ -1,11 +1,13 @@
-//! Trusted, aggregate preview and explicit local export. Do not render or copy
-//! any older app logs, panic reports, settings labels, paths, or provider data.
+//! Trusted, aggregate preview and explicit local export. The preview and its
+//! export never hold app logs, panic reports, settings labels, paths, or provider
+//! data. The app's own log is shown apart, below.
 use super::*;
 use gpui_kit::{ClipboardItem, base::Disableable as _};
 use perihelion_engine::diagnostics::{
     DiagnosticControl, DiagnosticSummary, MAX_LOCAL_KIB, RETENTION_DAYS,
 };
-use std::{io::Write as _, path::Path};
+use perihelion_engine::{LogTail, log_tail};
+use std::{cell::Cell, io::Write as _, path::Path, time::Duration};
 
 pub(super) struct DiagnosticsPanel {
     preview: Option<DiagnosticSummary>,
@@ -13,7 +15,13 @@ pub(super) struct DiagnosticsPanel {
     confirm_clear: bool,
     error: Option<SharedString>,
     _task: Task<()>,
+    log: LogTail,
+    /// Whether the log is being read again every [`LOG_EVERY`].
+    watching: Cell<bool>,
+    /// Whether the page was drawn since the last read.
+    seen: Cell<bool>,
 }
+const LOG_EVERY: Duration = Duration::from_secs(2);
 impl Default for DiagnosticsPanel {
     fn default() -> Self {
         Self {
@@ -22,6 +30,9 @@ impl Default for DiagnosticsPanel {
             confirm_clear: false,
             error: None,
             _task: Task::ready(()),
+            log: LogTail::default(),
+            watching: Cell::new(false),
+            seen: Cell::new(false),
         }
     }
 }
@@ -108,7 +119,111 @@ impl SettingsView {
         cx.notify();
     }
 
+    /// Reads the log while the page is on screen: each read asks for a redraw,
+    /// and reading stops when none followed.
+    fn watch_log(&self, cx: &mut Context<Self>) {
+        self.diagnostics.seen.set(true);
+        if self.diagnostics.watching.replace(true) {
+            return;
+        }
+        let data = self.engine.data_dir().to_owned();
+        cx.spawn(async move |this, cx| {
+            loop {
+                let data = data.clone();
+                let tail = cx.background_spawn(async move { log_tail(&data) }).await;
+                let drawn = this.update(cx, |this, cx| {
+                    this.diagnostics.seen.set(false);
+                    this.diagnostics.log = tail;
+                    cx.notify();
+                });
+                if drawn.is_err() {
+                    return;
+                }
+                cx.background_executor().timer(LOG_EVERY).await;
+                let on_screen = this.update(cx, |this, _| {
+                    let seen = this.diagnostics.seen.get();
+                    this.diagnostics.watching.set(seen);
+                    seen
+                });
+                if !on_screen.unwrap_or(false) {
+                    return;
+                }
+            }
+        })
+        .detach();
+    }
+
+    /// A titled box of log entries with a button that copies them.
+    fn log_box(
+        look: &Look,
+        ids: [&'static str; 2],
+        title: &'static str,
+        note: &'static str,
+        empty: &'static str,
+        entries: &[String],
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let text = entries.join("\n");
+        let copied = text.clone();
+        let copy = Button::new(ids[0])
+            .small()
+            .outline()
+            .label("Copy")
+            .accessibility_label(SharedString::from(format!("Copy {}", title.to_lowercase())))
+            .disabled(text.is_empty())
+            .on_click(cx.listener(move |this, _, _, cx| {
+                cx.write_to_clipboard(ClipboardItem::new_string(copied.clone()));
+                this.status = Some(format!("{title} copied.").into());
+                cx.notify();
+            }));
+        let shown = if text.is_empty() {
+            empty.to_owned()
+        } else {
+            text
+        };
+        v_flex()
+            .child(setting_row(look, title, Some(note.into()), copy))
+            .child(
+                div()
+                    .id(ids[1])
+                    .mx_4()
+                    .mb_3()
+                    .max_h(px(240.))
+                    .overflow_y_scroll()
+                    .font_family(look.mono.clone())
+                    .text_xs()
+                    .text_color(look.muted)
+                    .child(shown),
+            )
+            .into_any_element()
+    }
+
     pub(super) fn render_diagnostics(&self, look: &Look, cx: &mut Context<Self>) -> AnyElement {
+        self.watch_log(cx);
+        let log = &self.diagnostics.log;
+        let logs = card(
+            look,
+            vec![
+                Self::log_box(
+                    look,
+                    ["diagnostics-copy-failures", "diagnostics-failures"],
+                    "Recent failures",
+                    "Warnings and errors from the app's log, newest first.",
+                    "No warnings or errors found.",
+                    &log.failures,
+                    cx,
+                ),
+                Self::log_box(
+                    look,
+                    ["diagnostics-copy-log", "diagnostics-log"],
+                    "Live logs",
+                    "The newest lines of the app's log on this Mac.",
+                    "The log is empty.",
+                    &log.lines,
+                    cx,
+                ),
+            ],
+        );
         let busy = self.diagnostics.busy;
         let summary = self.diagnostics.preview.as_ref();
         let can_export = !busy && summary.is_some();
@@ -192,6 +307,7 @@ impl SettingsView {
                 .text_xs().text_color(look.muted)
                 .child(summary.map(DiagnosticSummary::redacted_text).unwrap_or_else(|| if busy { "Loading local diagnostic summary…".into() } else { "Refresh to view the redacted summary.".into() })))
             .child(card(look, self.otlp_rows(look, cx)))
+            .child(logs)
             .into_any_element();
         section_with_action(look, Group::Diagnostics.title(), None, body)
     }
@@ -327,6 +443,50 @@ mod tests {
             std::fs::read_to_string(crash_path).unwrap(),
             "CRASH_LOG_CANARY"
         );
+    }
+
+    #[gpui_kit::test]
+    fn the_log_is_shown_followed_and_copied_while_the_page_is_open(cx: &mut TestAppContext) {
+        let temp = tempfile::tempdir().unwrap();
+        let data = temp.path().join("data");
+        let engine = Engine::open(&data).unwrap();
+        let log = data.join("perihelion.log");
+        std::fs::write(&log, "1700000000 WARN  perihelion: first trouble\n").unwrap();
+        let mut view = None;
+        cx.update(gpui_kit::init);
+        let handle = cx.open_window(size(px(1200.), px(2600.)), |w, app| {
+            let entity = app.new(|cx| SettingsView::new_unprobed(engine.clone(), None, w, cx));
+            view = Some(entity.clone());
+            Root::new(entity, w, app)
+        });
+        let view = view.unwrap();
+        frame(cx, handle, |w, app| w.click("tab-Maintenance", app));
+        wait_for_preview(cx, &view);
+        frame(cx, handle, |_, _| {});
+        cx.run_until_parked();
+        frame(cx, handle, |w, app| {
+            w.click("diagnostics-copy-failures", app);
+            let copied = app.read_from_clipboard().unwrap().text().unwrap();
+            assert!(copied.contains("first trouble"), "{copied}");
+        });
+
+        std::fs::write(&log, "1700000001 INFO  perihelion: later line\n").unwrap();
+        cx.executor().advance_clock(LOG_EVERY);
+        cx.run_until_parked();
+        cx.update(|app| {
+            let seen = &view.read(app).diagnostics.log;
+            assert!(seen.lines[0].contains("later line"), "{seen:?}");
+            assert!(seen.failures.is_empty());
+        });
+
+        // Another page: the reading stops.
+        frame(cx, handle, |w, app| w.click("tab-About", app));
+        frame(cx, handle, |_, _| {});
+        for _ in 0..2 {
+            cx.executor().advance_clock(LOG_EVERY);
+            cx.run_until_parked();
+        }
+        cx.update(|app| assert!(!view.read(app).diagnostics.watching.get()));
     }
 
     #[test]

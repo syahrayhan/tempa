@@ -245,7 +245,7 @@ pub fn without_credentials(url: &str) -> String {
 }
 
 /// Git's messages with every URL's login taken out.
-pub(crate) fn redact(text: &str) -> String {
+pub fn redact_urls(text: &str) -> String {
     let ends = |c: char| c.is_whitespace() || matches!(c, '\'' | '"');
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
@@ -438,7 +438,7 @@ fn failure(cancel: &AtomicBool, stderr: &str) -> Error {
     if cancel.load(Ordering::Relaxed) {
         invalid("The clone was cancelled.")
     } else {
-        invalid(redact(stderr))
+        invalid(redact_urls(stderr))
     }
 }
 
@@ -526,7 +526,7 @@ fn run_clone(
         Ok(())
     } else {
         messages.retain(|line| !line.starts_with("Cloning into"));
-        Err(redact(&messages.join("\n")))
+        Err(redact_urls(&messages.join("\n")))
     }
 }
 
@@ -653,7 +653,7 @@ mod tests {
             without_credentials("ssh://git:s3cret@host/o/r"),
             "ssh://git@host/o/r"
         );
-        let said = redact("fatal: unable to access 'https://me:s3cret@host/o/r/': 403");
+        let said = redact_urls("fatal: unable to access 'https://me:s3cret@host/o/r/': 403");
         assert_eq!(said, "fatal: unable to access 'https://host/o/r/': 403");
     }
 

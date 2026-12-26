@@ -81,6 +81,7 @@ pub use ci::{
     CiStatus, CiVerdict, actions_ids, check_failed, check_pending, ci_status, ci_verdict,
     failed_check_logs, parse_github_pr_with_head, parse_merge_facts, tail_log,
 };
+pub use clone::redact_urls;
 pub use clone::{
     CloneProgress, CloneStage, clone_folder_name, clone_repository, clone_repository_path,
     parse_clone_url, without_credentials,
