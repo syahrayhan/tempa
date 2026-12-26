@@ -180,6 +180,37 @@ fn a_pasted_file_goes_with_the_answer_and_is_kept(cx: &mut TestAppContext) {
         assert_ne!(kept, &file);
         assert_eq!(std::fs::read_to_string(kept).unwrap(), "10 a second");
     });
+
+    // The history opens the kept file, and says when it is gone.
+    let mut found = None;
+    fake.act(cx, |ws, _, cx| {
+        let item = question_item(ws).clone();
+        let record = perihelion_engine::QuestionRecord::of(&item).unwrap();
+        ws.open.as_mut().unwrap().expanded.insert(item.id.clone());
+        cx.notify();
+        let chip = gpui_kit::SharedString::from(format!("answer-file-{}-1-0", item.id));
+        found = Some((chip, record.entries[1].files[0].clone()));
+    });
+    let (chip, kept) = found.unwrap();
+    let open = |cx: &mut TestAppContext| {
+        cx.update_window(fake.frame, |_, window, app| {
+            window.render_frame(app);
+            window.click(chip.clone(), app);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(fake.frame, |_, window, app| {
+            window.render_frame(app);
+            let error = window.try_find("attachment-preview-error").is_some();
+            window.click("close-attachment-preview", app);
+            error
+        })
+        .unwrap()
+    };
+    assert!(!open(cx), "the kept file opens");
+    cx.run_until_parked();
+    std::fs::remove_file(kept).unwrap();
+    assert!(open(cx), "a gone file says so");
 }
 
 /// An agent that asks `schema` on its first prompt.

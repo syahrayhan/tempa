@@ -57,12 +57,13 @@ impl Workspace {
                             )
                             .selectable(true),
                         )
-                        .children(answered_with(entry).map(|answer| {
+                        .children(entry.answer.as_ref().map(|answer| {
                             div()
                                 .text_color(palette.text_secondary)
                                 .child(format!("Answer: {answer}"))
                         }))
-                });
+                        .child(self.answer_chips(item, ix, &entry.files, cx))
+                }).collect::<Vec<_>>();
                 this.child(
                     v_flex()
                         .ml(px(28.))
@@ -81,5 +82,43 @@ impl Workspace {
                 )
             })
             .into_any_element()
+    }
+
+    /// The files of an answer, shown and opened as a sent message's are.
+    fn answer_chips(
+        &self,
+        item: &Item,
+        entry: usize,
+        files: &[std::path::PathBuf],
+        cx: &mut Context<Self>,
+    ) -> gpui_kit::Div {
+        h_flex()
+            .gap_1()
+            .flex_wrap()
+            .children(files.iter().enumerate().map(|(ix, path)| {
+                let name = composer_attachments::safe_label(
+                    &path.file_name().unwrap_or_default().to_string_lossy(),
+                );
+                let icon = if crate::attachment_preview::image_format(path).is_some() {
+                    IconName::Image
+                } else {
+                    IconName::FileText
+                };
+                let (id, created_at, path) = (item.id.clone(), item.created_at, path.clone());
+                Button::new(SharedString::from(format!(
+                    "answer-file-{id}-{entry}-{ix}"
+                )))
+                .ghost()
+                .small()
+                .icon(icon)
+                .max_w(px(260.))
+                .min_w_0()
+                .accessibility_label(format!("Preview sent attachment {name}"))
+                .tooltip(format!("Preview {name} from this message"))
+                .child(div().min_w_0().truncate().text_xs().child(name))
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.open_answer_file(&id, created_at, path.clone(), window, cx);
+                }))
+            }))
     }
 }
