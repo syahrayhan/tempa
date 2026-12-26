@@ -148,6 +148,12 @@ impl Workspace {
                         this.regenerating_titles.remove(&thread_id);
                         match written {
                             Ok(_) => this.names_written(&thread_id, cx),
+                            // Deleted while it waited for its turn.
+                            Err(_)
+                                if matches!(
+                                    this.engine.store().get_thread(&thread_id),
+                                    Ok(None)
+                                ) => {}
                             Err(error) => errors.borrow_mut().push(error),
                         }
                         cx.notify();
