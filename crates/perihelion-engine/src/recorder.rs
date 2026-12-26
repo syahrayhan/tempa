@@ -6,7 +6,8 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use perihelion_acp::{
-    AgentEvent, PermissionOption, PlanEntry, PlanStatus, ToolDiff, ToolKind, ToolStatus,
+    AgentEvent, Answers, Elicitation, PermissionOption, PlanEntry, PlanStatus, ToolDiff, ToolKind,
+    ToolStatus,
 };
 use perihelion_core::assistant_image::{TOOL_IMAGES_KEY, ToolImage};
 use perihelion_core::{
@@ -17,6 +18,7 @@ use serde_json::{Value, json};
 
 use crate::diagnostics::{Operation, Outcome, Stopwatch};
 use crate::engine::Engine;
+use crate::questions::{AnswerFiles, QuestionRecord, QuestionState};
 use crate::turn::TurnPlan;
 
 /// Streaming text is written to the database at most this often.
@@ -44,6 +46,32 @@ pub struct PendingPermission {
     pub title: String,
     /// The choices to offer.
     pub options: Vec<PermissionOption>,
+}
+
+/// A question the agent is waiting on.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PendingQuestion {
+    /// Id to answer with (`AgentConnection::respond_question`).
+    pub request_id: String,
+    /// The session it belongs to, when the agent names one.
+    pub session_id: Option<String>,
+    /// What the agent says about it, as Markdown.
+    pub message: String,
+    /// The form or the link.
+    pub elicitation: Elicitation,
+}
+
+/// How an open question ends.
+pub enum QuestionOutcome<'a> {
+    /// The answers went to the agent; `files` are those kept with them.
+    Answered {
+        answers: &'a Answers,
+        files: &'a AnswerFiles,
+    },
+    /// The user dismissed it.
+    Dismissed,
+    /// The agent no longer waits.
+    Withdrawn,
 }
 
 /// What is known about a tool call.
@@ -105,6 +133,8 @@ pub struct TurnRecorder {
     /// Published pages already reported.
     renders: HashSet<ItemId>,
     pending_permission: Option<PendingPermission>,
+    /// Open questions, the oldest first, each with its item.
+    questions: Vec<(PendingQuestion, usize)>,
     diagnostic_turn: Option<Stopwatch>,
     diagnostic_response: Option<Stopwatch>,
     diagnostic_approval: Option<Stopwatch>,
@@ -141,6 +171,7 @@ impl TurnRecorder {
             tools: HashMap::new(),
             renders: HashSet::new(),
             pending_permission: None,
+            questions: Vec::new(),
             diagnostic_turn: None,
             diagnostic_response: None,
             diagnostic_approval: None,
@@ -184,6 +215,87 @@ impl TurnRecorder {
         self.pending_permission.as_ref()
     }
 
+    /// The questions the agent is waiting on, the oldest first.
+    pub fn questions(&self) -> impl Iterator<Item = &PendingQuestion> {
+        self.questions.iter().map(|(question, _)| question)
+    }
+
+    /// Ends the question `request_id` and records how. Nothing is returned for
+    /// one that is not open any more.
+    pub fn close_question(
+        &mut self,
+        request_id: &str,
+        outcome: QuestionOutcome<'_>,
+    ) -> Vec<ItemChange> {
+        let mut changes = Vec::new();
+        let Some(at) = self
+            .questions
+            .iter()
+            .position(|(q, _)| q.request_id == request_id)
+        else {
+            return changes;
+        };
+        let (question, idx) = self.questions.remove(at);
+        self.end_question(&question, idx, outcome, &mut changes);
+        self.restore_status();
+        changes
+    }
+
+    fn end_question(
+        &mut self,
+        question: &PendingQuestion,
+        idx: usize,
+        outcome: QuestionOutcome<'_>,
+        changes: &mut Vec<ItemChange>,
+    ) {
+        let tracked = &mut self.tracked[idx];
+        let Some(mut record) = QuestionRecord::of(&tracked.item) else {
+            return;
+        };
+        let status = match outcome {
+            QuestionOutcome::Answered { answers, files } => {
+                record.answered(&question.elicitation, answers, files);
+                ItemStatus::Completed
+            }
+            QuestionOutcome::Dismissed => {
+                record.state = QuestionState::Dismissed;
+                ItemStatus::Completed
+            }
+            QuestionOutcome::Withdrawn => {
+                record.state = QuestionState::Withdrawn;
+                ItemStatus::Failed
+            }
+        };
+        tracked.item.text = record.text();
+        tracked.item.detail = Some(record.detail());
+        tracked.item.status = status;
+        tracked.dirty = true;
+        if let Err(error) = self
+            .engine
+            .inner
+            .store
+            .update_item_detail(&tracked.item.id, tracked.item.detail.as_ref())
+        {
+            log::warn!("could not record the answer {}: {error}", tracked.item.id);
+        }
+        self.persist(idx, true);
+        changes.push(self.change(idx, false));
+    }
+
+    /// Ends what is still open when the turn ends.
+    fn withdraw_questions(&mut self, changes: &mut Vec<ItemChange>) {
+        for (question, idx) in std::mem::take(&mut self.questions) {
+            self.end_question(&question, idx, QuestionOutcome::Withdrawn, changes);
+        }
+    }
+
+    /// Running again once nothing waits for the user.
+    fn restore_status(&self) {
+        if !self.finished && self.pending_permission.is_none() && self.questions.is_empty() {
+            self.set_thread_status(ThreadStatus::Running);
+        }
+    }
+
     /// Records one agent event and returns the items it created or changed.
     /// Events after the end of the turn are ignored.
     pub fn apply(&mut self, event: &AgentEvent) -> Vec<ItemChange> {
@@ -200,6 +312,9 @@ impl TurnRecorder {
                     | AgentEvent::McpApproval { .. }
                     | AgentEvent::McpUnavailable { .. }
                     | AgentEvent::Stderr { .. }
+                    | AgentEvent::Question { .. }
+                    | AgentEvent::QuestionWithdrawn { .. }
+                    | AgentEvent::QuestionCompleted { .. }
             )
         {
             // The agent only goes on after the caller answered.
@@ -217,7 +332,7 @@ impl TurnRecorder {
             };
             self.engine
                 .diagnostic_finish(wait, Operation::ApprovalWait, outcome);
-            self.set_thread_status(ThreadStatus::Running);
+            self.restore_status();
         }
         match event {
             AgentEvent::SessionStarted { session_id } => {
@@ -321,6 +436,36 @@ impl TurnRecorder {
                 });
                 self.set_thread_status(ThreadStatus::NeedsApproval);
             }
+            AgentEvent::Question {
+                request_id,
+                session_id,
+                message,
+                elicitation,
+            } => {
+                self.close_streaming(&mut changes);
+                let record = QuestionRecord::asked(message, elicitation);
+                let item = self.new_item(
+                    ItemKind::Question,
+                    record.text(),
+                    Some(record.detail()),
+                    ItemStatus::InProgress,
+                );
+                let idx = self.push(item, false, None);
+                changes.push(self.change(idx, true));
+                self.questions.push((
+                    PendingQuestion {
+                        request_id: request_id.clone(),
+                        session_id: session_id.clone(),
+                        message: message.clone(),
+                        elicitation: (**elicitation).clone(),
+                    },
+                    idx,
+                ));
+                self.set_thread_status(ThreadStatus::NeedsApproval);
+            }
+            AgentEvent::QuestionWithdrawn { request_id } => {
+                changes.extend(self.close_question(request_id, QuestionOutcome::Withdrawn));
+            }
             AgentEvent::Error { message } => {
                 self.close_streaming(&mut changes);
                 let item =
@@ -353,8 +498,6 @@ impl TurnRecorder {
             | AgentEvent::ModeUpdated { .. }
             | AgentEvent::AuthRequired { .. }
             | AgentEvent::Authenticated { .. }
-            | AgentEvent::Question { .. }
-            | AgentEvent::QuestionWithdrawn { .. }
             | AgentEvent::QuestionCompleted { .. } => {}
         }
         if matches!(
@@ -802,6 +945,7 @@ impl TurnRecorder {
             _ => RunStatus::Completed,
         };
         self.close_streaming(changes);
+        self.withdraw_questions(changes);
         if status == RunStatus::Interrupted {
             self.note_interrupt(changes);
         }
@@ -848,6 +992,7 @@ impl TurnRecorder {
     /// The agent went away before the prompt finished.
     fn fail_run(&mut self, reason: &str, changes: &mut Vec<ItemChange>) {
         self.close_streaming(changes);
+        self.withdraw_questions(changes);
         let (run, thread) = if self.stop_requested {
             self.note_interrupt(changes);
             (RunStatus::Interrupted, ThreadStatus::Idle)

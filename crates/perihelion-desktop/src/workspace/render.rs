@@ -11,6 +11,7 @@ pub(super) mod details_card;
 pub(super) mod draft_hero;
 mod model_picker;
 pub(super) mod permission_menu;
+mod question_row;
 mod timeline;
 mod tool_images;
 mod transcript_actions;
@@ -116,6 +117,7 @@ impl Workspace {
             | ItemKind::CommandExecution
             | ItemKind::ToolCall
             | ItemKind::FileChange => self.render_step(item, expanded, toggle, window, cx),
+            ItemKind::Question => self.render_question_row(item, expanded, toggle, cx),
             ItemKind::ProposedPlan => {
                 let entries: Vec<(String, String)> = item
                     .detail
