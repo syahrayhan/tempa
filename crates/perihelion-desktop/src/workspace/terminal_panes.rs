@@ -623,4 +623,65 @@ mod tests {
         })
         .unwrap();
     }
+
+    #[gpui_kit::test]
+    fn the_chat_gets_the_output_of_the_pane_in_focus(cx: &mut TestAppContext) {
+        let (owner, window, _ids, _dirs) = window_with_cat(cx);
+        press(cx, &owner, window, &mod_key("d"));
+        let shells = cx.read(|app| {
+            let view = owner.read(app);
+            view.terminals[&view.terminal_dir()].clone()
+        });
+        cx.read(|app| shells[0].read(app).send_text("left\n"));
+        cx.read(|app| shells[1].read(app).send_text("right\n"));
+        let deadline = std::time::Instant::now() + Duration::from_secs(20);
+        while !cx.read(|app| {
+            shells[0].read(app).recent_text(10).contains("left")
+                && shells[1].read(app).recent_text(10).contains("right")
+        }) {
+            assert!(std::time::Instant::now() < deadline, "no output");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        cx.update_window(window, |_, window, app| {
+            window.render_frame(app);
+            window.click("terminal-pane-0", app);
+            window.render_frame(app);
+            window.click("terminal-to-chat", app);
+            let draft = owner.read(app).composer.read(app).value().to_string();
+            assert!(
+                draft.contains("left") && !draft.contains("right"),
+                "{draft}"
+            );
+        })
+        .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn a_run_script_started_again_keeps_its_pane(cx: &mut TestAppContext) {
+        let (owner, window, _ids, dirs) = window_with_cat(cx);
+        // Not the login shell of this machine, and no home of its own.
+        let env = vec![
+            ("SHELL".to_owned(), "/bin/sh".to_owned()),
+            ("HOME".to_owned(), dirs[2].path().display().to_string()),
+        ];
+        let run = |cx: &mut TestAppContext| {
+            cx.update_window(window, |_, window, app| {
+                owner.update(app, |view, cx| {
+                    view.open_script_tab("Run", "exit 0", env.clone(), window, cx)
+                });
+                window.render_frame(app);
+                state(owner.read(app), window, app)
+            })
+            .unwrap()
+        };
+        assert_eq!(run(cx).0, [(vec![0], false), (vec![1], false)]);
+        cx.update_window(window, |_, window, app| {
+            window.render_frame(app);
+            owner.update(app, |view, cx| view.split_terminal(true, window, cx));
+        })
+        .unwrap();
+        let again = run(cx);
+        assert_eq!(again.0, [(vec![0], false), (vec![1, 2], true)]);
+        assert_eq!(again.1, 1);
+    }
 }
