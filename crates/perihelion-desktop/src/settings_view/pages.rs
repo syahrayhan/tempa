@@ -22,8 +22,8 @@ use gpui_kit::{
 };
 use perihelion_engine::{
     DiffColors, DiffLayout, InteractionMode, ProjectOrder, QuitShortcut, RuleAction, RuntimeMode,
-    ScreenReaderAnnouncements, SendShortcut, StreamingMode, TimeFormat, ToolCallVisibility,
-    parse_permission_rules,
+    ScreenReaderAnnouncements, SendShortcut, StreamingMode, TaskAgent, TimeFormat,
+    ToolCallVisibility, parse_permission_rules,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -839,7 +839,33 @@ impl SettingsView {
             |this, v, _, cx| this.set(cx, |s| s.streaming_mode = v),
             cx,
         );
+        let mut fallbacks = vec![("None".into(), None)];
+        for agent in self.writing.agents.iter().filter(|a| a.available) {
+            let scope = agent.provider_scope();
+            let models = agent.models.iter().filter(|m| m.id != "default");
+            let listed = std::iter::once((None, "default model"))
+                .chain(models.map(|m| (Some(m.id.clone()), m.label.as_str())));
+            for (model, label) in listed {
+                let name = format!("{}, {label}", agent.label).into();
+                let scope = scope.clone();
+                fallbacks.push((name, Some(TaskAgent { scope, model })));
+            }
+        }
+        let fallback = self.choice(
+            "fallback-model",
+            "Fallback model",
+            fallbacks,
+            s.fallback_model.clone(),
+            |s, v| s.fallback_model = v,
+            cx,
+        );
         let new_threads = vec![
+            setting_row(
+                &look,
+                "Fallback model",
+                Some("Used for new threads when the default model's provider is out of usage.".into()),
+                fallback,
+            ),
             setting_row(
                 &look,
                 "New threads",

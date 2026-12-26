@@ -185,7 +185,8 @@ pub fn init_with_settings(settings: &AppSettings, cx: &mut App) {
         },
         Some("PerihelionComposer"),
     )]);
-    crate::keybindings::install_for(&settings.keybindings, settings.send_shortcut, cx);
+    let stored = crate::keybindings::rules_from(&settings.keybindings).0;
+    crate::keybindings::install_for(&stored, settings.send_shortcut, cx);
 }
 
 /// A project and its threads, as the sidebar lists them.
@@ -571,6 +572,7 @@ pub struct Workspace {
     recent: recent_threads::RecentThreads,
     swipe: history_swipe::SwipeState,
     selected_model: Option<String>,
+    model_fallback: model_fallback::ModelFallback,
     selected_options: HashMap<String, String>,
     /// Composer picks per thread, restored when the thread is reopened.
     thread_models: HashMap<ThreadId, ChatModelChoice>,
@@ -882,6 +884,7 @@ pub(crate) use mentions::rank_paths_by_words;
 mod app_menu;
 mod merged;
 mod missing_folder;
+mod model_fallback;
 mod move_project;
 mod multi_model;
 mod multitask;
@@ -918,6 +921,7 @@ mod restart_session;
 pub(crate) use recent_threads::{RecentThreadNext, RecentThreadPrevious};
 mod cleanup_preview;
 mod key_actions;
+mod keybindings_watch;
 pub(crate) use key_actions::*;
 mod read_state;
 mod references;
@@ -1065,6 +1069,8 @@ impl Workspace {
         });
         let side_chat_input =
             cx.new(|cx| InputState::new(window, cx).placeholder("Ask about this thread (/btw)"));
+        // Before the settings are read: it moves stored shortcuts out of them.
+        crate::keybindings_file::load(&engine, cx);
         let (mut settings, settings_error) = match engine.settings() {
             Ok(settings) => (settings, None),
             Err(error) => (
@@ -1328,6 +1334,7 @@ impl Workspace {
             recent: Default::default(),
             swipe: Default::default(),
             selected_model: settings.default_model_id.clone(),
+            model_fallback: Default::default(),
             selected_options: HashMap::new(),
             thread_models: HashMap::new(),
             view_positions: HashMap::new(),
@@ -1497,6 +1504,7 @@ impl Workspace {
         this.start_keep_awake(cx);
         crate::snapshot::sync(&this.settings.snap_shot, cx);
         this.start_provider_health(cx);
+        this.watch_keybindings(cx);
         this.start_auto_pull(cx);
         this.start_cleanup(cx);
         this.ensure_model_list(cx);
@@ -1604,6 +1612,7 @@ impl Workspace {
 
     fn open_thread(&mut self, thread_id: &ThreadId, window: &mut Window, cx: &mut Context<Self>) {
         self.open_thread_inner(thread_id, true, window, cx);
+        self.settle_model_fallback(cx);
     }
 
     /// Inspecting an activity should not start queued work. Ordinary chat navigation retains its previous behavior.
@@ -1651,6 +1660,7 @@ impl Workspace {
         if let Some(previous) = &self.open
             // A sent chat keeps the pick it was sent with, not the next draft's.
             && self.moving_draft.as_ref() != Some(&previous.thread.id)
+            && !self.on_model_fallback()
         {
             self.thread_models.insert(
                 previous.thread.id.clone(),

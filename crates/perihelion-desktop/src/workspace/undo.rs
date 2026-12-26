@@ -174,8 +174,8 @@ impl Workspace {
         if !self.undo.pending() {
             return None;
         }
-        let keys = crate::keybindings::effective(&self.settings.keybindings, cx);
-        let label = match keys.get("thread.undo").copied().flatten() {
+        let keys = crate::keybindings::effective(crate::keybindings_file::rules(cx));
+        let label = match keys.get("thread.undo").and_then(|key| key.as_deref()) {
             // The sign, since the word leaves no room for what was done.
             Some(chord) => {
                 let chord = crate::keybindings::display_chord(chord).replace("Cmd+", "⌘");
@@ -272,6 +272,41 @@ mod tests {
         cx.executor().advance_clock(UNDO_FOR * 2);
         cx.run_until_parked();
         cx.update(|app| assert!(!owner.read(app).undo.pending()));
+    }
+
+    #[gpui_kit::test]
+    fn undo_after_a_users_own_shortcut_takes_back_the_action_too(cx: &mut TestAppContext) {
+        use gpui_kit::test::TestWindowExt as _;
+        let (owner, window, _ids, _dirs) = window_with_chats(cx, &["One", "Two"]);
+        cx.update(|app| {
+            let overrides = [("thread.pin".to_owned(), Some("mod-g".to_owned()))].into();
+            crate::keybindings::install(&crate::keybindings::rules_from(&overrides).0, app);
+            owner.update(app, |view, _| assert!(!view.undo.pending()));
+        });
+        cx.update_window(window, |_, window, app| {
+            owner.update(app, |view, cx| {
+                view.composer
+                    .update(cx, |state, cx| state.focus(window, cx));
+            });
+            window.render_frame(app);
+            // Typed, so the text field has something of its own to undo.
+            window.input("hey", app);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        let main = if cfg!(target_os = "macos") {
+            "cmd"
+        } else {
+            "ctrl"
+        };
+        press(cx, (&owner, window), &format!("{main}-g"));
+        cx.update(|app| assert_eq!(owner.read(app).settings.pinned_threads.len(), 1));
+        press(cx, (&owner, window), &format!("{main}-z"));
+        cx.update(|app| {
+            let view = owner.read(app);
+            assert!(view.settings.pinned_threads.is_empty());
+            assert_eq!(view.composer.read(app).value().as_ref(), "hey");
+        });
     }
 
     #[gpui_kit::test]

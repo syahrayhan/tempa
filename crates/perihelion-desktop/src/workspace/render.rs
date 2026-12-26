@@ -535,6 +535,10 @@ impl Workspace {
             out.push(resume);
         }
 
+        if let Some(fallback) = self.render_model_fallback(open, cx) {
+            out.push(fallback);
+        }
+
         if let Some(interrupted) = self.render_interrupted(open, cx) {
             out.push(interrupted);
         }
@@ -1628,7 +1632,7 @@ impl Render for Workspace {
         let accent = cx.theme().primary;
         v_flex()
             .id("perihelion")
-            .key_context(KEY_CONTEXT)
+            .key_context(self.root_key_context(cx))
             .track_focus(&self.focus_handle)
             .size_full()
             .bg(cx.theme().background)
