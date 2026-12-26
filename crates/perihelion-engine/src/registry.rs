@@ -51,7 +51,7 @@ pub const AGENT_SIGN_IN_TIMEOUT: Duration = Duration::from_secs(300);
 /// Registry agents that Perihelion already ships as a built-in preset, with that
 /// preset's id. They are listed but not offered for adding: the built-in one
 /// already runs (with Perihelion's own accounts where that applies).
-const BUILT_IN: [(&str, &str); 7] = [
+const BUILT_IN: [(&str, &str); 8] = [
     ("claude-acp", "claude-code"),
     ("codex-acp", "codex"),
     ("gemini", "gemini"),
@@ -59,6 +59,7 @@ const BUILT_IN: [(&str, &str); 7] = [
     ("cursor", "cursor"),
     ("pi-acp", "pi"),
     ("antigravity-acp", "antigravity"),
+    ("muse-code", "muse"),
 ];
 
 /// The registry file.
