@@ -144,9 +144,9 @@ impl Engine {
             ),
             start_from_remote: resolve(
                 None,
-                settings.start_worktree_from_remote.then_some(true),
+                (!settings.start_worktree_from_remote).then_some(false),
                 None,
-                false,
+                true,
             ),
             auto_pull: settings.auto_pull,
             merge_method: crate::pr_prefs::merge_method_name(&settings.merge_method),
@@ -627,17 +627,24 @@ mod tests {
     fn a_projects_own_choice_to_start_from_remote_wins() {
         let (_tmp, engine, project) = project();
         let from_remote = || engine.start_from_remote(&project.id).unwrap();
-        assert!(!from_remote());
-        engine
-            .update_settings(|s| s.start_worktree_from_remote = true)
-            .unwrap();
+        let inherited = || {
+            let defaults = engine.inherited_defaults(&project.id).unwrap();
+            defaults.start_from_remote
+        };
+        let expect = |value, source| Resolved { value, source };
         assert!(from_remote());
+        assert_eq!(inherited(), expect(true, Source::BuiltIn));
+        engine
+            .update_settings(|s| s.start_worktree_from_remote = false)
+            .unwrap();
+        assert!(!from_remote());
+        assert_eq!(inherited(), expect(false, Source::Settings));
         let own = ProjectDefaults {
-            start_from_remote: Some(false),
+            start_from_remote: Some(true),
             ..Default::default()
         };
         engine.save_project_defaults(&project.id, &own).unwrap();
-        assert!(!from_remote());
+        assert!(from_remote());
     }
 
     #[test]
