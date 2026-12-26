@@ -17,4 +17,4 @@ mod terminal;
 
 pub use keys::{Modifiers, encode_key};
 pub use screen::{Row, Screen, StyledRun, TermColor, ansi_palette};
-pub use terminal::{Terminal, TerminalConfig, TerminalEvent};
+pub use terminal::{Matches, Terminal, TerminalConfig, TerminalEvent};

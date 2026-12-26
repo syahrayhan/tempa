@@ -42,6 +42,63 @@ pub(super) fn sample_pdf() -> Vec<u8> {
     v
 }
 
+/// A PDF with one line of Helvetica per page.
+pub(super) fn text_pdf(lines: &[&str]) -> Vec<u8> {
+    let n = lines.len();
+    let kids: Vec<String> = (0..n).map(|i| format!("{} 0 R", 4 + 2 * i)).collect();
+    let mut objects = vec![
+        "<< /Type /Catalog /Pages 2 0 R >>".to_string(),
+        format!("<< /Type /Pages /Kids [{}] /Count {n} >>", kids.join(" ")),
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_string(),
+    ];
+    for (i, line) in lines.iter().enumerate() {
+        objects.push(format!(
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 100] \
+             /Resources << /Font << /F1 3 0 R >> >> /Contents {} 0 R >>",
+            5 + 2 * i
+        ));
+        let stream = format!("BT /F1 12 Tf 10 50 Td ({line}) Tj ET");
+        objects.push(format!(
+            "<< /Length {} >>\nstream\n{stream}\nendstream",
+            stream.len()
+        ));
+    }
+    let mut v = b"%PDF-1.4\n".to_vec();
+    let mut offsets = Vec::new();
+    for (i, object) in objects.iter().enumerate() {
+        offsets.push(v.len());
+        writeln!(v, "{} 0 obj\n{object}\nendobj", i + 1).unwrap();
+    }
+    let xref = v.len();
+    let size = objects.len() + 1;
+    writeln!(v, "xref\n0 {size}\n0000000000 65535 f ").unwrap();
+    for offset in offsets {
+        writeln!(v, "{offset:010} 00000 n ").unwrap();
+    }
+    writeln!(
+        v,
+        "trailer\n<< /Size {size} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF"
+    )
+    .unwrap();
+    v
+}
+
+#[test]
+fn a_pdf_gives_its_text_and_paints_its_marks() {
+    let doc = Arc::new(text_pdf(&["a needle here", "hay"]));
+    let pages = mac::text(&doc, &Password::default()).unwrap();
+    assert_eq!(pages, ["a needle here", "hay"]);
+    let image = |marks: &[usize]| match mac::page(doc.clone(), 1, &Password::default(), marks) {
+        Ok(Content::Pdf { image, .. }) => image.bytes.clone(),
+        other => panic!("{other:?}"),
+    };
+    assert_ne!(image(&[]), image(&[2, 6]));
+    // A range past the text paints nothing.
+    assert_eq!(image(&[]), image(&[90, 4]));
+    let locked = Arc::new(include_bytes!("tests/fixtures/locked.pdf").to_vec());
+    assert!(mac::text(&locked, &Password::default()).is_err());
+}
+
 #[test]
 fn page_renders_distinct_rasters_and_invalid_pages_fail() {
     let doc = Arc::new(sample_pdf());
@@ -50,7 +107,7 @@ fn page_renders_distinct_rasters_and_invalid_pages_fail() {
         count: 2,
         image: a,
         ..
-    } = mac::page(doc.clone(), 1, &Password::default()).unwrap()
+    } = mac::page(doc.clone(), 1, &Password::default(), &[]).unwrap()
     else {
         panic!("not first page")
     };
@@ -59,21 +116,21 @@ fn page_renders_distinct_rasters_and_invalid_pages_fail() {
         count: 2,
         image: b,
         ..
-    } = mac::page(doc.clone(), 2, &Password::default()).unwrap()
+    } = mac::page(doc.clone(), 2, &Password::default(), &[]).unwrap()
     else {
         panic!("not second page")
     };
     assert_ne!(a.bytes, b.bytes);
     assert_eq!(&a.bytes[..8], b"\x89PNG\r\n\x1a\n");
-    assert!(mac::page(doc.clone(), 0, &Password::default()).is_err());
-    assert!(mac::page(doc, 3, &Password::default()).is_err());
-    assert!(mac::page(Arc::new(b"bad PDF".to_vec()), 1, &Password::default()).is_err());
+    assert!(mac::page(doc.clone(), 0, &Password::default(), &[]).is_err());
+    assert!(mac::page(doc, 3, &Password::default(), &[]).is_err());
+    assert!(mac::page(Arc::new(b"bad PDF".to_vec()), 1, &Password::default(), &[]).is_err());
 }
 
 #[test]
 fn a_locked_pdf_opens_only_with_its_password() {
     let doc = Arc::new(include_bytes!("tests/fixtures/locked.pdf").to_vec());
-    let open = |typed: &Password| mac::page(doc.clone(), 1, typed).unwrap();
+    let open = |typed: &Password| mac::page(doc.clone(), 1, typed, &[]).unwrap();
     assert!(matches!(
         open(&Password::default()),
         Content::Locked { wrong: false, .. }
