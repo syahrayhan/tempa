@@ -34,6 +34,7 @@ pub(crate) fn tool_kind(name: &str) -> Option<ToolKind> {
         "project_list" | "project_read" | "project_create" | "project_clone" | "project_update"
         | "project_delete" => Some(ToolKind::Manage),
         "theme_read" | "theme_set" => Some(ToolKind::Manage),
+        "environment_read" | "mcp_servers_read" | "mcp_server_update" => Some(ToolKind::Manage),
         // These touch only the calling chat, so no switch, as in T3 Code.
         "worktree_status" | "worktree_list" | "worktree_handoff" | "send_to_user"
         | "submit_output" | "html_preview" => Some(ToolKind::Own),
@@ -70,6 +71,8 @@ pub enum AgentEffect {
     Queue { chat: ThreadId, args: Value },
     /// Do a `pending_request` action on this chat's questions and answer with it.
     Question { chat: ThreadId, args: Value },
+    /// Tell the user what an agent changed.
+    Notice(String),
     /// Answer `theme_read` or `theme_set` with the themes the app holds.
     Theme { tool: String, args: Value },
     /// Take this project out of Perihelion; its folder stays.
@@ -151,6 +154,9 @@ impl Engine {
             "send_to_user" | "submit_output" => self.output_tool(caller, tool, args),
             "project_list" | "project_read" | "project_create" | "project_update"
             | "project_delete" => self.project_tool(caller, tool, args),
+            "environment_read" | "mcp_servers_read" | "mcp_server_update" => {
+                self.environment_tool(caller, tool, args)
+            }
             "theme_read" | "theme_set" => {
                 if tool == "theme_set" {
                     self.require_full_access(caller)?;

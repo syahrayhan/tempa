@@ -97,6 +97,7 @@ mod mcp_gateway;
 mod mcp_import;
 mod mcp_oauth;
 mod mcp_server;
+mod mcp_tools;
 mod memory;
 mod mentionable;
 mod merged;

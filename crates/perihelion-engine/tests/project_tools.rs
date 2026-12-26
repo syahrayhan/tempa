@@ -160,3 +160,65 @@ fn a_clone_takes_no_secret_in_its_address_and_adds_no_project() {
     assert_eq!(done["cwd"], to.to_string_lossy().as_ref());
     assert_eq!(s.fx.engine.projects().unwrap().len(), before);
 }
+
+#[test]
+fn an_agent_adds_an_mcp_server_and_its_secret_shows_only_as_stored() {
+    let s = Setup::new();
+    let file = s.fx.engine.write_secret_file("k3y").unwrap();
+    let server = json!({"command": "docs-server", "args": ["--stdio"],
+        "env": {"KEY": {"secretFile": file}, "MODE": "fast"}});
+    let (reply, effects) = s
+        .call(
+            "mcp_server_update",
+            json!({"name": "docs", "server": server}),
+        )
+        .unwrap();
+    assert_eq!(
+        reply["servers"]["docs"]["env"]["KEY"],
+        json!({"stored": true})
+    );
+    assert_eq!(reply["servers"]["docs"]["env"]["MODE"], "fast");
+    assert!(!reply.to_string().contains("k3y"));
+    let told = matches!(&effects[0], AgentEffect::Notice(said) if said.contains("docs-server"));
+    assert!(told, "{effects:?}");
+    // Good for one save, and only a file of request_secret is read.
+    assert!(!file.exists());
+    let other = s.fx._tmp.path().join("other");
+    std::fs::write(&other, "x").unwrap();
+    let server = json!({"command": "docs-server", "env": {"KEY": {"secretFile": other}}});
+    let refused = s.call(
+        "mcp_server_update",
+        json!({"name": "docs", "server": server}),
+    );
+    assert!(refused.unwrap_err().contains("request_secret"));
+    // The stored one is kept, but not for another command.
+    let keep = json!({"KEY": {"stored": true}});
+    let same = json!({"command": "docs-server", "args": ["--stdio"], "env": keep});
+    s.call("mcp_server_update", json!({"name": "docs", "server": same}))
+        .unwrap();
+    let moved = json!({"command": "another", "env": keep});
+    assert!(
+        s.call(
+            "mcp_server_update",
+            json!({"name": "docs", "server": moved})
+        )
+        .is_err()
+    );
+    let project = s.fx.project.id.as_str();
+    let off = json!({"projectId": project, "name": "docs", "server": {"enabled": false}});
+    let (reply, _) = s.call("mcp_server_update", off).unwrap();
+    assert_eq!(reply["servers"]["docs"], json!({"enabled": false}));
+    s.call("mcp_server_update", json!({"name": "docs", "server": null}))
+        .unwrap();
+    let (reply, _) = s.call("mcp_servers_read", json!({})).unwrap();
+    assert_eq!(reply["servers"], json!({}));
+    s.fx.engine
+        .set_chat_runtime_mode(&s.chat.id, RuntimeMode::Auto)
+        .unwrap();
+    let server = json!({"name": "docs", "server": {"command": "x"}});
+    assert!(
+        s.call("mcp_server_update", server)
+            .unwrap_err()
+            .contains("full-access")
+    );
+}

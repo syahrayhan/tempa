@@ -63,6 +63,9 @@ impl Workspace {
         let mut reply = answer.reply;
         for effect in answer.effects {
             match effect {
+                AgentEffect::Notice(said) => {
+                    self.keep_line(super::toasts::Kind::Warning, said);
+                }
                 AgentEffect::Theme { tool, args } => {
                     reply = self.agent_theme(&tool, &args, window, cx)?;
                 }

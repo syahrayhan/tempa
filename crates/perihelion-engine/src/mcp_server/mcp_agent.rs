@@ -359,6 +359,36 @@ fn all() -> Vec<Value> {
             &[],
         ),
         tool(
+            "environment_read",
+            true,
+            "Read this machine's version, preferences and CPU count. Providers and models: `orchestrator_capabilities`.",
+            json!({}),
+            &[],
+        ),
+        tool(
+            "mcp_servers_read",
+            true,
+            "List the MCP servers of every project, or with `projectId` that project's own. A secret shows as `{ stored }`.",
+            json!({"projectId": id()}),
+            &[],
+        ),
+        tool(
+            "mcp_server_update",
+            false,
+            "Add, replace or remove (`server: null`) an MCP server. Live full-access caller only. `command` (+ `args`, `env`) or `url` (+ `headers`, `oauth` for a client the user registered). `eager`: start `command` with every session, not on first use. A secret is `${ENV_VAR}`, `{ secretFile, prefix? }` with a path from `request_secret`, or `{ stored: true }` to keep one. With `projectId`, that project's; `{ enabled }` alone switches the one of every project there.",
+            json!({
+                "projectId": id(),
+                "name": id(),
+                "server": {"type": ["object", "null"], "properties": {
+                    "enabled": {"type": "boolean"}, "command": id(),
+                    "args": {"type": "array", "items": id()}, "eager": {"type": "boolean"},
+                    "env": {"type": "object"}, "url": id(), "headers": {"type": "object"},
+                    "oauth": {"type": "object", "properties": {"clientId": id(), "clientSecret": {}}},
+                }},
+            }),
+            &["name", "server"],
+        ),
+        tool(
             "worktree_status",
             true,
             "Report this chat's worktree: attached or not, path, branch, project root, and the `startFromOrigin` default. Check before `worktree_handoff`.",
