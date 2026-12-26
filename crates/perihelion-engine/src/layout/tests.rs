@@ -412,6 +412,13 @@ fn a_base_a_linked_repository_lacks_goes_by_its_plain_name() {
     };
     assert_eq!(base_name(remote, &sources(&[&f.app])), "origin/main");
     assert_eq!(base_name(remote, &sources(&[&f.app, &f.api])), "main");
+    // The project lacks a branch of its own too: its remote's one stays.
+    git(&f.app, &["checkout", "-q", "-b", "work"]);
+    git(&f.app, &["branch", "-D", "main"]);
+    assert_eq!(
+        base_name(remote, &sources(&[&f.app, &f.api])),
+        "origin/main"
+    );
 }
 
 #[test]

@@ -71,7 +71,8 @@ pub(crate) fn common_dir(dir: &Path) -> Option<PathBuf> {
 }
 
 /// What the command gets to know `base` by. A linked repository may have no
-/// remote: then the branch goes by its plain name, which all of them can have.
+/// remote: then the branch goes by its plain name, which all of them can have,
+/// unless the project, the first of `checkouts`, lacks it itself.
 fn base_name<'a>(base: &'a str, checkouts: &[(PathBuf, PathBuf)]) -> &'a str {
     let Some(remote) = base.strip_prefix("refs/remotes/") else {
         return base.strip_prefix("refs/heads/").unwrap_or(base);
@@ -79,8 +80,13 @@ fn base_name<'a>(base: &'a str, checkouts: &[(PathBuf, PathBuf)]) -> &'a str {
     let known = |(source, _): &(PathBuf, PathBuf)| {
         perihelion_git::remote_branch_exists(source, remote).is_ok_and(|there| there)
     };
+    let own = |plain: &str| {
+        checkouts.first().is_some_and(|(project, _)| {
+            perihelion_git::branch_exists(project, plain).is_ok_and(|there| there)
+        })
+    };
     match remote.split_once('/') {
-        Some((_, plain)) if !checkouts.iter().all(known) => plain,
+        Some((_, plain)) if !checkouts.iter().all(known) && own(plain) => plain,
         _ => remote,
     }
 }
