@@ -1872,6 +1872,7 @@ impl SettingsView {
 
         let interface_rows = vec![
             self.render_contrast(&look, cx),
+            self.render_thread_details_row(&look, cx),
             self.switch_row(
                 &look,
                 "shared-panel-width",

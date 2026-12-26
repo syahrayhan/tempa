@@ -26,6 +26,12 @@ pub enum PrHost {
     Forgejo,
     /// dev.azure.com or Visual Studio Team Services (detection only; no CLI support yet).
     AzureDevOps,
+    /// git.cafe and its staging server.
+    GitCafe,
+    /// source.tanstack.com.
+    TanStackSource,
+    /// origin.cursor.com.
+    CursorOrigin,
     /// Anything else, or no `origin` remote.
     Other,
 }
@@ -68,7 +74,14 @@ pub fn pr_host_from_url(url: &str) -> PrHost {
         .next()
         .unwrap_or("")
         .to_ascii_lowercase();
-    if host.contains("gitlab") {
+    // These two are one server each, and their tokens go to no other name.
+    if crate::gitcafe::DOMAINS.contains(&host.as_str()) {
+        PrHost::GitCafe
+    } else if host == crate::tanstack::DOMAIN {
+        PrHost::TanStackSource
+    } else if host == crate::cursor_origin::DOMAIN {
+        PrHost::CursorOrigin
+    } else if host.contains("gitlab") {
         PrHost::GitLab
     } else if host.contains("github") {
         PrHost::GitHub
@@ -317,9 +330,34 @@ pub(crate) fn run_cli_on_chosen_host(
     timeout: Duration,
 ) -> Result<Option<CliOutput>> {
     let mut cmd = cli_command(dir, program, args)?;
-    if let Some(host) = std::env::var_os("GH_HOST") {
-        cmd.env("GH_HOST", host);
+    // Also `glab`'s own variable for its default server.
+    let var = match program {
+        "glab" => "GITLAB_HOST",
+        _ => "GH_HOST",
+    };
+    if let Some(host) = std::env::var_os(var) {
+        cmd.env(var, host);
     }
+    cli_output(run_keeping_tail(&mut cmd, timeout, CLI_OUTPUT_LIMIT), true)
+}
+
+/// [`run_cli_on_chosen_host`] on `host`, when the caller has settled which server it is.
+pub(crate) fn run_cli_on_host(
+    dir: &Path,
+    program: &str,
+    args: &[String],
+    timeout: Duration,
+    host: Option<&str>,
+) -> Result<Option<CliOutput>> {
+    let Some(host) = host else {
+        return run_cli_on_chosen_host(dir, program, args, timeout);
+    };
+    let mut cmd = cli_command(dir, program, args)?;
+    let var = match program {
+        "glab" => "GITLAB_HOST",
+        _ => "GH_HOST",
+    };
+    cmd.env(var, host);
     cli_output(run_keeping_tail(&mut cmd, timeout, CLI_OUTPUT_LIMIT), true)
 }
 
@@ -357,6 +395,8 @@ fn cli_command(dir: &Path, program: &str, args: &[String]) -> Result<Command> {
         .stdin(Stdio::null())
         .env("NO_COLOR", "1")
         .env("GH_PROMPT_DISABLED", "1")
+        .env("CAFE_NO_UPDATE_CHECK", "1")
+        .env("SRC_NO_TELEMETRY", "1")
         .env("GH_NO_UPDATE_NOTIFIER", "1")
         .env("GLAB_NO_PROMPT", "1")
         .env("AZURE_CORE_NO_COLOR", "true")
@@ -368,6 +408,10 @@ fn cli_command(dir: &Path, program: &str, args: &[String]) -> Result<Command> {
         .chain(REDIRECTS)
     {
         cmd.env_remove(var);
+    }
+    if program == "src" {
+        // It would answer in place of the login asked for; it is read on its own.
+        cmd.env_remove("SRC_TOKEN");
     }
     if program == "gh" {
         cmd.envs(crate::gh_auth::gh_env(dir, args)?);

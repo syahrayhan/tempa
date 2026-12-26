@@ -147,6 +147,7 @@ mod secret_keys;
 mod secret_provider;
 mod secret_requests;
 mod secrets;
+mod servers;
 mod settings;
 mod settle;
 mod sha256;
@@ -157,13 +158,15 @@ mod skills;
 pub mod snapshots;
 mod snooze;
 mod source_hosts;
-pub use source_hosts::BitbucketField;
+pub use source_hosts::SignInField;
 mod spec;
 mod spotlight;
 mod stash;
+mod subagents;
 mod task_clock;
 mod task_results;
 mod text_generation;
+mod thread_groups;
 pub use open_vsx::{ThemeExtension, ThemeRegistry, ThemeSort};
 mod theme_color;
 mod theme_file;
@@ -359,6 +362,7 @@ pub use multitask::{
 };
 pub use perihelion_acp::processes::{Process, child_processes, stop_process};
 pub use perihelion_store::{SavedComposerDraft, SavedFile, SearchHit};
+pub use perihelion_store::{Subagent, SubagentStatus};
 pub use permission_modes::{
     ModeStanding, ToolChange, acp_mode_for, folder_check_applies, mode_permission, mode_standing,
 };
@@ -380,7 +384,10 @@ pub use questions::{
 pub use recent_threads::{
     Switcher, SwitcherEvent, SwitcherResult, recent_thread_list, record_visit, switcher_key,
 };
-pub use recorder::{ItemChange, PendingPermission, PendingQuestion, QuestionOutcome, TurnRecorder};
+pub use recorder::{
+    ItemChange, PendingPermission, PendingQuestion, QuestionOutcome, SUBAGENT_DETAIL,
+    SUBAGENT_REPORT, TurnRecorder,
+};
 pub use registry::{
     ACP_REGISTRY_URL, AGENT_SIGN_IN_TIMEOUT, AcpRegistry, BinaryTarget, Distribution,
     InstallMethod, PackageDistribution, REGISTRY_PROVIDER_PREFIX, RegistryAgent, RegistryEntry,
@@ -408,6 +415,7 @@ pub use scheduled_tasks::{
     RunState, ScheduledTask, TaskAgent, TaskDelivery, TaskDestination, TaskRun, TaskWorkspace,
 };
 pub use scratch::SCRATCH_PROJECT_NAME;
+pub use servers::{Server, listening_servers};
 pub use settings::{
     AppSettings, BrowserAppearance, BrowserLinkTarget, BrowserSearchEngine, ChatWidth,
     CustomProviderConfig, CustomThemeColors, DiffColors, DiffLayout, DiffView, DiffViewScope,
@@ -457,6 +465,7 @@ pub use theme_palettes::{
     OCEAN_LIGHT, ORCHID_DARK, ORCHID_LIGHT, STANDARD_DARK, STANDARD_LIGHT, THEME_COLOR_ROLES,
 };
 pub use theme_tools::theme_guide;
+pub use thread_groups::{ThreadGroup, thread_group_name};
 pub use threads::{Isolation, ThreadReadChunk, ThreadView};
 pub use tool_approvals::{ApprovedTracker, McpRequest, ToolApproval};
 pub use tool_calls::{ToolCallVisibility, hidden_items};

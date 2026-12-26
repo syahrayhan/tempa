@@ -217,6 +217,7 @@ impl Engine {
     /// Makes the next turn of `thread_id` start a new agent session that is
     /// not told what was said before. The chat keeps its history on screen.
     pub fn start_fresh_context(&self, thread_id: &ThreadId) -> Result<()> {
+        self.refuse_subagent(thread_id)?;
         self.drop_native_sessions(thread_id)?;
         let from = self.next_ordinal(thread_id)?;
         Ok(self
@@ -284,6 +285,7 @@ impl Engine {
         native_alive: bool,
         context: UserMessageContext,
     ) -> Result<TurnPlan> {
+        self.refuse_subagent(thread_id)?;
         self.check_agent_on(thread_id, choice)?;
         self.ensure_current_account(choice)?;
         let _profile_use = self.use_agent_profile(choice)?;

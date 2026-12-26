@@ -463,3 +463,39 @@ fn reading_an_address_neither_runs_a_program_nor_waits_for_one() {
     assert!(!forgejo());
     assert!(!calls.exists());
 }
+
+#[test]
+fn a_name_without_its_server_goes_to_the_only_one_or_the_default() {
+    let login = |cli, url: &str| Login {
+        cli,
+        url: url.to_owned(),
+        user: String::new(),
+        active: false,
+        ssh: Vec::new(),
+        key: String::new(),
+    };
+    let fj = login(Cli::Fj, "https://codeberg.org");
+    let one = login(Cli::Gt, "https://code.example/forge");
+    let two = login(Cli::Gt, "https://other.example");
+    let at = |logins: &[Login], default: &str, name: &str| {
+        target(logins, true, default, name).map(|repo| repo.slug())
+    };
+    assert_eq!(
+        at(&[fj.clone(), one.clone()], "", "ana/harbor").unwrap(),
+        "codeberg.org/ana/harbor"
+    );
+    assert_eq!(
+        at(std::slice::from_ref(&one), "", "ana/harbor").unwrap(),
+        "code.example/forge/ana/harbor"
+    );
+    assert_eq!(
+        at(&[one.clone(), two.clone()], "https://other.example/", "a/b").unwrap(),
+        "other.example/a/b"
+    );
+    assert!(at(&[one.clone(), two], "", "a/b").is_err());
+    assert!(at(&[], "", "a/b").is_err());
+    assert_eq!(
+        at(&[], "", "http://third.example/a/b.git").unwrap(),
+        "third.example/a/b"
+    );
+}

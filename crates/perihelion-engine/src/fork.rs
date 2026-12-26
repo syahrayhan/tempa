@@ -42,13 +42,14 @@ impl Engine {
             }
             None => store.list_items(&parent.id)?.pop().map(|item| item.id),
         };
+        let owner = self.folder_owner(&parent)?;
         let now = now_ms();
         let child = Thread {
             id: ThreadId::generate(),
             project_id: parent.project_id.clone(),
             title: title.to_owned(),
-            worktree_path: parent.worktree_path.clone(),
-            branch: parent.branch.clone(),
+            worktree_path: owner.worktree_path.clone(),
+            branch: owner.branch.clone(),
             parent_thread_id: Some(parent.id.clone()),
             forked_from_item_id: up_to.clone(),
             active_session_id: None,
@@ -58,8 +59,8 @@ impl Engine {
         };
         store.insert_thread(&child)?;
         // It shares the parent's worktree, and only what the parent kept of it.
-        self.leave_out_like(&child.id, &parent.id)?;
-        self.set_thread_folder(&child.id, self.thread_folder(&parent.id)?.as_deref())?;
+        self.leave_out_like(&child.id, &owner.id)?;
+        self.set_thread_folder(&child.id, self.thread_folder(&owner.id)?.as_deref())?;
         let copies = match &up_to {
             Some(item_id) => store.copy_items_for_fork(&parent.id, item_id, &child.id),
             None => Ok(Vec::new()),
@@ -93,7 +94,8 @@ impl Engine {
     /// agent learns about the merged work. A fork that produced nothing
     /// changes nothing.
     ///
-    /// Fails when `child` is not a fork or when the parent is busy.
+    /// Fails when `child` is not a fork, when the parent is busy, or when one of
+    /// them is a subagent's chat: nothing is ever sent from there.
     pub fn merge_back(&self, child: &ThreadId) -> Result<MergeBack> {
         let store = &self.inner.store;
         let child = self.thread_of(child)?;
@@ -103,6 +105,8 @@ impl Engine {
                 child.id
             ))
         })?;
+        self.refuse_subagent(&child.id)?;
+        self.refuse_subagent(&parent_id)?;
         let parent = self.thread_of(&parent_id)?;
         if matches!(
             parent.status,

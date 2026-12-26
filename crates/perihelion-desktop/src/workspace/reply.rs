@@ -44,7 +44,7 @@ impl Workspace {
     }
 
     pub(super) fn reply_action(&self, item: &Item, cx: &Context<Self>) -> Option<Button> {
-        if !ReplyContext::can_reply_to(item) {
+        if !ReplyContext::can_reply_to(item) || self.read_only(&item.thread_id) {
             return None;
         }
         let thread = item.thread_id.clone();

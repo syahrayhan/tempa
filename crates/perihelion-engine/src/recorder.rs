@@ -1,6 +1,6 @@
 //! Recording what an agent does during one turn into the thread history.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::hash::{Hash as _, Hasher as _};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -20,6 +20,11 @@ use crate::diagnostics::{Operation, Outcome, Stopwatch};
 use crate::engine::Engine;
 use crate::questions::{AnswerFiles, QuestionRecord, QuestionState};
 use crate::turn::TurnPlan;
+
+mod subagents;
+
+pub use subagents::{SUBAGENT_DETAIL, SUBAGENT_REPORT};
+use subagents::{Subagents, event_session};
 
 /// Streaming text is written to the database at most this often.
 const PERSIST_INTERVAL: Duration = Duration::from_millis(250);
@@ -134,7 +139,10 @@ pub struct TurnRecorder {
     tools: HashMap<String, usize>,
     /// Published pages already reported.
     renders: HashSet<ItemId>,
-    pending_permission: Option<PendingPermission>,
+    /// Requests not known to be answered, one per session and the oldest first:
+    /// subagents ask beside each other.
+    pending: VecDeque<PendingPermission>,
+    subagents: Subagents,
     /// Open questions, the oldest first, each with its item.
     questions: Vec<(PendingQuestion, usize)>,
     diagnostic_turn: Option<Stopwatch>,
@@ -172,18 +180,38 @@ impl TurnRecorder {
             .map(|item| item.created_at)
             .max()
             .unwrap_or_else(now_ms);
+        Self::start(
+            engine,
+            plan.thread_id.clone(),
+            plan.run.clone(),
+            plan.session.clone(),
+            plan.handoff.as_ref().map(|h| h.id.clone()),
+            workdir,
+            last_stamp,
+        )
+    }
+
+    fn start(
+        engine: Engine,
+        thread_id: ThreadId,
+        run: Run,
+        session: ProviderSession,
+        handoff: Option<HandoffId>,
+        workdir: PathBuf,
+        last_stamp: i64,
+    ) -> Self {
         engine
             .inner
             .turns
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .push(plan.thread_id.clone());
+            .push(thread_id.clone());
         TurnRecorder {
             engine,
-            thread_id: plan.thread_id.clone(),
-            run: plan.run.clone(),
-            session: plan.session.clone(),
-            handoff: plan.handoff.as_ref().map(|h| h.id.clone()),
+            thread_id,
+            run,
+            session,
+            handoff,
             workdir,
             tracked: Vec::new(),
             current_message: None,
@@ -192,7 +220,8 @@ impl TurnRecorder {
             plan_index: None,
             tools: HashMap::new(),
             renders: HashSet::new(),
-            pending_permission: None,
+            pending: VecDeque::new(),
+            subagents: Subagents::default(),
             questions: Vec::new(),
             diagnostic_turn: None,
             diagnostic_response: None,
@@ -231,10 +260,15 @@ impl TurnRecorder {
         self.is_finished().then_some(self.run.status)
     }
 
-    /// The permission request the agent is waiting on, if any. It stays until
-    /// the next event arrives, which means the caller answered.
+    /// The oldest permission request the agent is waiting on, if any. It stays
+    /// until its session's next event, which means the caller answered.
     pub fn pending_permission(&self) -> Option<&PendingPermission> {
-        self.pending_permission.as_ref()
+        self.pending.front()
+    }
+
+    /// Every permission request still open, the oldest first.
+    pub fn permissions(&self) -> impl Iterator<Item = &PendingPermission> {
+        self.pending.iter()
     }
 
     /// The questions the agent is waiting on, the oldest first.
@@ -317,20 +351,16 @@ impl TurnRecorder {
 
     /// Running again once nothing waits for the user.
     fn restore_status(&self) {
-        if !self.finished && self.pending_permission.is_none() && self.questions.is_empty() {
+        if !self.finished && self.pending.is_empty() && self.questions.is_empty() {
             self.set_thread_status(ThreadStatus::Running);
         }
     }
 
-    /// Records one agent event and returns the items it created or changed.
-    /// Events after the end of the turn are ignored.
-    pub fn apply(&mut self, event: &AgentEvent) -> Vec<ItemChange> {
-        let mut changes = Vec::new();
-        if self.finished {
-            return changes;
-        }
-        if self.pending_permission.is_some()
-            && !matches!(
+    /// Drops the requests `event` shows were answered: the agent only goes on
+    /// in a session after the caller answered what it asked there.
+    fn close_answered(&mut self, event: &AgentEvent) {
+        if self.pending.is_empty()
+            || matches!(
                 event,
                 AgentEvent::PermissionRequest { .. }
                     | AgentEvent::ToolPaths { .. }
@@ -341,24 +371,54 @@ impl TurnRecorder {
                     | AgentEvent::Question { .. }
                     | AgentEvent::QuestionWithdrawn { .. }
                     | AgentEvent::QuestionCompleted { .. }
+                    | AgentEvent::Subagent { .. }
+                    | AgentEvent::SessionMessage { .. }
             )
         {
-            // The agent only goes on after the caller answered.
-            self.pending_permission = None;
-            let wait = self.diagnostic_approval.take();
-            let outcome = match event {
-                AgentEvent::Exited { .. } | AgentEvent::Error { .. } => Outcome::Failed,
-                AgentEvent::PromptFinished { stop_reason, .. } if stop_reason == "error" => {
-                    Outcome::Failed
-                }
-                AgentEvent::PromptFinished { stop_reason, .. } if stop_reason == "cancelled" => {
-                    Outcome::Cancelled
-                }
-                _ => Outcome::Success,
-            };
-            self.engine
-                .diagnostic_finish(wait, Operation::ApprovalWait, outcome);
-            self.restore_status();
+            return;
+        }
+        let session = event_session(event);
+        let theirs = session.is_some_and(|session| self.is_subagent(session));
+        let ends = matches!(event, AgentEvent::Exited { .. })
+            || matches!(event, AgentEvent::PromptFinished { .. }) && !theirs;
+        let mut open = std::mem::take(&mut self.pending);
+        let before = open.len();
+        open.retain(|asked| {
+            !ends
+                && session != Some(asked.session_id.as_str())
+                && (theirs || self.is_subagent(&asked.session_id))
+        });
+        let answered = open.len() < before;
+        self.pending = open;
+        if !answered || !self.pending.is_empty() {
+            return;
+        }
+        let wait = self.diagnostic_approval.take();
+        let outcome = match event {
+            AgentEvent::Exited { .. } | AgentEvent::Error { .. } => Outcome::Failed,
+            AgentEvent::PromptFinished { stop_reason, .. } if stop_reason == "error" => {
+                Outcome::Failed
+            }
+            AgentEvent::PromptFinished { stop_reason, .. } if stop_reason == "cancelled" => {
+                Outcome::Cancelled
+            }
+            _ => Outcome::Success,
+        };
+        self.engine
+            .diagnostic_finish(wait, Operation::ApprovalWait, outcome);
+        self.restore_status();
+    }
+
+    /// Records one agent event and returns the items it created or changed.
+    /// Events after the end of the turn are ignored.
+    pub fn apply(&mut self, event: &AgentEvent) -> Vec<ItemChange> {
+        let mut changes = Vec::new();
+        if self.finished {
+            return changes;
+        }
+        self.close_answered(event);
+        if let Some(changes) = self.subagent_event(event) {
+            return changes;
         }
         match event {
             AgentEvent::SessionStarted { session_id } => {
@@ -452,14 +512,19 @@ impl TurnRecorder {
                 options,
             } => {
                 self.flush_streaming(&mut changes);
-                self.diagnostic_approval = self.engine.diagnostic_start();
-                self.pending_permission = Some(PendingPermission {
+                if self.pending.is_empty() {
+                    self.diagnostic_approval = self.engine.diagnostic_start();
+                }
+                // One per session: a newer one of the same session takes its place.
+                self.pending.retain(|asked| asked.session_id != *session_id);
+                self.pending.push_back(PendingPermission {
                     request_id: request_id.clone(),
                     session_id: session_id.clone(),
                     tool_call_id: tool_call_id.clone(),
                     title: title.clone(),
                     options: options.clone(),
                 });
+                self.subagent_waits(session_id, &mut changes);
                 self.set_thread_status(ThreadStatus::NeedsApproval);
             }
             AgentEvent::Question {
@@ -524,7 +589,10 @@ impl TurnRecorder {
             | AgentEvent::ModeUpdated { .. }
             | AgentEvent::AuthRequired { .. }
             | AgentEvent::Authenticated { .. }
-            | AgentEvent::QuestionCompleted { .. } => {}
+            | AgentEvent::QuestionCompleted { .. }
+            // Taken by `subagent_event`.
+            | AgentEvent::Subagent { .. }
+            | AgentEvent::SessionMessage { .. } => {}
         }
         if matches!(
             event,
@@ -972,6 +1040,7 @@ impl TurnRecorder {
         };
         self.close_streaming(changes);
         self.withdraw_questions(changes);
+        self.end_subagents(status, changes);
         if status == RunStatus::Interrupted {
             self.note_interrupt(changes);
         }
@@ -1029,6 +1098,7 @@ impl TurnRecorder {
             changes.push(self.change(idx, true));
             (RunStatus::Failed, ThreadStatus::Failed)
         };
+        self.end_subagents(run, changes);
         self.settle_items(run, changes);
         // The provider remembers nothing once its process is gone.
         self.update_session(|s| s.drop_native());
@@ -1086,7 +1156,7 @@ impl TurnRecorder {
             self.engine.forget_recoveries(&self.run.thread_id);
         }
         self.run.status = status;
-        self.pending_permission = None;
+        self.pending.clear();
         self.finished = true;
     }
 

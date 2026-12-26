@@ -161,6 +161,7 @@ impl Engine {
     /// in a worktree never gets the checkout of a repository that was only
     /// discovered: nothing asked for it to be changed from there.
     pub fn thread_repos(&self, thread: &Thread) -> Result<Vec<ThreadRepo>> {
+        let thread = self.folder_owner(thread)?;
         let repos = self.linked_repos(&thread.project_id)?;
         let left_out = self.repos_left_out(&thread.id)?;
         Ok(repos

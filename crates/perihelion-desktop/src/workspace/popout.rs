@@ -29,11 +29,13 @@ impl Workspace {
         self.split
             .iter_mut()
             .chain(self.popouts.values_mut().map(|popout| &mut popout.pane))
+            .chain(self.tab_panes.values_mut())
             .filter(move |pane| pane.thread.id == *thread_id)
     }
 
     /// Re-reads the followed chats from the store.
     pub(super) fn reload_popouts(&mut self) {
+        self.reload_thread_tabs();
         for (thread_id, popout) in &mut self.popouts {
             if let Ok(view) = self.engine.thread_view(thread_id) {
                 popout.pane.thread = view.thread;

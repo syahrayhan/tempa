@@ -24,6 +24,8 @@ mod prune;
 mod scheduled_tasks;
 mod schema;
 mod search;
+mod subagents;
+mod thread_groups;
 mod threads;
 mod tool_images;
 
@@ -35,6 +37,8 @@ pub use error::{Result, StoreError};
 pub use html_renders::HTML_RENDER_DETAIL;
 pub use prune::{PruneChat, Pruned};
 pub use search::SearchHit;
+pub use subagents::{Subagent, SubagentStatus};
+pub use thread_groups::ThreadGroup;
 
 use rusqlite::{Connection, Transaction, TransactionBehavior};
 use std::path::{Path, PathBuf};

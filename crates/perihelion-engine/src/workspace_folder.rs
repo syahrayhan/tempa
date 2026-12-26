@@ -45,13 +45,14 @@ impl Engine {
     /// or a folder of its own.
     pub fn uses_project_folder(&self, thread_id: &ThreadId) -> Result<bool> {
         let thread = self.thread_of(thread_id)?;
-        Ok(thread.worktree_path.is_none() && self.thread_folder(thread_id)?.is_none())
+        let thread = self.folder_owner(&thread)?;
+        Ok(thread.worktree_path.is_none() && self.thread_folder(&thread.id)?.is_none())
     }
 
     /// The project's chats that work in its own folder.
     pub fn project_folder_chats(&self, project_id: &ProjectId) -> Result<Vec<Thread>> {
         let mut chats = Vec::new();
-        for thread in self.inner.store.list_threads(project_id)? {
+        for thread in self.inner.store.list_chat_threads(project_id)? {
             if thread.worktree_path.is_none() && self.thread_folder(&thread.id)?.is_none() {
                 chats.push(thread);
             }
@@ -180,6 +181,7 @@ impl Engine {
     }
 
     fn idle_thread(&self, thread_id: &ThreadId) -> Result<Thread> {
+        self.refuse_subagent(thread_id)?;
         let thread = self.thread_of(thread_id)?;
         if is_busy(&thread) {
             return Err(Error::Invalid(

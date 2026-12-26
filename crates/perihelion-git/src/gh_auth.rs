@@ -161,7 +161,8 @@ impl Drop for ActingOn {
 pub(crate) fn acting_on(repo: &RepoId) -> ActingOn {
     ActingOn(ACTING_ON.replace(Some(Target {
         host: repo.domain.to_ascii_lowercase(),
-        repository: Some(repo.path.to_ascii_lowercase()),
+        // A bare name has no owner to choose a login by.
+        repository: Some(repo.path.to_ascii_lowercase()).filter(|path| path.contains('/')),
     })))
 }
 
@@ -669,6 +670,13 @@ mod tests {
         {
             let _of = acting_on(&repo);
             assert_eq!(of(&args).repository.as_deref(), Some("acme/app"));
+            // A new repository named without its owner.
+            let bare = RepoId {
+                path: "app".into(),
+                ..repo
+            };
+            let _of = acting_on(&bare);
+            assert_eq!(of(&args).repository, None);
         }
         assert_eq!(of(&args).repository, None);
     }

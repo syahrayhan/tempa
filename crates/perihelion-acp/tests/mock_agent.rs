@@ -5,8 +5,8 @@ mod common;
 use common::{Harness, message_text, stop_reason};
 use perihelion_acp::{
     AcpError, AgentConnection, AgentEvent, Answer, Answers, ClientOptions, Elicitation, Form,
-    McpServerSpec, PermissionDecision, PermissionKind, PromptBlock, SessionRestore, ToolKind,
-    ToolStatus, mock_launch,
+    McpServerSpec, PermissionDecision, PermissionKind, PromptBlock, SessionRestore, SubagentState,
+    ToolKind, ToolStatus, mock_launch,
 };
 
 fn is_permission_request(e: &AgentEvent) -> bool {
@@ -1475,4 +1475,118 @@ fn stopping_the_turn_cancels_every_open_question() {
             Err(AcpError::UnknownQuestion)
         ));
     }
+}
+
+#[test]
+fn subagents_report_as_their_own_sessions_and_each_request_is_answered_on_its_own() {
+    let options = ClientOptions {
+        subagents: true,
+        ..ClientOptions::default()
+    };
+    let mut h = Harness::start_with(&[], options);
+    let session = h.new_session_after_init();
+    h.conn.prompt(&session, "use subagents").unwrap();
+    let mut events = h.collect_until(is_permission_request);
+    events.extend(h.collect_until(is_permission_request));
+    let requests: Vec<(&str, &str, &str)> = events
+        .iter()
+        .filter_map(|event| match event {
+            AgentEvent::PermissionRequest {
+                request_id,
+                session_id,
+                tool_call_id,
+                ..
+            } => Some((
+                request_id.as_str(),
+                session_id.as_str(),
+                tool_call_id.as_str(),
+            )),
+            _ => None,
+        })
+        .collect();
+    let (first, second) = (format!("{session}-sub-a"), format!("{session}-sub-b"));
+    // Both count their calls from one; the ids stay apart.
+    let calls = [format!("{first}:t1"), format!("{second}:t1")];
+    assert_eq!(requests[0].1, first);
+    assert_eq!(requests[0].2, calls[0]);
+    assert_eq!(requests[1].1, second);
+    assert_eq!(requests[1].2, calls[1]);
+    assert!(events.iter().any(|event| matches!(
+        event,
+        AgentEvent::Subagent { session_id, subagent_id, title, state, .. }
+            if *session_id == session && *subagent_id == first
+                && title.as_deref() == Some("Explore")
+                && *state == Some(SubagentState::Running)
+    )));
+    assert!(events.iter().any(|event| matches!(
+        event,
+        AgentEvent::ToolCall { session_id, tool_call_id, .. }
+            if *session_id == second && *tool_call_id == calls[1]
+    )));
+    let answers = [requests[1].0.to_owned(), requests[0].0.to_owned()];
+    h.conn
+        .respond_permission(&answers[0], PermissionDecision::Selected("reject".into()))
+        .unwrap();
+    h.conn
+        .respond_permission(&answers[1], PermissionDecision::Selected("allow".into()))
+        .unwrap();
+    let rest = h.collect_until(|e| matches!(e, AgentEvent::PromptFinished { .. }));
+    let said = |of: &str| {
+        rest.iter()
+            .filter_map(|event| match event {
+                AgentEvent::MessageChunk { session_id, text } if session_id == of => {
+                    Some(text.as_str())
+                }
+                _ => None,
+            })
+            .collect::<String>()
+    };
+    assert_eq!(said(&first), "It said allow.");
+    assert_eq!(said(&second), "It said reject.");
+    // The chat's own session stays its own, whatever a subagent claims.
+    assert!(rest.iter().any(|event| matches!(
+        event,
+        AgentEvent::ToolCall { session_id, tool_call_id, .. }
+            if *session_id == session && tool_call_id == "p1"
+    )));
+}
+
+#[test]
+fn stopping_the_chat_cancels_what_its_subagents_ask() {
+    let options = ClientOptions {
+        subagents: true,
+        ..ClientOptions::default()
+    };
+    let mut h = Harness::start_with(&[], options);
+    let session = h.new_session_after_init();
+    h.conn.prompt(&session, "use subagents").unwrap();
+    let mut events = h.collect_until(is_permission_request);
+    events.extend(h.collect_until(is_permission_request));
+    let requests: Vec<String> = events
+        .iter()
+        .filter(|event| is_permission_request(event))
+        .map(permission_id)
+        .collect();
+    h.conn.cancel(&session).unwrap();
+    for request in requests {
+        assert!(
+            h.conn
+                .respond_permission(&request, PermissionDecision::Cancelled)
+                .is_err(),
+            "Stop already answered {request}"
+        );
+    }
+    h.collect_until(|e| matches!(e, AgentEvent::PromptFinished { .. }));
+}
+
+#[test]
+fn an_agent_is_not_asked_for_subagents_unless_the_client_shows_them() {
+    let mut h = Harness::start();
+    let session = h.new_session_after_init();
+    let events = h.run_prompt(&session, "say hello about subagents");
+    assert!(
+        !events
+            .iter()
+            .any(|event| matches!(event, AgentEvent::Subagent { .. }))
+    );
 }

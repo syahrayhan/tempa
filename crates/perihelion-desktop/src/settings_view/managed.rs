@@ -69,6 +69,7 @@ const DROP_DOWNS: &[(&str, &[&str])] = &[
         &["screen_reader_announcements"],
     ),
     ("send", &["send_shortcut"]),
+    ("side-thread-open-target", &["open_side_threads_in_main"]),
     ("shared-policy", &["power_profile"]),
     (
         "snapshot-sound",

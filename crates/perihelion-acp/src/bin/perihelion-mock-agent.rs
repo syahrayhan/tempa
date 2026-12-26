@@ -155,6 +155,7 @@ struct Mock {
     terminal_auth: bool,
     /// The client advertised `clientCapabilities.auth.terminal`.
     client_runs_terminal_auth: bool,
+    client_shows_subagents: bool,
     can_resume: bool,
     can_load: bool,
 }
@@ -401,6 +402,8 @@ impl Mock {
         let params = message.get("params").cloned().unwrap_or(Value::Null);
         match method {
             "initialize" => {
+                self.client_shows_subagents =
+                    params.pointer("/clientCapabilities/subagents").is_some();
                 self.client_runs_terminal_auth = params
                     .pointer("/clientCapabilities/auth/terminal")
                     .and_then(Value::as_bool)
@@ -726,6 +729,9 @@ impl Mock {
         {
             return self.ask(s, asked);
         }
+        if self.client_shows_subagents && has_word(text, "subagents") {
+            return self.subagents(s);
+        }
         if has_word(text, "stubborn") {
             return self.ask_after_cancel(s, cwd);
         }
@@ -949,6 +955,100 @@ impl Mock {
         self.beat(s)
     }
 
+    /// Two subagents that work beside each other: both count their tool calls
+    /// from one, and both ask for permission before either is answered. The
+    /// second never says it ended.
+    fn subagents(&mut self, s: &str) -> Step {
+        let children = [("sub-a", "Explore"), ("sub-b", "Verify")];
+        let mut waiting = Vec::new();
+        for (name, title) in children {
+            let child = format!("{s}-{name}");
+            self.update(
+                s,
+                json!({"sessionUpdate": "subagent_update", "sessionId": child, "title": title,
+                       "state": {"state": "running"}}),
+            );
+            self.update(
+                &child,
+                json!({"sessionUpdate": "session_message", "messageId": name,
+                       "senderSessionId": s, "recipientSessionId": child,
+                       "content": [text_block(&format!("{title} the project"))]}),
+            );
+            self.chunk(&child, "agent_message_chunk", "Looking around. ");
+            // A wrong claim the client must not believe: its parent's session
+            // as its own subagent.
+            self.update(
+                &child,
+                json!({"sessionUpdate": "subagent_update", "sessionId": s,
+                       "state": {"state": "running"}}),
+            );
+            self.update(
+                &child,
+                json!({"sessionUpdate": "tool_call", "toolCallId": "t1", "title": "Run ls",
+                       "kind": "execute", "status": "pending",
+                       "rawInput": {"command": "ls"}}),
+            );
+            self.next_id += 1;
+            let id = json!(self.next_id);
+            send(
+                &json!({"jsonrpc": "2.0", "id": id, "method": "session/request_permission",
+                    "params": {"sessionId": child,
+                        "toolCall": {"toolCallId": "t1", "title": format!("{title}: run ls")},
+                        "options": [
+                            {"optionId": "allow", "name": "Allow", "kind": "allow_once"},
+                            {"optionId": "reject", "name": "Reject", "kind": "reject_once"}]}}),
+            );
+            waiting.push((id, child));
+        }
+        let mut answers = Vec::new();
+        while !waiting.is_empty() {
+            let message = self.rx.recv().map_err(|_| Stop::Closed)?;
+            if is_cancel(&message, s) {
+                return Err(Stop::Cancelled);
+            }
+            let Some(at) = waiting.iter().position(|(id, _)| {
+                message.get("method").is_none() && message.get("id") == Some(id)
+            }) else {
+                self.backlog.push_back(message);
+                continue;
+            };
+            let (_, child) = waiting.remove(at);
+            let chosen = message
+                .pointer("/result/outcome/optionId")
+                .and_then(Value::as_str)
+                .unwrap_or("cancelled")
+                .to_owned();
+            self.tool_update(&child, "t1", json!({"status": "completed"}));
+            self.chunk(&child, "agent_message_chunk", &format!("It said {chosen}."));
+            answers.push((child, chosen));
+        }
+        let first = format!("{s}-sub-a");
+        self.update(
+            s,
+            json!({"sessionUpdate": "subagent_update", "sessionId": first,
+                   "state": {"state": "idle", "stopReason": "end_turn"}}),
+        );
+        self.update(
+            s,
+            json!({"sessionUpdate": "session_message", "messageId": "sub-a:reply",
+                   "senderSessionId": first, "recipientSessionId": s,
+                   "content": [text_block("Found the layout.")]}),
+        );
+        self.update(
+            s,
+            json!({"sessionUpdate": "tool_call", "toolCallId": "p1", "title": "Run pwd",
+                   "kind": "execute", "status": "completed"}),
+        );
+        answers.sort();
+        let said: Vec<&str> = answers.iter().map(|(_, chosen)| chosen.as_str()).collect();
+        self.chunk(
+            s,
+            "agent_message_chunk",
+            &format!("Subagents: {}.", said.join(", ")),
+        );
+        self.beat(s)
+    }
+
     /// Goes on after `session/cancel`, as a real agent can.
     fn ask_after_cancel(&mut self, s: &str, cwd: &std::path::Path) -> Step {
         self.chunk(s, "agent_message_chunk", "waiting. ");
@@ -1143,6 +1243,7 @@ fn main() {
         authenticated: false,
         terminal_auth: std::env::var("PERIHELION_MOCK_TERMINAL_AUTH").is_ok_and(|v| v == "1"),
         client_runs_terminal_auth: false,
+        client_shows_subagents: false,
         can_resume: matches!(restore.as_str(), "resume" | "both"),
         can_load: matches!(restore.as_str(), "load" | "both"),
     };

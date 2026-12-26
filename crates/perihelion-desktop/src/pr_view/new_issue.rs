@@ -106,7 +106,11 @@ pub(super) fn targets(
         _ => {}
     }
     match perihelion_git::page_repo(dir) {
-        Ok(Some(repo)) if host_supported(repo.host) => targets.push(Target::Repository(repo)),
+        Ok(Some(repo))
+            if host_supported(repo.host) && perihelion_git::host_caps(repo.host).issue_writes =>
+        {
+            targets.push(Target::Repository(repo))
+        }
         Ok(_) => {}
         Err(failed) => error = error.or(Some(error_text(failed))),
     }

@@ -823,6 +823,15 @@ pub struct AppSettings {
     pub show_slash_menu: bool,
     /// "Open file links in": the side panel, else a dialog over the chat.
     pub open_file_links_in_panel: bool,
+    /// "Open subagents and side chats in": the main view, else the side panel.
+    pub open_side_threads_in_main: bool,
+    /// Thread groups (beta) are offered and listed in the sidebar.
+    pub thread_groups_enabled: bool,
+    /// A group and its chats are tinted with the group's color.
+    pub thread_group_tint: bool,
+    /// Which group headings were opened or closed, by list and group. One not
+    /// named is as its list starts it.
+    pub thread_group_open: BTreeMap<String, bool>,
     /// Offer skills in the `/` menu too; `$` always does.
     pub show_skills_in_slash_menu: bool,
     /// Scale attached pictures to at most 2000px on the longest edge.
@@ -1027,7 +1036,7 @@ pub struct AppSettings {
     /// The `gh` logins chosen per host; see [`Engine::set_github_login`].
     pub github_logins: BTreeMap<String, perihelion_git::HostLogins>,
     /// What Settings hold for Bitbucket, the tokens in the secret store; see
-    /// [`Engine::set_bitbucket`].
+    /// [`Engine::set_sign_in`].
     pub bitbucket: Vec<crate::EnvVar>,
     /// Source hosts switched off in Settings; see [`Engine::apply_source_hosts`].
     pub source_hosts_off: Vec<perihelion_git::PrHost>,
@@ -1132,6 +1141,10 @@ impl Default for AppSettings {
             keybindings: BTreeMap::new(),
             show_slash_menu: true,
             open_file_links_in_panel: false,
+            open_side_threads_in_main: false,
+            thread_groups_enabled: false,
+            thread_group_tint: false,
+            thread_group_open: BTreeMap::new(),
             show_skills_in_slash_menu: true,
             resize_image_attachments: true,
             queue_follow_ups: false,
@@ -2634,6 +2647,10 @@ mod tests {
             quit_shortcut: QuitShortcut::DoublePress,
             show_slash_menu: false,
             open_file_links_in_panel: true,
+            open_side_threads_in_main: true,
+            thread_groups_enabled: true,
+            thread_group_tint: true,
+            thread_group_open: [("active:g".to_owned(), false)].into(),
             effort_bars: true,
             show_skills_in_slash_menu: false,
             resize_image_attachments: false,

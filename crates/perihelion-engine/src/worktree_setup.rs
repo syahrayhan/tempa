@@ -316,6 +316,7 @@ impl Engine {
     ///
     /// Each also under `TEMPA_`, for scripts from when the app was called Tempa.
     pub fn worktree_env(&self, thread: &Thread) -> Result<Vec<(String, String)>> {
+        let thread = &*self.folder_owner(thread)?;
         let project = self.project_of(&thread.project_id)?;
         let workdir = self.workdir(thread)?;
         let port = self.workdir_port(&workdir)?;
@@ -360,6 +361,8 @@ impl Engine {
         // requests too.
         let options = ClientOptions {
             assistant_images: true,
+            // Subagents report as sessions of their own, shown read-only.
+            subagents: true,
             prompt_suggestions: self.settings().is_ok_and(|s| s.suggest_next_prompt),
             asks_first: choice.provider == "opencode"
                 && self.chat_runtime_mode(thread_id) != RuntimeMode::FullAccess,

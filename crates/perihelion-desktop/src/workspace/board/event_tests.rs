@@ -269,14 +269,15 @@ fn always_allow_is_offered_only_for_perihelions_tools_and_answers_before_the_car
     });
     // A fake agent asking four times; only the marked requests are MCP
     // approvals, though every title reads the same.
-    let ask = |id: u32, marked: bool| {
+    let ask_of = |id: u32, marked: bool, session: &str, tool: &str| {
+        let tool = format!("mcp__perihelion__{tool}");
         let mut call = serde_json::json!({
             "toolCallId": format!("call-{id}"),
-            "title": "mcp__perihelion__list_chats",
+            "title": tool,
         });
         if marked {
             call["_meta"] = serde_json::json!({"claudeCode": {
-                "toolName": "mcp__perihelion__list_chats",
+                "toolName": tool,
                 "mcpServer": {"name": "perihelion", "source": "dynamic"},
             }});
         }
@@ -284,9 +285,17 @@ fn always_allow_is_offered_only_for_perihelions_tools_and_answers_before_the_car
             "params": {"sessionId": session, "toolCall": call,
                 "options": [{"optionId": "once", "name": "Allow", "kind": "allow_once"}]}})
     };
-    let asked: Vec<String> = [(10, false), (11, true), (12, true), (13, false)]
+    let ask = |id: u32, marked: bool| ask_of(id, marked, session, "list_chats");
+    let mut asked: Vec<String> = [(10, false), (11, true), (12, true), (13, false)]
         .map(|(id, marked)| format!("'{}'", ask(id, marked)))
         .into();
+    // Then the chat and one of its subagents ask at the same time.
+    let started = serde_json::json!({"jsonrpc": "2.0", "method": "session/update",
+        "params": {"sessionId": session, "update": {"sessionUpdate": "subagent_update",
+            "sessionId": "sub", "title": "Helper", "state": {"state": "running"}}}});
+    asked.push(format!("'{started}'"));
+    asked.push(format!("'{}'", ask_of(14, true, session, "read_chat")));
+    asked.push(format!("'{}'", ask_of(15, true, "sub", "search_chats")));
     let script = format!(
         "IFS= read -r init || exit 1; printf '%s\\n' '{{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{{\"protocolVersion\":1,\"agentCapabilities\":{{}}}}}}' {}; while IFS= read -r line; do :; done",
         asked.join(" ")
@@ -380,6 +389,19 @@ fn always_allow_is_offered_only_for_perihelions_tools_and_answers_before_the_car
             assert!(ws.live[&key].answered.contains(&second));
             // The same words without the adapter's mark still ask.
             assert_eq!(card(next(ws, cx).1), ["once"]);
+            let answer = |ws: &mut Workspace, option: &str, cx: &mut Context<Workspace>| {
+                ws.open.as_mut().unwrap().permission = ws.live[&key].permission();
+                ws.answer_permission(Some(option.into()), cx);
+            };
+            answer(ws, "once", cx);
+            next(ws, cx);
+            next(ws, cx);
+            // Two wait at once; each keeps its own answer.
+            for kept in [2, 3] {
+                assert_eq!(card(ws.live[&key].permission()), ["once", ALWAYS_ALLOW]);
+                answer(ws, ALWAYS_ALLOW, cx);
+                assert_eq!(engine.tool_approvals().unwrap().len(), kept);
+            }
         });
     })
     .unwrap();
