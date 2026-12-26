@@ -300,6 +300,7 @@ fn main() {
         })
         .detach();
         motion_preference::install(settings.always_reduce_motion, cx);
+        perihelion_desktop::broadcast::install(cx);
         perihelion_desktop::broadcast::apply(settings.broadcast_mode, cx);
         workspace::init_with_settings(&settings, cx);
         workspace::stop_devices_on_quit(engine.clone(), cx);

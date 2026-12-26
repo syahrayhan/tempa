@@ -6048,6 +6048,7 @@ dependencies = [
  "ratex-svg",
  "ratex-types",
  "raw-window-handle",
+ "regex",
  "resvg",
  "roxmltree",
  "rusqlite",
