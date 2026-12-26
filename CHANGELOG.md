@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- Agents can use simulators and emulators when Settings → Devices allows it; an opened device floats over its chat.
 - Pictures in a chat open over a dark backdrop, with zoom, pan and arrow keys between them.
 - Draw on a picture in your draft: freehand, arrows, text labels and an eraser.
 - Add a sent or received picture back to the chat.

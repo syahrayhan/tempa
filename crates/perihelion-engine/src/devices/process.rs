@@ -2,6 +2,7 @@
 //! background thread only.
 
 use std::io::{Read, Write as _};
+use std::path::PathBuf;
 use std::process::{Child, Command, Output, Stdio};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -16,6 +17,32 @@ pub(super) fn signal_group(pid: u32, signal: &str) {
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .status();
+}
+
+/// Signals the one process `pid`, whatever its group.
+pub(super) fn signal(pid: u32, signal: &str) {
+    let _ = Command::new("kill")
+        .args([format!("-{signal}"), "--".into(), pid.to_string()])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
+}
+
+/// The folder `pid` works in, `None` when the system won't say.
+pub(super) fn cwd(pid: u32) -> Option<PathBuf> {
+    #[cfg(target_os = "linux")]
+    return std::fs::read_link(format!("/proc/{pid}/cwd")).ok();
+    #[cfg(not(target_os = "linux"))]
+    {
+        let mut command = Command::new("/usr/sbin/lsof");
+        command.args(["-a", "-d", "cwd", "-Fn", "-p", &pid.to_string()]);
+        let out = output(command, Duration::from_secs(5)).ok()?;
+        String::from_utf8_lossy(&out)
+            .lines()
+            .find_map(|line| line.strip_prefix('n'))
+            .map(PathBuf::from)
+    }
 }
 
 /// Makes the child lead its own process group, so [`signal_group`] reaches its

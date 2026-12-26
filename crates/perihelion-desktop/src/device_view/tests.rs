@@ -289,7 +289,7 @@ fn opens_captures_attaches_and_powers_off(cx: &mut TestAppContext) {
     h.click(cx, "device-power-off");
     assert!(h.view.read_with(cx, |view, _| view.device.is_none()));
     let events = h.events.borrow();
-    assert!(matches!(&events[0], DeviceEvent::Opened(id) if id == "AAA"));
+    assert!(matches!(&events[0], DeviceEvent::Opened(device) if device.id == "AAA"));
     assert!(matches!(&events[1], DeviceEvent::AttachScreenshot(shot) if *shot == path));
     assert!(matches!(events[2], DeviceEvent::Float));
     assert!(matches!(events[3], DeviceEvent::Close));

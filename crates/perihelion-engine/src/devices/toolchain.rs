@@ -11,6 +11,8 @@ use super::process;
 /// The device hub package and the version Perihelion was built for.
 pub const DEVICE_HUB_PACKAGE: &str = "expo-device-hub";
 pub const DEVICE_HUB_VERSION: &str = "0.26.1";
+/// The `agent-device` agents drive devices with, and a pool is leased through.
+pub const AGENT_DEVICE_VERSION: &str = "0.22.0";
 
 const INSTALL_TIMEOUT: Duration = Duration::from_secs(600);
 /// The oldest Node the hub runs on.
@@ -187,22 +189,24 @@ pub(super) fn ensure(
         version: DEVICE_HUB_VERSION,
         entry: "dist/server/cli.mjs",
     };
-    ensure_package(root, &hub, npm, path, started)
+    ensure_package(root, &hub, npm, path, started, &|| false)
 }
 
-/// Installs the CLI that leases from a device pool, at T3 Code's pin.
+/// Installs the CLI agents drive devices with and pools lease through, at T3
+/// Code's pin.
 pub(super) fn ensure_agent_device(
     root: &Path,
     npm: Option<PathBuf>,
     path: &std::ffi::OsStr,
     started: &dyn Fn(u32),
+    cancelled: &dyn Fn() -> bool,
 ) -> Result<PathBuf, String> {
     let cli = Package {
         name: "agent-device",
-        version: "0.22.0",
+        version: AGENT_DEVICE_VERSION,
         entry: "bin/agent-device.mjs",
     };
-    ensure_package(root, &cli, npm, path, started)
+    ensure_package(root, &cli, npm, path, started, cancelled)
 }
 
 /// npm works in a staging folder that replaces the install only when complete.
@@ -212,6 +216,7 @@ fn ensure_package(
     npm: Option<PathBuf>,
     path: &std::ffi::OsStr,
     started: &dyn Fn(u32),
+    cancelled: &dyn Fn() -> bool,
 ) -> Result<PathBuf, String> {
     let (name, version) = (package.name, package.version);
     let _one = INSTALLING
@@ -246,7 +251,14 @@ fn ensure_package(
             .args(["--no-fund", "--no-audit"])
             .arg(format!("{name}@{version}"))
             .env("PATH", path);
-        let out = process::run_tracked(command, None, INSTALL_TIMEOUT, started)?;
+        let out = process::run_group(
+            command,
+            None,
+            INSTALL_TIMEOUT,
+            usize::MAX,
+            started,
+            cancelled,
+        )?;
         if !out.status.success() {
             return Err(format!(
                 "Installing {name} failed while running npm install ({}).",
