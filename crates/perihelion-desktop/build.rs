@@ -44,6 +44,7 @@ fn main() {
             "CoreGraphics",
             "ImageIO",
             "CoreMedia",
+            "PDFKit",
             "Speech",
         ] {
             println!("cargo:rustc-link-lib=framework={framework}");

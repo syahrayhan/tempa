@@ -8,6 +8,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- Find in the terminal (`Cmd+F`, elsewhere `Ctrl+Shift+F`) and in PDF previews.
+- Sign in to MCP servers with an address in the browser (OAuth).
+- Settings lists the MCP servers found in your agents' own configurations.
+- MCP servers and skills can be switched per project; a skill can be hidden from Claude, Codex and OpenCode.
+- MCP apps show under their tool call and ask before they change anything.
 - Settings → Source control & issues takes a GitHub or GitHub Enterprise token, checks it and keeps it in the system keychain; it is used before every other sign-in.
 - The page also says which account each GitHub host uses and why, with Rescan.
 - With several `gh` logins, choose the one for a host, for an owner, or in the project's settings for one repository.
@@ -226,6 +231,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `/side`, "Ask in side chat" for text selected in a reply, "Add to chat" on a side chat answer, and "Fork from this response".
 
 ### Changed
+- Find in thread counts, marks and steps through every occurrence instead of messages.
+- MCP servers started by a command now start at the first tool call. "Start with every session" brings the old way back for one server.
 - Menus have T3 Code's rows, order, icons and shortcuts; the app's further actions are under "More".
 - New worktrees start from the remote's default branch. Turn it off with Settings → Worktrees → "Start from remote".
 - The Pull requests page says why a project could not be read.

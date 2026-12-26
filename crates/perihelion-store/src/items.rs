@@ -5,7 +5,7 @@ use crate::error::expect_changed;
 use crate::html_renders::copy_page_row;
 use crate::{Result, Store, StoreError};
 use perihelion_core::{
-    Item, ItemId, ItemKind, ItemStatus, RunId, RunStatus, ThreadId, TimestampMs,
+    Item, ItemId, ItemKind, ItemStatus, RunId, RunStatus, ThreadId, TimestampMs, now_ms,
 };
 use rusqlite::{Connection, OptionalExtension, Row, params};
 use std::collections::HashMap;
@@ -95,6 +95,54 @@ impl Store {
     /// derived from the run the item belongs to when read back.
     pub fn insert_item(&self, item: &Item) -> Result<()> {
         self.with_conn(|conn| insert_item_row(conn, item))
+    }
+
+    /// Adds a [`ItemKind::HandoffMarker`] line to the latest run of
+    /// `thread_id`, if `wanted` says so for that run.
+    pub fn insert_run_marker(
+        &self,
+        thread_id: &ThreadId,
+        text: &str,
+        detail: serde_json::Value,
+        wanted: impl FnOnce(&str) -> bool,
+    ) -> Result<Option<Item>> {
+        self.with_tx(|tx| {
+            let run = tx
+                .query_row(
+                    "SELECT id, ordinal, session_id, status FROM runs
+                     WHERE thread_id = ?1 ORDER BY ordinal DESC LIMIT 1",
+                    [thread_id.as_str()],
+                    |row| {
+                        Ok((
+                            row.get::<_, String>(0)?,
+                            row.get::<_, u32>(1)?,
+                            row.get::<_, String>(2)?,
+                        ))
+                    },
+                )
+                .optional()?;
+            let Some((run_id, run_ordinal, session_id)) = run else {
+                return Ok(None);
+            };
+            if !wanted(&run_id) {
+                return Ok(None);
+            }
+            let item = Item {
+                id: ItemId::generate(),
+                thread_id: thread_id.clone(),
+                run_id: Some(run_id.into()),
+                run_ordinal,
+                session_id: Some(session_id.into()),
+                kind: ItemKind::HandoffMarker,
+                text: text.to_owned(),
+                detail: Some(detail),
+                status: ItemStatus::Completed,
+                run_status: None,
+                created_at: now_ms(),
+            };
+            insert_item_row(tx, &item)?;
+            Ok(Some(item))
+        })
     }
 
     /// Replaces the text and status of an item (for example when a streamed

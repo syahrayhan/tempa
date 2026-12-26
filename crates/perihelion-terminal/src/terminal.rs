@@ -15,7 +15,9 @@ use anyhow::{Context, Result};
 use async_channel::{Receiver, Sender, TrySendError};
 use portable_pty::{ChildKiller, CommandBuilder, MasterPty, PtySize, native_pty_system};
 
-use crate::screen::{Screen, all_text, build_screen, recent_lines};
+use crate::screen::{
+    Screen, all_text, anchor, build_screen, pin_row, pinned, recent_lines, row_texts,
+};
 
 /// Capacity of the event channel. Wakeups are coalesced, so it only needs to
 /// hold the occasional title, bell and exit event.
@@ -66,6 +68,18 @@ impl Default for TerminalConfig {
             scrollback: 5_000,
         }
     }
+}
+
+/// What [`Terminal::matches`] found in a copy of the retained rows.
+pub struct Matches {
+    /// `(line, nth)` with line 0 the oldest row, top to bottom.
+    pub found: Vec<(usize, usize)>,
+    /// Where the pinned line was when the rows were copied.
+    pub pinned: Option<usize>,
+    /// The rows searched.
+    pub rows: Vec<String>,
+    /// Where a row followed since the copy was in it.
+    anchor: Option<usize>,
 }
 
 /// Something the GUI should react to.
@@ -519,6 +533,33 @@ impl Terminal {
     /// oldest first, without trailing spaces or trailing empty lines.
     pub fn recent_text(&self, max_lines: usize) -> String {
         recent_lines(&lock(&self.inner.term), max_lines).join("\n")
+    }
+
+    /// Searches scrollback and screen, each row by itself: a match does not run
+    /// past a soft wrap, as in T3 Code. `count` tells how many a row's text has.
+    pub fn matches(&self, count: impl Fn(&str) -> usize) -> Matches {
+        // Drawing waits for the lock, so it is held for the copy alone.
+        let (rows, pinned, anchor) = {
+            let mut term = lock(&self.inner.term);
+            (row_texts(&term), pinned(&term), anchor(&mut term))
+        };
+        let found = (rows.iter().enumerate())
+            .flat_map(|(line, text)| (0..count(text)).map(move |nth| (line, nth)))
+            .collect();
+        Matches {
+            found,
+            pinned,
+            rows,
+            anchor,
+        }
+    }
+
+    /// Follows `line` of `matches` through further output, for
+    /// [`Screen::pinned_line`].
+    pub fn pin(&self, line: usize, matches: &Matches) {
+        if let Some(text) = matches.rows.get(line) {
+            pin_row(&mut lock(&self.inner.term), line, matches.anchor, text);
+        }
     }
 
     /// Everything retained, scrollback included, with soft-wrapped lines
