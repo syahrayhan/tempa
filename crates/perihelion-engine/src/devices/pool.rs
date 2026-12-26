@@ -125,6 +125,8 @@ struct Shared {
     leases: Mutex<Leases>,
     offers: Mutex<Option<(Instant, Vec<Offer>)>>,
     proxy: Mutex<Option<Proxy>>,
+    /// One proxy start at a time, so `proxy` is never held while Node starts.
+    starting: Mutex<()>,
     state: Mutex<SourceState>,
 }
 
@@ -140,6 +142,7 @@ impl Pool {
             leases: Mutex::default(),
             offers: Mutex::default(),
             proxy: Mutex::default(),
+            starting: Mutex::default(),
             state: Mutex::default(),
         }))
     }
@@ -447,14 +450,23 @@ impl Shared {
         let env = self.env();
         let node = toolchain::check_node(env.program("node"))?;
         let path = host::tool_path(env, &host::android_sdk(env));
+        let npm = AtomicU64::new(0);
         let entry =
             toolchain::ensure_agent_device(&self.setup.root, env.program("npm"), &path, &|pid| {
+                npm.store(u64::from(pid), Ordering::SeqCst);
                 lock(&self.running).push(pid);
                 if stopped() {
                     process::signal_group(pid, "KILL");
                 }
-            })?;
-        Ok((node, entry))
+            });
+        self.ended(&npm);
+        Ok((node, entry?))
+    }
+
+    /// A run that ended leaves the list: its number may be someone else's next.
+    fn ended(&self, pid: &AtomicU64) {
+        let pid = pid.load(Ordering::SeqCst);
+        lock(&self.running).retain(|other| u64::from(*other) != pid);
     }
 
     /// Runs `agent-device` for a lease's session.
@@ -503,7 +515,7 @@ impl Shared {
             },
             cancelled,
         );
-        lock(&self.running).retain(|other| u64::from(*other) != pid.load(Ordering::SeqCst));
+        self.ended(&pid);
         let out = out?;
         if out.status.success() {
             return Ok(());
@@ -584,12 +596,23 @@ impl Shared {
         });
     }
 
+    /// Where the running proxy is. Quick: the device view asks on every frame.
+    fn proxy_access(&self) -> Option<HubAccess> {
+        let mut slot = lock(&self.proxy);
+        if slot
+            .as_mut()
+            .is_some_and(|proxy| !matches!(proxy.child.try_wait(), Ok(None)))
+            && let Some(proxy) = slot.take()
+        {
+            proxy.close();
+        }
+        slot.as_ref().map(|proxy| proxy.access.clone())
+    }
+
     /// The proxy the device view streams through, started when a lease needs it.
     fn proxy(&self, token: &str, stops: u64) -> Result<(), String> {
-        let mut slot = lock(&self.proxy);
-        if let Some(proxy) = slot.as_mut()
-            && matches!(proxy.child.try_wait(), Ok(None))
-        {
+        let _one = lock(&self.starting);
+        if self.proxy_access().is_some() {
             return Ok(());
         }
         let node = toolchain::check_node(self.env().program("node"))?;
@@ -621,8 +644,9 @@ impl Shared {
         let access = port
             .filter(|_| told)
             .map(|port| HubAccess { port, token: local });
+        // A stop counts first and locks then: it finds what is stored here.
+        let mut slot = lock(&self.proxy);
         match access {
-            // A stop meanwhile must not find it left behind.
             Some(access) if self.stops.load(Ordering::SeqCst) == stops => {
                 *slot = Some(Proxy {
                     child,
@@ -632,6 +656,7 @@ impl Shared {
                 Ok(())
             }
             _ => {
+                drop(slot);
                 process::end_group(&mut child, Duration::ZERO);
                 Err("The device stream could not start.".into())
             }
@@ -840,15 +865,7 @@ impl Remote for Pool {
     }
 
     fn access(&self) -> Option<HubAccess> {
-        let mut slot = lock(&self.0.proxy);
-        if slot
-            .as_mut()
-            .is_some_and(|proxy| !matches!(proxy.child.try_wait(), Ok(None)))
-            && let Some(proxy) = slot.take()
-        {
-            proxy.close();
-        }
-        slot.as_ref().map(|proxy| proxy.access.clone())
+        self.0.proxy_access()
     }
 
     // There is no `adb` or `simctl` to run on a leased device.
@@ -882,12 +899,7 @@ impl Remote for Pool {
             process::signal_group(pid, "KILL");
         }
         let held: Vec<Lease> = lock(&shared.leases).held.drain().map(|(_, l)| l).collect();
-        // Not `lock`ed while it starts: it checks `stops` itself before it keeps one.
-        let proxy = shared
-            .proxy
-            .try_lock()
-            .ok()
-            .and_then(|mut slot| slot.take());
+        let proxy = lock(&shared.proxy).take();
         *lock(&shared.offers) = None;
         lock(&shared.state).status = None;
         Box::new(move || {
@@ -909,5 +921,81 @@ impl Remote for Pool {
                 }
             });
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    use super::super::DeviceSourceKind;
+    use super::*;
+
+    /// A pool whose `node` and `npm` are the scripts given.
+    fn pool(dir: &Path, node: &str) -> Pool {
+        let bin = dir.join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        let npm = "mkdir -p \"$3/node_modules/agent-device/bin\"\n\
+                   echo entry > \"$3/node_modules/agent-device/bin/agent-device.mjs\"";
+        for (name, body) in [("node", node), ("npm", npm)] {
+            let path = bin.join(name);
+            std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let env = Env {
+            path: std::env::join_paths([bin, "/bin".into(), "/usr/bin".into()]).unwrap(),
+            home: dir.join("home"),
+            ..Env::default()
+        };
+        Pool::new(Setup {
+            source: DeviceSource::new(
+                "Lab",
+                DeviceSourceKind::Simlock {
+                    gateway_url: "http://127.0.0.1:9".into(),
+                    max_leases: 1,
+                    max_lease_minutes: 60,
+                },
+            ),
+            gateway: "http://127.0.0.1:9".into(),
+            max_leases: 1,
+            max_minutes: 60,
+            root: dir.join("devices"),
+            env: Arc::new(OnceLock::from(env)),
+            token: Arc::new(|| Ok(None)),
+            may_connect: Arc::new(|| true),
+            quitting: Arc::default(),
+        })
+    }
+
+    #[test]
+    fn an_install_that_ended_is_not_signalled_later() {
+        let dir = tempfile::tempdir().unwrap();
+        let pool = pool(dir.path(), "echo v22.12.0");
+        pool.0.cli(&|| false).unwrap();
+        assert!(lock(&pool.0.running).is_empty());
+    }
+
+    #[test]
+    fn a_proxy_that_starts_holds_nothing_the_screen_asks_for() {
+        let dir = tempfile::tempdir().unwrap();
+        let marker = dir.path().join("started");
+        let node = format!(
+            "[ \"$1\" = --version ] && {{ echo v22.12.0; exit 0; }}\n\
+             touch '{}'; sleep 3; echo 45555; cat > /dev/null",
+            marker.display()
+        );
+        let pool = pool(dir.path(), &node);
+        let shared = pool.0.clone();
+        let started = std::thread::spawn(move || shared.proxy("token", 0));
+        while !marker.exists() {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let asked = Instant::now();
+        assert_eq!(pool.access(), None);
+        assert!(asked.elapsed() < Duration::from_secs(1));
+        started.join().unwrap().unwrap();
+        assert_eq!(pool.access().unwrap().port, 45555);
+        pool.begin_stop()();
+        assert_eq!(pool.access(), None);
     }
 }
