@@ -33,6 +33,7 @@ pub(super) fn folder_vars(provider: UsageProvider) -> &'static [&'static str] {
         UsageProvider::Pi => &["PI_CODING_AGENT_SESSION_DIR", "PI_CODING_AGENT_DIR"],
         UsageProvider::Copilot => &["COPILOT_HOME"],
         UsageProvider::Muse => &["XDG_DATA_HOME"],
+        UsageProvider::Cursor => &[],
     }
 }
 
@@ -69,6 +70,7 @@ impl Sources {
                     UsageProvider::Pi => path.starts_with(root),
                     UsageProvider::Copilot => under("session-state"),
                     UsageProvider::Muse => under("sessions"),
+                    UsageProvider::Cursor => false,
                 }
             })
     }
@@ -167,6 +169,7 @@ pub(super) fn sources(
             vec![one("COPILOT_HOME").unwrap_or_else(|| home.join(".copilot"))]
         }
         UsageProvider::Muse => vec![data().join("muse")],
+        UsageProvider::Cursor => Vec::new(),
     };
     for account in std::fs::read_dir(accounts).into_iter().flatten().flatten() {
         let dir = account.path();
@@ -174,6 +177,8 @@ pub(super) fn sources(
             UsageProvider::Claude | UsageProvider::Codex | UsageProvider::Copilot => dir,
             UsageProvider::Pi => pi_sessions(&dir, &expand),
             UsageProvider::Muse => dir.join("data/muse"),
+            // Nothing of its history is on disk.
+            UsageProvider::Cursor => continue,
             // See `perihelion_acp::isolate`.
             UsageProvider::OpenCode => dir.join("data/opencode"),
             UsageProvider::Antigravity => dir.join("antigravity-acp"),
@@ -423,7 +428,7 @@ fn parse(provider: UsageProvider, line: &str, state: &mut CodexState, out: &mut 
         UsageProvider::Copilot => transcripts::parse_copilot(line, out),
         UsageProvider::Muse => transcripts::parse_muse(line, out),
         // These keep no transcripts.
-        UsageProvider::OpenCode | UsageProvider::Antigravity => {}
+        UsageProvider::OpenCode | UsageProvider::Antigravity | UsageProvider::Cursor => {}
     }
 }
 
@@ -495,6 +500,7 @@ fn discover(provider: UsageProvider, root: &Path, unread: &mut usize) -> (bool, 
             walk(&dir, &|name| name == "session.jsonl", &mut files, unread);
             dir.is_dir()
         }
+        UsageProvider::Cursor => false,
         UsageProvider::Antigravity => {
             let nested = root.join("conversations");
             if nested.is_dir() {
@@ -573,6 +579,7 @@ fn read(
             let record = databases::parse_opencode(&data, id, None, None);
             whole(record.into_iter().collect(), Vec::new())
         }
+        UsageProvider::Cursor => return Err(()),
         UsageProvider::Antigravity => {
             match databases::read_antigravity(path, modified).map_err(drop)? {
                 // The database gives no time for them: take the file's.
@@ -1505,5 +1512,6 @@ mod tests {
             roots(UsageProvider::Muse, &[("XDG_DATA_HOME", "/d")])[0],
             PathBuf::from("/d/muse")
         );
+        assert!(roots(UsageProvider::Cursor, &[]).is_empty());
     }
 }

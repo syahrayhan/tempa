@@ -131,6 +131,7 @@ impl OnboardingView {
             UsageProvider::Pi,
             UsageProvider::Copilot,
             UsageProvider::Muse,
+            UsageProvider::Cursor,
         ]
         .into_iter()
         .filter(|provider| provider.offered(&self.agents));

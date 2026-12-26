@@ -41,10 +41,11 @@ pub enum UsageProvider {
     Pi,
     Copilot,
     Muse,
+    Cursor,
 }
 
 impl UsageProvider {
-    pub const ALL: [UsageProvider; 7] = [
+    pub const ALL: [UsageProvider; 8] = [
         Self::Claude,
         Self::Codex,
         Self::OpenCode,
@@ -52,6 +53,7 @@ impl UsageProvider {
         Self::Pi,
         Self::Copilot,
         Self::Muse,
+        Self::Cursor,
     ];
 
     /// Perihelion's provider id.
@@ -65,6 +67,7 @@ impl UsageProvider {
             // Added from the ACP Registry: its Copilot entry.
             Self::Copilot => "registry-github-copilot-cli",
             Self::Muse => "muse",
+            Self::Cursor => "cursor",
         }
     }
 
@@ -81,6 +84,7 @@ impl UsageProvider {
             Self::Pi => "Pi",
             Self::Copilot => "GitHub Copilot",
             Self::Muse => "Muse Code",
+            Self::Cursor => "Cursor",
         }
     }
 
@@ -102,7 +106,13 @@ impl UsageProvider {
             Self::Pi => "Reads token counts from Pi's session files.",
             Self::Copilot => "Reads token counts from GitHub Copilot's session files.",
             Self::Muse => "Reads token counts from Muse Code's session files.",
+            Self::Cursor => "Uses the CURSOR_API_KEY set for Cursor in Settings to show limits.",
         }
+    }
+
+    /// Whether it keeps a history here that can be read.
+    pub fn has_history(self) -> bool {
+        self != Self::Cursor
     }
 
     /// Whether its account limits can be read.
@@ -362,7 +372,7 @@ impl Engine {
             .unwrap_or_default();
         let mut sources = Vec::new();
         for provider in UsageProvider::ALL {
-            if !live.contains(&provider) {
+            if !live.contains(&provider) || !provider.has_history() {
                 continue;
             }
             // A folder set for the agent in Settings is where its chats write.
@@ -772,7 +782,7 @@ mod tests {
         // A live quota stays visible where no limits are read here.
         let settings = engine.settings().unwrap();
         assert!(settings.shows_limits("pi"));
-        assert!(!settings.shows_limits("codex"));
+        assert!(!settings.shows_limits("cursor") && !settings.shows_limits("codex"));
     }
 
     #[test]

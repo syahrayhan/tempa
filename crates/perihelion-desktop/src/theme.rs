@@ -1684,6 +1684,7 @@ pub fn usage_color(provider: perihelion_engine::UsageProvider, cx: &App) -> Hsla
         UsageProvider::Pi => solid(0x4d9f8a),
         UsageProvider::Copilot => solid(0xbe62bb),
         UsageProvider::Muse => solid(0x0866ff),
+        UsageProvider::Cursor => solid(0x8b8b8b),
     }
 }
 

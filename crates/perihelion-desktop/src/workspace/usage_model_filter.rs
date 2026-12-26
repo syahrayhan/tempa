@@ -59,7 +59,12 @@ pub(super) fn lists(
     };
     let agents = [None]
         .into_iter()
-        .chain(UsageProvider::ALL.map(Some))
+        .chain(
+            UsageProvider::ALL
+                .into_iter()
+                .filter(|p| p.has_history())
+                .map(Some),
+        )
         .map(|choice| {
             let label = choice.map_or("Any agent", |p| p.label());
             let owner = owner.clone();
