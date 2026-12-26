@@ -51,8 +51,41 @@ const BOOTSTRAP: &str = r#"(() => {
   });
 })();"#;
 
+/// For a preview: what the page logs, and what it fails to load.
+const CONSOLE: &str = r#"(() => {
+  const send = (level, parts) => {
+    const text = parts.map((part) => {
+      if (part instanceof Error) return part.stack ? `${part}\n${part.stack}` : `${part}`;
+      if (typeof part === "object") { try { return JSON.stringify(part); } catch (_) {} }
+      return String(part);
+    }).join(" ");
+    try {
+      window.ipc.postMessage(JSON.stringify({ kind: "console", level, text: text.slice(0, 500) }));
+    } catch (_) {}
+  };
+  const levels = { log: "log", debug: "log", info: "info", warn: "warning", error: "error" };
+  for (const [name, level] of Object.entries(levels)) {
+    console[name] = (...parts) => send(level, parts);
+  }
+  window.addEventListener("error", (event) => {
+    const at = event.target;
+    if (at && at !== window) send("error", [`Failed to load ${at.currentSrc || at.src || at.href}`]);
+    else send("error", [event.message]);
+  }, true);
+  window.addEventListener("unhandledrejection", (event) => send("error", [event.reason]));
+})();"#;
+
 /// The page as the web view loads it: `root_css` sets the theme's variables.
 pub fn visual_document(page: &str, root_css: &str) -> String {
+    document(page, root_css, "")
+}
+
+/// [`visual_document`] that also tells what the page logs.
+pub fn preview_document(page: &str, root_css: &str) -> String {
+    document(page, root_css, CONSOLE)
+}
+
+fn document(page: &str, root_css: &str, first: &str) -> String {
     let (mut head, mut html, mut viewport) = (None, None, false);
     for part in parts(page) {
         if let Part::Tag {
@@ -78,7 +111,7 @@ pub fn visual_document(page: &str, root_css: &str) -> String {
     };
     let markup = format!(
         "<meta charset=\"utf-8\">{viewport}<style>{root_css}{BASE_CSS}</style>\
-         <script>{BOOTSTRAP}</script>"
+         <script>{first}{BOOTSTRAP}</script>"
     );
     // Before the page's own styles, so they win. A doctype stays first.
     let doctype = page
@@ -145,6 +178,11 @@ pub enum PageEvent {
     /// The user clicked a web link; ask before opening it.
     Link(String),
     Escape,
+    /// A line of a previewed page's console.
+    Console {
+        level: &'static str,
+        text: String,
+    },
     /// A message of the MCP app in the page's frame, still as sent: it can be
     /// large, so it is read off the UI thread.
     App(String),
@@ -159,6 +197,7 @@ pub fn page_event(message: &str) -> Option<PageEvent> {
     if message.starts_with("{\"kind\":\"app\"") {
         return (message.len() <= MAX_APP_MESSAGE).then(|| PageEvent::App(message.to_owned()));
     }
+    // 500 characters of console text, however they are escaped, fit.
     if message.len() > 4096 {
         return None;
     }
@@ -171,6 +210,13 @@ pub fn page_event(message: &str) -> Option<PageEvent> {
         "ready" => height().map(PageEvent::Ready),
         "size" => height().map(PageEvent::Size),
         "escape" => Some(PageEvent::Escape),
+        "console" => {
+            let level = ["log", "info", "warning", "error"]
+                .into_iter()
+                .find(|level| message["level"] == *level)?;
+            let text = message["text"].as_str()?.chars().take(500).collect();
+            Some(PageEvent::Console { level, text })
+        }
         "link" => {
             let url = message["url"].as_str()?;
             let web = url.starts_with("https://") || url.starts_with("http://");
@@ -232,6 +278,19 @@ mod tests {
             Some(PageEvent::Link("https://example.com/".into()))
         );
         assert_eq!(event(r#"{"kind":"invoke","cmd":"x"}"#), None);
+        assert_eq!(
+            event(r#"{"kind":"console","level":"error","text":"boom"}"#),
+            Some(PageEvent::Console {
+                level: "error",
+                text: "boom".into()
+            })
+        );
+        assert_eq!(
+            event(r#"{"kind":"console","level":"x","text":"boom"}"#),
+            None
+        );
+        assert!(!visual_document("<p>", "").contains("unhandledrejection"));
+        assert!(preview_document("<p>", "").contains("unhandledrejection"));
         for rules in [content_rules(true), content_rules(false)] {
             assert!(serde_json::from_str::<Value>(&rules).unwrap().is_array());
         }

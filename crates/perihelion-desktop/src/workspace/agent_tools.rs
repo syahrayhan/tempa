@@ -17,6 +17,9 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if call.tool == perihelion_engine::HTML_PREVIEW_TOOL {
+            return self.on_html_preview(call, window, cx);
+        }
         let target = (call.args["chat_id"].as_str())
             .map(|id| ThreadId::from(id.to_owned()))
             .unwrap_or_else(|| call.chat.clone());

@@ -1604,6 +1604,22 @@ pub fn swatches(preset: ThemePreset) -> [Hsla; 3] {
 }
 
 /// The palette for the theme in use in the app's current mode.
+pub(crate) fn of_mode(dark: bool, cx: &App) -> (Theme, Palette) {
+    if cx.theme().is_dark() == dark {
+        return (cx.theme().clone(), palette(cx));
+    }
+    let mut theme = cx.theme().clone();
+    let look = current_look(dark);
+    let config = if dark {
+        theme.dark_theme.clone()
+    } else {
+        theme.light_theme.clone()
+    };
+    theme.apply_config(&config);
+    write_colors(&mut theme, &look.scheme);
+    (theme, palette_of(&look.scheme))
+}
+
 pub fn palette(cx: &App) -> Palette {
     let dark = cx.theme().is_dark();
     let mut palette = palette_of(&current_look(dark).scheme);

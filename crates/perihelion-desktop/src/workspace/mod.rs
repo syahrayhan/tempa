@@ -867,6 +867,7 @@ mod fresh_session;
 mod git;
 mod header;
 mod history_swipe;
+mod html_preview;
 mod idle_compaction;
 mod settle_sweep;
 pub(crate) use history_swipe::scrolls_sideways;

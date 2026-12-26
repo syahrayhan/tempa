@@ -31,8 +31,8 @@ pub(crate) const TOKEN_ENV: &str = "PERIHELION_BRIDGE_TOKEN";
 /// Environment of the MCP server that lists what the token opens, by comma.
 pub(crate) const TOOLS_ENV: &str = "PERIHELION_BRIDGE_TOOLS";
 
-/// Largest request the app reads.
-const MAX_REQUEST: u64 = 256 * 1024;
+/// Largest request the app reads; a page for `html_preview` is the biggest.
+const MAX_REQUEST: u64 = 4 * 1024 * 1024;
 /// Largest answer either side handles; a screenshot is the biggest part.
 const MAX_ANSWER: u64 = 12 * 1024 * 1024;
 /// Requests one chat may have open at once.

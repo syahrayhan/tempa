@@ -33,7 +33,7 @@ pub(crate) fn tool_kind(name: &str) -> Option<ToolKind> {
         | "delete_scheduled_task" => Some(ToolKind::Manage),
         // These touch only the calling chat, so no switch, as in T3 Code.
         "worktree_status" | "worktree_list" | "worktree_handoff" | "send_to_user"
-        | "submit_output" => Some(ToolKind::Own),
+        | "submit_output" | "html_preview" => Some(ToolKind::Own),
         _ => None,
     }
 }

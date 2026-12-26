@@ -274,7 +274,12 @@ fn tools(access: Access) -> Value {
         tools.extend(mcp_device::tools());
     }
     if access.visual {
-        tools.push(crate::html_render::tool());
+        // Only the app can draw a page, and only macOS does.
+        let preview = access.app && cfg!(target_os = "macos");
+        if preview {
+            tools.push(crate::html_render::preview_tool());
+        }
+        tools.push(crate::html_render::tool(preview));
     }
     if access.secrets {
         tools.push(crate::secret_requests::tool());
