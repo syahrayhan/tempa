@@ -5,6 +5,7 @@
 //! database, a log, an export or a command line.
 
 use std::collections::{HashMap, HashSet};
+use std::path::Path;
 use std::sync::{Mutex, PoisonError};
 
 #[cfg(target_os = "macos")]
@@ -105,6 +106,26 @@ pub(crate) enum Secrets {
 }
 
 impl Secrets {
+    /// The Keychain, but not for a data folder in the system's temporary folder,
+    /// which only tests and trial runs have: their values would stay in the user's
+    /// Keychain after the folder is gone. The app and its helper processes then
+    /// share none. `TMPDIR` is not asked: it can name a folder above the real data.
+    pub(crate) fn for_data(data_dir: &Path) -> Self {
+        // On macOS both are links into `/private`; a folder that is not there yet
+        // is asked by its name.
+        let temporary = ["/tmp", "/var/folders"].iter().any(|temporary| {
+            match (data_dir.canonicalize(), Path::new(temporary).canonicalize()) {
+                (Ok(data), Ok(temporary)) => data.starts_with(temporary),
+                _ => data_dir.starts_with(temporary),
+            }
+        });
+        if temporary {
+            Self::Memory(Mutex::default())
+        } else {
+            Self::Keychain
+        }
+    }
+
     #[cfg(target_os = "macos")]
     pub(crate) fn set(&self, account: &str, value: &str) -> std::result::Result<(), String> {
         match self {
@@ -514,6 +535,22 @@ pub(crate) mod tests {
     fn values(engine: &Engine) -> Vec<(String, String)> {
         let rows = engine.settings().unwrap().provider_env["codex"].clone();
         engine.load_vars("env/codex", &rows).unwrap()
+    }
+
+    #[test]
+    fn a_temporary_data_folder_keeps_its_secrets_out_of_the_keychain() {
+        let kept = |path: &str| matches!(Secrets::for_data(Path::new(path)), Secrets::Keychain);
+        assert!(!kept("/tmp/trial/Perihelion"));
+        assert!(!kept("/var/folders/xx/T/.tmp1/data"));
+        assert!(kept(
+            "/Users/someone/Library/Application Support/Perihelion"
+        ));
+        assert!(kept("/home/someone/.local/share/perihelion"));
+        assert!(kept("/tmp-not/Perihelion"));
+        // Named by way of a temporary folder, but not in one.
+        assert!(kept("/tmp/../../usr"));
+        let dir = tempfile::tempdir_in("/tmp").unwrap();
+        assert!(!kept(dir.path().canonicalize().unwrap().to_str().unwrap()));
     }
 
     #[test]
