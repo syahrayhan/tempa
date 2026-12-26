@@ -63,6 +63,8 @@ impl Workspace {
         keys!(root,
             NewTerminalTab => |this, window, cx| this.add_terminal_tab(window, cx),
             CloseTerminalTab => |this, window, cx| this.close_active_terminal(window, cx),
+            SplitTerminal => |this, window, cx| this.split_from_key(false, window, cx),
+            SplitTerminalVertical => |this, window, cx| this.split_from_key(true, window, cx),
             ToggleModelPicker => |this, window, cx| this.toggle_model_menu(window, cx),
             PreviousModelProvider => |this, _window, cx| this.step_model_rail(false, cx),
             NextModelProvider => |this, _window, cx| this.step_model_rail(true, cx),
@@ -139,7 +141,14 @@ impl Workspace {
             .map(|open| open.thread.id.clone())
     }
 
-    fn close_active_terminal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// With no terminal in focus, or a full group, the key goes on to the shell.
+    fn split_from_key(&mut self, stacked: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.terminal_focused(window, cx) || !self.split_terminal(stacked, window, cx) {
+            cx.propagate()
+        }
+    }
+
+    pub(super) fn close_active_terminal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let ix = self.active_terminal.get(&self.terminal_dir()).copied();
         self.ask_close_terminal(ix.unwrap_or(0), window, cx);
     }
