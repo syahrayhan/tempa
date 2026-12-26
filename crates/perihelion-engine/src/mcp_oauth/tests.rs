@@ -244,6 +244,43 @@ fn a_sign_in_keeps_the_tokens_in_the_secret_store_only_and_renews_them() {
     assert_eq!(engine.mcp_token(&server, None), None);
 }
 
+#[test]
+fn a_sign_in_stays_while_another_server_shares_it() {
+    let (dir, engine) = engine();
+    let [a, b] = ["a", "b"].map(|name| {
+        let folder = dir.path().join(name);
+        std::fs::create_dir_all(&folder).unwrap();
+        engine.add_project(&folder).unwrap().id
+    });
+    for project in [&a, &b] {
+        let server = McpServerConfig {
+            name: "docs".into(),
+            url: "https://docs.example/mcp".into(),
+            enabled: true,
+            project: Some(project.to_string()),
+            ..McpServerConfig::default()
+        };
+        engine.save_mcp_server(server).unwrap();
+    }
+    let of = |project| engine.mcp_project_servers(project).remove(0);
+    let grant = json!({
+        "access_token": "access", "token_endpoint": "https://docs.example/token",
+        "client_id": "id", "issuer": "https://docs.example", "url": "https://docs.example/mcp",
+    });
+    let theirs = of(&b);
+    let account = engine.grant_account(&theirs);
+    let secrets = &engine.inner.secrets;
+    secrets.set(&account, &grant.to_string()).unwrap();
+    assert!(engine.mcp_signed_in(&theirs));
+
+    engine.remove_project(&a).unwrap();
+    engine.forget_project_servers(&a).unwrap();
+    assert!(engine.mcp_signed_in(&theirs));
+    // The last one takes it along.
+    engine.remove_mcp_server(&theirs.id).unwrap();
+    assert!(!engine.mcp_signed_in(&theirs));
+}
+
 fn walk(dir: &std::path::Path) -> Vec<std::path::PathBuf> {
     let mut files = Vec::new();
     for entry in std::fs::read_dir(dir).unwrap().flatten() {

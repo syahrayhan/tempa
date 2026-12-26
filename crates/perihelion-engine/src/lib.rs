@@ -111,6 +111,7 @@ mod pr_timeline;
 mod pr_views;
 mod preview;
 mod processes;
+mod project_agents;
 mod project_defaults;
 mod project_meta;
 mod project_settings;
