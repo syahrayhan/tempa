@@ -12,6 +12,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Approve the waiting workflows of a pull request from a fork, after a question that says whose code runs.
 - React to a pull request and its comments, and edit your own comments.
 - Rename a project in its settings.
+- Read aloud can pause, change speed, and start from a word or from selected text of a reply.
+- The Edit menu has Start Speaking and Stop Speaking (macOS).
+- A side chat links back to the message it was opened from.
+- The command palette copies prompt links, groups threads by project and toggles the theme editor.
+- Prompt links can name a repository, provider and model.
+- The composer's send shortcuts can be bound to other keys, and one sends and opens a new thread.
 - SnapShots (macOS, off by default): a shortcut that works in any app puts a picture of the window in front into your draft, with the app's name, the window's title and, if you want, its text.
 - A SnapShot shows as a card with the app's icon, its accessibility data and Copy snapshot, in the draft and in the sent message.
 - Settings → SnapShots: setup, a recorder for the shortcut, capture sound, flash and animation.
@@ -241,6 +247,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A file marked as viewed reads "Changed" once its diff moves.
 - Watched pull requests are still watched after a restart.
 - The keys that copy a pull request's link and number are about the one on screen.
+- `/clear` starts a fresh agent session in the same chat, below a "New session" line. Earlier messages stay.
 - Find in thread counts, marks and steps through every occurrence instead of messages.
 - MCP servers started by a command now start at the first tool call. "Start with every session" brings the old way back for one server.
 - Menus have T3 Code's rows, order, icons and shortcuts; the app's further actions are under "More".
@@ -313,6 +320,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - CI runs `cargo clippy` and `cargo test` with `--locked`.
 
 ### Fixed
+- Enter in a text field no longer closes a dialog without saving.
 - Quitting no longer leaves a device hub running that was still starting.
 - Parallel subagents start from the commit of the chat that started them, not from the project checkout.
 - A page dropped on the app or opened with it shows also when no chat is open.

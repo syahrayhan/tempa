@@ -644,7 +644,12 @@ impl Workspace {
         }
     }
 
-    fn show_settings(&mut self, providers: bool, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn show_settings(
+        &mut self,
+        providers: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let current_project = self.open.as_ref().map(|open| open.project.id.clone());
         self.behind_settings = self.page();
         self.panel = Panel::Settings;
@@ -700,7 +705,8 @@ impl Workspace {
                         this.transcript_scroll.remeasure();
                     }
                     SettingsEvent::KeybindingsChanged(keys) => {
-                        crate::keybindings::install(keys, cx);
+                        let send = this.settings.send_shortcut;
+                        crate::keybindings::install_for(keys, send, cx);
                         this.settings.keybindings.clone_from(keys);
                     }
                     SettingsEvent::ProvidersChanged => this.reload_agents(),
@@ -740,8 +746,10 @@ impl Workspace {
         }
         let recover_changed =
             self.settings.recover_composer_drafts != settings.recover_composer_drafts;
-        if self.settings.keybindings != settings.keybindings {
-            crate::keybindings::install(&settings.keybindings, cx);
+        if self.settings.keybindings != settings.keybindings
+            || self.settings.send_shortcut != settings.send_shortcut
+        {
+            crate::keybindings::install_for(&settings.keybindings, settings.send_shortcut, cx);
         }
         let plan_changed = self.settings.interaction_mode != settings.interaction_mode;
         let enter_sends = settings.send_shortcut == SendShortcut::Enter;
@@ -1008,7 +1016,7 @@ impl Workspace {
             return;
         }
         let previous_focus = window.focused(cx).map(|handle| handle.downgrade());
-        let context = self.palette_context();
+        let context = self.palette_context(cx);
         let view =
             cx.new(|cx| CommandPaletteView::with_context(self.engine.clone(), context, window, cx));
         let subscription = cx.subscribe_in(&view, window, Self::palette_event);
@@ -1036,7 +1044,7 @@ impl Workspace {
         }
     }
 
-    fn palette_context(&self) -> PaletteContext {
+    fn palette_context(&self, cx: &App) -> PaletteContext {
         let thread = self.open.as_ref().map(|open| &open.thread);
         PaletteContext {
             project: self.open.as_ref().map(|open| open.project.id.clone()),
@@ -1070,6 +1078,8 @@ impl Workspace {
             browser: self.browser.is_some(),
             popout: self.settings.thread_popout_windows,
             settings: self.panel == Panel::Settings,
+            written: self.open.is_some() && !self.composer.read(cx).value().trim().is_empty(),
+            grouped: self.settings.project_folders,
             folder: self
                 .open
                 .as_ref()
@@ -1086,7 +1096,7 @@ impl Workspace {
     ) {
         if let PaletteEvent::PinProject(project, pinned) = event {
             self.set_project_pinned(project, *pinned, cx);
-            let context = self.palette_context();
+            let context = self.palette_context(cx);
             view.update(cx, |palette, cx| palette.pinned(context, cx));
             return;
         }
@@ -1100,6 +1110,8 @@ impl Workspace {
                 | PaletteEvent::SetTheme(_)
                 | PaletteEvent::ToggleSidebar
                 | PaletteEvent::CopyChatLink
+                | PaletteEvent::CopyPromptLink(_)
+                | PaletteEvent::ToggleThreadGrouping
                 | PaletteEvent::FocusArea(_)
         ) {
             self.close_palette(window, cx);
@@ -1165,6 +1177,11 @@ impl Workspace {
                 self.copy_reference(false, cx);
             }
             PaletteEvent::PopOut => self.pop_out_open(cx),
+            PaletteEvent::CopyPromptLink(with_context) => self.copy_prompt_link(*with_context, cx),
+            PaletteEvent::ToggleThreadGrouping => self.toggle_thread_grouping(cx),
+            PaletteEvent::ToggleThemeEditor => {
+                self.toggle_theme_editor(&ToggleThemeEditor, window, cx)
+            }
             PaletteEvent::ShowSubagents => self.open_surface(Surface::Subagents, window, cx),
             PaletteEvent::OpenFile { thread, .. } if *thread != open => {}
             PaletteEvent::OpenFile { path, line, .. } => {

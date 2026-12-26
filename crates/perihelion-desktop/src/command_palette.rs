@@ -67,6 +67,10 @@ pub struct PaletteContext {
     pub busy: bool,
     /// Settings lies over the chat.
     pub settings: bool,
+    /// The composer has text a link can carry.
+    pub written: bool,
+    /// The sidebar groups chats by project.
+    pub grouped: bool,
     /// The open chat has subagents, or is one.
     pub subagents: bool,
     /// Pop-out windows are switched on.
@@ -108,6 +112,10 @@ pub enum PaletteEvent {
     FindInThread,
     FindOnPage,
     CopyChatLink,
+    /// The composer's text as a link; with its repository and model too.
+    CopyPromptLink(bool),
+    ToggleThreadGrouping,
+    ToggleThemeEditor,
     PopOut,
     ShowSubagents,
     /// A file of the open chat's folder, on a line when the contents matched.

@@ -17,6 +17,8 @@ pub trait Sound {
     /// Where the word being read is, in UTF-16 units of the text (zeros for a
     /// recording); `None` once it finished.
     fn word(&self) -> Option<(usize, usize)>;
+    /// Holds the voice at its place, or lets it go on.
+    fn set_paused(&self, _paused: bool) {}
 }
 
 pub trait VoiceDevices: VoiceHost {

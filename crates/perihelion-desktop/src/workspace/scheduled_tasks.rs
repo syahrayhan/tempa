@@ -304,14 +304,6 @@ impl Workspace {
                 self.task_run_failed(&dispatch, &error.to_string(), cx);
                 return;
             }
-            // The process still remembers the last run.
-            self.live.retain(|_, live| {
-                let keep = live.thread_id != thread;
-                if !keep {
-                    live.connection.shutdown();
-                }
-                keep
-            });
         }
         if let Some(scripts) = &run.scripts {
             self.start_setup_in(&thread, workdir.clone(), scripts, window, cx);
