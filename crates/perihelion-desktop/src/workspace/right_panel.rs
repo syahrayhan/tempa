@@ -20,7 +20,7 @@ const INLINE_MIN_W: f32 = 980.;
 const SHEET_MARGIN_W: f32 = 48.;
 
 /// The most Device tabs one chat can have.
-const MAX_DEVICE_TABS: u8 = 8;
+pub(super) const MAX_DEVICE_TABS: u8 = 8;
 
 /// What a tab of the panel can show. Each has at most one tab, files and
 /// devices apart.
@@ -465,6 +465,12 @@ impl Workspace {
             .is_some_and(|tabs| tabs.open && tabs.active == Some(surface))
     }
 
+    /// Whether `chat`'s panel has a tab for `surface`.
+    pub(super) fn panel_has(&self, chat: &ThreadId, surface: Surface) -> bool {
+        let tabs = self.right.tabs.get(chat);
+        tabs.is_some_and(|tabs| tabs.all.contains(&surface))
+    }
+
     /// Whether the panel would lie over the chat in a window this narrow.
     pub(super) fn panel_would_cover(&self, window: &Window) -> bool {
         window.viewport_size().width < px(INLINE_MIN_W)
@@ -617,7 +623,7 @@ impl Workspace {
             match tab {
                 Surface::Diff => self.review = None,
                 Surface::PullRequest => self.pr_view = None,
-                Surface::Device(slot) => self.devices.close(&(thread.clone(), *slot)),
+                Surface::Device(slot) => self.drop_device_view(&(thread.clone(), *slot), cx),
                 Surface::AgentBrowser(slot) => {
                     self.agent_browsers.close(&(thread.clone(), *slot));
                 }

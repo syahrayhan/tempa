@@ -799,6 +799,7 @@ mod account_quota;
 mod add_project;
 mod agent_browser;
 mod agent_commands;
+mod agent_devices;
 mod agent_images;
 mod agent_requests;
 mod announcer;

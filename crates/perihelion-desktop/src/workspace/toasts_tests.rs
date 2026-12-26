@@ -703,13 +703,13 @@ fn a_floating_box_keeps_below_the_toasts(cx: &mut TestAppContext) {
     t.open_panel(cx, Surface::Device(0), false);
     let slot = t.with(cx, |view, window, cx| {
         view.close_right_panel(window, cx);
-        view.devices.floating = Some((chat.clone(), 1));
+        view.devices.floating.insert(chat.clone(), 1);
         view.new_agent_tab(&chat, window, cx).unwrap()
     });
     for name in ["device-floating", "browser-floating"] {
         if name == "browser-floating" {
             t.with(cx, |view, window, cx| {
-                view.devices.floating = None;
+                view.devices.floating.clear();
                 view.present_agent_tab(&chat, slot, None, window, cx);
             });
         }

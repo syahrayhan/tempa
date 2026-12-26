@@ -181,6 +181,24 @@ impl DeviceView {
         self.device.as_ref().map(|device| device.id.as_str())
     }
 
+    pub fn device(&self) -> Option<&Device> {
+        self.device.as_ref()
+    }
+
+    /// Shows a device that is open already, as one an agent opened.
+    pub fn show(&mut self, device: Device, cx: &mut Context<Self>) {
+        if self.device.as_ref() == Some(&device) {
+            return;
+        }
+        self.forget_device();
+        self.drop_page();
+        self.shot = None;
+        self.landscape = false;
+        self.device = Some(device);
+        self.read_fold(cx);
+        cx.notify();
+    }
+
     /// The tab's title: the device's name once one is open.
     pub fn title(&self) -> Option<SharedString> {
         Some(self.device.as_ref()?.name.clone().into())
