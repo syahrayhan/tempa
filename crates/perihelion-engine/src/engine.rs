@@ -41,6 +41,9 @@ pub(crate) struct Inner {
     /// Per Antigravity account: one start at a time, as each may write the
     /// settings the process reads as it starts.
     pub(crate) antigravity_starts: Mutex<HashMap<String, Arc<Mutex<()>>>>,
+    /// By process id, the GitHub accounts chosen when each Claude started.
+    pub(crate) claude_github:
+        Mutex<HashMap<u32, std::collections::BTreeMap<String, perihelion_git::HostLogins>>>,
     /// Snapshot of `(memory_id -> content fingerprint)` seen by each provider
     /// session, so a live session receives only memories created or edited
     /// after its last snapshot. Never hold this lock across file or SQLite I/O.
@@ -70,6 +73,10 @@ pub(crate) struct Inner {
     pub(crate) devices: OnceLock<Arc<crate::Devices>>,
     /// The app's end of the bridge to the browser tools, while the app runs.
     pub(crate) bridge: OnceLock<crate::bridge::Bridge>,
+    /// The OAuth sign-ins of the user's URL servers.
+    pub(crate) sign_ins: crate::mcp_oauth::SignIns,
+    /// The server processes of the gateway.
+    pub(crate) gateway: crate::mcp_gateway::Running,
     pub(crate) chrome_look: crate::claude_chrome::Look,
     /// Folders a cleanup removes or a step works in right now.
     pub(crate) folders: Mutex<crate::cleanup::Folders>,
@@ -210,6 +217,7 @@ impl Engine {
         }
         crate::text_generation::sweep_runs(data_dir);
         engine.sweep_kept_files();
+        engine.apply_github_accounts();
         Ok(engine)
     }
 
@@ -370,6 +378,7 @@ impl Engine {
                 account_runtime: Mutex::default(),
                 enterprise_google: Mutex::default(),
                 antigravity_starts: Mutex::default(),
+                claude_github: Mutex::default(),
                 injected_memories: Mutex::new(HashMap::new()),
                 scratch_available: OnceLock::new(),
                 preamble_owed: Mutex::default(),
@@ -385,6 +394,8 @@ impl Engine {
                 pull_chats: Mutex::default(),
                 devices: OnceLock::new(),
                 bridge: OnceLock::new(),
+                sign_ins: Default::default(),
+                gateway: Default::default(),
                 chrome_look: Default::default(),
                 folders: Mutex::default(),
                 worktree_warnings: Mutex::default(),
@@ -814,16 +825,19 @@ impl Engine {
         choice: &AgentChoice,
         workdir: &Path,
     ) -> Result<(AgentConnection, Receiver<AgentEvent>)> {
-        self.connect_with(choice, workdir, ClientOptions::default(), None)
+        self.connect_with(choice, workdir, ClientOptions::default(), false, None, None)
     }
 
     /// [`Engine::connect`] with the given client capabilities, for `chat` when
-    /// the agent works on one of its own.
+    /// the agent works on one of its own. The agent of a chat (`for_chat`, also
+    /// a side chat) gets the GitHub login chosen for the repository it works in.
     pub(crate) fn connect_with(
         &self,
         choice: &AgentChoice,
         workdir: &Path,
-        options: ClientOptions,
+        mut options: ClientOptions,
+        for_chat: bool,
+        project: Option<&ProjectId>,
         chat: Option<&ThreadId>,
     ) -> Result<(AgentConnection, Receiver<AgentEvent>)> {
         use crate::diagnostics::{Operation, Outcome};
@@ -850,7 +864,19 @@ impl Engine {
             if options.asks_first {
                 crate::opencode_rules::make_opencode_ask(&mut launch, workdir)?;
             }
+            // After the rules for asking, which would not know these.
+            let off = self.disabled_skills(project);
+            crate::skills::switch_off(&choice.provider, &off, &mut launch, &mut options);
+            let github = match for_chat {
+                true => self.hand_github_token(&choice.provider, &mut launch, workdir)?,
+                false => None,
+            };
             let result = self.spawn_agent(choice, launch, workdir, options)?;
+            if let Some(chosen) = github
+                && choice.provider == "claude-code"
+            {
+                self.note_claude_github(result.0.pid(), chosen);
+            }
             if let Some(lease) = use_profile {
                 lease.track_process(result.0.weak_process());
             }

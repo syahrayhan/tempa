@@ -319,7 +319,7 @@ pub(crate) fn reaction_call(
         }
         _ => return Err(Error::InvalidInput("this host has no reactions".to_owned())),
     };
-    Ok(CliCall::new(
+    let mut call = CliCall::new(
         program,
         &[
             "api",
@@ -333,7 +333,9 @@ pub(crate) fn reaction_call(
             "-f",
             &name,
         ],
-    ))
+    );
+    call.of = Some(repo.clone());
+    Ok(call)
 }
 
 /// Why the host did not take a reaction, when it says so with a 200, as GitLab does.

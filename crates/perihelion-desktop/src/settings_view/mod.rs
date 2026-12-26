@@ -33,6 +33,7 @@ mod provider_usage;
 mod resource_history;
 pub(crate) use provider_usage::VerifiedCodex;
 pub(crate) use providers::{WelcomeAgent, WelcomeState, extract_email};
+mod github;
 mod providers;
 mod registry;
 mod row_layout;
@@ -583,6 +584,7 @@ pub struct SettingsView {
     linear: Entity<InputState>,
     jira: Entity<InputState>,
     trackers: trackers::TrackerPanel,
+    github: github::GithubPanel,
     // Storage
     stats: Option<StorageStats>,
     stats_error: Option<SharedString>,
@@ -640,6 +642,8 @@ impl SettingsView {
         view.refresh_agents();
         view.probe_all_auth(cx);
         view.open_registry(cx);
+        view.load_mcp_sign_ins(cx);
+        view.look_for_mcp_servers(cx);
         command_line::look(window, cx);
         view
     }
@@ -887,6 +891,7 @@ impl SettingsView {
             linear,
             jira,
             trackers: trackers::TrackerPanel::new(window, cx),
+            github: github::GithubPanel::default(),
             stats: None,
             stats_error: None,
             pruning: false,
@@ -1023,6 +1028,7 @@ impl SettingsView {
             SettingsTab::SourceControl => {
                 self.refresh_agents();
                 self.refresh_trackers(cx);
+                self.refresh_github(cx);
             }
             SettingsTab::Appearance => self.restore_theme_editor(window, cx),
             SettingsTab::Devices => self.check_devices(cx),
