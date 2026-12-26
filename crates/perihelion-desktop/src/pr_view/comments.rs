@@ -511,7 +511,11 @@ impl PrView {
             );
         }
         let reply = match conversation {
-            Conversation::Thread(thread) => self.render_reply(number, &thread.id, cx),
+            Conversation::Thread(thread)
+                if perihelion_git::host_caps(detail.repository.host).reply =>
+            {
+                self.render_reply(number, &thread.id, cx)
+            }
             _ => None,
         };
         let collapse = settled.map(|word| self.settled_line(id, word.to_string(), true, cx));
@@ -824,8 +828,9 @@ impl PrView {
         };
         let resolve = match conversation {
             Conversation::Thread(thread)
-                if detail.can_write
-                    || (!detail.viewer.is_empty() && detail.viewer == detail.author) =>
+                if perihelion_git::host_caps(detail.repository.host).resolve
+                    && (detail.can_write
+                        || (!detail.viewer.is_empty() && detail.viewer == detail.author)) =>
             {
                 Some((thread.id.clone(), thread.resolved))
             }

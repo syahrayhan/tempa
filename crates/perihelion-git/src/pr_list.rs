@@ -122,6 +122,9 @@ pub fn list_pr_rows(
     recently_updated: bool,
 ) -> Result<Vec<PrRow>> {
     let dir = absolute(dir)?;
+    if let Some(forge) = crate::forge::forge(repo.host) {
+        return forge.rows(&dir, repo, state, query, limit);
+    }
     let github = repo.host == PrHost::GitHub;
     let (program, args) =
         crate::pr::list_args(repo, state, query, limit, recently_updated, GITHUB_FIELDS);
@@ -144,6 +147,9 @@ pub fn list_pr_rows(
 /// As [`list_pr_rows`].
 pub fn viewer_login(dir: &Path, repo: &RepoId) -> Result<String> {
     let dir = absolute(dir)?;
+    if let Some(forge) = crate::forge::forge(repo.host) {
+        return forge.viewer(&dir, repo);
+    }
     let (program, key) = if repo.host == PrHost::GitHub {
         ("gh", "login")
     } else {

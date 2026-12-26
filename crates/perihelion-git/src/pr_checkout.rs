@@ -66,6 +66,70 @@ fn safe(path: &str) -> bool {
         })
 }
 
+/// Checks out pull request `number` of `repo` with git alone, for a host without a program
+/// that does: the branch itself when it is the repository's own, `pulls/N` for a fork's.
+///
+/// # Errors
+/// As [`export_pr_head`], and when git refuses (a dirty work tree).
+pub(crate) fn checkout_head(
+    dir: &Path,
+    forge: &dyn crate::forge::Forge,
+    repo: &RepoId,
+    number: u64,
+) -> Result<String> {
+    let pull = forge.detail(dir, repo, number)?;
+    let remote = remote_of(dir, repo)?;
+    let branch = &pull.info.head_branch;
+    let own = !pull.is_fork
+        && Git::new(dir, ["check-ref-format", "--branch"])
+            .arg(branch)
+            .allow_exit(1)
+            .allow_exit(128)
+            .run()?
+            .code
+            == 0;
+    let (local, head) = if own {
+        (branch.clone(), format!("refs/heads/{branch}"))
+    } else {
+        (
+            format!("pulls/{number}"),
+            format!("refs/pull/{number}/head"),
+        )
+    };
+    Git::new(dir, ["fetch", "--no-tags", "--"])
+        .arg(&remote)
+        .arg(&head)
+        .timeout(NETWORK_TIMEOUT)
+        .run()?;
+    let there = Git::new(dir, ["rev-parse", "--verify", "--quiet"])
+        .arg(format!("refs/heads/{local}"))
+        .allow_exit(1)
+        .run()?
+        .code
+        == 0;
+    if there {
+        // What the branch holds here is kept; it only moves forward.
+        Git::new(dir, ["switch"]).arg(&local).run()?;
+        Git::new(dir, ["merge", "--ff-only", "FETCH_HEAD"]).run()?;
+    } else {
+        Git::new(dir, ["switch", "--create"])
+            .arg(&local)
+            .arg("FETCH_HEAD")
+            .run()?;
+        if own {
+            Git::new(dir, ["config"])
+                .arg(format!("branch.{local}.remote"))
+                .arg(&remote)
+                .run()?;
+            Git::new(dir, ["config"])
+                .arg(format!("branch.{local}.merge"))
+                .arg(&head)
+                .run()?;
+        }
+    }
+    Ok(format!("Checked out {local}"))
+}
+
 /// Writes the files of the head `sha` of pull request `number` of `repo` into `into`,
 /// fetching it from the matching remote of `dir` first when it is not there.
 ///

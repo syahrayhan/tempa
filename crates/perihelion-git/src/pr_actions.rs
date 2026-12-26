@@ -714,6 +714,10 @@ pub fn run_pr_change_with(
     remove_agent_credits: bool,
 ) -> Result<()> {
     let dir = absolute(dir)?;
+    // Agent credits are taken out on GitHub and GitLab only.
+    if let Some(forge) = crate::forge::forge(repository.host) {
+        return forge.change(&dir, repository, number, action);
+    }
     let github = repository.host == PrHost::GitHub;
     // Many calls, each after a check of its own.
     if let PrAction::ApproveWorkflows { head } = action {

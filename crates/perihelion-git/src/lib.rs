@@ -21,9 +21,12 @@ mod clone;
 mod commit;
 mod error;
 mod feedback;
+mod forge;
+mod forgejo;
 mod gh_auth;
 mod git;
 mod hosts;
+mod http;
 mod issues;
 mod items;
 mod log;
@@ -79,6 +82,7 @@ pub use commit::{
 };
 pub use error::{Error, Result};
 pub use feedback::{FeedbackItem, FeedbackKind, parse_github_feedback, pr_feedback};
+pub use forge::{SourceHosts, set_source_hosts};
 pub use gh_auth::{
     GhAccounts, GhLogin, HostLogins, ReadToken, check_github_token, env_token_variable,
     gh_account_key, gh_agent_choices, gh_agent_token, gh_logins, gh_repository, is_github_dot_com,

@@ -61,9 +61,19 @@ pub fn host_caps(host: PrHost) -> HostCaps {
             stacks: false,
             ..all
         },
-        PrHost::Bitbucket | PrHost::Forgejo | PrHost::AzureDevOps | PrHost::Other => {
-            HostCaps::default()
-        }
+        // Forgejo's API has no thread replies and no resolution.
+        PrHost::Forgejo => HostCaps {
+            reply: false,
+            resolve: false,
+            membership: false,
+            revert: false,
+            delete_branch: false,
+            feedback: false,
+            artifacts: false,
+            stacks: false,
+            ..all
+        },
+        PrHost::Bitbucket | PrHost::AzureDevOps | PrHost::Other => HostCaps::default(),
     }
 }
 

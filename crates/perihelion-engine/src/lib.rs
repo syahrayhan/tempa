@@ -140,6 +140,7 @@ mod sidebar;
 mod skills;
 pub mod snapshots;
 mod snooze;
+mod source_hosts;
 mod spec;
 mod spotlight;
 mod stash;

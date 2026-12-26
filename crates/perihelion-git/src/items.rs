@@ -30,7 +30,7 @@ impl ItemRef {
         let (issue, as_pull) = if let Some(base) = base.strip_suffix("/-/issues") {
             (true, format!("{base}/-/merge_requests/{number}"))
         } else if let Some(base) = base.strip_suffix("/issues") {
-            (true, format!("{base}/pull/{number}"))
+            (true, format!("{base}/{}/{number}", pull_word(base)))
         } else {
             (false, url.to_string())
         };
@@ -45,10 +45,32 @@ impl ItemRef {
         let kind = match (repo.host, issue) {
             (PrHost::GitLab, true) => "-/issues",
             (PrHost::GitLab, false) => "-/merge_requests",
+            (PrHost::Forgejo, false) => "pulls",
             (_, true) => "issues",
             (_, false) => "pull",
         };
         format!("https://{}/{}/{kind}/{number}", repo.domain, repo.path)
+    }
+}
+
+/// `pulls` for a Forgejo or Gitea server, else `pull`.
+fn pull_word(base: &str) -> &'static str {
+    if host_of_web(base) == PrHost::Forgejo {
+        "pulls"
+    } else {
+        "pull"
+    }
+}
+
+/// The host a web address is of, by its name or by the sign-ins that know the server.
+fn host_of_web(url: &str) -> PrHost {
+    match pr_host_from_url(url) {
+        PrHost::Other => url
+            .split_once("://")
+            .and_then(|(_, rest)| rest.split('/').next())
+            .and_then(crate::forge::host_of_server)
+            .unwrap_or(PrHost::Other),
+        named => named,
     }
 }
 
@@ -62,7 +84,7 @@ pub fn parse_commit_url(url: &str) -> Option<(RepoId, String)> {
     let base = base.strip_suffix("/commit")?;
     let as_pull = match base.strip_suffix("/-") {
         Some(base) => format!("{base}/-/merge_requests/1"),
-        None => format!("{base}/pull/1"),
+        None => format!("{base}/{}/1", pull_word(base)),
     };
     Some((RepoId::from_pr_url(&as_pull)?, sha.to_string()))
 }
@@ -146,13 +168,33 @@ fn ssh_hostname(host: &str) -> Option<String> {
 pub(crate) fn remote_host(remote: &str) -> PrHost {
     let named = pr_host_from_url(remote);
     let remote = remote.trim();
-    match remote_parts(remote) {
-        Some((host, _, true)) if named == PrHost::Other => web_host(host)
-            .map_or(PrHost::Other, |web| {
-                pr_host_from_url(&format!("https://{web}/"))
-            }),
+    let host = match remote_parts(remote) {
+        Some((host, _, ssh)) if named == PrHost::Other => {
+            // An ssh name a sign-in knows stands for its server.
+            let web = if ssh {
+                web_host_of(host)
+            } else {
+                Some(host.to_owned())
+            };
+            web.map_or(PrHost::Other, |web| {
+                match pr_host_from_url(&format!("https://{web}/")) {
+                    PrHost::Other => crate::forge::host_of_server(&web).unwrap_or(PrHost::Other),
+                    named => named,
+                }
+            })
+        }
         _ => named,
+    };
+    if crate::forge::is_off(host) {
+        PrHost::Other
+    } else {
+        host
     }
+}
+
+/// The web host an ssh remote's `host` reaches, by a sign-in's ssh name or as ssh says.
+fn web_host_of(host: &str) -> Option<String> {
+    crate::forgejo::web_host_of_ssh(host).or_else(|| web_host(host))
 }
 
 /// Why `remote` names no repository when the reason is its SSH alias, as a sentence.
@@ -171,7 +213,7 @@ pub fn alias_refusal(remote: &str) -> Option<String> {
 pub(crate) fn web_address(remote: &str) -> Option<(String, String)> {
     let (domain, path, ssh) = remote_parts(remote.trim())?;
     let domain = if ssh {
-        web_host(domain)?
+        web_host_of(domain)?
     } else {
         domain.to_string()
     };
@@ -184,28 +226,29 @@ pub(crate) fn web_address(remote: &str) -> Option<(String, String)> {
 pub fn repo_of_remote(remote: &str) -> Option<RepoId> {
     let remote = remote.trim();
     let host = remote_host(remote);
-    if !matches!(host, PrHost::GitHub | PrHost::GitLab) {
+    if !matches!(host, PrHost::GitHub | PrHost::GitLab) && crate::forge::forge(host).is_none() {
         return None;
     }
     let (domain, path, ssh) = remote_parts(remote)?;
     let domain = if ssh {
-        web_host(domain)?
+        web_host_of(domain)?
     } else {
+        // A name in the address is not part of the host.
         domain.to_string()
     };
     let path = path.trim_matches('/');
     let path = path.strip_suffix(".git").unwrap_or(path);
-    let kind = if host == PrHost::GitLab {
-        "-/merge_requests"
-    } else {
-        "pull"
+    let kind = match host {
+        PrHost::GitLab => "-/merge_requests",
+        PrHost::Forgejo => "pulls",
+        _ => "pull",
     };
     let mut repo = RepoId::from_pr_url(&format!("https://{domain}/{path}/{kind}/1"))?;
     repo.host = host;
     Some(repo)
 }
 
-/// The GitHub or GitLab repository `origin` names; `None` without one.
+/// The repository `origin` names on a host Perihelion reads; `None` without one.
 pub fn origin_repo(dir: &Path) -> Option<RepoId> {
     let dir = absolute(dir).ok()?;
     let out = Git::new(&dir, ["remote", "get-url", "origin"]).run().ok()?;
@@ -243,6 +286,10 @@ pub fn page_repo(dir: &Path) -> crate::Result<Option<RepoId>> {
     static KNOWN: Mutex<BTreeMap<PathBuf, (String, RepoId)>> = Mutex::new(BTreeMap::new());
     let dir = absolute(dir)?;
     let host = detect_pr_host(&dir);
+    // These hosts are asked about the repository `origin` names, a fork's own.
+    if crate::forge::forge(host).is_some() {
+        return Ok(origin_repo(&dir));
+    }
     let (program, args, key) = match host {
         PrHost::GitHub => ("gh", ["repo", "view", "--json", "url"], "url"),
         PrHost::GitLab => ("glab", ["repo", "view", "-F", "json"], "web_url"),

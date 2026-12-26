@@ -66,6 +66,14 @@ fn checkout_command(detail: &PrDetail) -> String {
     let number = detail.info.number;
     match detail.repository.host {
         PrHost::GitLab => format!("glab mr checkout {number}"),
+        // `fj` does not check out by number, so the command is one any clone can run.
+        PrHost::Forgejo => {
+            let url = detail.info.url.split("/pulls/").next().unwrap_or_default();
+            let url = url.replace('\'', "'\\''");
+            format!(
+                "git fetch '{url}' refs/pull/{number}/head && git checkout -B pulls/{number} FETCH_HEAD"
+            )
+        }
         _ => format!("gh pr checkout {number}"),
     }
 }

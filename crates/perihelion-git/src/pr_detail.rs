@@ -35,21 +35,34 @@ impl RepoId {
         self.host == other.host && self.slug().eq_ignore_ascii_case(&other.slug())
     }
 
-    /// Reads `https://domain/owner/repo/pull/N` or `https://domain/group/project/-/merge_requests/N`.
+    /// Reads `https://domain/owner/repo/pull/N`, `https://domain/group/project/-/merge_requests/N`
+    /// or Forgejo's `https://domain/owner/repo/pulls/N`.
     /// `None` when the URL has another shape or a part that could be read as a flag.
     pub fn from_pr_url(url: &str) -> Option<Self> {
         let rest = url
             .strip_prefix("https://")
             .or_else(|| url.strip_prefix("http://"))?;
         let (domain, path) = rest.split_once('/')?;
-        let (path, number, host) = match path.split_once("/-/merge_requests/") {
-            Some((path, number)) => (path, number, PrHost::GitLab),
-            None => {
-                let (path, number) = path.split_once("/pull/")?;
-                (path, number, PrHost::GitHub)
-            }
-        };
-        number.trim_end_matches('/').parse::<u64>().ok()?;
+        let (path, host) = [
+            ("/-/merge_requests/", PrHost::GitLab),
+            ("/pull/", PrHost::GitHub),
+            ("/pulls/", PrHost::Forgejo),
+        ]
+        .into_iter()
+        .find_map(|(marker, host)| {
+            let (path, number) = path.rsplit_once(marker)?;
+            number.trim_end_matches('/').parse::<u64>().ok()?;
+            Some((path, host))
+        })?;
+        // `github.com/o/r/pulls/1` is not an address of GitHub's, and no Forgejo lives there.
+        if host == PrHost::Forgejo
+            && matches!(
+                crate::pr::pr_host_from_url(url),
+                PrHost::GitHub | PrHost::GitLab
+            )
+        {
+            return None;
+        }
         let safe = |part: &str| {
             !part.is_empty()
                 && !part.starts_with('-')
@@ -833,10 +846,18 @@ pub fn pr_detail(dir: &Path, number: u64) -> Result<PrDetail> {
 /// [`pr_detail`] of a pull request of `other`, or of the checkout's own repository.
 pub fn pr_detail_in(dir: &Path, other: Option<&RepoId>, number: u64) -> Result<PrDetail> {
     let dir = absolute(dir)?;
+    let host = other.map_or_else(|| detect_pr_host(&dir), |repo| repo.host);
+    if let Some(forge) = crate::forge::forge(host) {
+        let repo = other
+            .cloned()
+            .or_else(|| crate::origin_repo(&dir))
+            .ok_or_else(|| Error::InvalidInput("`origin` names no repository".to_owned()))?;
+        return forge.detail(&dir, &repo, number);
+    }
     let n = number.to_string();
     let read = |program: &str, args: &[&str]| read_cli(&dir, program, args, number);
     let slug = other.map(|repo| format!("{}/{}", repo.domain, repo.path));
-    match other.map_or_else(|| detect_pr_host(&dir), |repo| repo.host) {
+    match host {
         PrHost::GitHub => {
             let mut args = vec!["pr", "view", &n, "--json", GITHUB_VIEW];
             if let Some(slug) = &slug {

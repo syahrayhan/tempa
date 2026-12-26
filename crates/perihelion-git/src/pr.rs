@@ -8,6 +8,7 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::forge::{NewPull, forge};
 use crate::git::{Git, absolute, run_keeping_tail, run_with_input};
 use crate::pr_detail::RepoId;
 use crate::{Error, Result};
@@ -335,6 +336,17 @@ const REDIRECTS: [&str; 10] = [
 /// Every `gh` and `glab` call is built here, so the account a `gh` call uses is decided in one
 /// place.
 fn cli_command(dir: &Path, program: &str, args: &[String]) -> Result<Command> {
+    let host = match program {
+        "gh" => Some(PrHost::GitHub),
+        "glab" => Some(PrHost::GitLab),
+        _ => None,
+    };
+    if let Some(host) = host.filter(|host| crate::forge::is_off(*host)) {
+        return Err(Error::InvalidInput(format!(
+            "{} is switched off in Settings \u{2192} Source control.",
+            host.name()
+        )));
+    }
     let mut cmd = Command::new(program);
     cmd.args(args)
         .current_dir(dir)
@@ -450,7 +462,14 @@ pub(crate) fn write_failed(program: &str, what: &str, out: &CliOutput) -> Error 
 /// branch has no PR. Other CLI failures (not logged in, no network) are errors.
 pub fn current_pr(dir: &Path) -> Result<Option<PullRequestInfo>> {
     let dir = absolute(dir)?;
-    view_pr(&dir, detect_pr_host(&dir), &[])
+    let host = detect_pr_host(&dir);
+    if let Some(forge) = forge(host) {
+        return match (crate::origin_repo(&dir), crate::git::head_branch(&dir)?) {
+            (Some(repo), Some(branch)) => forge.branch_pr(&dir, &repo, &branch),
+            _ => Ok(None),
+        };
+    }
+    view_pr(&dir, host, &[])
 }
 
 /// The pull request of the branch checked out in `dir`, as [`current_pr`], but of `repo` and
@@ -462,6 +481,9 @@ pub fn current_pr(dir: &Path) -> Result<Option<PullRequestInfo>> {
 pub fn branch_pr_in(dir: &Path, repo: &RepoId) -> Result<Option<PullRequestInfo>> {
     let dir = absolute(dir)?;
     let branch = checked_out(&dir)?;
+    if let Some(forge) = forge(repo.host) {
+        return forge.branch_pr(&dir, repo, &branch);
+    }
     let target = if repo.host == PrHost::GitHub {
         repo.slug()
     } else {
@@ -535,6 +557,9 @@ pub fn push_for_pull_request(dir: &Path, repo: &RepoId, refused: &[&str]) -> Res
 /// When the CLI is missing or the host does not say.
 pub fn default_branch_of(dir: &Path, repo: &RepoId) -> Result<String> {
     let dir = absolute(dir)?;
+    if let Some(forge) = forge(repo.host) {
+        return forge.default_branch(&dir, repo);
+    }
     let (program, path) = if repo.host == PrHost::GitHub {
         ("gh", format!("repos/{}", repo.path))
     } else {
@@ -597,6 +622,9 @@ fn view_pr(dir: &Path, host: PrHost, target: &[&str]) -> Result<Option<PullReque
 /// Pull request `number` of `repo`, `None` when the host has no CLI here.
 pub fn pr_of_number(dir: &Path, repo: &RepoId, number: u64) -> Result<Option<PullRequestInfo>> {
     let dir = absolute(dir)?;
+    if let Some(forge) = forge(repo.host) {
+        return forge.pr_info(&dir, repo, number).map(Some);
+    }
     let slug = format!("{}/{}", repo.domain, repo.path);
     let target = match repo.host {
         PrHost::GitHub => slug,
@@ -710,6 +738,10 @@ pub fn search_prs(
     recently_updated: bool,
 ) -> Result<Vec<PullRequestInfo>> {
     let dir = absolute(dir)?;
+    if let Some(forge) = forge(repo.host) {
+        let rows = forge.rows(&dir, repo, state, query, limit)?;
+        return Ok(rows.into_iter().map(|row| row.info).collect());
+    }
     let github = repo.host == PrHost::GitHub;
     let fields =
         "number,title,url,state,isDraft,headRefName,baseRefName,headRefOid,mergedAt,closedAt";
@@ -758,6 +790,12 @@ pub fn create_pr_into(
 ) -> Result<String> {
     let dir = absolute(dir)?;
     let host = detect_pr_host(&dir);
+    if forge(host).is_some() {
+        let repo = crate::origin_repo(&dir)
+            .ok_or_else(|| Error::InvalidInput("`origin` names no repository".to_owned()))?;
+        let head = checked_out(&dir)?;
+        return create_pr_in(&dir, &repo, &head, base, title, body, draft);
+    }
     create_with(&dir, host, base, title, body, draft, &[])
 }
 
@@ -774,6 +812,17 @@ pub fn create_pr_in(
     body: &str,
     draft: bool,
 ) -> Result<String> {
+    if let Some(forge) = forge(repo.host) {
+        let new = NewPull {
+            from: repo,
+            head,
+            base,
+            title,
+            body,
+            draft,
+        };
+        return create_on(forge, &absolute(dir)?, repo, &new);
+    }
     let args = head_args(repo, repo, head);
     create_named(dir, repo, &args, base, title, body, draft)
 }
@@ -817,8 +866,43 @@ pub fn create_pr_from(
             format!("Perihelion could not tell which repository `{remote}` pushes to.")
         }))
     })?;
+    if let Some(forge) = forge(repo.host) {
+        let new = NewPull {
+            from: &from,
+            head: pushed,
+            base: None,
+            title,
+            body,
+            draft,
+        };
+        return create_on(forge, &dir, repo, &new);
+    }
     let args = head_args(repo, &from, pushed);
     create_named(&dir, repo, &args, None, title, body, draft)
+}
+
+fn create_on(
+    forge: &dyn crate::forge::Forge,
+    dir: &Path,
+    repo: &RepoId,
+    new: &NewPull<'_>,
+) -> Result<String> {
+    if new.title.trim().is_empty() {
+        return Err(Error::InvalidInput("empty PR title".to_string()));
+    }
+    let url = forge.create(dir, repo, new)?;
+    of_repo(url, repo)
+}
+
+/// `url`, when it is the address of a pull request of `repo`.
+fn of_repo(url: String, repo: &RepoId) -> Result<String> {
+    if RepoId::from_pr_url(&url).is_none_or(|of| !of.same(repo)) {
+        return Err(Error::Unsure(format!(
+            "{url} is not a pull request of {}",
+            repo.path
+        )));
+    }
+    Ok(url)
 }
 
 /// What names the repository a pull request opens in and the branch of `from` it is made of.
@@ -855,13 +939,7 @@ fn create_named(
     let dir = absolute(dir)?;
     let target: Vec<&str> = target.iter().map(String::as_str).collect();
     let url = create_with(&dir, repo.host, base, title, body, draft, &target)?;
-    if RepoId::from_pr_url(&url).is_none_or(|of| !of.same(repo)) {
-        return Err(Error::Unsure(format!(
-            "{url} is not a pull request of {}",
-            repo.path
-        )));
-    }
-    Ok(url)
+    of_repo(url, repo)
 }
 
 fn create_with(
@@ -931,6 +1009,9 @@ fn create_with(
 /// [`Error::InvalidInput`] when the host is unsupported, the CLI is missing, or it fails
 /// (for example with a dirty working tree).
 pub fn checkout_pr(dir: &Path, repo: &RepoId, number: u64) -> Result<String> {
+    if let Some(forge) = forge(repo.host) {
+        return crate::pr_checkout::checkout_head(&absolute(dir)?, forge, repo, number);
+    }
     let n = number.to_string();
     let slug = repo.slug();
     run_pr_action(
@@ -950,7 +1031,13 @@ pub fn pr_comment(dir: &Path, number: u64, body: &str) -> Result<String> {
         return Err(Error::InvalidInput("empty comment body".to_string()));
     }
     let dir = absolute(dir)?;
-    let call = crate::pr_actions::comment_command(detect_pr_host(&dir), number, body)?;
+    let host = detect_pr_host(&dir);
+    if let (Some(forge), Some(repo)) = (forge(host), crate::origin_repo(&dir)) {
+        let comment = crate::PrAction::Comment(body.to_owned());
+        forge.change(&dir, &repo, number, &comment)?;
+        return Ok(String::new());
+    }
+    let call = crate::pr_actions::comment_command(host, number, body)?;
     let out = crate::pr_actions::run_call(&dir, &call)?;
     Ok([out.stdout, out.stderr].join("\n").trim().to_string())
 }
@@ -960,7 +1047,7 @@ pub fn pr_comment(dir: &Path, number: u64, body: &str) -> Result<String> {
 pub fn pr_number_from_url(url: &str) -> Option<u64> {
     let path = url.trim().split(['?', '#']).next()?.trim_end_matches('/');
     let (rest, last) = path.rsplit_once('/')?;
-    (rest.ends_with("/pull") || rest.ends_with("/merge_requests"))
+    (rest.ends_with("/pull") || rest.ends_with("/pulls") || rest.ends_with("/merge_requests"))
         .then(|| last.parse().ok())
         .flatten()
 }
