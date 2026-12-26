@@ -55,6 +55,7 @@ pub(crate) struct Inner {
     /// Where sensitive environment values are kept.
     pub(crate) onepassword: Mutex<crate::secret_provider::OnePassword>,
     pub(crate) secrets: crate::secrets::Secrets,
+    pub(crate) file_icons: crate::project_meta::FileIcons,
     /// Whether `/clear` armed a fresh session, by chat, as the store has it: asked in every frame.
     pub(crate) fresh_armed: Mutex<HashMap<perihelion_core::ThreadId, bool>>,
     /// Stand-ins for the CLIs that write text, in tests.
@@ -398,6 +399,7 @@ impl Engine {
                     Secrets::Memory(_) => Default::default(),
                 }),
                 secrets,
+                file_icons: Default::default(),
                 policy: OnceLock::new(),
                 fresh_armed: Mutex::default(),
                 writer_clis: Mutex::default(),

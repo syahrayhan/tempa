@@ -10,6 +10,7 @@ use serde_json::Value;
 
 use crate::engine::Engine;
 use crate::error::Result;
+use crate::settings::RuntimeMode;
 use crate::worktree_setup::ProjectConfig;
 
 /// The most actions one list holds, as in T3 Code.
@@ -21,10 +22,10 @@ const TAKEN_IDS: [&str; 3] = ["check", "run", "setup"];
 /// The chats already known as settled, so each settling is acted on once.
 const SETTLED_KEY: &str = "settled_handled";
 
-/// Whether a chat's new worktree still has its action to run ("due"), or gets
-/// none of those that run by themselves ("held").
-pub(crate) fn worktree_key(thread: &ThreadId) -> String {
-    format!("worktree_actions:{thread}")
+/// Whether a new worktree still has its action to run ("due"), or gets none of
+/// those that run by themselves ("held"). By folder: every chat there is bound.
+fn worktree_key(path: &str) -> String {
+    format!("worktree_actions:{path}")
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -233,11 +234,26 @@ impl Engine {
         Ok(all.into_iter().map(|action| action.id).collect())
     }
 
-    /// Notes a worktree made for `thread`. `held` when an agent asked for it
-    /// below Full access: no action runs there by itself.
-    pub(crate) fn note_new_worktree(&self, thread: &ThreadId, held: bool) -> Result<()> {
+    /// Notes a worktree made at `path`. `held` when an agent asked for it below
+    /// Full access: no action runs there by itself.
+    pub(crate) fn note_new_worktree(&self, path: &str, held: bool) -> Result<()> {
         let mark = if held { "held" } else { "due" };
-        Ok(self.store().set_setting(&worktree_key(thread), mark)?)
+        Ok(self.store().set_setting(&worktree_key(path), mark)?)
+    }
+
+    /// Holds the actions of the worktree of `thread`, asked for by an agent,
+    /// unless the chat `asker` is in Full access.
+    pub(crate) fn hold_agent_worktree(
+        &self,
+        thread: &Thread,
+        asker: Option<&ThreadId>,
+    ) -> Result<()> {
+        match &thread.worktree_path {
+            Some(path) if self.caller_runtime_mode(asker) != RuntimeMode::FullAccess => {
+                self.note_new_worktree(path, true)
+            }
+            _ => Ok(()),
+        }
     }
 
     /// The action to run on the chat's new worktree, told once.
@@ -245,13 +261,15 @@ impl Engine {
     /// # Errors
     /// When the chat or the settings cannot be read.
     pub fn take_worktree_action(&self, thread: &ThreadId) -> Result<Option<ProjectAction>> {
-        let key = worktree_key(thread);
+        let thread = self.thread_of(thread)?;
+        let Some(key) = thread.worktree_path.as_deref().map(worktree_key) else {
+            return Ok(None);
+        };
         if self.store().get_setting(&key)?.as_deref() != Some("due") {
             return Ok(None);
         }
         self.store().delete_setting(&key)?;
-        let project = self.thread_of(thread)?.project_id;
-        let mut actions = self.project_actions(&project)?.into_iter();
+        let mut actions = self.project_actions(&thread.project_id)?.into_iter();
         Ok(actions.find(|action| action.run_on_worktree_create))
     }
 
@@ -261,8 +279,11 @@ impl Engine {
     /// # Errors
     /// When the settings cannot be read.
     pub fn settle_action(&self, thread: &Thread) -> Result<Option<ProjectAction>> {
-        let held = self.store().get_setting(&worktree_key(&thread.id))?;
-        if thread.worktree_path.is_none() || held.as_deref() == Some("held") {
+        let Some(path) = &thread.worktree_path else {
+            return Ok(None);
+        };
+        let held = self.store().get_setting(&worktree_key(path))?;
+        if held.as_deref() == Some("held") {
             return Ok(None);
         }
         let mut actions = self.project_actions(&thread.project_id)?.into_iter();
@@ -511,12 +532,59 @@ mod tests {
             .unwrap();
         assert_eq!(engine.take_worktree_action(&theirs.id).unwrap(), None);
         assert_eq!(engine.settle_action(&theirs).unwrap(), None);
+        // Nor for another chat beside it, nor for the parts of a chat below
+        // Full access.
+        let mut beside = mine.clone();
+        beside.id = ThreadId::from("beside");
+        beside.worktree_path = theirs.worktree_path.clone();
+        assert_eq!(engine.settle_action(&beside).unwrap(), None);
+        engine
+            .set_chat_runtime_mode(&mine.id, RuntimeMode::ApprovalRequired)
+            .unwrap();
+        let part = engine
+            .create_child_thread(&mine, "part", Isolation::Worktree)
+            .unwrap();
+        assert_eq!(engine.take_worktree_action(&part.id).unwrap(), None);
+        assert_eq!(engine.settle_action(&part).unwrap(), None);
         // One in the project's own checkout never settles with a script.
         let here = engine
             .create_thread(&id, "c", Isolation::ProjectRoot)
             .unwrap();
         assert_eq!(engine.settle_action(&here).unwrap(), None);
         assert_eq!(engine.take_worktree_action(&here.id).unwrap(), None);
+    }
+
+    #[test]
+    fn one_damaged_action_costs_that_action_alone() {
+        let saved = r#"{"project_actions":[{"id":"a","name":"A","command":"true","icon":"rocket"},
+            {"id":"b","name":"B","command":"true"}],"auto_pull":true}"#;
+        let settings: crate::AppSettings = serde_json::from_str(saved).unwrap();
+        assert!(settings.auto_pull);
+        assert_eq!(settings.project_actions.len(), 1);
+        assert_eq!(settings.project_actions[0].id, "b");
+
+        let dir = tempfile::tempdir().unwrap();
+        let engine = Engine::in_memory(&dir.path().join("data")).unwrap();
+        let id = engine.add_project(dir.path()).unwrap().id;
+        engine
+            .update_settings(|s| s.project_actions = settings.project_actions.clone())
+            .unwrap();
+        let key = format!("project_defaults:{id}");
+        for (own, left) in [
+            (
+                r#"[{"id":"c","name":"C","command":"true"},{"icon":"rocket"}]"#,
+                1,
+            ),
+            (r#"[{"icon":"rocket"}]"#, 0),
+            (r#""damaged""#, 0),
+        ] {
+            let text = format!(r#"{{"actions":{own}}}"#);
+            engine.store().set_setting(&key, &text).unwrap();
+            // Never those of all projects.
+            let actions = engine.project_actions(&id).unwrap();
+            assert_eq!(actions.len(), left, "{own}");
+            assert!(actions.iter().all(|action| action.id == "c"), "{own}");
+        }
     }
 
     #[test]

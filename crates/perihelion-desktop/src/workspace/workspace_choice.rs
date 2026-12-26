@@ -13,13 +13,20 @@ const PREPARING: &str = "Preparing worktree…";
 impl Workspace {
     /// Whether the worktree of the open chat is being made.
     pub(super) fn making_open(&self) -> bool {
-        self.open
-            .as_ref()
-            .is_some_and(|open| self.strip.making.contains_key(&open.thread.id))
+        self.open.as_ref().is_some_and(|open| {
+            let id = &open.thread.id;
+            self.strip.making.contains_key(id) || self.actions.waiting.contains_key(id)
+        })
     }
 
     /// Stop, while the open chat's worktree is being made. `false` when none is.
     pub(super) fn stop_making(&mut self) -> bool {
+        if let Some(open) = &self.open
+            && let Some(wait) = self.actions.waiting.get(&open.thread.id)
+        {
+            wait.stop.store(true, Ordering::Relaxed);
+            return true;
+        }
         let Some((stop, _)) = self
             .open
             .as_ref()
@@ -95,6 +102,17 @@ impl Workspace {
             if matches!(made, Ok(Some(_))) && !stop.load(Ordering::Relaxed) {
                 let action = this.update_in(cx, |this, window, cx| {
                     let action = this.engine.take_worktree_action(&thread_id).ok().flatten();
+                    if let Some(action) = &action
+                        && !action.run_async
+                    {
+                        this.hold_for_action(&thread_id, action, stop.clone());
+                        // The project's folder is free while the action runs.
+                        if this.strip.making.remove(&thread_id).is_some()
+                            && !this.strip.making.values().any(|(_, held)| *held == root)
+                        {
+                            release_git(&this.git_busy.clone(), &root, cx);
+                        }
+                    }
                     let shown = (this.open.as_ref()).is_some_and(|o| o.thread.id == thread_id);
                     // The open chat moves to the worktree, where the action shows.
                     if action.is_some() && shown {
@@ -105,13 +123,14 @@ impl Workspace {
                 });
                 if let Ok(Some(action)) = action {
                     let id = thread_id.clone();
-                    Self::run_worktree_action(&this, id, action, Some(&*stop), cx).await;
+                    Self::run_worktree_action(&this, id, action, &stop, cx).await;
                 }
             }
             let _ = this.update_in(cx, |this, window, cx| {
                 this.preparing.remove(&thread_id);
-                this.strip.making.remove(&thread_id);
-                if !this.strip.making.values().any(|(_, held)| *held == root) {
+                if this.strip.making.remove(&thread_id).is_some()
+                    && !this.strip.making.values().any(|(_, held)| *held == root)
+                {
                     release_git(&this.git_busy.clone(), &root, cx);
                 }
                 // Only this one's progress goes: what another action said stays.
@@ -209,6 +228,7 @@ impl Workspace {
                         this.not_sent(&thread_id, draft_of(&message), task, window, cx);
                     }
                 }
+                this.end_wait(&thread_id, cx);
                 this.notice = this.notice.take().or(other);
                 cx.notify();
             });
@@ -240,7 +260,7 @@ impl Workspace {
     }
 
     /// Ends the hold on a chat's saved draft and saves what the chat has now.
-    fn release_sending_draft(&mut self, thread_id: &ThreadId, cx: &mut Context<Self>) {
+    pub(super) fn release_sending_draft(&mut self, thread_id: &ThreadId, cx: &mut Context<Self>) {
         self.sending_draft.remove(thread_id);
         if self
             .open

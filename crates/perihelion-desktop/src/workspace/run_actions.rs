@@ -2,6 +2,7 @@
 //! worktree, and when a chat settles.
 
 use std::collections::VecDeque;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
@@ -30,6 +31,16 @@ pub(super) struct Actions {
     queue: VecDeque<ThreadId>,
     /// The settle action that runs now, and since when.
     settling: Option<(EntityId, std::time::Instant)>,
+    /// The new worktrees whose first message waits for their action.
+    pub(super) waiting: HashMap<ThreadId, Wait>,
+}
+
+/// A message that has not left yet.
+pub(super) struct Wait {
+    /// Set by Stop: nothing is sent.
+    pub(super) stop: Arc<AtomicBool>,
+    /// The chat whose saved draft is that message, sent to several models.
+    source: Option<ThreadId>,
 }
 
 struct Run {
@@ -124,12 +135,14 @@ impl Workspace {
     }
 
     /// Puts `view`'s tab on screen with the terminal, and the action's preview
-    /// beside it.
+    /// beside it. An action that started by itself takes no keys (`focus`).
+    #[allow(clippy::too_many_arguments)]
     fn show_action(
         &mut self,
         dir: PathBuf,
         view: &Entity<TerminalView>,
         action: &ProjectAction,
+        focus: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -137,7 +150,12 @@ impl Workspace {
             (self.terminals.get(&dir)).and_then(|tabs| tabs.iter().position(|tab| tab == view));
         let Some(ix) = ix else { return };
         self.active_terminal.insert(dir, ix);
-        self.show_terminal(window, cx);
+        if focus {
+            self.show_terminal(window, cx);
+        } else {
+            self.reveal_terminal(window, cx);
+            cx.notify();
+        }
         // The preview is the app's own browser, which only macOS has.
         if cfg!(target_os = "macos")
             && action.auto_open_preview
@@ -164,7 +182,7 @@ impl Workspace {
         let env = self.shell_env_for(&dir);
         if let Some(view) = self.start_action(dir.clone(), &thread, &action, env, false, window, cx)
         {
-            self.show_action(dir, &view, &action, window, cx);
+            self.show_action(dir, &view, &action, true, window, cx);
         }
     }
 
@@ -183,7 +201,7 @@ impl Workspace {
         let view = self.start_action(dir.clone(), thread, action, env, false, window, cx)?;
         let shown = (self.open.as_ref()).is_some_and(|open| open.thread.id == *thread);
         if shown && self.terminal_dir() == dir {
-            self.show_action(dir, &view, action, window, cx);
+            self.show_action(dir, &view, action, false, window, cx);
         }
         if action.run_async || !view.read(cx).is_alive() {
             return None;
@@ -201,22 +219,60 @@ impl Workspace {
         Some(wait)
     }
 
+    /// Holds the message of `thread` until `action` ended, when it says so.
+    /// Returns the flag that Stop sets.
+    pub(super) fn hold_for_action(
+        &mut self,
+        thread: &ThreadId,
+        action: &ProjectAction,
+        stop: Arc<AtomicBool>,
+    ) {
+        if !action.run_async {
+            let wait = Wait { stop, source: None };
+            self.actions.waiting.insert(thread.clone(), wait);
+        }
+    }
+
+    /// Keeps the saved draft of `source`, a message to several models, while
+    /// one of its `chats` still waits to get it.
+    pub(super) fn hold_draft_for_waits(&mut self, source: &ThreadId, chats: &[ThreadId]) {
+        for chat in chats {
+            if let Some(wait) = self.actions.waiting.get_mut(chat) {
+                wait.source = Some(source.clone());
+            }
+        }
+        let mut waits = self.actions.waiting.values();
+        if waits.any(|wait| wait.source.as_ref() == Some(source)) {
+            self.sending_draft.insert(source.clone());
+        }
+    }
+
+    /// The turn of `thread` began, or will not.
+    pub(super) fn end_wait(&mut self, thread: &ThreadId, cx: &mut Context<Self>) {
+        let wait = self.actions.waiting.remove(thread);
+        let Some(source) = wait.and_then(|wait| wait.source) else {
+            return;
+        };
+        let mut waits = self.actions.waiting.values();
+        if !waits.any(|wait| wait.source.as_ref() == Some(&source)) {
+            self.release_sending_draft(&source, cx);
+        }
+    }
+
     /// [`Self::start_worktree_action`], then the wait it asks for, which Stop
     /// ends too.
     pub(super) async fn run_worktree_action(
         this: &WeakEntity<Self>,
         thread: ThreadId,
         action: ProjectAction,
-        stop: Option<&AtomicBool>,
+        stop: &AtomicBool,
         cx: &mut AsyncWindowContext,
     ) {
         let started = this.update_in(cx, |this, window, cx| {
             this.start_worktree_action(&thread, &action, window, cx)
         });
         let Ok(Some(wait)) = started else { return };
-        while matches!(wait.try_recv(), Err(TryRecvError::Empty))
-            && !stop.is_some_and(|stop| stop.load(Ordering::Relaxed))
-        {
+        while matches!(wait.try_recv(), Err(TryRecvError::Empty)) && !stop.load(Ordering::Relaxed) {
             cx.background_executor()
                 .timer(Duration::from_millis(100))
                 .await;
@@ -239,13 +295,21 @@ impl Workspace {
         let thread = target.thread_id.clone();
         // Nothing else is sent to the chat meanwhile.
         self.preparing.insert(thread.clone());
+        let stop = Arc::new(AtomicBool::new(false));
+        self.hold_for_action(&thread, &action, stop.clone());
         cx.notify();
         cx.spawn_in(window, async move |this, cx| {
-            Self::run_worktree_action(&this, thread.clone(), action, None, cx).await;
+            Self::run_worktree_action(&this, thread.clone(), action, &stop, cx).await;
             let _ = this.update_in(cx, |this, window, cx| {
                 this.preparing.remove(&thread);
                 let (unsent, task) = (draft_of(&message), task_of(&message));
-                if !this.launch_turn(target, choice, message, images, window, cx) {
+                let started = if stop.load(Ordering::Relaxed) {
+                    this.notice = Some("Stopped. Nothing was sent.".into());
+                    false
+                } else {
+                    this.launch_turn(target, choice, message, images, window, cx)
+                };
+                if !started {
                     if let Some(dispatch) = &task {
                         let why = this.notice.clone();
                         let why = why.as_deref().unwrap_or("Couldn't start the turn.");
@@ -253,16 +317,30 @@ impl Workspace {
                     }
                     this.not_sent(&thread, unsent, task, window, cx);
                 }
+                this.end_wait(&thread, cx);
                 cx.notify();
             });
         })
         .detach();
     }
 
-    /// Looks for chats that settled, for as long as the window is open.
+    /// Looks for chats that settled and for changed project icons, for as long
+    /// as the window is open.
     pub(super) fn start_settle_watch(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         cx.spawn_in(window, async move |this, cx| {
             loop {
+                let Ok(engine) = this.update(cx, |this, _| this.engine.clone()) else {
+                    break;
+                };
+                if cx
+                    .background_spawn(async move { engine.refresh_file_icons() })
+                    .await
+                {
+                    let _ = this.update(cx, |this, cx| {
+                        this.reload_projects();
+                        cx.notify();
+                    });
+                }
                 cx.background_executor().timer(TICK).await;
                 let open = this.update_in(cx, |this, window, cx| this.settle_tick(window, cx));
                 if open.is_err() {
@@ -370,14 +448,25 @@ impl Workspace {
     }
 
     /// Closes the terminal tab `tab`, in whatever folder it is.
-    fn close_action_tab(&mut self, tab: EntityId, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn close_action_tab(
+        &mut self,
+        tab: EntityId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let found = self.terminals.iter().find_map(|(dir, tabs)| {
             let ix = tabs.iter().position(|view| view.entity_id() == tab)?;
             Some((dir.clone(), ix))
         });
         if let Some((dir, ix)) = found {
             self.actions.runs.remove(&tab);
+            // Closed by itself: the keys stay where they are.
+            let closing = self.terminals[&dir][ix].read(cx).focus_handle();
+            let focused = window.focused(cx).filter(|focus| *focus != closing);
             self.close_terminal_in(dir, ix, window, cx);
+            if let Some(focused) = focused {
+                window.focus(&focused, cx);
+            }
         }
     }
 }

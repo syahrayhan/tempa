@@ -557,6 +557,24 @@ where
         .collect())
 }
 
+/// [`good_items`] for a list that may not be there at all: one that is, damaged
+/// or not, stays a list of its own and gives way to no other.
+pub(crate) fn own_items<'de, D, T>(deserializer: D) -> Result<Option<Vec<T>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: serde::de::DeserializeOwned,
+{
+    Ok(match serde_json::Value::deserialize(deserializer)? {
+        serde_json::Value::Null => None,
+        serde_json::Value::Array(items) => Some(
+            (items.into_iter())
+                .filter_map(|item| serde_json::from_value(item).ok())
+                .collect(),
+        ),
+        _ => Some(Vec::new()),
+    })
+}
+
 /// An entry that is no text is dropped alone, and the rest of the map stays.
 fn text_entries<'de, D>(deserializer: D) -> Result<BTreeMap<String, String>, D::Error>
 where
@@ -1043,6 +1061,7 @@ pub struct AppSettings {
     /// Skills switched off for Claude, Codex and OpenCode, by their exact name.
     pub disabled_skills: Vec<String>,
     /// The actions of every project that has no list of its own.
+    #[serde(deserialize_with = "good_items")]
     pub project_actions: Vec<crate::ProjectAction>,
     pub mcp_servers: Vec<McpServerConfig>,
     /// MCP servers whose sign-in notice the user closed.

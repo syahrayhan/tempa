@@ -10,7 +10,6 @@ use perihelion_core::{
 
 use crate::engine::{Engine, is_git_repo};
 use crate::error::{Error, Result};
-use crate::settings::RuntimeMode;
 
 /// How a new thread gets its working directory.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -101,11 +100,7 @@ impl Engine {
         }
         let (thread, _) =
             self.create_thread_inner(project_id, title, isolation, false, None, from)?;
-        if thread.worktree_path.is_some()
-            && self.caller_runtime_mode(from) != RuntimeMode::FullAccess
-        {
-            self.note_new_worktree(&thread.id, true)?;
-        }
+        self.hold_agent_worktree(&thread, from)?;
         Ok(thread)
     }
 
@@ -120,15 +115,16 @@ impl Engine {
         if isolation == Isolation::Worktree {
             self.refuse_agent_layout(&parent.project_id, Some(&parent.id))?;
         }
-        self.create_thread_inner(
+        let (thread, _) = self.create_thread_inner(
             &parent.project_id,
             title,
             isolation,
             false,
             Some(parent.id.clone()),
             Some(&parent.id),
-        )
-        .map(|(thread, _)| thread)
+        )?;
+        self.hold_agent_worktree(&thread, Some(&parent.id))?;
+        Ok(thread)
     }
 
     pub(crate) fn create_thread_inner(
@@ -176,8 +172,8 @@ impl Engine {
             }
             None => None,
         };
-        if worktree_path.is_some() {
-            self.note_new_worktree(&thread.id, false)?;
+        if let Some(path) = &thread.worktree_path {
+            self.note_new_worktree(path, false)?;
         }
         if let Err(error) = self.inner.store.insert_thread(&thread) {
             if let Some(path) = &worktree_path {
@@ -445,9 +441,6 @@ impl Engine {
         self.inner
             .store
             .delete_setting(&crate::linked::link_key(thread_id))?;
-        self.inner
-            .store
-            .delete_setting(&crate::project_actions::worktree_key(thread_id))?;
         self.forget_tool_repo(thread_id)?;
         let half_made = self.forget_workspace_choice(&thread)?;
         // The chat's run checkpoints can't be rewound to any more.
