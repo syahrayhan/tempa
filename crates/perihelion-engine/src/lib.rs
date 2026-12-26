@@ -148,7 +148,7 @@ pub use agent_browser::{
 pub use bridge::{Bridge, BridgeCall, BridgeCalls, BridgeReply, BridgeSession};
 pub use mcp_config::{McpLaunch, replaced_by};
 pub use mcp_import::FoundMcpServer;
-pub use pages::{PageSource, PrEntry, PrGroup, Viewers, group_prs};
+pub use pages::{PageSource, PrEntry, PrGroup, Viewers, group_prs, partial_matches};
 pub use pr_drafts::PrDrafts;
 pub use pr_prefs::choose_merge_method;
 pub use pr_prompts::{

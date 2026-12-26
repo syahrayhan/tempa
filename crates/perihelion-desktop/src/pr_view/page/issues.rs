@@ -1,7 +1,7 @@
 //! The "Issues" page's rows and filters, over the repositories and connected trackers of
 //! every project.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
@@ -14,16 +14,15 @@ use gpui_kit::component::{
     v_flex,
 };
 use gpui_kit::{
-    Anchor, AnyElement, AppContext as _, Context, InteractiveElement as _, IntoElement,
-    ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _, WeakEntity,
-    Window, div, prelude::FluentBuilder as _, px,
+    Anchor, AnyElement, Context, InteractiveElement as _, IntoElement, ParentElement as _,
+    SharedString, Styled as _, WeakEntity, Window, div, prelude::FluentBuilder as _, px,
 };
 use perihelion_core::ProjectId;
 use perihelion_engine::{IssueListFilter, IssueWho, PageSource, PrListState, TrackerIssue};
 use perihelion_git::{Assignee, IssueInfo, IssueState, ItemRef, Mine, PrHost, RepoId};
 
 use super::filters::{choose, named, options, toggle};
-use super::{ListPage, PageEvent, key, open_in_browser};
+use super::{Lane, Line, ListPage, PageEvent, Placed, key, open_in_browser};
 use crate::motion::Button;
 use crate::pr_view::error_text;
 
@@ -95,6 +94,14 @@ impl IssueEntry {
         }
     }
 
+    /// Names its row in the list.
+    fn row_name(&self) -> String {
+        match &self.of {
+            IssueSource::Repository(repo, issue) => format!("{}#{}", repo.slug(), issue.number),
+            IssueSource::Tracker(issue) => format!("{}:{}", self.group(), issue.key),
+        }
+    }
+
     /// The heading it goes under.
     fn group(&self) -> String {
         match &self.of {
@@ -138,7 +145,7 @@ fn github_only(filter: &IssueListFilter) -> bool {
 impl ListPage {
     /// Reads one repository's issues, and once its labels and people.
     pub(super) async fn read_issues(
-        this: &WeakEntity<Self>,
+        lane: &Lane,
         cx: &mut gpui_kit::AsyncApp,
         source: PageSource,
         repo: RepoId,
@@ -146,14 +153,15 @@ impl ListPage {
         choices: bool,
         limit: usize,
     ) -> Option<()> {
+        let this = &lane.page;
         if github_only(&filter) && repo.host != PrHost::GitHub {
             return this
                 .update(cx, |this, cx| this.took_issues(&key(&repo), Vec::new(), cx))
                 .ok();
         }
         let (folder, of) = (source.folder.clone(), repo.clone());
-        let found = cx
-            .background_spawn(async move {
+        let found = lane
+            .run(cx, move || {
                 let (state, query, filter) = asked(&filter);
                 perihelion_git::list_issues_in(&folder, &of, state, &query, &filter, limit)
                     .map_err(error_text)
@@ -163,6 +171,7 @@ impl ListPage {
         this.update(cx, |this, cx| match found {
             Ok(found) => {
                 this.problems.remove(&repo.path);
+                this.read_any = true;
                 this.more |= found.len() >= limit;
                 let entries = found
                     .into_iter()
@@ -178,8 +187,8 @@ impl ListPage {
         .ok()?;
         if choices {
             let of = repo.clone();
-            let found = cx
-                .background_spawn(async move { perihelion_git::issue_choices(&folder, &of) })
+            let found = lane
+                .run(cx, move || perihelion_git::issue_choices(&folder, &of))
                 .await;
             match found {
                 Ok(found) => this
@@ -195,11 +204,12 @@ impl ListPage {
 
     /// Reads the issues of the teams or projects `source`'s project reads.
     pub(super) async fn read_tracker(
-        this: &WeakEntity<Self>,
+        lane: &Lane,
         cx: &mut gpui_kit::AsyncApp,
         source: PageSource,
         account: String,
     ) -> Option<()> {
+        let this = &lane.page;
         #[cfg(test)]
         if this.read_with(cx, |this, _| this.hold_trackers).ok()? {
             std::future::pending::<()>().await;
@@ -216,8 +226,8 @@ impl ListPage {
                 .update(cx, |this, cx| this.took_issues(&of, Vec::new(), cx))
                 .ok();
         }
-        let found = cx
-            .background_spawn(async move {
+        let found = lane
+            .run(cx, move || {
                 let (state, query, filter) = asked(&filter);
                 engine
                     .tracker_issues(&project, state, &query, &filter, limit)
@@ -229,6 +239,7 @@ impl ListPage {
             match found {
                 Ok(found) => {
                     this.problems.remove(&name);
+                    this.read_any = true;
                     this.more |= found.len() >= limit;
                     let entries = found
                         .into_iter()
@@ -245,8 +256,8 @@ impl ListPage {
         .ok()
     }
 
-    /// Puts `entries` in place of what `of` gave before. An issue two projects read is
-    /// listed once.
+    /// Puts `entries` in place of what `of` gave before. A tracker issue two projects read is
+    /// held for each, and listed once.
     pub(super) fn took_issues(
         &mut self,
         of: &str,
@@ -262,12 +273,8 @@ impl ListPage {
             ),
         };
         self.issues.retain(|entry| from(entry) != of);
-        let held: Vec<IssueKey> = self.issues.iter().map(IssueEntry::key).collect();
-        self.issues.extend(
-            entries
-                .into_iter()
-                .filter(|entry| !held.contains(&entry.key())),
-        );
+        self.issues.extend(entries);
+        self.act();
         cx.notify();
     }
 
@@ -285,6 +292,7 @@ impl ListPage {
         if let Err(error) = saved {
             log::warn!("couldn't keep the filter: {error}");
         }
+        self.act();
         let (old, new) = (asked(&before), asked(&self.issue_filter));
         if old != new {
             // Rows of the old choice would stay under a failed read.
@@ -298,8 +306,7 @@ impl ListPage {
     /// gave them.
     pub(super) fn issue_groups(&self) -> BTreeMap<String, Vec<usize>> {
         let filter = &self.issue_filter;
-        let mut groups: BTreeMap<String, Vec<usize>> = BTreeMap::new();
-        for (at, entry) in self.issues.iter().enumerate() {
+        let shown = |entry: &IssueEntry| {
             let hidden = filter
                 .hidden_projects
                 .iter()
@@ -308,7 +315,28 @@ impl ListPage {
                 .host
                 .as_ref()
                 .is_some_and(|host| !entry.host().eq_ignore_ascii_case(host));
-            if !hidden && !elsewhere {
+            !hidden && !elsewhere
+        };
+        // Of a tracker issue two projects read, the first shown project's in the sidebar.
+        let place = |entry: &IssueEntry| self.sources.iter().position(|each| *each == entry.source);
+        let mut first: HashMap<(&str, &str), &IssueEntry> = HashMap::new();
+        for entry in self.issues.iter().filter(|entry| shown(entry)) {
+            if let IssueSource::Tracker(issue) = &entry.of {
+                let held = first.entry((&issue.account, &issue.key)).or_insert(entry);
+                if place(entry) < place(held) {
+                    *held = entry;
+                }
+            }
+        }
+        let mut groups: BTreeMap<String, Vec<usize>> = BTreeMap::new();
+        for (at, entry) in self.issues.iter().enumerate() {
+            let listed = match &entry.of {
+                IssueSource::Tracker(issue) => first
+                    .get(&(issue.account.as_str(), issue.key.as_str()))
+                    .is_some_and(|held| std::ptr::eq(*held, entry)),
+                IssueSource::Repository(..) => shown(entry),
+            };
+            if listed {
                 groups.entry(entry.group()).or_default().push(at);
             }
         }
@@ -325,28 +353,30 @@ impl ListPage {
                 };
             return self.render_empty(narrowed, cx);
         }
-        let mut rows = Vec::new();
-        let mut line = 0;
+        let mut lines = Vec::new();
+        let mut row = 0;
         for (label, entries) in groups {
-            rows.push(self.group_header(label.clone(), entries.len(), cx));
+            lines.push(Placed::other(Line::Group(label.clone(), entries.len())));
             if self.folded.contains(&label) {
                 continue;
             }
             for at in entries {
-                rows.push(self.issue_row(at, line, cx));
-                line += 1;
+                let line = Line::Issue {
+                    name: self.issues[at].row_name(),
+                };
+                lines.push(Placed { line, at, row });
+                row += 1;
             }
         }
-        rows.extend(self.more_button(cx));
-        v_flex()
+        let list = self.list_of(lines, cx);
+        div()
             .id("issue-list")
             .size_full()
-            .overflow_y_scroll()
-            .children(rows)
+            .child(list)
             .into_any_element()
     }
 
-    fn issue_row(&self, at: usize, line: usize, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn issue_row(&self, at: usize, line: usize, cx: &mut Context<Self>) -> AnyElement {
         let entry = &self.issues[at];
         let muted = cx.theme().muted_foreground;
         let mono = cx.theme().mono_font_family.clone();
@@ -372,7 +402,7 @@ impl ListPage {
         let selected = self.selected_issue.as_ref() == Some(&entry.key());
         let item = ListItem::new(SharedString::from(format!(
             "issue-row:{}",
-            entry.group() + &name
+            entry.row_name()
         )))
         .selected(selected)
         .px_3p5()

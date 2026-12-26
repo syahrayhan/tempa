@@ -84,8 +84,8 @@ pub use issues::{
     parse_gitlab_issue_list,
 };
 pub use items::{
-    ItemRef, alias_refusal, origin_alias_refusal, origin_repo, page_repo, parse_commit_url,
-    repo_of_remote,
+    ItemRef, alias_refusal, origin_alias_refusal, origin_repo, origin_unsupported, page_repo,
+    parse_commit_url, repo_of_remote,
 };
 pub use log::{COMMIT_LIMIT, CommitInfo, branch_commits, commit_diff, find_commit};
 pub use patch::{

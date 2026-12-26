@@ -7,10 +7,38 @@ use gpui_kit::{
     AnyElement, AppContext as _, Context, Entity, IntoElement as _, Subscription, Window,
 };
 use perihelion_core::ProjectId;
-use perihelion_engine::PageSource;
+use perihelion_engine::{Engine, PageSource};
 
-use super::{Panel, UNTITLED, Workspace};
+use super::util::project_order;
+use super::{Panel, ProjectKey, UNTITLED, Workspace};
 use crate::pr_view::{ListPage, PageEvent, PageKind};
+
+/// Puts `sources` in the sidebar's order of their projects, each project's folders as they
+/// were. Blocking.
+pub(crate) fn sidebar_order(engine: &Engine, sources: &mut [PageSource]) {
+    let projects = engine.projects().unwrap_or_default();
+    let keys: Vec<ProjectKey> = projects
+        .iter()
+        .map(|project| ProjectKey {
+            name: project.name.to_lowercase(),
+            created_at: project.created_at,
+            last_used: engine
+                .threads(&project.id)
+                .unwrap_or_default()
+                .iter()
+                .map(|thread| thread.updated_at)
+                .max()
+                .unwrap_or(project.created_at),
+            meta: engine.project_meta(&project.id).unwrap_or_default(),
+        })
+        .collect();
+    let chosen = engine.settings().unwrap_or_default().project_order;
+    let order: Vec<&ProjectId> = project_order(&keys, chosen)
+        .into_iter()
+        .map(|ix| &projects[ix].id)
+        .collect();
+    sources.sort_by_key(|source| order.iter().position(|id| **id == source.project));
+}
 
 type Page = Option<(Entity<ListPage>, Subscription)>;
 

@@ -1,5 +1,8 @@
 //! The bar above a list: its search, T3 Code's filters and sorts, and the saved views of them.
 
+use std::cmp::Reverse;
+use std::collections::BTreeMap;
+
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::{
     Selectable as _, Sizable as _,
@@ -90,6 +93,14 @@ pub(super) fn named(
         .collect()
 }
 
+/// A choice and how many rows have it.
+fn counted(name: &str, count: usize) -> SharedString {
+    match count {
+        0 => name.to_string().into(),
+        count => format!("{name} ({count})").into(),
+    }
+}
+
 /// Ticks `name` on or off.
 pub(super) fn toggle(list: &mut Vec<String>, name: String) {
     match list.iter().position(|each| *each == name) {
@@ -100,24 +111,46 @@ pub(super) fn toggle(list: &mut Vec<String>, name: String) {
     }
 }
 
-/// What the filters offer: what the rows read so far hold.
-struct Facets {
-    authors: Vec<String>,
-    labels: Vec<String>,
+/// What the filters offer: what the rows read so far hold. Authors and labels come with how
+/// many rows have them.
+pub(super) struct Facets {
+    pub(super) authors: Vec<(String, usize)>,
+    pub(super) labels: Vec<(String, usize)>,
     hosts: Vec<String>,
     projects: Vec<(String, String)>,
 }
 
 impl ListPage {
-    fn facets(&self) -> Facets {
-        let mut labels: Vec<String> = self
-            .prs
-            .iter()
-            .flat_map(|entry| entry.row.labels.iter().map(|(name, _)| name.clone()))
-            .chain(self.pr_filter.labels.iter().cloned())
-            .collect();
-        labels.sort_by_key(|name| name.to_lowercase());
-        labels.dedup();
+    pub(super) fn facets(&self) -> Facets {
+        // By name in lower case: the name as first seen, how many are merged, and how many.
+        let mut authors: BTreeMap<String, (String, usize, usize)> = BTreeMap::new();
+        let mut labels: BTreeMap<String, (String, usize)> = BTreeMap::new();
+        for entry in &self.prs {
+            if !entry.row.author.is_empty() {
+                let held = authors
+                    .entry(entry.row.author.to_lowercase())
+                    .or_insert_with(|| (entry.row.author.clone(), 0, 0));
+                held.1 += usize::from(entry.row.info.state == "MERGED");
+                held.2 += 1;
+            }
+            for (name, _) in &entry.row.labels {
+                labels
+                    .entry(name.to_lowercase())
+                    .or_insert_with(|| (name.clone(), 0))
+                    .1 += 1;
+            }
+        }
+        // What is picked stays offered when no row has it any more.
+        for name in &self.pr_filter.labels {
+            labels
+                .entry(name.to_lowercase())
+                .or_insert_with(|| (name.clone(), 0));
+        }
+        // T3 Code's order: who merged most first, then by how many, then by name.
+        let mut authors: Vec<_> = authors.into_values().collect();
+        authors.sort_by_key(|(_, merged, count)| (Reverse(*merged), Reverse(*count)));
+        let mut labels: Vec<_> = labels.into_values().collect();
+        labels.sort_by_key(|(_, count)| Reverse(*count));
         let mut hosts: Vec<String> = self.prs.iter().map(|e| e.repo.domain.clone()).collect();
         hosts.extend(self.pr_filter.host.clone());
         hosts.sort();
@@ -134,7 +167,10 @@ impl ListPage {
             .collect();
         projects.dedup();
         Facets {
-            authors: self.prs.iter().map(|e| e.row.author.clone()).collect(),
+            authors: authors
+                .into_iter()
+                .map(|(name, _, count)| (name, count))
+                .collect(),
             labels,
             hosts,
             projects,
@@ -553,7 +589,19 @@ fn pr_filter_menu(
     });
     let (o, now, f) = (owner.clone(), current.author.clone(), facets.clone());
     let menu = menu.submenu("Author", window, cx, move |menu, _, _| {
-        let list = named("Anyone", f.authors.iter().cloned(), now.as_ref());
+        let mut list: Vec<(SharedString, Option<String>)> =
+            std::iter::once((SharedString::from("Anyone"), None))
+                .chain(
+                    f.authors
+                        .iter()
+                        .map(|(name, count)| (counted(name, *count), Some(name.clone()))),
+                )
+                .collect();
+        if let Some(chosen) = &now
+            && !f.authors.iter().any(|(name, _)| name == chosen)
+        {
+            list.push((chosen.clone().into(), now.clone()));
+        }
         let menu = menu.scrollable(true).max_h(px(320.));
         choose(menu, &o, &list, &now, set(|f, v| f.author = v))
     });
@@ -563,10 +611,10 @@ fn pr_filter_menu(
         if f.labels.is_empty() {
             return menu.item(PopupMenuItem::new("No labels found").disabled(true));
         }
-        f.labels.iter().fold(menu, |menu, name| {
+        f.labels.iter().fold(menu, |menu, (name, count)| {
             let (owner, label) = (o.clone(), name.clone());
             menu.item(
-                PopupMenuItem::new(name.clone())
+                PopupMenuItem::new(counted(name, *count))
                     .checked(now.contains(name))
                     .on_click(move |_, _, cx| {
                         let label = label.clone();

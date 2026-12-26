@@ -190,6 +190,15 @@ impl PrView {
         self.change_tracker_issue(None, cx);
     }
 
+    /// Reads the issue on screen again.
+    pub(super) fn refresh_issue(&mut self, cx: &mut Context<Self>) {
+        if self.tracked.shown.is_some() {
+            self.change_tracker_issue(None, cx);
+        } else {
+            self.change_issue(None, cx);
+        }
+    }
+
     fn shown_tracker_pane(&mut self) -> Option<&mut Pane> {
         let (account, key) = self.tracked.shown.as_ref()?;
         self.tracked

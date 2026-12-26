@@ -26,7 +26,7 @@ use crate::theme;
 pub(super) const UNSUPPORTED: &str =
     "Pull requests are only supported for GitHub and GitLab remotes.";
 /// The usual reason a supported host answers nothing.
-const CLI_HINT: &str = "Check that `gh` or `glab` is installed and signed in.";
+pub(super) const CLI_HINT: &str = "Check that `gh` or `glab` is installed and signed in.";
 
 impl PrView {
     pub(super) fn render_placeholder(&self, cx: &mut Context<Self>) -> AnyElement {

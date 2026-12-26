@@ -121,6 +121,8 @@ pub(super) fn targets(
 
 impl PrView {
     pub(super) fn open_new_issue(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // The page draws the form on this tab only.
+        self.tab = super::list::ListTab::Issues;
         if let Some(form) = &mut self.new_issue {
             form.shown = true;
             // Read again when the last read came up empty.
@@ -528,7 +530,6 @@ mod tests {
         cx.update_window(window.into(), |_, window, app| {
             view.update(app, |view, cx| {
                 view.set_layout(PrLayout::Page, cx);
-                view.tab = super::super::list::ListTab::Issues;
                 view.open_new_issue(window, cx);
             });
         })
@@ -562,7 +563,6 @@ mod tests {
         cx.update_window(window.into(), |_, window, app| {
             view.update(app, |view, cx| {
                 view.set_layout(PrLayout::Page, cx);
-                view.tab = super::super::list::ListTab::Issues;
                 view.open_new_issue(window, cx);
             });
         })

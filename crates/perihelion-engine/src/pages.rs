@@ -68,7 +68,7 @@ fn review_requested(entry: &PrEntry, viewers: &Viewers) -> bool {
     })
 }
 
-/// Whether the row holds every word typed, for the moment before its host has answered.
+/// Whether the row holds every word typed, each also as a part of a word.
 fn says(entry: &PrEntry, text: &str) -> bool {
     let all = format!(
         "#{} {} {} {} {}",
@@ -217,19 +217,35 @@ fn order(a: &PrRow, b: &PrRow, sort: PrListSort, role: PrInvolvement) -> Orderin
     .then_with(|| recency(a, b))
 }
 
-/// The rows of `entries` that pass `filter`, grouped and in its order. `searching` narrows
-/// them by the words typed, for rows their hosts have not searched yet.
+/// The rows loaded before a search that hold what is typed and are not among `found`: a
+/// host matches whole words, so it misses those a part of a word names. T3 Code adds them.
+#[must_use]
+pub fn partial_matches(found: &[PrEntry], loaded: &[PrEntry], query: &str) -> Vec<PrEntry> {
+    loaded
+        .iter()
+        .filter(|entry| {
+            says(entry, query)
+                && !found
+                    .iter()
+                    .any(|other| other.is(&entry.repo, entry.row.info.number))
+        })
+        .cloned()
+        .collect()
+}
+
+/// The rows of `entries` that pass `filter`, grouped and in its order. A row `searched`
+/// refuses was not searched by its host for the words typed, so they narrow it here.
 #[must_use]
 pub fn group_prs(
     entries: &[PrEntry],
     filter: &PrListFilter,
     viewers: &Viewers,
-    searching: bool,
+    searched: &dyn Fn(&PrEntry) -> bool,
 ) -> Vec<PrGroup> {
     let shown: Vec<usize> = (0..entries.len())
         .filter(|&at| {
             passes(&entries[at], filter, viewers)
-                && (!searching || says(&entries[at], &filter.query))
+                && (searched(&entries[at]) || says(&entries[at], &filter.query))
         })
         .collect();
     let mut groups = match filter.involvement {
@@ -278,7 +294,8 @@ pub fn group_prs(
 }
 
 impl Engine {
-    /// The folders the pages read: every project's own, then those linked to it, each once.
+    /// The folders the pages read: every project's own, then those linked to it, each once
+    /// for each project that has it.
     ///
     /// # Errors
     /// When the projects cannot be read.
@@ -294,7 +311,7 @@ impl Engine {
                 .chain(linked.into_iter().map(|repo| repo.root_path));
             for folder in folders {
                 let folder = PathBuf::from(folder);
-                if seen.insert(folder.clone()) {
+                if seen.insert((project.id.clone(), folder.clone())) {
                     sources.push(PageSource {
                         project: project.id.clone(),
                         project_name: project.name.clone(),
@@ -372,7 +389,7 @@ mod tests {
             entry(3, "you", &["ME"]),
         ];
         let mut filter = PrListFilter::default();
-        let groups = group_prs(&entries, &filter, &me(), false);
+        let groups = group_prs(&entries, &filter, &me(), &|_| true);
         assert_eq!(
             numbers(&entries, &groups),
             [
@@ -382,7 +399,7 @@ mod tests {
             ]
         );
         filter.involvement = PrInvolvement::Reviewing;
-        let groups = group_prs(&entries, &filter, &me(), false);
+        let groups = group_prs(&entries, &filter, &me(), &|_| true);
         assert_eq!(numbers(&entries, &groups), [("", vec![3, 2])]);
     }
 
@@ -394,10 +411,10 @@ mod tests {
         entries[2].row.review = Some(ReviewDecision::Approved);
         entries[1].row.conflicting = true;
         let mut filter = PrListFilter::default();
-        let groups = group_prs(&entries, &filter, &me(), false);
+        let groups = group_prs(&entries, &filter, &me(), &|_| true);
         assert_eq!(numbers(&entries, &groups), [("Others", vec![3, 1, 2])]);
         filter.sort = PrListSort::Oldest;
-        let groups = group_prs(&entries, &filter, &me(), false);
+        let groups = group_prs(&entries, &filter, &me(), &|_| true);
         assert_eq!(numbers(&entries, &groups), [("Others", vec![1, 2, 3])]);
     }
 
@@ -410,7 +427,46 @@ mod tests {
             review: Some(ReviewFilter::Approved),
             ..PrListFilter::default()
         };
-        let groups = group_prs(&entries, &filter, &me(), false);
+        let groups = group_prs(&entries, &filter, &me(), &|_| true);
         assert_eq!(numbers(&entries, &groups), [("Others", vec![2])]);
+    }
+
+    #[test]
+    fn a_part_of_a_word_adds_loaded_rows_the_host_did_not_find() {
+        let loaded = [
+            entry(1, "ana", &[]),
+            entry(2, "ana", &[]),
+            entry(30, "ana", &[]),
+        ];
+        let found = [loaded[0].clone()];
+        let added = partial_matches(&found, &loaded, "chang");
+        let numbers: Vec<u64> = added.iter().map(|entry| entry.row.info.number).collect();
+        assert_eq!(numbers, [2, 30]);
+        assert!(partial_matches(&found, &loaded, "other").is_empty());
+    }
+
+    #[test]
+    fn a_folder_two_projects_have_is_a_source_of_each() {
+        let tmp = tempfile::tempdir().unwrap();
+        for name in ["app", "api"] {
+            let dir = tmp.path().join(name);
+            std::fs::create_dir(&dir).unwrap();
+            let done = std::process::Command::new("git")
+                .args(["init", "-q"])
+                .current_dir(&dir)
+                .status()
+                .unwrap();
+            assert!(done.success());
+        }
+        let engine = Engine::in_memory(&tmp.path().join("data")).unwrap();
+        let app = engine.add_project(&tmp.path().join("app")).unwrap();
+        engine.add_project(&tmp.path().join("api")).unwrap();
+        engine.link_repo(&app.id, &tmp.path().join("api")).unwrap();
+        let sources = engine.page_sources().unwrap();
+        let api = sources
+            .iter()
+            .filter(|source| source.folder.ends_with("api"))
+            .count();
+        assert_eq!((sources.len(), api), (3, 2), "{sources:?}");
     }
 }

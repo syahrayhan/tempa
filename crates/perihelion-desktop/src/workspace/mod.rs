@@ -794,6 +794,7 @@ mod keep_awake;
 mod last_run;
 mod linked;
 mod list_pages;
+pub(crate) use list_pages::sidebar_order;
 mod markers;
 mod mentions;
 pub(crate) use mentions::rank_paths_by_words;

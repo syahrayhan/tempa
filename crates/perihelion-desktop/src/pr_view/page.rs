@@ -4,7 +4,7 @@
 //!
 //! Repositories are read a few at a time for each host, so a slow host holds back only itself.
 //! What was read is kept and shown at once on the next visit. Leaving the page drops the
-//! reads not yet started.
+//! reads not yet started. Only the lines of the list near the viewport are drawn.
 
 mod filters;
 mod issues;
@@ -15,6 +15,8 @@ use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::{LazyLock, Mutex, PoisonError};
+use std::time::Instant;
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
@@ -29,31 +31,33 @@ use gpui_kit::component::{
 };
 use gpui_kit::{
     AnyElement, App, AppContext as _, ClickEvent, Context, Entity, EventEmitter,
-    InteractiveElement as _, IntoElement, MouseButton, MouseMoveEvent, ParentElement as _, Render,
-    SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window, div,
-    prelude::FluentBuilder as _, px,
+    InteractiveElement as _, IntoElement, ListAlignment, ListState, MouseButton, MouseMoveEvent,
+    ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, Styled as _,
+    Subscription, Task, Window, div, prelude::FluentBuilder as _, px,
 };
 use perihelion_core::ProjectId;
 use perihelion_engine::{
     Engine, IssueListFilter, PageSource, PrEntry, PrGroup, PrListFilter, PrListSort,
-    SavedIssueView, SavedPrView, Viewers, group_prs,
+    SavedIssueView, SavedPrView, Viewers, choose_merge_method, group_prs, partial_matches,
 };
 use perihelion_git::{
     IssueChoices, IssueInfo, PrAction, PrHost, PullRequestInfo, RepoId, StackPlace,
 };
 
+use super::confirm::{ARMED_FOR, Confirm};
+use super::create::CLI_HINT;
 use super::{PrLayout, PrView, PrViewEvent, age, error_text, open_link};
 use crate::motion::Button;
 use crate::theme;
 
-use issues::IssueEntry;
 pub(crate) use issues::IssueKey;
+use issues::{IssueEntry, IssueSource};
 
 /// How many pull requests each repository is first asked for; "Load more" adds as many.
 const PR_PAGE: usize = 30;
 /// The same for issues.
 const ISSUE_PAGE: usize = 50;
-/// Reads running at once on one host.
+/// Programs running at once for one host.
 const LANES: usize = 3;
 
 /// Which of the two pages.
@@ -112,8 +116,134 @@ pub enum PageEvent {
 
 /// One thing to read.
 enum Job {
-    Repository(PageSource, RepoId),
+    Repository(PageSource),
     Tracker(PageSource, String),
+}
+
+/// Where a folder's `origin` points.
+enum Origin {
+    Repository(RepoId),
+    /// No `origin`.
+    Nothing,
+    /// A host that is not read here.
+    Unsupported,
+    /// Why it cannot be told.
+    Refused(String),
+}
+
+/// The running-program permits of one host. A permit is held by the call itself, so a reload
+/// that drops its tasks does not free it while the program still runs.
+#[derive(Clone)]
+struct Slots {
+    take: async_channel::Sender<()>,
+    free: async_channel::Receiver<()>,
+}
+
+struct Slot(async_channel::Receiver<()>);
+
+impl Drop for Slot {
+    fn drop(&mut self) {
+        let _ = self.0.try_recv();
+    }
+}
+
+impl Slots {
+    fn new() -> Self {
+        let (take, free) = async_channel::bounded(LANES);
+        Self { take, free }
+    }
+
+    async fn hold(&self) -> Slot {
+        // Never closed: this holds both ends.
+        let _ = self.take.send(()).await;
+        Slot(self.free.clone())
+    }
+}
+
+/// The permits of `host`, one set for every page.
+fn host_slots(host: &str) -> Slots {
+    static HOSTS: LazyLock<Mutex<HashMap<String, Slots>>> = LazyLock::new(Mutex::default);
+    HOSTS
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .entry(host.to_string())
+        .or_insert_with(Slots::new)
+        .clone()
+}
+
+/// What a lane reads for, and the permits of the host it reads.
+struct Lane {
+    page: gpui_kit::WeakEntity<ListPage>,
+    slots: Slots,
+}
+
+impl Lane {
+    /// Runs `call` off the UI thread under one of the host's permits.
+    async fn run<T: Send + 'static>(
+        &self,
+        cx: &mut gpui_kit::AsyncApp,
+        call: impl FnOnce() -> T + Send + 'static,
+    ) -> T {
+        let slot = self.slots.hold().await;
+        cx.background_spawn(async move {
+            let _slot = slot;
+            call()
+        })
+        .await
+    }
+}
+
+/// One line of the list, by what it shows: a change here is what has to be measured again.
+#[derive(Clone, Debug, PartialEq)]
+enum Line {
+    Group(String, usize),
+    PullRequest {
+        of: String,
+        number: u64,
+        /// It has the line of review, check and label marks.
+        marked: bool,
+    },
+    Issue {
+        name: String,
+    },
+    More,
+}
+
+/// A line and the place of its row: in the rows read, and among the rows of the list.
+#[derive(Clone, Debug)]
+struct Placed {
+    line: Line,
+    at: usize,
+    row: usize,
+}
+
+impl Placed {
+    fn other(line: Line) -> Self {
+        Self {
+            line,
+            at: 0,
+            row: 0,
+        }
+    }
+}
+
+/// The buttons a row offers while Shift is held, as in T3 Code.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Quick {
+    Close,
+    Merge,
+    Ready,
+    Reopen,
+}
+
+/// Those that fit the pull request's state.
+fn quick_actions(state: &str, draft: bool) -> &'static [Quick] {
+    match state {
+        "MERGED" => &[],
+        "CLOSED" => &[Quick::Reopen],
+        _ if draft => &[Quick::Close, Quick::Ready],
+        _ => &[Quick::Close, Quick::Merge],
+    }
 }
 
 /// What a read of one repository gave.
@@ -176,8 +306,16 @@ pub struct ListPage {
     choices: BTreeMap<String, IssueChoices>,
     /// Why a folder or tracker could not be read, by what names it.
     problems: BTreeMap<String, String>,
-    /// Repositories the last reads of which the host answered for this filter.
-    answered: HashSet<String>,
+    /// Repositories the host answered, each with the search it answered for.
+    answered: HashMap<String, String>,
+    /// The folders each repository was found in, in the sidebar's order.
+    found_in: HashMap<String, Vec<PageSource>>,
+    /// The rows of each repository as last read without a search.
+    loaded: HashMap<String, Vec<PrEntry>>,
+    /// Something was read since the last reload began.
+    read_any: bool,
+    /// Repositories and trackers being read again after a change.
+    rereads: HashMap<String, Task<()>>,
     /// The repositories some folder is reading, so that each is read once.
     claimed: HashSet<String>,
     limit: usize,
@@ -197,8 +335,13 @@ pub struct ListPage {
     parked: Vec<Detail>,
     new_issue: bool,
 
-    /// The rows on screen, in order.
+    /// The rows of the list, in order.
     shown: Vec<usize>,
+    lines: Vec<Placed>,
+    list: ListState,
+    /// The row button pressed once, and the pull request and head commit it was pressed for.
+    confirm: Confirm,
+    confirming: Option<(RepoId, u64, String)>,
     /// Shift is held over the list, so rows offer "Close".
     speed: bool,
     sweep: Option<Sweep>,
@@ -206,6 +349,9 @@ pub struct ListPage {
     _search: Subscription,
     #[cfg(test)]
     pub(crate) hold_trackers: bool,
+    /// Lines built since the last reset.
+    #[cfg(test)]
+    drawn: usize,
 }
 
 impl EventEmitter<PageEvent> for ListPage {}
@@ -214,20 +360,20 @@ fn key(repo: &RepoId) -> String {
     repo.slug().to_ascii_lowercase()
 }
 
-/// A source with where its folder's `origin` points, or why that cannot be told.
-type Located = (PageSource, Result<Option<RepoId>, String>);
-
 /// Looks up each source's `origin`. Blocking.
-fn locate(sources: Vec<PageSource>) -> Vec<Located> {
+fn locate(sources: Vec<PageSource>) -> Vec<(PageSource, Origin)> {
     sources
         .into_iter()
         .map(|source| {
-            let found = match perihelion_git::origin_repo(&source.folder) {
-                Some(repo) => Ok(Some(repo)),
-                None => match perihelion_git::origin_alias_refusal(&source.folder) {
-                    Some(why) => Err(why),
-                    None => Ok(None),
-                },
+            let folder = &source.folder;
+            let found = if let Some(repo) = perihelion_git::origin_repo(folder) {
+                Origin::Repository(repo)
+            } else if let Some(why) = perihelion_git::origin_alias_refusal(folder) {
+                Origin::Refused(why)
+            } else if perihelion_git::origin_unsupported(folder) {
+                Origin::Unsupported
+            } else {
+                Origin::Nothing
             };
             (source, found)
         })
@@ -318,7 +464,11 @@ impl ListPage {
             issues: Vec::new(),
             choices: BTreeMap::new(),
             problems: BTreeMap::new(),
-            answered: HashSet::new(),
+            answered: HashMap::new(),
+            found_in: HashMap::new(),
+            loaded: HashMap::new(),
+            read_any: false,
+            rereads: HashMap::new(),
             claimed: HashSet::new(),
             limit: match kind {
                 PageKind::PullRequests => PR_PAGE,
@@ -335,12 +485,18 @@ impl ListPage {
             parked: Vec::new(),
             new_issue: false,
             shown: Vec::new(),
+            lines: Vec::new(),
+            list: ListState::new(0, ListAlignment::Top, px(200.)),
+            confirm: Confirm::default(),
+            confirming: None,
             speed: false,
             sweep: None,
             closing: false,
             _search,
             #[cfg(test)]
             hold_trackers: false,
+            #[cfg(test)]
+            drawn: 0,
         }
     }
 
@@ -373,7 +529,8 @@ impl ListPage {
     pub(crate) fn reload(&mut self, cx: &mut Context<Self>) {
         self.revision += 1;
         let revision = self.revision;
-        self.answered.clear();
+        self.rereads.clear();
+        self.read_any = false;
         self.claimed.clear();
         self.more = false;
         // One for the folders still being looked up.
@@ -382,7 +539,8 @@ impl ListPage {
         self._lanes = vec![cx.spawn(async move |this, cx| {
             let found = cx
                 .background_spawn(async move {
-                    let sources = engine.page_sources().map_err(|error| error.to_string())?;
+                    let mut sources = engine.page_sources().map_err(|error| error.to_string())?;
+                    crate::workspace::sidebar_order(&engine, &mut sources);
                     Ok::<_, String>(locate(sources))
                 })
                 .await;
@@ -396,7 +554,11 @@ impl ListPage {
     }
 
     /// Queues what there is to read by host, and reads each queue a few at a time.
-    fn start_lanes(&mut self, found: Result<Vec<Located>, String>, cx: &mut Context<Self>) {
+    fn start_lanes(
+        &mut self,
+        found: Result<Vec<(PageSource, Origin)>, String>,
+        cx: &mut Context<Self>,
+    ) {
         self.pending = 0;
         self.problems.clear();
         let found = match found {
@@ -408,19 +570,28 @@ impl ListPage {
         };
         self.sources = found.iter().map(|(source, _)| source.clone()).collect();
         // What belongs to a project no longer listed goes.
+        for sources in self.found_in.values_mut() {
+            sources.retain(|source| self.sources.contains(source));
+            sources.sort_by_key(|source| self.sources.iter().position(|each| each == source));
+        }
+        self.drop_former();
         let listed = |source: &PageSource| self.sources.contains(source);
         self.prs.retain(|entry| listed(&entry.source));
         self.issues.retain(|entry| listed(&entry.source));
 
         let mut queues: BTreeMap<String, VecDeque<Job>> = BTreeMap::new();
         let mut projects = HashSet::new();
-        for (source, repo) in found {
+        let mut tracked = HashSet::new();
+        for (source, origin) in found {
             if self.kind == PageKind::Issues && projects.insert(source.project.clone()) {
                 match self.engine.tracker_binding(&source.project) {
-                    Ok(Some(binding)) => queues
-                        .entry(format!("tracker {}", binding.account))
-                        .or_default()
-                        .push_back(Job::Tracker(source.clone(), binding.account)),
+                    Ok(Some(binding)) => {
+                        tracked.insert(source.project.clone());
+                        queues
+                            .entry(format!("tracker {}", binding.account))
+                            .or_default()
+                            .push_back(Job::Tracker(source.clone(), binding.account));
+                    }
                     Ok(None) => {}
                     Err(error) => {
                         self.problems
@@ -428,45 +599,62 @@ impl ListPage {
                     }
                 }
             }
-            match repo {
-                Ok(Some(repo)) => queues
+            match origin {
+                Origin::Repository(repo) => queues
                     .entry(repo.domain.to_ascii_lowercase())
                     .or_default()
-                    .push_back(Job::Repository(source, repo)),
-                Ok(None) => {}
-                Err(error) => {
-                    self.problems.insert(source.project_name, error);
+                    .push_back(Job::Repository(source)),
+                Origin::Nothing => self.found_at(&source, None),
+                Origin::Unsupported => {
+                    self.found_at(&source, None);
+                    // Its tracker lists its issues anyway.
+                    if !tracked.contains(&source.project) {
+                        self.problems.insert(
+                            source.project_name,
+                            "Not read. Its `origin` isn't on GitHub or GitLab, the only hosts \
+                             read here."
+                                .into(),
+                        );
+                    }
+                }
+                Origin::Refused(why) => {
+                    self.problems.insert(source.project_name, why);
                 }
             }
         }
-        for queue in queues.into_values() {
+        for (host, queue) in queues {
             self.pending += queue.len();
             let lanes = LANES.min(queue.len());
             let queue = Rc::new(RefCell::new(queue));
             for _ in 0..lanes {
-                let lane = self.lane(queue.clone(), cx);
+                let lane = self.lane(&host, queue.clone(), cx);
                 self._lanes.push(lane);
             }
         }
         cx.notify();
     }
 
-    fn lane(&self, queue: Rc<RefCell<VecDeque<Job>>>, cx: &mut Context<Self>) -> Task<()> {
+    fn lane(
+        &mut self,
+        host: &str,
+        queue: Rc<RefCell<VecDeque<Job>>>,
+        cx: &mut Context<Self>,
+    ) -> Task<()> {
         let revision = self.revision;
-        cx.spawn(async move |this, cx| {
+        let slots = host_slots(host);
+        cx.spawn(async move |page, cx| {
+            let lane = Lane { page, slots };
             loop {
                 let Some(job) = queue.borrow_mut().pop_front() else {
                     return;
                 };
                 let done = match job {
-                    Job::Repository(source, origin) => {
-                        Self::read_repository(&this, cx, source, origin).await
-                    }
+                    Job::Repository(source) => Self::read_repository(&lane, cx, source).await,
                     Job::Tracker(source, account) => {
-                        Self::read_tracker(&this, cx, source, account).await
+                        Self::read_tracker(&lane, cx, source, account).await
                     }
                 };
-                let counted = this.update(cx, |this, cx| {
+                let counted = lane.page.update(cx, |this, cx| {
                     if this.revision == revision {
                         this.pending = this.pending.saturating_sub(1);
                         cx.notify();
@@ -479,30 +667,108 @@ impl ListPage {
         })
     }
 
+    /// Records that `source`'s folder shows the repository `of`, or none that is read here.
+    fn found_at(&mut self, source: &PageSource, of: Option<&str>) {
+        for (repo, sources) in &mut self.found_in {
+            if Some(repo.as_str()) != of {
+                sources.retain(|each| each != source);
+            }
+        }
+        if let Some(of) = of {
+            let sources = self.found_in.entry(of.to_string()).or_default();
+            if !sources.contains(source) {
+                sources.push(source.clone());
+                sources.sort_by_key(|source| self.sources.iter().position(|each| each == source));
+            }
+        }
+        self.drop_former();
+    }
+
+    /// Drops the rows of repositories no folder shows any more, such as a former remote's.
+    /// A folder that could not be read keeps what it had.
+    fn drop_former(&mut self) {
+        let gone: HashSet<String> = self
+            .found_in
+            .iter()
+            .filter(|(_, sources)| sources.is_empty())
+            .map(|(repo, _)| repo.clone())
+            .collect();
+        if !gone.is_empty() {
+            self.found_in.retain(|repo, _| !gone.contains(repo));
+            self.loaded.retain(|repo, _| !gone.contains(repo));
+            self.prs.retain(|entry| !gone.contains(&key(&entry.repo)));
+            self.issues.retain(|entry| {
+                !matches!(&entry.of, IssueSource::Repository(repo, _) if gone.contains(&key(repo)))
+            });
+        }
+        self.act();
+    }
+
+    /// Names the folder each row acts in: the filtered project's when it has the repository,
+    /// else the first in the sidebar's order.
+    fn act(&mut self) {
+        let found_in = &self.found_in;
+        let acting = |repo: &RepoId, wanted: &dyn Fn(&PageSource) -> bool| {
+            let sources = found_in.get(&key(repo))?;
+            sources
+                .iter()
+                .find(|source| wanted(source))
+                .or_else(|| sources.first())
+        };
+        let picked = self.pr_filter.project.as_deref();
+        for entry in &mut self.prs {
+            if let Some(source) = acting(&entry.repo, &|source| {
+                picked == Some(source.project.as_str())
+            }) && entry.source != *source
+            {
+                entry.source = source.clone();
+            }
+        }
+        let hidden = &self.issue_filter.hidden_projects;
+        for entry in &mut self.issues {
+            if let IssueSource::Repository(repo, _) = &entry.of
+                && let Some(source) = acting(repo, &|source| {
+                    !hidden.iter().any(|each| source.project.as_str() == each)
+                })
+                && entry.source != *source
+            {
+                entry.source = source.clone();
+            }
+        }
+    }
+
     /// Reads one folder's repository and takes in what came. `None` when the page is gone.
     async fn read_repository(
-        this: &gpui_kit::WeakEntity<Self>,
+        lane: &Lane,
         cx: &mut gpui_kit::AsyncApp,
         source: PageSource,
-        origin: RepoId,
     ) -> Option<()> {
         let folder = source.folder.clone();
         // A fork's page is its parent's, which only the host says.
-        let repo = cx
-            .background_spawn(async move { perihelion_git::page_repo(&folder).map_err(error_text) })
+        let repo = lane
+            .run(cx, move || {
+                perihelion_git::page_repo(&folder).map_err(error_text)
+            })
             .await;
         let repo = match repo {
             Ok(Some(repo)) => repo,
-            // The host's program is not installed.
-            Ok(None) => return Some(()),
-            Err(error) => {
-                return this
-                    .update(cx, |this, cx| this.failed(&origin.path, error, cx))
+            other => {
+                let why = match other {
+                    Err(error) => format!("{} {CLI_HINT}", error.trim()),
+                    // The host's program is not installed.
+                    _ => format!("Not read. {CLI_HINT}"),
+                };
+                return lane
+                    .page
+                    .update(cx, |this, cx| this.failed(&source.project_name, why, cx))
                     .ok();
             }
         };
+        let this = &lane.page;
         let asked = this
-            .update(cx, |this, _| {
+            .update(cx, |this, cx| {
+                this.found_at(&source, Some(&key(&repo)));
+                cx.notify();
                 this.claimed.insert(key(&repo)).then(|| {
                     let viewer = (this.kind == PageKind::PullRequests
                         && !this.viewers.contains_key(&repo.domain.to_ascii_lowercase()))
@@ -525,8 +791,8 @@ impl ListPage {
         };
         if let Some((folder, of)) = viewer {
             let domain = of.domain.to_ascii_lowercase();
-            let login = cx
-                .background_spawn(async move { perihelion_git::viewer_login(&folder, &of) })
+            let login = lane
+                .run(cx, move || perihelion_git::viewer_login(&folder, &of))
                 .await;
             match login {
                 Ok(login) => this
@@ -541,17 +807,18 @@ impl ListPage {
         match this.read_with(cx, |this, _| this.kind).ok()? {
             PageKind::PullRequests => {
                 let name = repo.path.clone();
-                let read = cx
-                    .background_spawn(async move { read_prs(source, repo, &pr_filter, limit) })
+                let query = pr_filter.query.clone();
+                let read = lane
+                    .run(cx, move || read_prs(source, repo, &pr_filter, limit))
                     .await;
                 this.update(cx, |this, cx| match read {
-                    Ok(read) => this.took_prs(read, limit, cx),
+                    Ok(read) => this.took_prs(read, query, limit, cx),
                     Err(error) => this.failed(&name, error, cx),
                 })
                 .ok()
             }
             PageKind::Issues => {
-                Self::read_issues(this, cx, source, repo, issue_filter, choices, limit).await
+                Self::read_issues(lane, cx, source, repo, issue_filter, choices, limit).await
             }
         }
     }
@@ -567,7 +834,8 @@ impl ListPage {
         cx.notify();
     }
 
-    fn took_prs(&mut self, read: Read, limit: usize, cx: &mut Context<Self>) {
+    /// Takes in the rows a repository gave for the search `query`.
+    fn took_prs(&mut self, mut read: Read, query: String, limit: usize, cx: &mut Context<Self>) {
         let of = key(&read.repo);
         self.problems.remove(&read.repo.path);
         self.more |= read.prs.len() >= limit;
@@ -578,18 +846,95 @@ impl ListPage {
                 .into_iter()
                 .map(|(number, place)| ((of.clone(), number), place)),
         );
+        if query.is_empty() {
+            self.loaded.insert(of.clone(), read.prs.clone());
+        } else if let Some(loaded) = self.loaded.get(&of) {
+            let added = partial_matches(&read.prs, loaded, &query);
+            read.prs.extend(added);
+        }
         self.prs.extend(read.prs);
-        self.answered.insert(of);
+        self.answered.insert(of, query);
+        self.read_any = true;
+        self.act();
         cx.notify();
+    }
+
+    /// Whether the row's host answered the search now typed.
+    fn searched(&self, entry: &PrEntry) -> bool {
+        self.pr_filter.query.is_empty()
+            || self.answered.get(&key(&entry.repo)) == Some(&self.pr_filter.query)
+    }
+
+    /// Reads again only where the changed item is: the repository of the column's folder, and
+    /// on the Issues page its project's tracker. `shown` says the column is the one on screen.
+    fn reread_after(&mut self, source: &PageSource, shown: bool, cx: &mut Context<Self>) {
+        let mut repos: Vec<String> = self
+            .found_in
+            .iter()
+            .filter(|(_, sources)| sources.iter().any(|each| each.folder == source.folder))
+            .map(|(repo, _)| repo.clone())
+            .collect();
+        // A link may have opened an item of another listed repository in this column.
+        let picked = match (self.kind, &self.selected, &self.selected_issue) {
+            (PageKind::PullRequests, Some((repo, _)), _)
+            | (PageKind::Issues, _, Some(IssueKey::Repository(repo, _))) => Some(key(repo)),
+            _ => None,
+        };
+        repos.extend(
+            picked
+                .filter(|repo| shown && self.found_in.contains_key(repo) && !repos.contains(repo)),
+        );
+        let tracker = (self.kind == PageKind::Issues).then_some(source);
+        self.reread(&repos, tracker, cx);
+    }
+
+    fn reread(&mut self, repos: &[String], tracker: Option<&PageSource>, cx: &mut Context<Self>) {
+        // What a search would add from these may be out of date.
+        for repo in repos {
+            self.loaded.remove(repo);
+        }
+        // A reload under way may have read before the change, so it starts over.
+        if self.pending > 0 {
+            return self.reload(cx);
+        }
+        let mut jobs = Vec::new();
+        for repo in repos {
+            let Some(source) = self.found_in.get(repo).and_then(|sources| sources.first()) else {
+                continue;
+            };
+            let host = repo.split('/').next().unwrap_or_default().to_string();
+            jobs.push((repo.clone(), host, Job::Repository(source.clone())));
+            self.claimed.remove(repo);
+        }
+        if let Some(source) = tracker
+            && let Ok(Some(binding)) = self.engine.tracker_binding(&source.project)
+        {
+            let host = format!("tracker {}", binding.account);
+            jobs.push((
+                format!("tracker {}", source.project.as_str()),
+                host,
+                Job::Tracker(source.clone(), binding.account),
+            ));
+        }
+        for (name, host, job) in jobs {
+            let queue = Rc::new(RefCell::new(VecDeque::from([job])));
+            let lane = self.lane(&host, queue, cx);
+            self.rereads.insert(name, lane);
+        }
     }
 
     /// The reader asked: labels and people are read again too.
     fn refresh(&mut self, cx: &mut Context<Self>) {
         self.choices.clear();
         self.viewers.clear();
+        self.loaded.clear();
         self.reload(cx);
         if let Some(detail) = &self.detail {
-            detail.view.update(cx, |view, cx| view.refresh_all(cx));
+            let kind = self.kind;
+            detail.view.update(cx, |view, cx| match kind {
+                PageKind::PullRequests => view.refresh_all(cx),
+                PageKind::Issues => view.refresh_issue(cx),
+            });
         }
     }
 
@@ -615,7 +960,10 @@ impl ListPage {
         // Rows of another state would stay under a failed read.
         if before.state != self.pr_filter.state {
             self.prs.clear();
+            self.loaded.clear();
+            self.answered.clear();
         }
+        self.act();
         let asked = |filter: &PrListFilter| {
             (
                 filter.state,
@@ -653,14 +1001,14 @@ impl ListPage {
     ) -> Entity<PrView> {
         self.new_issue = false;
         if let Some(detail) = &self.detail
-            && detail.source.folder == source.folder
+            && detail.source == *source
         {
             return detail.view.clone();
         }
         let detail = match self
             .parked
             .iter()
-            .position(|parked| parked.source.folder == source.folder)
+            .position(|parked| parked.source == *source)
         {
             Some(at) => self.parked.remove(at),
             None => {
@@ -691,7 +1039,11 @@ impl ListPage {
         else {
             return;
         };
-        let project = source.project;
+        let shown = self
+            .detail
+            .as_ref()
+            .is_some_and(|detail| detail.view == view);
+        let project = source.project.clone();
         match event.clone() {
             PrViewEvent::CheckedOut(_) => cx.emit(PageEvent::CheckedOut(source.folder)),
             PrViewEvent::AddToChat(text) => cx.emit(PageEvent::AddToChat {
@@ -716,7 +1068,7 @@ impl ListPage {
                 title,
             }),
             PrViewEvent::Changed(_) | PrViewEvent::IssuesChanged => {
-                self.reload(cx);
+                self.reread_after(&source, shown, cx);
                 cx.emit(PageEvent::Changed);
             }
             PrViewEvent::Close => cx.emit(PageEvent::Close),
@@ -750,14 +1102,126 @@ impl ListPage {
 
     // --- closing several ---
 
-    fn target(&self, at: usize) -> Option<CloseTarget> {
+    /// The row's pull request, when its buttons may act on it: not one a search has not
+    /// reached.
+    fn actionable(&self, at: usize) -> Option<CloseTarget> {
         let entry = self.prs.get(at)?;
-        // T3 Code offers it in the GitHub list.
-        (entry.repo.host == PrHost::GitHub && entry.row.info.state == "OPEN").then(|| CloseTarget {
+        // T3 Code offers them in the GitHub list.
+        (entry.repo.host == PrHost::GitHub && self.searched(entry)).then(|| CloseTarget {
             folder: entry.source.folder.clone(),
             repo: entry.repo.clone(),
             number: entry.row.info.number,
         })
+    }
+
+    fn target(&self, at: usize) -> Option<CloseTarget> {
+        self.actionable(at)
+            .filter(|_| self.prs[at].row.info.state == "OPEN")
+    }
+
+    /// The pull request and the head commit its row shows: what a second press must still name.
+    fn pressed(&self, at: usize) -> Option<(RepoId, u64, String)> {
+        let entry = self.prs.get(at)?;
+        Some((
+            entry.repo.clone(),
+            entry.row.info.number,
+            entry.row.info.head_sha.clone(),
+        ))
+    }
+
+    fn armed(&self, at: usize, id: &'static str) -> bool {
+        self.confirming.is_some()
+            && self.confirming == self.pressed(at)
+            && self.confirm.is_armed(&(id, None), Instant::now())
+    }
+
+    /// A press of "Merge", "Ready for review" or "Reopen": the first asks, the second runs, as
+    /// in the chat's panel.
+    fn press_quick(&mut self, at: usize, quick: Quick, id: &'static str, cx: &mut Context<Self>) {
+        let (Some(target), Some(pressed)) = (self.actionable(at), self.pressed(at)) else {
+            return;
+        };
+        if self.closing {
+            return;
+        }
+        if self.confirming.as_ref() != Some(&pressed) {
+            self.confirm.disarm();
+            self.confirming = Some(pressed.clone());
+        }
+        if self.confirm.press((id, None), Instant::now()) {
+            self.confirming = None;
+            self.run_quick(quick, target, pressed.2, cx);
+        } else {
+            // The button goes back to its own words.
+            cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(ARMED_FOR).await;
+                let _ = this.update(cx, |_, cx| cx.notify());
+            })
+            .detach();
+        }
+        cx.notify();
+    }
+
+    fn run_quick(
+        &mut self,
+        quick: Quick,
+        target: CloseTarget,
+        head: String,
+        cx: &mut Context<Self>,
+    ) {
+        self.closing = true;
+        self.notice = None;
+        let engine = self.engine.clone();
+        let CloseTarget {
+            folder,
+            repo,
+            number,
+        } = target;
+        let of = key(&repo);
+        cx.spawn(async move |this, cx| {
+            let done = cx
+                .background_spawn(async move {
+                    let action = match quick {
+                        Quick::Merge => {
+                            let detail = perihelion_git::pr_detail_in(&folder, Some(&repo), number)
+                                .map_err(error_text)?;
+                            let picked = engine.pr_merge_method(&repo).unwrap_or_default();
+                            let method =
+                                choose_merge_method(&detail.merge_methods, picked, repo.host)
+                                    .ok_or("No merge method is available for this repository.")?;
+                            PrAction::Merge { method, head }
+                        }
+                        Quick::Ready => PrAction::Ready,
+                        Quick::Reopen => PrAction::Reopen,
+                        Quick::Close => PrAction::Close,
+                    };
+                    let remove_credits = engine
+                        .settings()
+                        .is_ok_and(|settings| settings.remove_agent_credits_on_merge);
+                    perihelion_git::run_pr_change_with(
+                        &folder,
+                        &repo,
+                        number,
+                        &action,
+                        remove_credits,
+                    )
+                    .map_err(|error| {
+                        format!(
+                            "Couldn't change {}#{number}: {}",
+                            repo.path,
+                            error_text(error)
+                        )
+                    })
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.closing = false;
+                this.notice = done.err().map(Into::into);
+                this.reread(std::slice::from_ref(&of), None, cx);
+                cx.emit(PageEvent::Changed);
+            });
+        })
+        .detach();
     }
 
     fn swept(&self, repo: &RepoId, number: u64) -> bool {
@@ -866,6 +1330,9 @@ impl ListPage {
         }
         self.closing = true;
         self.notice = None;
+        let mut repos: Vec<String> = targets.iter().map(|target| key(&target.repo)).collect();
+        repos.sort();
+        repos.dedup();
         cx.spawn(async move |this, cx| {
             let failed = cx
                 .background_spawn(async move {
@@ -892,7 +1359,7 @@ impl ListPage {
             let _ = this.update(cx, |this, cx| {
                 this.closing = false;
                 this.notice = (!failed.is_empty()).then(|| failed.join("\n").into());
-                this.reload(cx);
+                this.reread(&repos, None, cx);
                 cx.emit(PageEvent::Changed);
             });
         })
@@ -930,7 +1397,9 @@ impl ListPage {
 
     /// What could not be read, each by its name, above whatever could.
     fn render_problems(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        if self.problems.is_empty() && self.notice.is_none() {
+        // With nothing to list, the list's own place says why.
+        let listed = !self.unreadable() && !self.problems.is_empty();
+        if !listed && self.notice.is_none() {
             return None;
         }
         let danger = cx.theme().danger;
@@ -938,11 +1407,7 @@ impl ListPage {
             .notice
             .clone()
             .into_iter()
-            .chain(
-                self.problems
-                    .iter()
-                    .map(|(name, error)| format!("{name}: {error}").into()),
-            )
+            .chain(listed.then(|| self.problem_lines()).into_iter().flatten())
             .map(|line: SharedString| div().text_xs().text_color(danger).child(line));
         Some(
             v_flex()
@@ -958,6 +1423,21 @@ impl ListPage {
         )
     }
 
+    fn problem_lines(&self) -> impl Iterator<Item = SharedString> {
+        self.problems
+            .iter()
+            .map(|(name, error)| format!("{name}: {error}").into())
+    }
+
+    /// The list is empty because nothing could be read.
+    fn unreadable(&self) -> bool {
+        let empty = match self.kind {
+            PageKind::PullRequests => self.prs.is_empty(),
+            PageKind::Issues => self.issues.is_empty(),
+        };
+        empty && self.pending == 0 && !self.read_any && !self.problems.is_empty()
+    }
+
     /// A spinner while the first rows are read, else why the list is empty.
     fn render_empty(&self, narrowed: bool, cx: &mut Context<Self>) -> AnyElement {
         let muted = cx.theme().muted_foreground;
@@ -970,6 +1450,12 @@ impl ListPage {
                 self.kind.noun()
             )
             .into()
+        } else if self.unreadable() {
+            std::iter::once(format!("Couldn't read {}.", self.kind.noun()).into())
+                .chain(self.problem_lines())
+                .collect::<Vec<SharedString>>()
+                .join("\n")
+                .into()
         } else if narrowed {
             "Nothing under these filters".into()
         } else {
@@ -1018,27 +1504,27 @@ impl ListPage {
             .into_any_element()
     }
 
-    fn more_button(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        (self.more && self.pending == 0).then(|| {
-            h_flex()
-                .justify_center()
-                .py_2()
-                .child(
-                    Button::new("page-more")
-                        .outline()
-                        .xsmall()
-                        .label(format!("Load more {}", self.kind.noun()))
-                        .on_click(cx.listener(|this, _, _, cx| this.load_more(cx))),
-                )
-                .into_any_element()
-        })
+    fn more_button(&self, cx: &mut Context<Self>) -> AnyElement {
+        h_flex()
+            .w_full()
+            .justify_center()
+            .py_2()
+            .child(
+                Button::new("page-more")
+                    .outline()
+                    .xsmall()
+                    .label(format!("Load more {}", self.kind.noun()))
+                    .on_click(cx.listener(|this, _, _, cx| this.load_more(cx))),
+            )
+            .into_any_element()
     }
 
     /// The groups of the pull requests on screen.
     pub(super) fn pr_groups(&self) -> Vec<PrGroup> {
-        // Rows their host has not searched yet are narrowed here meanwhile.
-        let searching = !self.pr_filter.query.is_empty() && self.answered.is_empty();
-        group_prs(&self.prs, &self.pr_filter, &self.viewers, searching)
+        // Rows their host has not searched are narrowed here meanwhile.
+        group_prs(&self.prs, &self.pr_filter, &self.viewers, &|entry| {
+            self.searched(entry)
+        })
     }
 
     fn render_pr_rows(&mut self, cx: &mut Context<Self>) -> AnyElement {
@@ -1056,25 +1542,33 @@ impl ListPage {
                 };
             return self.render_empty(narrowed, cx);
         }
-        let mut rows = Vec::new();
-        let mut line = 0;
+        let mut lines = Vec::new();
+        let mut row = 0;
         for group in groups {
             if !group.label.is_empty() {
-                rows.push(self.group_header(group.label.to_string(), group.rows.len(), cx));
+                lines.push(Placed::other(Line::Group(
+                    group.label.to_string(),
+                    group.rows.len(),
+                )));
             }
             if self.folded.contains(group.label) {
                 continue;
             }
             for at in group.rows {
-                rows.push(self.pr_row(at, line, cx));
-                line += 1;
+                let entry = &self.prs[at];
+                let line = Line::PullRequest {
+                    of: key(&entry.repo),
+                    number: entry.row.info.number,
+                    marked: !self.marks(entry).is_empty(),
+                };
+                lines.push(Placed { line, at, row });
+                row += 1;
             }
         }
-        rows.extend(self.more_button(cx));
-        v_flex()
+        let list = self.list_of(lines, cx);
+        div()
             .id("page-list")
             .size_full()
-            .overflow_y_scroll()
             .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _, cx| {
                 if this.speed != event.modifiers.shift {
                     this.speed = event.modifiers.shift;
@@ -1095,37 +1589,60 @@ impl ListPage {
                 MouseButton::Left,
                 cx.listener(|this, _, window, cx| this.finish_sweep(window, cx)),
             )
-            .children(rows)
+            .child(list)
             .into_any_element()
     }
 
-    fn pr_row(&self, at: usize, line: usize, cx: &mut Context<Self>) -> AnyElement {
-        let entry = &self.prs[at];
-        let palette = theme::palette(cx);
-        let muted = cx.theme().muted_foreground;
-        let mono = cx.theme().mono_font_family.clone();
+    /// The list of `lines`, with "Load more" under them when there is more.
+    fn list_of(&mut self, mut lines: Vec<Placed>, cx: &mut Context<Self>) -> AnyElement {
+        if self.more && self.pending == 0 {
+            lines.push(Placed::other(Line::More));
+        }
+        // Only what changed is measured again, so the reader stays where they were.
+        let same = |(a, b): &(&Placed, &Placed)| a.line == b.line;
+        let start = self.lines.iter().zip(&lines).take_while(same).count();
+        let end = self.lines[start..]
+            .iter()
+            .rev()
+            .zip(lines[start..].iter().rev())
+            .take_while(same)
+            .count();
+        if start + end != self.lines.len() || start + end != lines.len() {
+            self.list
+                .splice(start..self.lines.len() - end, lines.len() - start - end);
+        }
+        self.lines = lines;
+        gpui_kit::list(
+            self.list.clone(),
+            cx.processor(|this, ix, _, cx| this.render_line(ix, cx)),
+        )
+        .size_full()
+        .into_any_element()
+    }
+
+    fn render_line(&mut self, ix: usize, cx: &mut Context<Self>) -> AnyElement {
+        #[cfg(test)]
+        {
+            self.drawn += 1;
+        }
+        let Some(Placed { line, at, row }) = self.lines.get(ix).cloned() else {
+            return div().into_any_element();
+        };
+        match line {
+            Line::Group(label, count) => self.group_header(label, count, cx),
+            Line::PullRequest { .. } => self.pr_row(at, row, cx),
+            Line::Issue { .. } => self.issue_row(at, row, cx),
+            Line::More => self.more_button(cx),
+        }
+    }
+
+    /// What is said of a row under its title: state, review, checks, stack and labels.
+    fn marks(&self, entry: &PrEntry) -> Vec<String> {
         let row = &entry.row;
-        let number = row.info.number;
-        let PullRequestInfo {
-            title,
-            state,
-            head_branch,
-            base_branch,
-            ..
-        } = &row.info;
+        let state = row.info.state.as_str();
         let open = state == "OPEN";
-        let swept = self.swept(&entry.repo, number);
-        let selected = swept
-            || self
-                .selected
-                .as_ref()
-                .is_some_and(|(repo, shown)| entry.is(repo, *shown));
-        let close = self
-            .target(at)
-            .filter(|_| self.speed || swept)
-            .map(|target| self.close_button(line, target, cx));
         let mut marks: Vec<String> = Vec::new();
-        match state.as_str() {
+        match state {
             "MERGED" => marks.push("Merged".into()),
             "CLOSED" => marks.push("Closed".into()),
             _ => {}
@@ -1150,10 +1667,39 @@ impl ListPage {
             Some(perihelion_git::ChecksState::Pending) => Some("Checks running".into()),
             None => None,
         });
-        if let Some(place) = self.places.get(&(key(&entry.repo), number)) {
+        if let Some(place) = self.places.get(&(key(&entry.repo), row.info.number)) {
             marks.push(format!("Stack {}/{}", place.position, place.size));
         }
         marks.extend(row.labels.iter().map(|(name, _)| name.clone()));
+        marks
+    }
+
+    fn pr_row(&self, at: usize, line: usize, cx: &mut Context<Self>) -> AnyElement {
+        let entry = &self.prs[at];
+        let palette = theme::palette(cx);
+        let muted = cx.theme().muted_foreground;
+        let mono = cx.theme().mono_font_family.clone();
+        let row = &entry.row;
+        let number = row.info.number;
+        let PullRequestInfo {
+            title,
+            state,
+            is_draft,
+            head_branch,
+            base_branch,
+            ..
+        } = &row.info;
+        let swept = self.swept(&entry.repo, number);
+        let selected = swept
+            || self
+                .selected
+                .as_ref()
+                .is_some_and(|(repo, shown)| entry.is(repo, *shown));
+        let actions: Vec<AnyElement> = quick_actions(state, *is_draft)
+            .iter()
+            .filter_map(|&quick| self.quick_button(at, line, quick, swept, cx))
+            .collect();
+        let marks = self.marks(entry);
         let when = age(&row.updated_at);
         let facts = [
             entry.source.project_name.as_str(),
@@ -1231,8 +1777,64 @@ impl ListPage {
             .border_color(cx.theme().border)
             .on_mouse_move(cx.listener(move |this, _, _, cx| this.drag_sweep(line, cx)))
             .child(div().flex_1().min_w_0().child(item))
-            .children(close)
+            .children(actions)
             .into_any_element()
+    }
+
+    /// One of the row's buttons, shown while Shift is held, the row is under the drag or the
+    /// button waits for its second press.
+    fn quick_button(
+        &self,
+        at: usize,
+        line: usize,
+        quick: Quick,
+        swept: bool,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let (id, resting, asked) = match quick {
+            Quick::Close => {
+                let target = self.target(at).filter(|_| self.speed || swept)?;
+                return Some(self.close_button(line, target, cx));
+            }
+            Quick::Merge => ("pr-row-merge", "Merge", "Confirm merge?"),
+            Quick::Ready => ("pr-row-ready", "Ready for review", "Confirm ready?"),
+            Quick::Reopen => ("pr-row-reopen", "Reopen", "Confirm reopen?"),
+        };
+        let target = self.actionable(at)?;
+        let armed = self.armed(at, id);
+        if !self.speed && !armed {
+            return None;
+        }
+        // One layer of a stack merges with the others, from its own view.
+        let stacked = quick == Quick::Merge
+            && self
+                .places
+                .contains_key(&(key(&target.repo), target.number));
+        let label = if armed { asked } else { resting };
+        Some(
+            div()
+                .flex_none()
+                .pr_2()
+                .child(
+                    Button::new((id, line))
+                        .outline()
+                        .xsmall()
+                        .label(label)
+                        .accessibility_label(format!("{label} #{}", target.number))
+                        .when(stacked, |button| {
+                            button.tooltip("Open this pull request to merge its stack")
+                        })
+                        .disabled(self.closing)
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            if stacked {
+                                this.pick(at, window, cx);
+                            } else {
+                                this.press_quick(at, quick, id, cx);
+                            }
+                        })),
+                )
+                .into_any_element(),
+        )
     }
 
     /// The row's "Close", shown while Shift is held or the row is under the drag.
