@@ -175,6 +175,8 @@ pub(crate) struct PickedAttachment {
     checkout: std::path::PathBuf,
     source: perihelion_core::AttachmentRoot,
     relative: String,
+    /// The window a SnapShot pictured.
+    pub(crate) snap: Option<Arc<perihelion_engine::snapshots::SnapShotSource>>,
 }
 
 pub(crate) fn pasted_root() -> std::path::PathBuf {
@@ -221,6 +223,7 @@ impl PickedAttachment {
             checkout: checkout.to_owned(),
             source,
             relative: relative.to_owned(),
+            snap: None,
         })
     }
 }

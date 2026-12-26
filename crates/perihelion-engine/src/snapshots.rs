@@ -4,6 +4,7 @@
 
 mod capture;
 mod shortcut;
+mod source;
 mod text;
 
 use serde::{Deserialize, Serialize};
@@ -13,9 +14,10 @@ pub use capture::{
     front_window, screenshot,
 };
 pub use shortcut::{COOLDOWN, Chord, PairWatch, chord, system_conflict};
+pub use source::{SnapShotSource, with_captures};
 pub use text::{
-    Accessibility, Element, ElementState, Node, PixelRect, READ_TIMEOUT, TEXT_MAX_CHARS,
-    WALK_TIME, find_window, read, read_apart,
+    Accessibility, Element, ElementState, Node, PixelRect, READ_TIMEOUT, TEXT_MAX_CHARS, WALK_TIME,
+    find_window, read, read_apart,
 };
 
 /// The app in front and its windows, front to back.

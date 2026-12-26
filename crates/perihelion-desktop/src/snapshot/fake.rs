@@ -60,24 +60,29 @@ pub(crate) fn window(id: u32, title: &str, width: f64, height: f64) -> Window {
 
 impl Fake {
     pub(crate) fn new(windows: Vec<Window>, picture: (u32, u32)) -> Arc<Self> {
-        Arc::new_cyclic(|this| Self(Mutex::new(State {
-            windows,
-            picture,
-            scale: 1.,
-            captured: Vec::new(),
-            screen_recording: true,
-            accessibility: true,
-            asked: Vec::new(),
-            text: Some("Hello from the editor".into()),
-            text_reads: 0,
-            flags: 0,
-            keys: 0,
-            looks: 0,
-            registered: Vec::new(),
-            released: 0,
-            taken: false,
-            fire: None,
-        }), this.clone()))
+        Arc::new_cyclic(|this| {
+            Self(
+                Mutex::new(State {
+                    windows,
+                    picture,
+                    scale: 1.,
+                    captured: Vec::new(),
+                    screen_recording: true,
+                    accessibility: true,
+                    asked: Vec::new(),
+                    text: Some("Hello from the editor".into()),
+                    text_reads: 0,
+                    flags: 0,
+                    keys: 0,
+                    looks: 0,
+                    registered: Vec::new(),
+                    released: 0,
+                    taken: false,
+                    fire: None,
+                }),
+                this.clone(),
+            )
+        })
     }
 
     pub(crate) fn lock(&self) -> MutexGuard<'_, State> {

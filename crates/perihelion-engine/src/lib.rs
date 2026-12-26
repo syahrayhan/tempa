@@ -287,7 +287,6 @@ pub use multitask::{
 };
 pub use perihelion_acp::processes::{Process, child_processes, stop_process};
 pub use perihelion_store::{SavedComposerDraft, SavedFile, SearchHit};
-pub use snapshots::{SnapShortcut, SnapShotSettings, SnapSound};
 pub use permission_modes::{
     ModeStanding, ToolChange, acp_mode_for, folder_check_applies, mode_permission, mode_standing,
 };
@@ -349,6 +348,7 @@ pub use side_chat::{
     side_chat_permission,
 };
 pub use sidebar::{Placement, SidebarList, order_key};
+pub use snapshots::{SnapShortcut, SnapShotSettings, SnapSound};
 pub use snooze::{
     MAX_SNOOZE_PRESET_MINUTES, MAX_SNOOZE_PRESETS, SnoozeDay, SnoozeMark, SnoozePreset,
     SnoozePresetSetting, clock_time, default_snooze_presets, next_snooze_preset,

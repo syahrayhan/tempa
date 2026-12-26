@@ -36,6 +36,16 @@ pub struct SentAttachmentLocator {
 pub struct SentAttachment {
     pub name: String,
     pub locator: Option<SentAttachmentLocator>,
+    /// The window a SnapShot pictured.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub captured: Option<CapturedFrom>,
+}
+
+/// Shown on a sent picture: the app and its window's title.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CapturedFrom {
+    pub app_name: String,
+    pub window_title: String,
 }
 
 #[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]

@@ -912,6 +912,7 @@ mod side_chat;
 mod sidebar;
 mod sidebar_edge;
 mod sidebar_search;
+mod snapshots;
 mod snooze;
 mod spec;
 mod split;
@@ -1446,6 +1447,7 @@ impl Workspace {
         this.watch_window_title(window, cx);
         this.start_snooze_watch(window, cx);
         this.start_keep_awake(cx);
+        crate::snapshot::sync(&this.settings.snap_shot, cx);
         this.start_provider_health(cx);
         this.start_auto_pull(cx);
         this.start_cleanup(cx);

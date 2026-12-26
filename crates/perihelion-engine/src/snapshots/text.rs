@@ -340,7 +340,12 @@ fn compact(mut node: Node, root: bool) -> Vec<Node> {
 }
 
 /// The first nodes of a tree that fit the node and size limits.
-fn limited(mut node: Node, required: bool, used: &mut (usize, usize), cut: &mut bool) -> Option<Node> {
+fn limited(
+    mut node: Node,
+    required: bool,
+    used: &mut (usize, usize),
+    cut: &mut bool,
+) -> Option<Node> {
     let children = std::mem::take(&mut node.children);
     let size = serde_json::to_string(&node).map_or(0, |json| json.chars().count()) + 1;
     if !required && (used.0 >= MAX_NODES || used.1 + size > MAX_SERIALIZED) {

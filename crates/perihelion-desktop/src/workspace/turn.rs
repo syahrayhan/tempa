@@ -536,6 +536,7 @@ impl Workspace {
                         None
                     };
                     if let Some(selected) = selected {
+                        context = context.with_captures(selected.captures.clone());
                         let (files, more) = selected.record(&agent_dir);
                         context = context.with_sent_attachments(files, more);
                     }

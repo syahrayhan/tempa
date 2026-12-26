@@ -28,6 +28,8 @@ pub enum Incoming {
     Folder(PathBuf),
     /// The command line changed chats or projects.
     Changed,
+    /// A SnapShot, or why there is none.
+    SnapShot(Result<Box<crate::snapshot::Captured>, String>),
 }
 
 /// The window it goes to, and what arrived before there was one.
@@ -90,7 +92,7 @@ fn flush(cx: &mut App) {
         let mut to_front = false;
         for what in std::mem::take(&mut cx.default_global::<Inbox>().pending) {
             // A script's own commands do not take the focus from its terminal.
-            to_front |= !matches!(what, Incoming::Changed);
+            to_front |= !matches!(what, Incoming::Changed | Incoming::SnapShot(Err(_)));
             view.update(cx, |view, cx| view.take(what, window, cx));
         }
         if to_front {
@@ -116,6 +118,7 @@ impl Workspace {
             }
             Incoming::Folder(folder) => self.add_linked_folder(folder, None, window, cx),
             Incoming::Changed => self.reload_projects(),
+            Incoming::SnapShot(captured) => self.take_snapshot(captured, window, cx),
         }
         cx.notify();
     }
@@ -334,7 +337,7 @@ impl Workspace {
     }
 
     /// Makes a chat in `project`, shows it and does `then` with it.
-    fn new_chat_then(
+    pub(super) fn new_chat_then(
         &mut self,
         project: ProjectId,
         window: &mut Window,

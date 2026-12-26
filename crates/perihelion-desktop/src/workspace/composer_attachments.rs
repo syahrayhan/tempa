@@ -40,11 +40,28 @@ pub(super) fn add_attachment(
     }
 }
 
+/// Puts back the source a saved captured picture had.
+pub(super) fn set_source(
+    origins: &mut AttachmentOrigins,
+    path: &Path,
+    workdir: &Path,
+    saved: Option<&serde_json::Value>,
+) {
+    let source = saved.and_then(|value| serde_json::from_value(value.clone()).ok());
+    if let (Some(source), Some(origin)) =
+        (source, origins.get_mut(&attachment_label(path, workdir)))
+    {
+        origin.snap = Some(std::sync::Arc::new(source));
+    }
+}
+
 /// Copy just the bounded chip selection for background validation; never
 /// tokenize the provider prompt or clone the whole composer draft.
 pub(super) struct AttachmentSelection {
     entries: Vec<(String, Option<PickedAttachment>)>,
     more: usize,
+    /// Of every captured picture, listed or not.
+    pub(super) captures: Vec<perihelion_engine::snapshots::SnapShotSource>,
 }
 
 impl AttachmentSelection {
@@ -62,6 +79,10 @@ impl AttachmentSelection {
                 })
                 .collect(),
             more: draft.files.len().saturating_sub(SENT_ATTACHMENTS_LIMIT),
+            captures: (draft.files.iter())
+                .filter_map(|file| draft.attachment_origins.get(file)?.snap.as_deref())
+                .cloned()
+                .collect(),
         }
     }
 
@@ -71,6 +92,13 @@ impl AttachmentSelection {
             .into_iter()
             .map(|(name, origin)| SentAttachment {
                 name,
+                captured: origin.as_ref().and_then(|input| {
+                    let source = input.snap.as_deref()?;
+                    Some(perihelion_core::CapturedFrom {
+                        app_name: safe_label(&source.app_name),
+                        window_title: safe_label(&source.window_title),
+                    })
+                }),
                 locator: origin
                     .as_ref()
                     .and_then(|input| record_attachment(input, checkout)),
@@ -92,6 +120,16 @@ fn safe_label(name: &str) -> String {
         "Attachment".to_owned()
     } else {
         name
+    }
+}
+
+/// The app and its window's title, on a captured picture.
+fn captured_label(app: &str, title: &str) -> String {
+    let (app, title) = (safe_label(app), safe_label(title));
+    if title == app || title == "Attachment" {
+        app
+    } else {
+        format!("{app} · {title}")
     }
 }
 
@@ -304,7 +342,10 @@ impl Workspace {
                 .flex_wrap()
                 .gap_2()
                 .children(self.attached_files.iter().enumerate().map(|(ix, file)| {
-                    let name = file_name(file);
+                    let captured = (self.attachment_origins.get(file))
+                        .and_then(|origin| origin.snap.as_deref())
+                        .map(|s| captured_label(&s.app_name, &s.window_title));
+                    let name = captured.clone().unwrap_or_else(|| file_name(file));
                     let path = file.clone();
                     let to_remove = file.clone();
                     let thumb = self.attachment_previews.thumbnails.get(file);
@@ -313,7 +354,7 @@ impl Workspace {
                             .ghost()
                             .small()
                             .min_w_0()
-                            .max_w(px(164.))
+                            .max_w(px(if captured.is_some() { 260. } else { 164. }))
                             .accessibility_label(format!("Preview {name}"))
                             .tooltip(match thumb {
                                 Some(Err(message)) => format!("{name}: {message}"),
@@ -403,6 +444,9 @@ impl Workspace {
         };
         let row = row.children(saved.entries.into_iter().enumerate().map(|(ix, entry)| {
             let name = safe_label(&entry.name);
+            let name = entry.captured.as_ref().map_or(name, |from| {
+                captured_label(&from.app_name, &from.window_title)
+            });
             let tag = SharedString::from(format!("sent-attachment-{}-{ix}", item.id));
             let Some(locator) = entry.locator else {
                 return div()
@@ -428,7 +472,7 @@ impl Workspace {
                 .ghost()
                 .small()
                 .icon(icon)
-                .max_w(px(180.))
+                .max_w(px(260.))
                 .min_w_0()
                 .accessibility_label(format!("Preview sent attachment {name}"))
                 .tooltip(format!("Preview {name} from this message"))
@@ -674,7 +718,7 @@ mod tests {
                 (perihelion_core::SENT_ATTACHMENTS_DETAIL_KEY): SentAttachments {
                     thread_id: thread.id.clone(),
                     message_id: id.clone(),
-                    entries: vec![SentAttachment { name: name.into(), locator }],
+                    entries: vec![SentAttachment { name: name.into(), locator, captured: None }],
                     more: 0,
                 }
             });

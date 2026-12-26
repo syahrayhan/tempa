@@ -10,6 +10,7 @@ use std::time::Duration;
 
 use async_channel::Sender;
 
+use crate::workspace::Incoming;
 use gpui_kit::{App, Global};
 use perihelion_core::ItemId;
 use perihelion_engine::snapshots::{
@@ -21,6 +22,10 @@ use perihelion_engine::snapshots::{
 pub(crate) mod fake;
 #[cfg(target_os = "macos")]
 mod mac;
+mod service;
+
+pub use service::Captured;
+pub(crate) use service::{restart, state, suppress, sync};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Permission {
@@ -102,12 +107,12 @@ pub fn install(system: Arc<dyn System>, cx: &mut App) {
     cx.set_global(Installed(system));
 }
 
-/// Uses this computer's screen and keys. Only the app calls this.
-pub fn install_system(cx: &mut App) {
+/// Uses this computer's screen and keys, and gives what is captured to
+/// `deliver`. Only the app calls this.
+pub fn install_system(deliver: impl Fn(Incoming, &mut App) + 'static, cx: &mut App) {
+    service::deliver_with(deliver, cx);
     #[cfg(target_os = "macos")]
     install(Arc::new(mac::Mac), cx);
-    #[cfg(not(target_os = "macos"))]
-    let _ = cx;
 }
 
 pub(crate) fn system(cx: &App) -> Arc<dyn System> {
@@ -175,7 +180,7 @@ pub(crate) fn listen(
 
 /// A picture taken, in the folder pastes go to.
 #[derive(Clone, Debug)]
-pub(crate) struct Taken {
+pub struct Taken {
     pub(crate) path: PathBuf,
     pub(crate) app: String,
     pub(crate) title: String,
@@ -189,11 +194,7 @@ pub(crate) struct Taken {
 
 /// What the app says about the picture, asked for only when the user wants it
 /// and lets Perihelion read it. Without it the picture goes alone.
-pub(crate) fn app_text(
-    system: &dyn System,
-    taken: &Taken,
-    include: bool,
-) -> Option<Accessibility> {
+pub(crate) fn app_text(system: &dyn System, taken: &Taken, include: bool) -> Option<Accessibility> {
     (include && system.allowed(Permission::Accessibility))
         .then(|| system.window_text(taken))
         .flatten()
@@ -289,7 +290,10 @@ mod tests {
         fake.lock().scale = 2.;
         let taken = take(&*fake).unwrap();
         assert_eq!(fake.lock().captured, [7]);
-        assert_eq!((taken.app.as_str(), taken.title.as_str()), ("Editor", "Notes"));
+        assert_eq!(
+            (taken.app.as_str(), taken.title.as_str()),
+            ("Editor", "Notes")
+        );
         assert_eq!(taken.size, (800, 600));
         assert_eq!(image::image_dimensions(&taken.path).unwrap(), (800, 600));
         #[cfg(unix)]
