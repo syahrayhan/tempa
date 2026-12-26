@@ -2,7 +2,7 @@
 
 use super::*;
 use gpui_kit::component::WindowExt as _;
-use gpui_kit::component::input::{InputEvent, Textarea, TextareaState};
+use gpui_kit::component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
 use perihelion_engine::{InheritedDefaults, ProjectChatDefault, ProjectDefaults, ProjectShell};
 
 pub(super) struct Editor {
@@ -17,9 +17,40 @@ pub(super) struct Editor {
     pub(super) github: Option<perihelion_engine::GithubProjectAccount>,
     guide: Entity<TextareaState>,
     _guide: Subscription,
+    name: Entity<InputState>,
+    _named: Subscription,
 }
 
 impl Editor {
+    /// Saved on leaving the field or Enter, as T3 Code does, apart from the defaults.
+    fn rename(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let typed = self.name.read(cx).value().trim().to_string();
+        if typed == self.project.name {
+            return;
+        }
+        let Some(owner) = self.owner.upgrade() else {
+            return;
+        };
+        let renamed = owner.read(cx).engine.rename_project(&self.project.id, &typed);
+        match renamed {
+            Ok(()) => {
+                self.project.name = typed;
+                self.error = None;
+                owner.update(cx, |ws, cx| {
+                    ws.reload_projects();
+                    cx.notify();
+                });
+            }
+            Err(error) => {
+                self.error = Some(error.to_string());
+                let was = self.project.name.clone();
+                self.name
+                    .update(cx, |name, cx| name.set_value(was, window, cx));
+            }
+        }
+        cx.notify();
+    }
+
     fn save(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(owner) = self.owner.upgrade() else {
             return;
@@ -164,7 +195,20 @@ impl Workspace {
                     cx.notify();
                 }
             });
+            let name = cx.new(|cx| InputState::new(window, cx));
+            name.update(cx, |name, cx| name.set_value(project.name.clone(), window, cx));
+            let named = cx.subscribe_in(
+                &name,
+                window,
+                |this: &mut Editor, _, event, window, cx| {
+                    if matches!(event, InputEvent::PressEnter { .. } | InputEvent::Blur) {
+                        this.rename(window, cx);
+                    }
+                },
+            );
             Editor {
+                name,
+                _named: named,
                 owner,
                 project,
                 draft: saved.clone(),
@@ -336,7 +380,16 @@ impl Render for Editor {
             .map(|account| super::project_github::row(account, cx.entity().downgrade(), muted));
         let options = v_flex()
             .gap_3()
-            .child(div().text_sm().truncate().child(self.project.name.clone()))
+            .child(
+                v_flex()
+                    .gap_1()
+                    .child(div().text_sm().font_medium().child("Name"))
+                    .child(
+                        div()
+                            .id("project-title-field")
+                            .child(Input::new(&self.name).aria_label("Project name")),
+                    ),
+            )
             .child(v_flex().gap_1()
                 .child(div().text_sm().font_medium().child("Account"))
                 .child(div().text_xs().text_color(muted)
@@ -488,6 +541,56 @@ mod tests {
     use perihelion_acp::ModelOption;
 
     use crate::settings_view::choose_menu_item;
+
+    #[gpui_kit::test]
+    fn the_project_dialog_renames_on_enter_and_refuses_an_empty_name(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        use std::{cell::RefCell, rc::Rc};
+        let data = tempfile::tempdir().unwrap();
+        let folder = tempfile::tempdir().unwrap();
+        let engine = Engine::in_memory(data.path()).unwrap();
+        let project = engine.add_project(folder.path()).unwrap();
+        cx.update(gpui_kit::init);
+        let editor = Rc::new(RefCell::new(None));
+        let made = editor.clone();
+        cx.update(|app| {
+            app.observe_new(move |_: &mut Editor, _, cx| {
+                *made.borrow_mut() = Some(cx.entity());
+            })
+            .detach();
+        });
+        let mut workspace = None;
+        let for_window = engine.clone();
+        let frame = cx.open_window(size(px(1160.), px(700.)), |window, app| {
+            let view = app.new(|cx| Workspace::new(for_window, data.path().into(), window, cx));
+            workspace = Some(view.clone());
+            Root::new(view, window, app)
+        });
+        let workspace = workspace.unwrap();
+        cx.run_until_parked();
+        cx.update_window(frame.into(), |_, window, app| {
+            workspace.update(app, |ws, cx| ws.open_project_defaults(&project, window, cx));
+        })
+        .unwrap();
+        cx.run_until_parked();
+        let editor = editor.borrow().clone().unwrap();
+        for typed in ["Storefront", ""] {
+            cx.update_window(frame.into(), |_, window, app| {
+                window.render_frame(app);
+                let name = editor.read(app).name.clone();
+                name.update(app, |name, cx| name.focus(window, cx));
+                window.render_frame(app);
+                window.press("cmd-a", app);
+                window.press("backspace", app);
+                window.input(typed, app);
+                window.press("enter", app);
+            })
+            .unwrap();
+            cx.run_until_parked();
+            assert_eq!(engine.projects().unwrap()[0].name, "Storefront", "{typed:?}");
+        }
+    }
 
     #[gpui_kit::test]
     fn project_menu_saves_a_scoped_default_without_starting_an_agent_or_shell(

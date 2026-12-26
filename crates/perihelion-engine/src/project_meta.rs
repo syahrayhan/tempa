@@ -85,6 +85,22 @@ impl Engine {
             .set_setting(&settings_key(project_id), &json)?)
     }
 
+    /// Gives the project another name. Its folder is not touched.
+    pub fn rename_project(&self, project_id: &ProjectId, name: &str) -> Result<()> {
+        let name = name.trim();
+        if name.is_empty() {
+            return Err(Error::Invalid("Project title cannot be empty".into()));
+        }
+        if name.chars().count() > 120 || name.chars().any(char::is_control) {
+            return Err(Error::Invalid(
+                "A project name is one line of at most 120 characters.".into(),
+            ));
+        }
+        let mut project = self.project_of(project_id)?;
+        project.name = name.into();
+        Ok(self.inner.store.upsert_project(&project)?)
+    }
+
     pub fn set_project_pinned(&self, project_id: &ProjectId, pinned: bool) -> Result<()> {
         self.update_project_meta(project_id, |meta| meta.pinned = pinned)
     }
@@ -181,6 +197,19 @@ impl Engine {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_new_name_stays_when_the_folder_is_added_again() {
+        let data = tempfile::tempdir().unwrap();
+        let engine = Engine::in_memory(data.path()).unwrap();
+        let folder = tempfile::tempdir().unwrap();
+        let id = engine.add_project(folder.path()).unwrap().id;
+        engine.rename_project(&id, "  Storefront  ").unwrap();
+        assert_eq!(engine.add_project(folder.path()).unwrap().name, "Storefront");
+        assert!(engine.rename_project(&id, "   ").is_err());
+        assert!(engine.rename_project(&id, "two\nlines").is_err());
+        assert_eq!(engine.projects().unwrap()[0].name, "Storefront");
+    }
 
     #[test]
     fn pin_and_archive_last_until_the_folder_is_added_again() {
