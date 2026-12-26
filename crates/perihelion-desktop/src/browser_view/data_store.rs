@@ -207,7 +207,7 @@ fn write_out(store: Retained<WKWebsiteDataStore>) {
                 &store,
                 performSelector: sel!(description),
                 withObject: None::<&AnyObject>,
-                afterDelay: 60.0f64,
+                afterDelay: 30.0f64,
             ];
         }
     }
