@@ -8,6 +8,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- Pull requests on Forgejo, Gitea, Bitbucket Cloud, Bitbucket Data Center and Azure DevOps: read, create, review and merge them as far as the host allows.
+- Issues on Forgejo and Gitea.
+- Settings → Source control has a row per host with its sign-in state and a switch; Bitbucket tokens are saved there in the Keychain.
 - Terminals can be split side by side or stacked, up to four in a group.
 - `Cmd/Ctrl+D` and `Cmd/Ctrl+Shift+D` split the terminal that has the focus.
 - Shortcuts live in `keybindings.json`, with `when` conditions and several keys per command.

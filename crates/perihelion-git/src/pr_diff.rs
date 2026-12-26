@@ -235,6 +235,9 @@ pub fn pr_diff(
     if let Some(sha) = commit {
         check_sha(sha)?;
     }
+    if let Some(forge) = crate::forge::forge_for(repository) {
+        return forge.diff(&dir, repository, number, commit);
+    }
     let n = number.to_string();
     let domain = repository.domain.as_str();
     let github = match repository.host {

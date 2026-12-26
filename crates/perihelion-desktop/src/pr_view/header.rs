@@ -66,7 +66,35 @@ fn checkout_command(detail: &PrDetail) -> String {
     let number = detail.info.number;
     match detail.repository.host {
         PrHost::GitLab => format!("glab mr checkout {number}"),
+        // `fj` does not check out by number, so the command is one any clone can run.
+        PrHost::Forgejo => {
+            let url = detail.info.url.split("/pulls/").next().unwrap_or_default();
+            let url = url.replace('\'', "'\\''");
+            format!(
+                "git fetch '{url}' refs/pull/{number}/head && git checkout -B pulls/{number} FETCH_HEAD"
+            )
+        }
+        PrHost::Bitbucket => bitbucket_checkout(detail),
+        // `az` checks out a branch of the repository itself, never a fork's.
+        PrHost::AzureDevOps if detail.is_fork => String::new(),
+        PrHost::AzureDevOps => format!("az repos pr checkout --id {number}"),
         _ => format!("gh pr checkout {number}"),
+    }
+}
+
+/// Empty for a fork on Cloud, whose branch is in a repository no address here names.
+fn bitbucket_checkout(detail: &PrDetail) -> String {
+    let number = detail.info.number;
+    let branch = detail.info.head_branch.replace('\'', "'\\''");
+    if !detail.is_fork {
+        format!("git fetch origin '{branch}' && git switch '{branch}'")
+    } else if detail.repository.domain != "bitbucket.org" {
+        format!(
+            "git fetch origin refs/pull-requests/{number}/from && \
+             git checkout -B pulls/{number} FETCH_HEAD"
+        )
+    } else {
+        String::new()
     }
 }
 
@@ -452,7 +480,7 @@ impl PrView {
             .child("·")
             .child(div().flex_none().child(commit_count(detail)))
             .child(div().flex_1())
-            .child(
+            .children((!command.is_empty()).then(|| {
                 Button::new("pr-copy-checkout")
                     .ghost()
                     .xsmall()
@@ -477,8 +505,8 @@ impl PrView {
                     })
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.copy("pr-copy-checkout", command.clone(), cx)
-                    })),
-            )
+                    }))
+            }))
             .into_any_element()
     }
 
@@ -534,12 +562,13 @@ impl PrView {
                 h_flex()
                     .flex_none()
                     .gap_2()
-                    .child(
+                    // Azure DevOps counts none, and a count of nothing says nothing.
+                    .children((detail.changed_files > 0).then(|| {
                         h_flex()
                             .gap_1()
                             .child(Icon::new(IconName::FileDiff).size_3())
-                            .child(file_count(detail.changed_files)),
-                    )
+                            .child(file_count(detail.changed_files))
+                    }))
                     .child(line_counts(detail, cx)),
             )
             .into_any_element()
@@ -663,12 +692,13 @@ impl PrView {
                 h_flex()
                     .flex_none()
                     .gap_2()
-                    .child(
+                    // Azure DevOps counts none, and a count of nothing says nothing.
+                    .children((detail.changed_files > 0).then(|| {
                         h_flex()
                             .gap_1()
                             .child(Icon::new(IconName::FileDiff).size_3())
-                            .child(detail.changed_files.to_string()),
-                    )
+                            .child(detail.changed_files.to_string())
+                    }))
                     .child(line_counts(detail, cx)),
             )
             .into_any_element()

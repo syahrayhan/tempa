@@ -652,8 +652,8 @@ impl ListPage {
                     if !tracked.contains(&source.project) {
                         self.problems.insert(
                             source.project_name,
-                            "Not read. Its `origin` isn't on GitHub or GitLab, the only hosts \
-                             read here."
+                            "Not read. Its `origin` isn't on a host Perihelion \
+                             reads."
                                 .into(),
                         );
                     }

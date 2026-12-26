@@ -35,22 +35,58 @@ impl RepoId {
         self.host == other.host && self.slug().eq_ignore_ascii_case(&other.slug())
     }
 
-    /// Reads `https://domain/owner/repo/pull/N` or `https://domain/group/project/-/merge_requests/N`.
+    /// Reads `https://domain/owner/repo/pull/N`, `https://domain/group/project/-/merge_requests/N`
+    /// or Forgejo's `https://domain/owner/repo/pulls/N`.
     /// `None` when the URL has another shape or a part that could be read as a flag.
     pub fn from_pr_url(url: &str) -> Option<Self> {
+        if crate::pr::pr_host_from_url(url) == PrHost::AzureDevOps {
+            return Self::from_azure_url(url);
+        }
         let rest = url
             .strip_prefix("https://")
             .or_else(|| url.strip_prefix("http://"))?;
         let (domain, path) = rest.split_once('/')?;
-        let (path, number, host) = match path.split_once("/-/merge_requests/") {
-            Some((path, number)) => (path, number, PrHost::GitLab),
-            None => {
-                let (path, number) = path.split_once("/pull/")?;
-                (path, number, PrHost::GitHub)
-            }
-        };
-        number.trim_end_matches('/').parse::<u64>().ok()?;
+        let (path, host) = [
+            ("/-/merge_requests/", PrHost::GitLab),
+            ("/pull/", PrHost::GitHub),
+            ("/pulls/", PrHost::Forgejo),
+            ("/pull-requests/", PrHost::Bitbucket),
+        ]
+        .into_iter()
+        .find_map(|(marker, host)| {
+            let (path, number) = path.rsplit_once(marker)?;
+            // Data Center's pages end in `/overview`.
+            let number = number.trim_end_matches('/');
+            number.trim_end_matches("/overview").parse::<u64>().ok()?;
+            Some((path, host))
+        })?;
+        // `github.com/o/r/pulls/1` is not an address of GitHub's, and no Forgejo lives there.
+        if host == PrHost::Forgejo
+            && matches!(
+                crate::pr::pr_host_from_url(url),
+                PrHost::GitHub | PrHost::GitLab
+            )
+        {
+            return None;
+        }
+        // A Data Center page is `[mount/]projects/KEY/repos/slug`, or `users/name/repos/slug`.
+        let data_center = (host == PrHost::Bitbucket)
+            .then(|| {
+                let parts: Vec<&str> = path.split('/').collect();
+                match parts.as_slice() {
+                    [.., "projects", key, "repos", slug] => Some(format!("{key}/{slug}")),
+                    [.., "users", name, "repos", slug] => Some(format!("~{name}/{slug}")),
+                    _ => None,
+                }
+            })
+            .flatten();
+        let path = data_center.as_deref().unwrap_or(path);
         let safe = |part: &str| {
+            // A personal project's key is `~name`.
+            let part = match host {
+                PrHost::Bitbucket => part.strip_prefix('~').unwrap_or(part),
+                _ => part,
+            };
             !part.is_empty()
                 && !part.starts_with('-')
                 && part != "."
@@ -67,6 +103,23 @@ impl RepoId {
             host,
             domain: domain.to_string(),
             path: path.to_string(),
+        })
+    }
+}
+
+impl RepoId {
+    /// `…/_git/repo/pullrequest/N`, whose names may hold spaces.
+    fn from_azure_url(url: &str) -> Option<Self> {
+        let rest = url.strip_prefix("https://")?;
+        let (authority, path) = rest.split_once('/')?;
+        let domain = authority.rsplit_once('@').map_or(authority, |(_, d)| d);
+        let (path, number) = path.trim_end_matches('/').rsplit_once("/pullrequest/")?;
+        number.parse::<u64>().ok()?;
+        let (domain, path) = crate::azure::address(domain, path)?;
+        Some(Self {
+            host: PrHost::AzureDevOps,
+            domain,
+            path,
         })
     }
 }
@@ -833,10 +886,20 @@ pub fn pr_detail(dir: &Path, number: u64) -> Result<PrDetail> {
 /// [`pr_detail`] of a pull request of `other`, or of the checkout's own repository.
 pub fn pr_detail_in(dir: &Path, other: Option<&RepoId>, number: u64) -> Result<PrDetail> {
     let dir = absolute(dir)?;
+    let host = other.map_or_else(|| detect_pr_host(&dir), |repo| repo.host);
+    if let Some(forge) = crate::forge::forge(host) {
+        let repo = other
+            .cloned()
+            .or_else(|| crate::origin_repo(&dir))
+            .ok_or_else(|| Error::InvalidInput("`origin` names no repository".to_owned()))?;
+        return crate::forge::forge_for(&repo)
+            .unwrap_or(forge)
+            .detail(&dir, &repo, number);
+    }
     let n = number.to_string();
     let read = |program: &str, args: &[&str]| read_cli(&dir, program, args, number);
     let slug = other.map(|repo| format!("{}/{}", repo.domain, repo.path));
-    match other.map_or_else(|| detect_pr_host(&dir), |repo| repo.host) {
+    match host {
         PrHost::GitHub => {
             let mut args = vec!["pr", "view", &n, "--json", GITHUB_VIEW];
             if let Some(slug) = &slug {

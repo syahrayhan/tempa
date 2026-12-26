@@ -659,7 +659,7 @@ fn folders_on_a_host_that_is_not_read_are_named(cx: &mut TestAppContext) {
             "remote",
             "set-url",
             "origin",
-            "https://bitbucket.org/o/r.git",
+            "https://git.example.com/o/r.git",
         ])
         .current_dir(&folder)
         .status()
@@ -669,7 +669,7 @@ fn folders_on_a_host_that_is_not_read_are_named(cx: &mut TestAppContext) {
     page.update(cx, |page, cx| page.reload(cx));
     cx.run_until_parked();
     page.update(cx, |page, _| {
-        assert!(page.problems["elsewhere"].contains("GitHub or GitLab"));
+        assert!(page.problems["elsewhere"].contains("a host Perihelion reads"));
         assert!(page.unreadable(), "not said to have no pull requests");
     });
 }

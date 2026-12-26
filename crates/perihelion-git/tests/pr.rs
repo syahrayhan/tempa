@@ -59,9 +59,18 @@ fn checks_and_list_are_empty_without_supported_host() {
     let t = repo!(committed);
     assert!(pr_checks(&t.root).unwrap().is_empty());
     assert!(list_open_prs(&t.root, 10).unwrap().is_empty());
-    t.git(&["remote", "add", "origin", "https://bitbucket.org/o/r.git"]);
+    t.git(&["remote", "add", "origin", "https://git.example.com/o/r.git"]);
     assert!(pr_checks(&t.root).unwrap().is_empty());
     assert!(list_open_prs(&t.root, 10).unwrap().is_empty());
+    // A host that is read says what it needs instead.
+    t.git(&[
+        "remote",
+        "set-url",
+        "origin",
+        "https://bitbucket.org/o/r.git",
+    ]);
+    let why = list_open_prs(&t.root, 10).unwrap_err().to_string();
+    assert!(why.contains("Bitbucket needs a token"), "{why}");
 }
 
 #[test]
