@@ -7,6 +7,17 @@ const MAX_DEPTH: usize = 48;
 /// every level.
 const MAX_STYLED_DEPTH: usize = 8;
 const MAX_CSS: usize = 8_192;
+/// The style sheet's length times the elements it is held against.
+const MAX_STYLED: usize = 8_000_000;
+const MAX_CLASS: usize = 128;
+/// Of every attribute but the points of a shape: some take time that grows with
+/// the square of their length.
+const MAX_ATTRIBUTE: usize = 2_048;
+const MAX_TEXT: usize = 256 * 1024;
+const MAX_DASHES: f64 = 50_000.;
+/// How often drawing may go over a picture of the largest size, by the count of
+/// [`Work`]. What needs more is drawn smaller.
+const MAX_WORK: f64 = 50.;
 /// Groups inside each other that are drawn on a canvas of their own, each of
 /// up to 25 times the picture.
 const MAX_LAYERS: usize = 4;
@@ -30,6 +41,9 @@ pub fn svg_to_png(text: &str, max_edge: u16, grow: bool) -> Result<(Vec<u8>, (u3
 }
 
 fn rasterize(text: &str, max_edge: f32, grow: bool) -> Result<tiny_skia::Pixmap, String> {
+    if text.len() > MAX_TEXT {
+        return Err("SVG exceeds the 256 KiB preview limit.".into());
+    }
     let source = roxmltree::Document::parse_with_options(
         text,
         roxmltree::ParsingOptions {
@@ -45,18 +59,21 @@ fn rasterize(text: &str, max_edge: f32, grow: bool) -> Result<tiny_skia::Pixmap,
     if source.descendants().any(|node| node.is_pi()) {
         return Err("External SVG instructions are not previewed.".into());
     }
-    let css: usize = root
-        .descendants()
-        .filter(|node| node.tag_name().name() == "style")
-        .flat_map(|sheet| sheet.children())
-        .map(|text| text.text().map_or(0, str::len))
-        .sum();
+    let sheets = || {
+        root.descendants()
+            .filter(|node| node.tag_name().name() == "style")
+            .flat_map(|sheet| sheet.children())
+            .filter_map(|text| text.text())
+    };
+    let css: usize = sheets().map(str::len).sum();
     let deepest = if css == 0 {
         MAX_DEPTH
     } else {
         MAX_STYLED_DEPTH
     };
-    if css > MAX_CSS {
+    let elements = root.descendants().filter(roxmltree::Node::is_element);
+    // `[d~=x]` reads a whole drawing for every element.
+    if css > MAX_CSS || css * elements.count() > MAX_STYLED || sheets().any(|s| s.contains('[')) {
         return Err("SVG structure exceeds the preview limits.".into());
     }
     for node in root.descendants().filter(roxmltree::Node::is_element) {
@@ -86,7 +103,18 @@ fn rasterize(text: &str, max_edge: f32, grow: bool) -> Result<tiny_skia::Pixmap,
         {
             return Err(SUBSET.into());
         }
-        if node.ancestors().take(deepest + 1).count() > deepest || node.attributes().len() > 64 {
+        let too_long = |attr: roxmltree::Attribute| {
+            let most = match attr.name() {
+                "d" | "points" => MAX_TEXT,
+                "class" if css > 0 => MAX_CLASS,
+                _ => MAX_ATTRIBUTE,
+            };
+            attr.value().len() > most
+        };
+        if node.ancestors().take(deepest + 1).count() > deepest
+            || node.attributes().len() > 64
+            || node.attributes().any(too_long)
+        {
             return Err("SVG structure exceeds the preview limits.".into());
         }
         // Never load data, local or remote references. Local CSS references to
@@ -108,12 +136,17 @@ fn rasterize(text: &str, max_edge: f32, grow: bool) -> Result<tiny_skia::Pixmap,
     };
     let tree = usvg::Tree::from_xmltree(&source, &options)
         .map_err(|_| "Couldn't parse a static SVG drawing.")?;
-    if !draws_cheaply(tree.root(), 0) {
+    let size = tree.size();
+    let mut work = Work::new(size);
+    if !work.add(tree.root(), 0) || work.dashes > MAX_DASHES {
         return Err(SUBSET.into());
     }
-    let size = tree.size();
     let fits = f64::from(max_edge) / f64::from(size.width().max(size.height()));
-    let scale = if grow { fits } else { fits.min(1.) };
+    let mut scale = if grow { fits } else { fits.min(1.) };
+    let most = MAX_WORK * f64::from(max_edge) * f64::from(max_edge);
+    while work.at(scale) > most {
+        scale *= 0.8;
+    }
     let dimension = |edge| {
         (f64::from(edge) * scale)
             .round()
@@ -129,16 +162,107 @@ fn rasterize(text: &str, max_edge: f32, grow: bool) -> Result<tiny_skia::Pixmap,
     Ok(pixmap)
 }
 
-/// Whether nothing below `group` asks for a filter, which an attribute or a
-/// style can do too, or for many canvases at once.
-fn draws_cheaply(group: &usvg::Group, layers: usize) -> bool {
-    let layers = layers + usize::from(group.should_isolate());
-    layers <= MAX_LAYERS
-        && group.filters().is_empty()
-        && group.children().iter().all(|node| match node {
-            usvg::Node::Group(group) => draws_cheaply(group, layers),
-            _ => true,
+/// About what drawing a tree costs, at the size the file gives itself.
+struct Work {
+    width: f64,
+    height: f64,
+    /// Pixels painted: more for a gradient, by its stops, and for a canvas that
+    /// is laid over what is below it.
+    area: f64,
+    /// Rows of pixels the outlines go through.
+    rows: f64,
+    dashes: f64,
+}
+
+impl Work {
+    fn new(size: usvg::Size) -> Self {
+        Self {
+            width: size.width().into(),
+            height: size.height().into(),
+            area: 0.,
+            rows: 0.,
+            dashes: 0.,
+        }
+    }
+
+    fn at(&self, scale: f64) -> f64 {
+        self.area * scale * scale + self.rows * scale
+    }
+
+    /// The part of `area` within the picture and `beyond` times its size around it.
+    fn within(&self, area: usvg::Rect, beyond: f64) -> f64 {
+        let part = |from: f32, to: f32, edge: f64| {
+            let clamp = |at: f32| f64::from(at).clamp(-beyond * edge, (1. + beyond) * edge);
+            clamp(to) - clamp(from)
+        };
+        part(area.left(), area.right(), self.width) * part(area.top(), area.bottom(), self.height)
+    }
+
+    /// Counts what is below `group`. `false` when that asks for a filter, which
+    /// an attribute or a style can do too, or for many canvases at once.
+    fn add(&mut self, group: &usvg::Group, layers: usize) -> bool {
+        let layers = layers + usize::from(group.should_isolate());
+        if layers > MAX_LAYERS || !group.filters().is_empty() {
+            return false;
+        }
+        if group.should_isolate() {
+            self.area += 4. * self.within(group.abs_layer_bounding_box().to_rect(), 2.);
+        }
+        group.children().iter().all(|node| match node {
+            usvg::Node::Group(group) => self.add(group, layers),
+            usvg::Node::Path(path) => {
+                self.add_path(path);
+                true
+            }
+            _ => false,
         })
+    }
+
+    fn add_path(&mut self, path: &usvg::Path) {
+        use tiny_skia::PathSegment;
+        let area = self.within(path.abs_stroke_bounding_box(), 0.);
+        let shades = |paint: &usvg::Paint| match paint {
+            usvg::Paint::LinearGradient(gradient) => 2. + gradient.stops().len() as f64,
+            usvg::Paint::RadialGradient(gradient) => 2. + gradient.stops().len() as f64,
+            _ => 1.,
+        };
+        let (sx, sy) = path.abs_transform().get_scale();
+        let scale = f64::from(sx.max(sy));
+        let (mut length, mut rows) = (0., 0.);
+        let (mut at, mut start) = (tiny_skia::Point::zero(), tiny_skia::Point::zero());
+        for segment in path.data().segments() {
+            // No longer than the way along its control points.
+            let points = match segment {
+                PathSegment::MoveTo(to) => {
+                    (at, start) = (to, to);
+                    continue;
+                }
+                PathSegment::LineTo(to) => [to; 3],
+                PathSegment::QuadTo(one, to) => [one, to, to],
+                PathSegment::CubicTo(one, two, to) => [one, two, to],
+                PathSegment::Close => [start; 3],
+            };
+            let mut part = 0.;
+            for to in points {
+                part += f64::from(at.distance(to));
+                at = to;
+            }
+            length += part;
+            rows += (part * scale).min(self.height);
+        }
+        if let Some(fill) = path.fill() {
+            self.area += area * shades(fill.paint());
+            self.rows += 4. * rows;
+        }
+        if let Some(stroke) = path.stroke() {
+            self.area += area * shades(stroke.paint());
+            self.rows += 8. * rows;
+            if let Some(dashes) = stroke.dasharray() {
+                let period: f64 = dashes.iter().copied().map(f64::from).sum();
+                self.dashes += length / period * dashes.len() as f64;
+            }
+        }
+    }
 }
 
 #[cfg(test)]
@@ -166,6 +290,7 @@ mod tests {
         let rect = "<rect width='1e6' height='1e6'/>";
         let blurs = format!("<g filter='{}'>{rect}</g>", "blur(5) ".repeat(2_000));
         let stars = format!("<style>{}q{{fill:red}}</style>", "* ".repeat(12));
+        let svg = |body: &str| format!("<svg xmlns='{SVG_NS}' width='50' height='50'>{body}</svg>");
         let started = std::time::Instant::now();
         for body in [
             // A layer hundreds of times the picture.
@@ -180,11 +305,48 @@ mod tests {
             nested(MAX_LAYERS + 1, "<g opacity='.9'>", rect),
             format!("{stars}{}", nested(44, "<g>", rect)),
             format!("<style>{}</style>", "a{b:c}".repeat(2_000)),
+            // A long value read again and again.
+            format!(
+                "<style>{}q{{}}</style><g class='{}'>{}</g>",
+                ".b>*,".repeat(1_600),
+                " ".repeat(200_000),
+                rect.repeat(20)
+            ),
+            format!("<style>{}q{{}}</style>{rect}", "[d~=x]>*,".repeat(800)),
+            format!("<g style='{}'>{rect}</g>", "fill:red;".repeat(20_000)),
+            "<path stroke='red' stroke-dasharray='.1 .1' d='M0 0H99000'/>".repeat(10),
         ] {
-            let text = format!("<svg xmlns='{SVG_NS}' width='50' height='50'>{body}</svg>");
-            assert!(svg_to_png(&text, 64, true).is_err(), "{body:.80}");
+            assert!(svg_to_png(&svg(&body), 64, true).is_err(), "{body:.80}");
         }
         assert!(started.elapsed().as_secs() < 10, "{:?}", started.elapsed());
+
+        // Dear by what it covers: drawn smaller.
+        let stops = "<stop stop-color='red'/>".repeat(3_800);
+        for (body, edge) in [
+            (
+                format!("<g opacity='.9' style='mix-blend-mode:luminosity'>{rect}</g>")
+                    .repeat(1_300),
+                256,
+            ),
+            (nested(MAX_LAYERS, "<g opacity='.9'>", rect), 1_600),
+            (
+                format!(
+                    "<linearGradient id='a'>{stops}</linearGradient>{}",
+                    "<path fill='url(#a)' d='M0 0h50v50H0'/>".repeat(100)
+                ),
+                256,
+            ),
+            (
+                format!("<path d='M0 0{}'/>", "L1 50L2 0".repeat(25_000)),
+                1_600,
+            ),
+        ] {
+            let started = std::time::Instant::now();
+            let (_, (width, _)) = svg_to_png(&svg(&body), edge, true).unwrap();
+            let took = started.elapsed();
+            assert!(width < u32::from(edge), "{width}: {body:.80}");
+            assert!(took.as_secs() < 20, "{took:?}: {body:.80}");
+        }
 
         // Numbers the drawing library panics on.
         let odd = format!(

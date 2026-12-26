@@ -491,6 +491,45 @@ fn a_scheduled_task_is_never_looser_than_its_maker() {
 }
 
 #[test]
+fn an_agents_schedule_starts_no_action_below_full_access() {
+    let setup = Setup::new();
+    let engine = &setup.fx.engine;
+    let action = perihelion_engine::ProjectAction {
+        id: "up".into(),
+        name: "Up".into(),
+        command: "true".into(),
+        run_on_worktree_create: true,
+        run_on_settle: true,
+        ..Default::default()
+    };
+    engine
+        .update_settings(|settings| settings.project_actions = vec![action])
+        .unwrap();
+    for (mode, runs) in [
+        (RuntimeMode::ApprovalRequired, false),
+        (RuntimeMode::FullAccess, true),
+    ] {
+        engine
+            .set_chat_runtime_mode(&setup.parent.id, mode)
+            .unwrap();
+        let ask = json!({
+            "prompt": "check the build",
+            "schedule": {"type": "interval", "everyMs": 3_600_000},
+            "bindToCurrentThread": false,
+        });
+        let task = setup.tool("schedule_task", ask).unwrap();
+        let task = task["scheduledTaskId"].as_str().unwrap();
+        let now = perihelion_engine::local_now();
+        let due = engine.run_scheduled_task_now(task, &now).unwrap().unwrap();
+        let chat = engine.prepare_task_run(&due).unwrap().thread;
+        assert!(chat.worktree_path.is_some());
+        let on_create = engine.take_worktree_action(&chat.id).unwrap();
+        assert_eq!(on_create.is_some(), runs, "{mode:?}");
+        assert_eq!(engine.settle_action(&chat).unwrap().is_some(), runs);
+    }
+}
+
+#[test]
 fn a_handoff_moves_the_chat_once_its_turn_ends() {
     let setup = Setup::new();
     let engine = &setup.fx.engine;
