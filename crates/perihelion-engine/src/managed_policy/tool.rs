@@ -32,7 +32,7 @@ fn draft(file: &Path) -> Result<ManagedPolicy, String> {
 /// # Errors
 /// What keeps this build from enforcing it.
 pub fn policy_check(file: &Path) -> Result<ManagedPolicy, String> {
-    resolve(draft(file)?, file, None, &remote::download).map_err(|error| error.to_string())
+    resolve(draft(file)?, file, None, false, &remote::download).map_err(|error| error.to_string())
 }
 
 /// The draft at `file` signed for `url` with the PEM key `key`.

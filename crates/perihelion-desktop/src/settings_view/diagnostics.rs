@@ -130,7 +130,15 @@ impl SettingsView {
         cx.spawn(async move |this, cx| {
             loop {
                 let data = data.clone();
-                let tail = cx.background_spawn(async move { log_tail(&data) }).await;
+                let tail = cx
+                    .background_spawn(async move {
+                        let mut tail = log_tail(&data);
+                        for entry in tail.lines.iter_mut().chain(&mut tail.failures) {
+                            *entry = crate::broadcast::mask_tokens(entry);
+                        }
+                        tail
+                    })
+                    .await;
                 let drawn = this.update(cx, |this, cx| {
                     this.diagnostics.seen.set(false);
                     this.diagnostics.log = tail;
@@ -208,7 +216,7 @@ impl SettingsView {
                     look,
                     ["diagnostics-copy-failures", "diagnostics-failures"],
                     "Recent failures",
-                    "Warnings and errors from the app's log, newest first.",
+                    "Warnings and errors from the app's log, newest first. May contain file paths and command output.",
                     "No warnings or errors found.",
                     &log.failures,
                     cx,
@@ -217,7 +225,7 @@ impl SettingsView {
                     look,
                     ["diagnostics-copy-log", "diagnostics-log"],
                     "Live logs",
-                    "The newest lines of the app's log on this Mac.",
+                    "The newest lines of the app's log on this Mac. May contain file paths and command output.",
                     "The log is empty.",
                     &log.lines,
                     cx,
@@ -287,7 +295,7 @@ impl SettingsView {
         let body = v_flex().gap_3()
             .child(card(look, vec![setting_row(look, "Collect local operation diagnostics", Some("Off by default. This data stays on this Mac unless you set a receiver below.".into()), switch)]))
             .child(div().text_sm().text_color(look.muted).child(format!(
-                "Keeps up to {RETENTION_DAYS} days of coarse timings and outcomes ({MAX_LOCAL_KIB} KiB total). Older files are removed while Perihelion runs. Turning collection off keeps existing samples until expiry or Clear."
+                "Keeps up to {RETENTION_DAYS} days of coarse timings and outcomes, each with the minute it ended, on this computer ({MAX_LOCAL_KIB} KiB total). Older files are removed while Perihelion runs. Turning collection off keeps existing samples until expiry or Clear."
             )))
             .child(div().text_xs().text_color(look.muted).child("This report never includes chat content, credentials, account names, paths, tool output, or legacy crash logs. It does not change local chat history or other logs."))
             .child(controls)
@@ -451,7 +459,11 @@ mod tests {
         let data = temp.path().join("data");
         let engine = Engine::open(&data).unwrap();
         let log = data.join("perihelion.log");
-        std::fs::write(&log, "1700000000 WARN  perihelion: first trouble\n").unwrap();
+        std::fs::write(
+            &log,
+            "1700000000 WARN  perihelion: first trouble ghp_abcdefgh12345678\n",
+        )
+        .unwrap();
         let mut view = None;
         cx.update(gpui_kit::init);
         let handle = cx.open_window(size(px(1200.), px(2600.)), |w, app| {
@@ -467,7 +479,7 @@ mod tests {
         frame(cx, handle, |w, app| {
             w.click("diagnostics-copy-failures", app);
             let copied = app.read_from_clipboard().unwrap().text().unwrap();
-            assert!(copied.contains("first trouble"), "{copied}");
+            assert!(copied.contains("first trouble [hidden]"), "{copied}");
         });
 
         std::fs::write(&log, "1700000001 INFO  perihelion: later line\n").unwrap();

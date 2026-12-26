@@ -357,7 +357,20 @@ impl Engine {
                 ));
             }
         }
-        if pick.is_some_and(|pick| pick.agent != agent.id) && self.has_turn_running(chat)? {
+        // A chat never set runs what its last turn used.
+        let current = match pick {
+            Some(pick) => Some(pick.agent.clone()),
+            None => {
+                let failed = |e: perihelion_store::StoreError| e.to_string();
+                let store = self.store();
+                match store.latest_run(chat).map_err(failed)? {
+                    Some(run) => store.get_session(&run.session_id).map_err(failed)?,
+                    None => None,
+                }
+                .map(|session| session.provider_scope())
+            }
+        };
+        if current.is_some_and(|current| current != agent.id) && self.has_turn_running(chat)? {
             return Err("A turn is running. Change the provider when it ends.".into());
         }
         let held = pick

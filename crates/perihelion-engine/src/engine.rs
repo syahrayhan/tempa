@@ -217,7 +217,7 @@ impl Engine {
             .map_err(|e| Error::io(format!("creating {}", data_dir.display()), e))?;
         let store = Store::open(database_path(data_dir))?;
         let engine = Engine::with_store(store, data_dir, Secrets::Keychain);
-        engine.load_installed_policy()?;
+        engine.load_installed_policy(false)?;
         engine.recover_interrupted_runs()?;
         if let Err(error) = engine.settle_lost_turns() {
             log::warn!("couldn't settle the messages that never started: {error}");
@@ -343,7 +343,7 @@ impl Engine {
     pub fn open_for_helper(data_dir: &Path) -> Result<Engine> {
         let store = Store::open(database_path(data_dir))?;
         let engine = Engine::with_store(store, data_dir, Secrets::Keychain);
-        engine.load_installed_policy()?;
+        engine.load_installed_policy(true)?;
         Ok(engine)
     }
 

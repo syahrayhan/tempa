@@ -289,6 +289,7 @@ fn resolve(
     found: ManagedPolicy,
     path: &Path,
     saved: Option<&Path>,
+    saved_first: bool,
     fetch: &dyn Fn(&str) -> std::result::Result<String, String>,
 ) -> Result<ManagedPolicy> {
     let Some(pointer) = found.remote.clone() else {
@@ -302,7 +303,7 @@ fn resolve(
         }
     };
     let url = remote::shown(pointer.url());
-    match remote::published(&pointer, saved, fetch, &parse) {
+    match remote::published(&pointer, saved, saved_first, fetch, &parse) {
         Ok(mut policy) => {
             policy.source = url;
             Ok(policy)
@@ -325,7 +326,7 @@ impl ManagedPolicy {
     pub fn load(path: &Path, owner: u32) -> Result<Option<Self>> {
         let found = read_file(path, owner)?;
         found
-            .map(|policy| resolve(policy, path, None, &remote::download))
+            .map(|policy| resolve(policy, path, None, false, &remote::download))
             .transpose()
     }
 
@@ -333,6 +334,11 @@ impl ManagedPolicy {
     /// set for the app. Both at once is refused. The copy of a published policy
     /// is kept in `data_dir`.
     pub fn installed(data_dir: &Path) -> Result<Option<Self>> {
+        Self::installed_from(data_dir, false)
+    }
+
+    /// `saved_first`: see [`remote::published`].
+    fn installed_from(data_dir: &Path, saved_first: bool) -> Result<Option<Self>> {
         let file = read_file(Path::new(POLICY_PATH), 0)?;
         let profile = Path::new(native::PROFILE_PATH);
         let set = if cfg!(target_os = "macos") {
@@ -356,7 +362,7 @@ impl ManagedPolicy {
             (None, None) => return Ok(None),
         };
         let saved = data_dir.join(remote::SAVED_NAME);
-        resolve(policy, path, Some(&saved), &remote::download).map(Some)
+        resolve(policy, path, Some(&saved), saved_first, &remote::download).map(Some)
     }
 
     fn parse(text: &str) -> std::result::Result<Self, String> {
@@ -370,8 +376,9 @@ impl ManagedPolicy {
             return Err("names no organization".into());
         }
         if let Some(url) = &policy.support_url
-            && !url.starts_with("https://")
-            && !url.starts_with("http://")
+            && !url.split_once("://").is_some_and(|(scheme, _)| {
+                scheme.eq_ignore_ascii_case("https") || scheme.eq_ignore_ascii_case("http")
+            })
         {
             return Err("has a supportUrl that is not a web address".into());
         }
@@ -632,8 +639,8 @@ impl Engine {
     }
 
     /// [`ManagedPolicy::installed`], kept until the app is opened again.
-    pub(crate) fn load_installed_policy(&self) -> Result<()> {
-        if let Some(policy) = ManagedPolicy::installed(self.data_dir())? {
+    pub(crate) fn load_installed_policy(&self, helper: bool) -> Result<()> {
+        if let Some(policy) = ManagedPolicy::installed_from(self.data_dir(), helper)? {
             let _ = self.inner.policy.set(policy);
         }
         Ok(())
@@ -853,7 +860,7 @@ mod tests {
         let found = read_file(&path, owner).unwrap().unwrap();
         let away = |_: &str| Err("away".to_owned());
         let saved = path.with_file_name("saved");
-        let error = resolve(found.clone(), &path, Some(&saved), &away).unwrap_err();
+        let error = resolve(found.clone(), &path, Some(&saved), false, &away).unwrap_err();
         assert!(
             error.to_string().contains("points at https://p.example/x"),
             "{error}"
@@ -862,10 +869,10 @@ mod tests {
         let optional = pointer.replace("\"publicKeys\"", "\"required\": false, \"publicKeys\"");
         std::fs::write(&path, &optional).unwrap();
         let found = read_file(&path, owner).unwrap().unwrap();
-        let open = resolve(found.clone(), &path, Some(&saved), &away).unwrap();
+        let open = resolve(found.clone(), &path, Some(&saved), false, &away).unwrap();
         assert!(open.settings.is_empty());
         // A check of a draft still says what is wrong.
-        assert!(resolve(found, &path, None, &away).is_err());
+        assert!(resolve(found, &path, None, false, &away).is_err());
 
         for beside in [r#""settings": {},"#, r#""limits": {},"#] {
             let both = pointer.replace("\"remote\"", &format!("{beside} \"remote\""));

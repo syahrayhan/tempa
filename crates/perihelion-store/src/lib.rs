@@ -40,7 +40,7 @@ pub use search::SearchHit;
 pub use subagents::{Subagent, SubagentStatus};
 pub use thread_groups::ThreadGroup;
 
-use rusqlite::{Connection, Transaction, TransactionBehavior};
+use rusqlite::{Connection, OpenFlags, Transaction, TransactionBehavior};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
 use std::time::Duration;
@@ -88,11 +88,7 @@ impl Store {
     /// What `perihelion doctor` reports: the result of SQLite's quick check, and
     /// the bytes [`Store::reclaim`] would give back.
     pub fn health(&self) -> Result<(String, u64)> {
-        let conn = self.lock();
-        let check = conn.query_row("PRAGMA quick_check(1)", [], |row| row.get(0))?;
-        let pages: i64 = conn.query_row("PRAGMA freelist_count", [], |row| row.get(0))?;
-        let size: i64 = conn.query_row("PRAGMA page_size", [], |row| row.get(0))?;
-        Ok((check, pages.saturating_mul(size).max(0) as u64))
+        health_of(&self.lock())
     }
 
     /// Gives the room of deleted rows back to the disk.
@@ -172,6 +168,21 @@ impl Store {
         tx.commit()?;
         Ok(out)
     }
+}
+
+fn health_of(conn: &Connection) -> Result<(String, u64)> {
+    let check = conn.query_row("PRAGMA quick_check(1)", [], |row| row.get(0))?;
+    let pages: i64 = conn.query_row("PRAGMA freelist_count", [], |row| row.get(0))?;
+    let size: i64 = conn.query_row("PRAGMA page_size", [], |row| row.get(0))?;
+    Ok((check, pages.saturating_mul(size).max(0) as u64))
+}
+
+/// [`Store::health`] of the database at `path`, opened read-only: nothing is
+/// migrated or written, as `perihelion doctor --dry-run` promises.
+pub fn health_read_only(path: &Path) -> Result<(String, u64)> {
+    let conn = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    conn.busy_timeout(BUSY_TIMEOUT)?;
+    health_of(&conn)
 }
 
 /// Applies every migration newer than `PRAGMA user_version`, each in its own

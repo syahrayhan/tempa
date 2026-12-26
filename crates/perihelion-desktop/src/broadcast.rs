@@ -15,6 +15,23 @@ use gpui_kit::{App, Context, EntityId, Font, Global, SharedString, Task};
 use memchr::memmem::Finder;
 use regex::Regex;
 
+/// An API key or token by its prefix, and a value named as one.
+const TOKEN_PATTERNS: [&str; 2] = [
+    r"(?-u:\b)(?:sk[-_]|gh[pousr]_|github_pat_|glpat-|xox[baprs]-|AIza|AKIA|npm_|hf_)[A-Za-z0-9_-]{8,}",
+    r#"(?-u:\b)(?:bearer\s+|[A-Za-z0-9_-]{0,64}(?:api[_-]?key|token|password|secret)(?-u:\b)["']?\s*[:=]\s*["']?)[A-Za-z0-9_.+/%=~-]{6,}"#,
+];
+
+/// `text` with what looks like a key, a token or a password hidden.
+pub(crate) fn mask_tokens(text: &str) -> String {
+    static TOKENS: LazyLock<Regex> = LazyLock::new(|| {
+        let [prefixed, named] = TOKEN_PATTERNS;
+        // And a JSON Web Token.
+        let jwt = r"eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]*";
+        Regex::new(&format!("(?i){prefixed}|{named}|{jwt}")).expect("the patterns are valid")
+    });
+    TOKENS.replace_all(text, "[hidden]").into_owned()
+}
+
 /// T3 Code's patterns: e-mail, IPv4, IPv6, key prefixes, named secrets, money.
 /// Its `\w`, `\d` and `\b` are ASCII, so they are written out. `regex` takes
 /// linear time and never gives up on a long line.
@@ -23,8 +40,8 @@ static SENSITIVE: LazyLock<Regex> = LazyLock::new(|| {
         r"[A-Za-z0-9_.+%-]{1,64}@[A-Za-z0-9_.-]+\.[a-z]{2,}",
         r"(?-u:\b)(?:[0-9]{1,3}\.){3}[0-9]{1,3}(?-u:\b)",
         r"(?:[0-9a-f]{0,4}:){3,7}[0-9a-f]{0,4}|[0-9a-f]{0,4}::[0-9a-f]{1,4}(?-u:\b)",
-        r"(?-u:\b)(?:sk[-_]|gh[pousr]_|github_pat_|glpat-|xox[baprs]-|AIza|AKIA|npm_|hf_)[A-Za-z0-9_-]{8,}",
-        r#"(?-u:\b)(?:bearer\s+|[A-Za-z0-9_-]{0,64}(?:api[_-]?key|token|password|secret)(?-u:\b)["']?\s*[:=]\s*["']?)[A-Za-z0-9_.+/%=~-]{6,}"#,
+        TOKEN_PATTERNS[0],
+        TOKEN_PATTERNS[1],
         r"(?:US\$|[$€£])\s?[0-9][0-9,.\x{a0}\x{202f}]*|(?-u:\b)[0-9][0-9,.\x{a0}\x{202f}]{0,32}\s?(?:US\$|\$US(?-u:\b)|[$€£]|USD(?-u:\b))",
     ];
     Regex::new(&format!("(?i){}", patterns.join("|"))).expect("the patterns are valid")

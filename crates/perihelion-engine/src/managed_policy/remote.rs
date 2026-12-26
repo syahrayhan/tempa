@@ -200,10 +200,12 @@ pub(super) fn download(url: &str) -> Result<String, String> {
 
 /// The verified policy at `remote`, as `parse` reads it: what `fetch` gets, else
 /// the copy in `saved`. With `saved` the copy is kept and fallen back on; without
-/// it, as for a draft being checked, what is wrong is reported.
+/// it, as for a draft being checked, what is wrong is reported. `saved_first`
+/// downloads only without a copy that verifies, as a helper of the app does.
 pub(super) fn published<T>(
     remote: &Remote,
     saved: Option<&Path>,
+    saved_first: bool,
     fetch: &dyn Fn(&str) -> Result<String, String>,
     parse: &dyn Fn(&str) -> Result<T, String>,
 ) -> Result<T, String> {
@@ -212,6 +214,10 @@ pub(super) fn published<T>(
         return Err("none of its publicKeys is an Ed25519 public key in PEM form".into());
     }
     let read = |token: &str| verify(token, &remote.url, &keys).and_then(|text| parse(&text));
+    if saved_first && let Some(copy) = saved.and_then(|s| read_saved(s).and_then(|t| read(&t)).ok())
+    {
+        return Ok(copy);
+    }
     let downloaded = fetch(&remote.url)
         .map_err(|why| format!("it cannot be downloaded ({why})"))
         .and_then(|token| read(&token).map(|policy| (policy, token)));
@@ -296,7 +302,7 @@ mod tests {
         let saved = folder.path().join("data").join(SAVED_NAME);
         let parse = |text: &str| Ok(serde_json::from_str::<Value>(text).unwrap());
         let got = |fetched: Result<String, String>, saved: Option<&Path>| {
-            published(&remote, saved, &|_| fetched.clone(), &parse)
+            published(&remote, saved, false, &|_| fetched.clone(), &parse)
         };
 
         let away = Err("away".to_owned());
@@ -320,6 +326,15 @@ mod tests {
         old["exp"] = json!(1);
         let expired = sign(&old, URL, &private).unwrap();
         assert_eq!(got(Ok(expired), None).unwrap_err(), "it has expired");
+
+        // A helper asks the host only without a good copy.
+        let asked = |_: &str| -> Result<String, String> { panic!("downloaded again") };
+        let helper = published(&remote, Some(&saved), true, &asked, &parse);
+        assert_eq!(helper, Ok(document.clone()));
+        std::fs::remove_file(&saved).unwrap();
+        let again = |_: &str| Ok(token.clone());
+        let helper = published(&remote, Some(&saved), true, &again, &parse);
+        assert_eq!(helper, Ok(document.clone()));
 
         // A copy somebody edited is no copy.
         std::fs::write(&saved, sign(&document, URL, &other).unwrap()).unwrap();

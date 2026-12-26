@@ -206,7 +206,7 @@ impl DiagnosticSummary {
         text
     }
     /// The busiest spans, as T3 Code's `t3 trace summary` prints them. A span is kept with
-    /// its day and the bucket of its duration, so there are no times and no rate per minute.
+    /// the minute it ended, which `--since` reads, and only a bucket of its duration.
     fn table(&self, limit: usize, window: &str) -> String {
         let mut spans: Vec<_> = Operation::ALL
             .into_iter()

@@ -65,7 +65,10 @@ pub fn fetch_public(
     most: u64,
     timeout: Duration,
 ) -> std::result::Result<String, String> {
-    if !url.starts_with("https://") || url.chars().any(char::is_control) {
+    let https = url
+        .get(..8)
+        .is_some_and(|scheme| scheme.eq_ignore_ascii_case("https://"));
+    if !https || url.chars().any(char::is_control) {
         return Err("it is not an https address".to_owned());
     }
     let curl = if Path::new("/usr/bin/curl").is_file() {
@@ -213,4 +216,16 @@ pub(crate) fn request(
         user,
         log_steps,
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn https_is_https_in_any_case() {
+        let why = |url| fetch_public(url, 10, Duration::from_secs(1)).unwrap_err();
+        assert_eq!(why("http://127.0.0.1:9/x"), "it is not an https address");
+        assert_eq!(why("HTTPS://127.0.0.1:9/x"), "the server did not answer");
+    }
 }

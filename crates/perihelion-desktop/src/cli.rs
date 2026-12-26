@@ -97,11 +97,13 @@ fn parse(
             | "--version"
             | "-V"
     ) {
-        // A word or option that names nothing must not start the app. A link, a path
-        // and what macOS adds (`-psn_…`) are not words of the command line.
-        let typed = command.starts_with("--")
-            || (!command.starts_with('-') && !command.contains([':', '/']));
-        return typed.then(|| Err(format!("Unknown command {command}.\n\n{USAGE}")));
+        // Anything else must not start the app: only its own links, a path that
+        // is there, and what macOS adds (`-psn_…`) do.
+        let link = format!("{}:", perihelion_engine::LINK_SCHEME);
+        let opens = command.starts_with("-psn_")
+            || command.starts_with(&link)
+            || (!command.starts_with('-') && cwd.join(command).exists());
+        return (!opens).then(|| Err(format!("Unknown command {command}.\n\n{USAGE}")));
     }
     Some(parse_command(command, rest, cwd, stdin))
 }
@@ -471,12 +473,24 @@ fn doctor(data_dir: &Path, fix: bool, dry_run: bool) -> Result<i32, String> {
         database.display(),
         size(&database) / 1_000_000
     );
+    // A dry run only reads: opening the engine would migrate the database.
+    if dry_run {
+        let (check, free) = perihelion_engine::health_read_only(&database)
+            .map_err(|error| format!("The database can't be opened: {error}"))?;
+        println!("Integrity: {check}");
+        println!("Reclaimable: {} MB", free / 1_000_000);
+        if free > 0 {
+            println!("--fix would reclaim it, with Perihelion closed.");
+        }
+        println!("Dry run: nothing changed.");
+        return Ok(i32::from(check != "ok"));
+    }
     // With `fix` held until the end: no app writes under VACUUM.
     let claim = claim_app(data_dir).map_err(|error| error.to_string())?;
     let running = matches!(claim, AppClaim::Running);
     println!("Perihelion is {}", if running { "open" } else { "closed" });
     // Only looked at: an app started now opens as usual.
-    let _claim = (fix && !dry_run).then_some(claim);
+    let _claim = fix.then_some(claim);
     let engine = Engine::open_for_helper(data_dir)
         .map_err(|error| format!("The database can't be opened: {error}"))?;
     let mut code = 0;
@@ -490,12 +504,7 @@ fn doctor(data_dir: &Path, fix: bool, dry_run: bool) -> Result<i32, String> {
         code = 1;
     }
     println!("Reclaimable: {} MB", free / 1_000_000);
-    if dry_run {
-        if free > 0 {
-            println!("--fix would reclaim it, with Perihelion closed.");
-        }
-        println!("Dry run: nothing changed.");
-    } else if fix {
+    if fix {
         if running {
             return Err("Quit Perihelion first, then run perihelion doctor --fix.".into());
         }
@@ -650,6 +659,21 @@ mod tests {
             assert!(matches!(parsed(words, &cwd), Some(Ok(_))), "{words:?}");
         }
         assert_eq!(parsed(&["-psn_0_1"], &cwd), None);
+        std::fs::write(cwd.join("page.html"), "").unwrap();
+        assert_eq!(parsed(&["page.html"], &cwd), None);
+        for bad in ["-v", "nothing:here", "no/such/path", "-"] {
+            assert!(matches!(parsed(&[bad], &cwd), Some(Err(_))), "{bad}");
+        }
+    }
+
+    #[test]
+    fn a_dry_run_leaves_the_database_as_it_is() {
+        let data = tempfile::tempdir().unwrap();
+        let database = perihelion_engine::database_path(data.path());
+        // No tables and no version: opening it any other way would migrate it.
+        std::fs::write(&database, "").unwrap();
+        assert_eq!(doctor(data.path(), false, true), Ok(0));
+        assert_eq!(std::fs::metadata(&database).unwrap().len(), 0);
     }
 
     #[test]

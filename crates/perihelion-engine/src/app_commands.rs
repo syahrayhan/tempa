@@ -431,6 +431,63 @@ mod tests {
     }
 
     #[test]
+    fn a_chat_never_set_keeps_its_provider_while_a_turn_runs() {
+        let (engine, _data, folder) = engine();
+        let project = engine.add_project(folder.path()).unwrap();
+        let chat = engine
+            .create_thread(&project.id, "t", Isolation::ProjectRoot)
+            .unwrap()
+            .id;
+        let session = perihelion_core::ProviderSession {
+            id: perihelion_core::ProviderSessionId::generate(),
+            thread_id: chat.clone(),
+            account_id: None,
+            provider: "codex".into(),
+            model: "gpt".into(),
+            native_session_id: None,
+            last_completed_run_ordinal: 0,
+            context_window: None,
+            used_tokens: None,
+            created_at: 1,
+            cost_micros: None,
+            native_cost_micros: None,
+            cost_currency: None,
+        };
+        engine.store().upsert_session(&session).unwrap();
+        engine
+            .store()
+            .insert_run(&perihelion_core::Run {
+                id: perihelion_core::RunId::generate(),
+                thread_id: chat.clone(),
+                ordinal: 1,
+                session_id: session.id,
+                status: perihelion_core::RunStatus::Running,
+                started_at: 1,
+                finished_at: None,
+            })
+            .unwrap();
+        let agent = |id: &str| AgentEntry {
+            id: id.into(),
+            provider: id.into(),
+            label: id.into(),
+            available: true,
+            models: Vec::new(),
+            options: Vec::new(),
+        };
+        let catalog = AgentCatalog {
+            agents: vec![agent("codex"), agent("claude-code")],
+            ..AgentCatalog::default()
+        };
+        let set = |instance: &str| {
+            let selection = json!({"instanceId": instance, "model": "m"});
+            engine.configure_named_chat(&chat, selection, &catalog)
+        };
+        let refused = set("claude-code").unwrap_err();
+        assert!(refused.starts_with("A turn is running"), "{refused}");
+        set("codex").unwrap();
+    }
+
+    #[test]
     fn a_terminal_cannot_set_an_agents_mode_past_the_policy() {
         use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
         let data = tempfile::tempdir().unwrap();

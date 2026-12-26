@@ -503,7 +503,7 @@ pub use worktree_setup::{
 pub use worktree_tools::MovedChat;
 
 /// Offline, text-only history archive operations used by the desktop CLI.
-pub use perihelion_store::{database_path, history_backup, is_there};
+pub use perihelion_store::{database_path, health_read_only, history_backup, is_there};
 pub use usage::{
     CostByType, DEFAULT_RETENTION_DAYS, ModelFilter, ModelPrice, ModelSelector, ModelTotals,
     Period, ProviderTotals, RateTable, Record as UsageRecord, Savings, SourceState, Speed, Tokens,
