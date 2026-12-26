@@ -513,6 +513,7 @@ fn a_foldable_emulator_folds_unfolds_and_says_why_not(cx: &mut TestAppContext) {
         platform: perihelion_engine::Platform::Android,
         booted: true,
         physical: false,
+        source: String::new(),
     };
     let show = |cx: &mut TestAppContext, id: &str| {
         h.view.update(cx, |view, cx| {

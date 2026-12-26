@@ -244,6 +244,7 @@ fn ios(booted: bool) -> Device {
         platform: Platform::Ios,
         booted,
         physical: false,
+        source: String::new(),
     }
 }
 
@@ -810,6 +811,7 @@ fn android() -> Device {
         platform: Platform::Android,
         booted: true,
         physical: false,
+        source: String::new(),
     }
 }
 

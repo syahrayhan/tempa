@@ -26,8 +26,8 @@ use gpui_kit::{
     prelude::FluentBuilder as _, px,
 };
 use perihelion_engine::{
-    AppSettings, DEVICE_HUB_VERSION, Device, Devices, Engine, HostReport, Listing, Platform,
-    clear_screenshot_files,
+    AppSettings, DEVICE_HUB_VERSION, Device, Devices, Engine, HostReport, LOCAL_DEVICE_SOURCE,
+    Listing, Platform, clear_screenshot_files,
 };
 
 use crate::motion::{Button, Surface};
@@ -191,6 +191,7 @@ impl DeviceView {
             platform: Platform::Ios,
             booted: true,
             physical: false,
+            source: String::new(),
         });
     }
 
@@ -319,11 +320,7 @@ impl DeviceView {
         self.run(
             "Finding devices…",
             cx,
-            |devices, progress| {
-                devices.start(progress)?;
-                progress("Finding devices…");
-                Ok((devices.report(), devices.list()?))
-            },
+            |devices, progress| devices.list_all(progress),
             |this, (report, listing), _| {
                 this.hub_ready = true;
                 this.report = Some(report);
@@ -343,7 +340,9 @@ impl DeviceView {
             label,
             cx,
             move |devices, progress| {
-                devices.start(progress)?;
+                if device.source == LOCAL_DEVICE_SOURCE {
+                    devices.start(progress)?;
+                }
                 progress(label);
                 devices.open(&device)
             },
@@ -366,7 +365,7 @@ impl DeviceView {
             cx,
             move |devices, _| {
                 devices.shutdown(&device)?;
-                Ok(devices.list().ok())
+                Ok(devices.list_all(&|_| {}).ok().map(|(_, listing)| listing))
             },
             |this, listing, cx| {
                 this.listing = listing;
@@ -394,7 +393,7 @@ impl DeviceView {
                 for device in &running {
                     devices.shutdown(device)?;
                 }
-                devices.list()
+                devices.list_all(&|_| {}).map(|(_, listing)| listing)
             },
             |this, listing, _| this.listing = Some(listing),
         );
@@ -457,11 +456,11 @@ impl DeviceView {
         if device.platform == Platform::Ios {
             return self.script("window.perihelion?.rotate()", cx);
         }
-        let (serial, landscape) = (device.id.clone(), !self.landscape);
+        let (device, landscape) = (device.clone(), !self.landscape);
         self.run(
             "Rotating device…",
             cx,
-            move |devices, _| devices.rotate_android(&serial, landscape),
+            move |devices, _| devices.rotate_android(&device, landscape),
             move |this, (), _| this.landscape = landscape,
         );
     }
@@ -509,7 +508,7 @@ impl DeviceView {
             return;
         }
         // No access means the hub died; the body offers to reconnect.
-        let Some(access) = self.devices.access() else {
+        let Some(access) = self.devices.access_for(&device.source) else {
             return;
         };
         let url = match self.devices.page_url(PAGE) {
@@ -553,6 +552,15 @@ impl DeviceView {
                 self.page_error = Some(format!("The web view could not start: {error}").into());
             }
         }
+    }
+
+    /// The hub of the shown device runs.
+    fn connected(&self) -> bool {
+        let source = self
+            .device
+            .as_ref()
+            .map_or(LOCAL_DEVICE_SOURCE, |device| device.source.as_str());
+        self.devices.access_for(source).is_some()
     }
 
     fn action_failed(&mut self, reason: String) {
@@ -876,7 +884,14 @@ impl DeviceView {
 
     fn render_row(&self, ix: usize, device: &Device, cx: &mut Context<Self>) -> AnyElement {
         let palette = theme::palette(cx);
-        let mut detail = vec![device.version.clone()];
+        let sources = self.listing.as_ref().map_or(&[][..], |l| &l.sources);
+        let mut detail = Vec::new();
+        // With one source there is nothing to tell apart.
+        if !sources.is_empty() {
+            let label = sources.iter().find(|source| source.id == device.source);
+            detail.push(label.map_or_else(|| "This machine".into(), |s| s.label.clone()));
+        }
+        detail.push(device.version.clone());
         if device.physical {
             detail.push("Physical".into());
         }
@@ -991,6 +1006,24 @@ impl DeviceView {
                 })));
             }
         }
+        for (ix, source) in listing.sources.iter().enumerate() {
+            if let Some(error) = &source.error {
+                list = list.child(
+                    h_flex()
+                        .gap_2()
+                        .items_center()
+                        .child(note(format!("{}: {error}", source.label)).min_w_0())
+                        .child(
+                            Button::new(("device-source-retry", ix))
+                                .small()
+                                .label("Retry")
+                                .accessibility_label(format!("Retry {}", source.label))
+                                .disabled(self.busy.is_some())
+                                .on_click(cx.listener(|this, _, _, cx| this.refresh(cx))),
+                        ),
+                );
+            }
+        }
         list.children(listing.warnings.iter().map(|w| note(w.clone())))
             .into_any_element()
     }
@@ -1000,7 +1033,7 @@ impl DeviceView {
         let body = div().flex_1().min_w_0().min_h_0().flex().flex_col();
         #[cfg(target_os = "macos")]
         if let Some(page) = &self.page
-            && self.devices.access().is_some()
+            && self.connected()
         {
             return body.child(page.clone()).into_any_element();
         }
@@ -1011,7 +1044,7 @@ impl DeviceView {
                 .child(text)
         };
         let body = body.items_center().justify_center().gap_2().p_3();
-        if self.devices.access().is_none() {
+        if !self.connected() {
             return body
                 .child(text("The device hub stopped.".into()))
                 .child(

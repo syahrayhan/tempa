@@ -6,8 +6,11 @@
 mod capture;
 mod host;
 mod http;
+mod hub;
 mod list;
 mod process;
+mod run;
+mod sources;
 mod toolchain;
 mod tools;
 
@@ -23,10 +26,11 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, mpsc};
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
-use serde_json::json;
 
 pub use capture::clear_screenshot_files;
 pub use host::{AndroidSdk, Env, HostReport};
+pub(crate) use run::{Helper, Tool, Tools};
+pub use sources::{LOCAL_SOURCE, PlatformAvailability, SourceListing, SourceState, SourceStatus};
 pub use toolchain::{DEVICE_HUB_PACKAGE, DEVICE_HUB_VERSION, ToolVersions};
 pub use tools::{
     ColorFilter, Decision, DeviceAction, DeviceDetail, DeviceEventLine, DeviceSettings, Fold,
@@ -64,6 +68,10 @@ pub struct Device {
     pub booted: bool,
     #[serde(default)]
     pub physical: bool,
+    /// The source it is on, [`LOCAL_SOURCE`] for this computer. Never read from
+    /// what a hub answers.
+    #[serde(skip)]
+    pub source: String,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -71,6 +79,8 @@ pub struct Listing {
     pub devices: Vec<Device>,
     /// Problems the hub or the tools reported while listing.
     pub warnings: Vec<String>,
+    /// Sources other than this computer.
+    pub sources: Vec<SourceListing>,
 }
 
 /// Where the running hub is. The token is kept in memory only.
@@ -122,6 +132,7 @@ pub struct Devices {
     ending: Arc<Mutex<Vec<u32>>>,
     closed: AtomicBool,
     page: Mutex<Option<u16>>,
+    remotes: Mutex<Vec<(String, Arc<dyn sources::Remote>)>>,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -140,6 +151,7 @@ impl Devices {
             ending: Arc::default(),
             closed: AtomicBool::new(false),
             page: Mutex::new(None),
+            remotes: Mutex::default(),
         }
     }
 
@@ -274,7 +286,13 @@ impl Devices {
         let hub = child.as_ref().map(Child::id);
         let ending = self.ending.clone();
         lock(&ending).extend(spawned.into_iter().chain(hub));
+        let remotes: Vec<_> = self
+            .remotes()
+            .into_iter()
+            .map(|(_, remote)| remote.begin_stop())
+            .collect();
         move || {
+            let remotes: Vec<_> = remotes.into_iter().map(std::thread::spawn).collect();
             if let Some(pid) = spawned {
                 process::signal_group(pid, "KILL");
             }
@@ -285,6 +303,9 @@ impl Devices {
                 let _ = std::fs::remove_file(record);
             }
             lock(&ending).retain(|pid| Some(*pid) != spawned && Some(*pid) != hub);
+            for remote in remotes {
+                let _ = remote.join();
+            }
         }
     }
 
@@ -297,12 +318,13 @@ impl Devices {
             process::signal_group(*pid, "TERM");
         }
         let end = self.begin_stop();
-        if lock(&self.ending).is_empty() {
+        let remote = !self.remotes().is_empty();
+        if !remote && lock(&self.ending).is_empty() {
             return;
         }
-        std::thread::spawn(end);
+        let ended = std::thread::spawn(end);
         let deadline = Instant::now() + QUIT_GRACE;
-        while !lock(&self.ending).is_empty() && Instant::now() < deadline {
+        while !(lock(&self.ending).is_empty() && ended.is_finished()) && Instant::now() < deadline {
             std::thread::sleep(Duration::from_millis(10));
         }
         for pid in lock(&self.ending).drain(..) {
@@ -446,268 +468,86 @@ impl Devices {
         }
     }
 
-    fn call(
-        &self,
-        method: &str,
-        path: &str,
-        body: Option<serde_json::Value>,
-        timeout: Duration,
-    ) -> Result<Vec<u8>, String> {
-        let hub = self.running()?;
-        let body = body.map(|body| body.to_string());
-        let answer = http::request(
-            hub.port,
-            method,
-            path,
-            Some(&hub.token),
-            body.as_deref(),
-            timeout,
-        )?;
-        if (200..300).contains(&answer.status) {
-            Ok(answer.body)
-        } else {
-            let why = serde_json::from_slice::<serde_json::Value>(&answer.body)
-                .ok()
-                .and_then(|body| Some(body["error"].as_str()?.chars().take(500).collect()));
-            Err(match why {
-                Some::<String>(why) => format!("The device hub answered {}: {why}", answer.status),
-                None => format!("The device hub answered {}.", answer.status),
-            })
-        }
+    fn local_tools(&self) -> Arc<dyn Tools> {
+        Arc::new(run::Local(self.env().clone()))
     }
 
-    /// A hub action, which says `ok: false` with why when it failed.
-    fn action(
-        &self,
-        path: &str,
-        body: serde_json::Value,
-        timeout: Duration,
-    ) -> Result<serde_json::Value, (String, serde_json::Value)> {
-        let failed = |e: String| (e, serde_json::Value::Null);
-        let answer = self
-            .call("POST", path, Some(body), timeout)
-            .map_err(failed)?;
-        let value: serde_json::Value = serde_json::from_slice(&answer)
-            .map_err(|e| failed(format!("The device hub sent an unreadable answer: {e}")))?;
-        if value["ok"] == true {
-            return Ok(value);
-        }
-        let mut reason: Vec<&str> = value["error"].as_str().into_iter().collect();
-        for problem in value["errors"].as_array().into_iter().flatten() {
-            reason.extend(problem["message"].as_str());
-        }
-        let reason = reason.join(" ").chars().take(2000).collect::<String>();
-        let reason = if reason.is_empty() {
-            "The device hub refused.".to_owned()
-        } else {
-            reason
-        };
-        Err((reason, value))
-    }
-
-    fn tool(&self, program: Option<&Path>, args: &[&str]) -> Result<String, String> {
-        let program = program.ok_or("The Android tool was not found.")?;
-        let mut command = Command::new(program);
-        command.args(args);
-        process::output(command, ADB_TIMEOUT).map(|out| String::from_utf8_lossy(&out).into_owned())
-    }
-
-    pub fn list(&self) -> Result<Listing, String> {
+    fn local_host(&self) -> Result<sources::Host, String> {
         let report = self.report();
         let android = report.android_problem.is_none();
-        let emulators = android && report.sdk.emulator.is_some();
-        let body = self.call("GET", "/api/devices", None, LIST_TIMEOUT)?;
-        let mut parsed = list::parse(&body, android, emulators)?;
-        if android {
-            // The hub lists only what is usable; adb says why a phone is not.
-            match self.tool(report.sdk.adb.as_deref(), &["devices", "-l"]) {
-                Ok(listed) => {
-                    if parsed.avdmanager_failed {
-                        parsed
-                            .devices
-                            .extend(self.adb_listing(&report.sdk, &listed));
-                    }
-                    parsed.warnings.extend(list::adb_hints(&listed));
-                }
-                Err(_) if parsed.avdmanager_failed => parsed
-                    .warnings
-                    .push("Could not list Android devices (adb devices -l).".into()),
-                Err(_) => {}
-            }
-        }
-        if emulators {
-            match self.tool(report.sdk.emulator.as_deref(), &["-list-avds"]) {
-                Ok(avds) => list::add_avds(&mut parsed.devices, &avds),
-                Err(e) => parsed.warnings.push(format!(
-                    "Could not list Android virtual devices. Discovered devices remain available. {e}"
-                )),
-            }
-        }
-        list::sort(&mut parsed.devices);
-        Ok(Listing {
-            devices: parsed.devices,
-            warnings: parsed.warnings,
+        Ok(sources::Host {
+            access: self.running()?,
+            tools: self.local_tools(),
+            android,
+            emulators: android && report.sdk.emulator.is_some(),
         })
     }
 
-    fn adb_listing(&self, sdk: &AndroidSdk, listed: &str) -> Vec<Device> {
-        let adb = sdk.adb.as_deref();
-        list::adb_devices(listed)
-            .into_iter()
-            .map(|(serial, model)| {
-                let emulator = serial.starts_with("emulator-");
-                let avd = emulator
-                    .then(|| self.tool(adb, &["-s", &serial, "emu", "avd", "name"]).ok())
-                    .flatten()
-                    .and_then(|out| out.lines().next().map(|name| name.trim().to_owned()));
-                Device {
-                    name: avd.or(model).unwrap_or_else(|| serial.clone()),
-                    id: serial,
-                    version: "Android".into(),
-                    platform: Platform::Android,
-                    booted: true,
-                    physical: !emulator,
-                }
-            })
-            .collect()
+    /// The devices of this computer. [`Devices::list_all`] adds the other sources.
+    pub fn list(&self) -> Result<Listing, String> {
+        hub::list(&self.local_host()?)
     }
 
     /// Boots the device if it is off and readies its stream. Gives the device
     /// as it runs now: an emulator trades its name for a serial.
     pub fn open(&self, device: &Device) -> Result<Device, String> {
-        let mut opened = device.clone();
-        match device.platform {
-            Platform::Ios => {
-                if !device.booted {
-                    self.boot(device)?;
-                }
-                // Attaches the capture helper, and is harmless when it runs.
-                self.action(
-                    "/vendor/serve-sim/grid/api/start",
-                    json!({ "udid": device.id }),
-                    IOS_BOOT_TIMEOUT,
-                )
-                .map_err(|(e, _)| e)?;
-            }
-            Platform::Android if !device.booted => {
-                opened.id = self.boot(device)?;
-                self.wait_for_android(&opened.id)?;
-            }
-            Platform::Android => {}
-        }
-        opened.booted = true;
-        Ok(opened)
-    }
-
-    fn boot(&self, device: &Device) -> Result<String, String> {
-        let timeout = match device.platform {
-            Platform::Ios => IOS_BOOT_TIMEOUT,
-            Platform::Android => ANDROID_BOOT_TIMEOUT,
-        };
-        let body = json!({ "platform": device.platform, "id": device.id, "name": device.name });
-        match self.action("/api/devices/boot", body, timeout) {
-            Ok(result) => Ok(result["serial"]
-                .as_str()
-                .or_else(|| result["id"].as_str())
-                .unwrap_or(&device.id)
-                .to_owned()),
-            Err((reason, result)) => {
-                // The hub leaves an emulator running when it gave up on it.
-                if let Some(serial) = result["serial"]
-                    .as_str()
-                    .filter(|serial| serial.starts_with("emulator-"))
-                {
-                    let sdk = host::android_sdk(self.env());
-                    let _ = self.tool(sdk.adb.as_deref(), &["-s", serial, "emu", "kill"]);
-                }
-                Err(reason)
-            }
-        }
-    }
-
-    /// Waits for an emulator to finish booting, and warms its video capture.
-    /// Both degrade: the panel can still reconnect.
-    fn wait_for_android(&self, serial: &str) -> Result<(), String> {
-        if !serial.starts_with("emulator-") {
-            return Ok(());
-        }
+        let cancel = AtomicBool::new(false);
+        // A turn-off must end the wait for an emulator.
         let stops = self.stops.load(Ordering::SeqCst);
-        let sdk = host::android_sdk(self.env());
-        let deadline = Instant::now() + ANDROID_BOOT_COMPLETED_TIMEOUT;
-        while Instant::now() < deadline && self.stops.load(Ordering::SeqCst) == stops {
-            let booted = self.tool(
-                sdk.adb.as_deref(),
-                &["-s", serial, "shell", "getprop", "sys.boot_completed"],
-            );
-            if booted.is_ok_and(|out| out.trim() == "1") {
-                let _ = self.call(
-                    "GET",
-                    &format!("/vendor/serve-emu/health?device={serial}"),
-                    None,
-                    Duration::from_secs(60),
-                );
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(1500));
-        }
-        Ok(())
+        let done = AtomicBool::new(false);
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                while !done.load(Ordering::SeqCst) {
+                    if self.stops.load(Ordering::SeqCst) != stops {
+                        cancel.store(true, Ordering::SeqCst);
+                        return;
+                    }
+                    std::thread::sleep(Duration::from_millis(100));
+                }
+            });
+            let opened = if device.source == LOCAL_SOURCE {
+                self.local_host()
+                    .and_then(|host| hub::open(&host, device, &cancel))
+            } else {
+                self.remote(&device.source)
+                    .and_then(|remote| remote.open(device, &cancel))
+            };
+            done.store(true, Ordering::SeqCst);
+            opened.map(|opened| Device {
+                source: device.source.clone(),
+                ..opened
+            })
+        })
     }
 
     /// Powers the device off.
     pub fn shutdown(&self, device: &Device) -> Result<(), String> {
-        let result = match device.platform {
-            // serve-sim closes its capture session before shutting down.
-            Platform::Ios => self.action(
-                "/vendor/serve-sim/grid/api/shutdown",
-                json!({ "udid": device.id }),
-                ANDROID_SHUTDOWN_TIMEOUT,
-            ),
-            Platform::Android => self.action(
-                "/api/devices/shutdown",
-                json!({ "platform": device.platform, "id": device.id }),
-                ANDROID_SHUTDOWN_TIMEOUT,
-            ),
-        };
-        let Err((reason, _)) = result else {
-            return Ok(());
-        };
-        // A retry after it already went off is not a failure.
-        let off = match device.platform {
-            Platform::Ios => self.list().is_ok_and(|listing| {
-                listing
-                    .devices
-                    .iter()
-                    .any(|other| other.id == device.id && !other.booted)
-            }),
-            Platform::Android => {
-                let sdk = host::android_sdk(self.env());
-                device.id.starts_with("emulator-")
-                    && self
-                        .tool(sdk.adb.as_deref(), &["devices"])
-                        .is_ok_and(|out| {
-                            !out.lines()
-                                .any(|line| line.split_whitespace().next() == Some(&device.id))
-                        })
-            }
-        };
-        if off { Ok(()) } else { Err(reason) }
+        if device.source == LOCAL_SOURCE {
+            hub::shutdown(&self.local_host()?, device)
+        } else {
+            self.remote(&device.source)?.shutdown(device)
+        }
     }
 
     /// Captures the screen to a PNG in `dir`. Works without the hub.
     pub fn screenshot(&self, device: &Device, dir: &Path) -> Result<PathBuf, String> {
-        let tool = match device.platform {
-            Platform::Ios => self.env().program("xcrun"),
-            Platform::Android => host::android_sdk(self.env()).adb,
-        };
-        capture::screenshot(device.platform, &device.id, tool.as_deref(), dir)
+        let tools = self.tools_of(&device.source)?;
+        capture::screenshot(tools.as_ref(), device.platform, &device.id, dir)
     }
 
     /// Turns an Android device to portrait or landscape. An emulator turns for
     /// real by tilting its sensor; a phone by locking the rotation.
-    pub fn rotate_android(&self, serial: &str, landscape: bool) -> Result<(), String> {
-        let sdk = host::android_sdk(self.env());
-        let adb =
-            |args: &[&str]| self.tool(sdk.adb.as_deref(), &[&["-s", serial][..], args].concat());
+    pub fn rotate_android(&self, device: &Device, landscape: bool) -> Result<(), String> {
+        let tools = self.tools_of(&device.source)?;
+        let serial = device.id.as_str();
+        let adb = |args: &[&str]| {
+            run::text(
+                tools.as_ref(),
+                Tool::Adb,
+                &[&["-s", serial][..], args].concat(),
+                ADB_TIMEOUT,
+            )
+        };
         let size = adb(&["shell", "wm", "size"]).unwrap_or_default();
         // 0 portrait, 1 landscape, as Android counts from the natural side.
         let turns = match (landscape, is_landscape_native(&size)) {
