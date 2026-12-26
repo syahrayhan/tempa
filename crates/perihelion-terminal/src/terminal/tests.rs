@@ -430,23 +430,69 @@ fn a_pinned_line_keeps_to_its_text_and_goes_with_it() {
     // The history is full from the second batch on, so the lines move up.
     term.write(b"\n").unwrap();
     wait_for_line(&term, "more");
-    let (found, rows) = term.matches(|row| usize::from(row == "90"));
-    let line = found[0].0;
-    term.pin(line, &rows[line]);
+    let matches = term.matches(|row| usize::from(row == "90"));
+    let line = matches.found[0].0;
+    term.pin(line, &matches);
     assert_eq!(term.snapshot(0).pinned_line, Some(line));
     term.write(b"\n").unwrap();
     wait_for_line(&term, "end");
     assert_eq!(term.snapshot(0).pinned_line, None, "its line has gone");
 
-    let (found, rows) = term.matches(|row| usize::from(row == "250"));
-    let line = found[0].0;
-    term.pin(line, "not what it reads");
+    let mut matches = term.matches(|row| usize::from(row == "250"));
+    let line = matches.found[0].0;
+    matches.rows[line] = "not what it reads".into();
+    term.pin(line, &matches);
     assert_eq!(term.snapshot(0).pinned_line, None);
-    term.pin(line, &rows[line]);
+    let matches = term.matches(|row| usize::from(row == "250"));
+    term.pin(line, &matches);
     term.write(b"\n").unwrap();
     wait_until("the lines moved", || {
         term.snapshot(0).pinned_line.is_some_and(|now| now < line)
     });
     let now = term.snapshot(0).pinned_line.unwrap();
-    assert_eq!(term.matches(|_| 0).1[now], "250");
+    assert_eq!(term.matches(|_| 0).rows[now], "250");
+}
+
+#[test]
+fn a_row_is_pinned_where_output_moved_it_since_the_search() {
+    let mut config = sh_config(
+        "seq 1 300; echo ready; read a; seq 301 320; echo more; read b; seq 321 340; echo end; sleep 30",
+    );
+    config.scrollback = 100;
+    let (term, _rx) = Terminal::spawn(config).expect("spawn");
+    wait_for_line(&term, "ready");
+    let pinned_text = || {
+        let line = term.snapshot(0).pinned_line?;
+        Some(term.matches(|_| 0).rows[line].clone())
+    };
+
+    // First without a pinned row, then from one to another.
+    let first = term.matches(|row| usize::from(row == "290"));
+    assert_eq!(term.snapshot(0).pinned_line, None, "nothing is pinned yet");
+    term.write(b"\n").unwrap();
+    wait_for_line(&term, "more");
+    term.pin(first.found[0].0, &first);
+    assert_eq!(pinned_text().as_deref(), Some("290"));
+
+    let second = term.matches(|row| usize::from(row == "300"));
+    assert_eq!(
+        second.pinned.map(|line| second.rows[line].as_str()),
+        Some("290")
+    );
+    term.write(b"\n").unwrap();
+    wait_for_line(&term, "end");
+    term.pin(second.found[0].0, &second);
+    assert_eq!(pinned_text().as_deref(), Some("300"));
+}
+
+#[test]
+fn a_row_in_the_middle_of_a_wrapped_line_is_pinned_itself() {
+    let config = sh_config("printf 'x%.0s' $(seq 1 200); echo needle; echo ready; sleep 30");
+    let (term, _rx) = Terminal::spawn(config).expect("spawn");
+    wait_for_line(&term, "ready");
+    let matches = term.matches(|row| usize::from(row.contains("needle")));
+    let line = matches.found[0].0;
+    assert!(line > 0, "the line wraps");
+    term.pin(line, &matches);
+    assert_eq!(term.snapshot(0).pinned_line, Some(line));
 }

@@ -17,8 +17,8 @@ use gpui_kit::component::input as edit;
 use gpui_kit::component::menu::ContextMenuExt as _;
 use gpui_kit::*;
 use perihelion_terminal::{
-    Modifiers as KeyModifiers, Row, Screen, StyledRun, TermColor, Terminal, TerminalConfig,
-    TerminalEvent, ansi_palette, encode_key,
+    Matches, Modifiers as KeyModifiers, Row, Screen, StyledRun, TermColor, Terminal,
+    TerminalConfig, TerminalEvent, ansi_palette, encode_key,
 };
 
 mod find;

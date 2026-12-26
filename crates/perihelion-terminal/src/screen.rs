@@ -245,14 +245,54 @@ pub(crate) fn row_texts<T: EventListener>(term: &Term<T>) -> Vec<String> {
         .collect()
 }
 
-/// Has the emulator move its selection, which nothing else here uses, with
-/// `line` (0 the oldest) as output scrolls, if `line` still reads `text`.
-pub(crate) fn pin_row<T: EventListener>(term: &mut Term<T>, line: usize, text: &str) {
-    let at = Line(line as i32 - term.history_size() as i32);
-    let same = at.0 < term.screen_lines() as i32
-        && build_row(&term.grid()[at], term.columns()).text() == text;
-    term.selection =
-        same.then(|| Selection::new(SelectionType::Lines, Point::new(at, Column(0)), Side::Left));
+/// The emulator's selection, which nothing else here uses, on the first cell of
+/// a row: the emulator moves it as output scrolls. A pin shows in
+/// [`Screen::pinned_line`], an anchor does not.
+const PIN: SelectionType = SelectionType::Simple;
+const ANCHOR: SelectionType = SelectionType::Block;
+
+fn follow(ty: SelectionType, at: Line) -> Selection {
+    let cell = Point::new(at, Column(0));
+    let mut selection = Selection::new(ty, cell, Side::Left);
+    selection.update(cell, Side::Right);
+    selection
+}
+
+/// The row followed, counted from the oldest, while it is retained.
+fn followed<T: EventListener>(term: &Term<T>) -> Option<usize> {
+    let range = term.selection.as_ref()?.to_range(term)?;
+    Some((range.start.line.0 + term.history_size() as i32) as usize)
+}
+
+pub(crate) fn pinned<T: EventListener>(term: &Term<T>) -> Option<usize> {
+    followed(term).filter(|_| term.selection.as_ref().is_some_and(|it| it.ty == PIN))
+}
+
+/// A row followed from now on, to tell later how far the rows moved: the pinned
+/// one, else the newest that no program can write to any more.
+pub(crate) fn anchor<T: EventListener>(term: &mut Term<T>) -> Option<usize> {
+    if pinned(term).is_none() {
+        term.selection = (term.history_size() > 0).then(|| follow(ANCHOR, Line(-1)));
+    }
+    followed(term)
+}
+
+/// Pins the row that was `line` when [`anchor`] gave `anchor`, if it still reads
+/// `text`.
+pub(crate) fn pin_row<T: EventListener>(
+    term: &mut Term<T>,
+    line: usize,
+    anchor: Option<usize>,
+    text: &str,
+) {
+    // Without an anchor there was no history, so nothing was dropped.
+    let moved = anchor.map_or(Some(0), |then| Some(followed(term)? as i32 - then as i32));
+    let history = term.history_size() as i32;
+    term.selection = moved
+        .map(|moved| Line(line as i32 + moved - history))
+        .filter(|at| (-history..term.screen_lines() as i32).contains(&at.0))
+        .filter(|&at| build_row(&term.grid()[at], term.columns()).text() == text)
+        .map(|at| follow(PIN, at));
 }
 
 /// All retained history and screen as plain text, with soft-wrapped rows
@@ -310,9 +350,7 @@ pub(crate) fn build_screen<T: EventListener>(
         cursor,
         cols: cols as u16,
         total_scrollback: history,
-        pinned_line: (term.selection.as_ref())
-            .and_then(|selection| selection.to_range(term))
-            .map(|range| (range.start.line.0 + history as i32) as usize),
+        pinned_line: pinned(term),
         title,
     }
 }
