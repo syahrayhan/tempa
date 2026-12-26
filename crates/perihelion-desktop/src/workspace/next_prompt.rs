@@ -42,8 +42,11 @@ impl Workspace {
     fn offered_prompt(&self) -> Option<&str> {
         let open = self.open.as_ref().filter(|open| open.running.is_none())?;
         let predicted = self.next_prompt.predicted.get(&open.thread.id)?;
-        (self.settings.suggest_next_prompt && !self.preparing_open())
-            .then_some(predicted.text.as_str())
+        (self.settings.suggest_next_prompt
+            && !self.preparing_open()
+            // A fresh session cannot see what the suggestion refers to.
+            && !self.fresh_session_due(&open.thread.id))
+        .then_some(predicted.text.as_str())
     }
 
     /// Forgets a prediction whose agent has exited, restarted or been changed.

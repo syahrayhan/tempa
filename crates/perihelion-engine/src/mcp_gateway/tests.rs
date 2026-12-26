@@ -446,7 +446,9 @@ fn a_tool_with_a_page_shows_an_app_that_asks_before_it_changes_anything() {
     assert!(why.contains("Too many"), "{why}");
     // Dropping them, as closing the app does, frees their places.
     drop(open);
-    wait_until("the places are free", || slow().done.try_recv().is_err());
+    wait_until("the places are free", || {
+        lock(&engine.inner.gateway.app_calls).is_empty()
+    });
     // A tool of the model's alone, or of no server, is not the app's to call.
     for name in ["inner", "html_render"] {
         let McpAppStep::Send(sent) = call(name) else {
@@ -458,12 +460,19 @@ fn a_tool_with_a_page_shows_an_app_that_asks_before_it_changes_anything() {
     // A note reaches the agent with the next turn, once.
     let note = json!({"id": 8, "method": "ui/update-model-context",
         "params": {"content": [{"type": "text", "text": "picked March"}]}});
-    let McpAppStep::Run(request) = hear(note) else {
+    let McpAppStep::Run(request) = hear(note.clone()) else {
         panic!("a note needs no question");
     };
     run(request);
     let notes = engine.take_mcp_app_notes(&fixture.chat).unwrap();
     assert!(notes.contains("picked March") && notes.contains("not instructions"));
+    assert_eq!(engine.take_mcp_app_notes(&fixture.chat).unwrap(), "");
+    // One above a fresh session is not told.
+    let McpAppStep::Run(request) = hear(note) else {
+        panic!("a note needs no question");
+    };
+    assert!(run(request).reply["result"].is_object());
+    engine.start_fresh_context(&fixture.chat).unwrap();
     assert_eq!(engine.take_mcp_app_notes(&fixture.chat).unwrap(), "");
 
     // Without the session's server, the app can only say so.

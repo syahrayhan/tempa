@@ -65,6 +65,7 @@ mod file_link;
 pub mod file_log;
 mod file_rewind;
 mod fork;
+mod fresh_session;
 mod github_accounts;
 mod history_import;
 mod history_swipe;
@@ -175,7 +176,8 @@ pub use app_socket::{
 };
 pub use bridge::{Bridge, BridgeCall, BridgeCalls, BridgeReply, BridgeSession};
 pub use deep_link::{
-    DeepLink, LINK_PROMPT_MAX, LINK_SCHEME, LinkedPrompt, parse_deep_link, reads_as_it_is,
+    DeepLink, LINK_PROMPT_MAX, LINK_SCHEME, LinkWants, LinkedPrompt, new_chat_link,
+    parse_deep_link, reads_as_it_is, repo_link_name,
 };
 pub use github_accounts::{GithubHost, GithubProjectAccount, GithubStatus, LoginScope};
 pub use mcp_config::{McpLaunch, replaced_by};
@@ -225,7 +227,7 @@ pub use voice::{
     Access, Capture, CloudKind, CustomWord, Destination, DraftAround, MAX_RECORDING_SAMPLES,
     MAX_WORDS, Microphone, SAMPLE_RATE, ShortcutMode, SpeechService, VoiceHost, VoiceSettings,
     apply_words, base64_encode, merge_words, pick_microphone, remove_fillers, spaced, speakable,
-    speech_only, wav,
+    speech_only, spoken_offset, wav,
 };
 
 pub use accounts::{
@@ -278,6 +280,7 @@ pub use error::{Error, Result};
 pub use file_copy::copy_file_over;
 pub use file_link::{FileLink, is_web_link, parse_file_link};
 pub use fork::MergeBack;
+pub use fresh_session::is_new_session;
 pub use history_import::{
     FoundProject, HistoryHomes, HistoryScan, HistorySource, ImportReport, LeftOut,
 };

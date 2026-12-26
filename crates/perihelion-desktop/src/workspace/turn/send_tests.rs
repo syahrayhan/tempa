@@ -85,9 +85,7 @@ fn the_other_chord_starts_in_the_background_then_goes_to_the_next_chat(cx: &mut 
 
     // An idle chat with the Cmd+Enter send setting needs Shift.
     fake.act(cx, |ws, w, cx| {
-        ws.settings.send_shortcut = SendShortcut::CmdEnter;
-        ws.composer
-            .update(cx, |state, cx| state.set_submit_on_enter(false, cx));
+        send_with_cmd_enter(ws, cx);
         ws.open_thread(&fake.thread, w, cx);
     });
     let next = fake.workspace.read_with(cx, |ws, _| {
@@ -110,6 +108,13 @@ fn the_other_chord_starts_in_the_background_then_goes_to_the_next_chat(cx: &mut 
     fake.press(cx, &primary("shift-enter"));
     assert_eq!(fake.open_id(cx), draft);
     assert_eq!(fake.prompts().len(), 2);
+}
+
+/// Settings → Send shortcut, applied as the app applies it.
+fn send_with_cmd_enter(ws: &mut Workspace, cx: &mut gpui_kit::Context<Workspace>) {
+    let mut settings = ws.settings.clone();
+    settings.send_shortcut = SendShortcut::CmdEnter;
+    ws.apply_settings(settings, cx);
 }
 
 /// The key otherwise sends the first queued follow-up.
@@ -155,11 +160,9 @@ fn working_where_mod_enter_sends(cx: &mut TestAppContext) -> Fake {
     use_fake(&fake, cx);
     fake.how("hang");
     fake.act(cx, |ws, _, cx| {
-        ws.settings.send_shortcut = SendShortcut::CmdEnter;
+        send_with_cmd_enter(ws, cx);
         // So Shift, which does the other one, steers.
         ws.settings.queue_follow_ups = true;
-        ws.composer
-            .update(cx, |state, cx| state.set_submit_on_enter(false, cx));
     });
     fake.type_message(cx, "work");
     fake.press(cx, &primary("enter"));
