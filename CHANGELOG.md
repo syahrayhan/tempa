@@ -12,6 +12,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A Subagents tab in the right panel, and "Open subagents and side chats in" under Settings, Chat.
 - Running servers, other repositories and lineage on the thread details card, and "Thread details" under Settings, Appearance.
 - Thread groups in the sidebar (Labs).
+- `perihelion --version` prints the version.
+- Pull requests and Issues filters: search authors, labels and assignees; the menu shows what is picked.
+- `perihelion trace summary` lists counts, latency and failures from local diagnostics.
 - Settings → Labs collects the features still being tried out.
 - Broadcast mode (Labs, macOS) covers e-mail addresses, IP addresses and API keys on screen.
 - An idle Claude thread over 200,000 tokens can be compacted before your next message or before its cache expires.
