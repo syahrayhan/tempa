@@ -1,6 +1,7 @@
 //! Recording what an agent does during one turn into the thread history.
 
 use std::collections::{HashMap, HashSet};
+use std::hash::{Hash as _, Hasher as _};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -58,8 +59,10 @@ struct ToolState {
     stats: Option<(u32, u32)>,
     raw_input: Value,
     locations: Vec<String>,
-    /// How many pictures the call returned.
-    image_count: usize,
+    /// The pictures the call returned last, each named by its content.
+    returned: Vec<String>,
+    /// Those the store holds, which is all the item says it has.
+    kept: Vec<String>,
     /// Pictures not yet stored: they wait for the item's row.
     images: Vec<ToolImage>,
 }
@@ -518,7 +521,8 @@ impl TurnRecorder {
             stats: None,
             raw_input: call.raw_input.clone(),
             locations: call.locations.to_vec(),
-            image_count: 0,
+            returned: Vec::new(),
+            kept: Vec::new(),
             images: Vec::new(),
         };
         let item_kind = match kind {
@@ -560,7 +564,8 @@ impl TurnRecorder {
                     stats: None,
                     raw_input: Value::Null,
                     locations: Vec::new(),
-                    image_count: 0,
+                    returned: Vec::new(),
+                    kept: Vec::new(),
                     images: Vec::new(),
                 };
                 let item = self.new_item(
@@ -624,14 +629,18 @@ impl TurnRecorder {
         let Some(state) = self.tracked[idx].tool.as_mut() else {
             return;
         };
-        state.image_count = images.len();
+        // Agents send them again with each update: they are written once.
+        let returned: Vec<String> = images.iter().map(picture_key).collect();
+        if returned == state.returned {
+            return;
+        }
+        state.returned = returned;
         state.images = images.to_vec();
-        self.refresh_tool_item(idx);
         self.persist(idx, false);
         changes.push(self.change(idx, false));
     }
 
-    /// Writes the pictures waiting for their item's row, and how many it has.
+    /// Writes the pictures waiting for their item's row, then names them on it.
     fn save_tool_images(&mut self, idx: usize) {
         let tracked = &mut self.tracked[idx];
         let Some(state) = tracked.tool.as_mut() else {
@@ -642,16 +651,25 @@ impl TurnRecorder {
         }
         let images = std::mem::take(&mut state.images);
         let store = &self.engine.inner.store;
-        let stored = store
-            .set_tool_images(&tracked.item.id, &images)
-            .and_then(|()| {
-                store.update_item_detail(&tracked.item.id, tracked.item.detail.as_ref())
-            });
-        if let Err(error) = stored {
+        // shortcut: written on the caller's thread, the UI's: the recorder has
+        // no writer of its own. Release build, Apple silicon: 1 MiB 3 ms,
+        // 4 MiB 16 ms, 16 MiB 47 ms, once per picture. Give the recorder a
+        // writer thread if that shows as a stall.
+        if let Err(error) = store.set_tool_images(&tracked.item.id, &images) {
             log::warn!(
                 "could not store the pictures of {}: {error}",
                 tracked.item.id
             );
+            // So that the next update tries again.
+            state.returned.clear();
+            return;
+        }
+        state.kept.clone_from(&state.returned);
+        self.refresh_tool_item(idx);
+        let item = &self.tracked[idx].item;
+        let store = &self.engine.inner.store;
+        if let Err(error) = store.update_item_detail(&item.id, item.detail.as_ref()) {
+            log::warn!("could not note the pictures of {}: {error}", item.id);
         }
     }
 
@@ -721,8 +739,8 @@ impl TurnRecorder {
             }
         };
         let mut detail = detail;
-        if state.image_count > 0 {
-            detail[TOOL_IMAGES_KEY] = state.image_count.into();
+        if !state.kept.is_empty() {
+            detail[TOOL_IMAGES_KEY] = state.kept.clone().into();
         }
         tracked.item.text = text;
         tracked.item.detail = Some(detail);
@@ -1025,6 +1043,12 @@ impl TurnRecorder {
     fn relative(&self, path: &str) -> String {
         relative_to(&self.workdir, path)
     }
+}
+
+fn picture_key(image: &ToolImage) -> String {
+    let mut hasher = std::hash::DefaultHasher::new();
+    image.bytes.hash(&mut hasher);
+    format!("{:016x}", hasher.finish())
 }
 
 struct ToolCallArgs<'a> {

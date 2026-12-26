@@ -68,6 +68,7 @@ pub(crate) struct Inner {
     pub(crate) devices: OnceLock<Arc<crate::Devices>>,
     /// The app's end of the bridge to the browser tools, while the app runs.
     pub(crate) bridge: OnceLock<crate::bridge::Bridge>,
+    pub(crate) chrome_look: crate::claude_chrome::Look,
     /// Folders a cleanup removes or a step works in right now.
     pub(crate) folders: Mutex<crate::cleanup::Folders>,
     /// Why a new worktree is not quite as asked, by folder, until it is shown.
@@ -381,6 +382,7 @@ impl Engine {
                 pull_chats: Mutex::default(),
                 devices: OnceLock::new(),
                 bridge: OnceLock::new(),
+                chrome_look: Default::default(),
                 folders: Mutex::default(),
                 worktree_warnings: Mutex::default(),
                 submodule_checkouts: Mutex::default(),

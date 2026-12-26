@@ -78,17 +78,21 @@ impl Render for Shown {
     }
 }
 
-/// How many pictures the call of `item` returned.
-fn count(item: &Item) -> usize {
-    let stated = item
+/// The names of the pictures kept for the call of `item`; a name changes with
+/// its picture.
+fn named(item: &Item) -> Vec<&str> {
+    let names = item
         .detail
         .as_ref()
-        .and_then(|d| d[TOOL_IMAGES_KEY].as_u64());
-    stated.map_or(0, |n| (n as usize).min(TOOL_IMAGES))
+        .and_then(|d| d[TOOL_IMAGES_KEY].as_array());
+    let names = names.into_iter().flatten().take(TOOL_IMAGES);
+    names
+        .map(|name| name.as_str().unwrap_or_default())
+        .collect()
 }
 
-/// Saves the picture where the user says.
-fn save(image: ToolImage, cx: &mut App) {
+/// Saves the picture where the user says; `workspace` tells why it could not.
+fn save(image: ToolImage, workspace: WeakEntity<Workspace>, cx: &mut App) {
     let extension = match image.mime.as_str() {
         "image/jpeg" => "jpg",
         "image/webp" => "webp",
@@ -102,27 +106,39 @@ fn save(image: ToolImage, cx: &mut App) {
         .unwrap_or_else(std::env::temp_dir);
     let chosen = cx.prompt_for_new_path(&folder, Some(&format!("image.{extension}")));
     cx.spawn(async move |cx| {
-        let Ok(Ok(Some(target))) = chosen.await else {
-            return;
+        let written = match chosen.await {
+            Ok(Ok(Some(target))) => cx
+                .background_spawn(async move { std::fs::write(target, &image.bytes) })
+                .await
+                .map_err(|error| error.to_string()),
+            Ok(Err(error)) => Err(error.to_string()),
+            _ => return,
         };
-        let written = cx
-            .background_spawn(async move { std::fs::write(target, &image.bytes) })
-            .await;
         if let Err(error) = written {
-            log::warn!("could not save the image: {error}");
+            let _ = workspace.update(cx, |this, cx| {
+                this.fail("Couldn't save the image", error);
+                cx.notify();
+            });
         }
     })
     .detach();
 }
 
 /// The picture at full view size, with the way to save it.
-fn open(engine: Engine, item: ItemId, ix: usize, window: &mut Window, cx: &mut App) {
+fn open(
+    engine: Engine,
+    item: ItemId,
+    ix: usize,
+    workspace: WeakEntity<Workspace>,
+    window: &mut Window,
+    cx: &mut App,
+) {
     let shown = cx.new(|cx| Shown::new(engine, item, ix, VIEW_EDGE, window, cx));
     window.open_dialog(cx, move |dialog, window, _| {
         let size = window.viewport_size();
         let width = (size.width - px(64.)).clamp(px(280.), px(860.));
         let height = (size.height - px(188.)).clamp(px(122.), px(570.));
-        let save_from = shown.clone();
+        let (save_from, workspace) = (shown.clone(), workspace.clone());
         dialog
             .title("Tool output image")
             .w(width)
@@ -138,7 +154,7 @@ fn open(engine: Engine, item: ItemId, ix: usize, window: &mut Window, cx: &mut A
                             Some(Ok((_, image))) => image.clone(),
                             _ => return,
                         };
-                        save(image, cx);
+                        save(image, workspace.clone(), cx);
                     }),
             )
     });
@@ -155,8 +171,8 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let pictures = count(item);
-        if pictures == 0 {
+        let pictures = named(item);
+        if pictures.is_empty() {
             return line.plain(cx);
         }
         let head = line.head(
@@ -165,14 +181,19 @@ impl Workspace {
             toggle,
             cx,
         );
-        let rows: Vec<AnyElement> = (0..if expanded { pictures } else { 0 })
-            .map(|ix| {
+        let rows: Vec<AnyElement> = pictures
+            .into_iter()
+            .take(if expanded { TOOL_IMAGES } else { 0 })
+            .enumerate()
+            .map(|(ix, name)| {
                 let key = SharedString::from(format!("tool-image-{}-{ix}", item.id));
                 let (engine, id) = (self.engine.clone(), item.id.clone());
-                let shown = window.use_keyed_state(key.clone(), cx, move |window, cx| {
+                let read = SharedString::from(format!("{key}-{name}"));
+                let shown = window.use_keyed_state(read, cx, move |window, cx| {
                     Shown::new(engine, id, ix, ROW_EDGE, window, cx)
                 });
                 let (engine, id) = (self.engine.clone(), item.id.clone());
+                let workspace = cx.weak_entity();
                 Button::new(key)
                     .ghost()
                     .accessibility_label("Tool output image")
@@ -183,7 +204,10 @@ impl Workspace {
                     .rounded(cx.theme().radius)
                     .bg(theme::palette(cx).inset)
                     .child(shown)
-                    .on_click(move |_, window, cx| open(engine.clone(), id.clone(), ix, window, cx))
+                    .on_click(move |_, window, cx| {
+                        let (engine, id) = (engine.clone(), id.clone());
+                        open(engine, id, ix, workspace.clone(), window, cx)
+                    })
                     .into_any_element()
             })
             .collect();
@@ -274,7 +298,12 @@ mod tests {
             w.click(step.clone(), app);
         });
         frame(cx, &|w, app| w.click(picture.clone(), app));
-        frame(cx, &|w, _| assert!(w.try_find("save-tool-image").is_some()));
-        drop(view);
+        frame(cx, &|w, app| w.click("save-tool-image", app));
+        let nowhere = folder.path().join("missing/image.png");
+        cx.simulate_new_path_selection(|_| Some(nowhere.clone()));
+        cx.run_until_parked();
+        let view = view.unwrap();
+        let notice = cx.update(|app| view.read(app).notice.clone().unwrap_or_default());
+        assert!(notice.starts_with("Couldn't save the image: "), "{notice}");
     }
 }

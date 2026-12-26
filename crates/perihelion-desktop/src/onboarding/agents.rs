@@ -130,7 +130,7 @@ impl OnboardingView {
         }
     }
 
-    fn open_row(&mut self, id: &str, cx: &mut Context<Self>) {
+    pub(super) fn open_row(&mut self, id: &str, cx: &mut Context<Self>) {
         self.setup.open = Some(id.to_owned());
         self.setup.begun.remove(id);
         self.setup.show_command = false;
@@ -163,6 +163,22 @@ impl OnboardingView {
         if let Some((panel, _)) = &self.panel {
             panel.update(cx, |panel, cx| panel.welcome_sign_in(&id, window, cx));
         }
+    }
+
+    /// The page is no longer on screen, so no sign-in follows by itself:
+    /// nobody would see it, or be there to cancel it. One under way goes on.
+    pub(crate) fn left(&mut self) {
+        self.setup.all = false;
+        if let Some(open) = &self.setup.open
+            && !self.setup.begun.contains(open)
+        {
+            self.setup.open = None;
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn test_open_row(&self) -> Option<&str> {
+        self.setup.open.as_deref()
     }
 
     /// Closes the row of an agent that became ready and, during "Set up all",

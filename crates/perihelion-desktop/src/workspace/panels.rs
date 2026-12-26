@@ -870,6 +870,15 @@ impl Workspace {
         }
     }
 
+    /// Every way off the Welcome page changes `panel`, so this catches them all.
+    pub(super) fn leave_welcome(&mut self, cx: &mut Context<Self>) {
+        if self.panel != Panel::Onboarding
+            && let Some((view, _)) = &self.onboarding
+        {
+            view.update(cx, |view, _| view.left());
+        }
+    }
+
     pub(super) fn open_onboarding(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some((view, _)) = &self.onboarding
             && view.read(cx).has_work()

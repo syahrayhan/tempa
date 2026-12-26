@@ -825,6 +825,11 @@ impl Group {
                     current.voice.cleanup = default.voice.cleanup;
                     labels.push("Clean up transcripts");
                 }
+                // The instructions stay, as every prompt the user wrote does.
+                if current.voice.cleanup_model != default.voice.cleanup_model {
+                    current.voice.cleanup_model = None;
+                    labels.push("Cleanup model");
+                }
             }
             Self::ReadAloud => {
                 if current.voice.read_aloud != default.voice.read_aloud {
@@ -1049,11 +1054,13 @@ mod tests {
         assert!(Group::restore_all(&mut settings).is_empty());
         settings.permission_rules = "sensitive rule".into();
         settings.custom_title_instructions = "sensitive prompt".into();
+        settings.voice.cleanup_instructions = "sensitive prompt".into();
         settings.default_provider_id = Some("sensitive profile".into());
         settings.share_chats_with_agents = true;
         settings.onboarding_completed = true;
         let kept = settings.clone();
         assert!(Group::restore_all(&mut settings).is_empty());
+        settings.voice.cleanup_model = Some(perihelion_engine::TextModel::Off);
         settings.always_reduce_motion = true;
         settings.chat_width = 920;
         settings
@@ -1062,7 +1069,12 @@ mod tests {
         settings.keybindings.insert("view.files".into(), None);
         assert_eq!(
             Group::restore_all(&mut settings),
-            ["Reduced motion", "Chat width", "Toggle File Explorer"]
+            [
+                "Cleanup model",
+                "Reduced motion",
+                "Chat width",
+                "Toggle File Explorer"
+            ]
         );
         assert_eq!(settings, kept);
     }

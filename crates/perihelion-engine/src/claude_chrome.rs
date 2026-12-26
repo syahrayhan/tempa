@@ -2,6 +2,9 @@
 //! `CLAUDE_CODE_ENABLE_CFC=1`, which the adapter hands on to Claude Code.
 
 use std::path::{Path, PathBuf};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, sync_channel};
+use std::sync::{Mutex, PoisonError};
+use std::time::Duration;
 
 use perihelion_acp::AgentLaunch;
 use perihelion_core::ThreadId;
@@ -13,6 +16,37 @@ const VAR: &str = "CLAUDE_CODE_ENABLE_CFC";
 const ADAPTER: &str = "@agentclientprotocol/claude-agent-acp";
 /// The Chrome Web Store id of Claude in Chrome.
 const EXTENSION: &str = "fcoeoabgfenejglbffodgkkbkcdhcgfn";
+/// How long a start waits for the look through the browsers, as in T3 Code: a
+/// macOS privacy prompt can hold it until the user answers.
+const LOOK_WAIT: Duration = Duration::from_millis(250);
+
+/// A look through the browsers that no start has had the answer of yet.
+pub(crate) type Look = Mutex<Option<Receiver<bool>>>;
+
+/// What `look` finds, if it does within `wait`. A late answer is for the next
+/// caller, and no second look starts while one is out.
+fn answer_within(
+    pending: &Look,
+    wait: Duration,
+    look: impl FnOnce() -> bool + Send + 'static,
+) -> bool {
+    let mut pending = pending.lock().unwrap_or_else(PoisonError::into_inner);
+    let answer = pending.take().unwrap_or_else(|| {
+        let (send, receive) = sync_channel(1);
+        std::thread::spawn(move || {
+            let _ = send.send(look());
+        });
+        receive
+    });
+    match answer.recv_timeout(wait) {
+        Ok(found) => found,
+        Err(RecvTimeoutError::Timeout) => {
+            *pending = Some(answer);
+            false
+        }
+        Err(RecvTimeoutError::Disconnected) => false,
+    }
+}
 
 impl Engine {
     /// Turns Claude in Chrome on for the session `launch` starts for `chat`,
@@ -25,13 +59,22 @@ impl Engine {
         launch: &mut AgentLaunch,
         var: &dyn Fn(&str) -> Option<String>,
     ) {
-        if matches!(self.agent_browser_access(chat), Ok(true)) && wanted(launch, var) {
+        let installed = |folders: Vec<PathBuf>| {
+            answer_within(&self.inner.chrome_look, LOOK_WAIT, move || {
+                has_extension(&folders)
+            })
+        };
+        if matches!(self.agent_browser_access(chat), Ok(true)) && wanted(launch, var, &installed) {
             launch.env.push((VAR.to_owned(), "1".to_owned()));
         }
     }
 }
 
-fn wanted(launch: &AgentLaunch, var: &dyn Fn(&str) -> Option<String>) -> bool {
+fn wanted(
+    launch: &AgentLaunch,
+    var: &dyn Fn(&str) -> Option<String>,
+    installed: &dyn Fn(Vec<PathBuf>) -> bool,
+) -> bool {
     let says_chrome = |text: &str| {
         let text = text.to_ascii_lowercase();
         text.contains("chrome") || text.contains("cfc")
@@ -69,7 +112,7 @@ fn wanted(launch: &AgentLaunch, var: &dyn Fn(&str) -> Option<String>) -> bool {
         Some(folder) => PathBuf::from(folder.trim()).join(".claude.json"),
         None => home.join(".claude.json"),
     };
-    has_extension(&home, var) && enabled_by_default(&config)
+    installed(browser_folders(&home, var)) && enabled_by_default(&config)
 }
 
 /// Claude Code's "Enabled by default" in `/chrome`: off once the user turned it
@@ -142,7 +185,7 @@ fn browser_folders(home: &Path, var: &dyn Fn(&str) -> Option<String>) -> Vec<Pat
 
 /// Reads folder names only: which profiles there are, and whether one holds the
 /// extension's folder. Nothing inside a profile is opened.
-fn has_extension(home: &Path, var: &dyn Fn(&str) -> Option<String>) -> bool {
+fn has_extension(folders: &[PathBuf]) -> bool {
     let holds = |profile: &Path| profile.join("Extensions").join(EXTENSION).exists();
     let is_profile = |name: &str| {
         name == "Default"
@@ -150,7 +193,7 @@ fn has_extension(home: &Path, var: &dyn Fn(&str) -> Option<String>) -> bool {
                 .strip_prefix("Profile ")
                 .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
     };
-    browser_folders(home, var).iter().any(|root| {
+    folders.iter().any(|root| {
         let Ok(entries) = std::fs::read_dir(root) else {
             return false;
         };
@@ -184,15 +227,33 @@ mod tests {
             .launch
     }
 
+    fn found(launch: &AgentLaunch, var: &dyn Fn(&str) -> Option<String>) -> bool {
+        wanted(launch, var, &|folders| has_extension(&folders))
+    }
+
+    #[test]
+    fn a_look_that_takes_too_long_answers_the_next_start() {
+        let pending = Look::default();
+        let (release, held) = sync_channel::<()>(1);
+        let slow = move || held.recv().is_ok();
+        assert!(!answer_within(&pending, Duration::from_millis(10), slow));
+        // Still out: no second look.
+        let again = || panic!("a second look started");
+        assert!(!answer_within(&pending, Duration::from_millis(10), again));
+        release.send(()).unwrap();
+        assert!(answer_within(&pending, Duration::from_secs(30), again));
+        assert!(pending.lock().unwrap().is_none());
+    }
+
     #[test]
     fn chrome_is_on_only_for_a_claude_sign_in_that_says_nothing_about_it() {
         let home = home();
         let path = home.path().to_str().unwrap().to_owned();
         let here = |name: &str| (name == "HOME").then(|| path.clone());
-        assert!(wanted(&claude(), &here));
+        assert!(found(&claude(), &here));
         let empty = tempfile::tempdir().unwrap();
         let nowhere = empty.path().to_str().unwrap().to_owned();
-        assert!(!wanted(&claude(), &|name| (name == "HOME").then(|| nowhere.clone())));
+        assert!(!found(&claude(), &|name| (name == "HOME").then(|| nowhere.clone())));
 
         let with_env = |name: &str| {
             let mut launch = claude();
@@ -200,32 +261,32 @@ mod tests {
             launch
         };
         for name in [VAR, "ANTHROPIC_API_KEY", "CLAUDE_CODE_USE_BEDROCK"] {
-            assert!(!wanted(&with_env(name), &here), "{name}");
+            assert!(!found(&with_env(name), &here), "{name}");
             let inherited = |asked: &str| match asked {
                 _ if asked == name => Some("0".to_owned()),
                 _ => here(asked),
             };
-            assert!(!wanted(&claude(), &inherited), "inherited {name}");
+            assert!(!found(&claude(), &inherited), "inherited {name}");
             // An account's launch drops the inherited one.
             let mut account = claude();
             account.env_remove.push(name.into());
-            assert!(wanted(&account, &inherited), "removed {name}");
+            assert!(found(&account, &inherited), "removed {name}");
         }
         for arg in ["--no-chrome", "--chrome"] {
             let mut launch = claude();
             launch.args.push(arg.into());
-            assert!(!wanted(&launch, &here), "{arg}");
+            assert!(!found(&launch, &here), "{arg}");
         }
         let mut other = claude();
         other.args.clear();
-        assert!(!wanted(&other, &here));
+        assert!(!found(&other, &here));
 
         std::fs::write(
             home.path().join(".claude.json"),
             r#"{"claudeInChromeDefaultEnabled":false}"#,
         )
         .unwrap();
-        assert!(!wanted(&claude(), &here));
+        assert!(!found(&claude(), &here));
     }
 
     #[test]

@@ -326,15 +326,7 @@ impl OnboardingView {
             return;
         }
         let panel = cx.new(|cx| SettingsView::sign_in_panel(self.engine.clone(), window, cx));
-        let events = cx.subscribe(&panel, |this, _, event: &SettingsEvent, cx| {
-            this.on_sign_in_event(event, cx)
-        });
-        let changes = cx.observe_in(&panel, window, |this, _, window, cx| {
-            this.advance(cx);
-            this.begin_sign_in(window, cx);
-            cx.notify();
-        });
-        self.panel = Some((panel, [events, changes]));
+        self.attach_panel(panel, window, cx);
         let Some(home) = self.computer.home.clone() else {
             return;
         };
@@ -360,6 +352,42 @@ impl OnboardingView {
             });
         })
         .detach();
+    }
+
+    fn attach_panel(
+        &mut self,
+        panel: Entity<SettingsView>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let events = cx.subscribe(&panel, |this, _, event: &SettingsEvent, cx| {
+            this.on_sign_in_event(event, cx)
+        });
+        let changes = cx.observe_in(&panel, window, |this, _, window, cx| {
+            this.advance(cx);
+            this.begin_sign_in(window, cx);
+            cx.notify();
+        });
+        self.panel = Some((panel, [events, changes]));
+    }
+
+    /// For the workspace's tests: a sign-in panel that probes nothing, the row
+    /// of `id` open as "Set up" opens it, and its install, which only ends.
+    #[cfg(test)]
+    pub(crate) fn fake_set_up(
+        &mut self,
+        id: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Entity<SettingsView> {
+        self.skip_provider_probes = true;
+        self.computer.home = None;
+        self.computer.install = Arc::new(|_, _, _| Ok(()));
+        let panel = cx.new(|cx| SettingsView::test_sign_in_panel(self.engine.clone(), window, cx));
+        self.attach_panel(panel.clone(), window, cx);
+        self.open_row(id, cx);
+        self.queue_install(id, cx);
+        panel
     }
 
     /// For the workspace's tests: no probes, and an install that only ends.
