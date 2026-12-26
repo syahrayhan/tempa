@@ -14,7 +14,7 @@ use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
-use perihelion_core::{Item, ItemId, ThreadId};
+use perihelion_core::{Item, ItemId, RunStatus, ThreadId};
 use serde_json::{Value, json};
 
 use super::lock;
@@ -777,10 +777,15 @@ impl Engine {
     }
 
     /// The notes apps of `chat` left for the agent since its last turn, for the
-    /// end of the prompt. Each is told once.
+    /// end of the prompt. Each is told once. Those above a fresh session or
+    /// rewound away stay untold.
     pub(crate) fn take_mcp_app_notes(&self, chat: &ThreadId) -> crate::Result<String> {
         let mut notes = String::new();
+        let from = self.context_start(chat)?;
         for item in self.store().list_items(chat)? {
+            if item.run_ordinal < from || item.run_status == Some(RunStatus::RolledBack) {
+                continue;
+            }
             let Some(mut detail) = item.detail else {
                 continue;
             };

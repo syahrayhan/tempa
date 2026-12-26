@@ -7,6 +7,8 @@ use gpui_kit::{
     SystemMenuType, Unbind,
 };
 
+use perihelion_engine::SendShortcut;
+
 use crate::browser_view::keys::{FindInPage, FocusAddress, ReloadPage, ResetZoom, ZoomIn, ZoomOut};
 use crate::terminal_view::{NextTerminal, PreviousTerminal};
 use crate::workspace::*;
@@ -247,6 +249,35 @@ pub(crate) const SHORTCUTS: &[Shortcut] = &[
         "Composer: Previous Worktree",
         "mod-shift-l",
         &PreviousWorktree,
+    ),
+    on(
+        Place::Composer,
+        "composer.sendAlternate",
+        "Composer: Opposite Queue or Steer Action",
+        "mod-enter",
+        &SendAlternate,
+    ),
+    on(
+        Place::Composer,
+        "composer.sendBackground",
+        "Composer: Start in Background",
+        "mod-enter",
+        &SendInBackground,
+    )
+    .also(&["mod-alt-enter"]),
+    on(
+        Place::Composer,
+        "composer.sendAndNewThread",
+        "Composer: Send and Start New Thread",
+        "mod-alt-enter",
+        &SendAndNewThread,
+    ),
+    on(
+        Place::Composer,
+        "composer.sendAndNextThread",
+        "Composer: Send and Go to Next Thread",
+        "mod-enter",
+        &SendAndNextThread,
     ),
     on(
         Place::Composer,
@@ -807,6 +838,13 @@ pub(crate) const SHORTCUTS: &[Shortcut] = &[
     ),
     on(
         Place::Anywhere,
+        "themeEditor.toggle",
+        "Theme Editor: Toggle",
+        "mod-alt-shift-t",
+        &ToggleThemeEditor,
+    ),
+    on(
+        Place::Anywhere,
         "view.appearance",
         "Toggle Appearance",
         "",
@@ -898,7 +936,14 @@ impl Shortcut {
     /// Ctrl+Tab, with or without Shift, for the recent-thread switcher: it
     /// stays open while Ctrl is held.
     fn takes(self, chord: &str) -> bool {
-        self.id.starts_with("thread.recent.") && matches!(chord, "ctrl-tab" | "ctrl-shift-tab")
+        (self.id.starts_with("thread.recent.") && matches!(chord, "ctrl-tab" | "ctrl-shift-tab"))
+            || (self.sends() && matches!(chord, "mod-enter" | "mod-shift-enter" | "mod-alt-enter"))
+    }
+
+    /// One of the composer's send keys. Each acts in chat states of its own, so
+    /// they may share a key, as in T3.
+    fn sends(self) -> bool {
+        self.id.starts_with("composer.send")
     }
 
     pub(crate) fn matches(self, query: &str, current: Option<&str>) -> bool {
@@ -947,6 +992,17 @@ pub(crate) fn capture(item: Shortcut, keystroke: &Keystroke) -> Result<String, &
     } else {
         mods.control && !mods.platform
     };
+    if allowed_modifier && keystroke.key == "enter" && !mods.function {
+        let chord = match (mods.shift, mods.alt) {
+            (false, false) => "mod-enter",
+            (true, false) => "mod-shift-enter",
+            (false, true) => "mod-alt-enter",
+            _ => "",
+        };
+        if item.takes(chord) {
+            return Ok(chord.into());
+        }
+    }
     if !allowed_modifier || mods.alt || mods.function {
         return Err("Use the main modifier shown above, optionally with Shift.");
     }
@@ -1107,6 +1163,7 @@ pub(crate) fn effective<'a>(
             .filter(|item| {
                 SHORTCUTS.iter().filter(customized).any(|other| {
                     other.id != item.id
+                        && !(other.sends() && item.sends())
                         && other.place.overlaps(item.place)
                         && keys[other.id] == keys[item.id]
                 })
@@ -1136,7 +1193,10 @@ pub(crate) fn validate(
     }
     let keys = effective(overrides, cx);
     if let Some(other) = SHORTCUTS.iter().find(|other| {
-        other.id != item.id && other.place.overlaps(item.place) && keys[other.id] == Some(chord)
+        other.id != item.id
+            && !(other.sends() && item.sends())
+            && other.place.overlaps(item.place)
+            && keys[other.id] == Some(chord)
     }) {
         return Err(format!(
             "{} is assigned to {} in the workspace. Unassign or change it there first.",
@@ -1149,7 +1209,25 @@ pub(crate) fn validate(
 
 /// Replaces only our actions and the guards we add for them. Preserve component
 /// and user-intact terminal/editing bindings, their precedence order and metadata.
+#[cfg(test)]
 pub(crate) fn install(overrides: &Overrides, cx: &mut App) {
+    install_for(overrides, SendShortcut::Enter, cx);
+}
+
+/// The key `item` answers to under the send shortcut: where sending needs the
+/// modifier itself, T3 adds Shift to the send keys' Mod+Enter.
+pub(crate) fn as_sent(item: Shortcut, chord: &str, send: SendShortcut) -> &str {
+    let shifts =
+        send == SendShortcut::CmdEnter && item.sends() && item.id != "composer.sendAndNewThread";
+    if shifts && chord == "mod-enter" {
+        "mod-shift-enter"
+    } else {
+        chord
+    }
+}
+
+/// [`install`] with the send shortcut the user chose.
+pub(crate) fn install_for(overrides: &Overrides, send: SendShortcut, cx: &mut App) {
     let keys = effective(overrides, cx);
     let keymap = cx.key_bindings();
     let mut bindings: Vec<_> = keymap
@@ -1166,9 +1244,19 @@ pub(crate) fn install(overrides: &Overrides, cx: &mut App) {
             }
         }
     }
-    for item in SHORTCUTS {
+    // The send keys go last: they win over "send first queued" and pass the key
+    // on when they do not apply.
+    let others = SHORTCUTS.iter().filter(|item| !item.sends());
+    for item in others.chain(SHORTCUTS.iter().filter(|item| item.sends())) {
         if let Some(chord) = keys[item.id] {
-            bind(*item, chord, chord != item.default, &mut bindings, cx);
+            let custom = chord != item.default;
+            bind(
+                *item,
+                as_sent(*item, chord, send),
+                custom,
+                &mut bindings,
+                cx,
+            );
         }
     }
     cx.clear_key_bindings();
@@ -1229,6 +1317,19 @@ fn bind(item: Shortcut, chord: &str, custom: bool, bindings: &mut Vec<KeyBinding
     }
 }
 
+/// The Edit menu's rows, with T3 Code's Speech submenu where macOS has one.
+fn edit_menu(items: [MenuItem; 8]) -> Vec<MenuItem> {
+    let mut items = Vec::from(items);
+    if cfg!(target_os = "macos") {
+        items.push(MenuItem::separator());
+        items.push(MenuItem::submenu(Menu::new("Speech").items([
+            MenuItem::action("Start Speaking", StartSpeaking),
+            MenuItem::action("Stop Speaking", StopSpeaking),
+        ])));
+    }
+    items
+}
+
 fn refresh_menus(cx: &App) {
     cx.set_menus(vec![
         Menu::new("Perihelion").items([
@@ -1251,7 +1352,7 @@ fn refresh_menus(cx: &App) {
             MenuItem::action("Close Tab", CloseTab),
             MenuItem::action("Close Window", CloseWindow),
         ]),
-        Menu::new("Edit").items([
+        Menu::new("Edit").items(edit_menu([
             MenuItem::os_action("Undo", edit::Undo, OsAction::Undo),
             MenuItem::os_action("Redo", edit::Redo, OsAction::Redo),
             MenuItem::separator(),
@@ -1260,7 +1361,7 @@ fn refresh_menus(cx: &App) {
             MenuItem::os_action("Paste", edit::Paste, OsAction::Paste),
             MenuItem::action("Paste as Text", PasteInline),
             MenuItem::os_action("Select All", edit::SelectAll, OsAction::SelectAll),
-        ]),
+        ])),
         Menu::new("View").items([
             MenuItem::action("Toggle Sidebar", ToggleSidebar),
             MenuItem::action("Toggle File Explorer", ToggleFileExplorer),
@@ -1324,6 +1425,10 @@ mod tests {
                     .any(|item| item.place == Place::Terminal)
                     && item.default_chord() != other.default_chord()
                 {
+                    continue;
+                }
+                // Each send key acts in chat states of its own.
+                if item.sends() && other.sends() {
                     continue;
                 }
                 let shared = keys(item).into_iter().find(|key| keys(other).contains(key));

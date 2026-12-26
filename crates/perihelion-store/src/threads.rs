@@ -313,11 +313,12 @@ impl Store {
             )?;
             // The chat's permission and plan mode: nothing may run under them now.
             tx.execute(
-                "DELETE FROM kv WHERE key IN (?1, ?2, ?3)",
+                "DELETE FROM kv WHERE key IN (?1, ?2, ?3, ?4)",
                 [
                     format!("chat_mode:{id}"),
                     format!("chat_interaction:{id}"),
                     format!("context_from:{id}"),
+                    format!("fresh_armed:{id}"),
                 ],
             )?;
             let changed = tx.execute("DELETE FROM threads WHERE id = ?1", [id.as_str()])?;

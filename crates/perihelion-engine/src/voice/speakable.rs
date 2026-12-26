@@ -31,6 +31,83 @@ pub fn speakable(markdown: &str, code: bool) -> String {
     out.trim().to_owned()
 }
 
+/// The words of `text`, each with where it starts.
+fn words(text: &str) -> Vec<(usize, &str)> {
+    text.split(|c: char| !c.is_alphanumeric())
+        .filter(|word| !word.is_empty())
+        .map(|word| (word.as_ptr() as usize - text.as_ptr() as usize, word))
+        .collect()
+}
+
+/// Words of a passage looked for, enough to tell it from the rest.
+const PASSAGE_WORDS: usize = 12;
+
+/// The first place in `text` that agrees with the most words from the start of `passage`, with
+/// how many, and with how many of them whole. A selection (`cut`) can start and end inside a
+/// word, but whole words are the better place.
+fn place_of(
+    text: &[(usize, &str)],
+    passage: &[(usize, &str)],
+    cut: bool,
+) -> Option<(usize, usize, usize)> {
+    let last = passage.len().saturating_sub(1);
+    let same = |ix: usize, said: &str, shown: &str| {
+        said == shown
+            || cut
+                && match (ix == 0, ix == last) {
+                    (true, true) => said.contains(shown),
+                    (true, false) => said.ends_with(shown),
+                    (false, true) => said.starts_with(shown),
+                    (false, false) => false,
+                }
+    };
+    let agreeing = |at: usize| {
+        text[at..]
+            .iter()
+            .zip(passage.iter().take(PASSAGE_WORDS))
+            .enumerate()
+            .take_while(|(ix, (said, shown))| same(*ix, said.1, shown.1))
+            .fold((0, 0), |(count, whole), (_, (said, shown))| {
+                (count + 1, whole + usize::from(said.1 == shown.1))
+            })
+    };
+    (0..text.len())
+        .map(|at| (agreeing(at), std::cmp::Reverse(at)))
+        .max()
+        .filter(|((count, _), _)| *count > 0)
+        .map(|((count, whole), at)| (at.0, count, whole))
+}
+
+/// Words that show that a passage is in the read text, and not only a word of it: skipped code
+/// often has one that the prose has too.
+const SURE_WORDS: usize = 3;
+
+/// Where in the read `text` to go on from, in bytes: the start of `passage` as the screen shows
+/// it, or with a `word` the first such word in that passage. None if the passage is not read.
+// shortcut: of two same words in one paragraph the first is read; hit-test the text once the
+// kit tells where a click landed.
+pub fn spoken_offset(text: &str, passage: &str, word: Option<&str>) -> Option<usize> {
+    let all = words(text);
+    let shown = passage;
+    let passage = words(shown);
+    let (at, agreeing, whole) = place_of(&all, &passage, word.is_none())?;
+    if agreeing < passage.len().min(SURE_WORDS) {
+        return None;
+    }
+    // One or two words with a cut one agree with a lot, such as `ls -a` with "calls a".
+    let line = |text: &str| text.split_whitespace().collect::<Vec<_>>().join(" ");
+    if agreeing < SURE_WORDS && whole < agreeing && !line(text).contains(&line(shown)) {
+        return None;
+    }
+    let word = word.and_then(|word| Some(words(word).first()?.1));
+    all[at..]
+        .iter()
+        .take(passage.len())
+        .find(|(_, other)| Some(*other) == word)
+        .or(all.get(at))
+        .map(|(start, _)| *start)
+}
+
 /// `markdown` without parsing it: its marks dropped, and its fenced code too
 /// unless `code` asks for it.
 fn plain(markdown: &str, code: bool) -> String {

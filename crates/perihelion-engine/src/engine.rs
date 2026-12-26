@@ -52,6 +52,8 @@ pub(crate) struct Inner {
     preamble_owed: Mutex<HashSet<ProviderSessionId>>,
     /// Where sensitive environment values are kept.
     pub(crate) secrets: crate::secrets::Secrets,
+    /// Whether `/clear` armed a fresh session, by chat, as the store has it: asked in every frame.
+    pub(crate) fresh_armed: Mutex<HashMap<perihelion_core::ThreadId, bool>>,
     /// Stand-ins for the CLIs that write text, in tests.
     pub(crate) writer_clis: Mutex<HashMap<&'static str, PathBuf>>,
     /// Review guides being written or that failed.
@@ -383,6 +385,7 @@ impl Engine {
                 scratch_available: OnceLock::new(),
                 preamble_owed: Mutex::default(),
                 secrets,
+                fresh_armed: Mutex::default(),
                 writer_clis: Mutex::default(),
                 task_owner: OnceLock::new(),
                 writing: Default::default(),
