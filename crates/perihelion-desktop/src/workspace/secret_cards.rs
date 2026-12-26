@@ -21,6 +21,8 @@ pub(super) struct SecretCards {
 struct Card {
     id: u64,
     chat: ThreadId,
+    /// The agent that asks, as the app names it.
+    agent: SharedString,
     ask: SecretAsk,
     inputs: Vec<Entity<InputState>>,
     /// Who waits; taken when the card is answered.
@@ -76,8 +78,10 @@ impl Workspace {
             call.deadline.min(Instant::now() + ask.wait),
             call.stop_flag(),
         );
+        let agent = self.asking_agent(&chat);
         self.secret_cards.cards.push(Card {
             id,
+            agent,
             chat: chat.clone(),
             ask,
             inputs,
@@ -224,6 +228,25 @@ impl Workspace {
         true
     }
 
+    /// Who works in `chat`, by the app's records and not by what it sends.
+    fn asking_agent(&self, chat: &ThreadId) -> SharedString {
+        let store = self.engine.store();
+        let active = store
+            .get_thread(chat)
+            .ok()
+            .flatten()
+            .and_then(|thread| thread.active_session_id);
+        store
+            .list_sessions(chat)
+            .unwrap_or_default()
+            .into_iter()
+            .find(|session| Some(&session.id) == active.as_ref())
+            .map_or_else(
+                || "The agent".into(),
+                |session| self.agent_label(&session.provider, &session.model),
+            )
+    }
+
     /// The cards of the open chat.
     pub(super) fn render_secret_cards(
         &self,
@@ -247,6 +270,7 @@ impl Workspace {
         } else {
             "Kept out of chat, in a private file this agent's commands can read for 24 hours"
         };
+        let title = format!("{} asks for a secret", card.agent);
         let fields = card
             .ask
             .fields
@@ -281,7 +305,7 @@ impl Workspace {
             .id(("secret-card", id))
             .test_support()
             .role(gpui_kit::Role::Group)
-            .aria_label(format!("{}. {note}", card.ask.label))
+            .aria_label(format!("{title}. {}. {note}", card.ask.label))
             .px_3()
             .py_2()
             .gap_2()
@@ -297,35 +321,49 @@ impl Workspace {
                             .small()
                             .text_color(palette.warning),
                     )
+                    .child(div().flex_1().min_w_0().truncate().text_sm().child(title)),
+            )
+            // The agent's own words, set apart from the app's.
+            .child(
+                v_flex()
+                    .pl_2()
+                    .gap_1()
+                    .border_l_2()
+                    .border_color(palette.warning.opacity(0.35))
+                    .child(div().text_sm().child(card.ask.label.clone()))
                     .child(
                         div()
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .text_sm()
-                            .child(card.ask.label.clone()),
+                            .text_xs()
+                            .text_color(palette.text_secondary)
+                            .child(card.ask.reason.clone()),
                     ),
             )
-            .child(
-                div()
-                    .text_xs()
-                    .text_color(palette.text_secondary)
-                    .child(card.ask.reason.clone()),
+            .children(
+                card.ask
+                    .url
+                    .clone()
+                    .zip(card.ask.url_host())
+                    .map(|(url, host)| {
+                        h_flex()
+                            .gap_2()
+                            .items_center()
+                            .child(div().flex_none().text_xs().font_medium().child(host))
+                            .child(
+                                div().min_w_0().child(
+                                    Button::new(("secret-link", id))
+                                        .link()
+                                        .xsmall()
+                                        .label(url.clone())
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            if let Err(why) = crate::links::open_url(&url, cx) {
+                                                this.notice = Some(why.into());
+                                                cx.notify();
+                                            }
+                                        })),
+                                ),
+                            )
+                    }),
             )
-            .children(card.ask.url.clone().map(|url| {
-                h_flex().child(
-                    Button::new(("secret-link", id))
-                        .link()
-                        .xsmall()
-                        .label(url.clone())
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            if let Err(why) = crate::links::open_url(&url, cx) {
-                                this.notice = Some(why.into());
-                                cx.notify();
-                            }
-                        })),
-                )
-            }))
             .children(fields)
             .children(
                 card.error
@@ -372,6 +410,7 @@ impl Workspace {
 mod tests {
     use super::*;
     use gpui_kit::component::Root;
+    use gpui_kit::test::TestWindowExt as _;
     use gpui_kit::{AnyWindowHandle, TestAppContext};
     use std::collections::HashMap;
     use std::io::{BufRead as _, BufReader, Write as _};
@@ -470,6 +509,15 @@ mod tests {
         let asked = over_the_bridge(&env, &chat);
         wait_for_card(cx);
         cx.update_window(window, |_, window, cx| {
+            owner.update(cx, |this, cx| this.open_thread(&chat, window, cx));
+            window.render_frame(cx);
+            let id = owner.read(cx).secret_cards.cards[0].id;
+            let card = window.find(("secret-card", id));
+            let said = card.label().unwrap();
+            assert!(
+                said.starts_with("The agent asks for a secret. Deploy key."),
+                "{said}"
+            );
             owner.update(cx, |this, cx| {
                 let id = this.secret_cards.cards[0].id;
                 this.save_secret(id, window, cx);

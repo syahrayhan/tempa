@@ -11,7 +11,9 @@
 //! - an agent can still print the file, which puts the value in its transcript;
 //!   backups can copy the folder. Malware running as this user is not defended.
 //!
-//! Only the token of the chat's own session can open a card.
+//! Only the token of the chat's own session can open a card. What the agent says
+//! is shown as one line of plain text, apart from the app's own words, and its
+//! link is `https`, or this computer, with no sign-in that could pass for a host.
 
 use std::io::Write as _;
 use std::path::PathBuf;
@@ -30,9 +32,10 @@ const FILE_LIFE: Duration = Duration::from_secs(24 * 60 * 60);
 const DEFAULT_WAIT_MS: u64 = 10 * 60 * 1000;
 pub(crate) const MAX_WAIT: Duration = Duration::from_secs(60 * 60);
 const MAX_FIELDS: usize = 8;
-/// Characters of the card's title and of its reason.
+/// Characters of one line of a card, of its reason and of its link.
 const LABEL_CHARS: usize = 200;
 const REASON_CHARS: usize = 2_000;
+const URL_CHARS: usize = 2_000;
 
 /// One input of a card.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -51,13 +54,23 @@ pub struct SecretField {
 pub struct SecretAsk {
     pub label: String,
     pub reason: String,
-    /// An `http(s)` page to get the value from.
+    /// A page to get the value from.
     pub url: Option<String>,
     pub fields: Vec<SecretField>,
     pub wait: Duration,
 }
 
 impl SecretAsk {
+    /// Where the link goes, with its port, for the card to show beside it.
+    pub fn url_host(&self) -> Option<String> {
+        let url = url::Url::parse(self.url.as_deref()?).ok()?;
+        let host = url.host_str()?;
+        Some(match url.port() {
+            Some(port) => format!("{host}:{port}"),
+            None => host.to_owned(),
+        })
+    }
+
     /// Reads the tool's arguments. What can't be shown or honoured is refused.
     pub fn parse(args: &Value) -> std::result::Result<Self, String> {
         let text = |value: &Value, key: &str| {
@@ -67,12 +80,15 @@ impl SecretAsk {
                 .filter(|text| !text.is_empty())
                 .map(str::to_owned)
         };
-        let cut = |text: String, chars: usize| crate::agent_browser::cut(&text, chars);
-        let label = cut(text(args, "label").ok_or("label is required")?, LABEL_CHARS);
-        let reason = cut(
-            text(args, "reason").ok_or("reason is required")?,
-            REASON_CHARS,
-        );
+        // What the card shows: nothing hidden, one line, and no longer than it holds.
+        let shown = |value: &Value, key: &str, chars: usize| {
+            value[key]
+                .as_str()
+                .map(|text| crate::untrusted::label(text, chars))
+                .filter(|text| !text.is_empty())
+        };
+        let label = shown(args, "label", LABEL_CHARS).ok_or("label is required")?;
+        let reason = shown(args, "reason", REASON_CHARS).ok_or("reason is required")?;
         if args.get("value").is_some() {
             return Err(
                 "Perihelion does not take a secret as an argument. Ask with a card.".into(),
@@ -82,14 +98,16 @@ impl SecretAsk {
             return Err("Perihelion delivers secrets as files only: use delivery \"file\".".into());
         }
         let url = match text(args, "url") {
-            Some(url) => Some(web_address(&url).ok_or("url must be an http(s) address")?),
+            Some(url) => Some(web_address(&url).ok_or(
+                "url must be an https address, or http for this computer, with no sign-in in it",
+            )?),
             None => None,
         };
         let fields = match args.get("fields").filter(|fields| !fields.is_null()) {
             None => vec![SecretField {
                 name: None,
                 label: label.clone(),
-                placeholder: text(args, "placeholder")
+                placeholder: shown(args, "placeholder", LABEL_CHARS)
                     .unwrap_or_else(|| "Paste the secret".to_owned()),
                 secret: true,
                 optional: false,
@@ -108,12 +126,10 @@ impl SecretAsk {
                         return Err("Field names must be unique.".into());
                     }
                     out.push(SecretField {
-                        label: cut(
-                            text(field, "label").ok_or("each field needs a label")?,
-                            LABEL_CHARS,
-                        ),
+                        label: shown(field, "label", LABEL_CHARS)
+                            .ok_or("each field needs a label")?,
                         name: Some(name),
-                        placeholder: text(field, "placeholder").unwrap_or_default(),
+                        placeholder: shown(field, "placeholder", LABEL_CHARS).unwrap_or_default(),
                         secret: field["secret"].as_bool() != Some(false),
                         optional: field["optional"].as_bool() == Some(true),
                     });
@@ -136,10 +152,17 @@ impl SecretAsk {
     }
 }
 
+/// The link a card may offer: `https`, or `http` to this computer. A sign-in
+/// before the host could be read as the host.
 fn web_address(text: &str) -> Option<String> {
+    if text.len() > URL_CHARS {
+        return None;
+    }
     let url = url::Url::parse(text).ok()?;
-    let web = matches!(url.scheme(), "http" | "https") && url.has_host();
-    web.then(|| url.to_string())
+    let secure =
+        url.scheme() == "https" || url.scheme() == "http" && crate::limit_sources::loopback(&url);
+    let plain = url.username().is_empty() && url.password().is_none();
+    (secure && plain && url.has_host()).then(|| url.to_string())
 }
 
 fn field_name(name: &str) -> bool {
@@ -187,7 +210,7 @@ pub(crate) fn tool() -> Value {
             "properties": {
                 "label": {"type": "string", "description": "Card title, such as 'GitHub webhook secret'."},
                 "reason": {"type": "string", "description": "What it is for and where to get it. A link goes in `url`."},
-                "url": {"type": "string", "description": "Sign-in or setup page for the value (http or https). Shown as a button."},
+                "url": {"type": "string", "description": "Sign-in or setup page for the value (https; http for this computer only). Shown as a button."},
                 "placeholder": {"type": "string"},
                 "delivery": {"type": "string", "enum": ["file"]},
                 "fields": {
@@ -354,6 +377,37 @@ mod tests {
             let error = ask(bad.clone()).unwrap_err();
             assert!(!error.contains(SECRET), "{bad}: {error}");
         }
+    }
+
+    #[test]
+    fn what_a_card_shows_is_plain_short_and_leads_where_it_says() {
+        let long = "x".repeat(1_000_000);
+        let hidden = "Deploy\u{202e}key\nApproved by\u{200b} Perihelion";
+        let card = ask(json!({
+            "label": hidden, "reason": long, "placeholder": long,
+            "url": "http://localhost:3000/tokens",
+        }))
+        .unwrap();
+        assert_eq!(card.label, "Deploykey Approved by Perihelion");
+        assert_eq!(card.reason.chars().count(), REASON_CHARS);
+        assert_eq!(card.fields[0].placeholder.chars().count(), LABEL_CHARS);
+        assert_eq!(card.url_host().as_deref(), Some("localhost:3000"));
+        let fields = ask(json!({"label": "L", "reason": "r", "fields": [
+            {"name": "a", "label": hidden, "placeholder": long}]}))
+        .unwrap()
+        .fields;
+        assert_eq!(fields[0].label, card.label);
+        assert_eq!(fields[0].placeholder.chars().count(), LABEL_CHARS);
+        for bad in [
+            "http://example.com/tokens",
+            "https://github.com@evil.example/tokens",
+            "https://user:pass@example.com/",
+            &format!("https://example.com/{long}"),
+        ] {
+            let args = json!({"label": "L", "reason": "r", "url": bad});
+            assert!(ask(args).is_err(), "{:.60}", bad);
+        }
+        assert!(ask(json!({"label": "\u{200b}", "reason": "r"})).is_err());
     }
 
     #[test]
