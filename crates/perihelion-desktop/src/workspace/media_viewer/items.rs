@@ -1,7 +1,7 @@
 //! What the viewer shows for each kind of picture in a chat, and when it has to
 //! close because the chat moved on.
 
-use super::super::composer_attachments::find_sent_item;
+use super::super::composer_attachments::{KEPT_GONE, find_sent_item, kept_file};
 use super::super::snapshot_card::PictureAt;
 use super::*;
 use crate::attachment_preview::{image_format, picture_bytes, read_sent_bytes};
@@ -152,6 +152,28 @@ impl Workspace {
         }
         let item = Some((item.clone(), created_at));
         self.show_media(items, index, item, window, cx);
+    }
+
+    /// A picture kept with the answer of the question `item`.
+    pub(in crate::workspace) fn open_answer_picture(
+        &mut self,
+        item: &ItemId,
+        created_at: i64,
+        path: PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let name = super::super::composer_attachments::file_name(&path.to_string_lossy());
+        let read = move || {
+            let (locator, folder) = kept_file(&path).ok_or(KEPT_GONE)?;
+            read_sent_bytes(&locator, &folder)
+        };
+        let picture = MediaItem::new(
+            super::super::composer_attachments::safe_label(&name),
+            Content::Picture(Arc::new(read)),
+        );
+        let item = Some((item.clone(), created_at));
+        self.show_media(vec![picture], 0, item, window, cx);
     }
 
     /// The pictures the reply of `item` holds, at `item`.

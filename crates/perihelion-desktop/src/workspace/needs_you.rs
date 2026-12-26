@@ -6,6 +6,9 @@ use super::*;
 /// The reason of a chat that finished off screen.
 pub(super) const DONE_UNSEEN: &str = "Done, not seen yet";
 
+/// The reason for a chat whose agent asks a question.
+pub(super) const NEEDS_INPUT: &str = "Needs input";
+
 /// Why a thread needs the user, most pressing first; `None` when it doesn't.
 pub(super) fn needs_you_reason(
     status: ThreadStatus,
@@ -28,7 +31,7 @@ pub(super) fn needs_you_reason(
 /// Order of reasons in the section.
 fn urgency(reason: &str) -> u8 {
     match reason {
-        "Needs approval" => 0,
+        "Needs approval" | NEEDS_INPUT => 0,
         "Failed" => 1,
         "Check fails" => 2,
         "Queue paused" => 3,
@@ -70,6 +73,11 @@ impl Workspace {
             .open
             .as_ref()
             .is_some_and(|open| open.thread.id == thread.id);
+        if thread.status == ThreadStatus::NeedsApproval
+            && self.question_card_of(&thread.id).is_some()
+        {
+            return Some(NEEDS_INPUT);
+        }
         needs_you_reason(
             thread.status,
             // A chat on screen is unread only when the user marked it so.

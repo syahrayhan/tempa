@@ -693,11 +693,6 @@ impl Workspace {
                         this.settings.default_diff_layout = settings.default_diff_layout;
                         this.transcript_scroll.remeasure();
                     }
-                    SettingsEvent::KeybindingsChanged(keys) => {
-                        let send = this.settings.send_shortcut;
-                        crate::keybindings::install_for(keys, send, cx);
-                        this.settings.keybindings.clone_from(keys);
-                    }
                     SettingsEvent::ProvidersChanged => this.reload_agents(),
                     SettingsEvent::OpenOnboarding => this.open_onboarding(window, cx),
                     SettingsEvent::RunWorkflow(id) => this.run_workflow(id.clone(), window, cx),
@@ -735,10 +730,9 @@ impl Workspace {
         }
         let recover_changed =
             self.settings.recover_composer_drafts != settings.recover_composer_drafts;
-        if self.settings.keybindings != settings.keybindings
-            || self.settings.send_shortcut != settings.send_shortcut
-        {
-            crate::keybindings::install_for(&settings.keybindings, settings.send_shortcut, cx);
+        if self.settings.send_shortcut != settings.send_shortcut {
+            let rules = crate::keybindings_file::rules(cx).to_vec();
+            crate::keybindings::install_for(&rules, settings.send_shortcut, cx);
         }
         let plan_changed = self.settings.interaction_mode != settings.interaction_mode;
         let enter_sends = settings.send_shortcut == SendShortcut::Enter;
@@ -778,6 +772,7 @@ impl Workspace {
                 }
             }
         }
+        self.settle_model_fallback(cx);
     }
 
     /// Widest the transcript and composer column may grow.

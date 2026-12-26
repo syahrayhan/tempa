@@ -328,7 +328,7 @@ impl Workspace {
     }
 
     /// [`Workspace::recover_draft`] from where no window is at hand.
-    pub(super) fn recover_draft_later(
+    pub(in crate::workspace) fn recover_draft_later(
         &self,
         id: ThreadId,
         draft: ComposerDraft,

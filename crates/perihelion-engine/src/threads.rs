@@ -473,6 +473,7 @@ impl Engine {
         }
         self.inner.store.delete_thread(thread_id)?;
         self.sweep_kept_files();
+        self.forget_answer_files(thread_id);
         Ok(kept)
     }
 

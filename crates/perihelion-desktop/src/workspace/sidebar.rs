@@ -724,8 +724,8 @@ impl Workspace {
     /// The key that opens the `number`th chat, shown while the modifier is held.
     fn jump_label(&self, number: usize, cx: &App) -> Option<String> {
         let id = format!("thread.jump.{number}");
-        let keys = crate::keybindings::effective(&self.settings.keybindings, cx);
-        let chord = (*keys.get(id.as_str())?)?;
+        let keys = crate::keybindings::effective(crate::keybindings_file::rules(cx));
+        let chord = keys.get(id.as_str())?.as_deref()?;
         Some(crate::keybindings::display_chord(chord))
     }
 
@@ -989,6 +989,10 @@ impl Workspace {
             return status("Setting up".into(), IconName::CircleDashed, palette.info);
         }
         if thread.status == ThreadStatus::NeedsApproval {
+            if self.question_card_of(&thread.id).is_some() {
+                let asks = IconName::MessageCircleQuestionMark;
+                return status("Input".into(), asks, palette.warning);
+            }
             return status("Approval".into(), IconName::ShieldAlert, palette.warning);
         }
         if self.resumes.contains_key(&thread.id) {

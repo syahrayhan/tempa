@@ -57,6 +57,8 @@ pub(super) struct SideChat {
     /// Model the side chat was started with (`None`: the agent's own).
     model: Option<String>,
     scroll: ScrollHandle,
+    /// What the side agent asks, the oldest first.
+    cards: Vec<asking::Card>,
 }
 
 impl SideChat {
@@ -80,6 +82,7 @@ impl SideChat {
             tool_kinds: HashMap::new(),
             model: None,
             scroll: ScrollHandle::new(),
+            cards: Vec::new(),
         }
     }
 
@@ -497,6 +500,37 @@ impl Workspace {
             return;
         };
         match event {
+            AgentEvent::Question {
+                request_id,
+                session_id,
+                message,
+                elicitation,
+            } => {
+                let question = perihelion_engine::PendingQuestion {
+                    request_id,
+                    session_id,
+                    message,
+                    elicitation: *elicitation,
+                };
+                let asker = asking::Asker::Side(thread_id.clone());
+                let card = self.new_card(asker, thread_id, question, cx);
+                if let Some(chat) = self.side_chats.get_mut(thread_id) {
+                    chat.cards.push(card);
+                }
+                return cx.notify();
+            }
+            AgentEvent::QuestionCompleted { request_id } => {
+                let asker = asking::Asker::Side(thread_id.clone());
+                return self.link_completed(&asker, &request_id, cx);
+            }
+            AgentEvent::QuestionWithdrawn { request_id } => {
+                let (gone, kept) = std::mem::take(&mut chat.cards)
+                    .into_iter()
+                    .partition::<Vec<_>, _>(|card| card.request == request_id);
+                chat.cards = kept;
+                self.keep_drafts(thread_id, &gone, cx);
+                return cx.notify();
+            }
             AgentEvent::SessionConfig { session_id, config } => {
                 chat.config = Some(config.clone());
                 if let Some(model) = chat.model.as_deref().filter(|model| *model != "default")
@@ -600,7 +634,10 @@ impl Workspace {
                 chat.note(message);
             }
             AgentEvent::AuthRequired { .. } => {
+                let mut gone = Vec::new();
                 if chat.supported.is_some() {
+                    // Nothing can answer a card once the agent is gone.
+                    gone = std::mem::take(&mut chat.cards);
                     chat.pending = None;
                     chat.connection = None;
                     chat.native = None;
@@ -612,8 +649,13 @@ impl Workspace {
                     "{} needs you to sign in. Send a message in the chat first.",
                     chat.agent_label
                 ));
+                chat.profile_use = None;
+                chat.scroll.scroll_to_bottom();
+                self.keep_drafts(thread_id, &gone, cx);
+                return cx.notify();
             }
             AgentEvent::Exited { .. } => {
+                chat.cards.clear();
                 if chat.busy {
                     chat.note("The side agent stopped. Ask again to restart it.");
                 }
@@ -629,6 +671,25 @@ impl Workspace {
         }
         chat.scroll.scroll_to_bottom();
         cx.notify();
+    }
+
+    pub(super) fn side_connection(&self, thread: &ThreadId) -> Option<AgentConnection> {
+        self.side_chats.get(thread)?.connection.clone()
+    }
+
+    pub(super) fn side_cards(&self, thread: &ThreadId) -> &[asking::Card] {
+        self.side_chats
+            .get(thread)
+            .map(|chat| chat.cards.as_slice())
+            .unwrap_or_default()
+    }
+
+    /// The side agent's question has its answer; the panel says which way.
+    pub(super) fn close_side_question(&mut self, thread: &ThreadId, request: &str, note: &str) {
+        if let Some(chat) = self.side_chats.get_mut(thread) {
+            chat.cards.retain(|card| card.request != request);
+            chat.note(note);
+        }
     }
 
     /// Ends the open thread's side chat and hides the panel.
@@ -858,6 +919,7 @@ impl Workspace {
                 .into_any_element()
         };
 
+        let asks = chat.and_then(|chat| chat.cards.first());
         let composer = h_flex()
             .flex_none()
             .w_full()
@@ -898,7 +960,14 @@ impl Workspace {
                 .children(self.side_source_link(open, cx))
                 .child(body)
                 .children(self.render_side_quote(&open.thread.id, cx))
-                .child(composer)
+                .child(match asks {
+                    Some(card) => div()
+                        .flex_none()
+                        .p_2()
+                        .child(card.view.clone())
+                        .into_any_element(),
+                    None => composer.into_any_element(),
+                })
                 .into_any_element(),
         )
     }
@@ -1018,6 +1087,86 @@ mod tests {
             });
         });
         ran.unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn a_side_agent_that_asks_to_sign_in_takes_its_card_along(cx: &mut gpui_kit::TestAppContext) {
+        let (view, window, ids, dirs) =
+            crate::workspace::shortcuts::tests::window_with_chats(cx, &["One"]);
+        cx.update_window(window, |_, _, app| {
+            view.update(app, |ws, cx| {
+                let mut chat = listening(dirs[0].path());
+                chat.supported = Some(ws.agents[0].clone());
+                let generation = chat.generation;
+                ws.side_chats.insert(ids[0].clone(), chat);
+                let link = perihelion_acp::Elicitation::Link(perihelion_acp::Link {
+                    id: "v1".into(),
+                    url: "https://example.com/".into(),
+                    host: "example.com".into(),
+                });
+                let question = AgentEvent::Question {
+                    request_id: "ask-1".into(),
+                    session_id: Some("s".into()),
+                    message: "Sign in".into(),
+                    elicitation: Box::new(link),
+                };
+                ws.on_side_event(&ids[0], generation, question, cx);
+                assert_eq!(ws.side_cards(&ids[0]).len(), 1);
+                let auth = AgentEvent::AuthRequired {
+                    methods: Vec::new(),
+                };
+                ws.on_side_event(&ids[0], generation, auth, cx);
+                assert!(ws.side_cards(&ids[0]).is_empty());
+            });
+        })
+        .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn a_side_agents_card_takes_the_focus_from_its_own_input_alone(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        use gpui_kit::test::TestWindowExt as _;
+        let (view, window, ids, dirs) =
+            crate::workspace::shortcuts::tests::window_with_chats(cx, &["One"]);
+        for in_side in [false, true] {
+            cx.update_window(window, |_, w, app| {
+                view.update(app, |ws, cx| {
+                    let chat = listening(dirs[0].path());
+                    let generation = chat.generation;
+                    ws.open_thread(&ids[0], w, cx);
+                    ws.side_chats.insert(ids[0].clone(), chat);
+                    ws.open_surface(Surface::SideChat, w, cx);
+                    if !in_side {
+                        ws.composer.update(cx, |composer, cx| composer.focus(w, cx));
+                    }
+                    let question = AgentEvent::Question {
+                        request_id: "ask-1".into(),
+                        session_id: Some("s".into()),
+                        message: "Sign in".into(),
+                        elicitation: Box::new(perihelion_acp::Elicitation::Link(
+                            perihelion_acp::Link {
+                                id: "v1".into(),
+                                url: "https://example.com/".into(),
+                                host: "example.com".into(),
+                            },
+                        )),
+                    };
+                    ws.on_side_event(&ids[0], generation, question, cx);
+                });
+            })
+            .unwrap();
+            cx.run_until_parked();
+            cx.update_window(window, |_, w, app| {
+                w.render_frame(app);
+                assert!(w.find("question-done").visible());
+                let ws = view.read(app);
+                let composer = ws.composer.focus_handle(app).is_focused(w);
+                let side = ws.side_chat_input.focus_handle(app).is_focused(w);
+                assert_eq!((composer, side), (!in_side, false));
+            })
+            .unwrap();
+        }
     }
 
     #[gpui_kit::test]

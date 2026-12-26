@@ -304,6 +304,8 @@ pub enum ItemKind {
     RunInterruptResult,
     /// A marker the UI draws where a handoff happened. Not handed off itself.
     HandoffMarker,
+    /// A question the agent asked the user, with the answer.
+    Question,
 }
 
 impl ItemKind {
@@ -319,6 +321,7 @@ impl ItemKind {
             ItemKind::Error => "error",
             ItemKind::RunInterruptResult => "run_interrupt_result",
             ItemKind::HandoffMarker => "handoff_marker",
+            ItemKind::Question => "question",
         }
     }
 
@@ -334,6 +337,7 @@ impl ItemKind {
             "error" => ItemKind::Error,
             "run_interrupt_result" => ItemKind::RunInterruptResult,
             "handoff_marker" => ItemKind::HandoffMarker,
+            "question" => ItemKind::Question,
             _ => return None,
         })
     }
@@ -640,6 +644,7 @@ mod tests {
             ItemKind::Error,
             ItemKind::RunInterruptResult,
             ItemKind::HandoffMarker,
+            ItemKind::Question,
         ] {
             assert_eq!(ItemKind::parse(kind.as_str()), Some(kind));
         }

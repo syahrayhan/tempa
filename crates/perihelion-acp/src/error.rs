@@ -44,6 +44,12 @@ pub enum AcpError {
     /// The permission request id is unknown or was already answered.
     #[error("unknown or already answered permission request `{0}`")]
     UnknownPermissionRequest(String),
+    /// The question was already answered, or the agent took it back.
+    #[error("the agent no longer waits for this answer")]
+    UnknownQuestion,
+    /// A required answer is missing or does not fit its field.
+    #[error("answer each question before sending")]
+    IncompleteAnswer,
     /// A working directory could not be resolved.
     #[error("invalid working directory `{path}`: {source}")]
     InvalidCwd {

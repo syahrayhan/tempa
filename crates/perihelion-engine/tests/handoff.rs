@@ -254,6 +254,32 @@ fn an_exhausted_budget_drops_the_native_session_and_goes_on_without_history() {
 }
 
 #[test]
+fn an_unreported_native_context_is_estimated_and_can_call_for_a_fresh_session() {
+    let fx = Fixture::new();
+    let thread = fx.thread("Full window", Isolation::ProjectRoot);
+    let mut driver = fx.driver();
+    let long = format!("{FIRST} {}", "padding ".repeat(12_000));
+    driver.turn(&thread, &fx.a, &long);
+    driver.turn(&thread, &fx.b, SECOND);
+
+    // A reports no usage, and holds some 24,000 tokens of a 40,000 window.
+    let mut session_a = fx
+        .engine
+        .store()
+        .find_session(&thread.id, &fx.a.provider, &fx.a.model, None)
+        .unwrap()
+        .unwrap();
+    session_a.context_window = Some(40_000);
+    session_a.used_tokens = None;
+    fx.engine.store().upsert_session(&session_a).unwrap();
+
+    let plan = driver.turn(&thread, &fx.a, THIRD).plan;
+    assert!(plan.needs_new_native_session, "{:?}", plan.warnings);
+    let handoff = plan.handoff.expect("a bounded history");
+    assert_eq!(handoff.strategy, HandoffStrategy::FullThreadSummary);
+}
+
+#[test]
 fn items_that_do_not_fit_the_budget_are_omitted_and_listed() {
     let fx = Fixture::new();
     let thread = fx.thread("Long history", Isolation::ProjectRoot);

@@ -27,6 +27,7 @@ const DROP_DOWNS: &[(&str, &[&str])] = &[
     ("diff-file-state", &["diff_files_collapsed"]),
     ("diff-layout", &["default_diff_layout"]),
     ("effort-display", &["effort_bars"]),
+    ("fallback-model", &["fallback_model"]),
     ("fetch", &["auto_fetch_secs"]),
     ("file-links", &["open_file_links_in_panel"]),
     ("follow-up-behavior", &["queue_follow_ups"]),

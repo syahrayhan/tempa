@@ -4,8 +4,9 @@ mod common;
 
 use common::{Harness, message_text, stop_reason};
 use perihelion_acp::{
-    AcpError, AgentConnection, AgentEvent, ClientOptions, McpServerSpec, PermissionDecision,
-    PermissionKind, PromptBlock, SessionRestore, ToolKind, ToolStatus, mock_launch,
+    AcpError, AgentConnection, AgentEvent, Answer, Answers, ClientOptions, Elicitation, Form,
+    McpServerSpec, PermissionDecision, PermissionKind, PromptBlock, SessionRestore, ToolKind,
+    ToolStatus, mock_launch,
 };
 
 fn is_permission_request(e: &AgentEvent) -> bool {
@@ -1293,4 +1294,185 @@ fn typed_assistant_image_is_suppressed_after_input_and_when_restoring() {
     }
     h.conn.prompt(id, "perihelion-image-fixture-valid").unwrap();
     assert!(received_images(&mut h, id).is_empty());
+}
+
+fn question(event: &AgentEvent) -> (String, Elicitation) {
+    match event {
+        AgentEvent::Question {
+            request_id,
+            elicitation,
+            ..
+        } => (request_id.clone(), (**elicitation).clone()),
+        other => panic!("expected Question, got {other:?}"),
+    }
+}
+
+/// Starts a turn with `word` and returns the harness at its first question.
+fn asked(word: &str) -> (Harness, String, String, Elicitation) {
+    let mut h = Harness::start();
+    let session = h.new_session_after_init();
+    h.conn.prompt(&session, word).unwrap();
+    let before = h.collect_until(|e| matches!(e, AgentEvent::Question { .. }));
+    let (id, elicitation) = question(before.last().unwrap());
+    (h, session, id, elicitation)
+}
+
+fn said(h: &mut Harness) -> String {
+    let after = h.collect_until(|e| matches!(e, AgentEvent::PromptFinished { .. }));
+    message_text(&after)
+}
+
+fn answers(list: &[(&str, &[&str], Option<&str>)]) -> Answers {
+    list.iter()
+        .map(|(id, chosen, text)| {
+            let chosen = chosen.iter().map(|s| (*s).to_owned()).collect();
+            let text = text.map(str::to_owned);
+            ((*id).to_owned(), Answer { chosen, text })
+        })
+        .collect()
+}
+
+fn form_of(elicitation: &Elicitation) -> &Form {
+    match elicitation {
+        Elicitation::Form(form) => form,
+        other => panic!("expected a form, got {other:?}"),
+    }
+}
+
+#[test]
+fn a_form_of_every_kind_is_answered_once_with_typed_content() {
+    let (mut h, _, id, elicitation) = asked("askform");
+    let form = form_of(&elicitation);
+    let kinds: Vec<_> = form.questions.iter().map(|q| q.kind).collect();
+    assert_eq!(kinds.len(), 6);
+    assert!(form.questions[5].secret);
+    assert_eq!(form.questions[1].default.as_deref(), Some("2"));
+
+    // Without the required fields nothing is sent and the question stays.
+    let early = h.conn.respond_question(&id, Some(&Answers::new()));
+    assert!(matches!(early, Err(AcpError::IncompleteAnswer)));
+    let full = answers(&[
+        ("name", &[], Some("Perihelion")),
+        ("count", &[], Some("3")),
+        ("ratio", &[], Some("1.5")),
+        ("draft", &["true"], None),
+        ("stores", &["a", "b"], None),
+        ("token", &[], Some("s3cret")),
+    ]);
+    h.conn.respond_question(&id, Some(&full)).unwrap();
+    let twice = h.conn.respond_question(&id, Some(&full));
+    assert!(matches!(twice, Err(AcpError::UnknownQuestion)));
+    let reply = said(&mut h);
+    for part in [
+        r#""action":"accept""#,
+        r#""name":"Perihelion""#,
+        r#""count":3"#,
+        r#""ratio":1.5"#,
+        r#""draft":true"#,
+        r#""stores":["a","b"]"#,
+    ] {
+        assert!(reply.contains(part), "{part} in {reply}");
+    }
+}
+
+#[test]
+fn one_and_several_choices_take_an_own_answer_and_dismissing_cancels() {
+    let (mut h, _, id, elicitation) = asked("askone");
+    assert!(form_of(&elicitation).questions[0].custom);
+    h.conn
+        .respond_question(&id, Some(&answers(&[("question_0", &[], Some("Both"))])))
+        .unwrap();
+    assert!(said(&mut h).contains(r#""question_0_custom":"Both""#));
+
+    let (mut h, _, id, _) = asked("askmany");
+    h.conn
+        .respond_question(
+            &id,
+            Some(&answers(&[("question_0", &["Redis", "Files"], None)])),
+        )
+        .unwrap();
+    assert!(said(&mut h).contains(r#""question_0":["Redis","Files"]"#));
+
+    let (mut h, _, id, _) = asked("askone");
+    h.conn.respond_question(&id, None).unwrap();
+    assert!(said(&mut h).contains(r#"answered {"action":"cancel"}"#));
+}
+
+#[test]
+fn a_taken_back_question_cannot_be_answered() {
+    let (mut h, _, id, _) = asked("askback");
+    let before = h.collect_until(|e| matches!(e, AgentEvent::QuestionWithdrawn { .. }));
+    assert!(matches!(
+        before.last(),
+        Some(AgentEvent::QuestionWithdrawn { request_id }) if *request_id == id
+    ));
+    assert!(matches!(
+        h.conn.respond_question(&id, Some(&Answers::new())),
+        Err(AcpError::UnknownQuestion)
+    ));
+    assert!(said(&mut h).contains("-32800"));
+}
+
+#[test]
+fn a_link_is_accepted_only_by_the_caller_and_the_agent_can_finish_it() {
+    let (mut h, _, id, elicitation) = asked("askdone");
+    let Elicitation::Link(link) = elicitation else {
+        panic!("expected a link");
+    };
+    assert_eq!(link.host, "tracker.example.com");
+    let before = h.collect_until(|e| matches!(e, AgentEvent::QuestionCompleted { .. }));
+    assert!(matches!(
+        before.last(),
+        Some(AgentEvent::QuestionCompleted { request_id }) if *request_id == id
+    ));
+    h.conn.respond_question(&id, Some(&Answers::new())).unwrap();
+    assert!(said(&mut h).contains(r#"{"action":"accept"}"#));
+}
+
+#[test]
+fn a_form_that_cannot_be_shown_is_declined_in_words() {
+    let mut h = Harness::start();
+    let session = h.new_session_after_init();
+    h.conn.prompt(&session, "askbad").unwrap();
+    let events = h.collect_until(|e| matches!(e, AgentEvent::PromptFinished { .. }));
+    assert!(
+        !events
+            .iter()
+            .any(|e| matches!(e, AgentEvent::Question { .. }))
+    );
+    assert!(events.iter().any(|e| matches!(
+        e,
+        AgentEvent::Error { message } if message.contains("unknown type")
+    )));
+    assert!(message_text(&events).contains("Perihelion can't show this"));
+}
+
+#[test]
+fn a_question_of_a_session_this_client_does_not_have_is_declined() {
+    let mut h = Harness::start();
+    let session = h.new_session_after_init();
+    h.conn.prompt(&session, "askelse").unwrap();
+    let events = h.collect_until(|e| matches!(e, AgentEvent::PromptFinished { .. }));
+    assert!(
+        !events
+            .iter()
+            .any(|e| matches!(e, AgentEvent::Question { .. }))
+    );
+    assert!(message_text(&events).contains("no such session"));
+}
+
+#[test]
+fn stopping_the_turn_cancels_every_open_question() {
+    let (mut h, session, first, _) = asked("asktwo");
+    let second = h.collect_until(|e| matches!(e, AgentEvent::Question { .. }));
+    let (second, _) = question(second.last().unwrap());
+    h.conn.cancel(&session).unwrap();
+    let after = h.collect_until(|e| matches!(e, AgentEvent::PromptFinished { .. }));
+    assert_eq!(stop_reason(&after), "cancelled");
+    for id in [first, second] {
+        assert!(matches!(
+            h.conn.respond_question(&id, None),
+            Err(AcpError::UnknownQuestion)
+        ));
+    }
 }

@@ -9,6 +9,7 @@ use perihelion_engine::{AppSettings, Engine};
 pub(crate) enum NoticeKind {
     Completed,
     Approval,
+    Input,
     Failed,
     // Existing informational notifications, e.g. scheduled chat starts.
     Other,
@@ -28,7 +29,7 @@ impl NoticeKind {
         match self {
             // "Only when a thread needs you" turns this off.
             Self::Completed => settings.notify_on_completed,
-            Self::Approval => settings.notify_on_approval,
+            Self::Approval | Self::Input => settings.notify_on_approval,
             Self::Failed => settings.notify_on_failed,
             Self::Other => true,
         }
@@ -39,6 +40,7 @@ impl NoticeKind {
         match self {
             Self::Completed => Some("Thread completed"),
             Self::Approval => Some("Approval needed"),
+            Self::Input => Some("Input needed"),
             Self::Failed => Some("Thread failed"),
             Self::Other => None,
         }

@@ -601,6 +601,7 @@ impl Group {
                 "Response streaming",
                 "Suggest next prompt",
                 "Check after each turn",
+                "Fallback model",
             ],
             Self::Snooze => &["Snooze options"],
             Self::UsageLimits => &["Resume after usage limits"],
@@ -625,7 +626,11 @@ impl Group {
                 "Show mouse presses in recordings",
             ],
             Self::Providers => &["Status", "Display name", "Accent color", "Usage access"],
-            Self::AgentUpdates => &["Update all providers", "Automatically update provider CLIs"],
+            Self::AgentUpdates => &[
+                "Update all providers",
+                "Automatically update provider CLIs",
+                "Health check interval",
+            ],
             Self::Accounts => &["Terminal account"],
             Self::Overrides => &["Binary path", "Launch arguments", "Command"],
             Self::Runtime => &["Auto-compact after", "Hidden skills"],
@@ -717,7 +722,7 @@ impl Group {
     /// that only show after a choice in it.
     fn row_words(row: &str) -> &'static str {
         match row {
-            "Approval needed" => "needs approval",
+            "Approval or input needed" => "approval needed needs approval asks a question",
             "perihelion command" => "cli terminal shell path install command line tool",
             "Only when a thread needs you" => "task completed finished quiet",
             "Failed" => "task failed",
@@ -731,6 +736,7 @@ impl Group {
             "Search engine" => "custom search url",
             "New threads" => "where new threads work git worktree project root",
             "Permissions" => "runtime mode",
+            "Health check interval" => "refresh availability background probes seconds off",
             "Resume after usage limits" => "continue after usage limit",
             "Continue threads after restarts" => "continue interrupted turns",
             "Auto-settle inactive threads" => "settle quiet chats",
@@ -866,7 +872,7 @@ impl Group {
                 notification_sound => "Notification sound",
                 notify_on_completed => "Only when a thread needs you",
                 in_app_notifications => "In-app notifications",
-                notify_on_approval => "Approval needed",
+                notify_on_approval => "Approval or input needed",
                 notify_on_failed => "Failed",
                 notify_only_in_background => "Only when Perihelion is in the background",
             },

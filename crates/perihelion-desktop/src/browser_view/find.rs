@@ -191,7 +191,7 @@ mod tests {
     fn zoom_keys_step_from_the_setting_and_reset_to_full_size(cx: &mut TestAppContext) {
         cx.update(|app| {
             gpui_kit::init(app);
-            crate::keybindings::install(&Default::default(), app);
+            crate::keybindings::install(&[], app);
         });
         let mut owner = None;
         let frame = cx.open_window(size(px(600.), px(400.)), |window, app| {
@@ -232,7 +232,7 @@ mod tests {
     fn the_shortcut_opens_the_bar_and_escape_closes_it(cx: &mut TestAppContext) {
         cx.update(|app| {
             gpui_kit::init(app);
-            crate::keybindings::install(&Default::default(), app);
+            crate::keybindings::install(&[], app);
         });
         let mut owner = None;
         let frame = cx.open_window(size(px(600.), px(400.)), |window, app| {
