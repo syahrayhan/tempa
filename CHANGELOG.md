@@ -8,6 +8,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- Agents can look at an HTML page before they show it in the chat (macOS).
+- Agents can list, add, clone, change and remove projects, and start a chat in another project.
+- Agents can change Perihelion's theme and sidebar rows when you ask.
+- Agents can read and change MCP servers, and read basic facts about this computer.
+- Agents can fork a chat, merge a fork back and send files to another chat.
 - An agent's own subagents show as read-only chats, and their approval requests appear in the parent with their name.
 - A Subagents tab in the right panel, and "Open subagents and side chats in" under Settings, Chat.
 - Running servers, other repositories and lineage on the thread details card, and "Thread details" under Settings, Appearance.

@@ -139,6 +139,7 @@ impl Engine {
                 let parent = thread
                     .parent_thread_id
                     .ok_or("That chat is not a fork of another chat.")?;
+                self.refuse_subagent(chat).map_err(failed)?;
                 if args["target_chat_id"]
                     .as_str()
                     .is_some_and(|target| target != parent.as_str())
