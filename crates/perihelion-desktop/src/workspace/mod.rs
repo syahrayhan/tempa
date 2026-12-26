@@ -777,6 +777,8 @@ pub struct Workspace {
     side_chats: HashMap<ThreadId, side_chat::SideChat>,
     /// A passage quoted into a chat's side chat and not asked yet.
     side_quotes: HashMap<ThreadId, String>,
+    /// The message each side chat was opened from.
+    side_sources: HashMap<ThreadId, ItemId>,
     side_chat_input: Entity<InputState>,
     /// A second chat shown beside the open one.
     split: Option<split::SplitPane>,
@@ -1421,6 +1423,7 @@ impl Workspace {
             last_quit_press: None,
             side_chats: HashMap::new(),
             side_quotes: HashMap::new(),
+            side_sources: HashMap::new(),
             side_chat_input,
             split: None,
             popouts: HashMap::new(),

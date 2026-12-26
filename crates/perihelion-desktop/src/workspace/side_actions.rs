@@ -28,6 +28,7 @@ impl Workspace {
         }
         let too_long = selected.chars().count() > MAX_QUOTE_CHARS;
         let thread = item.thread_id.clone();
+        let source = item.id.clone();
         let read = self.read_from_here_button(item, &selected, cx);
         Some(
             div()
@@ -48,6 +49,9 @@ impl Workspace {
                             this.tooltip("The selection is too long to quote")
                         })
                         .on_click(cx.listener(move |this, _, window, cx| {
+                            if !this.side_chats.contains_key(&thread) {
+                                this.side_sources.insert(thread.clone(), source.clone());
+                            }
                             this.ask_in_side_chat(&thread, &selected, window, cx);
                         })),
                 )
