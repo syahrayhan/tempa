@@ -1186,7 +1186,7 @@ impl Workspace {
                     .bg(palette.inset)
                     .text_xs()
                     .font_medium()
-                    .text_color(cx.theme().sidebar_foreground)
+                    .text_color(cx.theme().foreground)
                     .child(jump)
                     .into_any_element(),
             )

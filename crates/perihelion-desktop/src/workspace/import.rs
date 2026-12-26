@@ -187,7 +187,7 @@ impl Workspace {
                             .when(imported, |this| this.opacity(0.55))
                             .when(!imported, |this| {
                                 this.cursor_pointer()
-                                    .hover(|style| style.bg(cx.theme().list_hover))
+                                    .hover(|style| style.bg(palette.row_hover))
                                     .on_click(cx.listener(move |this, _, window, cx| {
                                         this.import_one(ix, window, cx)
                                     }))

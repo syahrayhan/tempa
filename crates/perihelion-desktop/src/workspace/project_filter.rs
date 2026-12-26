@@ -555,7 +555,7 @@ impl Workspace {
         if scoped.is_empty() {
             return None;
         }
-        let muted = theme::palette(cx).sidebar_muted;
+        let muted = cx.theme().muted_foreground;
         let icon = move |icon| Icon::new(icon).size(px(12.)).text_color(muted);
         let names = names(&scoped);
         Some(
@@ -564,9 +564,7 @@ impl Workspace {
                 .px_4()
                 .pb_2()
                 .child(
-                    Button::new("show-all-projects")
-                        .outline()
-                        .xsmall()
+                    chip("show-all-projects", cx)
                         .max_w_full()
                         .accessibility_label(format!("Show all projects, now {names}"))
                         .tooltip("Show all projects")
@@ -578,13 +576,7 @@ impl Workspace {
                                 .min_w_0()
                                 .gap_1p5()
                                 .child(icon(IconName::ListFilter))
-                                .child(
-                                    div()
-                                        .min_w_0()
-                                        .truncate()
-                                        .text_color(cx.theme().sidebar_foreground)
-                                        .child(names),
-                                )
+                                .child(div().min_w_0().truncate().child(names))
                                 .child(icon(IconName::X)),
                         ),
                 )
@@ -605,10 +597,8 @@ impl Workspace {
             (_, false) => "No chats in these projects yet".into(),
         };
         let button = |id: &'static str, label: &'static str| {
-            Button::new(id)
-                .outline()
-                .xsmall()
-                .text_color(theme::palette(cx).sidebar_muted)
+            chip(id, cx)
+                .text_color(cx.theme().muted_foreground)
                 .label(label)
         };
         let act = if self.projects.is_empty() {
@@ -641,6 +631,12 @@ impl Workspace {
             .children(act)
             .into_any_element()
     }
+}
+
+/// A filled button on the sidebar. It has the page's surface and so the page's
+/// text colours: the sidebar can be dark in a light theme, and the reverse.
+fn chip(id: &'static str, cx: &App) -> Button {
+    Button::new(id).outline().xsmall().bg(cx.theme().popover)
 }
 
 fn names(projects: &[&ProjectEntry]) -> String {
