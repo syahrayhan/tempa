@@ -382,6 +382,17 @@ fn recent_text_reaches_into_scrollback() {
     assert!(term.recent_text(10_000).starts_with("line1\n"));
 }
 
+#[cfg(unix)]
+#[test]
+fn an_empty_browser_stays_set() {
+    let config = TerminalConfig {
+        env: vec![("BROWSER".into(), String::new())],
+        ..sh_config("printf '<%s>' \"${BROWSER-unset}\"")
+    };
+    let (term, _rx) = Terminal::spawn(config).expect("spawn");
+    wait_for_text(&term, "<>");
+}
+
 #[test]
 fn fish_skips_its_terminal_query_unless_the_user_chose() {
     for (set, expected) in [

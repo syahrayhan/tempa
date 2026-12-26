@@ -1433,6 +1433,7 @@ impl Workspace {
         this.start_agent_browser(window, cx);
         this.start_shortcuts(window, cx);
         cx.observe_self(Self::leave_theme_editor).detach();
+        cx.observe_self(Self::leave_welcome).detach();
         this.watch_window_title(window, cx);
         this.start_snooze_watch(window, cx);
         this.start_keep_awake(cx);

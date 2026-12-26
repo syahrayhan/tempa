@@ -44,6 +44,7 @@ mod bridge;
 mod browser;
 mod check;
 mod ci_fix;
+mod claude_chrome;
 mod cleanup;
 mod cli_path;
 mod code_workspace;

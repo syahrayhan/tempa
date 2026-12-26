@@ -23,6 +23,7 @@ pub use text::{CustomWord, MAX_WORDS, apply_words, merge_words, remove_fillers, 
 use crate::engine::Engine;
 use crate::error::{Error, Result};
 use crate::secrets::{EnvVar, VarKind};
+use crate::text_generation::TextModel;
 
 /// The microphone and the system speech framework of this computer.
 pub trait VoiceHost: Send + Sync {
@@ -102,6 +103,7 @@ impl ShortcutMode {
 #[serde(rename_all = "snake_case")]
 pub enum CloudKind {
     OpenAi,
+    Xai,
     OpenRouter,
     ElevenLabs,
     /// Any OpenAI-compatible API at its own address.
@@ -109,8 +111,9 @@ pub enum CloudKind {
 }
 
 impl CloudKind {
-    pub const ALL: [Self; 4] = [
+    pub const ALL: [Self; 5] = [
         Self::OpenAi,
+        Self::Xai,
         Self::OpenRouter,
         Self::ElevenLabs,
         Self::Custom,
@@ -119,6 +122,7 @@ impl CloudKind {
     pub fn label(self) -> &'static str {
         match self {
             Self::OpenAi => "OpenAI",
+            Self::Xai => "Grok Voice Transcribe",
             Self::OpenRouter => "OpenRouter",
             Self::ElevenLabs => "ElevenLabs",
             Self::Custom => "Custom (OpenAI-compatible)",
@@ -128,6 +132,7 @@ impl CloudKind {
     pub fn id(self) -> &'static str {
         match self {
             Self::OpenAi => "openai",
+            Self::Xai => "xai",
             Self::OpenRouter => "openrouter",
             Self::ElevenLabs => "elevenlabs",
             Self::Custom => "custom",
@@ -138,6 +143,7 @@ impl CloudKind {
     pub fn base_url(self) -> &'static str {
         match self {
             Self::OpenAi => "https://api.openai.com/v1",
+            Self::Xai => "https://api.x.ai/v1",
             Self::OpenRouter => "https://openrouter.ai/api/v1",
             Self::ElevenLabs => "https://api.elevenlabs.io/v1",
             Self::Custom => "",
@@ -147,6 +153,7 @@ impl CloudKind {
     pub fn default_model(self) -> &'static str {
         match self {
             Self::OpenAi => "gpt-transcribe",
+            Self::Xai => "grok-voice-transcribe-2.0",
             Self::OpenRouter => "openai/whisper-large-v3-turbo",
             Self::ElevenLabs => "scribe_v3",
             Self::Custom => "whisper-1",
@@ -227,6 +234,8 @@ pub struct VoiceSettings {
     pub cleanup: bool,
     /// Blank for the built-in cleanup instructions.
     pub cleanup_instructions: String,
+    /// `None` for the text generation model.
+    pub cleanup_model: Option<TextModel>,
     pub correction_cue: String,
     /// Highest priority first.
     pub microphones: Vec<Microphone>,
@@ -252,6 +261,7 @@ impl Default for VoiceSettings {
             silence_filtering: true,
             cleanup: false,
             cleanup_instructions: String::new(),
+            cleanup_model: None,
             correction_cue: String::new(),
             microphones: Vec::new(),
             read_aloud: false,
@@ -459,6 +469,8 @@ impl Engine {
                     key: &key,
                     language: &voice.language,
                     translate: voice.translate && kind.translates(),
+                    keep_fillers: !voice.remove_fillers || !voice.correction_cue.trim().is_empty(),
+                    silence_filtering: voice.silence_filtering,
                     terms: &terms,
                 }
                 .send(&self.inner.data_dir.join("text-generation"), &wav(&heard))
