@@ -272,16 +272,8 @@ impl PrView {
                 )),
             );
         let body = match &self.artifacts.preview {
-            Some(html) => v_flex()
-                .gap_2()
-                .child(
-                    div()
-                        .text_xs()
-                        .text_color(cx.theme().muted_foreground)
-                        .child("Text only: scripts, styles and links do not run."),
-                )
-                .child(html.render(theme::palette(cx), cx))
-                .into_any_element(),
+            // It says itself what does not run.
+            Some(html) => html.render(theme::palette(cx), cx),
             None => {
                 let shown: String = source.chars().take(SOURCE_CHARS).collect();
                 let cut = shown.len() < source.len();
