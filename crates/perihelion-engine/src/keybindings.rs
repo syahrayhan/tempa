@@ -346,6 +346,12 @@ pub fn change_keybindings(
 ) -> Result<(), String> {
     let mut found = entries(&keybindings_text(path)?.unwrap_or_default())
         .map_err(|error| format!("Fix {KEYBINDINGS_FILE} first: {error}."))?;
+    // The rename below would get round the file's own permissions.
+    if std::fs::metadata(path).is_ok_and(|found| found.permissions().readonly()) {
+        return Err(format!(
+            "{KEYBINDINGS_FILE} is read-only. Allow writing to it to change shortcuts here."
+        ));
+    }
     change(&mut found)?;
     let mut text = serde_json::to_string_pretty(&found).map_err(|error| error.to_string())?;
     text.push('\n');
@@ -466,5 +472,22 @@ mod tests {
             read.problems,
             ["keybindings.json has over 256 rules, so the first 2 are left out."]
         );
+    }
+
+    #[test]
+    fn a_read_only_file_is_not_replaced() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(KEYBINDINGS_FILE);
+        std::fs::write(&path, "[]").unwrap();
+        let mut permissions = std::fs::metadata(&path).unwrap().permissions();
+        permissions.set_readonly(true);
+        std::fs::set_permissions(&path, permissions).unwrap();
+        let error = change_keybindings(&path, |entries| {
+            entries.push(42.into());
+            Ok(())
+        })
+        .unwrap_err();
+        assert!(error.contains("read-only"), "{error}");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "[]");
     }
 }
