@@ -284,8 +284,9 @@ fn relayout(cx: &mut App) {
     if let Err(error) = cx.text_system().add_fonts(Vec::new()) {
         log::warn!("could not redraw text for broadcast mode: {error}");
     }
-    // A paragraph with inline code keeps its rows until its font size changes,
-    // whatever GPUI does. Rows without the whole line would show a split key.
+    // The kit keeps the rows of a paragraph with inline code until the font
+    // size changes. Laid out again without their whole line, they would show
+    // the parts of a split key.
     crate::theme::nudge_font_size(cx);
     cx.refresh_windows();
 }
@@ -563,8 +564,11 @@ mod tests {
             cx.add_window_view(|window, cx| Root::new(cx.new(|_| Reply(state)), window, cx));
         let draw = |window: &mut gpui_kit::VisualTestContext| {
             window.run_until_parked();
-            window.update(|window, cx| gpui_kit::test::TestWindowExt::render_frame(window, cx));
+            window.update(gpui_kit::test::TestWindowExt::render_frame);
         };
+        // The theme of the app, whose colours do not change later.
+        let mode = gpui_kit::component::ThemeMode::Light;
+        window.update(|_, cx| crate::theme::set_mode(mode, None, cx));
         draw(window);
 
         let covers_every_row = |when: &str| {
@@ -581,7 +585,8 @@ mod tests {
                     continue;
                 }
                 rows += usize::from(row.len() < line.trim_end().len());
-                assert_eq!(found, [part.start - at..part.end - at], "{when}: {row:?}");
+                let part = part.start - at..part.end - at;
+                assert_eq!(found, vec![part], "{when}: {row:?}");
             }
             assert!(rows >= 2, "{when}: the key is split over {rows} rows");
         };
@@ -603,6 +608,15 @@ mod tests {
             assert_eq!(seen().round, round);
             covers_every_row(&format!("round {round}"));
         }
+        // Twice before a frame, with the theme set again in between.
+        window.update(|_, cx| {
+            seen().drawn.clear();
+            super::relayout(cx);
+            crate::theme::set_mode(mode, None, cx);
+            super::relayout(cx);
+        });
+        draw(window);
+        covers_every_row("twice");
         window.update(|_, cx| apply(false, cx));
         cx.quit();
     }

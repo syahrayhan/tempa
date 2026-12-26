@@ -9,8 +9,8 @@ use std::sync::{Arc, Mutex, OnceLock};
 use gpui_kit::component::highlighter::HighlightTheme;
 use gpui_kit::component::{ActiveTheme as _, Theme, ThemeMode};
 use gpui_kit::{
-    App, Hsla, Image, ImageFormat, Pixels, Rgba, SharedString, Window, WindowAppearance, px, rgb,
-    rgba,
+    App, Global, Hsla, Image, ImageFormat, Pixels, Rgba, SharedString, Window, WindowAppearance,
+    px, rgb, rgba,
 };
 use perihelion_engine::{
     AppSettings, CustomTheme, Engine, ThemeColors, ThemeSyntax, default_theme_colors,
@@ -340,20 +340,33 @@ pub fn apply_typography(font_size: u16, mono_font_size: u16, cx: &mut App) {
     let (font_size, mono_font_size) = clamp_typography(font_size, mono_font_size);
     FONT_SIZE.store(font_size, Ordering::Relaxed);
     MONO_FONT_SIZE.store(mono_font_size, Ordering::Relaxed);
+    let size = interface_font_size(cx);
     update_theme(cx, |theme| {
-        theme.font_size = px(font_size as f32);
+        theme.font_size = size;
         theme.mono_font_size = px(mono_font_size as f32);
     });
 }
 
-/// Changes the interface font size by less than can be seen and back, so that
-/// every text laid out for the old size is laid out again.
+/// How often [`nudge_font_size`] ran.
+#[derive(Default)]
+struct Nudges(u16);
+impl Global for Nudges {}
+
+/// The chosen size and less than 0.01 px that says how often it was nudged.
+// shortcut: 256 sizes, as each keeps its own glyphs in memory. A window that
+// draws nothing while exactly 256 nudges pass keeps its old layouts.
+fn interface_font_size(cx: &App) -> Pixels {
+    let nudges = cx.try_global::<Nudges>().map_or(0, |nudges| nudges.0 % 256);
+    px(f32::from(FONT_SIZE.load(Ordering::Relaxed)) + f32::from(nudges) / 32768.)
+}
+
+/// Changes the interface font size by less than can be seen, so that every text
+/// laid out for the old one is laid out again.
 pub(crate) fn nudge_font_size(cx: &mut App) {
-    let size = f32::from(cx.theme().font_size);
-    let whole = size.floor();
-    let nudged = whole + 1. / 1024.;
-    let next = if size == whole { nudged } else { whole };
-    Theme::update(cx, |theme| theme.font_size = px(next));
+    let nudges = cx.default_global::<Nudges>();
+    nudges.0 = nudges.0.wrapping_add(1);
+    let size = interface_font_size(cx);
+    Theme::update(cx, |theme| theme.font_size = size);
 }
 
 /// The font families the user chose; empty keeps the default.
@@ -1415,7 +1428,9 @@ pub fn set_mode(mode: ThemeMode, window: Option<&mut Window>, cx: &mut App) {
     Theme::change(mode, window, cx);
     // Colours are edited in a second step: `change` reloads the mode's theme
     // and would overwrite edits made in the same update.
+    let size = interface_font_size(cx);
     update_theme(cx, |theme| {
+        theme.font_size = size;
         write_colors(theme, &look.scheme);
         if let Some(highlight) =
             highlight_with(&theme.highlight_theme, look.scheme.dark, &look.syntax)
@@ -1515,7 +1530,6 @@ fn write_colors(theme: &mut Theme, s: &Scheme) {
         colors.success = solid(added);
         colors.danger = solid(removed);
     }
-    theme.font_size = px(FONT_SIZE.load(Ordering::Relaxed) as f32);
     theme.mono_font_size = px(MONO_FONT_SIZE.load(Ordering::Relaxed) as f32);
     theme.radius = px(8.);
     // Dialogs, the only thing of the kit here that reads it.
