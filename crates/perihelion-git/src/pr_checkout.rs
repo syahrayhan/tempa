@@ -116,21 +116,37 @@ fn fetch_from(dir: &Path, url: &str, head: &str, login: Option<Login>) -> Result
         .arg(url)
         .arg(head)
         .timeout(NETWORK_TIMEOUT);
-    if let Some(login) = login {
-        // With a password in hand, the user's own helpers are neither asked nor told it.
-        if !login.password.is_empty() {
-            git = git.config("credential.helper=");
+    match login {
+        Some(login) if login.password.is_empty() => {
+            // Only the account is named: the user's own helpers have its password, as for the
+            // remote itself. Set through the environment, since the name can be a token.
+            let taken = std::env::var("GIT_CONFIG_COUNT").ok();
+            let taken = taken.and_then(|count| count.parse::<usize>().ok());
+            let at = taken.unwrap_or(0);
+            git = git
+                .env("GIT_CONFIG_COUNT", (at + 1).to_string())
+                .env(
+                    format!("GIT_CONFIG_KEY_{at}"),
+                    format!("credential.{}.username", login.scope),
+                )
+                .env(format!("GIT_CONFIG_VALUE_{at}"), login.user);
         }
-        git = git
-            .config(&format!(
+        Some(login) => {
+            // With a password in hand, the user's own helpers are neither asked nor told it.
+            let answer = format!(
                 "credential.{}.helper=!f() {{ test \"$1\" = get && printf 'username=%s\\npassword=%s\\n' \
                  \"$PERIHELION_GIT_USER\" \"$PERIHELION_GIT_PASSWORD\"; }}; f",
                 login.scope
-            ))
-            .env("PERIHELION_GIT_USER", login.user)
-            .env("PERIHELION_GIT_PASSWORD", login.password)
-            // A hook would see the environment.
-            .config("core.hooksPath=/dev/null");
+            );
+            git = git
+                .config("credential.helper=")
+                .config(&answer)
+                .env("PERIHELION_GIT_USER", login.user)
+                .env("PERIHELION_GIT_PASSWORD", login.password)
+                // A hook would see the environment.
+                .config("core.hooksPath=/dev/null");
+        }
+        None => {}
     }
     git.run()?;
     Ok(())
@@ -417,12 +433,16 @@ mod tests {
             return;
         };
         let git = |dir: &Path, args: &[&str]| Git::new(dir, args.iter().copied()).run().unwrap();
-        // The user's own helper, which must neither answer nor be told the token.
+        // The user's own helper with two accounts, which must neither answer nor be told the
+        // token of an address that holds it.
         let told = home.join("told");
         std::fs::write(
             home.join(".gitconfig"),
             format!(
-                "[credential]\n\thelper = \"!f() {{ cat >> '{}'; }}; f\"\n",
+                "[credential]\n\thelper = \"!f() {{ asked=$(cat); echo \\\"$asked\\\" >> '{}'; \
+                 case \\\"$asked\\\" in *username=x-token-auth*) \
+                 echo username=x-token-auth; echo password=SEKRET;; \
+                 *) echo username=personal; echo password=no;; esac; }}; f\"\n",
                 told.display()
             ),
         )
@@ -479,5 +499,11 @@ mod tests {
             .to_string();
         assert!(said.contains("fork/none.git"), "{said}");
         assert!(!said.contains("SEKRET"), "{said}");
+        // An address that only names the account: the helper is asked for that one.
+        let named = format!("http://x-token-auth@{at}/o/r.git");
+        git(&work, &["remote", "set-url", "origin", &named]);
+        let (url, login) = fork_url(&work, "origin", &repo, "fork/r").unwrap();
+        assert_eq!(url, format!("http://{at}/fork/r.git"));
+        fetch_from(&work, &url, "refs/heads/feat", login).unwrap();
     }
 }

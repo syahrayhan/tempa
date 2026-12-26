@@ -1012,17 +1012,11 @@ impl Forge for Azure {
             }
             PrAction::EnableAutoMerge { method, head: seen } => {
                 unchanged(seen)?;
-                let mut change = vec!["--auto-complete", "true"];
-                // `pr update` can only say squash or not, so a rebase is set on its own first.
-                // Without `--squash` it then leaves the strategy alone.
-                if *method == MergeMethod::Rebase {
-                    let options = completion(&pull, strategy(method));
-                    patch_pull(dir, repo, number, &json!({ "completionOptions": options }))?;
-                } else {
-                    let squash = *method == MergeMethod::Squash;
-                    change.extend(["--squash", if squash { "true" } else { "false" }]);
-                }
-                update(dir, repo, number, &change)
+                // The strategy is set on its own first: `pr update` can only say squash or not,
+                // which Azure ignores once a strategy is set. Without it, it leaves that alone.
+                let options = completion(&pull, strategy(method));
+                patch_pull(dir, repo, number, &json!({ "completionOptions": options }))?;
+                update(dir, repo, number, &["--auto-complete", "true"])
             }
             PrAction::DisableAutoMerge => update(dir, repo, number, &["--auto-complete", "false"]),
             PrAction::Ready => update(dir, repo, number, &["--draft", "false"]),

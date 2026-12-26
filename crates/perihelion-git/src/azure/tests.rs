@@ -100,18 +100,18 @@ fn a_pull_request_is_read_and_completed_as_azure_takes_it() {
     let said = Azure.change(dir, &repo, 7, &PrAction::Comment("Hi".into()));
     assert!(matches!(said, Err(Error::InvalidInput(_))));
 
-    let enable = |head: &str| {
+    let enable = |method: MergeMethod, head: &str| {
         let action = PrAction::EnableAutoMerge {
-            method: MergeMethod::Rebase,
+            method,
             head: head.into(),
         };
         Azure.change(dir, &repo, 7, &action)
     };
     let sent = || std::fs::read_to_string(home.join("sent")).unwrap_or_default();
     // Not the commit the reader saw: nothing is set.
-    assert!(enable("1234567").is_err());
+    assert!(enable(MergeMethod::Rebase, "1234567").is_err());
     assert_eq!(sent(), "");
-    enable("abcdef0").unwrap();
+    enable(MergeMethod::Rebase, "abcdef0").unwrap();
     let body: Value = serde_json::from_str(sent().trim()).unwrap();
     // The plain rebase is forbidden here, and what was set already stays.
     assert_eq!(
@@ -127,6 +127,12 @@ fn a_pull_request_is_read_and_completed_as_azure_takes_it() {
     let update = update.unwrap();
     assert!(update.contains("--auto-complete true"), "{update}");
     assert!(!update.contains("--squash"), "{update}");
+
+    // Another method replaces the strategy too, which `--squash` would not.
+    std::fs::remove_file(home.join("sent")).unwrap();
+    enable(MergeMethod::Squash, "abcdef0").unwrap();
+    let body: Value = serde_json::from_str(sent().trim()).unwrap();
+    assert_eq!(body["completionOptions"]["mergeStrategy"], "squash");
 
     std::fs::remove_file(home.join("sent")).unwrap();
     std::fs::write(home.join("lose"), "").unwrap();
@@ -149,11 +155,11 @@ fn a_pull_request_is_read_and_completed_as_azure_takes_it() {
         .lines()
         .filter(|call| call.contains("--http-method PATCH"))
         .collect();
-    assert_eq!(merges.len(), 2);
+    assert_eq!(merges.len(), 3);
     assert!(
-        merges[1].contains("repositoryId=repo/pullRequests/7 "),
+        merges[2].contains("repositoryId=repo/pullRequests/7 "),
         "{}",
-        merges[1]
+        merges[2]
     );
     // Every call names the organization.
     for call in calls.lines().filter(|call| !call.starts_with("account")) {
