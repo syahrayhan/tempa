@@ -233,6 +233,7 @@ impl Engine {
         native_alive: bool,
         context: UserMessageContext,
     ) -> Result<TurnPlan> {
+        self.refuse_subagent(thread_id)?;
         self.check_agent_on(thread_id, choice)?;
         self.ensure_current_account(choice)?;
         let _profile_use = self.use_agent_profile(choice)?;

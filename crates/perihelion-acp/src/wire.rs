@@ -13,7 +13,7 @@ use serde_json::Value;
 use crate::event::{
     AgentCommand, AgentEvent, AuthMethod, ConfigOption, ConfigSelectOption, ModeOption,
     ModelOption, PermissionKind, PermissionOption, PlanEntry, PlanStatus, SessionConfig,
-    TerminalAuth, ToolDiff, ToolKind, ToolStatus, UsageCost,
+    SubagentState, TerminalAuth, ToolDiff, ToolKind, ToolStatus, UsageCost,
 };
 use crate::fsops::names_protected;
 
@@ -773,6 +773,69 @@ fn suggested_prompt(update: &Value) -> Option<String> {
     text.chars().any(char::is_alphanumeric).then_some(text)
 }
 
+/// Most characters kept of a subagent's title, its description and a message.
+const SUBAGENT_TITLE: usize = 200;
+const SUBAGENT_DESCRIPTION: usize = 2_000;
+const SUBAGENT_MESSAGE: usize = 100_000;
+
+/// A session id an agent names, short enough to keep.
+pub(crate) fn session_name(value: &Value) -> Option<String> {
+    let id = value.as_str()?;
+    (!id.is_empty() && id.len() <= 256 && !id.chars().any(char::is_control)).then(|| id.to_owned())
+}
+
+fn plain(value: Option<&Value>, most: usize) -> Option<String> {
+    let text: String = value?
+        .as_str()?
+        .chars()
+        .filter(|c| !c.is_control() || *c == '\n')
+        .take(most)
+        .collect();
+    (!text.trim().is_empty()).then_some(text)
+}
+
+fn subagent_update(session_id: String, update: &Value) -> Option<AgentEvent> {
+    let subagent_id = session_name(update.get("sessionId")?)?;
+    // A session is not its own subagent.
+    if subagent_id == session_id {
+        return None;
+    }
+    let state = update.get("state").and_then(|state| {
+        Some(match state.get("state")?.as_str()? {
+            "running" => SubagentState::Running,
+            "requires_action" => SubagentState::RequiresAction,
+            "idle" => SubagentState::Idle(plain(state.get("stopReason"), 64)),
+            _ => SubagentState::Unknown,
+        })
+    });
+    Some(AgentEvent::Subagent {
+        session_id,
+        subagent_id,
+        title: plain(update.get("title"), SUBAGENT_TITLE),
+        description: plain(update.get("description"), SUBAGENT_DESCRIPTION),
+        state,
+    })
+}
+
+fn session_message(session_id: String, update: &Value) -> Option<AgentEvent> {
+    let content = update.get("content")?;
+    let text = match content.as_array() {
+        Some(blocks) => blocks
+            .iter()
+            .filter_map(block_text)
+            .collect::<Vec<_>>()
+            .join("\n"),
+        None => block_text(content)?,
+    };
+    let text: String = text.chars().take(SUBAGENT_MESSAGE).collect();
+    (!text.is_empty()).then(|| AgentEvent::SessionMessage {
+        session_id,
+        sender: update.get("senderSessionId").and_then(session_name),
+        recipient: update.get("recipientSessionId").and_then(session_name),
+        text,
+    })
+}
+
 /// Returns an empty list for unknown update kinds and malformed payloads.
 pub(crate) fn session_update_events(params: &Value) -> Vec<AgentEvent> {
     let Ok(UpdateParams { session_id, update }) =
@@ -794,6 +857,10 @@ pub(crate) fn session_update_events(params: &Value) -> Vec<AgentEvent> {
             .get("content")
             .and_then(block_text)
             .map(|text| vec![AgentEvent::MessageChunk { session_id, text }]),
+        "subagent_update" => subagent_update(session_id, &update).map(|event| vec![event]),
+        "session_message" | "session_message_chunk" => {
+            session_message(session_id, &update).map(|event| vec![event])
+        }
         "available_commands_update" => update
             .get("availableCommands")
             .and_then(Value::as_array)
@@ -1697,6 +1764,28 @@ mod tests {
         );
         assert!(events(json!({"sessionUpdate": "current_mode_update"})).is_empty());
         assert!(events(json!({"sessionUpdate": "config_option_update"})).is_empty());
+    }
+
+    #[test]
+    fn partial_subagent_messages_say_nothing_or_only_what_they_hold() {
+        for update in [
+            json!({"sessionUpdate": "subagent_update"}),
+            json!({"sessionUpdate": "subagent_update", "sessionId": ""}),
+            json!({"sessionUpdate": "subagent_update", "sessionId": 4}),
+            // A session is not its own subagent.
+            json!({"sessionUpdate": "subagent_update", "sessionId": "s1"}),
+            json!({"sessionUpdate": "session_message", "messageId": "m"}),
+            json!({"sessionUpdate": "session_message", "content": []}),
+        ] {
+            assert!(events(update.clone()).is_empty(), "{update}");
+        }
+        let odd = events(json!({"sessionUpdate": "subagent_update", "sessionId": "c",
+            "title": "a\u{7}b", "state": {"state": "from_the_future"}}));
+        assert!(matches!(
+            odd.as_slice(),
+            [AgentEvent::Subagent { title: Some(title), state: Some(SubagentState::Unknown), .. }]
+                if title == "ab"
+        ));
     }
 
     #[test]

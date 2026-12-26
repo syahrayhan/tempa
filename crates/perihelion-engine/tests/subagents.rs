@@ -1,0 +1,375 @@
+//! An agent's own subagents, fed to the recorder by hand.
+
+mod common;
+
+use common::Fixture;
+use perihelion_acp::{
+    AgentEvent, PermissionKind, PermissionOption, SubagentState, ToolKind, ToolStatus,
+};
+use perihelion_core::{Item, ItemKind, ItemStatus, Thread, ThreadStatus};
+use perihelion_engine::{
+    Isolation, SUBAGENT_DETAIL, SUBAGENT_REPORT, SubagentStatus, TurnRecorder,
+};
+
+/// The chat's own session.
+const MAIN: &str = "main";
+
+struct Setup {
+    fx: Fixture,
+    thread: Thread,
+    recorder: TurnRecorder,
+}
+
+fn turn(fx: &Fixture, thread: &Thread) -> TurnRecorder {
+    let plan = fx
+        .engine
+        .begin_turn(&thread.id, &fx.a, "do things", false)
+        .unwrap();
+    let mut recorder = fx.engine.recorder(&plan);
+    recorder.prompt_dispatched(MAIN);
+    recorder
+}
+
+fn setup() -> Setup {
+    let fx = Fixture::new();
+    let thread = fx.thread("Parent", Isolation::ProjectRoot);
+    let recorder = turn(&fx, &thread);
+    Setup {
+        fx,
+        thread,
+        recorder,
+    }
+}
+
+fn announce(parent: &str, child: &str, state: Option<SubagentState>) -> AgentEvent {
+    AgentEvent::Subagent {
+        session_id: parent.into(),
+        subagent_id: child.into(),
+        title: Some(format!("Agent {child}")),
+        description: None,
+        state,
+    }
+}
+
+fn running(child: &str) -> AgentEvent {
+    announce(MAIN, child, Some(SubagentState::Running))
+}
+
+fn message(session: &str, sender: &str, recipient: &str, text: &str) -> AgentEvent {
+    AgentEvent::SessionMessage {
+        session_id: session.into(),
+        sender: Some(sender.into()),
+        recipient: Some(recipient.into()),
+        text: text.into(),
+    }
+}
+
+fn chunk(session: &str, text: &str) -> AgentEvent {
+    AgentEvent::MessageChunk {
+        session_id: session.into(),
+        text: text.into(),
+    }
+}
+
+fn call(session: &str, id: &str) -> AgentEvent {
+    AgentEvent::ToolCall {
+        session_id: session.into(),
+        tool_call_id: id.into(),
+        title: format!("Run {id}"),
+        kind: ToolKind::Execute,
+        status: ToolStatus::Pending,
+        raw_input: serde_json::Value::Null,
+        locations: Vec::new(),
+    }
+}
+
+fn ask(session: &str, request: &str) -> AgentEvent {
+    AgentEvent::PermissionRequest {
+        request_id: request.into(),
+        session_id: session.into(),
+        tool_call_id: request.into(),
+        title: "Run".into(),
+        options: vec![PermissionOption {
+            id: "allow".into(),
+            label: "Allow".into(),
+            kind: PermissionKind::AllowOnce,
+        }],
+    }
+}
+
+fn finished(reason: &str) -> AgentEvent {
+    AgentEvent::PromptFinished {
+        session_id: MAIN.into(),
+        stop_reason: reason.into(),
+    }
+}
+
+impl Setup {
+    fn feed(&mut self, events: impl IntoIterator<Item = AgentEvent>) {
+        for event in events {
+            self.recorder.apply(&event);
+        }
+    }
+
+    fn items(&self, thread: &Thread) -> Vec<Item> {
+        self.fx.engine.thread_view(&thread.id).unwrap().items
+    }
+
+    fn texts(&self, thread: &Thread) -> Vec<(ItemKind, String)> {
+        self.items(thread)
+            .into_iter()
+            .map(|item| (item.kind, item.text))
+            .collect()
+    }
+
+    fn children(&self, parent: &Thread) -> Vec<(Thread, SubagentStatus)> {
+        self.fx
+            .engine
+            .subagents_of(&parent.id)
+            .unwrap()
+            .into_iter()
+            .map(|child| {
+                let view = self.fx.engine.thread_view(&child.thread_id).unwrap();
+                (view.thread, child.status)
+            })
+            .collect()
+    }
+
+    fn status(&self) -> ThreadStatus {
+        let store = self.fx.engine.store();
+        store.get_thread(&self.thread.id).unwrap().unwrap().status
+    }
+
+    fn rows(&self) -> Vec<Item> {
+        let mut items = self.items(&self.thread);
+        items.retain(|item| {
+            let detail = item.detail.as_ref();
+            detail.is_some_and(|detail| detail.get(SUBAGENT_DETAIL).is_some())
+        });
+        items
+    }
+}
+
+#[test]
+fn a_subagent_is_recorded_in_a_read_only_chat_of_its_own() {
+    let mut s = setup();
+    s.feed([
+        chunk(MAIN, "I will ask."),
+        running("a"),
+        message("a", MAIN, "a", "Look around"),
+        chunk("a", "Looking."),
+        call("a", "a:t1"),
+        AgentEvent::ToolCallUpdate {
+            session_id: "a".into(),
+            tool_call_id: "a:t1".into(),
+            status: Some(ToolStatus::Completed),
+            title: None,
+            content_text: Some("src".into()),
+            diff: None,
+        },
+        announce(
+            MAIN,
+            "a",
+            Some(SubagentState::Idle(Some("end_turn".into()))),
+        ),
+        message(MAIN, "a", MAIN, "Found it."),
+        chunk(MAIN, "Done."),
+        finished("end_turn"),
+    ]);
+
+    let parent = s.texts(&s.thread);
+    let kinds: Vec<ItemKind> = parent.iter().map(|(kind, _)| *kind).collect();
+    assert_eq!(
+        kinds,
+        [
+            ItemKind::UserMessage,
+            ItemKind::AssistantMessage,
+            ItemKind::ToolCall,
+            ItemKind::AssistantMessage
+        ],
+        "nothing of the subagent's session is in its parent's history: {parent:?}"
+    );
+    let row = &s.rows()[0];
+    assert_eq!(row.text, "Subagent: Agent a");
+    assert_eq!(row.status, ItemStatus::Completed);
+    assert_eq!(row.detail.as_ref().unwrap()[SUBAGENT_REPORT], "Found it.");
+
+    let children = s.children(&s.thread);
+    let [(child, status)] = children.as_slice() else {
+        panic!("{children:?}")
+    };
+    assert_eq!(*status, SubagentStatus::Completed);
+    assert_eq!(child.title, "Agent a");
+    assert_eq!(child.status, ThreadStatus::Idle);
+    assert_eq!(child.parent_thread_id.as_ref(), Some(&s.thread.id));
+    let own = s.texts(child);
+    assert_eq!(own[0], (ItemKind::UserMessage, "Look around".into()));
+    assert_eq!(own[1], (ItemKind::AssistantMessage, "Looking.".into()));
+    assert_eq!(own[2].0, ItemKind::CommandExecution);
+    assert_eq!(own.len(), 3, "{own:?}");
+
+    // Not a chat of its own in any list, and nothing can be sent to it.
+    let listed = s.fx.engine.threads(&s.thread.project_id).unwrap();
+    assert_eq!(listed.len(), 1);
+    let refused = s.fx.engine.begin_turn(&child.id, &s.fx.a, "hello", false);
+    assert!(refused.unwrap_err().to_string().contains("read-only"));
+}
+
+#[test]
+fn partial_and_unknown_messages_leave_the_parents_history_alone() {
+    let mut s = setup();
+    s.feed([
+        chunk("stranger", "not mine"),
+        call("stranger", "x"),
+        message("stranger", "a", "stranger", "hi"),
+        message(MAIN, "nobody", MAIN, "report of nobody"),
+        announce("stranger", "b", Some(SubagentState::Running)),
+        finished("end_turn"),
+    ]);
+    assert_eq!(s.texts(&s.thread).len(), 1);
+    assert!(s.children(&s.thread).is_empty());
+}
+
+#[test]
+fn a_subagent_without_an_end_is_closed_with_its_parents_turn() {
+    for (reason, ended, row) in [
+        ("end_turn", SubagentStatus::Ended, ItemStatus::Completed),
+        ("cancelled", SubagentStatus::Stopped, ItemStatus::Failed),
+    ] {
+        let mut s = setup();
+        s.feed([running("a"), call("a", "a:t1"), finished(reason)]);
+        let children = s.children(&s.thread);
+        assert_eq!(children[0].1, ended, "{reason}");
+        assert_eq!(children[0].0.status, ThreadStatus::Idle);
+        assert!(
+            s.items(&children[0].0)
+                .iter()
+                .all(|item| item.status != ItemStatus::InProgress)
+        );
+        assert_eq!(s.rows()[0].status, row);
+    }
+    // The agent going away ends them too.
+    let mut s = setup();
+    s.feed([running("a"), AgentEvent::Exited { code: Some(1) }]);
+    assert_eq!(s.children(&s.thread)[0].1, SubagentStatus::Failed);
+}
+
+#[test]
+fn requests_of_subagents_wait_beside_each_other_and_keep_their_name() {
+    let mut s = setup();
+    s.feed([running("a"), running("b")]);
+    s.feed([ask("a", "one"), ask("b", "two")]);
+    let open = |s: &Setup| {
+        s.recorder
+            .permissions()
+            .map(|asked| asked.request_id.clone())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(open(&s), ["one", "two"]);
+    assert_eq!(s.recorder.subagent_name("b"), Some("Agent b"));
+    assert_eq!(s.recorder.subagent_name(MAIN), None);
+    assert_eq!(s.status(), ThreadStatus::NeedsApproval);
+    assert_eq!(s.children(&s.thread)[0].1, SubagentStatus::Waiting);
+
+    // What the parent says while they wait answers nothing of theirs.
+    s.feed([chunk(MAIN, "waiting"), running("c"), chunk("c", "hi")]);
+    assert_eq!(open(&s), ["one", "two"]);
+    // The one that goes on was answered; the other still waits.
+    s.feed([chunk("b", "thanks")]);
+    assert_eq!(open(&s), ["one"]);
+    assert_eq!(s.status(), ThreadStatus::NeedsApproval);
+    assert_eq!(s.children(&s.thread)[1].1, SubagentStatus::Running);
+    s.feed([chunk("a", "thanks")]);
+    assert!(open(&s).is_empty());
+    assert_eq!(s.status(), ThreadStatus::Running);
+}
+
+#[test]
+fn a_newer_request_of_one_session_takes_the_older_ones_place() {
+    let mut s = setup();
+    s.feed([
+        running("a"),
+        ask("a", "one"),
+        ask(MAIN, "mine"),
+        ask("a", "two"),
+    ]);
+    let open: Vec<&str> = s
+        .recorder
+        .permissions()
+        .map(|asked| asked.request_id.as_str())
+        .collect();
+    assert_eq!(open, ["mine", "two"]);
+}
+
+#[test]
+fn a_parents_own_request_is_not_answered_by_a_subagents_progress() {
+    let mut s = setup();
+    s.feed([running("a"), ask(MAIN, "mine"), chunk("a", "still going")]);
+    assert_eq!(s.recorder.permissions().count(), 1);
+    s.feed([chunk(MAIN, "thanks")]);
+    assert_eq!(s.recorder.permissions().count(), 0);
+}
+
+#[test]
+fn subagents_of_subagents_and_later_turns_keep_their_chats() {
+    let mut s = setup();
+    s.feed([
+        running("a"),
+        announce("a", "a2", Some(SubagentState::Running)),
+        chunk("a2", "deep"),
+        ask("a2", "one"),
+    ]);
+    assert_eq!(s.recorder.subagent_name("a2"), Some("Agent a2"));
+    assert!(s.recorder.is_subagent("a2"));
+    s.feed([chunk("a2", "er"), finished("end_turn")]);
+    let first = s.children(&s.thread)[0].0.clone();
+    let deep = s.children(&first)[0].0.clone();
+    assert_eq!(
+        s.texts(&deep),
+        [(ItemKind::AssistantMessage, "deeper".into())]
+    );
+    assert_eq!(s.children(&first)[0].1, SubagentStatus::Ended);
+
+    // The next turn's word of the same session goes to the same chat.
+    s.recorder = turn(&s.fx, &s.thread);
+    s.feed([chunk("a", "back again"), finished("end_turn")]);
+    let children = s.children(&s.thread);
+    assert_eq!(children.len(), 1);
+    assert_eq!(
+        s.texts(&first).last().unwrap(),
+        &(ItemKind::AssistantMessage, "back again".into())
+    );
+    assert_eq!(s.rows().len(), 2, "one row per turn it worked in");
+}
+
+#[test]
+fn deleting_a_chat_deletes_its_subagents_and_a_restart_ends_them() {
+    let mut s = setup();
+    s.feed([
+        running("a"),
+        announce("a", "a2", Some(SubagentState::Running)),
+    ]);
+    let first = s.children(&s.thread)[0].0.clone();
+    let deep = s.children(&first)[0].0.clone();
+    s.fx.engine.recover_interrupted_runs().unwrap();
+    assert_eq!(s.children(&s.thread)[0].1, SubagentStatus::Ended);
+    let interrupted = s.fx.engine.interrupted_turns().unwrap();
+    assert_eq!(interrupted.len(), 1, "a subagent cannot be continued");
+    s.fx.engine.delete_thread(&s.thread.id, false).unwrap();
+    for gone in [&first, &deep] {
+        assert!(s.fx.engine.store().get_thread(&gone.id).unwrap().is_none());
+    }
+}
+
+#[test]
+fn two_hundred_subagents_add_two_hundred_rows_and_no_listed_chat() {
+    let mut s = setup();
+    for n in 0..200 {
+        let id = format!("a{n}");
+        s.feed([running(&id), chunk(&id, "hi")]);
+    }
+    s.feed([finished("end_turn")]);
+    assert_eq!(s.rows().len(), 200);
+    assert_eq!(s.fx.engine.threads(&s.thread.project_id).unwrap().len(), 1);
+    assert!(s.fx.engine.running_subagents().unwrap().is_empty());
+}

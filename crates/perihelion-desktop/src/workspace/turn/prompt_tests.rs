@@ -193,6 +193,13 @@ impl Fake {
             .collect()
     }
 
+    /// The logged lines that hold `part`.
+    pub(super) fn requests_with(&self, part: &str) -> Vec<String> {
+        let log = std::fs::read_to_string(&self.log).unwrap_or_default();
+        let lines = log.lines().filter(|line| line.contains(part));
+        lines.map(str::to_owned).collect()
+    }
+
     pub(super) fn prompts(&self) -> Vec<String> {
         self.requests("session/prompt")
     }

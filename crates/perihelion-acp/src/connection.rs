@@ -4,6 +4,7 @@
 //! handle methods never block on a full pipe), a reader parsing stdout, and a
 //! stderr forwarder. All shared state lives in [`Core`] behind one mutex.
 
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
@@ -42,14 +43,38 @@ pub const LIST_PAGES: usize = 10;
 /// `session/update` kinds that carry conversation history. While a
 /// `session/load` is replaying, these are dropped: the client already has the
 /// history and must not record it twice.
-const HISTORY_UPDATES: [&str; 6] = [
+const HISTORY_UPDATES: [&str; 9] = [
     "user_message_chunk",
     "agent_message_chunk",
     "agent_thought_chunk",
     "tool_call",
     "tool_call_update",
     "plan",
+    "subagent_update",
+    "session_message",
+    "session_message_chunk",
 ];
+
+/// Most subagents of one agent process that are followed.
+const MAX_SUBAGENTS: usize = 2048;
+
+/// What a subagent's session may report; the rest would change the chat's own.
+fn subagent_event(event: &AgentEvent) -> bool {
+    matches!(
+        event,
+        AgentEvent::MessageChunk { .. }
+            | AgentEvent::ThoughtChunk { .. }
+            | AgentEvent::ToolCall { .. }
+            | AgentEvent::ToolCallUpdate { .. }
+            | AgentEvent::ToolImages { .. }
+            | AgentEvent::ToolPaths { .. }
+            | AgentEvent::McpCall { .. }
+            | AgentEvent::Plan { .. }
+            | AgentEvent::Subagent { .. }
+            | AgentEvent::SessionMessage { .. }
+            | AgentEvent::ConfigOptionsUpdated { .. }
+    )
+}
 
 /// How [`AgentConnection::restore_session`] brought a stored session back.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -96,6 +121,9 @@ pub struct ClientOptions {
     /// Ask for the next message the user is likely to write, which an agent
     /// that predicts one then sends after a turn.
     pub prompt_suggestions: bool,
+    /// Show the agent's own subagents: each then reports as a session of its
+    /// own, whose events carry that session's id.
+    pub subagents: bool,
     /// The `_meta` of the requests that open, resume or load a session: what one
     /// agent takes beyond the protocol.
     pub session_meta: Option<Value>,
@@ -112,6 +140,7 @@ impl Default for ClientOptions {
             assistant_images: false,
             asks_first: false,
             prompt_suggestions: false,
+            subagents: false,
             session_meta: None,
         }
     }
@@ -192,6 +221,8 @@ struct State {
     permissions: HashMap<String, PendingPermission>,
     questions: HashMap<String, PendingQuestion>,
     session_roots: HashMap<String, PathBuf>,
+    /// Each subagent's session, with the session at the top of its chain.
+    subagents: HashMap<String, String>,
     /// Sessions whose modes are a config option, with that option's id.
     mode_options: HashMap<String, String>,
     /// Sessions that have not offered any mode yet.
@@ -508,7 +539,12 @@ impl Core {
     }
 
     fn session_root(&self, session_id: &str) -> PathBuf {
-        lock(&self.state)
+        let state = lock(&self.state);
+        let session_id = state
+            .subagents
+            .get(session_id)
+            .map_or(session_id, String::as_str);
+        state
             .session_roots
             .get(session_id)
             .cloned()
@@ -567,6 +603,9 @@ impl Core {
             return;
         }
         if method == "session/update" {
+            let named = params.map(|params| self.name_subagent_calls(params, "update"));
+            let params = named.as_ref().map(|(params, _)| params.as_ref()).or(params);
+            let of_subagent = named.as_ref().is_some_and(|(_, subagent)| *subagent);
             if self.is_replayed_history(params) {
                 return;
             }
@@ -584,6 +623,10 @@ impl Core {
                 return;
             }
             for event in params.map(wire::session_update_events).unwrap_or_default() {
+                // A subagent's modes, commands and context are not the chat's.
+                if of_subagent && !subagent_event(&event) {
+                    continue;
+                }
                 match event {
                     AgentEvent::ConfigOptionsUpdated {
                         session_id,
@@ -657,6 +700,42 @@ impl Core {
         }
     }
 
+    /// Notes the subagent `params` announces, and gives the tool calls of a
+    /// subagent ids of their own: an agent may count them per session. Returns
+    /// the params and whether they are a subagent's.
+    fn name_subagent_calls<'a>(&self, params: &'a Value, call: &str) -> (Cow<'a, Value>, bool) {
+        let Some(session) = params.get("sessionId").and_then(Value::as_str) else {
+            return (Cow::Borrowed(params), false);
+        };
+        let mut state = lock(&self.state);
+        if params
+            .pointer("/update/sessionUpdate")
+            .and_then(Value::as_str)
+            == Some("subagent_update")
+            && let Some(child) = params
+                .pointer("/update/sessionId")
+                .and_then(wire::session_name)
+            && child != session
+            && state.subagents.len() < MAX_SUBAGENTS
+        {
+            let root = state.subagents.get(session).cloned();
+            state
+                .subagents
+                .insert(child, root.unwrap_or_else(|| session.to_owned()));
+        }
+        if !state.subagents.contains_key(session) {
+            return (Cow::Borrowed(params), false);
+        }
+        drop(state);
+        let mut params = params.clone();
+        let prefix = format!("{}:", params["sessionId"].as_str().unwrap_or_default());
+        if let Some(Value::String(id)) = params.get_mut(call).and_then(|c| c.get_mut("toolCallId"))
+        {
+            id.insert_str(0, &prefix);
+        }
+        (Cow::Owned(params), true)
+    }
+
     /// Whether `params` is a history update of a session whose `session/load`
     /// replay is being dropped.
     fn is_replayed_history(&self, params: Option<&Value>) -> bool {
@@ -671,7 +750,11 @@ impl Core {
         params
             .get("sessionId")
             .and_then(Value::as_str)
-            .is_some_and(|id| lock(&self.state).replaying.contains(id))
+            .is_some_and(|id| {
+                let state = lock(&self.state);
+                let root = state.subagents.get(id).map_or(id, String::as_str);
+                state.replaying.contains(root)
+            })
     }
 
     fn handle_request(&self, method: &str, id: Value, params: Option<&Value>) {
@@ -706,6 +789,8 @@ impl Core {
     }
 
     fn handle_permission_request(&self, rpc_id: Value, params: Option<&Value>) {
+        let named = params.map(|params| self.name_subagent_calls(params, "toolCall"));
+        let params = named.as_ref().map(|(params, _)| params.as_ref()).or(params);
         let Some(request) = parse_params::<wire::PermissionParams>(params) else {
             self.respond_error(rpc_id, -32602, "invalid session/request_permission params");
             return;
@@ -748,9 +833,9 @@ impl Core {
         let request_id = {
             let mut state = lock(&self.state);
             // Nothing would ever withdraw a question of another's session.
-            let unknown = session_id
-                .as_ref()
-                .is_some_and(|id| !state.session_roots.contains_key(id));
+            let unknown = session_id.as_ref().is_some_and(|id| {
+                !state.session_roots.contains_key(id) && !state.subagents.contains_key(id)
+            });
             if unknown {
                 drop(state);
                 self.refuse_question(rpc_id, "this client has no such session");
@@ -795,7 +880,11 @@ impl Core {
         let ids: Vec<String> = state
             .questions
             .iter()
-            .filter(|(_, q)| q.session_id.as_deref().is_none_or(|s| s == session_id))
+            .filter(|(_, q)| {
+                q.session_id.as_deref().is_none_or(|s| {
+                    s == session_id || state.subagents.get(s).is_some_and(|r| r == session_id)
+                })
+            })
             .map(|(id, _)| id.clone())
             .collect();
         ids.into_iter()
@@ -1421,6 +1510,9 @@ impl AgentConnection {
         if options.prompt_suggestions {
             params["clientCapabilities"]["session"] = json!({"promptSuggestions": {}});
         }
+        if options.subagents {
+            params["clientCapabilities"]["subagents"] = json!({});
+        }
         // A program that exits at once can close its stdin before the
         // request goes out; that is the same failure as no answer.
         core.send_request("initialize", params, Pending::Initialize(done_tx))
@@ -1897,7 +1989,13 @@ impl AgentConnection {
             let ids: Vec<String> = state
                 .permissions
                 .iter()
-                .filter(|(_, p)| p.session_id == session_id)
+                .filter(|(_, p)| {
+                    p.session_id == session_id
+                        || state
+                            .subagents
+                            .get(&p.session_id)
+                            .is_some_and(|root| root == session_id)
+                })
                 .map(|(id, _)| id.clone())
                 .collect();
             ids.iter()

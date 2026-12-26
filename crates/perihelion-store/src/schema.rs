@@ -13,6 +13,7 @@ pub(crate) const MIGRATIONS: &[&str] = &[
     MIGRATION_6,
     MIGRATION_7,
     MIGRATION_8,
+    MIGRATION_9,
 ];
 
 const MIGRATION_1: &str = r#"
@@ -230,5 +231,18 @@ CREATE TABLE tool_images (
     mime    TEXT NOT NULL,
     bytes   BLOB NOT NULL,
     PRIMARY KEY (item_id, ix)
+);
+"#;
+
+/// Which chats are an agent's own subagents, and how each stands.
+const MIGRATION_9: &str = r#"
+CREATE TABLE subagents (
+    thread_id     TEXT PRIMARY KEY REFERENCES threads(id) ON DELETE CASCADE,
+    agent_session TEXT NOT NULL,
+    description   TEXT,
+    model         TEXT,
+    status        TEXT NOT NULL,
+    started_at    INTEGER NOT NULL,
+    ended_at      INTEGER
 );
 "#;

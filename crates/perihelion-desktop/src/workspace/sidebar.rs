@@ -1103,7 +1103,7 @@ impl Workspace {
                 .map(Into::into),
             worktree: thread.worktree_path.is_some(),
             terminals,
-            subagents,
+            subagents: subagents + self.native_subagents.get(&thread.id).copied().unwrap_or(0),
             // A named account is `provider@profile`.
             provider: self.thread_providers.get(&thread.id).map(|scope| {
                 scope

@@ -148,6 +148,7 @@ mod snooze;
 mod spec;
 mod spotlight;
 mod stash;
+mod subagents;
 mod task_clock;
 mod task_results;
 mod text_generation;
@@ -330,6 +331,7 @@ pub use multitask::{
 };
 pub use perihelion_acp::processes::{Process, child_processes, stop_process};
 pub use perihelion_store::{SavedComposerDraft, SavedFile, SearchHit};
+pub use perihelion_store::{Subagent, SubagentStatus};
 pub use permission_modes::{
     ModeStanding, ToolChange, acp_mode_for, folder_check_applies, mode_permission, mode_standing,
 };
@@ -351,7 +353,10 @@ pub use questions::{
 pub use recent_threads::{
     Switcher, SwitcherEvent, SwitcherResult, recent_thread_list, record_visit, switcher_key,
 };
-pub use recorder::{ItemChange, PendingPermission, PendingQuestion, QuestionOutcome, TurnRecorder};
+pub use recorder::{
+    ItemChange, PendingPermission, PendingQuestion, QuestionOutcome, SUBAGENT_DETAIL,
+    SUBAGENT_REPORT, TurnRecorder,
+};
 pub use registry::{
     ACP_REGISTRY_URL, AGENT_SIGN_IN_TIMEOUT, AcpRegistry, BinaryTarget, Distribution,
     InstallMethod, PackageDistribution, REGISTRY_PROVIDER_PREFIX, RegistryAgent, RegistryEntry,

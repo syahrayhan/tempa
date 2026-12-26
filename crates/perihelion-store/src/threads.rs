@@ -10,10 +10,10 @@ use perihelion_core::{
 use rusqlite::{Connection, OptionalExtension, Row, params};
 use std::collections::HashSet;
 
-const THREAD_COLS: &str = "id, project_id, title, worktree_path, branch, parent_thread_id, \
+pub(crate) const THREAD_COLS: &str = "id, project_id, title, worktree_path, branch, parent_thread_id, \
      forked_from_item_id, active_session_id, status, created_at, updated_at";
 
-fn thread_from_row(row: &Row<'_>) -> rusqlite::Result<Thread> {
+pub(crate) fn thread_from_row(row: &Row<'_>) -> rusqlite::Result<Thread> {
     Ok(Thread {
         id: row.get::<_, String>(0)?.into(),
         project_id: row.get::<_, String>(1)?.into(),

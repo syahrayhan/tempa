@@ -240,6 +240,7 @@ impl Engine {
     pub fn recover_interrupted_runs(&self) -> Result<usize> {
         let store = &self.inner.store;
         let mut settled = 0;
+        store.end_open_subagents(now_ms())?;
         for project in store.list_projects()? {
             for thread in store.list_threads(&project.id)? {
                 if !matches!(
@@ -311,7 +312,10 @@ impl Engine {
                         })?;
                     }
                 }
-                if let Some(mut turn) = latest {
+                // A subagent cannot be continued: its parent runs it.
+                if let Some(mut turn) = latest
+                    && store.subagent(&thread.id)?.is_none()
+                {
                     turn.interrupted_at = now;
                     turn.recoveries = self.count_recovery(&thread.id)?;
                     self.remember_interrupted_turn(&turn)?;

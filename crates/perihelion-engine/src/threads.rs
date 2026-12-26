@@ -337,7 +337,7 @@ impl Engine {
         Ok(self
             .inner
             .store
-            .list_threads(project_id)?
+            .list_chat_threads(project_id)?
             .into_iter()
             .filter(|t| t.status != ThreadStatus::Archived)
             .collect())
@@ -412,7 +412,7 @@ impl Engine {
         Ok(self
             .inner
             .store
-            .list_threads(project_id)?
+            .list_chat_threads(project_id)?
             .into_iter()
             .filter(|t| t.status == ThreadStatus::Archived)
             .collect())
@@ -429,6 +429,10 @@ impl Engine {
         remove_worktree: bool,
     ) -> Result<Vec<PathBuf>> {
         let thread = self.thread_of(thread_id)?;
+        // Its subagents' histories are part of it.
+        for subagent in self.subagents_of(thread_id)? {
+            self.delete_thread(&subagent.thread_id, false)?;
+        }
         self.end_spotlight_of(&thread)?;
         self.unwatch_all(thread_id);
         self.release_devices_of(vec![thread_id.clone()]);

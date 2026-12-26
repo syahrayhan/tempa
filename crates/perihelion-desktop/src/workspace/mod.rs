@@ -249,10 +249,15 @@ struct Live {
 impl Live {
     /// The permission request still waiting for the user, if any.
     fn permission(&self) -> Option<Permission> {
-        let pending = self.recorder.as_ref()?.pending_permission()?;
-        if self.answered.contains(&pending.request_id) {
-            return None;
-        }
+        let recorder = self.recorder.as_ref()?;
+        // Subagents ask beside each other; the card shows one at a time.
+        let pending = recorder
+            .permissions()
+            .find(|pending| !self.answered.contains(&pending.request_id))?;
+        let title = match recorder.subagent_name(&pending.session_id) {
+            Some(name) => format!("{name} (subagent): {}", pending.title),
+            None => pending.title.clone(),
+        };
         let mut options: Vec<(String, SharedString)> = pending
             .options
             .iter()
@@ -274,7 +279,7 @@ impl Live {
                 .map(|(_, rows)| rows.clone())
                 .unwrap_or_default(),
             request_id: pending.request_id.clone(),
-            title: pending.title.clone().into(),
+            title: title.into(),
             options,
         })
     }
@@ -565,6 +570,10 @@ pub struct Workspace {
     thread_providers: HashMap<ThreadId, String>,
     /// When the turn of each running chat started.
     working_since: HashMap<ThreadId, i64>,
+    /// How many of each chat's own agent subagents run now.
+    native_subagents: HashMap<ThreadId, usize>,
+    /// What is known of the chat on screen when it is a subagent's.
+    open_subagent: Option<perihelion_engine::Subagent>,
     /// Chats visited before and after the one on screen, latest last.
     visited_before: Vec<ThreadId>,
     visited_after: Vec<ThreadId>,
@@ -956,6 +965,7 @@ mod split;
 mod spotlight;
 mod stash;
 mod storage_cleanup;
+mod subagent_view;
 mod suggestions;
 mod thread_find;
 mod thread_menu;
@@ -1323,6 +1333,8 @@ impl Workspace {
             settled_shown: sidebar::SETTLED_PAGE,
             thread_providers: HashMap::new(),
             working_since: HashMap::new(),
+            native_subagents: HashMap::new(),
+            open_subagent: None,
             visited_before: Vec::new(),
             visited_after: Vec::new(),
             recent: Default::default(),
@@ -1599,6 +1611,7 @@ impl Workspace {
         }
         self.thread_providers = providers;
         self.working_since = working;
+        self.native_subagents = self.engine.running_subagents().unwrap_or_default();
         self.drop_working_order();
     }
 
@@ -1635,6 +1648,7 @@ impl Workspace {
             .workdir(&view.thread)
             .unwrap_or_else(|_| PathBuf::from(&view.project.root_path));
         self.check_folder(&view.thread.id, &workdir);
+        self.open_subagent = self.engine.subagent(&view.thread.id).ok().flatten();
         self.refresh_repos(&view.project.id, cx);
         // A turn may have kept running while another thread was on screen.
         let running = self

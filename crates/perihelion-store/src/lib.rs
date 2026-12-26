@@ -23,6 +23,7 @@ mod projects;
 mod scheduled_tasks;
 mod schema;
 mod search;
+mod subagents;
 mod threads;
 mod tool_images;
 
@@ -33,6 +34,7 @@ pub use drafts::{SavedComposerDraft, SavedFile};
 pub use error::{Result, StoreError};
 pub use html_renders::HTML_RENDER_DETAIL;
 pub use search::SearchHit;
+pub use subagents::{Subagent, SubagentStatus};
 
 use rusqlite::{Connection, Transaction, TransactionBehavior};
 use std::path::{Path, PathBuf};
