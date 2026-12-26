@@ -212,7 +212,7 @@ impl Engine {
         // worktree starts there rather than from the remote branch.
         let base = match parent {
             _ if carry => None,
-            Some(parent) => self.commit_of_chat(parent, root)?,
+            Some(parent) => self.base_of_chat(parent, &repo)?,
             None => self.remote_base(&project.id, &repo, root),
         };
         let (path, carried) =
@@ -281,15 +281,36 @@ impl Engine {
         Ok((path, carried))
     }
 
-    /// The commit the chat `id` is on, where a part of its work starts. `None`
-    /// when it works in another repository than the one at `root`.
-    fn commit_of_chat(&self, id: &ThreadId, root: &Path) -> Result<Option<String>> {
+    /// Where a part of the work of chat `id` starts: the branch its folder is
+    /// on, whose name linked repositories may know too, or else the commit.
+    /// `None` when it works in the checkout `repo`, where a worktree starts
+    /// anyway, or in another repository.
+    ///
+    /// # Errors
+    /// Also when the chat's folder is gone: the part would miss its work.
+    fn base_of_chat(&self, id: &ThreadId, repo: &perihelion_git::Repo) -> Result<Option<String>> {
         let dir = self.workdir_of(id)?;
+        if !dir.is_dir() {
+            return Err(Error::Invalid(format!(
+                "This chat's folder is gone, so nothing can start from its work: {}",
+                dir.display()
+            )));
+        }
         let shared = crate::layout::common_dir(&dir);
-        if shared.is_none() || shared != crate::layout::common_dir(root) {
+        if shared.is_none() || shared != crate::layout::common_dir(repo.root()) {
             return Ok(None);
         }
-        Ok(perihelion_git::Repo::discover(&dir)?.head_commit()?)
+        let own = perihelion_git::Repo::discover(&dir)?;
+        if own.root() == repo.root() {
+            return Ok(None);
+        }
+        let Some(commit) = own.head_commit()? else {
+            return Ok(None);
+        };
+        Ok(Some(match own.current_branch()? {
+            Some(branch) => format!("refs/heads/{branch}"),
+            None => commit,
+        }))
     }
 
     /// `origin/<default>` when `start_worktree_from_remote` is on and that

@@ -70,6 +70,21 @@ pub(crate) fn common_dir(dir: &Path) -> Option<PathBuf> {
     }
 }
 
+/// What the command gets to know `base` by. A linked repository may have no
+/// remote: then the branch goes by its plain name, which all of them can have.
+fn base_name<'a>(base: &'a str, checkouts: &[(PathBuf, PathBuf)]) -> &'a str {
+    let Some(remote) = base.strip_prefix("refs/remotes/") else {
+        return base.strip_prefix("refs/heads/").unwrap_or(base);
+    };
+    let known = |(source, _): &(PathBuf, PathBuf)| {
+        perihelion_git::remote_branch_exists(source, remote).is_ok_and(|there| there)
+    };
+    match remote.split_once('/') {
+        Some((_, plain)) if !checkouts.iter().all(known) => plain,
+        _ => remote,
+    }
+}
+
 /// The paths git lists as worktrees of `repo`.
 fn listed(repo: &perihelion_git::Repo) -> Result<BTreeSet<PathBuf>> {
     Ok(repo.list_worktrees()?.into_iter().map(|w| w.path).collect())
@@ -337,11 +352,7 @@ impl Engine {
             .collect();
 
         let text = |path: &Path| path.to_string_lossy().into_owned();
-        let base = base.map_or("", |base| {
-            base.strip_prefix("refs/heads/")
-                .or_else(|| base.strip_prefix("refs/remotes/"))
-                .unwrap_or(base)
-        });
+        let base = base.map_or("", |base| base_name(base, &checkouts));
         let sources: Vec<String> = checkouts[1..].iter().map(|(s, _)| text(s)).collect();
         let env: Vec<(String, String)> = [
             ("PROJECT_ROOT", project.root_path.clone()),

@@ -387,3 +387,81 @@ fn an_agent_needs_full_access_to_run_it() {
         .unwrap();
     ask().unwrap();
 }
+
+/// [`CREATE`] from the base the app names, as T3 Code's documents show it.
+fn create_from_base() -> String {
+    CREATE.replace(" || exit 1", " ${PERIHELION_WORKTREE_BASE:-HEAD} || exit 1")
+}
+
+#[test]
+fn a_base_a_linked_repository_lacks_goes_by_its_plain_name() {
+    let f = fixture();
+    f.declare(&create_from_base(), None);
+    f.allow();
+    // Only the project has a remote.
+    let head = git(&f.app, &["rev-parse", "HEAD"]);
+    let remote = "refs/remotes/origin/main";
+    git(&f.app, &["update-ref", remote, head.trim()]);
+    f.chat().unwrap();
+    assert_eq!((f.added(&f.app), f.added(&f.api)), (1, 1));
+    let sources = |repos: &[&PathBuf]| -> Vec<(PathBuf, PathBuf)> {
+        repos
+            .iter()
+            .map(|r| (r.to_path_buf(), PathBuf::new()))
+            .collect()
+    };
+    assert_eq!(base_name(remote, &sources(&[&f.app])), "origin/main");
+    assert_eq!(base_name(remote, &sources(&[&f.app, &f.api])), "main");
+}
+
+#[test]
+fn parts_start_from_their_parents_work_in_every_repository() {
+    let f = fixture();
+    f.declare(&create_from_base(), None);
+    f.allow();
+    let part = || crate::Subtask {
+        title: "part".into(),
+        task: "go".into(),
+    };
+    let of = |parent: &Thread| {
+        f.engine
+            .set_chat_runtime_mode(&parent.id, RuntimeMode::FullAccess)
+            .unwrap();
+        let parts = f
+            .engine
+            .start_subtasks(&parent.id, &[part(), part()])
+            .unwrap();
+        f.engine.workdir(&parts[0]).unwrap()
+    };
+    // From the project's own checkout, also when the other one has no such branch.
+    let root = f
+        .engine
+        .create_thread(&f.project.id, "root", Isolation::ProjectRoot)
+        .unwrap();
+    git(&f.api, &["branch", "-m", "master"]);
+    of(&root);
+    // From a chat with checkouts of its own, on its branch in each of them.
+    let parent = f.chat().unwrap();
+    let dir = f.engine.workdir(&parent).unwrap();
+    let linked = linked_worktree_dir(&dir, "api");
+    for dir in [&dir, &linked] {
+        std::fs::write(dir.join("parent.txt"), "work").unwrap();
+        git(dir, &["add", "parent.txt"]);
+        git(dir, &["commit", "-qm", "work"]);
+    }
+    let child = of(&parent);
+    assert!(child.join("parent.txt").is_file());
+    assert!(
+        linked_worktree_dir(&child, "api")
+            .join("parent.txt")
+            .is_file()
+    );
+    // A repository the parent goes without is not known by its branch.
+    let without = f.chat().unwrap();
+    let left_out = serde_json::to_string(&[f.api.to_string_lossy()]).unwrap();
+    let key = format!("thread_repos_left_out.{}", without.id.as_str());
+    f.engine.inner.store.set_setting(&key, &left_out).unwrap();
+    let before = f.added(&f.api);
+    of(&without);
+    assert_eq!(f.added(&f.api), before);
+}
