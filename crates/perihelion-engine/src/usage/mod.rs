@@ -12,7 +12,7 @@ mod scan;
 mod transcripts;
 
 use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
@@ -25,7 +25,7 @@ pub(crate) use scan::lines;
 pub use scan::{SourceState, UsageSource};
 
 use crate::error::Result;
-use crate::{AppSettings, Engine};
+use crate::{AgentChoice, AppSettings, Engine};
 
 /// The agents whose histories can be read.
 #[derive(
@@ -38,11 +38,23 @@ pub enum UsageProvider {
     Codex,
     OpenCode,
     Antigravity,
+    Pi,
+    Copilot,
+    Muse,
+    Cursor,
 }
 
 impl UsageProvider {
-    pub const ALL: [UsageProvider; 4] =
-        [Self::Claude, Self::Codex, Self::OpenCode, Self::Antigravity];
+    pub const ALL: [UsageProvider; 8] = [
+        Self::Claude,
+        Self::Codex,
+        Self::OpenCode,
+        Self::Antigravity,
+        Self::Pi,
+        Self::Copilot,
+        Self::Muse,
+        Self::Cursor,
+    ];
 
     /// Perihelion's provider id.
     pub fn id(self) -> &'static str {
@@ -51,6 +63,11 @@ impl UsageProvider {
             Self::Codex => "codex",
             Self::OpenCode => "opencode",
             Self::Antigravity => "antigravity",
+            Self::Pi => "pi",
+            // Added from the ACP Registry: its Copilot entry.
+            Self::Copilot => "registry-github-copilot-cli",
+            Self::Muse => "muse",
+            Self::Cursor => "cursor",
         }
     }
 
@@ -64,6 +81,10 @@ impl UsageProvider {
             Self::Codex => "Codex",
             Self::OpenCode => "OpenCode",
             Self::Antigravity => "Antigravity",
+            Self::Pi => "Pi",
+            Self::Copilot => "GitHub Copilot",
+            Self::Muse => "Muse Code",
+            Self::Cursor => "Cursor",
         }
     }
 
@@ -82,7 +103,32 @@ impl UsageProvider {
             Self::Antigravity => {
                 "Reads token counts from Antigravity's conversations, and uses its sign-in to show limits."
             }
+            Self::Pi => "Reads token counts from Pi's session files.",
+            Self::Copilot => "Reads token counts from GitHub Copilot's session files.",
+            Self::Muse => "Reads token counts from Muse Code's session files.",
+            Self::Cursor => "Uses the CURSOR_API_KEY set for Cursor in Settings to show limits.",
         }
+    }
+
+    /// Whether it keeps a history here that can be read.
+    pub fn has_history(self) -> bool {
+        self != Self::Cursor
+    }
+
+    /// Whether its account limits can be read.
+    pub fn has_limits(self) -> bool {
+        !matches!(self, Self::Pi | Self::Copilot | Self::Muse)
+    }
+
+    /// Whether to ask about it. The first four are always asked about; the
+    /// others only when they are among `agents`, switched on and installed.
+    pub fn offered(self, agents: &[AgentChoice]) -> bool {
+        matches!(
+            self,
+            Self::Claude | Self::Codex | Self::OpenCode | Self::Antigravity
+        ) || agents
+            .iter()
+            .any(|agent| !agent.offline && agent.available && agent.provider == self.id())
     }
 }
 
@@ -281,11 +327,11 @@ impl UsageSettings {
         self.access.get(provider.id()) == Some(&true)
     }
 
-    /// Agents the user has not answered for yet.
-    pub fn unasked(&self) -> Vec<UsageProvider> {
+    /// Agents offered among `agents` the user has not answered for yet.
+    pub fn unasked(&self, agents: &[AgentChoice]) -> Vec<UsageProvider> {
         UsageProvider::ALL
             .into_iter()
-            .filter(|p| !self.access.contains_key(p.id()))
+            .filter(|p| !self.access.contains_key(p.id()) && p.offered(agents))
             .collect()
     }
 }
@@ -326,7 +372,7 @@ impl Engine {
             .unwrap_or_default();
         let mut sources = Vec::new();
         for provider in UsageProvider::ALL {
-            if !live.contains(&provider) {
+            if !live.contains(&provider) || !provider.has_history() {
                 continue;
             }
             // A folder set for the agent in Settings is where its chats write.
@@ -338,13 +384,26 @@ impl Engine {
                     .or_else(|| std::env::var(key).ok())
             };
             let folders = scan::folder_vars(provider);
-            // OpenCode's own variable wins over the general one.
-            let own = env("OPENCODE_DATA_DIR")
-                .is_some_and(|dirs| dirs.split(',').any(|dir| !dir.trim().is_empty()));
+            // An agent's own variable wins over the general one.
+            let set = |key| {
+                env(key).is_some_and(|dirs| dirs.split(',').any(|dir| !dir.trim().is_empty()))
+            };
+            let absolute = |dir: &str| dir.starts_with("~/") || Path::new(dir).is_absolute();
+            let overridden = match provider {
+                UsageProvider::OpenCode if set("OPENCODE_DATA_DIR") => Some("XDG_DATA_HOME"),
+                // `scan::sources` passes over a relative one.
+                UsageProvider::Pi
+                    if env("PI_CODING_AGENT_SESSION_DIR")
+                        .is_some_and(|dir| absolute(dir.trim())) =>
+                {
+                    Some("PI_CODING_AGENT_DIR")
+                }
+                _ => None,
+            };
             let hides = |row: &crate::EnvVar| {
                 row.sensitive
                     && folders.contains(&row.name.as_str())
-                    && !(own && row.name == "XDG_DATA_HOME")
+                    && overridden != Some(row.name.as_str())
             };
             sources.push(scan::Sources {
                 hidden: rows.iter().any(hides),
@@ -371,6 +430,10 @@ impl Engine {
         let settings = self.settings()?;
         let mut allowed = Vec::new();
         for provider in UsageProvider::ALL {
+            // Asked before every file: skip the lookups for a refused agent.
+            if !settings.usage.allowed(provider) {
+                continue;
+            }
             let accounts = self.provider_accounts(provider.id())?;
             if crate::instances(provider.id(), &accounts).any(|account| {
                 let account = account.map(|a| a.id.as_str());
@@ -442,7 +505,7 @@ mod tests {
     fn settings_default_to_asking_and_ninety_two_days() {
         let settings: UsageSettings = serde_json::from_str("{}").unwrap();
         assert_eq!(settings.retention_days, 92);
-        assert_eq!(settings.unasked(), UsageProvider::ALL);
+        assert_eq!(settings.unasked(&[]), UsageProvider::ALL[..4]);
         assert!(!settings.allowed(UsageProvider::Claude));
     }
 
@@ -643,6 +706,34 @@ mod tests {
     }
 
     #[test]
+    fn a_relative_session_folder_does_not_unhide_pi() {
+        let dir = tempfile::tempdir().unwrap();
+        let engine = Engine::open(&dir.path().join("data")).unwrap();
+        let hidden = |own: &str| {
+            let row = |name: &str, value: &str, sensitive| crate::EnvVar {
+                name: name.into(),
+                value: value.into(),
+                sensitive,
+                ..Default::default()
+            };
+            let rows = vec![
+                row("PI_CODING_AGENT_DIR", "", true),
+                row("PI_CODING_AGENT_SESSION_DIR", own, false),
+            ];
+            engine
+                .update_settings(|settings| {
+                    settings.provider_env.insert("pi".into(), rows);
+                    settings.usage.access.insert("pi".into(), true);
+                })
+                .unwrap();
+            let sources = engine.scan_usage().unwrap().sources;
+            sources.iter().any(|s| s.state == SourceState::Hidden)
+        };
+        assert!(!hidden(dir.path().to_str().unwrap()));
+        assert!(hidden("sessions"));
+    }
+
+    #[test]
     fn unreadable_settings_delete_no_history() {
         let dir = tempfile::tempdir().unwrap();
         let engine = engine_with_history(dir.path());
@@ -705,5 +796,94 @@ mod tests {
                 .unwrap()
                 .contains(&UsageProvider::Claude)
         );
+    }
+
+    #[test]
+    fn a_new_agent_is_asked_about_only_when_it_is_there() {
+        let dir = tempfile::tempdir().unwrap();
+        let engine = Engine::open(dir.path()).unwrap();
+        let mut agent = engine.agents().remove(0);
+        agent.provider = "pi".into();
+        agent.offline = false;
+        agent.available = true;
+        let settings = UsageSettings::default();
+        let asked = |agents: &[AgentChoice]| settings.unasked(agents)[4..].to_vec();
+        assert_eq!(asked(std::slice::from_ref(&agent)), [UsageProvider::Pi]);
+        // Switched off or not installed.
+        agent.available = false;
+        assert!(asked(std::slice::from_ref(&agent)).is_empty());
+        // A live quota stays visible where no limits are read here.
+        let settings = engine.settings().unwrap();
+        assert!(settings.shows_limits("pi"));
+        assert!(!settings.shows_limits("cursor") && !settings.shows_limits("codex"));
+    }
+
+    #[test]
+    fn a_new_agent_is_read_once_allowed_and_forgotten_once_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let engine = Engine::open(&dir.path().join("data")).unwrap();
+        let copilot = dir.path().join("copilot");
+        let muse = dir.path().join("xdg");
+        let events = copilot.join("session-state/s/events.jsonl");
+        let session = muse.join("muse/sessions/s/session.jsonl");
+        for file in [&events, &session] {
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        }
+        std::fs::write(
+            &events,
+            r#"{"type":"session.usage_record","id":"copilot-id","timestamp":"2026-01-02T03:04:05Z","data":{"usage":{"accounting":{"sourceSessionId":"s"},"model":"m","outputTokens":1}}}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            &session,
+            r#"{"schema_version":1,"record_type":"event","payload_type":"runtime.session","payload_schema_version":1,"id":"muse-id","recorded_at":1767323045000000,"stream":{"kind":"session","id":"s"},"payload":{"event":{"kind":"model_completed","model":"m","usage":{"output_tokens":1}}}}"#,
+        )
+        .unwrap();
+        let vars = |sensitive: bool| {
+            let row = |name: &str, value: &std::path::Path| crate::EnvVar {
+                name: name.into(),
+                value: value.display().to_string(),
+                sensitive,
+                ..Default::default()
+            };
+            engine
+                .update_settings(|settings| {
+                    let env = &mut settings.provider_env;
+                    env.insert(
+                        UsageProvider::Copilot.id().into(),
+                        vec![row("COPILOT_HOME", &copilot)],
+                    );
+                    env.insert("muse".into(), vec![row("XDG_DATA_HOME", &muse)]);
+                    settings.usage.retention_days = 0;
+                })
+                .unwrap();
+        };
+        let access = |allow: bool| {
+            engine
+                .update_usage_settings(|usage| {
+                    for provider in [UsageProvider::Copilot, UsageProvider::Muse] {
+                        usage.access.insert(provider.id().into(), allow);
+                    }
+                })
+                .unwrap();
+        };
+        let history =
+            || std::fs::read_to_string(engine.data_dir().join(HISTORY_FILE)).unwrap_or_default();
+        vars(false);
+        assert!(engine.scan_usage().unwrap().records.is_empty());
+        assert!(history().is_empty());
+        access(true);
+        assert_eq!(engine.scan_usage().unwrap().records.len(), 2);
+        assert!(history().contains("copilot-id") && history().contains("muse-id"));
+        access(false);
+        engine.purge_usage().unwrap();
+        assert!(!history().contains("copilot-id") && !history().contains("muse-id"));
+        // A folder set by a sensitive variable is neither read nor kept.
+        access(true);
+        vars(true);
+        let scan = engine.scan_usage().unwrap();
+        assert!(scan.records.is_empty());
+        assert!(scan.sources.iter().all(|s| s.state == SourceState::Hidden));
+        assert!(!history().contains(dir.path().join("copilot").to_str().unwrap()));
     }
 }

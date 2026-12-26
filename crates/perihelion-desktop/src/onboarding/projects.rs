@@ -127,7 +127,19 @@ impl OnboardingView {
 
     /// Lets Usage read the agents it was not asked about yet, as the box says.
     fn allow_usage(&mut self, cx: &mut Context<Self>) {
-        for provider in [UsageProvider::Claude, UsageProvider::Codex] {
+        let added = [
+            UsageProvider::Pi,
+            UsageProvider::Copilot,
+            UsageProvider::Muse,
+            UsageProvider::Cursor,
+        ]
+        .into_iter()
+        .filter(|provider| provider.offered(&self.agents));
+        for provider in [UsageProvider::Claude, UsageProvider::Codex]
+            .into_iter()
+            .chain(added)
+            .collect::<Vec<_>>()
+        {
             let asked = self.engine.settings().map_or(true, |settings| {
                 settings.usage.access.contains_key(provider.id())
             });

@@ -11,7 +11,7 @@ use std::sync::OnceLock;
 
 use serde_json::{Map, Value};
 
-use super::{Record, Speed, Tokens, UsageProvider};
+use super::{Record, Speed, Tokens, UsageProvider, transcripts};
 
 const BUILT_IN: &str = include_str!("rates.json");
 
@@ -262,11 +262,33 @@ impl RateTable {
     }
 }
 
+/// Copilot writes `claude-sonnet-4.5` where the table has `claude-sonnet-4-5`.
+fn dashed_claude(model: &str) -> Option<String> {
+    let (family, version) = model.strip_prefix("claude-")?.split_once('-')?;
+    let (major, rest) = version.split_once('.')?;
+    let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+    let minor = rest.split('-').next().unwrap_or_default();
+    (!family.is_empty()
+        && family.bytes().all(|b| b.is_ascii_lowercase())
+        && digits(major)
+        && digits(minor))
+    .then(|| format!("claude-{family}-{major}-{rest}"))
+}
+
 /// The name the table prices a provider's own model id under, when the two
 /// differ.
 pub(super) fn rate_model(provider: UsageProvider, model: &str) -> Option<String> {
-    if provider != UsageProvider::Antigravity {
-        return None;
+    match provider {
+        UsageProvider::Antigravity => {}
+        // `maker/model`; tool results and summaries name neither.
+        UsageProvider::Pi => {
+            return model
+                .split_once('/')
+                .filter(|_| model != transcripts::PI_UNATTRIBUTED)
+                .map(|(_, model)| model.to_owned());
+        }
+        UsageProvider::Copilot => return dashed_claude(model),
+        _ => return None,
     }
     // Effort and routing variants share the base model's price.
     const VARIANTS: [&str; 11] = [
