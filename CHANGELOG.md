@@ -8,6 +8,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- An agent's own subagents show as read-only chats, and their approval requests appear in the parent with their name.
+- A Subagents tab in the right panel, and "Open subagents and side chats in" under Settings, Chat.
+- Running servers, other repositories and lineage on the thread details card, and "Thread details" under Settings, Appearance.
+- Thread groups (beta) in the sidebar.
 - Add to chat in the menu of a terminal puts the selected lines in the draft.
 - The Keybindings page can add a keybinding, build its condition and warn about clashes.
 - Dragging a selected thread to the composer attaches all selected threads.
