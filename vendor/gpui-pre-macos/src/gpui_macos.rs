@@ -4,6 +4,7 @@
 //! macOS screens have a y axis that goes up from the bottom of the screen and
 //! an origin at the bottom left of the main display.
 
+mod cover;
 mod display;
 mod display_link;
 mod events;
@@ -28,6 +29,7 @@ mod platform;
 mod window;
 mod window_appearance;
 mod zoom;
+pub use cover::{Covering, FindCovered, UNCOVERED_FEATURE, set_text_cover};
 pub use zoom::{content_zoom, set_content_zoom};
 
 use objc2::{

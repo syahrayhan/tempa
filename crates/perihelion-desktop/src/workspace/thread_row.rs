@@ -48,6 +48,8 @@ pub(crate) struct ChatRow {
     /// The colour of the account it runs on.
     pub(crate) accent: Option<gpui_kit::Hsla>,
     pub(crate) pinned: bool,
+    /// Below a folder: the layout's other items take a second line.
+    pub(crate) two_lines: bool,
     pub(crate) draft: bool,
     pub(crate) status: Option<RowStatus>,
     /// How long ago it changed, or when it wakes.
@@ -254,7 +256,17 @@ impl ChatRow {
         corner: Option<AnyElement>,
         cx: &App,
     ) -> AnyElement {
-        let (beside, under) = layout.shown_in_folder(|token| self.has(token));
+        let (beside, under) = if self.two_lines {
+            layout.shown_in_folder(|token| self.has(token))
+        } else {
+            // One line has room for the running terminal alone.
+            let terminals = RowToken {
+                item: RowItem::Terminals,
+                form: None,
+            };
+            let shown = !layout.is_hidden(RowItem::Terminals) && self.has(terminals);
+            (shown.then_some(terminals).into_iter().collect(), None)
+        };
         let items = |tokens: &[RowToken]| -> Vec<AnyElement> {
             tokens
                 .iter()

@@ -72,6 +72,7 @@ mod github_accounts;
 mod history_import;
 mod history_swipe;
 mod html_render;
+mod idle_compaction;
 mod import;
 mod interrupted;
 mod keep_awake;
@@ -164,6 +165,7 @@ mod theme_vscode;
 mod threads;
 mod tool_approvals;
 mod tool_calls;
+mod tool_pruning;
 mod tour;
 mod trackers;
 mod triage;
@@ -315,6 +317,10 @@ pub use html_render::{
     browser_document, content_rules, html_render_of, page_event, public_proxy_port,
     visual_document,
 };
+pub use idle_compaction::{
+    COMPACT_COMMAND, IDLE_COMPACTION_DETAIL_KEY, IDLE_COMPACTION_MIN_TOKENS, IdleCheck,
+    IdleClaudeChat, IdleCompaction, claude_config_dir, idle_compaction_for,
+};
 pub use import::{ImportableSession, LIST_TIMEOUT};
 pub use interrupted::{InterruptedTurn, continue_prompt};
 pub use keep_awake::KeepAwake;
@@ -439,6 +445,7 @@ pub use theme_palettes::{
 pub use threads::{Isolation, ThreadReadChunk, ThreadView};
 pub use tool_approvals::{ApprovedTracker, McpRequest, ToolApproval};
 pub use tool_calls::{ToolCallVisibility, hidden_items};
+pub use tool_pruning::{PrunePass, PruneReport};
 pub use tour::tour_prompt;
 pub use triage::TRIAGE_PLAYBOOK_NAME;
 pub use turn::{TurnPlan, UserMessageContext};
