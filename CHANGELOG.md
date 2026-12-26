@@ -13,6 +13,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - An idle Claude thread over 200,000 tokens can be compacted before your next message or before its cache expires.
 - "Delete old tool calls" (Labs, off) clears old tool input and output once the database is over 1 GiB.
 - Folder rows of the sidebar can take a second line (Labs).
+- Terminals can be split side by side or stacked, up to four in a group.
+- `Cmd/Ctrl+D` and `Cmd/Ctrl+Shift+D` split the terminal that has the focus.
 - Shortcuts live in `keybindings.json`, with `when` conditions and several keys per command.
 - New threads can use a fallback model when the default provider is out of usage.
 - Settings → Providers has a health check interval.
@@ -275,6 +277,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 - Grouping threads by project, pop-out windows and fast worktree checkout moved to Settings → Labs.
+- Several terminals are listed at the side instead of in a tab bar.
 - Provider handoffs now allow for attachments and unreported context.
 - Notifications are off in new installs. What you chose before stays.
 - Usage limits read "X% left" by default.
@@ -354,6 +357,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - CI runs `cargo clippy` and `cargo test` with `--locked`.
 
 ### Fixed
+- A terminal whose output never pauses no longer freezes the window.
 - Enter in a text field no longer closes a dialog without saving.
 - Quitting no longer leaves a device hub running that was still starting.
 - Parallel subagents start from the commit of the chat that started them, not from the project checkout.
