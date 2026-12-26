@@ -45,6 +45,10 @@ pub(super) struct Find {
     /// `(line, nth)`: the `nth` match on retained row `line`, the oldest first.
     matches: Vec<(usize, usize)>,
     active: usize,
+    /// Steps asked for that wait for the search, `true` going forward.
+    steps: Vec<bool>,
+    /// Dropping it forgets a search for older text.
+    searching: Option<Task<()>>,
     _typed: Subscription,
 }
 
@@ -83,6 +87,8 @@ impl TerminalView {
                 query: String::new(),
                 matches: Vec::new(),
                 active: 0,
+                steps: Vec::new(),
+                searching: None,
                 _typed: typed,
             });
         }
@@ -99,50 +105,95 @@ impl TerminalView {
         cx.notify();
     }
 
-    /// Searches scrollback and screen, which hold a few thousand lines at most.
-    fn search(&self, query: &str) -> Vec<(usize, usize)> {
-        self.terminal.as_ref().map_or_else(Vec::new, |terminal| {
-            terminal.matches(|row| find_ranges(row, query).len())
-        })
-    }
-
     pub(super) fn find_typed(&mut self, text: &str, cx: &mut Context<Self>) {
-        let matches = self.search(text);
         let Some(find) = &mut self.find else { return };
         find.query = text.to_owned();
-        // The newest match first, nearest the prompt.
-        find.active = matches.len().saturating_sub(1);
-        find.matches = matches;
-        self.reveal_match(cx);
+        find.matches.clear();
+        find.active = 0;
+        find.steps.clear();
+        find.searching = None;
+        self.search(cx);
         cx.notify();
     }
 
     fn step_find(&mut self, forward: bool, cx: &mut Context<Self>) {
-        let Some(find) = &self.find else { return };
+        let Some(find) = &mut self.find else { return };
+        find.steps.push(forward);
+        // Output since the last step can add or move matches.
+        if find.searching.is_none() {
+            self.search(cx);
+        }
+    }
+
+    /// Searches scrollback and screen, away from the UI thread: with a full
+    /// scrollback it takes tens of milliseconds.
+    fn search(&mut self, cx: &mut Context<Self>) {
+        let (Some(find), Some(terminal)) = (&mut self.find, self.terminal.clone()) else {
+            return;
+        };
         if find.query.is_empty() {
+            find.steps.clear();
             return;
         }
-        // Output since the last step can add or move matches.
-        let matches = self.search(&find.query);
-        let from = find.matches.get(find.active).copied();
+        let query = find.query.clone();
+        find.searching = Some(cx.spawn(async move |this, cx| {
+            let found = cx
+                .background_spawn(
+                    async move { terminal.matches(|row| find_ranges(row, &query).len()) },
+                )
+                .await;
+            this.update(cx, |this, cx| this.searched(found, cx)).ok();
+        }));
+    }
+
+    fn searched(
+        &mut self,
+        (matches, rows): (Vec<(usize, usize)>, Vec<String>),
+        cx: &mut Context<Self>,
+    ) {
+        // Output meanwhile may have moved the selected line.
+        self.refresh();
+        let previous = self.active_match();
         let Some(find) = &mut self.find else { return };
-        find.active = stepped(&matches, from, forward);
+        find.searching = None;
+        // The newest match first, nearest the prompt.
+        let mut active = matches.len().saturating_sub(1);
+        let mut from = previous
+            .or_else(|| find.matches.get(find.active).copied())
+            .or_else(|| matches.last().copied());
+        for forward in find.steps.drain(..) {
+            active = stepped(&matches, from, forward);
+            from = matches.get(active).copied();
+        }
+        find.active = active;
         find.matches = matches;
+        if let Some(&(line, _)) = find.matches.get(active)
+            && let Some(terminal) = &self.terminal
+        {
+            terminal.pin(line, &rows[line]);
+        }
         self.reveal_match(cx);
         cx.notify();
     }
 
+    /// The selected match with the line it is on now, until output drops it.
+    fn active_match(&self) -> Option<(usize, usize)> {
+        let find = self.find.as_ref()?;
+        let &(line, nth) = find.matches.get(find.active)?;
+        // Lines keep their numbers until the scrollback is full. A program that
+        // redraws the row drops the pin, so the number serves until then.
+        let stable = self.screen.total_scrollback < TerminalConfig::default().scrollback;
+        let line = self.screen.pinned_line.or(stable.then_some(line))?;
+        Some((line, nth))
+    }
+
     /// Scrolls the selected match to the middle, unless it is in view.
     fn reveal_match(&mut self, cx: &mut Context<Self>) {
-        let Some(&(line, _)) = self
-            .find
-            .as_ref()
-            .and_then(|find| find.matches.get(find.active))
-        else {
-            return;
-        };
         // Output may have grown the history since the screen was copied.
         self.refresh();
+        let Some((line, _)) = self.active_match() else {
+            return;
+        };
         let history = self.screen.total_scrollback;
         let rows = self.screen.rows.len();
         let top = history - self.scroll_offset;
@@ -165,12 +216,12 @@ impl TerminalView {
             return Vec::new();
         };
         let line = self.screen.total_scrollback - self.scroll_offset + row;
-        let active = find.matches.get(find.active);
+        let active = self.active_match();
         find_ranges(text, &find.query)
             .into_iter()
             .enumerate()
             .map(|(nth, range)| {
-                if active == Some(&(line, nth)) {
+                if active == Some((line, nth)) {
                     (
                         range,
                         Some(palette.find_match_active_text),
@@ -186,8 +237,9 @@ impl TerminalView {
     pub(super) fn render_find(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let find = self.find.as_ref()?;
         let n = find.matches.len();
-        let none = !find.query.is_empty() && n == 0;
-        let count = if find.query.is_empty() {
+        let searching = find.searching.is_some();
+        let none = !find.query.is_empty() && !searching && n == 0;
+        let count = if find.query.is_empty() || (searching && n == 0) {
             String::new()
         } else if n == 0 {
             "0/0".to_owned()
@@ -332,25 +384,30 @@ mod tests {
         .unwrap();
         // InputEvent::Change is delivered after the borrowed window update.
         cx.run_until_parked();
-        cx.update_window(frame.into(), |_, window, app| {
-            window.render_frame(app);
-            let at = |app: &gpui_kit::App| {
+        let press = |cx: &mut gpui_kit::TestAppContext, key: &str| {
+            cx.update_window(frame.into(), |_, window, app| window.press(key, app))
+                .unwrap();
+            cx.run_until_parked();
+            cx.update_window(frame.into(), |_, window, app| window.render_frame(app))
+                .unwrap();
+        };
+        let at = |cx: &mut gpui_kit::TestAppContext| {
+            cx.read(|app| {
                 let view = view.read(app);
                 let find = view.find.as_ref().unwrap();
                 (find.active, find.matches.len(), view.scroll_offset > 0)
-            };
-            // The newest first.
-            assert_eq!(at(app), (2, 3, false));
-            window.press("enter", app);
-            window.render_frame(app);
-            assert_eq!(at(app), (0, 3, true));
-            window.press("shift-enter", app);
-            window.render_frame(app);
-            assert_eq!(at(app), (2, 3, false));
-            // The same key again stays in the bar.
-            window.press(chord, app);
-            window.press("escape", app);
-            window.render_frame(app);
+            })
+        };
+        // The newest first.
+        assert_eq!(at(cx), (2, 3, false));
+        press(cx, "enter");
+        assert_eq!(at(cx), (0, 3, true));
+        press(cx, "shift-enter");
+        assert_eq!(at(cx), (2, 3, false));
+        // The same key again stays in the bar.
+        press(cx, chord);
+        press(cx, "escape");
+        cx.update_window(frame.into(), |_, window, app| {
             assert!(view.read(app).find.is_none());
             assert!(view.read(app).focus_handle().is_focused(window));
             window.input("x", app);

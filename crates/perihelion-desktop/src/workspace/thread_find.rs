@@ -2,8 +2,10 @@
 //! queries another thread, or stores the user's query in project data.
 use super::*;
 use crate::find_bar::find_bar;
-use gpui_kit::component::text::{RangeHighlight, RenderedText, TextViewState};
-use gpui_kit::{HighlightStyle, ListOffset, StyledText, Task, WeakEntity};
+use gpui_kit::component::text::{CaretAffinity, RangeHighlight, RenderedText, TextViewState};
+use gpui_kit::{
+    Bounds, HighlightStyle, ListOffset, StyledText, Task, TextLayout, WeakEntity, canvas, size,
+};
 use perihelion_core::{ReplyContext, find_ranges};
 use perihelion_engine::ToolCallVisibility;
 use std::cell::{Cell, RefCell};
@@ -11,6 +13,8 @@ use std::collections::HashMap;
 
 /// How many messages are searched on the UI thread; more go to the background.
 const SEARCHED_AT_ONCE: usize = 64;
+/// The room T3 Code leaves around a match it scrolls to.
+const REVEAL_MARGIN: Pixels = px(96.);
 
 pub(super) fn init(cx: &mut App) {
     // The key that opens it is `chat.find` in the shortcut list.
@@ -76,8 +80,41 @@ pub(super) struct Finder {
     /// Dropping it stops a search for older text.
     searching: Option<Task<()>>,
     marks: RefCell<HashMap<ItemId, Mark>>,
-    /// The selected occurrence is still to be scrolled to in its text view.
-    reveal: Cell<bool>,
+    /// The selected occurrence is still to be scrolled to in its row.
+    reveal: Rc<Cell<bool>>,
+    /// Where the texts that are not Markdown were last laid out, per message
+    /// and text in it.
+    layouts: Rc<RefCell<HashMap<(ItemId, usize), TextLayout>>>,
+}
+
+/// What a message shows of its text while the agent writes it, `streaming`
+/// being set while a turn runs.
+fn shown(item: &Item, streaming: Option<StreamingMode>) -> &str {
+    match streaming {
+        Some(mode)
+            if item.kind == ItemKind::AssistantMessage
+                && item.status == ItemStatus::InProgress
+                && perihelion_engine::html_render_of(item).is_none() =>
+        {
+            streamed_text(mode, &item.text)
+        }
+        _ => &item.text,
+    }
+}
+
+/// Has the list bring `line` into view, when it is not in it.
+fn reveal_line(line: Bounds<Pixels>, window: &mut Window) {
+    let view = window.content_mask().bounds;
+    if line.top() >= view.top() && line.bottom() <= view.bottom() {
+        return;
+    }
+    let margin = ((view.size.height - line.size.height) / 2.)
+        .max(px(0.))
+        .min(REVEAL_MARGIN);
+    window.request_autoscroll(Bounds::from_corners(
+        gpui_kit::point(line.left(), line.top() - margin),
+        gpui_kit::point(line.right(), line.bottom() + margin),
+    ));
 }
 
 /// What a reader sees of a message that Find covers.
@@ -87,7 +124,7 @@ enum Source {
 }
 
 impl Source {
-    fn of(item: &Item, thread: &ThreadId) -> Option<Self> {
+    fn of(item: &Item, thread: &ThreadId, streaming: Option<StreamingMode>) -> Option<Self> {
         if item.thread_id != *thread {
             return None;
         }
@@ -102,7 +139,7 @@ impl Source {
             ItemKind::AssistantMessage if perihelion_engine::html_render_of(item).is_some() => {
                 Some(Self::Shown(vec![item.text.clone()]))
             }
-            ItemKind::AssistantMessage => Some(Self::Markdown(item.text.clone())),
+            ItemKind::AssistantMessage => Some(Self::Markdown(shown(item, streaming).to_owned())),
             ItemKind::ProposedPlan => {
                 let entries: Vec<String> = item
                     .detail
@@ -152,12 +189,17 @@ struct Found {
 }
 
 impl Due {
-    fn of(ix: usize, item: &Item, thread: &ThreadId) -> Option<Self> {
+    fn of(
+        ix: usize,
+        item: &Item,
+        thread: &ThreadId,
+        streaming: Option<StreamingMode>,
+    ) -> Option<Self> {
         Some(Self {
             ix,
             id: item.id.clone(),
-            length: item.text.len(),
-            source: Source::of(item, thread)?,
+            length: shown(item, streaming).len(),
+            source: Source::of(item, thread, streaming)?,
         })
     }
 
@@ -184,7 +226,8 @@ impl Finder {
             index: RefCell::default(),
             searching: None,
             marks: RefCell::default(),
-            reveal: Cell::new(false),
+            reveal: Rc::default(),
+            layouts: Rc::default(),
         }
     }
 
@@ -201,16 +244,16 @@ impl Finder {
         true
     }
 
-    fn due(&self, open: &OpenThread) -> Vec<Due> {
+    fn due(&self, open: &OpenThread, streaming: Option<StreamingMode>) -> Vec<Due> {
         open.items
             .iter()
             .enumerate()
-            .filter_map(|(ix, item)| Due::of(ix, item, &self.thread))
+            .filter_map(|(ix, item)| Due::of(ix, item, &self.thread, streaming))
             .collect()
     }
 
     /// Searches again from the first message that changed.
-    fn refresh(&self, open: &OpenThread) {
+    fn refresh(&self, open: &OpenThread, streaming: Option<StreamingMode>) {
         // A running search has its own copy; what changes meanwhile waits for it.
         if self.searching.is_some() {
             return;
@@ -232,12 +275,12 @@ impl Finder {
             // A plan's entries change without its text.
             let known = (cached.known.get(&item.id))
                 .filter(|_| item.kind != ItemKind::ProposedPlan)
-                .filter(|&&(length, _)| length == item.text.len());
+                .filter(|&&(length, _)| length == shown(item, streaming).len());
             if let Some(&(_, count)) = known {
                 if count > 0 {
                     cached.hits.push((ix, count));
                 }
-            } else if let Some(due) = Due::of(ix, item, &self.thread) {
+            } else if let Some(due) = Due::of(ix, item, &self.thread, streaming) {
                 cached.add(due.search(&self.query));
             }
         }
@@ -263,16 +306,77 @@ impl Finder {
             .map(|&(_, occurrence)| occurrence)
     }
 
+    /// The first occurrence in `item` whose line ends below `top`, as it was
+    /// last painted; `None` when all of them are above.
+    fn first_below(&self, item: &Item, top: Pixels, cx: &App) -> Option<usize> {
+        let markdown = item.kind == ItemKind::AssistantMessage
+            && perihelion_engine::html_render_of(item).is_none();
+        let mut measured = false;
+        if markdown {
+            let marks = self.marks.borrow();
+            let Some(state) = marks.get(&item.id).and_then(|mark| mark.state.upgrade()) else {
+                return Some(0);
+            };
+            let state = state.read(cx);
+            let rendered = state.rendered_text();
+            let ranges = find_ranges(rendered.as_str(), &self.query);
+            // The kit places source offsets only.
+            // shortcut: a match with marks inside it is passed over; map
+            // rendered offsets once the kit can.
+            for at in find_ranges(rendered.source(), &self.query) {
+                let Some(found) = rendered.range_for_source(at.clone()) else {
+                    continue;
+                };
+                let Some(caret) =
+                    state.bounds_for_source_offset(at.start, CaretAffinity::Downstream)
+                else {
+                    continue;
+                };
+                measured = true;
+                if caret.bottom() > top {
+                    return Some(ranges.partition_point(|range| range.start < found.start));
+                }
+            }
+        } else {
+            let layouts = self.layouts.borrow();
+            let mut seen = 0;
+            let mut part = 0;
+            while let Some(layout) = layouts.get(&(item.id.clone(), part)) {
+                for range in find_ranges(&layout.text(), &self.query) {
+                    if let Some(at) = layout.position_for_index(range.start) {
+                        measured = true;
+                        if at.y + layout.line_height() > top {
+                            return Some(seen);
+                        }
+                    }
+                    seen += 1;
+                }
+                part += 1;
+            }
+        }
+        (!measured).then_some(0)
+    }
+
     pub(super) fn clear_marks(&self, cx: &mut App) {
         for (_, mark) in self.marks.borrow_mut().drain() {
             if let Some(state) = mark.state.upgrade() {
-                state.update(cx, |state, cx| state.clear_range_highlights(cx));
+                state.update(cx, |state, cx| {
+                    state.clear_range_highlights(cx);
+                    state.set_hit_testable(false, cx);
+                });
             }
         }
     }
 }
 
 impl Workspace {
+    /// How a reply still being written shows, while a turn runs.
+    fn streaming_shown(&self) -> Option<StreamingMode> {
+        (self.open.as_ref())
+            .is_some_and(|open| open.running.is_some())
+            .then_some(self.settings.streaming_mode)
+    }
+
     pub(super) fn open_thread_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.panel == Panel::Settings
             && let Some((view, _)) = &self.settings_view
@@ -364,6 +468,7 @@ impl Workspace {
 
     /// Searches the whole chat, away from the UI thread when it is long.
     fn search_thread(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let streaming = self.streaming_shown();
         let Some((find, open)) = self.thread_find.as_mut().zip(self.open.as_ref()) else {
             return;
         };
@@ -372,7 +477,7 @@ impl Workspace {
         }
         // What changes from here on is searched again after.
         open.transcript.take_find_dirty_from();
-        let due = find.due(open);
+        let due = find.due(open, streaming);
         let query = find.query.clone();
         if due.len() <= SEARCHED_AT_ONCE {
             self.searched(counted(due, &query), window, cx);
@@ -395,6 +500,7 @@ impl Workspace {
     }
 
     fn searched(&mut self, found: Vec<Found>, window: &mut Window, cx: &mut Context<Self>) {
+        let streaming = self.streaming_shown();
         let Some((find, open)) = self.thread_find.as_mut().zip(self.open.as_ref()) else {
             return;
         };
@@ -409,19 +515,28 @@ impl Workspace {
             index.add(found);
         }
         *find.index.get_mut() = index;
-        find.refresh(open);
+        find.refresh(open, streaming);
         if find.selected.is_none() {
             // The first at or below what is in view, else the first of all.
-            let rows = open.transcript.sync(open, &self.transcript_scroll);
-            let top = self.transcript_scroll.logical_scroll_top().item_ix;
+            let list = &self.transcript_scroll;
+            let rows = open.transcript.sync(open, list);
+            let top = list.logical_scroll_top().item_ix;
             let top = rows.entries.get(top).map_or(0, |row| row.item());
             let index = find.index.borrow();
-            let hit = (index.hits.iter().find(|&&(ix, _)| ix >= top))
-                .or_else(|| index.hits.first())
-                .map(|&(ix, _)| ix);
+            let mut hits = index.hits.iter().map(|&(ix, _)| ix);
+            let mut hit = hits.find(|&ix| ix >= top).map(|ix| (ix, 0));
+            if let Some((ix, _)) = hit
+                && ix == top
+            {
+                hit = find
+                    .first_below(&open.items[ix], list.viewport_bounds().top(), cx)
+                    .map(|occurrence| (ix, occurrence))
+                    .or_else(|| hits.next().map(|ix| (ix, 0)));
+            }
+            let hit = hit.or_else(|| index.hits.first().map(|&(ix, _)| (ix, 0)));
             drop(index);
-            if let Some(ix) = hit {
-                self.select_found(ix, 0, window, cx);
+            if let Some((ix, occurrence)) = hit {
+                self.select_found(ix, occurrence, window, cx);
             }
         }
         cx.notify();
@@ -476,13 +591,14 @@ impl Workspace {
     }
 
     fn step_thread_find(&mut self, backwards: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let streaming = self.streaming_shown();
         let Some((find, open)) = self.thread_find.as_mut().zip(self.open.as_ref()) else {
             return;
         };
         if find.thread != open.thread.id || self.panel != Panel::Chat || find.searching.is_some() {
             return;
         }
-        find.refresh(open);
+        find.refresh(open, streaming);
         let hit = {
             let cache = find.index.borrow();
             let n = cache.total();
@@ -516,6 +632,8 @@ impl Workspace {
         else {
             return;
         };
+        // Painted positions are asked for when the text to find changes.
+        state.update(cx, |state, cx| state.set_hit_testable(true, cx));
         let rendered = state.read(cx).rendered_text();
         let at = find.occurrence_in(&item.id);
         // A running scroll would move it away again.
@@ -560,29 +678,37 @@ impl Workspace {
         );
     }
 
-    /// `text` of a message that is not Markdown, with its matches marked.
-    /// `seen` counts those in the message's texts above it.
+    /// `text` of a message that is not Markdown, with its matches marked. It is
+    /// the message's text number `part`, and `seen` counts the matches in
+    /// those above it.
     pub(super) fn found_text(
         &self,
         item: &Item,
         text: &str,
+        part: usize,
         seen: &mut usize,
         cx: &App,
     ) -> AnyElement {
         let Some(find) = self
             .thread_find
             .as_ref()
-            .filter(|find| find.thread == item.thread_id && !find.query.is_empty())
+            .filter(|find| find.thread == item.thread_id)
         else {
             return text.to_owned().into_any_element();
         };
         let palette = theme::palette(cx);
-        let at = find.occurrence_in(&item.id);
         let ranges = find_ranges(text, &find.query);
         let first = *seen;
         *seen += ranges.len();
+        let active = (find.occurrence_in(&item.id))
+            .and_then(|at| at.checked_sub(first))
+            .filter(|&at| at < ranges.len());
+        // A running scroll would move it away again.
+        let target = active
+            .filter(|_| find.reveal.get() && self.scroll_anim.is_none())
+            .map(|at| ranges[at].start);
         let marks = ranges.into_iter().enumerate().map(move |(i, range)| {
-            let (color, background_color) = if at == Some(first + i) {
+            let (color, background_color) = if active == Some(i) {
                 (
                     Some(palette.find_match_active_text),
                     palette.find_match_active,
@@ -599,8 +725,28 @@ impl Workspace {
                 },
             )
         });
-        StyledText::new(text.to_owned())
-            .with_highlights(marks)
+        let styled = StyledText::new(text.to_owned()).with_highlights(marks);
+        let layout = styled.layout().clone();
+        let (layouts, reveal) = (find.layouts.clone(), find.reveal.clone());
+        let key = (item.id.clone(), part);
+        div()
+            .child(styled)
+            // After the text in the same frame, so its layout stands.
+            .child(
+                canvas(
+                    move |_, window, _| {
+                        if let Some(at) = target.and_then(|at| layout.position_for_index(at)) {
+                            reveal.set(false);
+                            let height = layout.line_height();
+                            reveal_line(Bounds::new(at, size(px(1.), height)), window);
+                        }
+                        layouts.borrow_mut().insert(key, layout);
+                    },
+                    |_, _, _, _| {},
+                )
+                .absolute()
+                .size_0(),
+            )
             .into_any_element()
     }
 
@@ -630,7 +776,7 @@ impl Workspace {
             .thread_find
             .as_ref()
             .filter(|f| f.thread == open.thread.id)?;
-        find.refresh(open);
+        find.refresh(open, self.streaming_shown());
         let cache = find.index.borrow();
         let n = cache.total();
         let searching = find.searching.is_some();
@@ -1009,12 +1155,12 @@ mod tests {
                 let open = ws.open.as_mut().unwrap();
                 let find = ws.thread_find.as_ref().unwrap();
                 open.transcript.changed(0);
-                find.refresh(open);
+                find.refresh(open, None);
                 assert_eq!(find.index.borrow().total(), 7);
                 let reply = open.items.iter_mut().find(|item| item.id == ids[1]);
                 reply.unwrap().text.push_str(" fox");
                 open.transcript.changed(0);
-                find.refresh(open);
+                find.refresh(open, None);
                 assert_eq!(find.index.borrow().total(), 8);
             });
             owner.update(app, |ws, cx| ws.close_thread_find(w, cx));
@@ -1059,5 +1205,155 @@ mod tests {
             assert!(owner.read(app).thread_find.is_none());
         })
         .unwrap();
+    }
+
+    /// Where each match of the one message of the chat was last painted.
+    fn painted(ws: &Workspace, app: &App) -> Vec<Bounds<Pixels>> {
+        let find = ws.thread_find.as_ref().unwrap();
+        let item = ws.open.as_ref().unwrap().items.last().unwrap();
+        let marks = find.marks.borrow();
+        if let Some(mark) = marks.get(&item.id) {
+            let state = mark.state.upgrade().unwrap();
+            let state = state.read(app);
+            let rendered = state.rendered_text();
+            return find_ranges(rendered.source(), &find.query)
+                .into_iter()
+                .filter_map(|at| {
+                    state.bounds_for_source_offset(at.start, CaretAffinity::Downstream)
+                })
+                .collect();
+        }
+        let layouts = find.layouts.borrow();
+        let mut found = Vec::new();
+        let mut part = 0;
+        while let Some(layout) = layouts.get(&(item.id.clone(), part)) {
+            for range in find_ranges(&layout.text(), &find.query) {
+                let at = layout.position_for_index(range.start).unwrap();
+                found.push(Bounds::new(at, size(px(1.), layout.line_height())));
+            }
+            part += 1;
+        }
+        found
+    }
+
+    /// A message far taller than the window with the word on three of its
+    /// lines, read at its end.
+    fn tall_message_is_followed(kind: ItemKind, cx: &mut gpui_kit::TestAppContext) {
+        let (owner, window, ids, _dirs) =
+            crate::workspace::shortcuts::tests::window_with_chats(cx, &["One"]);
+        let lines: Vec<String> = (1..=200)
+            .map(|n| match n {
+                2 | 100 | 198 => format!("line {n} fox"),
+                _ => format!("line {n}"),
+            })
+            .collect();
+        let between = if kind == ItemKind::AssistantMessage {
+            "\n\n"
+        } else {
+            "\n"
+        };
+        let mut message = item(&ids[0], kind, lines.join(between), 1);
+        if kind == ItemKind::ProposedPlan {
+            let entries: Vec<_> = lines
+                .iter()
+                .map(|line| serde_json::json!({"content": line, "status": "pending"}))
+                .collect();
+            message.detail = Some(serde_json::json!({ "entries": entries }));
+        }
+        let frame = |cx: &mut gpui_kit::TestAppContext| {
+            for _ in 0..3 {
+                cx.run_until_parked();
+                cx.update_window(window, |_, w, app| w.render_frame(app))
+                    .unwrap();
+            }
+        };
+        cx.update(|app| app.set_reduce_motion(true));
+        cx.update(|app| {
+            owner.update(app, |ws, cx| {
+                let open = ws.open.as_mut().unwrap();
+                open.items.push(message);
+                open.transcript.changed(0);
+                cx.notify();
+            })
+        });
+        frame(cx);
+        cx.update_window(window, |_, w, app| {
+            owner.update(app, |ws, cx| ws.open_thread_find(w, cx))
+        })
+        .unwrap();
+        frame(cx);
+        let offset = |cx: &mut gpui_kit::TestAppContext| {
+            cx.read(|app| owner.read(app).transcript_scroll.logical_scroll_top())
+        };
+        // The match the reader is looking at is selected, and nothing moves.
+        let end = offset(cx);
+        cx.update_window(window, |_, w, app| {
+            owner.update(app, |ws, cx| ws.find_typed("fox", w, cx))
+        })
+        .unwrap();
+        frame(cx);
+        let selected = |cx: &mut gpui_kit::TestAppContext| {
+            cx.read(|app| {
+                let find = owner.read(app).thread_find.as_ref().unwrap();
+                find.selected.as_ref().unwrap().1
+            })
+        };
+        assert_eq!(selected(cx), 2, "{kind:?}");
+        assert_eq!(offset(cx), end, "{kind:?}");
+        // Each step brings its own line into view.
+        let mut offsets = Vec::new();
+        for expected in [0, 1, 2] {
+            cx.update_window(window, |_, w, app| {
+                owner.update(app, |ws, cx| ws.step_thread_find(false, w, cx))
+            })
+            .unwrap();
+            frame(cx);
+            assert_eq!(selected(cx), expected, "{kind:?}");
+            offsets.push(offset(cx).offset_in_item);
+            cx.read(|app| {
+                let ws = owner.read(app);
+                let view = ws.transcript_scroll.viewport_bounds();
+                let line = painted(ws, app)[expected];
+                assert!(
+                    line.top() >= view.top() && line.bottom() <= view.bottom(),
+                    "{kind:?} {expected}: {line:?} outside {view:?}"
+                );
+            });
+        }
+        assert!(
+            offsets[0] < offsets[1] && offsets[1] < offsets[2],
+            "{kind:?} {offsets:?}"
+        );
+    }
+
+    #[gpui_kit::test]
+    fn a_match_deep_in_a_long_prompt_is_scrolled_to(cx: &mut gpui_kit::TestAppContext) {
+        tall_message_is_followed(ItemKind::UserMessage, cx);
+    }
+
+    #[gpui_kit::test]
+    fn a_match_deep_in_a_long_plan_is_scrolled_to(cx: &mut gpui_kit::TestAppContext) {
+        tall_message_is_followed(ItemKind::ProposedPlan, cx);
+    }
+
+    #[gpui_kit::test]
+    fn a_match_deep_in_a_long_reply_is_scrolled_to(cx: &mut gpui_kit::TestAppContext) {
+        tall_message_is_followed(ItemKind::AssistantMessage, cx);
+    }
+
+    #[test]
+    fn text_a_reply_does_not_show_yet_is_not_counted() {
+        let chat = ThreadId::generate();
+        let mut reply = item(&chat, ItemKind::AssistantMessage, "fox.\n\nfox".into(), 1);
+        reply.status = ItemStatus::InProgress;
+        for (streaming, count) in [
+            (None, 2),
+            (Some(StreamingMode::Live), 2),
+            (Some(StreamingMode::Paragraphs), 1),
+            (Some(StreamingMode::OnFinish), 0),
+        ] {
+            let due = Due::of(0, &reply, &chat, streaming).unwrap();
+            assert_eq!(due.search("fox").count, count, "{streaming:?}");
+        }
     }
 }

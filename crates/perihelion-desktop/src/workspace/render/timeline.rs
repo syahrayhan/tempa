@@ -220,7 +220,7 @@ impl Workspace {
                 )
             })
             .when(!prompt.is_empty(), |this| {
-                this.child(self.found_text(item, prompt, &mut 0, cx))
+                this.child(self.found_text(item, prompt, 0, &mut 0, cx))
             })
             .children(review_comments::sent_comments(&item.id, comments, cx))
             .children(self.render_sent_attachments(item, open, cx))

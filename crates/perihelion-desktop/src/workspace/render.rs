@@ -142,7 +142,7 @@ impl Workspace {
                     return div()
                         .text_sm()
                         .text_color(palette.text_secondary)
-                        .child(self.found_text(item, &item.text, &mut 0, cx))
+                        .child(self.found_text(item, &item.text, 0, &mut 0, cx))
                         .into_any_element();
                 }
                 let mut seen = 0;
@@ -154,31 +154,36 @@ impl Workspace {
                             .text_color(cx.theme().muted_foreground)
                             .child("Plan"),
                     )
-                    .children(entries.into_iter().map(|(content, status)| {
-                        let content = self.found_text(item, &content, &mut seen, cx);
-                        let done = status == "completed";
-                        h_flex()
-                            .items_start()
-                            .gap_2()
-                            .text_sm()
-                            .text_color(if done {
-                                cx.theme().muted_foreground
-                            } else {
-                                palette.text_secondary
-                            })
-                            .child(
-                                Icon::new(if done {
-                                    IconName::CircleCheck
-                                } else if status == "in_progress" {
-                                    IconName::CircleDot
-                                } else {
-                                    IconName::Circle
-                                })
-                                .small()
-                                .mt_0p5(),
-                            )
-                            .child(div().min_w_0().child(content))
-                    }))
+                    .children(
+                        entries
+                            .into_iter()
+                            .enumerate()
+                            .map(|(part, (content, status))| {
+                                let content = self.found_text(item, &content, part, &mut seen, cx);
+                                let done = status == "completed";
+                                h_flex()
+                                    .items_start()
+                                    .gap_2()
+                                    .text_sm()
+                                    .text_color(if done {
+                                        cx.theme().muted_foreground
+                                    } else {
+                                        palette.text_secondary
+                                    })
+                                    .child(
+                                        Icon::new(if done {
+                                            IconName::CircleCheck
+                                        } else if status == "in_progress" {
+                                            IconName::CircleDot
+                                        } else {
+                                            IconName::Circle
+                                        })
+                                        .small()
+                                        .mt_0p5(),
+                                    )
+                                    .child(div().min_w_0().child(content))
+                            }),
+                    )
                     .into_any_element()
             }
             ItemKind::Error => h_flex()

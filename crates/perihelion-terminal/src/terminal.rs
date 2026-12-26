@@ -15,7 +15,7 @@ use anyhow::{Context, Result};
 use async_channel::{Receiver, Sender, TrySendError};
 use portable_pty::{ChildKiller, CommandBuilder, MasterPty, PtySize, native_pty_system};
 
-use crate::screen::{Screen, all_text, build_screen, recent_lines, row_matches};
+use crate::screen::{Screen, all_text, build_screen, pin_row, recent_lines, row_texts};
 
 /// Capacity of the event channel. Wakeups are coalesced, so it only needs to
 /// hold the occasional title, bell and exit event.
@@ -522,9 +522,22 @@ impl Terminal {
     }
 
     /// Searches scrollback and screen: for each row, top to bottom, as many
-    /// `(line, nth)` as `count` finds matches in its text.
-    pub fn matches(&self, count: impl Fn(&str) -> usize) -> Vec<(usize, usize)> {
-        row_matches(&lock(&self.inner.term), count)
+    /// `(line, nth)` as `count` finds matches in its text, with line 0 the
+    /// oldest, and the rows searched. A match does not run past a soft wrap,
+    /// as in T3 Code.
+    pub fn matches(&self, count: impl Fn(&str) -> usize) -> (Vec<(usize, usize)>, Vec<String>) {
+        // Drawing waits for the lock, so it is held for the copy alone.
+        let rows = row_texts(&lock(&self.inner.term));
+        let found = (rows.iter().enumerate())
+            .flat_map(|(line, text)| (0..count(text)).map(move |nth| (line, nth)))
+            .collect();
+        (found, rows)
+    }
+
+    /// Follows `line` of [`matches`](Self::matches) through further output, for
+    /// [`Screen::pinned_line`]; `text` is what it read.
+    pub fn pin(&self, line: usize, text: &str) {
+        pin_row(&mut lock(&self.inner.term), line, text);
     }
 
     /// Everything retained, scrollback included, with soft-wrapped lines

@@ -2,7 +2,8 @@
 
 use alacritty_terminal::event::EventListener;
 use alacritty_terminal::grid::Dimensions;
-use alacritty_terminal::index::{Column, Line};
+use alacritty_terminal::index::{Column, Line, Point, Side};
+use alacritty_terminal::selection::{Selection, SelectionType};
 use alacritty_terminal::term::cell::{Cell, Flags};
 use alacritty_terminal::term::{Term, TermMode};
 use alacritty_terminal::vte::ansi::Color;
@@ -70,6 +71,9 @@ pub struct Screen {
     pub cols: u16,
     /// Number of history lines above the live screen.
     pub total_scrollback: usize,
+    /// Where the line given to [`Terminal::pin`](crate::Terminal::pin) is now,
+    /// counted from the oldest, while it is retained.
+    pub pinned_line: Option<usize>,
     /// The window title set by the application, if any.
     pub title: Option<String>,
 }
@@ -231,22 +235,24 @@ pub(crate) fn recent_lines<T: EventListener>(term: &Term<T>, max: usize) -> Vec<
     lines.split_off(start)
 }
 
-/// The matches `count` sees in each retained row, as `(line, nth)` with line 0
-/// the oldest. A match does not run past a soft wrap, as in T3 Code.
-pub(crate) fn row_matches<T: EventListener>(
-    term: &Term<T>,
-    count: impl Fn(&str) -> usize,
-) -> Vec<(usize, usize)> {
+/// The text of each retained row, scrollback and screen, the oldest first.
+pub(crate) fn row_texts<T: EventListener>(term: &Term<T>) -> Vec<String> {
     let grid = term.grid();
     let cols = term.columns();
     let history = term.history_size() as i32;
     (-history..term.screen_lines() as i32)
-        .enumerate()
-        .flat_map(|(line, at)| {
-            let text = build_row(&grid[Line(at)], cols).text();
-            (0..count(&text)).map(move |nth| (line, nth))
-        })
+        .map(|line| build_row(&grid[Line(line)], cols).text())
         .collect()
+}
+
+/// Has the emulator move its selection, which nothing else here uses, with
+/// `line` (0 the oldest) as output scrolls, if `line` still reads `text`.
+pub(crate) fn pin_row<T: EventListener>(term: &mut Term<T>, line: usize, text: &str) {
+    let at = Line(line as i32 - term.history_size() as i32);
+    let same = at.0 < term.screen_lines() as i32
+        && build_row(&term.grid()[at], term.columns()).text() == text;
+    term.selection =
+        same.then(|| Selection::new(SelectionType::Lines, Point::new(at, Column(0)), Side::Left));
 }
 
 /// All retained history and screen as plain text, with soft-wrapped rows
@@ -304,6 +310,9 @@ pub(crate) fn build_screen<T: EventListener>(
         cursor,
         cols: cols as u16,
         total_scrollback: history,
+        pinned_line: (term.selection.as_ref())
+            .and_then(|selection| selection.to_range(term))
+            .map(|range| (range.start.line.0 + history as i32) as usize),
         title,
     }
 }
