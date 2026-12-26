@@ -29,8 +29,10 @@ const SUGGESTED: [&str; 4] = ["Dracula", "Catppuccin", "Nord", "Tokyo Night"];
 const DEBOUNCE: Duration = Duration::from_millis(350);
 /// The least width of a result card.
 const CARD_W: gpui_kit::Pixels = px(260.);
-/// The largest icon drawn, in pixels on a side.
+/// The largest icon read, in pixels on a side.
 const ICON_MAX_SIDE: u32 = 2048;
+/// The side it is drawn at: the card's 40px on a screen of scale 2.
+const ICON_SIDE: u32 = 80;
 
 struct Found {
     extension: ThemeExtension,
@@ -55,20 +57,30 @@ pub(super) struct ThemeSearch {
     _subscriptions: [Subscription; 2],
 }
 
-/// The icon, when it is a picture small enough to draw. The bytes are untrusted.
+/// The icon as one small still picture. The bytes are untrusted, and GPUI
+/// unpacks every frame of an animation at the size of the whole picture, so it
+/// is given a PNG of the first frame only. SVG is not read.
+///
+/// Unpacks a picture: not for the UI thread.
 fn icon_of(bytes: &[u8]) -> Option<Arc<Image>> {
-    let reader = image::ImageReader::new(std::io::Cursor::new(bytes))
+    let mut reader = image::ImageReader::new(std::io::Cursor::new(bytes))
         .with_guessed_format()
         .ok()?;
-    let format = match reader.format()? {
-        image::ImageFormat::Png => ImageFormat::Png,
-        image::ImageFormat::Jpeg => ImageFormat::Jpeg,
-        image::ImageFormat::WebP => ImageFormat::Webp,
-        _ => return None,
-    };
-    let (width, height) = reader.into_dimensions().ok()?;
-    (width.max(height) <= ICON_MAX_SIDE)
-        .then(|| Arc::new(Image::from_bytes(format, bytes.to_vec())))
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(ICON_MAX_SIDE);
+    limits.max_image_height = Some(ICON_MAX_SIDE);
+    limits.max_alloc = Some(64 * 1024 * 1024);
+    reader.limits(limits);
+    let still = reader.decode().ok()?.resize_to_fill(
+        ICON_SIDE,
+        ICON_SIDE,
+        image::imageops::FilterType::Triangle,
+    );
+    let mut png = Vec::new();
+    still
+        .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+        .ok()?;
+    Some(Arc::new(Image::from_bytes(ImageFormat::Png, png)))
 }
 
 /// 1234 as "1.2K", as `Intl.NumberFormat`'s compact notation writes it.
@@ -162,7 +174,14 @@ impl SettingsView {
         search.task = cx.spawn_in(window, async move |this, cx| {
             cx.background_executor().timer(delay).await;
             let answer = cx
-                .background_spawn(async move { registry.search(&query, sort) })
+                .background_spawn(async move {
+                    let found = registry.search(&query, sort)?;
+                    let found = found.into_iter().map(|extension| Found {
+                        icon: extension.icon.as_deref().and_then(icon_of),
+                        extension,
+                    });
+                    Ok::<Vec<Found>, String>(found.collect())
+                })
                 .await;
             let _ = this.update(cx, |this, cx| {
                 let Some(search) = &mut this.appearance.search else {
@@ -170,13 +189,7 @@ impl SettingsView {
                 };
                 search.searching = false;
                 match answer {
-                    Ok(found) => {
-                        let found = found.into_iter().map(|extension| Found {
-                            icon: extension.icon.as_deref().and_then(icon_of),
-                            extension,
-                        });
-                        search.results = Some(found.collect());
-                    }
+                    Ok(found) => search.results = Some(found),
                     Err(error) => {
                         search.results = None;
                         search.error = Some((error.into(), true));

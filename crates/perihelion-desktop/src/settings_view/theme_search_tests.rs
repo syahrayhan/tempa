@@ -12,7 +12,7 @@ use gpui_kit::{App, AppContext as _, TestAppContext, Window, px};
 use perihelion_engine::{CustomTheme, Engine, ThemeRegistry};
 
 use super::super::{SettingsTab, SettingsView};
-use super::compact;
+use super::{compact, icon_of};
 
 type Answers = Arc<Mutex<Vec<(String, u16, String)>>>;
 
@@ -191,4 +191,48 @@ fn downloads_are_written_as_t3_writes_them() {
     ] {
         assert_eq!(compact(n), text);
     }
+}
+
+/// A WebP of `frames` pictures, `side` pixels on a side.
+fn animated(side: u32, frames: usize) -> Vec<u8> {
+    let mut still = Vec::new();
+    image::codecs::webp::WebPEncoder::new_lossless(&mut still)
+        .encode(
+            &vec![0x80; (side * side * 4) as usize],
+            side,
+            side,
+            image::ExtendedColorType::Rgba8,
+        )
+        .unwrap();
+    let chunk = |name: &[u8; 4], data: &[u8]| {
+        let mut out = name.to_vec();
+        out.extend((data.len() as u32).to_le_bytes());
+        out.extend(data);
+        out.resize(out.len() + data.len() % 2, 0);
+        out
+    };
+    let size = |n: u32| (n - 1).to_le_bytes()[..3].to_vec();
+    let canvas = [size(side), size(side)].concat();
+    let mut body = b"WEBP".to_vec();
+    body.extend(chunk(b"VP8X", &[&[2, 0, 0, 0][..], &canvas].concat()));
+    body.extend(chunk(b"ANIM", &[0; 6]));
+    for _ in 0..frames {
+        // The frame's chunk follows the file header of the still picture.
+        let frame = [&[0; 6][..], &canvas, &[10, 0, 0, 0], &still[12..]].concat();
+        body.extend(chunk(b"ANMF", &frame));
+    }
+    chunk(b"RIFF", &body)
+}
+
+#[test]
+fn an_icon_is_drawn_as_one_small_still_picture() {
+    let moving = animated(512, 60);
+    let icon = icon_of(&moving).expect("the first frame is shown");
+    let drawn = image::load_from_memory_with_format(&icon.bytes, image::ImageFormat::Png)
+        .expect("a PNG, which holds no animation here");
+    assert_eq!((drawn.width(), drawn.height()), (80, 80));
+    // A side past the limit, an SVG and what is no picture have no icon.
+    assert!(icon_of(&animated(2049, 1)).is_none());
+    assert!(icon_of(br#"<svg xmlns="http://www.w3.org/2000/svg" width="1e9"/>"#).is_none());
+    assert!(icon_of(b"not a picture").is_none());
 }
