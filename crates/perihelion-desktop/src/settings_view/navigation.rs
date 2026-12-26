@@ -109,7 +109,7 @@ impl Group {
             Self::Display => (
                 SettingsTab::General,
                 "Display",
-                "time format clock 12-hour 24-hour am pm",
+                "show usage consumed used left limits time format clock 12-hour 24-hour am pm",
             ),
             Self::Terminal => (
                 SettingsTab::General,
@@ -479,7 +479,7 @@ impl Group {
                 "Terminal close confirmation",
                 "Quit shortcut",
             ],
-            Self::Display => &["Time format"],
+            Self::Display => &["Show usage consumed", "Time format"],
             Self::Terminal => &["Terminal shell"],
             Self::Interface => &[
                 "Contrast",
@@ -834,7 +834,10 @@ impl Group {
                 confirm_terminal_close => "Terminal close confirmation",
                 quit_shortcut => "Quit shortcut",
             },
-            Self::Display => restore! { time_format => "Time format" },
+            Self::Display => restore! {
+                show_usage_consumed => "Show usage consumed",
+                time_format => "Time format",
+            },
             Self::Terminal => restore! { terminal_shell => "Terminal shell" },
             Self::Theme => restore! {
                 follow_system_appearance => "Follow the system appearance",

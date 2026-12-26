@@ -683,6 +683,7 @@ impl Workspace {
                         this.settings.message_width = settings.message_width;
                         this.settings.html_preview_width = settings.html_preview_width;
                         this.settings.shared_panel_width = settings.shared_panel_width;
+                        this.settings.show_usage_consumed = settings.show_usage_consumed;
                         this.settings.always_reduce_motion = settings.always_reduce_motion;
                         this.settings.default_diff_layout = settings.default_diff_layout;
                         this.transcript_scroll.remeasure();

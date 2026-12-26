@@ -61,6 +61,7 @@ portable! {
     confirm_unpin: bool => "Unpin confirmation", on_off;
     quit_shortcut: QuitShortcut => "Quit shortcut", |v| v.label().to_owned();
     time_format: TimeFormat => "Time format", |v| v.label().to_owned();
+    show_usage_consumed: bool => "Show usage consumed", on_off;
     appearance_contrast: u16 => "Contrast", |v| format!("{v}%");
     shared_panel_width: bool => "Shared panel width", on_off;
     message_width: ChatWidth => "Chat width", |v| v.label().to_owned();

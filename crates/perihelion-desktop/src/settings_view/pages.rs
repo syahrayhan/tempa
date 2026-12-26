@@ -352,22 +352,34 @@ impl SettingsView {
             ),
         ];
 
-        let display = vec![setting_row(
+        let consumed = self.switch_row(
             &look,
-            "Time format",
-            Some("System default follows your OS clock preference.".into()),
-            self.choice(
-                "time-format",
+            "show-usage-consumed",
+            "Show usage consumed",
+            "Fill usage limit bars from 0% to 100% used instead of draining the remaining allowance.",
+            s.show_usage_consumed,
+            |s, v| s.show_usage_consumed = v,
+            cx,
+        );
+        let display = vec![
+            consumed,
+            setting_row(
+                &look,
                 "Time format",
-                TimeFormat::ALL
-                    .iter()
-                    .map(|&format| (format.label().into(), format))
-                    .collect(),
-                s.time_format,
-                |s, v| s.time_format = v,
-                cx,
+                Some("System default follows your OS clock preference.".into()),
+                self.choice(
+                    "time-format",
+                    "Time format",
+                    TimeFormat::ALL
+                        .iter()
+                        .map(|&format| (format.label().into(), format))
+                        .collect(),
+                    s.time_format,
+                    |s, v| s.time_format = v,
+                    cx,
+                ),
             ),
-        )];
+        ];
 
         let shell_note = if s.terminal_shell.is_empty() || s.terminal_shell_program().is_some() {
             "Executable name or full path, without arguments. Used for new terminals when the project does not choose one."

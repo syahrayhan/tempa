@@ -721,6 +721,8 @@ pub struct AppSettings {
     pub html_preview_width: HtmlPreviewWidth,
     /// One right panel width for every chat.
     pub shared_panel_width: bool,
+    /// Limits read "used" and fill up, instead of "left" and drain.
+    pub show_usage_consumed: bool,
     /// Keep the workspace and branch line under the composer of a started thread.
     pub composer_context: bool,
     /// The effort in the composer as bars rather than its name.
@@ -1019,6 +1021,7 @@ impl Default for AppSettings {
             message_width: ChatWidth::Comfortable,
             html_preview_width: HtmlPreviewWidth::Chat,
             shared_panel_width: false,
+            show_usage_consumed: false,
             composer_context: false,
             effort_bars: false,
             default_diff_layout: DiffLayout::default(),
