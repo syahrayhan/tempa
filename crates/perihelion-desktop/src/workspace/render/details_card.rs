@@ -191,6 +191,7 @@ impl Workspace {
         }
         if show("scripts") {
             place.extend(self.render_script_row(cx));
+            place.extend(self.action_rows(cx));
         }
         let mut git: Vec<AnyElement> = Vec::new();
         // The project's branch and changes are not those of a worktree still to be made.

@@ -8,6 +8,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- Project actions in Settings → Projects: add, edit, reorder and delete them, give them a shortcut, and import them from `perihelion.json`.
+- An action can run on a new worktree (the agent can wait for it) or when a chat settles, stop when the chat settles, and open a preview.
+- `perihelion.json` accepts `scripts` as a list of actions, and `iconPath`.
 - Agents can look at an HTML page before they show it in the chat (macOS).
 - Agents can list, add, clone, change and remove projects, and start a chat in another project.
 - Agents can change Perihelion's theme and sidebar rows when you ask.

@@ -219,6 +219,14 @@ impl Engine {
         Ok(())
     }
 
+    /// The chat whose agent asked for the run `run`, or wrote `task`.
+    pub(crate) fn task_author(&self, task: &str, run: &str) -> crate::Result<Option<String>> {
+        Ok(match self.store().get_setting(&author_key(run))? {
+            Some(author) => Some(author),
+            None => self.store().get_setting(&author_key(task))?,
+        })
+    }
+
     /// Why the run `run` of `task` may not start on `provider` in `chat`.
     pub(crate) fn task_turn_refusal(
         &self,
@@ -226,10 +234,7 @@ impl Engine {
         chat: &ThreadId,
         provider: &str,
     ) -> crate::Result<Option<String>> {
-        let author = match self.store().get_setting(&author_key(run))? {
-            Some(author) => Some(author),
-            None => self.store().get_setting(&author_key(task))?,
-        };
+        let author = self.task_author(task, run)?;
         Ok(author.and_then(|author| self.agent_turn_refusal(Some(&author.into()), chat, provider)))
     }
 

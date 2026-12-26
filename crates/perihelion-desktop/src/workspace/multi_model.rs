@@ -238,6 +238,7 @@ impl Workspace {
                 this.sending_draft.remove(&source);
                 this.reload_projects();
                 let mut started = 0;
+                let mut sent = Vec::new();
                 for (pick, choice, model, options, thread) in made {
                     let (thread, workdir, scripts) = match thread {
                         Ok(made) => made,
@@ -273,6 +274,7 @@ impl Workspace {
                         cx,
                     ) {
                         started += 1;
+                        sent.push(thread.id.clone());
                         if let Some(scripts) = &scripts {
                             this.start_setup_in(&thread.id, workdir, scripts, window, cx);
                         }
@@ -282,6 +284,7 @@ impl Workspace {
                         this.drop_unused(thread.id, window, cx);
                     }
                 }
+                this.hold_draft_for_waits(&source, &sent);
                 this.report_models(&source, started, failed, draft, window, cx);
             });
         })
