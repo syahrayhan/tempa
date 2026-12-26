@@ -45,6 +45,8 @@ const LONG_ERROR: usize = 180;
 const SETTINGS_UNREAD: &str = "Settings could not be loaded";
 /// How many toasts of the stack are drawn.
 const SHOWN: usize = 3;
+/// How many toasts that pass by themselves wait at most.
+const MOST_PASSING: usize = 20;
 const WIDTH: Pixels = px(360.);
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -95,6 +97,8 @@ struct Toast {
     copied: Cell<Option<Instant>>,
     /// How long it still stays; `None` until dismissed.
     left: Cell<Option<Duration>>,
+    /// Dropped from a burst, so it does not slide out either.
+    unseen: Cell<bool>,
     /// Its time ran at the last count.
     running: Cell<bool>,
     /// When its slide in or out ends.
@@ -173,7 +177,7 @@ impl Toasts {
             .manager
             .iter()
             .rev()
-            .filter(|(_, toast, _)| toast.shown_in(open))
+            .filter(|(_, toast, _)| toast.shown_in(open) && !toast.unseen.get())
             .filter(|(_, _, status)| {
                 if *status == ToastTransitionStatus::Ending {
                     return true;
@@ -295,6 +299,7 @@ impl Toasts {
             expanded: Cell::new(false),
             copied: Cell::new(None),
             left: Cell::new(None),
+            unseen: Cell::new(false),
             running: Cell::new(false),
             moving: Cell::new(Some(now + MOTION)),
         };
@@ -307,6 +312,23 @@ impl Toasts {
         self.manager
             .push(self.next, toast, ToastOptions::default(), now);
         self.heard.insert(source, (said, self.next));
+
+        // A burst must not take minutes to pass: the oldest of those that
+        // go by themselves are dropped, and never one that stays.
+        let passing: Vec<u64> = self
+            .manager
+            .iter()
+            .filter(|(_, toast, status)| {
+                *status != ToastTransitionStatus::Ending && toast.left.get().is_some()
+            })
+            .map(|(id, ..)| *id)
+            .collect();
+        for id in &passing[..passing.len().saturating_sub(MOST_PASSING)] {
+            if let Some(toast) = self.manager.get(id) {
+                toast.unseen.set(true);
+            }
+            self.dismiss(*id, now);
+        }
         true
     }
 }

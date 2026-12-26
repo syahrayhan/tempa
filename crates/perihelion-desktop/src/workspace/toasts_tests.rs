@@ -664,3 +664,33 @@ fn an_inactive_window_keeps_its_native_view(cx: &mut TestAppContext) {
     gpui_kit::VisualTestContext::from_window(t.window, cx).deactivate_window();
     assert!(!t.over_page(cx));
 }
+
+#[gpui_kit::test]
+fn a_burst_keeps_twenty_waiting(cx: &mut TestAppContext) {
+    let t = Fixture::new(cx);
+    t.with(cx, |view, _, _| {
+        view.fail_and_keep("Couldn't push", "rejected")
+    });
+    t.draw(cx, |_, _| ());
+    for n in 0..40 {
+        t.say(cx, Some(&format!("Line {n}")));
+    }
+    t.pass(cx, SECOND);
+    assert_eq!(t.mounted(cx), 21);
+    let first = t.draw(cx, |_, app| {
+        let view = t.owner.read(app);
+        let mut said = view
+            .toasts
+            .manager
+            .iter()
+            .map(|(_, toast, _)| toast.said.to_string());
+        (said.next(), said.next())
+    });
+    assert_eq!(
+        first,
+        (
+            Some("Couldn't push: rejected".into()),
+            Some("Line 20".into())
+        )
+    );
+}
