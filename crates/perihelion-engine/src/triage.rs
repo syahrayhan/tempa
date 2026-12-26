@@ -1,7 +1,7 @@
 //! "Triage an issue": the playbook a chat starts with, so that the user's own
 //! agent can look into a problem with Perihelion and help to report it.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use crate::engine::Engine;
 use crate::error::{Error, Result};
@@ -21,19 +21,21 @@ impl Engine {
         revision: &str,
         repository: &str,
     ) -> Result<PathBuf> {
-        let folder = self.data_dir().join("triage");
+        // The agent works in another folder, where a relative path means nothing.
+        let data = std::path::absolute(self.data_dir())
+            .map_err(|e| Error::io(format!("reading {}", self.data_dir().display()), e))?;
+        let folder = data.join("triage");
         std::fs::create_dir_all(&folder)
             .map_err(|e| Error::io(format!("creating {}", folder.display()), e))?;
         let file = folder.join(TRIAGE_PLAYBOOK_NAME);
-        let text = playbook(self, version, revision, repository);
+        let text = playbook(&data, version, revision, repository);
         std::fs::write(&file, text)
             .map_err(|e| Error::io(format!("writing {}", file.display()), e))?;
         Ok(file)
     }
 }
 
-fn playbook(engine: &Engine, version: &str, revision: &str, repository: &str) -> String {
-    let data = engine.data_dir();
+fn playbook(data: &Path, version: &str, revision: &str, repository: &str) -> String {
     let at = |name: &str| data.join(name).display().to_string();
     let database = crate::database_path(data).display().to_string();
     let source = at("triage/source");
@@ -80,6 +82,8 @@ A path may hold spaces: quote it. A file that is not there was never written.
 - Read the logs, the database and the settings only. Open the database read-only
   (`sqlite3 -readonly`). Do not write to it or lock it: the app that runs this session is
   using it.
+- The settings can hold keys in plain text. Select only the fields you need, for example with
+  `json_extract`, and never print the `value` of an environment variable or a header.
 - This session runs inside Perihelion. Quitting or restarting the app ends it. When a fix
   needs that, give the user the steps and let them do it.
 - Never read the Keychain (items named "Perihelion secrets" or "Tempa secrets"), the folder
@@ -101,7 +105,8 @@ fixes the problem. If it does, say so and how to update: Settings → About chec
 
 ## 3. Get the source
 
-Clone {repository} into `{source}` (reuse a clone that is already there). {checkout}
+Clone {repository} into `{source}`, or fetch if a clone is already there: it may be older
+than this build. {checkout}
 Use it to map log lines and error messages to real code.
 
 ## 4. Investigate
@@ -125,7 +130,8 @@ Present what you found and let the user choose: fix it now, report it, both, or 
   text, project names the user did not agree to share, and replace the home folder with
   `~`. When in doubt, leave it out.
 - Show the user the complete final text and post only after an explicit yes. With `gh`:
-  write the body to a file and use `gh issue create --repo {repository} --body-file <file>`.
+  write the body to a file and use
+  `gh issue create --repo {repository} --title <title> --body-file <file>`.
   Without it: give the user the text and {repository}/issues/new to paste it into.
 - Say at the end of the issue which agent and model wrote it.
 "#,
