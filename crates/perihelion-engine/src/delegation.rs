@@ -695,9 +695,13 @@ impl Engine {
                     && !kind.contains("reasoning")
             });
             if limit != RuntimeMode::FullAccess && is_mode && !held.contains(pick) {
+                let who = match caller {
+                    Some(_) => "Only a full-access caller may set it",
+                    None => "The managed policy allows no more",
+                };
                 return Err(format!(
-                    "Option {} sets the agent's own mode, which Perihelion cannot hold to {}. Only \
-                     a full-access caller may set it; leave it out.{there}",
+                    "Option {} sets the agent's own mode, which Perihelion cannot hold to {}. \
+                     {who}; leave it out.",
                     pick.0,
                     limit.id()
                 ));

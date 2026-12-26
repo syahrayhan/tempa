@@ -117,6 +117,7 @@ impl Engine {
         };
         let agent = catalog
             .find(provider)
+            .or_else(|| catalog.find(&provider.to_ascii_lowercase()))
             .ok_or_else(|| format!("Provider {provider} is not available."))?;
         self.check_options(None, agent, options, &[])?;
         self.start_command(command)
@@ -532,7 +533,7 @@ mod tests {
                 provider, options, ..
             } = &mut command
             {
-                *provider = Some("codex".into());
+                *provider = Some("Codex".into());
                 *options = vec![(id.into(), value.into())];
             }
             command
