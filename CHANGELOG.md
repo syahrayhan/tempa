@@ -8,6 +8,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- Sign in to MCP servers with an address in the browser (OAuth).
+- Settings lists the MCP servers found in your agents' own configurations.
+- MCP servers and skills can be switched per project; a skill can be hidden from Claude, Codex and OpenCode.
+- MCP apps show under their tool call and ask before they change anything.
+- Pull requests and Issues are now separate pages listing every project's items, with filters, sorting and saved views.
+- What you open from these pages stands in tabs in the right panel.
+- The sidebar has an Issues button and shows Back on these pages. The command palette has "Open issues".
+- With Shift held, pull request rows offer Merge, Ready for review and Reopen as well as Close.
+- F6 reaches the toasts.
+- Browser profiles: separate cookies and logins, a default and an Incognito profile, and cookie import from Chromium browsers, Safari, Firefox and Zen.
+- Record the browser pane to a video, with optional key and mouse press overlays.
+- Resize the browser viewport by dragging its edges and corners.
+- Search Open VSX for color themes and install them from Settings → Appearance.
+- Theme previews show the composer field and panel rows.
+- The theme editor can show where a color is used.
+- Settings → Maintenance shows up to an hour of CPU, memory and disk history.
+- New Claude chats start with Claude in Chrome on when its extension is installed.
+- On the Welcome page, an installed agent goes straight to its sign-in.
+- Pictures returned by tool calls show in the chat, open larger and can be saved.
+- Voice: Grok Voice Transcribe, "Test model" and a separate "Cleanup model".
+- `PERIHELION_TERMINAL_SHELL` chooses the shell for new terminals.
 - Attached pictures are resized (can be turned off); skills in the slash menu can be hidden.
 - Follow-ups can Queue or Steer; new installs steer.
 - File links open in a dialog or the side panel.
@@ -202,6 +223,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `/side`, "Ask in side chat" for text selected in a reply, "Add to chat" on a side chat answer, and "Fork from this response".
 
 ### Changed
+- MCP servers started by a command now start at the first tool call. "Start with every session" brings the old way back for one server.
+- The Pull requests page says why a project could not be read.
+- Notices are now toasts at the top right. They stack, time out, pause under the pointer, and close with ×, Escape or a swipe.
+- Errors show a title and reason, with "Copy error" and "Show more". Failed git steps stay until dismissed.
+- Restore defaults now resets "Start from remote".
+- Find in thread floats at the top right of the chat instead of pushing it down, and shows which match is selected.
 - Dialogs have T3 Code's backdrop, corners, large title and button bar. Buttons that delete or stop are solid red.
 - Approvals for a push name the repository's `pre-push` hook.
 - Usage: shortening history retention asks before deleting.

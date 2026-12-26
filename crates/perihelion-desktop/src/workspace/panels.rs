@@ -92,7 +92,12 @@ impl Workspace {
     }
 
     /// Appends `text` to what is typed in the chat's composer and focuses it. Nothing is sent.
-    fn add_to_composer(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn add_to_composer(
+        &mut self,
+        text: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.uncover_chat(window, cx);
         let current = self.composer.read(cx).value().to_string();
         let text = if current.trim().is_empty() {
@@ -105,28 +110,19 @@ impl Workspace {
             .update(cx, |state, cx| state.focus(window, cx));
     }
 
-    /// Toggles the page with the pull requests of the open chat's repository.
+    /// Toggles the page with the pull requests of every project.
     pub(super) fn open_prs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.panel == Panel::Prs {
-            self.panel = Panel::Chat;
-        } else {
-            if self.open.is_none() {
-                return;
-            }
-            self.panel = Panel::Prs;
-            self.ensure_prs(window, cx);
-        }
-        self.ensure_surface(window, cx);
-        cx.notify();
+        self.toggle_list_page(PageKind::PullRequests, window, cx);
     }
 
-    /// The pull requests, read again.
+    /// Toggles the page with the issues of every project.
+    pub(super) fn open_issues(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.toggle_list_page(PageKind::Issues, window, cx);
+    }
+
+    /// The panel beside the chat, read again.
     pub(super) fn ensure_prs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let layout = if self.panel == Panel::Prs {
-            PrLayout::Page
-        } else {
-            PrLayout::Panel
-        };
+        let layout = PrLayout::Panel;
         if let Some((view, _)) = &self.pr_view {
             return view.update(cx, |view, cx| {
                 view.set_layout(layout, cx);
@@ -165,7 +161,6 @@ impl Workspace {
         let subscription =
             cx.subscribe_in(&view, window, |this, _, event: &PrViewEvent, window, cx| {
                 match event {
-                    PrViewEvent::Close if this.panel == Panel::Prs => this.open_prs(window, cx),
                     PrViewEvent::Close => this.close_surface(Surface::PullRequest, window, cx),
                     PrViewEvent::CheckedOut(_) => {
                         this.reload_open_thread();
@@ -184,15 +179,12 @@ impl Workspace {
                     PrViewEvent::StartFromTrackerIssue { account, key } => {
                         this.start_from_tracker_issue(account.clone(), key.clone(), window, cx)
                     }
-                    PrViewEvent::AddToChat(text) => {
-                        if this.panel == Panel::Prs {
-                            this.open_prs(window, cx);
-                        }
-                        this.add_to_composer(text, window, cx);
-                    }
+                    PrViewEvent::AddToChat(text) => this.add_to_composer(text, window, cx),
                     PrViewEvent::OpenPage if this.panel != Panel::Prs => this.open_prs(window, cx),
-                    PrViewEvent::OpenPage => {}
-                    PrViewEvent::Changed(_) => this.refresh_side_data(cx),
+                    PrViewEvent::OpenPage | PrViewEvent::IssueFiled(_) => {}
+                    PrViewEvent::Changed(_) | PrViewEvent::IssuesChanged => {
+                        this.refresh_side_data(cx)
+                    }
                     PrViewEvent::LinkToThread { url, title } => {
                         if let Some(id) = this.open.as_ref().map(|open| open.thread.id.clone()) {
                             this.link_item(id, url.clone(), title.clone(), cx);
@@ -272,7 +264,8 @@ impl Workspace {
         let program = shell
             .map(|shell| shell.executable().to_string())
             .or_else(|| {
-                let path = self.settings.terminal_shell_program()?;
+                let environment = std::env::var("PERIHELION_TERMINAL_SHELL").ok();
+                let path = self.settings.new_terminal_shell(environment.as_deref())?;
                 Some(path.to_string_lossy().into_owned())
             });
         if let Some(program) = &program {
@@ -352,6 +345,10 @@ impl Workspace {
     }
 
     pub(super) fn toggle_terminal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // The lists have no terminal, as in T3 Code.
+        if self.page_panel().is_some() {
+            return;
+        }
         if self.terminal_open && !self.chat_covered(window) {
             self.terminal_open = false;
             self.focus_content(window, cx);
@@ -735,6 +732,8 @@ impl Workspace {
     /// Takes `settings` live: the composer, the chat column and the sidebar
     /// read them on every render.
     pub(super) fn apply_settings(&mut self, settings: AppSettings, cx: &mut Context<Self>) {
+        #[cfg(target_os = "macos")]
+        self.note_removed_profiles(&settings, cx);
         self.apply_device_settings(&settings, cx);
         if !settings.desktop_notifications {
             crate::dock_badge::clear(cx);
@@ -863,6 +862,15 @@ impl Workspace {
             .is_some_and(|(view, _)| !view.read(cx).has_work())
         {
             self.onboarding = None;
+        }
+    }
+
+    /// Every way off the Welcome page changes `panel`, so this catches them all.
+    pub(super) fn leave_welcome(&mut self, cx: &mut Context<Self>) {
+        if self.panel != Panel::Onboarding
+            && let Some((view, _)) = &self.onboarding
+        {
+            view.update(cx, |view, _| view.left());
         }
     }
 
@@ -1175,7 +1183,12 @@ impl Workspace {
             PaletteEvent::ToggleSideChat => self.toggle_side_chat(window, cx),
             PaletteEvent::ToggleSidebar => self.toggle_sidebar(window, cx),
             PaletteEvent::OpenReview => self.open_review(window, cx),
-            PaletteEvent::OpenPrs => self.open_prs(window, cx),
+            PaletteEvent::OpenPrs => {
+                self.show_list_page(PageKind::PullRequests, window, cx);
+            }
+            PaletteEvent::OpenIssues => {
+                self.show_list_page(PageKind::Issues, window, cx);
+            }
             PaletteEvent::OpenDevices => self.open_surface(Surface::Device(0), window, cx),
             PaletteEvent::OpenPreview => self.open_preview(None, window, cx),
             PaletteEvent::DelegateSubagent => self.toggle_delegate_bar(window, cx),

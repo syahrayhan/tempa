@@ -28,6 +28,10 @@ impl Workspace {
         }
         let view = cx.new(|cx| BrowserView::new(window, cx));
         view.update(cx, |view, cx| view.apply_settings(&self.settings, cx));
+        #[cfg(target_os = "macos")]
+        view.update(cx, |view, _| {
+            view.set_recording_folder(self.data_dir.join("screenshots"))
+        });
         let subscription = cx.subscribe_in(
             &view,
             window,
@@ -86,6 +90,10 @@ impl Workspace {
                                 cx,
                             );
                         }
+                    }
+                    #[cfg(target_os = "macos")]
+                    BrowserEvent::RecordingStarted(written) => {
+                        this.recording_started(written.clone(), cx);
                     }
                     BrowserEvent::Home => {
                         let dir = this.terminal_dir();
@@ -187,7 +195,7 @@ impl Workspace {
                         this.attached_files.push(shown);
                         this.append_to_composer(&text, window, cx);
                     }
-                    Err(error) => this.fail("Couldn't save the annotation", error),
+                    Err(error) => this.fail_and_keep("Couldn't save the annotation", error),
                 }
                 cx.notify();
             });
@@ -283,6 +291,7 @@ impl Workspace {
             || self.right.covers_browser()
             || self.popup_open == Some(true)
             || self.visuals.full.is_some()
+            || self.toasts.over_page
     }
 
     /// Looks for an open popover, menu, list or dialog, once before each frame.
@@ -326,13 +335,40 @@ impl Workspace {
         if let Some((view, _)) = &self.browser {
             #[cfg(target_os = "macos")]
             let scope = self.local_preview_scope(cx);
+            #[cfg(target_os = "macos")]
+            let full = self.open.as_ref().and_then(|open| {
+                self.full_pane_for(Surface::Browser, &open.thread.id, self.pane_floats())
+            });
             view.update(cx, |view, cx| {
                 view.apply_settings(&self.settings, cx);
+                #[cfg(target_os = "macos")]
+                view.follow_screen(full, cx);
                 #[cfg(target_os = "macos")]
                 view.set_preview_scope(scope, cx);
                 view.set_shown(shown, cx);
             });
         }
+    }
+
+    /// The chat, when `surface` of it is the pane the panel shows in full. Menus and popups
+    /// that pass over it for a moment do not count.
+    #[cfg(target_os = "macos")]
+    pub(super) fn full_pane_for(
+        &self,
+        surface: Surface,
+        chat: &ThreadId,
+        floated: bool,
+    ) -> Option<ThreadId> {
+        let open = self
+            .open
+            .as_ref()
+            .is_some_and(|open| &open.thread.id == chat);
+        let in_full = open
+            && !floated
+            && self.panel == Panel::Chat
+            && self.visuals.full.is_none()
+            && self.surface() == Some(surface);
+        in_full.then(|| chat.clone())
     }
 
     /// Remembers that Run was just started in `dir`, so the pane opens once

@@ -158,7 +158,7 @@ impl Workspace {
         .detach();
     }
 
-    fn apply_ship_step(
+    pub(super) fn apply_ship_step(
         &mut self,
         thread_id: &ThreadId,
         step: ShipStep,
@@ -246,8 +246,7 @@ impl Workspace {
                     "stopped shipping and needs you",
                     cx,
                 );
-                self.notice =
-                    Some(format!("Stopped shipping \u{201c}{title}\u{201d}: {why}").into());
+                self.fail_and_keep(&format!("Stopped shipping \u{201c}{title}\u{201d}"), why);
             }
         }
     }
@@ -289,7 +288,7 @@ impl Workspace {
         self.launch_turn(target, choice, prompt, Vec::new(), window, cx)
     }
 
-    fn thread_title(&self, thread_id: &ThreadId) -> String {
+    pub(super) fn thread_title(&self, thread_id: &ThreadId) -> String {
         self.projects
             .iter()
             .flat_map(|entry| entry.threads.iter())

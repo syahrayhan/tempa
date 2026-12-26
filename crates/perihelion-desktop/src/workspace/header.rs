@@ -179,7 +179,7 @@ impl Workspace {
                     .child(self.history_buttons(cx))
                     .child(self.new_chat_button(cx))
             })
-            .child(self.render_breadcrumb(cx))
+            .child(self.render_breadcrumb(window, cx))
             .when(is_fork && idle, |this| {
                 this.child(
                     Button::new("merge-back")
@@ -218,6 +218,23 @@ impl Workspace {
     /// The terminal and right panel buttons, at the window's top right.
     pub(super) fn panel_toggles(&self, cx: &mut Context<Self>) -> Vec<Button> {
         let shown = self.right_panel_shown();
+        let right = || panel_toggle("toggle-right-panel", IconName::PanelRight, shown, cx);
+        // A page has no terminal, and its panel shows what was opened from it.
+        if let Some(panel) = self.page_panel() {
+            let none = match self.page() {
+                Panel::Issues => "Select an issue first",
+                _ => "Select a pull request first",
+            };
+            let toggle = right().accessibility_label("Right panel");
+            return vec![match panel.any {
+                false => toggle.disabled(true).tooltip(none),
+                true => toggle
+                    .tooltip_with_action("Right panel", &ToggleRightPanel, Some(KEY_CONTEXT))
+                    .on_click(
+                        cx.listener(|this, _, window, cx| this.toggle_right_panel(window, cx)),
+                    ),
+            }];
+        }
         let mut toggles = vec![
             panel_toggle(
                 "toggle-terminal",
@@ -231,7 +248,7 @@ impl Workspace {
         ];
         if self.page() == Panel::Chat && self.open.is_some() {
             toggles.push(
-                panel_toggle("toggle-right-panel", IconName::PanelRight, shown, cx)
+                right()
                     .accessibility_label("Right panel")
                     .tooltip_with_action("Right panel", &ToggleRightPanel, Some(KEY_CONTEXT))
                     .on_click(
@@ -244,10 +261,14 @@ impl Workspace {
 
     /// `project / chat title`; the project starts a new chat, the title opens
     /// the chat's menu and renames on a double click.
-    fn render_breadcrumb(&self, cx: &mut Context<Self>) -> AnyElement {
+    fn render_breadcrumb(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+        if let Some(page) = self.shown_page().cloned() {
+            return page.update(cx, |page, cx| page.header(window, cx));
+        }
         let page = match self.page() {
             Panel::Onboarding => Some("Welcome"),
             Panel::Prs => Some("Pull requests"),
+            Panel::Issues => Some("Issues"),
             Panel::Board => Some("Board"),
             Panel::Usage => Some("Usage"),
             Panel::Chat | Panel::Memory | Panel::Settings => None,

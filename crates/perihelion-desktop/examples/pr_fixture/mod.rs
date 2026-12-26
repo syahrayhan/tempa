@@ -83,6 +83,15 @@ pub fn install(root: &Path, state: &str) {
         .to_string(),
     );
     write("list.json", list(state).to_string());
+    write("issues.json", issues().to_string());
+    write("user.json", json!({"login": "ben"}).to_string());
+    write(
+        "issue.json",
+        json!({"number": 122, "title": "Search should find text in titles", "state": "open",
+            "body": "Only the text of a note is searched.", "html_url": URL,
+            "user": {"login": "dee"}})
+        .to_string(),
+    );
     let view_command = match state {
         "loading" => "sleep 30".to_string(),
         "none" => "echo 'no pull requests found for branch' >&2; exit 1".to_string(),
@@ -104,6 +113,10 @@ pub fn install(root: &Path, state: &str) {
          *collaborators*) cat \"$dir/people.json\" ;;\n  \
          *labels?per_page*) cat \"$dir/labels.json\" ;;\n  \
          \"pr list\"*) cat \"$dir/list.json\" ;;\n  \
+         \"issue list\"*) cat \"$dir/issues.json\" ;;\n  \
+         \"api --hostname\"*\" user\") cat \"$dir/user.json\" ;;\n  \
+         *issues/122/comments*|*issues/130/comments*) echo '[]' ;;\n  \
+         *issues/122*|*issues/130*) cat \"$dir/issue.json\" ;;\n  \
          *graphql*reviewThreads*) {activity_command} ;;\n  \
          *graphql*) cat \"$dir/repo.json\" ;;\n  \
          *) echo '[]' ;;\nesac\n"
@@ -313,12 +326,63 @@ fn activity(state: &str) -> Value {
 }
 
 fn list(state: &str) -> Value {
-    let pr = |number: u64, title: &str, head: &str| {
+    let pr = |number: u64, title: &str, head: &str, author: &str, asked: &str, review: &str| {
         json!({"number": number, "title": title, "url": URL, "state": "OPEN", "isDraft": false,
-            "headRefName": head, "baseRefName": "main", "headRefOid": HEAD})
+            "headRefName": head, "baseRefName": "main", "headRefOid": HEAD,
+            "author": {"login": author}, "reviewRequests": [{"login": asked}],
+            "reviewDecision": review, "labels": [{"name": "offline", "color": "1d76db"}],
+            "statusCheckRollup": [{"name": "unit tests", "status": "COMPLETED",
+                "conclusion": "SUCCESS"}],
+            "createdAt": "2026-12-23T08:00:00Z", "updatedAt": "2026-12-25T06:00:00Z",
+            "additions": 214, "deletions": 37})
     };
     json!([
-        pr(128, title(state), "feat/offline-sync"),
-        pr(127, "Export notes as CSV", "feat/csv-export"),
+        pr(
+            128,
+            title(state),
+            "feat/offline-sync",
+            "ana",
+            "ben",
+            "REVIEW_REQUIRED"
+        ),
+        pr(
+            127,
+            "Export notes as CSV",
+            "feat/csv-export",
+            "ben",
+            "cat",
+            "APPROVED"
+        ),
+        pr(
+            125,
+            "Show when a note was last saved",
+            "feat/saved-at",
+            "dee",
+            "ana",
+            ""
+        ),
+    ])
+}
+
+fn issues() -> Value {
+    let issue = |number: u64, title: &str, label: &str, color: &str| {
+        json!({"number": number, "title": title, "url": URL, "body": "", "state": "OPEN",
+            "author": {"login": "dee"}, "assignees": [{"login": "ana"}],
+            "createdAt": "2026-12-20T08:00:00Z", "updatedAt": "2026-12-25T06:00:00Z",
+            "labels": [{"name": label, "color": color}]})
+    };
+    json!([
+        issue(
+            130,
+            "Notes are lost when the tab is closed offline",
+            "bug",
+            "d73a4a"
+        ),
+        issue(
+            122,
+            "Search should find text in titles",
+            "enhancement",
+            "a2eeef"
+        ),
     ])
 }

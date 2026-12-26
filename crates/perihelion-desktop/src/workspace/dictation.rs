@@ -435,7 +435,7 @@ impl Workspace {
                 match heard {
                     Ok((text, early)) => {
                         if let Some(why) = &early {
-                            this.fail("Speech recognition stopped early", why.clone());
+                            this.fail_and_keep("Speech recognition stopped early", why.clone());
                             if let Some(session) = this.session(id) {
                                 session.partial = true;
                             }
@@ -450,7 +450,7 @@ impl Workspace {
                     }
                     Err(error) => {
                         this.take_session(id);
-                        this.fail("Couldn't transcribe the recording", error);
+                        this.fail_and_keep("Couldn't transcribe the recording", error);
                     }
                 }
             });
@@ -473,7 +473,7 @@ impl Workspace {
                     Ok(written) => this.deliver_dictation(id, Heard::Recording(written), cx),
                     Err(error) => {
                         this.take_session(id);
-                        this.fail("Couldn't attach the recording", error);
+                        this.fail_and_keep("Couldn't attach the recording", error);
                     }
                 }
                 cx.notify();
@@ -545,7 +545,7 @@ impl Workspace {
             Heard::Recording(mut written) => {
                 let (Some(path), Some(workdir)) = (written.0.clone(), self.draft_workdir(thread))
                 else {
-                    self.notice = Some("Couldn't attach the recording.".into());
+                    self.keep_line(super::toasts::Kind::Error, "Couldn't attach the recording.");
                     return;
                 };
                 if !on_screen {

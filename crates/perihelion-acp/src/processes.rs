@@ -16,6 +16,8 @@ pub struct Process {
     pub cpu: f32,
     pub memory_bytes: u64,
     pub age_secs: u64,
+    /// Processor time used since it started.
+    pub cpu_secs: f64,
     /// The start time as the system prints it. With `pid` it names one process
     /// even after the number is reused.
     pub started: String,
@@ -27,12 +29,21 @@ pub struct Process {
 ///
 /// Blocking: it runs `ps`.
 pub fn child_processes() -> Result<Vec<Process>, String> {
+    let mut all = processes_with_self()?;
+    all.retain(|process| process.pid != std::process::id());
+    Ok(all)
+}
+
+/// [`child_processes`] and this process.
+///
+/// Blocking: it runs `ps`.
+pub fn processes_with_self() -> Result<Vec<Process>, String> {
     if cfg!(windows) {
         return Err("Listing processes is not supported on Windows.".into());
     }
     // Two reads: both `comm` and `command` may hold spaces, so each has to be
     // the last column of its own call.
-    let (first, stats) = ps("pid=,ppid=,stat=,%cpu=,rss=,etime=,lstart=,comm=")?;
+    let (first, stats) = ps("pid=,ppid=,stat=,%cpu=,rss=,etime=,time=,lstart=,comm=")?;
     let (second, commands) = ps("pid=,command=")?;
     let commands: HashMap<u32, &str> = commands
         .lines()
@@ -46,7 +57,37 @@ pub fn child_processes() -> Result<Vec<Process>, String> {
         .filter_map(|line| parse(line, &commands))
         .filter(|process| process.pid != first && process.pid != second)
         .collect();
-    Ok(descendants(all, std::process::id()))
+    Ok(tree_of(all, std::process::id()))
+}
+
+/// The bytes `pid` has read from and written to disk since it started; `None`
+/// where the system does not say.
+#[cfg(target_os = "macos")]
+pub fn disk_io(pid: u32) -> Option<(u64, u64)> {
+    let mut info = std::mem::MaybeUninit::<libc::rusage_info_v2>::zeroed();
+    // SAFETY: the buffer is the size that the V2 flavor writes.
+    let status = unsafe {
+        libc::proc_pid_rusage(
+            pid as libc::c_int,
+            libc::RUSAGE_INFO_V2,
+            info.as_mut_ptr().cast(),
+        )
+    };
+    // SAFETY: zeroed, and every field is a plain number.
+    let info = (status == 0).then(|| unsafe { info.assume_init() })?;
+    Some((info.ri_diskio_bytesread, info.ri_diskio_byteswritten))
+}
+
+/// The bytes `pid` has read from and written to disk since it started; `None`
+/// where the system does not say.
+#[cfg(not(target_os = "macos"))]
+pub fn disk_io(pid: u32) -> Option<(u64, u64)> {
+    let text = std::fs::read_to_string(format!("/proc/{pid}/io")).ok()?;
+    let field = |name: &str| {
+        text.lines()
+            .find_map(|line| line.strip_prefix(name)?.trim().parse().ok())
+    };
+    Some((field("read_bytes:")?, field("write_bytes:")?))
 }
 
 /// Runs `ps` and returns its own process number with what it printed.
@@ -86,7 +127,8 @@ fn parse(line: &str, commands: &HashMap<u32, &str>) -> Option<Process> {
     }
     let cpu = field()?.parse().ok()?;
     let memory_kb: u64 = field()?.parse().ok()?;
-    let age_secs = elapsed_secs(field()?)?;
+    let age_secs = clock_secs(field()?)? as u64;
+    let cpu_secs = clock_secs(field()?)?;
     let started = [field()?, field()?, field()?, field()?, field()?].join(" ");
     Some(Process {
         pid,
@@ -95,22 +137,23 @@ fn parse(line: &str, commands: &HashMap<u32, &str>) -> Option<Process> {
         cpu,
         memory_bytes: memory_kb * 1024,
         age_secs,
+        cpu_secs,
         started,
         owner: None,
     })
 }
 
-/// `[[days-]hours:]minutes:seconds`.
-fn elapsed_secs(text: &str) -> Option<u64> {
+/// `[[days-]hours:]minutes:seconds`, the seconds with or without a fraction.
+fn clock_secs(text: &str) -> Option<f64> {
     let (days, clock) = match text.split_once('-') {
         Some((days, clock)) => (days.parse().ok()?, clock),
         None => (0u64, text),
     };
-    let mut secs = 0;
+    let mut secs = 0.0;
     for part in clock.split(':') {
-        secs = secs * 60 + part.parse::<u64>().ok()?;
+        secs = secs * 60.0 + part.parse::<f64>().ok()?;
     }
-    Some(days * 86_400 + secs)
+    Some(days as f64 * 86_400.0 + secs)
 }
 
 fn name(program: &str, command: &str) -> String {
@@ -133,7 +176,7 @@ fn name(program: &str, command: &str) -> String {
     }
 }
 
-fn descendants(all: Vec<Process>, root: u32) -> Vec<Process> {
+fn tree_of(all: Vec<Process>, root: u32) -> Vec<Process> {
     let mut children: HashMap<u32, Vec<u32>> = HashMap::new();
     for process in &all {
         children
@@ -151,7 +194,7 @@ fn descendants(all: Vec<Process>, root: u32) -> Vec<Process> {
         }
     }
     all.into_iter()
-        .filter(|process| below.contains(&process.pid))
+        .filter(|process| process.pid == root || below.contains(&process.pid))
         .collect()
 }
 
@@ -311,6 +354,7 @@ mod tests {
             cpu: 0.0,
             memory_bytes: 0,
             age_secs: 0,
+            cpu_secs: 0.0,
             started: String::new(),
             owner: None,
         }
@@ -318,26 +362,43 @@ mod tests {
 
     #[test]
     fn strangers_are_not_listed() {
-        let below = descendants(
-            vec![process(2, 1), process(3, 2), process(4, 2), process(9, 8)],
+        let tree = tree_of(
+            vec![
+                process(1, 0),
+                process(2, 1),
+                process(3, 2),
+                process(4, 2),
+                process(9, 8),
+            ],
             1,
         );
-        assert_eq!(below.iter().map(|p| p.pid).collect::<Vec<_>>(), [2, 3, 4]);
+        assert_eq!(tree.iter().map(|p| p.pid).collect::<Vec<_>>(), [1, 2, 3, 4]);
     }
 
     #[test]
     fn a_line_of_ps_reads_and_an_interpreter_is_named_after_its_script() {
         let commands =
             HashMap::from([(7, "/Apps/My Tools/node /x/y/adapter.mjs --api-key=secret")]);
-        let line =
-            "  7     1 S    1.5  2048 1-02:03:04 Fri Dec 25 14:03:11 2026 /Apps/My Tools/node";
+        let line = "  7     1 S    1.5  2048 1-02:03:04  2:05.50 Fri Dec 25 14:03:11 2026 /Apps/My Tools/node";
         let p = parse(line, &commands).expect("a process");
         assert_eq!(
             (p.pid, p.cpu, p.memory_bytes, p.age_secs, p.name.as_str()),
             (7, 1.5, 2_097_152, 93_784, "node adapter.mjs")
         );
         assert_eq!(p.started, "Fri Dec 25 14:03:11 2026");
+        assert_eq!(p.cpu_secs, 125.5);
         assert!(parse(&line.replace(" S ", " Z "), &commands).is_none());
+    }
+
+    #[test]
+    fn the_system_counts_this_processs_disk_traffic() {
+        assert!(disk_io(std::process::id()).is_some());
+        assert!(
+            processes_with_self()
+                .expect("list")
+                .iter()
+                .any(|p| p.pid == std::process::id())
+        );
     }
 
     #[test]

@@ -1,12 +1,14 @@
 //! Recording what an agent does during one turn into the thread history.
 
 use std::collections::{HashMap, HashSet};
+use std::hash::{Hash as _, Hasher as _};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use perihelion_acp::{
     AgentEvent, PermissionOption, PlanEntry, PlanStatus, ToolDiff, ToolKind, ToolStatus,
 };
+use perihelion_core::assistant_image::{TOOL_IMAGES_KEY, ToolImage};
 use perihelion_core::{
     DeliveryStatus, HandoffId, Item, ItemId, ItemKind, ItemStatus, ProviderSession, Run, RunStatus,
     ThreadId, ThreadStatus, now_ms,
@@ -57,6 +59,12 @@ struct ToolState {
     stats: Option<(u32, u32)>,
     raw_input: Value,
     locations: Vec<String>,
+    /// The pictures the call returned last, each named by its content.
+    returned: Vec<String>,
+    /// Those the store holds, which is all the item says it has.
+    kept: Vec<String>,
+    /// Pictures not yet stored: they wait for the item's row.
+    images: Vec<ToolImage>,
 }
 
 struct Tracked {
@@ -271,6 +279,11 @@ impl TurnRecorder {
                 diff.as_ref(),
                 &mut changes,
             ),
+            AgentEvent::ToolImages {
+                tool_call_id,
+                images,
+                ..
+            } => self.tool_images(tool_call_id, images, &mut changes),
             AgentEvent::Plan { entries, .. } => self.plan(entries, &mut changes),
             AgentEvent::Usage {
                 used_tokens,
@@ -508,6 +521,9 @@ impl TurnRecorder {
             stats: None,
             raw_input: call.raw_input.clone(),
             locations: call.locations.to_vec(),
+            returned: Vec::new(),
+            kept: Vec::new(),
+            images: Vec::new(),
         };
         let item_kind = match kind {
             ToolKind::Execute => ItemKind::CommandExecution,
@@ -548,6 +564,9 @@ impl TurnRecorder {
                     stats: None,
                     raw_input: Value::Null,
                     locations: Vec::new(),
+                    returned: Vec::new(),
+                    kept: Vec::new(),
+                    images: Vec::new(),
                 };
                 let item = self.new_item(
                     ItemKind::ToolCall,
@@ -595,6 +614,63 @@ impl TurnRecorder {
         self.refresh_tool_item(idx);
         self.persist(idx, done || diff.is_some());
         changes.push(self.change(idx, created));
+    }
+
+    /// The pictures of a call replace the ones it sent before.
+    fn tool_images(
+        &mut self,
+        tool_call_id: &str,
+        images: &[ToolImage],
+        changes: &mut Vec<ItemChange>,
+    ) {
+        let Some(&idx) = self.tools.get(tool_call_id) else {
+            return;
+        };
+        let Some(state) = self.tracked[idx].tool.as_mut() else {
+            return;
+        };
+        // Agents send them again with each update: they are written once.
+        let returned: Vec<String> = images.iter().map(picture_key).collect();
+        if returned == state.returned {
+            return;
+        }
+        state.returned = returned;
+        state.images = images.to_vec();
+        self.persist(idx, false);
+        changes.push(self.change(idx, false));
+    }
+
+    /// Writes the pictures waiting for their item's row, then names them on it.
+    fn save_tool_images(&mut self, idx: usize) {
+        let tracked = &mut self.tracked[idx];
+        let Some(state) = tracked.tool.as_mut() else {
+            return;
+        };
+        if !tracked.persisted || state.images.is_empty() {
+            return;
+        }
+        let images = std::mem::take(&mut state.images);
+        let store = &self.engine.inner.store;
+        // shortcut: written on the caller's thread, the UI's: the recorder has
+        // no writer of its own. Release build, Apple silicon: 1 MiB 3 ms,
+        // 4 MiB 16 ms, 16 MiB 47 ms, once per picture. Give the recorder a
+        // writer thread if that shows as a stall.
+        if let Err(error) = store.set_tool_images(&tracked.item.id, &images) {
+            log::warn!(
+                "could not store the pictures of {}: {error}",
+                tracked.item.id
+            );
+            // So that the next update tries again.
+            state.returned.clear();
+            return;
+        }
+        state.kept.clone_from(&state.returned);
+        self.refresh_tool_item(idx);
+        let item = &self.tracked[idx].item;
+        let store = &self.engine.inner.store;
+        if let Err(error) = store.update_item_detail(&item.id, item.detail.as_ref()) {
+            log::warn!("could not note the pictures of {}: {error}", item.id);
+        }
     }
 
     /// Rebuilds the text and detail of a tool item from its state.
@@ -662,6 +738,10 @@ impl TurnRecorder {
                 (text, detail)
             }
         };
+        let mut detail = detail;
+        if !state.kept.is_empty() {
+            detail[TOOL_IMAGES_KEY] = state.kept.clone().into();
+        }
         tracked.item.text = text;
         tracked.item.detail = Some(detail);
         tracked.dirty = true;
@@ -932,6 +1012,7 @@ impl TurnRecorder {
                 Err(error) => log::warn!("could not update item {}: {error}", tracked.item.id),
             }
         }
+        self.save_tool_images(idx);
     }
 
     fn update_session(&mut self, change: impl FnOnce(&mut ProviderSession)) {
@@ -962,6 +1043,12 @@ impl TurnRecorder {
     fn relative(&self, path: &str) -> String {
         relative_to(&self.workdir, path)
     }
+}
+
+fn picture_key(image: &ToolImage) -> String {
+    let mut hasher = std::hash::DefaultHasher::new();
+    image.bytes.hash(&mut hasher);
+    format!("{:016x}", hasher.finish())
 }
 
 struct ToolCallArgs<'a> {

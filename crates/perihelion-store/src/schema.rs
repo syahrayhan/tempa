@@ -12,6 +12,7 @@ pub(crate) const MIGRATIONS: &[&str] = &[
     MIGRATION_5,
     MIGRATION_6,
     MIGRATION_7,
+    MIGRATION_8,
 ];
 
 const MIGRATION_1: &str = r#"
@@ -218,5 +219,16 @@ const MIGRATION_7: &str = r#"
 CREATE TABLE html_pages (
     item_id TEXT NOT NULL PRIMARY KEY REFERENCES items(id) ON DELETE CASCADE,
     html    TEXT NOT NULL
+);
+"#;
+
+/// Pictures tool calls returned, beside `items` like `html_pages`.
+const MIGRATION_8: &str = r#"
+CREATE TABLE tool_images (
+    item_id TEXT NOT NULL REFERENCES items(id) ON DELETE CASCADE,
+    ix      INTEGER NOT NULL,
+    mime    TEXT NOT NULL,
+    bytes   BLOB NOT NULL,
+    PRIMARY KEY (item_id, ix)
 );
 "#;
