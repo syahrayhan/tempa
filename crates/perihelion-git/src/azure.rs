@@ -16,7 +16,7 @@ use crate::pr_actions::{PrAction, encode};
 use crate::pr_activity::{PrActivity, PrNote, PrReview, PrThread};
 use crate::pr_detail::{
     CheckStatus, DetailCheck, MergeMethod, Mergeability, PrCommit, PrDetail, PrLabel, PrState,
-    RepoId, ReviewDecision, ReviewOutcome, Reviewer,
+    RepoId, ReviewOutcome, Reviewer,
 };
 use crate::pr_diff::PrDiff;
 use crate::pr_list::PrRow;
@@ -218,14 +218,8 @@ fn plain(text: &str, what: &str) -> Result<()> {
     }
 }
 
-/// One `az devops invoke` of the `git` area.
-fn invoke(
-    dir: &Path,
-    repo: &RepoId,
-    resource: &str,
-    route: &[String],
-    body: Option<(&str, &Value)>,
-) -> Result<Value> {
+/// One read of the `git` area through `az devops invoke`.
+fn invoke(dir: &Path, repo: &RepoId, resource: &str, route: &[String]) -> Result<Value> {
     let place = place(repo)?;
     let project = format!("project={}", place.project);
     let repository = format!("repositoryId={}", place.repository);
@@ -247,16 +241,7 @@ fn invoke(
         &repository,
     ];
     args.extend(route.iter().map(String::as_str));
-    let file = body
-        .map(|(_, body)| file_of(&body.to_string()))
-        .transpose()?;
-    let path = file
-        .as_ref()
-        .map(|file| file.path().to_string_lossy().into_owned());
-    if let (Some((method, _)), Some(path)) = (body, &path) {
-        args.extend(["--http-method", method, "--in-file", path]);
-    }
-    az(dir, &args, body.is_some())
+    az(dir, &args, false)
 }
 
 fn show(dir: &Path, repo: &RepoId, number: u64) -> Result<Value> {
@@ -383,46 +368,184 @@ fn reviewers(v: &Value) -> Vec<Reviewer> {
         .collect()
 }
 
-fn decision(reviewers: &[Reviewer]) -> Option<ReviewDecision> {
-    let said = |wanted| reviewers.iter().any(|r| r.outcome == Some(wanted));
-    if said(ReviewOutcome::ChangesRequested) {
-        Some(ReviewDecision::ChangesRequested)
-    } else {
-        said(ReviewOutcome::Approved).then_some(ReviewDecision::Approved)
+const BUILD_POLICY: &str = "0609b952-1397-4640-95ec-e00a01b2c241";
+const STATUS_POLICY: &str = "cbdc66da-9728-4af8-aada-9a5a32e4a226";
+const STRATEGY_POLICY: &str = "fa4e907d-c16b-4a4c-9dfa-4916e5d171ab";
+const PER_PAGE: usize = 100;
+
+/// Every policy evaluation of a pull request.
+fn policies(dir: &Path, repo: &RepoId, number: u64) -> Result<Vec<Value>> {
+    let place = place(repo)?;
+    let id = number.to_string();
+    let top = PER_PAGE.to_string();
+    let mut all = Vec::new();
+    for page in 0..crate::rest::PAGES {
+        let skip = (page * PER_PAGE).to_string();
+        let args = [
+            "repos",
+            "pr",
+            "policy",
+            "list",
+            "--detect",
+            "false",
+            "--organization",
+            &place.organization,
+            "--id",
+            &id,
+            "--top",
+            &top,
+            "--skip",
+            &skip,
+        ];
+        let found = az(dir, &args, false)?;
+        let found = found.as_array().cloned().unwrap_or_default();
+        let more = found.len() == PER_PAGE;
+        all.extend(found);
+        if !more {
+            return Ok(all);
+        }
     }
+    Err(unsupported(
+        "This pull request has too many policies to read.",
+    ))
 }
 
-/// The policies of a pull request as its checks.
-fn checks(policies: &Value) -> Vec<DetailCheck> {
+fn in_force(configuration: &Value) -> bool {
+    configuration["isEnabled"] != false && configuration["isDeleted"] != true
+}
+
+fn type_is(configuration: &Value, id: &str) -> bool {
+    opt_str(&configuration["type"], "id").eq_ignore_ascii_case(id)
+}
+
+/// The builds and statuses among the policies. The other kinds wait on people, so they would
+/// read as checks that never end.
+fn checks(policies: &[Value], draft: bool) -> Vec<DetailCheck> {
     policies
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter(|p| p["configuration"]["isEnabled"] != false)
-        .filter(|p| p["status"] != "notApplicable")
-        .map(|p| {
+        .iter()
+        .filter_map(|p| {
             let configuration = &p["configuration"];
+            let context = &p["context"];
+            let kind = [BUILD_POLICY, STATUS_POLICY];
+            if !kind.iter().any(|id| type_is(configuration, id)) || !in_force(configuration) {
+                return None;
+            }
+            let state = opt_str(p, "status").to_ascii_lowercase();
+            let build = context["buildId"].as_u64();
+            // A build held back on a draft would never finish.
+            if draft && state == "queued" && build.is_none() {
+                return None;
+            }
+            let waits_for_someone = context["isExpired"] == true
+                || configuration["settings"]["manualQueueOnly"] == true;
+            let status = match state.as_str() {
+                "approved" => CheckStatus::Success,
+                "rejected" | "broken" => CheckStatus::Failure,
+                "notapplicable" => CheckStatus::Neutral,
+                // Only a blocking build holds the pull request; an optional one never runs.
+                "queued" if waits_for_someone && configuration["isBlocking"] != true => {
+                    CheckStatus::Neutral
+                }
+                _ => CheckStatus::Pending,
+            };
+            let settings = &configuration["settings"];
             let name = [
-                &configuration["settings"]["displayName"],
-                &p["context"]["buildDefinitionName"],
+                &settings["displayName"],
+                &settings["defaultDisplayName"],
+                &context["buildDefinitionName"],
+                &settings["statusName"],
                 &configuration["type"]["displayName"],
             ]
             .into_iter()
             .find_map(Value::as_str)
             .unwrap_or("Policy")
             .to_owned();
-            DetailCheck {
-                name,
-                status: match p["status"].as_str() {
-                    Some("approved") => CheckStatus::Success,
-                    Some("rejected" | "broken") => CheckStatus::Failure,
-                    Some("running" | "queued") => CheckStatus::Pending,
-                    _ => CheckStatus::Neutral,
-                },
-                link: String::new(),
+            let link = build
+                .zip(opt_str(configuration, "url").split_once("/_apis/"))
+                .map(|(build, (project, _))| format!("{project}/_build/results?buildId={build}"))
+                .unwrap_or_default();
+            Some(DetailCheck { name, status, link })
+        })
+        .collect()
+}
+
+/// The merge strategies a blocking policy leaves out.
+fn forbidden(policies: &[Value]) -> Vec<&'static str> {
+    const ALL: [(&str, &str); 4] = [
+        ("noFastForward", "allowNoFastForward"),
+        ("squash", "allowSquash"),
+        ("rebase", "allowRebase"),
+        ("rebaseMerge", "allowRebaseMerge"),
+    ];
+    policies
+        .iter()
+        .map(|p| &p["configuration"])
+        .filter(|c| type_is(c, STRATEGY_POLICY) && c["isBlocking"] == true && in_force(c))
+        .flat_map(|c| {
+            let out: Vec<&str> = ALL
+                .iter()
+                .filter(|(_, key)| c["settings"][*key] != true)
+                .map(|(strategy, _)| *strategy)
+                .collect();
+            // A policy that allows nothing is in a form not known here.
+            if out.len() == ALL.len() {
+                Vec::new()
+            } else {
+                out
             }
         })
         .collect()
+}
+
+/// Sends `body` to the pull request itself. For `pullRequests`, `az devops invoke` always picks
+/// the project's route, which only reads, so the repository's route reaches the rest.
+fn patch_pull(dir: &Path, repo: &RepoId, number: u64, body: &Value) -> Result<()> {
+    let place = place(repo)?;
+    let project = format!("project={}", place.project);
+    let repository = format!("repositoryId={}/pullRequests/{number}", place.repository);
+    let file = file_of(&body.to_string())?;
+    let path = file.path().to_string_lossy().into_owned();
+    let args = [
+        "devops",
+        "invoke",
+        "--detect",
+        "false",
+        "--organization",
+        &place.organization,
+        "--area",
+        "git",
+        "--resource",
+        "repositories",
+        "--api-version",
+        API_VERSION,
+        "--route-parameters",
+        &project,
+        &repository,
+        "--http-method",
+        "PATCH",
+        "--in-file",
+        &path,
+    ];
+    az(dir, &args, true).map(drop)
+}
+
+/// The completion options already set, which an update replaces as a whole, with `strategy`.
+fn completion(pull: &Value, strategy: &str) -> Value {
+    let mut options = pull["completionOptions"]
+        .as_object()
+        .cloned()
+        .unwrap_or_default();
+    options.retain(|_, value| !value.is_null());
+    options.insert("mergeStrategy".to_owned(), strategy.into());
+    Value::Object(options)
+}
+
+fn mergeability(pull: &Value) -> Mergeability {
+    match opt_str(pull, "mergeStatus").to_ascii_lowercase().as_str() {
+        "succeeded" => Mergeability::Mergeable,
+        "conflicts" | "failure" | "rejectedbypolicy" => Mergeability::Conflicting,
+        _ => Mergeability::Unknown,
+    }
 }
 
 /// The conversations: on a file as threads, the rest as comments. Read only.
@@ -440,6 +563,8 @@ fn conversation(threads: &Value, url: &str) -> (Vec<PrThread>, Vec<PrNote>) {
             .flatten()
             // Azure writes its own events into the conversation.
             .filter(|c| c["isDeleted"] != true && c["commentType"] != "system")
+            .filter(|c| !opt_str(c, "content").trim().is_empty())
+            .filter(|c| !opt_str(c, "publishedDate").is_empty())
             .map(|c| PrNote {
                 id: format!("{id}.{}", c["id"].as_u64().unwrap_or(0)),
                 author: who(&c["author"]),
@@ -482,13 +607,21 @@ fn conversation(threads: &Value, url: &str) -> (Vec<PrThread>, Vec<PrNote>) {
     (on_files, plain)
 }
 
-fn viewer_name(dir: &Path) -> Result<String> {
-    Ok(
-        az(dir, &["account", "show", "--query", "user.name"], false)?
-            .as_str()
-            .unwrap_or_default()
-            .to_owned(),
-    )
+/// Who `az` is signed in as. A token sign-in has no account, so the extension is then asked
+/// whose pull requests are "mine".
+fn viewer_name(dir: &Path, repo: &RepoId) -> Result<String> {
+    let account = az(dir, &["account", "show", "--query", "user.name"], false);
+    if let Some(name) = account.as_ref().ok().and_then(Value::as_str) {
+        return Ok(name.to_owned());
+    }
+    let mine = list(
+        dir,
+        repo,
+        &["--creator", "me", "--status", "all", "--top", "1"],
+    )?;
+    mine.first()
+        .map(|pull| who(&pull["createdBy"]))
+        .ok_or_else(|| unsupported("`az` does not say who is signed in. Run `az login`."))
 }
 
 /// Who `az` is signed in as, for Settings.
@@ -584,9 +717,9 @@ impl Forge for Azure {
                     info: info(repo, p)?,
                     author: who(&p["createdBy"]),
                     labels: Vec::new(),
-                    review: decision(&reviewers),
+                    review: None,
                     checks: None,
-                    conflicting: p["mergeStatus"] == "conflicts",
+                    conflicting: mergeability(p) == Mergeability::Conflicting,
                     review_requests: reviewers
                         .into_iter()
                         .filter(|r| r.outcome.is_none())
@@ -659,28 +792,25 @@ impl Forge for Azure {
             _ if info.is_draft => PrState::Draft,
             _ => PrState::Open,
         };
-        let place = place(repo)?;
-        let id = number.to_string();
-        let policies = az(
-            dir,
-            &[
-                "repos",
-                "pr",
-                "policy",
-                "list",
-                "--detect",
-                "false",
-                "--organization",
-                &place.organization,
-                "--id",
-                &id,
-            ],
-            false,
-        );
-        let checks_truncated = policies.is_err();
-        let checks = policies.map(|p| checks(&p)).unwrap_or_default();
+        // Unread policies hide nothing: Azure still refuses what they forbid.
+        let found = policies(dir, repo, number);
+        let checks_truncated = found.is_err();
+        let found = found.unwrap_or_default();
+        let checks = checks(&found, info.is_draft);
+        let forbidden = forbidden(&found);
+        let out = |strategy: &str| forbidden.contains(&strategy);
+        let merge_methods = [
+            (MergeMethod::Merge, out("noFastForward")),
+            (MergeMethod::Squash, out("squash")),
+            // Azure has a rebase with and one without a merge commit.
+            (MergeMethod::Rebase, out("rebase") && out("rebaseMerge")),
+        ]
+        .into_iter()
+        .filter(|(_, out)| !out)
+        .map(|(method, _)| method)
+        .collect();
         let route = [format!("pullRequestId={number}")];
-        let raw = invoke(dir, repo, "pullRequestCommits", &route, None)?;
+        let raw = invoke(dir, repo, "pullRequestCommits", &route)?;
         let mut commits: Vec<PrCommit> = raw["value"]
             .as_array()
             .into_iter()
@@ -697,6 +827,9 @@ impl Forge for Azure {
             })
             .collect();
         commits.sort_by(|a, b| a.at.cmp(&b.at));
+        // `pr show` names no labels.
+        let read = invoke(dir, repo, "pullRequestLabels", &route);
+        let labels = read.map_or_else(|_| pull["labels"].clone(), |read| read["value"].clone());
         let reviewers = reviewers(&pull);
         let strategy = opt_str(&pull["completionOptions"], "mergeStrategy");
         Ok(PrDetail {
@@ -705,16 +838,18 @@ impl Forge for Azure {
             is_private: pull["repository"]["project"]["visibility"] != "public",
             body: opt_str(&pull, "description"),
             author: who(&pull["createdBy"]),
-            viewer: viewer_name(dir).unwrap_or_default(),
+            viewer: viewer_name(dir, repo).unwrap_or_default(),
             created_at: opt_str(&pull, "creationDate"),
-            updated_at: opt_str(&pull, "creationDate"),
+            updated_at: Some(info.ended_at.clone())
+                .filter(|at| !at.is_empty())
+                .unwrap_or_else(|| opt_str(&pull, "creationDate")),
             merged_at: (state == PrState::Merged).then(|| info.ended_at.clone()),
             closed_at: (state == PrState::Closed).then(|| info.ended_at.clone()),
             is_fork: !pull["forkSource"].is_null(),
             additions: 0,
             deletions: 0,
             changed_files: 0,
-            labels: pull["labels"]
+            labels: labels
                 .as_array()
                 .into_iter()
                 .flatten()
@@ -723,27 +858,30 @@ impl Forge for Azure {
                     color: None,
                 })
                 .collect(),
-            decision: decision(&reviewers),
+            // As T3 Code: a vote may be of an earlier push, so it decides nothing here.
+            decision: None,
             reviewers,
-            mergeable: match pull["mergeStatus"].as_str() {
-                Some("succeeded") if open_now => Mergeability::Mergeable,
-                Some("conflicts") if open_now => Mergeability::Conflicting,
-                _ => Mergeability::Unknown,
+            mergeable: if open_now {
+                mergeability(&pull)
+            } else {
+                Mergeability::Unknown
             },
             behind_base: false,
             checks,
             checks_truncated,
             commits,
             commits_truncated: false,
-            auto_merge: (open_now && !pull["autoCompleteSetBy"].is_null()).then_some(
-                match strategy.as_str() {
-                    "squash" => MergeMethod::Squash,
-                    "rebase" => MergeMethod::Rebase,
-                    _ => MergeMethod::Merge,
-                },
-            ),
+            auto_merge: (open_now && !pull["autoCompleteSetBy"].is_null()).then(|| match strategy
+                .to_ascii_lowercase()
+                .as_str()
+            {
+                "squash" => MergeMethod::Squash,
+                "rebase" | "rebasemerge" => MergeMethod::Rebase,
+                "" if pull["completionOptions"]["squashMerge"] == true => MergeMethod::Squash,
+                _ => MergeMethod::Merge,
+            }),
             can_auto_merge: open_now && !info.is_draft,
-            merge_methods: vec![MergeMethod::Merge, MergeMethod::Squash, MergeMethod::Rebase],
+            merge_methods,
             // Azure says nothing of permission here; it refuses what is not allowed.
             can_write: true,
             workflows_waiting: 0,
@@ -754,7 +892,7 @@ impl Forge for Azure {
     fn activity(&self, dir: &Path, repo: &RepoId, number: u64) -> Result<PrActivity> {
         let pull = show(dir, repo, number)?;
         let route = [format!("pullRequestId={number}")];
-        let found = invoke(dir, repo, "pullRequestThreads", &route, None)?;
+        let found = invoke(dir, repo, "pullRequestThreads", &route)?;
         let url = web_url(repo, number);
         let (threads, comments) = conversation(&found, &url);
         let reviews = reviewers(&pull)
@@ -830,50 +968,62 @@ impl Forge for Azure {
         ))
     }
 
-    fn viewer(&self, dir: &Path, _repo: &RepoId) -> Result<String> {
-        viewer_name(dir)
+    fn viewer(&self, dir: &Path, repo: &RepoId) -> Result<String> {
+        viewer_name(dir, repo)
     }
 
     fn change(&self, dir: &Path, repo: &RepoId, number: u64, action: &PrAction) -> Result<()> {
         // Reading first also refuses a number of another repository.
         let pull = show(dir, repo, number)?;
         let head = opt_str(&pull["lastMergeSourceCommit"], "commitId");
+        let unchanged = |seen: &str| {
+            if head == seen {
+                Ok(())
+            } else {
+                Err(Error::InvalidInput(format!(
+                    "#{number} has new commits; refresh it first"
+                )))
+            }
+        };
+        // A policy that forbids the plain rebase leaves the one with a merge commit.
+        let strategy = |method: &MergeMethod| match method {
+            MergeMethod::Squash => "squash",
+            MergeMethod::Merge | MergeMethod::FastForward => "noFastForward",
+            MergeMethod::Rebase => {
+                let found = policies(dir, repo, number).unwrap_or_default();
+                let out = forbidden(&found);
+                if out.contains(&"rebase") && !out.contains(&"rebaseMerge") {
+                    "rebaseMerge"
+                } else {
+                    "rebase"
+                }
+            }
+        };
         match action {
             PrAction::Merge { method, head: seen } => {
-                if head != *seen {
-                    return Err(Error::InvalidInput(format!(
-                        "#{number} has new commits; refresh it first"
-                    )));
-                }
-                let strategy = match method {
-                    MergeMethod::Squash => "squash",
-                    MergeMethod::Rebase => "rebase",
-                    MergeMethod::Merge | MergeMethod::FastForward => "noFastForward",
-                };
+                unchanged(seen)?;
                 // Azure completes only the commit named here.
                 let body = json!({
                     "status": "completed",
                     "lastMergeSourceCommit": { "commitId": seen },
-                    "completionOptions": { "mergeStrategy": strategy },
+                    "completionOptions": completion(&pull, strategy(method)),
                 });
-                let route = [format!("pullRequestId={number}")];
-                invoke(dir, repo, "pullRequests", &route, Some(("PATCH", &body))).map(drop)
+                patch_pull(dir, repo, number, &body)
             }
-            PrAction::EnableAutoMerge { method, .. } => update(
-                dir,
-                repo,
-                number,
-                &[
-                    "--auto-complete",
-                    "true",
-                    "--squash",
-                    if *method == MergeMethod::Squash {
-                        "true"
-                    } else {
-                        "false"
-                    },
-                ],
-            ),
+            PrAction::EnableAutoMerge { method, head: seen } => {
+                unchanged(seen)?;
+                let mut change = vec!["--auto-complete", "true"];
+                // `pr update` can only say squash or not, so a rebase is set on its own first.
+                // Without `--squash` it then leaves the strategy alone.
+                if *method == MergeMethod::Rebase {
+                    let options = completion(&pull, strategy(method));
+                    patch_pull(dir, repo, number, &json!({ "completionOptions": options }))?;
+                } else {
+                    let squash = *method == MergeMethod::Squash;
+                    change.extend(["--squash", if squash { "true" } else { "false" }]);
+                }
+                update(dir, repo, number, &change)
+            }
             PrAction::DisableAutoMerge => update(dir, repo, number, &["--auto-complete", "false"]),
             PrAction::Ready => update(dir, repo, number, &["--draft", "false"]),
             PrAction::Draft => update(dir, repo, number, &["--draft", "true"]),
