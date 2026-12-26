@@ -36,6 +36,8 @@ pub(crate) struct Inner {
     /// Serialize secret-store changes with the settings that name them. Taken
     /// before `settings_writes`, never after.
     pub(crate) secret_writes: Mutex<()>,
+    /// OpenRouter's public list of speech models, and when it came.
+    pub(crate) speech_models: Mutex<Option<(std::time::Instant, crate::voice::SpeechCatalog)>>,
     pub(crate) account_runtime: Mutex<HashMap<String, crate::accounts::AccountRuntime>>,
     /// Per Antigravity account: whether its `agy` last said that Enterprise is
     /// a Google sign-in.
@@ -394,6 +396,7 @@ impl Engine {
                 account_writes: Mutex::new(()),
                 settings_writes: Mutex::new(()),
                 secret_writes: Mutex::new(()),
+                speech_models: Mutex::default(),
                 account_runtime: Mutex::default(),
                 enterprise_google: Mutex::default(),
                 antigravity_starts: Mutex::default(),

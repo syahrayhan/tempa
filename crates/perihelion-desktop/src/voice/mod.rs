@@ -4,7 +4,7 @@
 use std::sync::Arc;
 
 use gpui_kit::{App, Global};
-use perihelion_engine::VoiceHost;
+use perihelion_engine::{Engine, SpeechReply, SpeechRequest, VoiceHost};
 
 #[cfg(target_os = "macos")]
 mod native;
@@ -19,6 +19,17 @@ pub trait Sound {
     fn word(&self) -> Option<(usize, usize)>;
     /// Holds the voice at its place, or lets it go on.
     fn set_paused(&self, _paused: bool) {}
+    /// Where a recording is, and how long it is, in seconds.
+    fn seconds(&self) -> f64 {
+        0.
+    }
+    fn duration(&self) -> f64 {
+        0.
+    }
+    /// Plays a recording from `seconds` on.
+    fn seek(&self, _seconds: f64) {}
+    /// How fast a recording plays; 1 is normal.
+    fn set_rate(&self, _rate: f32) {}
 }
 
 pub trait VoiceDevices: VoiceHost {
@@ -26,10 +37,14 @@ pub trait VoiceDevices: VoiceHost {
     fn supported(&self) -> bool {
         true
     }
-    /// Plays a WAV file held in memory.
+    /// Plays a WAV or MP3 file held in memory.
     fn play(&self, wav: &[u8]) -> Result<Box<dyn Sound>, String>;
     /// Reads `text` with the system voice. `speed` is 1 for normal.
     fn speak(&self, text: &str, speed: f32, language: &str) -> Result<Box<dyn Sound>, String>;
+    /// Sends a request to a cloud voice. Blocks, so not on the UI thread.
+    fn send_speech(&self, engine: &Engine, request: &SpeechRequest) -> Result<SpeechReply, String> {
+        request.send(&engine.speech_dir())
+    }
 }
 
 pub(crate) const MICROPHONE_SETTINGS: &str =
@@ -54,7 +69,7 @@ pub fn install_system(cx: &mut App) {
 
 /// Removes what earlier runs recorded and no draft kept. Only the app calls
 /// this: the folder is the one of this computer's real recordings.
-pub fn sweep_recordings(engine: perihelion_engine::Engine, cx: &mut App) {
+pub fn sweep_recordings(engine: Engine, cx: &mut App) {
     cx.background_executor()
         .spawn(async move { engine.sweep_recordings(&crate::attachment_preview::pasted_root()) })
         .detach();

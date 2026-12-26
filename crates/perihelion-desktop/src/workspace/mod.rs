@@ -1156,9 +1156,13 @@ impl Workspace {
             }),
             cx.on_app_quit(|this, cx| {
                 this.awake.set(false);
-                let busy = this.end_all_dictation();
+                let mut busy = this.end_all_dictation();
+                busy |= this.end_reading_for_quit(cx);
+                if let Some((settings, _)) = &this.settings_view {
+                    busy |= settings.update(cx, |settings, _| settings.end_preview());
+                }
                 this.flush_composer_draft(cx);
-                // Time for a stopped request to remove its audio file.
+                // Time for a stopped request to remove its file.
                 let wait = Duration::from_millis(if busy { 90 } else { 0 });
                 cx.background_executor().timer(wait)
             }),

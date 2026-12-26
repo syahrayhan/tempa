@@ -6,7 +6,7 @@ use std::time::Duration;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
     Disableable as _, Sizable as _,
-    button::ButtonVariants as _,
+    button::{ButtonVariant, ButtonVariants as _},
     h_flex,
     input::{Input, InputEvent, InputState, Textarea, TextareaState},
     v_flex,
@@ -17,8 +17,8 @@ use gpui_kit::{
     SharedString, Styled as _, Subscription, Window, div, px,
 };
 use perihelion_engine::{
-    Access, Capture, CloudKind, CustomWord, Destination, MAX_WORDS, Microphone, SAMPLE_RATE,
-    ShortcutMode, pick_microphone, wav,
+    Access, Capture, CloudKind, CustomWord, Destination, MAX_WORDS, Microphone, READ_CLOUDS,
+    SAMPLE_RATE, ShortcutMode, pick_microphone, read_company, wav,
 };
 
 use super::managed_note;
@@ -28,6 +28,8 @@ use super::{
 };
 use crate::motion::Button;
 use crate::voice::{self, Sound};
+
+mod read_aloud;
 
 /// Spoken languages offered besides auto, by ISO 639-1 code.
 const LANGUAGES: [(&str, &str); 20] = [
@@ -118,6 +120,7 @@ pub(super) struct VoicePanel {
     tests: u64,
     /// Counts draws of this page, so a test stops once it is no longer shown.
     drawn: Cell<u64>,
+    read: read_aloud::ReadPanel,
 }
 
 impl VoicePanel {
@@ -174,12 +177,14 @@ impl VoicePanel {
             denied: false,
             tests: 0,
             drawn: Cell::new(0),
+            read: read_aloud::ReadPanel::new(settings, window, cx),
         }
     }
 
     /// Whether a form holds something not saved.
     pub(super) fn unfinished(&self, cx: &gpui_kit::App) -> bool {
-        self.saving || (self.editing.is_some() && !read_text(&self.key, cx).is_empty())
+        let open = self.editing.is_some() || self.read.asking.is_some();
+        self.saving || (open && !read_text(&self.key, cx).is_empty())
     }
 }
 
@@ -211,6 +216,7 @@ impl SettingsView {
             .to_owned();
         let base_url = saved.map(|s| s.base_url.clone()).unwrap_or_default();
         let panel = &mut self.voice;
+        panel.read.asking = None;
         panel.editing = Some(kind);
         panel.error = None;
         for (input, value) in [
@@ -223,8 +229,38 @@ impl SettingsView {
         cx.notify();
     }
 
+    /// Removes a key once that is confirmed: dictation and read aloud share it.
+    fn ask_remove_key(&mut self, kind: CloudKind, window: &mut Window, cx: &mut Context<Self>) {
+        let view = cx.weak_entity();
+        let company = read_company(kind);
+        let uses = if READ_CLOUDS.contains(&kind) {
+            "dictation or read aloud"
+        } else {
+            "dictation"
+        };
+        crate::dialogs::alert(window, cx, move |alert, _, _| {
+            let view = view.clone();
+            alert
+                .title(format!("Remove the {company} key?"))
+                .description(format!("{company} can no longer be used for {uses}."))
+                .confirm()
+                .ok_text("Remove key")
+                .ok_variant(ButtonVariant::Danger)
+                .on_ok(move |_, window, cx| {
+                    let _ = view.update(cx, |this, cx| this.change_service(kind, true, window, cx));
+                    true
+                })
+        });
+    }
+
     /// Saves or removes a service off the UI thread: keys are in the Keychain.
-    fn change_service(&mut self, kind: CloudKind, remove: bool, cx: &mut Context<Self>) {
+    fn change_service(
+        &mut self,
+        kind: CloudKind,
+        remove: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.voice.saving {
             return;
         }
@@ -234,7 +270,7 @@ impl SettingsView {
         let model = read_text(&self.voice.model, cx);
         let base_url = read_text(&self.voice.base_url, cx);
         let engine = self.engine.clone();
-        cx.spawn(async move |this, cx| {
+        cx.spawn_in(window, async move |this, cx| {
             let saved = cx
                 .background_spawn(async move {
                     if remove {
@@ -244,13 +280,17 @@ impl SettingsView {
                     }
                 })
                 .await;
-            let _ = this.update(cx, |this, cx| {
+            let _ = this.update_in(cx, |this, window, cx| {
                 this.voice.saving = false;
+                let done = saved.is_ok();
                 match saved {
                     Ok(()) => this.voice.editing = None,
                     Err(error) => this.voice.error = Some(error.to_string().into()),
                 }
                 this.voice_changed(cx);
+                if done {
+                    this.reader_key_saved(kind, remove, window, cx);
+                }
             });
         })
         .detach();
@@ -434,31 +474,32 @@ impl SettingsView {
         if let Some(error) = &panel.error {
             fields = fields.child(div().text_xs().child(error.clone()));
         }
-        let buttons = h_flex()
-            .justify_end()
-            .gap_2()
-            .children(saved.then(|| {
-                Button::new("voice-service-remove")
-                    .ghost()
-                    .small()
-                    .label("Remove key")
-                    .icon(IconName::Trash)
-                    .disabled(panel.saving)
-                    .on_click(
-                        cx.listener(move |this, _, _, cx| this.change_service(kind, true, cx)),
-                    )
-            }))
-            .child(
-                Button::new("voice-service-save")
-                    .primary()
-                    .small()
-                    .min_w(px(80.))
-                    .label("Save")
-                    .disabled(panel.saving)
-                    .on_click(
-                        cx.listener(move |this, _, _, cx| this.change_service(kind, false, cx)),
-                    ),
-            );
+        let buttons =
+            h_flex()
+                .justify_end()
+                .gap_2()
+                .children(saved.then(|| {
+                    Button::new("voice-service-remove")
+                        .ghost()
+                        .small()
+                        .label("Remove key")
+                        .icon(IconName::Trash)
+                        .disabled(panel.saving)
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.ask_remove_key(kind, window, cx)
+                        }))
+                }))
+                .child(
+                    Button::new("voice-service-save")
+                        .primary()
+                        .small()
+                        .min_w(px(80.))
+                        .label("Save")
+                        .disabled(panel.saving)
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.change_service(kind, false, window, cx)
+                        })),
+                );
         fields.child(buttons).into_any_element()
     }
 
@@ -1078,47 +1119,6 @@ impl SettingsView {
             );
         }
         rows
-    }
-
-    fn read_aloud_rows(&self, look: &Look, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let voice = &self.settings.voice;
-        let provider = self.pick(
-            "voice-read-aloud",
-            "Speech provider",
-            vec![("Off".into(), false), ("System voice".into(), true)],
-            voice.read_aloud,
-            |this, value, _, cx| this.set(cx, |s| s.voice.read_aloud = value),
-            cx,
-        );
-        let speed = self.pick(
-            "voice-read-speed",
-            "Reading speed",
-            [75u16, 100, 125, 150]
-                .into_iter()
-                .map(|s| (format!("{}×", f32::from(s) / 100.).into(), s))
-                .collect(),
-            voice.read_speed,
-            |this, value, _, cx| this.set(cx, |s| s.voice.read_speed = value),
-            cx,
-        );
-        let note = if voice::devices(cx).supported() {
-            "Reads a finished reply on this device with the button beside it."
-        } else {
-            "Speech is not supported here."
-        };
-        vec![
-            setting_row(look, "Speech provider", Some(note.into()), provider),
-            setting_row(look, "Reading speed", None, speed),
-            self.switch_row(
-                look,
-                "voice-read-code",
-                "Read code blocks",
-                "Code blocks are skipped by default.",
-                voice.read_code,
-                |s, v| s.voice.read_code = v,
-                cx,
-            ),
-        ]
     }
 
     pub(super) fn voice_page(&self, cx: &mut Context<Self>) -> Sections {
