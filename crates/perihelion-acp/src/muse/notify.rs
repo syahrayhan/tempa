@@ -1,7 +1,7 @@
 //! What `muse serve` reports on its own, as ACP updates and requests, and the
 //! client's answers to those requests.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde_json::{Value, json};
@@ -51,6 +51,8 @@ pub(super) struct Feed {
     flush_at: Option<Instant>,
     /// Open approvals by id, as last reported.
     approvals: HashMap<String, Value>,
+    /// Questions shown so far; one that is reported again is not asked twice.
+    questions: HashSet<String>,
 }
 
 impl Feed {
@@ -684,11 +686,7 @@ impl Adapter {
         let Some(id) = text_of(params, "userInputId") else {
             return;
         };
-        let open = self
-            .asks
-            .values()
-            .any(|ask| matches!(ask, Ask::Question(input) if input["userInputId"] == id));
-        if open {
+        if !self.feed.questions.insert(id.to_owned()) {
             return;
         }
         let mut properties = serde_json::Map::new();
@@ -721,14 +719,15 @@ impl Adapter {
             if multiple && !options.is_empty() {
                 field["type"] = "array".into();
                 field["items"] = json!({"anyOf": options});
-                for (from, to) in [("minSelections", "minItems"), ("maxSelections", "maxItems")] {
-                    if let Some(limit) = question["selection"][from].as_u64() {
-                        field[to] = limit.into();
-                    }
+                // Muse wants an answer to every question, and the form demands
+                // one only of a required field with a `minItems`. The note
+                // marker makes "Other" part of this question, so words alone
+                // count.
+                let least = question["selection"]["minSelections"].as_u64();
+                field["minItems"] = least.unwrap_or(0).max(1).into();
+                if let Some(most) = question["selection"]["maxSelections"].as_u64() {
+                    field["maxItems"] = most.into();
                 }
-                // The form demands a pick or typed words only of a required
-                // field with a `minItems`; the note marker makes "Other"
-                // part of this question, so words alone count.
                 required.push(key.to_owned());
                 properties.insert(key.to_owned(), field);
                 properties.insert(
@@ -742,7 +741,6 @@ impl Adapter {
             }
             if !options.is_empty() {
                 field["oneOf"] = options.into();
-                field["_meta"] = json!({"cognition.ai/allowOther": true});
             }
             required.push(key.to_owned());
             properties.insert(key.to_owned(), field);
@@ -759,6 +757,8 @@ impl Adapter {
             "mode": "form",
             "message": items::cut(&message.join("\n"), 4096, false),
             "requestedSchema": {"type": "object", "properties": properties, "required": required},
+            // A single choice takes typed words too.
+            "_meta": {"cognition.ai/allowOther": true},
         });
         self.ask(Ask::Question(params.clone()), "elicitation/create", request);
     }
@@ -795,6 +795,7 @@ impl Adapter {
     pub(super) fn drop_asks(&mut self) {
         self.close_asks(|_| true);
         self.feed.approvals.clear();
+        self.feed.questions.clear();
     }
 
     /// The client's answer to a request of ours.

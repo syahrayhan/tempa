@@ -933,31 +933,39 @@ fn a_question_that_needs_an_answer_is_never_sent_in_part() {
     let questions = json!([
         {"id": "one", "header": "H", "question": "Which?", "options": [{"label": "A"}]},
         {"id": "many", "header": "M", "question": "Which ones?",
-         "selection": {"mode": "multiple", "minSelections": 1},
-         "options": [{"label": "B"}]},
+         "selection": {"mode": "multiple"}, "options": [{"label": "B"}]},
     ]);
-    rig.notify(
-        "userInput/requested",
-        json!({"userInputId": "u", "questions": questions}),
-    );
+    let request = json!({"userInputId": "u", "questions": questions});
+    rig.notify("userInput/requested", request.clone());
     let asked = rig.asked("elicitation/create");
-    // The card cannot go without it; words alone in "Other" are enough.
-    let form =
-        crate::elicitation::parse_form("Which?", Some(&asked["params"]["requestedSchema"]), None)
-            .unwrap();
+    // The card cannot go without it; words alone are enough for either.
+    let (_, crate::elicitation::Elicitation::Form(form)) =
+        crate::elicitation::parse(Some(&asked["params"])).unwrap()
+    else {
+        panic!("not a form");
+    };
     let answer = |chosen: &[&str], text: Option<&str>| crate::elicitation::Answer {
         chosen: chosen.iter().map(|c| (*c).to_owned()).collect(),
         text: text.map(str::to_owned),
     };
     let mut answers = crate::elicitation::Answers::new();
-    answers.insert("one".into(), answer(&["A"], None));
+    answers.insert("one".into(), answer(&[], Some("neither")));
     assert!(form.content(&answers).is_none());
     answers.insert("many".into(), answer(&[], Some("mine")));
     let content = form.content(&answers).unwrap();
+    assert_eq!(content["one"], "neither");
     assert_eq!(content["many__other"], "mine");
     rig.send(json!({"id": asked["id"], "result": {"action": "accept", "content": {"one": "A"}}}));
     assert_eq!(rig.sent("userInput/answer"), Value::Null);
     assert_eq!(rig.sent("userInput/cancel")["userInputId"], "u");
+    // Reported again after the answer, it opens no second card.
+    let shown = |rig: &Rig| {
+        let asks = rig.client.iter();
+        asks.filter(|m| m["method"] == "elicitation/create").count()
+    };
+    let before = shown(&rig);
+    rig.notify("userInput/requested", request);
+    assert_eq!(shown(&rig), before);
     // Nothing to show is no reason to leave Muse waiting.
     rig.notify(
         "userInput/requested",

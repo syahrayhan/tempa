@@ -435,8 +435,6 @@ fn nothing_is_sent_to_an_agent_left_looser_than_the_chat(cx: &mut gpui_kit::Test
     }
 }
 
-/// A request already on its way when Stop was pressed gets no card, and the
-/// next message is sent as usual.
 #[gpui_kit::test]
 fn a_muse_reply_says_it_keeps_its_mode_until_it_ends(cx: &mut gpui_kit::TestAppContext) {
     let fake = Fake::new(cx);
@@ -465,6 +463,8 @@ fn a_muse_reply_says_it_keeps_its_mode_until_it_ends(cx: &mut gpui_kit::TestAppC
     });
 }
 
+/// A request already on its way when Stop was pressed gets no card, and the
+/// next message is sent as usual.
 #[gpui_kit::test]
 fn a_request_that_arrives_after_stop_waits_for_nobody(cx: &mut gpui_kit::TestAppContext) {
     let fake = Fake::new(cx);
