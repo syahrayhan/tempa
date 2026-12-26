@@ -141,6 +141,21 @@ impl Workspace {
             .map(|card| card.view.clone())
     }
 
+    /// Files dropped on a chat that waits on a question go to its card, never
+    /// into the composer's draft, which is out of sight. Says whether it did.
+    pub(super) fn drop_on_question(
+        &self,
+        thread: &ThreadId,
+        paths: &gpui_kit::ExternalPaths,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(card) = self.question_card_of(thread) else {
+            return false;
+        };
+        card.update(cx, |card, cx| card.drop_files(paths.paths().to_vec(), cx));
+        true
+    }
+
     /// The card under a pane that only follows its chat.
     pub(super) fn pane_question(&self, thread: &ThreadId) -> Option<impl IntoElement> {
         self.question_card_of(thread)

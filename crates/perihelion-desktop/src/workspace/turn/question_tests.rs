@@ -307,3 +307,30 @@ fn a_folder_is_refused_in_words(cx: &mut TestAppContext) {
         assert!(card.note().is_some_and(|note| note.contains("folder")));
     });
 }
+
+#[gpui_kit::test]
+fn a_file_dropped_beside_a_card_stays_out_of_the_hidden_draft(cx: &mut TestAppContext) {
+    use gpui_kit::{FileDropEvent, PlatformInput};
+    let fake = asked(cx);
+    let file = fake.folder.path().join("limits.txt");
+    std::fs::write(&file, "10 a second").unwrap();
+    cx.update_window(fake.frame, |_, window, app| {
+        window.render_frame(app);
+        // Beside the card.
+        let position = window.find("question-stop").bounds().center();
+        let paths = gpui_kit::ExternalPaths(vec![file.clone()].into());
+        for event in [
+            FileDropEvent::Entered { position, paths },
+            FileDropEvent::Submit { position },
+        ] {
+            let _ = window.dispatch_event(PlatformInput::FileDrop(event), app);
+        }
+    })
+    .unwrap();
+    cx.run_until_parked();
+    fake.act(cx, |ws, _, cx| {
+        assert!(ws.attached_files.is_empty(), "{:?}", ws.attached_files);
+        let note = ws.cards[0].view.read(cx).note();
+        assert_eq!(note, Some("This question takes no files."));
+    });
+}

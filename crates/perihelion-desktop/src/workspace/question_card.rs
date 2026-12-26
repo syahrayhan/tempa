@@ -419,6 +419,16 @@ impl QuestionCard {
         }
     }
 
+    /// Files dropped on the card or beside it.
+    pub(super) fn drop_files(&mut self, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
+        if self.takes_files(self.current) {
+            self.add_files(self.current, paths, cx);
+        } else {
+            self.note = Some("This question takes no files.");
+            cx.notify();
+        }
+    }
+
     fn pick_files(&mut self, cx: &mut Context<Self>) {
         let ix = self.current;
         let paths = cx.prompt_for_paths(PathPromptOptions {
@@ -915,10 +925,8 @@ impl Render for QuestionCard {
             .capture_any_mouse_down(cx.listener(|this, _, _, _| this.acted = true))
             .drag_over::<ExternalPaths>(|style, _, _, _| style.opacity(0.8))
             .on_drop(cx.listener(|this, paths: &ExternalPaths, _, cx| {
-                if this.takes_files(this.current) {
-                    cx.stop_propagation();
-                    this.add_files(this.current, paths.paths().to_vec(), cx);
-                }
+                cx.stop_propagation();
+                this.drop_files(paths.paths().to_vec(), cx);
             }))
             .w_full()
             .min_w_0()
