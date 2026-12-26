@@ -31,8 +31,8 @@ use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 
-pub use agent::{DeviceContext, DeviceOutcome};
 pub(crate) use agent::Request as DeviceRequest;
+pub use agent::{DeviceContext, DeviceOutcome};
 pub use capture::clear_screenshot_files;
 pub use config::{DeviceSource, DeviceSourceKind};
 pub use host::{AndroidSdk, Env, HostReport, MachineGateway};

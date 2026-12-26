@@ -62,7 +62,11 @@ impl DeviceTabs {
 
     /// The devices the Device tabs of `chat` show.
     pub(super) fn open_in(&self, chat: &ThreadId, cx: &App) -> Vec<perihelion_engine::Device> {
-        let mut views: Vec<_> = self.views.iter().filter(|(key, _)| key.0 == *chat).collect();
+        let mut views: Vec<_> = self
+            .views
+            .iter()
+            .filter(|(key, _)| key.0 == *chat)
+            .collect();
         views.sort_by_key(|(key, _)| key.1);
         views
             .into_iter()
@@ -105,9 +109,7 @@ impl Workspace {
             this.on_device_event(&owner, view, event, window, cx);
             cx.notify();
         });
-        self.devices
-            .views
-            .insert(key, (view.clone(), subscription));
+        self.devices.views.insert(key, (view.clone(), subscription));
         view
     }
 
@@ -171,7 +173,12 @@ impl Workspace {
         }
     }
 
-    pub(super) fn close_device_tab(&mut self, key: &Key, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn close_device_tab(
+        &mut self,
+        key: &Key,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self
             .open
             .as_ref()
@@ -187,9 +194,11 @@ impl Workspace {
     /// Forgets the view of a tab that closed, and releases what the chat's
     /// agent held of its device.
     pub(super) fn drop_device_view(&mut self, key: &Key, cx: &mut Context<Self>) {
-        let device = self.devices.views.get(key).and_then(|(view, _)| {
-            view.read(cx).device_id().map(str::to_owned)
-        });
+        let device = self
+            .devices
+            .views
+            .get(key)
+            .and_then(|(view, _)| view.read(cx).device_id().map(str::to_owned));
         self.devices.close(key);
         if let Some(id) = device {
             let (devices, chat) = (self.engine.devices(), key.0.clone());

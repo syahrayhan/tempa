@@ -411,13 +411,12 @@ impl Devices {
         let env = self.env();
         let node = toolchain::check_node(env.program("node"))?;
         let path = host::tool_path(env, &host::android_sdk(env));
-        let entry =
-            toolchain::ensure_agent_device(&self.root, env.program("npm"), &path, &|pid| {
-                *lock(&self.agents.installing) = Some(pid);
-                if cancelled() {
-                    process::signal_group(pid, "KILL");
-                }
-            });
+        let entry = toolchain::ensure_agent_device(&self.root, env.program("npm"), &path, &|pid| {
+            *lock(&self.agents.installing) = Some(pid);
+            if cancelled() {
+                process::signal_group(pid, "KILL");
+            }
+        });
         *lock(&self.agents.installing) = None;
         Ok((node, entry?))
     }
@@ -450,7 +449,13 @@ impl Devices {
         };
         let mut bound: Vec<&str> = platform.to_vec();
         let config = config.to_string_lossy();
-        bound.extend([device.id.as_str(), "--config", &config, "--session", session]);
+        bound.extend([
+            device.id.as_str(),
+            "--config",
+            &config,
+            "--session",
+            session,
+        ]);
         let options = json!({
             "entry": entry,
             "bound": bound,
@@ -511,9 +516,8 @@ impl Devices {
 
     /// Releases what `chat`'s agent holds of the device `id`, as when its tab closes.
     pub fn release_agent_device(&self, chat: &ThreadId, id: &str) {
-        let taken = self.take_claims(|claim| {
-            claim.chat == *chat && names(&claim.device, &claim.opened_as, id)
-        });
+        let taken = self
+            .take_claims(|claim| claim.chat == *chat && names(&claim.device, &claim.opened_as, id));
         taken.iter().for_each(|claim| self.release(claim));
     }
 
@@ -661,7 +665,9 @@ impl Devices {
         let Some((device, _)) = self.held(chat, open, id).pop() else {
             return Err(match id {
                 None => "No device is open in this chat. Call device_open first.".into(),
-                Some(id) => format!("Device {id} is not open in this chat. Call device_open first."),
+                Some(id) => {
+                    format!("Device {id} is not open in this chat. Call device_open first.")
+                }
             });
         };
         if device.source != LOCAL_SOURCE {
@@ -821,7 +827,11 @@ fn not_local(label: &str, pooled: bool) -> String {
 }
 
 /// The device `id` names, else the booted one of `platform`, else the first.
-fn pick(devices: &[Device], id: Option<&str>, platform: Option<Platform>) -> Result<Device, String> {
+fn pick(
+    devices: &[Device],
+    id: Option<&str>,
+    platform: Option<Platform>,
+) -> Result<Device, String> {
     if let Some(id) = id {
         let exact = devices.iter().find(|device| device.id == id);
         let running = || {
@@ -841,7 +851,9 @@ fn pick(devices: &[Device], id: Option<&str>, platform: Option<Platform>) -> Res
         return Err("No simulators or emulators were found. Call device_list to see why.".into());
     };
     if candidates.iter().any(|d| d.platform != first.platform) {
-        return Err("Both iOS and Android devices are available; pass platform or deviceId.".into());
+        return Err(
+            "Both iOS and Android devices are available; pass platform or deviceId.".into(),
+        );
     }
     let booted = candidates.iter().find(|device| device.booted);
     Ok((*booted.unwrap_or(first)).clone())

@@ -29,9 +29,8 @@ impl Workspace {
         };
         let engine = self.engine.clone();
         let (asked, tool, args) = (chat.clone(), call.tool.clone(), call.args.clone());
-        let work = cx.background_spawn(async move {
-            engine.device_request(&asked, &tool, &args, &context)
-        });
+        let work = cx
+            .background_spawn(async move { engine.device_request(&asked, &tool, &args, &context) });
         cx.spawn_in(window, async move |this, cx| {
             let reply = work.await.map(|outcome| {
                 let _ = this.update_in(cx, |this, window, cx| {

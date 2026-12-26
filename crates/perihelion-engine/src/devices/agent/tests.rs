@@ -4,8 +4,8 @@
 use std::sync::{Arc, Mutex};
 
 use super::*;
-use crate::devices::tests::{HUB_LIST, env, fake_hub, script};
 use crate::Isolation;
+use crate::devices::tests::{HUB_LIST, env, fake_hub, script};
 use perihelion_core::ProjectId;
 
 const NPM: &str = r#"echo "$@" >> "$(dirname "$0")/npm.log"
@@ -123,7 +123,11 @@ fn an_agent_opens_looks_at_and_closes_a_device_of_its_chat() {
         std::fs::metadata(&config).unwrap().permissions().mode() & 0o777,
         0o600
     );
-    assert!(std::fs::read_to_string(&config).unwrap().contains("secret-daemon"));
+    assert!(
+        std::fs::read_to_string(&config)
+            .unwrap()
+            .contains("secret-daemon")
+    );
     let log = std::fs::read_to_string(fixture.dir.path().join("bin/npm.log")).unwrap();
     assert!(log.trim_end().ends_with("agent-device@0.22.0"), "{log}");
     let started = std::fs::read_to_string(fixture.dir.path().join("bin/node.log")).unwrap();
@@ -154,7 +158,12 @@ fn an_agent_opens_looks_at_and_closes_a_device_of_its_chat() {
     let taken = fixture
         .ask(&two, "device_open", json!({"deviceId": "AAA"}))
         .unwrap();
-    assert!(!read(&taken)["quickStart"].as_str().unwrap().contains("'One'"));
+    assert!(
+        !read(&taken)["quickStart"]
+            .as_str()
+            .unwrap()
+            .contains("'One'")
+    );
     assert_eq!(fixture.released(), 1);
     assert!(!command.exists(), "the released launcher is gone");
 
@@ -198,7 +207,13 @@ fn turning_access_off_ends_what_agents_hold_and_a_planning_chat_only_looks() {
     fixture.engine.devices().end_agents();
     assert_eq!(fixture.released(), 1);
     assert!(!command.exists());
-    assert!(!fixture.dir.path().join("data/devices/agent/host.json").exists());
+    assert!(
+        !fixture
+            .dir
+            .path()
+            .join("data/devices/agent/host.json")
+            .exists()
+    );
 }
 
 #[test]
@@ -226,19 +241,17 @@ fn a_closed_tab_releases_and_other_machines_are_refused() {
         open: vec![pooled],
         ..DeviceContext::default()
     };
-    let shot = fixture.engine.device_request(
-        &chat,
-        "device_screenshot",
-        &json!({}),
-        &context,
-    );
+    let shot = fixture
+        .engine
+        .device_request(&chat, "device_screenshot", &json!({}), &context);
     assert!(shot.is_err());
 
     let stopped = DeviceContext::default();
     stopped.stopped.store(true, Ordering::SeqCst);
-    let late = fixture
-        .engine
-        .device_request(&chat, "device_open", &json!({"deviceId": "BBB"}), &stopped);
+    let late =
+        fixture
+            .engine
+            .device_request(&chat, "device_open", &json!({"deviceId": "BBB"}), &stopped);
     assert!(late.is_err());
     assert!(fixture.engine.devices().held(&chat, &[], None).is_empty());
 }
@@ -321,7 +334,10 @@ fn the_launcher_adds_its_device_and_refuses_to_change_the_connection() {
     };
     let (ok, said) = run(&["snapshot", "-i"]);
     assert!(ok, "{said}");
-    assert!(said.starts_with("snapshot -i --platform ios --udid AAA --config "), "{said}");
+    assert!(
+        said.starts_with("snapshot -i --platform ios --udid AAA --config "),
+        "{said}"
+    );
     assert!(said.trim_end().ends_with("--session s1"), "{said}");
     assert!(!said.contains("secret-daemon"));
     for args in [&["daemon", "stop"][..], &["connect"], &["device", "status"]] {
