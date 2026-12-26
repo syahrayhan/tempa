@@ -785,6 +785,8 @@ pub struct Workspace {
     quit_keys: quit::QuitKeys,
     /// Side chats (`/btw`) per thread; each has its own read-only agent.
     side_chats: HashMap<ThreadId, side_chat::SideChat>,
+    /// What running turns ask, the oldest first.
+    cards: Vec<asking::Card>,
     /// A passage quoted into a chat's side chat and not asked yet.
     side_quotes: HashMap<ThreadId, String>,
     /// The message each side chat was opened from.
@@ -809,6 +811,7 @@ mod agent_images;
 mod agent_requests;
 mod announcer;
 mod archive;
+mod asking;
 mod at_mentions;
 mod auto_pull;
 mod background;
@@ -894,6 +897,7 @@ mod palette_extras;
 mod panels;
 mod plan;
 mod proactive;
+mod question_card;
 pub(crate) use app_menu::{
     About, BringAllToFront, CheckForUpdates, Hide, HideOthers, ShowAll, ToggleFullScreen,
 };
@@ -1458,6 +1462,7 @@ impl Workspace {
             open_comparison: None,
             quit_keys: Default::default(),
             side_chats: HashMap::new(),
+            cards: Vec::new(),
             side_quotes: HashMap::new(),
             side_sources: HashMap::new(),
             side_chat_input,

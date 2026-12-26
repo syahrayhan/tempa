@@ -11,6 +11,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Shortcuts live in `keybindings.json`, with `when` conditions and several keys per command.
 - New threads can use a fallback model when the default provider is out of usage.
 - Settings → Providers has a health check interval.
+- An agent can ask you questions while it works: answer them on a card in place of the composer, with choices, your own words or files.
+- A link an agent asks you to open shows its host and opens only when you press it.
 - Agents can ask for a secret in a private card; the value never enters the chat.
 - Pasted API keys can be saved to a private file instead of being sent.
 - 1Password `op://` references work in key and token fields.

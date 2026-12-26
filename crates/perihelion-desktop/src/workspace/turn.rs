@@ -38,6 +38,8 @@ mod option_tests;
 #[cfg(test)]
 mod prompt_tests;
 #[cfg(test)]
+mod question_tests;
+#[cfg(test)]
 mod send_tests;
 
 /// The model, options, attachments and MCP servers a turn starts with.
@@ -1385,9 +1387,16 @@ impl Workspace {
         let needs_approval =
             permission.is_some() && matches!(event, AgentEvent::PermissionRequest { .. });
         let thread_id = live.thread_id.clone();
+        let closed = live.connection.is_closed();
+        let generation = live.generation;
+        let asked = self.sync_questions(key, cx).is_some();
+        if let AgentEvent::QuestionCompleted { request_id } = &event {
+            let asker = asking::Asker::Turn(key.to_owned(), generation);
+            self.link_completed(&asker, request_id, cx);
+        }
         // A turn that ends after the agent was shut down leaves no one for the
         // next message, which starts a new agent.
-        if matches!(event, AgentEvent::Exited { .. }) || (finished && live.connection.is_closed()) {
+        if matches!(event, AgentEvent::Exited { .. }) || (finished && closed) {
             self.live.remove(key);
         }
         if let Some(draft) = unsent {
@@ -1400,7 +1409,14 @@ impl Workspace {
             self.notice_about(&thread_id, notice);
         }
         if !in_turn {
-            if let AgentEvent::Error { message } = &event {
+            if let AgentEvent::Question { request_id, .. } = &event {
+                // No turn waits for it, so nothing could show the answer.
+                if let Some(live) = self.live.get(key) {
+                    let _ = live.connection.respond_question(request_id, None);
+                }
+                self.notice_about(&thread_id, "Dismissed a question asked after its turn.");
+                cx.notify();
+            } else if let AgentEvent::Error { message } = &event {
                 // A second refusal must not hide why a command was not sent.
                 let told = self.notice.as_deref().is_some_and(|notice| {
                     notice == plan_hold::NOT_SWITCHED || notice.starts_with(plan_hold::NOT_SENT)
@@ -1454,6 +1470,9 @@ impl Workspace {
         if needs_approval {
             self.notify_thread(&thread_id, NoticeKind::Approval, "needs your approval", cx);
         }
+        if asked {
+            self.notify_thread(&thread_id, NoticeKind::Input, "asks a question", cx);
+        }
         if finished {
             self.reload_open_thread();
             if self
@@ -1489,11 +1508,13 @@ impl Workspace {
             if !limited && !self.queue.is_paused(&thread_id) {
                 self.after_turn(&thread_id, cx);
             }
-        } else if approval_changed
-            && matches!(
-                event,
-                AgentEvent::PermissionRequest { .. } | AgentEvent::ToolCallUpdate { .. }
-            )
+        } else if asked
+            || matches!(event, AgentEvent::QuestionWithdrawn { .. })
+            || approval_changed
+                && matches!(
+                    event,
+                    AgentEvent::PermissionRequest { .. } | AgentEvent::ToolCallUpdate { .. }
+                )
         {
             self.reload_projects();
         }

@@ -288,7 +288,7 @@ impl SettingsView {
             notifications.push(self.switch_row(
                 &look,
                 "notify-approval",
-                "Approval needed",
+                "Approval or input needed",
                 "",
                 false,
                 |s, v| s.notify_on_approval = v,

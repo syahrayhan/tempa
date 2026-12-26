@@ -11,6 +11,7 @@ pub(super) mod details_card;
 pub(super) mod draft_hero;
 mod model_picker;
 pub(super) mod permission_menu;
+mod question_row;
 mod timeline;
 mod tool_images;
 mod transcript_actions;
@@ -116,6 +117,7 @@ impl Workspace {
             | ItemKind::CommandExecution
             | ItemKind::ToolCall
             | ItemKind::FileChange => self.render_step(item, expanded, toggle, window, cx),
+            ItemKind::Question => self.render_question_row(item, expanded, toggle, cx),
             ItemKind::ProposedPlan => {
                 let entries: Vec<(String, String)> = item
                     .detail
@@ -900,7 +902,9 @@ impl Workspace {
             .on_drop(cx.listener(|this, paths: &gpui_kit::ExternalPaths, _, cx| {
                 let Some(open) = &this.open else { return };
                 let (thread, workdir) = (open.thread.id.clone(), open.workdir.clone());
-                this.attach_to_draft(&thread, paths.paths(), &workdir, false, cx);
+                if !this.drop_on_question(&thread, paths, cx) {
+                    this.attach_to_draft(&thread, paths.paths(), &workdir, false, cx);
+                }
             }))
             .children(child_threads)
             .children(self.render_announcements())

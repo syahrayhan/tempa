@@ -62,7 +62,7 @@ pub(super) struct Rows {
 fn stays_out_of_fold(item: &Item) -> bool {
     matches!(
         item.kind,
-        ItemKind::Error | ItemKind::HandoffMarker | ItemKind::ProposedPlan
+        ItemKind::Error | ItemKind::HandoffMarker | ItemKind::ProposedPlan | ItemKind::Question
     ) || perihelion_engine::html_render_of(item).is_some()
 }
 
