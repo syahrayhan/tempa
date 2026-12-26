@@ -255,9 +255,11 @@ impl Work {
                 _ => 4.,
             };
         }
+        // A row costs about the same for one pixel as for some, and its paint is
+        // set up each time.
         if let Some(fill) = path.fill() {
             self.area += area * shades(fill.paint());
-            self.rows += 4. * rows;
+            self.rows += 4. * rows * shades(fill.paint());
         }
         if let Some(stroke) = path.stroke() {
             self.area += area * shades(stroke.paint());
@@ -271,9 +273,10 @@ impl Work {
             // them over each other.
             let miter = f64::from(stroke.miterlimit().get() / 4.).max(1.);
             let wide = f64::from(stroke.width().get()) * scale;
-            self.rows += 8. * rows
-                + 64. * turns * (wide * miter).min(self.height)
-                + 64. * dashes * wide.min(self.height);
+            self.rows += shades(stroke.paint())
+                * (24. * rows
+                    + 64. * turns * (wide * miter).min(self.height)
+                    + 64. * dashes * wide.min(self.height));
         }
     }
 }
@@ -368,6 +371,15 @@ mod tests {
                 format!(
                     "<path stroke='red' stroke-width='2' stroke-linejoin='round' d='M9 9{}'/>",
                     "h1h-1".repeat(50_000)
+                ),
+                1_600,
+            ),
+            (
+                format!(
+                    "<radialGradient id='a'><stop stop-color='red'/><stop offset='.5'/>\
+                     <stop offset='1'/></radialGradient>\
+                     <path fill='none' stroke='url(#a)' stroke-width='.002' d='M0 0{}'/>",
+                    "L1 50L2 0".repeat(4_000)
                 ),
                 1_600,
             ),

@@ -49,6 +49,9 @@ gpui-pre-platform = { opt-level = 3 }
 gpui-pre-apple = { opt-level = 3 }
 taffy = { opt-level = 3 }
 resvg = { opt-level = 3 }
+tiny-skia = { opt-level = 3 }
+tiny-skia-path = { opt-level = 3 }
+usvg = { opt-level = 3 }
 ttf-parser = { opt-level = 3 }
 markdown = { opt-level = 3 }
 syntect = { opt-level = 3 }
