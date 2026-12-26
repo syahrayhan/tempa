@@ -115,7 +115,8 @@ pub use items::{
 pub use log::{COMMIT_LIMIT, CommitInfo, branch_commits, commit_diff, find_commit};
 pub use patch::{
     DiffLine, DiffLineKind, FilePatch, Hunk, changes_from_patch, excerpt_patch, is_test_path,
-    parse_patch, revert_hunk, split_patch_sections, without_whitespace_changes,
+    parse_patch, prefix_of, prefix_patch, revert_hunk, split_patch_sections,
+    without_whitespace_changes,
 };
 pub use pr::{
     PrCheck, PrHost, PullRequestInfo, branch_pr_in, checkout_pr, create_pr, create_pr_from,

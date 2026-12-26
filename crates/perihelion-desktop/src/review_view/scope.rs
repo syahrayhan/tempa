@@ -244,6 +244,67 @@ pub(super) fn read_scope(
     })
 }
 
+/// The same turn of every repository as one patch, each file under its repository's
+/// name. It is only read: nothing is staged, reverted, edited or commented there.
+pub(super) fn read_all(
+    repositories: &[(SharedString, PathBuf)],
+    thread: Option<&str>,
+    scope: &DiffScope,
+    ignore_whitespace: bool,
+) -> Result<ScopeChanges, String> {
+    // The latest turn is one for all of them: a repository without it has none to show.
+    let number = match scope {
+        DiffScope::Turn(number) => Some(*number),
+        _ => repositories
+            .iter()
+            .filter_map(|(_, root)| turns(&checkpoints_of(root), thread.unwrap_or_default()).pop())
+            .max_by_key(|turn| (turn.started_at, turn.number))
+            .map(|turn| turn.number),
+    };
+    let (mut changes, mut patch) = (Vec::new(), String::new());
+    for (name, root) in repositories {
+        let Some(number) = number else { break };
+        let read = read_scope(root, thread, &DiffScope::Turn(number), ignore_whitespace)
+            .map_err(|error| format!("{name}: {error}"))?;
+        if read.shown.turn != Some(number) {
+            continue;
+        }
+        if let Err(error) = &read.diff {
+            return Err(format!("{name}: {error}"));
+        }
+        let moved = perihelion_git::prefix_patch(&read.patch, name);
+        if !moved.is_empty() && !patch.is_empty() && !patch.ends_with('\n') {
+            patch.push('\n');
+        }
+        patch.push_str(&moved);
+        // The list, not the patch, knows a file whose only change is left out of it.
+        let prefix = perihelion_git::prefix_of(name);
+        changes.extend(read.changes.into_iter().map(|mut change| {
+            change.path = format!("{prefix}/{}", change.path);
+            change.old_path = change.old_path.map(|old| format!("{prefix}/{old}"));
+            change
+        }));
+    }
+    changes.sort_by(|a, b| tree_order(&a.path, &b.path));
+    let diff = file_diff_from_patch(&patch).map(|mut parsed| {
+        parsed
+            .files
+            .sort_by(|a, b| tree_order(a.path().as_ref(), b.path().as_ref()));
+        parsed
+    });
+    Ok(ScopeChanges {
+        root: PathBuf::new(),
+        shown: Shown {
+            scope: scope.clone(),
+            base: None,
+            turn: number,
+        },
+        changes,
+        patch,
+        diff,
+    })
+}
+
 /// Marks the hunks that change more lines than the same hunk on screen, in `shown`.
 fn mark_hidden_whitespace(
     hunks: &mut HashMap<String, Arc<Vec<HunkSummary>>>,

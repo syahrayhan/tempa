@@ -341,6 +341,8 @@ struct OpenThread {
     bookmarks: HashSet<ItemId>,
     /// Whether the folders of the changed-files card are open by default.
     changes_expanded: bool,
+    /// What the latest turn changed in each repository, for a chat with several.
+    repo_changes: Option<Vec<perihelion_engine::RepoTurnChanges>>,
     /// Folders of that card the reader flipped away from the default.
     change_folders: HashSet<String>,
     permission: Option<Permission>,
@@ -1871,6 +1873,7 @@ impl Workspace {
             expanded_runs: HashSet::new(),
             bookmarks: view.bookmarked_items.into_iter().collect(),
             changes_expanded: false,
+            repo_changes: None,
             change_folders: HashSet::new(),
             permission,
             running,
@@ -1951,7 +1954,7 @@ impl Workspace {
         let workdir = open.workdir.clone();
         let revision = self.revision;
         cx.spawn(async move |this, cx| {
-            let (changes, memories, repository, linked) = cx
+            let (changes, memories, repository, linked, by_repo) = cx
                 .background_spawn(async move {
                     (
                         engine.changes(&thread.id).unwrap_or_default(),
@@ -1960,6 +1963,7 @@ impl Workspace {
                         engine
                             .thread_repos(&thread)
                             .is_ok_and(|repos| !repos.is_empty()),
+                        engine.repo_turn_changes(&thread.id).unwrap_or_default(),
                     )
                 })
                 .await;
@@ -1973,6 +1977,7 @@ impl Workspace {
                     open.changes = changes.clone();
                     open.repository = Some(repository);
                     open.linked_repositories = linked;
+                    open.repo_changes = by_repo;
                 }
                 if let Some(dialog) = &this.file_dialog {
                     dialog.view.update(cx, |view, cx| {

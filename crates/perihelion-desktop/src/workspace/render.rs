@@ -887,7 +887,11 @@ impl Workspace {
         if let Some(permission) = &open.permission {
             rows.push(row(self.render_permission(permission, cx)).into_any_element());
         }
-        if !open.changes.is_empty() && open.running.is_none() {
+        let changed = match &open.repo_changes {
+            Some(repos) => !repos.is_empty(),
+            None => !open.changes.is_empty(),
+        };
+        if changed && open.running.is_none() {
             rows.push(row(self.render_changes_card(open, cx)).into_any_element());
         }
 

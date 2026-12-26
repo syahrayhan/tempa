@@ -199,12 +199,24 @@ impl Workspace {
             .enumerate()
             .map(|(ix, (name, root))| {
                 let folder = PathBuf::from(&root);
+                let changed = open.repo_changes.iter().flatten();
+                let stat = changed
+                    .filter(|repo| repo.name == name)
+                    .flat_map(|repo| &repo.changes)
+                    .fold(None, |sum, change| {
+                        let (a, d) = sum.unwrap_or((0, 0));
+                        Some((
+                            a + u64::from(change.additions),
+                            d + u64::from(change.deletions),
+                        ))
+                    });
                 row(
                     SharedString::from(format!("repository-{ix}")),
                     IconName::FolderGit2,
                     &name,
                     cx,
                 )
+                .children(stat.map(|(a, d)| crate::change_tree::diff_stat(a, d, cx)))
                 .w_full()
                 .tooltip(format!("{root}\n{REVEAL_LABEL}"))
                 .on_click(move |_, _, cx| cx.reveal_path(&folder))

@@ -107,7 +107,20 @@ impl ReviewView {
     }
 
     fn open_file(&mut self, path: &str, cx: &mut Context<Self>) {
-        cx.emit(ReviewEvent::OpenFile(self.root.join(path)));
+        let path = match self.all_repositories {
+            // Its first folder names the repository.
+            true => path.split_once('/').and_then(|(name, rest)| {
+                let found = self
+                    .repositories
+                    .iter()
+                    .find(|(repository, _)| perihelion_git::prefix_of(repository) == name)?;
+                Some(found.1.join(rest))
+            }),
+            false => Some(self.root.join(path)),
+        };
+        if let Some(path) = path {
+            cx.emit(ReviewEvent::OpenFile(path));
+        }
     }
 
     fn toggle_file(&mut self, path: &str, cx: &mut Context<Self>) {
