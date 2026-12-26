@@ -697,12 +697,7 @@ impl Workspace {
         }
     }
 
-    /// The limits last read for `agent`'s sign-in.
-    pub(super) fn limits_reading(&self, agent: &AgentChoice) -> Option<&ProviderUsage> {
-        self.limits_reading_at(agent).map(|(_, reading)| reading)
-    }
-
-    /// [`Self::limits_reading`] with when it was read.
+    /// The limits last read for `agent`'s sign-in, with when.
     pub(super) fn limits_reading_at(
         &self,
         agent: &AgentChoice,
