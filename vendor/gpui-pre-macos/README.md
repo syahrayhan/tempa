@@ -11,6 +11,8 @@ GPUI has no way to zoom a whole window: `rem` sizes scale, pixel sizes do not.
 ## What differs
 
 - `src/zoom.rs` (new): `set_content_zoom` and the conversions.
+- `src/cover.rs` (new): `set_text_cover` swaps the glyphs of a match for bullets, for
+  broadcast mode. `src/platform.rs` wraps the text system in it.
 - `src/platform.rs`: the Services menu is the submenu, not the item that holds it.
 - `src/window.rs`: the viewport, scale factor, mouse position, events, native view hit tests and
   input method rectangles go through them.

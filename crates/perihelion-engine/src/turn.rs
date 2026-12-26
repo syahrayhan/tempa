@@ -34,6 +34,7 @@ pub struct UserMessageContext {
     captures: Vec<SnapShotSource>,
     asked: Option<String>,
     carries_on: bool,
+    idle_compaction: Option<crate::IdleCompaction>,
 }
 
 impl UserMessageContext {
@@ -46,6 +47,13 @@ impl UserMessageContext {
     /// before (`/clear`); a divider stands above it.
     pub fn with_fresh_session(mut self) -> Self {
         self.fresh_session = true;
+        self
+    }
+
+    /// The message is a compaction Perihelion sent for an idle chat, which
+    /// the conversation shows in place of the command.
+    pub fn with_idle_compaction(mut self, why: crate::IdleCompaction) -> Self {
+        self.idle_compaction = Some(why);
         self
     }
 
@@ -114,6 +122,9 @@ impl UserMessageContext {
                     more: self.more_attachments,
                 }),
             );
+        }
+        if let Some(why) = self.idle_compaction {
+            detail.insert(crate::IDLE_COMPACTION_DETAIL_KEY.into(), json!(why));
         }
         (!detail.is_empty()).then_some(serde_json::Value::Object(detail))
     }
@@ -280,6 +291,15 @@ impl Engine {
         if context.fresh_session && self.merge_back_pending(thread_id)? {
             return Err(crate::error::Error::Invalid(
                 "This chat has merged context that the agent has not seen. Send it a message before you start a fresh session.".into(),
+            ));
+        }
+        if context.idle_compaction.is_some()
+            && (context.fresh_session
+                || !native_alive
+                || !self.compaction_goes_alone(thread_id, choice)?)
+        {
+            return Err(crate::error::Error::Invalid(
+                "This chat has context the agent has not seen, so it cannot compact yet.".into(),
             ));
         }
         let before = self.thread_of(thread_id)?.status;

@@ -11,6 +11,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Agents can hand tasks to other agents and are woken when those finish. A child agent never gets more permissions than its parent.
 - Agents can interrupt, configure, organize and rename chats, queue messages in them, and answer the questions other chats ask.
 - Agents can schedule tasks, move their chat to a new worktree, show you a message while they work, and return data.
+- Settings → Labs collects the features still being tried out.
+- Broadcast mode (Labs, macOS) covers e-mail addresses, IP addresses and API keys on screen.
+- An idle Claude thread over 200,000 tokens can be compacted before your next message or before its cache expires.
+- "Delete old tool calls" (Labs, off) clears old tool input and output once the database is over 1 GiB.
+- Folder rows of the sidebar can take a second line (Labs).
 - Add to chat in the menu of a terminal puts the selected lines in the draft.
 - The Keybindings page can add a keybinding, build its condition and warn about clashes.
 - Dragging a selected thread to the composer attaches all selected threads.
@@ -286,6 +291,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 - Stop on a question card ends the whole turn, with the tasks it handed out.
 - A chat with tasks still running at other agents can't be archived.
+- Grouping threads by project, pop-out windows and fast worktree checkout moved to Settings → Labs.
 - Several terminals are listed at the side instead of in a tab bar.
 - Provider handoffs now allow for attachments and unreported context.
 - Notifications are off in new installs. What you chose before stays.

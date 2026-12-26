@@ -20,6 +20,7 @@ mod html_renders;
 mod items;
 mod memories;
 mod projects;
+mod prune;
 mod scheduled_tasks;
 mod schema;
 mod search;
@@ -32,6 +33,7 @@ mod tests;
 pub use drafts::{SavedComposerDraft, SavedFile};
 pub use error::{Result, StoreError};
 pub use html_renders::HTML_RENDER_DETAIL;
+pub use prune::{PruneChat, Pruned};
 pub use search::SearchHit;
 
 use rusqlite::{Connection, Transaction, TransactionBehavior};
