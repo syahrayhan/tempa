@@ -22,6 +22,7 @@ mod checkpoint;
 mod ci;
 mod clone;
 mod commit;
+mod cursor_origin;
 mod error;
 #[cfg(test)]
 mod fake_server;
@@ -30,6 +31,7 @@ mod forge;
 mod forgejo;
 mod gh_auth;
 mod git;
+mod gitcafe;
 mod hosts;
 mod http;
 mod issues;
@@ -59,6 +61,7 @@ mod setup;
 mod spotlight;
 mod submodules;
 mod sync;
+mod tanstack;
 mod writing;
 
 pub use branch::{
@@ -89,8 +92,8 @@ pub use commit::{
 pub use error::{Error, Result};
 pub use feedback::{FeedbackItem, FeedbackKind, parse_github_feedback, pr_feedback};
 pub use forge::{
-    BitbucketAccounts, BitbucketToken, HostSignIn, ReadBitbucketToken, SOURCE_HOSTS, SourceHosts,
-    host_sign_in, refresh_sign_ins, set_source_hosts,
+    BitbucketAccounts, BitbucketToken, HostSignIn, HostTokens, ReadBitbucketToken, ReadHostToken,
+    SOURCE_HOSTS, SourceHosts, host_sign_in, refresh_sign_ins, set_source_hosts,
 };
 pub use gh_auth::{
     GhAccounts, GhLogin, HostLogins, ReadToken, check_github_token, env_token_variable,
@@ -144,7 +147,10 @@ pub use pr_stack::{
     LayerState, PrStack, StackLayer, StackMerge, StackPlace, merge_stack, pr_stack,
     pr_stack_places, rebase_stack,
 };
-pub use publish::{init_repository, publish_repository, scaffold_repository};
+pub use publish::{
+    Publication, PublishHost, PublishProtocol, Published, init_repository, publish,
+    publish_repository, publish_server, scaffold_repository,
+};
 pub use push_hooks::{asks_to_push, pre_push_hook};
 pub use reactions::{
     IssueReactions, Reactable, Reaction, ReactionCount, issue_reactions, pr_reactions,
