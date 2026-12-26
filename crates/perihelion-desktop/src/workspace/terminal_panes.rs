@@ -4,8 +4,8 @@
 use super::terminal_groups::{Group, MAX_PER_GROUP};
 use super::*;
 use crate::terminal_view::KEY_CONTEXT as TERMINAL_CONTEXT;
-use gpui_kit::EntityId;
 use gpui_kit::base::TestSupportExt as _;
+use gpui_kit::{EntityId, FocusHandle};
 
 /// The narrowest and lowest a pane gets; a group that needs more room scrolls
 /// to its active pane.
@@ -32,6 +32,32 @@ impl Workspace {
     fn terminal_ids(&self, cwd: &std::path::Path) -> Vec<EntityId> {
         let shells = self.terminals.get(cwd).into_iter().flatten();
         shells.map(Entity::entity_id).collect()
+    }
+
+    pub(super) fn terminals_here(&self) -> &[Entity<TerminalView>] {
+        self.terminals
+            .get(&self.terminal_dir())
+            .map_or(&[], Vec::as_slice)
+    }
+
+    /// Which of [`Self::terminals_here`] `handle` is in.
+    pub(super) fn shell_around(
+        &self,
+        handle: &FocusHandle,
+        window: &Window,
+        cx: &App,
+    ) -> Option<usize> {
+        let mut shells = self.terminals_here().iter();
+        shells.position(|shell| shell.read(cx).pane().contains(handle, window))
+    }
+
+    /// The pane with the focus is the active one, however the focus got there:
+    /// what closes, splits or clears a shell must hit the one being typed in.
+    pub(super) fn note_focused_shell(&mut self, window: &Window, cx: &App) {
+        let focused = window.focused(cx);
+        if let Some(ix) = focused.and_then(|focused| self.shell_around(&focused, window, cx)) {
+            self.active_terminal.insert(self.terminal_dir(), ix);
+        }
     }
 
     /// Starts a shell beside the active one, or under it when `stacked`.
@@ -652,6 +678,63 @@ mod tests {
             press(cx, &owner, window, &mod_key("w")),
             (vec![(vec![0], false)], 0, true)
         );
+    }
+
+    #[gpui_kit::test]
+    fn the_pane_the_keyboard_walks_into_is_the_active_one(cx: &mut TestAppContext) {
+        let (owner, window, _ids, _dirs) = window_with_cat(cx);
+        let find = if cfg!(target_os = "macos") {
+            "cmd-f"
+        } else {
+            "ctrl-shift-f"
+        };
+        press(cx, &owner, window, &mod_key("d"));
+        for pane in ["terminal-pane-0", "terminal-pane-1"] {
+            cx.update_window(window, |_, window, app| {
+                window.render_frame(app);
+                window.click(pane, app);
+            })
+            .unwrap();
+            press(cx, &owner, window, find);
+        }
+        // Out of the find bar of the second pane, into that of the first.
+        let walked = (0..6).any(|_| press(cx, &owner, window, "shift-tab").1 == 0);
+        assert!(walked);
+        let left = (vec![(vec![0, 1], false)], 0, true);
+        assert_eq!(press(cx, &owner, window, "escape"), left);
+    }
+
+    #[gpui_kit::test]
+    fn f6_ignores_a_pane_left_before_the_shells_moved(cx: &mut TestAppContext) {
+        let (owner, window, _ids, _dirs) = window_with_cat(cx);
+        press(cx, &owner, window, &mod_key("d"));
+        let click = |cx: &mut TestAppContext, id: &'static str| {
+            cx.update_window(window, |_, window, app| {
+                window.render_frame(app);
+                window.click(id, app);
+            })
+            .unwrap();
+            press(cx, &owner, window, "f6");
+        };
+        click(cx, "terminal-pane-0");
+        cx.update_window(window, |_, window, app| {
+            owner.update(app, |view, cx| {
+                view.open_surface(Surface::Terminal, window, cx)
+            });
+        })
+        .unwrap();
+        click(cx, "terminal-pane-1");
+        cx.update_window(window, |_, window, app| {
+            owner.update(app, |view, cx| {
+                view.toggle_terminal(window, cx);
+                view.focus_content(window, cx);
+            });
+        })
+        .unwrap();
+        for _ in 0..8 {
+            let (_, active, _) = press(cx, &owner, window, "f6");
+            assert_eq!(active, 1);
+        }
     }
 
     #[gpui_kit::test]

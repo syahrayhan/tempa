@@ -1281,6 +1281,7 @@ impl Render for Workspace {
             self.close_composer_menus(window, cx);
         }
         self.areas.note_focused_row(window, cx);
+        self.note_focused_shell(window, cx);
         let browser = self.surface() == Some(Surface::Browser);
         let split_frame = self.motion.split.frame(
             (self.page() == Panel::Chat && self.open.is_some() && self.split.is_some())
