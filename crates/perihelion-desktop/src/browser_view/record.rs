@@ -4,7 +4,7 @@
 use std::cell::Cell;
 use std::path::PathBuf;
 use std::rc::Rc;
-use std::sync::mpsc::SyncSender;
+use std::sync::mpsc::{SyncSender, TrySendError};
 use std::time::{Duration, Instant};
 
 use block2::RcBlock;
@@ -12,7 +12,7 @@ use gpui_kit::assets::IconName;
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Sizable as _, button::ButtonVariants as _,
 };
-use gpui_kit::{Context, Task};
+use gpui_kit::{App, Context, Task};
 use objc2::runtime::AnyObject;
 use objc2_app_kit::NSImage;
 use objc2_foundation::NSError;
@@ -55,6 +55,18 @@ pub(super) struct Recording {
     /// No pictures until the page is dressed again, so no secret shows meanwhile.
     dressed: Rc<Cell<bool>>,
     capture: Task<()>,
+}
+
+/// A recording still running when Perihelion quits is finished, waiting at most this long.
+/// The wait is in the hook itself: GPUI gives the future it returns only a moment.
+const QUIT_WAIT: Duration = Duration::from_secs(3);
+
+pub(crate) fn finish_recordings_on_quit(cx: &mut App) {
+    cx.on_app_quit(|_| {
+        video::finish_all(QUIT_WAIT);
+        std::future::ready(())
+    })
+    .detach();
 }
 
 impl BrowserView {
@@ -159,6 +171,8 @@ impl BrowserView {
             let started = Instant::now();
             // When the snapshot still being taken was asked for.
             let asked: Rc<Cell<Option<Instant>>> = Rc::default();
+            // The writer gave up: it says why to whoever waits for the file.
+            let failed: Rc<Cell<bool>> = Rc::default();
             while started.elapsed() < LIMIT {
                 cx.background_executor().timer(step).await;
                 // A closed or minimised window is not one the user watches.
@@ -168,13 +182,14 @@ impl BrowserView {
                         window.is_some_and(|window| window.isVisible())
                     })
                 });
-                if !matches!(seen, Ok(true)) {
+                if !matches!(seen, Ok(true)) || failed.get() {
                     break;
                 }
                 if !dressed.get() || asked.get().is_some_and(|at| at.elapsed() < STUCK) {
                     continue;
                 }
                 let (frames, asked, dressed) = (frames.clone(), asked.clone(), dressed.clone());
+                let failed = failed.clone();
                 let took = this.update(cx, |this, cx| {
                     let Some(page) = &this.page else { return };
                     asked.set(Some(Instant::now()));
@@ -189,7 +204,11 @@ impl BrowserView {
                             let image = unsafe { image.cast::<AnyObject>().as_ref() };
                             if let Some(picture) = image.and_then(Picture::of) {
                                 let at = started.elapsed();
-                                let _ = frames.try_send(Frame { picture, at });
+                                if let Err(TrySendError::Disconnected(_)) =
+                                    frames.try_send(Frame { picture, at })
+                                {
+                                    failed.set(true);
+                                }
                             }
                         });
                     // SAFETY: on the main thread; WebKit copies the completion block.

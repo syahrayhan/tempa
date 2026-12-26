@@ -3,8 +3,9 @@
 use std::ffi::c_void;
 use std::path::{Path, PathBuf};
 use std::ptr::{NonNull, null, null_mut};
-use std::sync::mpsc;
-use std::time::Duration;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, PoisonError, mpsc};
+use std::time::{Duration, Instant};
 
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, Bool};
@@ -175,11 +176,21 @@ struct Writer {
     height: usize,
 }
 
+/// Why `writer` failed, when AVFoundation says.
+fn failure(writer: &AnyObject) -> String {
+    // SAFETY: `error` is nil or the writer's NSError.
+    let error: Option<Retained<NSError>> = unsafe { msg_send![writer, error] };
+    match error {
+        Some(error) => format!("{FAILED} {}", error.localizedDescription()),
+        None => FAILED.into(),
+    }
+}
+
 impl Writer {
-    fn new(path: &Path, (width, height): (usize, usize), rate: u16) -> Option<Self> {
+    fn new(path: &Path, (width, height): (usize, usize), rate: u16) -> Result<Self, String> {
         // H.264 takes even sides.
         let (width, height) = ((width & !1).max(2), (height & !1).max(2));
-        let url = NSURL::fileURLWithPath(&NSString::from_str(path.to_str()?));
+        let url = NSURL::fileURLWithPath(&NSString::from_str(path.to_str().ok_or(FAILED)?));
         let bitrate = (width * height * usize::from(rate) / 20).clamp(2_500_000, 50_000_000);
         // SAFETY: AVFoundation's constants, classes and selectors, with the types they take.
         unsafe {
@@ -190,7 +201,12 @@ impl Writer {
                 fileType: AVFileTypeMPEG4,
                 error: &mut error
             ];
-            let writer = writer?;
+            let Some(writer) = writer else {
+                return Err(match error.as_ref() {
+                    Some(error) => format!("{FAILED} {}", error.localizedDescription()),
+                    None => FAILED.into(),
+                });
+            };
             let compression = dictionary(&[(AVVideoAverageBitRateKey, &number(bitrate))]);
             let settings = dictionary(&[
                 (AVVideoCodecKey, AVVideoCodecTypeH264),
@@ -212,10 +228,10 @@ impl Writer {
             let _: () = msg_send![&*writer, addInput: &*input];
             let started: bool = msg_send![&*writer, startWriting];
             if !started {
-                return None;
+                return Err(failure(&writer));
             }
             let _: () = msg_send![&*writer, startSessionAtSourceTime: time(Duration::ZERO)];
-            Some(Self {
+            Ok(Self {
                 writer,
                 input,
                 adaptor,
@@ -229,6 +245,11 @@ impl Writer {
     fn append(&self, picture: &Picture, at: Duration) -> bool {
         // SAFETY: the buffer is locked while drawn into, and each object released once.
         unsafe {
+            // A failed writer is never ready again: AVAssetWriterStatusFailed.
+            let status: isize = msg_send![&*self.writer, status];
+            if status == 3 {
+                return false;
+            }
             let ready: bool = msg_send![&*self.input, isReadyForMoreMediaData];
             if !ready {
                 return true;
@@ -288,7 +309,7 @@ impl Writer {
         }
     }
 
-    fn finish(self, end: Duration) -> bool {
+    fn finish(self, end: Duration) -> Result<(), String> {
         let (done, finished) = mpsc::channel();
         let done = block2::RcBlock::new(move || {
             let _ = done.send(());
@@ -299,23 +320,37 @@ impl Writer {
             let _: () = msg_send![&*self.writer, endSessionAtSourceTime: time(end)];
             let _: () = msg_send![&*self.writer, finishWritingWithCompletionHandler: &*done];
             if finished.recv_timeout(Duration::from_secs(30)).is_err() {
-                return false;
+                return Err(FAILED.into());
             }
             let status: isize = msg_send![&*self.writer, status];
             // AVAssetWriterStatusCompleted
-            status == 2
+            if status == 2 {
+                Ok(())
+            } else {
+                Err(failure(&self.writer))
+            }
         }
     }
 }
 
-/// Writes every frame sent until the sender is dropped. No frame, no file.
-fn write(path: &Path, rate: u16, frames: mpsc::Receiver<Frame>) -> Result<(), String> {
+/// Writes every frame sent until the sender is dropped or `end` is set. No frame, no file.
+fn write(
+    path: &Path,
+    rate: u16,
+    frames: mpsc::Receiver<Frame>,
+    end: &AtomicBool,
+) -> Result<(), String> {
     let mut writer: Option<Writer> = None;
     let mut last = None;
-    for frame in frames {
-        objc2::rc::autoreleasepool(|_| {
+    while !end.load(Ordering::Relaxed) {
+        let frame = match frames.recv_timeout(Duration::from_millis(50)) {
+            Ok(frame) => frame,
+            Err(mpsc::RecvTimeoutError::Timeout) => continue,
+            Err(mpsc::RecvTimeoutError::Disconnected) => break,
+        };
+        objc2::rc::autoreleasepool(|_| -> Result<(), String> {
             if writer.is_none() {
-                writer = Writer::new(path, frame.picture.size(), rate);
+                writer = Some(Writer::new(path, frame.picture.size(), rate)?);
             }
             let writer = writer.as_ref().ok_or(FAILED)?;
             // The first one opens the video, so it starts at the beginning.
@@ -326,7 +361,7 @@ fn write(path: &Path, rate: u16, frames: mpsc::Receiver<Frame>) -> Result<(), St
             };
             if last.is_none_or(|last| at > last) {
                 if !writer.append(&frame.picture, at) {
-                    return Err(FAILED);
+                    return Err(failure(&writer.writer));
                 }
                 last = Some(at);
             }
@@ -336,11 +371,36 @@ fn write(path: &Path, rate: u16, frames: mpsc::Receiver<Frame>) -> Result<(), St
     let (Some(writer), Some(last)) = (writer, last) else {
         return Err("Nothing was recorded: the page never drew.".into());
     };
-    let end = last + Duration::from_secs(1) / u32::from(rate.max(1));
-    if writer.finish(end) {
-        Ok(())
-    } else {
-        Err(FAILED.into())
+    writer.finish(last + Duration::from_secs(1) / u32::from(rate.max(1)))
+}
+
+/// A file being written.
+struct Running {
+    end: Arc<AtomicBool>,
+    /// Closed once its thread is done with the file.
+    done: mpsc::Receiver<()>,
+    path: PathBuf,
+}
+
+static RUNNING: Mutex<Vec<Running>> = Mutex::new(Vec::new());
+
+fn running() -> std::sync::MutexGuard<'static, Vec<Running>> {
+    RUNNING.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Ends every recording and waits for its file, at most `limit`. A file not finished by then
+/// is removed: nothing can open half an MP4.
+pub(crate) fn finish_all(limit: Duration) {
+    let until = Instant::now() + limit;
+    let all = std::mem::take(&mut *running());
+    for one in &all {
+        one.end.store(true, Ordering::Relaxed);
+    }
+    for one in all {
+        let left = until.saturating_duration_since(Instant::now());
+        if one.done.recv_timeout(left) == Err(mpsc::RecvTimeoutError::Timeout) {
+            let _ = std::fs::remove_file(&one.path);
+        }
     }
 }
 
@@ -355,12 +415,24 @@ pub(crate) fn start(
     // Frames are large: the encoder falling behind drops them rather than queueing.
     let (frames, taken) = mpsc::sync_channel(2);
     let (done, result) = async_channel::bounded(1);
+    let (alive, gone) = mpsc::channel();
+    let end = Arc::new(AtomicBool::new(false));
+    {
+        let mut running = running();
+        running.retain(|one| one.done.try_recv() == Err(mpsc::TryRecvError::Empty));
+        running.push(Running {
+            end: end.clone(),
+            done: gone,
+            path: path.clone(),
+        });
+    }
     std::thread::spawn(move || {
+        let _alive: mpsc::Sender<()> = alive;
         let written = path
             .parent()
             .map_or(Ok(()), std::fs::create_dir_all)
-            .map_err(|_| FAILED.to_owned())
-            .and_then(|()| write(&path, rate, taken));
+            .map_err(|error| format!("{FAILED} {error}"))
+            .and_then(|()| write(&path, rate, taken, &end));
         if written.is_err() {
             let _ = std::fs::remove_file(&path);
         }
@@ -420,5 +492,42 @@ mod tests {
         drop(frames);
         assert!(result.recv_blocking().unwrap().is_err());
         assert!(!empty.exists());
+
+        // A file that cannot be written says why, and takes no more frames.
+        std::fs::write(folder.path().join("a-file"), "").unwrap();
+        let (frames, result) = start(folder.path().join("a-file/recording.mp4"), 30);
+        let why = result.recv_blocking().unwrap().unwrap_err();
+        assert!(why.starts_with(FAILED) && why.len() > FAILED.len(), "{why}");
+        let frame = Frame {
+            picture: picture(64, 64),
+            at: Duration::ZERO,
+        };
+        assert!(frames.send(frame).is_err());
+
+        // Quitting finishes what is being written, though its sender is still held.
+        let quit = folder.path().join("quit.mp4");
+        let (frames, result) = start(quit.clone(), 30);
+        frames
+            .send(Frame {
+                picture: picture(64, 64),
+                at: Duration::ZERO,
+            })
+            .unwrap();
+        std::thread::sleep(Duration::from_millis(300));
+        finish_all(Duration::from_secs(3));
+        assert_eq!(result.try_recv().unwrap(), Ok(quit.clone()));
+        assert_eq!(&std::fs::read(&quit).unwrap()[4..8], b"ftyp");
+
+        // One that does not finish in time is removed.
+        let stuck = folder.path().join("stuck.mp4");
+        std::fs::write(&stuck, "half").unwrap();
+        let (_alive, gone) = mpsc::channel();
+        running().push(Running {
+            end: Arc::default(),
+            done: gone,
+            path: stuck.clone(),
+        });
+        finish_all(Duration::from_millis(10));
+        assert!(!stuck.exists());
     }
 }

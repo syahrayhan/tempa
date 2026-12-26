@@ -28,6 +28,8 @@ mod native_js;
 mod profile;
 #[cfg(target_os = "macos")]
 mod record;
+#[cfg(target_os = "macos")]
+pub(crate) use record::finish_recordings_on_quit;
 pub(crate) mod size_fields;
 #[cfg(target_os = "macos")]
 mod video;

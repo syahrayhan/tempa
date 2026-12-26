@@ -157,6 +157,8 @@ pub fn init_with_settings(settings: &AppSettings, cx: &mut App) {
     usage_page::init(cx);
     crate::review_view::init(cx);
     app_menu::init(cx);
+    #[cfg(target_os = "macos")]
+    crate::browser_view::finish_recordings_on_quit(cx);
     cx.bind_keys([KeyBinding::new(
         crate::keybindings::quit_key(),
         QuitApp,
