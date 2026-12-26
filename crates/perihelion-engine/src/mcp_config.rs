@@ -20,6 +20,25 @@ fn header_scope(id: &str) -> String {
     format!("mcp/{id}/header")
 }
 
+pub(crate) fn oauth_scope(id: &str) -> String {
+    format!("mcp/{id}/oauth")
+}
+
+/// A saved value with its `${NAME}` references filled in.
+pub(crate) fn fill_from_environment(value: &str) -> std::result::Result<String, String> {
+    let mut names = BTreeSet::new();
+    referenced(
+        &McpServerSpec {
+            command: value.to_owned(),
+            ..McpServerSpec::default()
+        },
+        &mut names,
+    );
+    let values = environment(&names);
+    expand(value, &|name| values.get(name).cloned())
+        .map_err(|name| format!("environment variable {name} is not set"))
+}
+
 fn is_name(name: &str) -> bool {
     !name.is_empty()
         && !name.starts_with(|c: char| c.is_ascii_digit())
@@ -191,6 +210,7 @@ impl Engine {
                 return Err(Error::Invalid("Enter a command or a URL.".into()));
             }
             server.headers.clear();
+            server.oauth = None;
         } else {
             if !(server.url.starts_with("http://") || server.url.starts_with("https://")) {
                 return Err(Error::Invalid(
@@ -207,6 +227,26 @@ impl Engine {
         for header in &mut server.headers {
             header.sensitive = !is_reference(&header.value);
         }
+        if let Some(oauth) = &mut server.oauth {
+            oauth.client_id = oauth.client_id.trim().to_owned();
+            oauth
+                .client_secret
+                .retain(|v| v.keep_saved || !v.value.is_empty());
+            oauth.client_secret.truncate(1);
+            for secret in &mut oauth.client_secret {
+                secret.name = "client_secret".into();
+                secret.sensitive = !is_reference(&secret.value);
+            }
+            for address in [&oauth.issuer, &oauth.token_endpoint] {
+                if !address.trim().is_empty() && crate::mcp_oauth::destination(address).is_none() {
+                    return Err(Error::Invalid(
+                        "An OAuth address must start with https://, or http:// for this computer."
+                            .into(),
+                    ));
+                }
+            }
+        }
+        server.oauth = server.oauth.filter(|o| !o.client_id.is_empty());
 
         // The Keychain work comes first: it may wait on a prompt, and settings
         // changed meanwhile must not be overwritten.
@@ -228,11 +268,17 @@ impl Engine {
         let moved = old.is_some_and(|m| {
             (&m.url, &m.command, &m.args) != (&server.url, &server.command, &server.args)
         });
+        let secret_of = |m: &McpServerConfig| {
+            m.oauth
+                .as_ref()
+                .map_or_else(Vec::new, |o| o.client_secret.clone())
+        };
         if moved
             && let Some(var) = server
                 .env
                 .iter()
                 .chain(&server.headers)
+                .chain(server.oauth.iter().flat_map(|o| &o.client_secret))
                 .find(|v| v.keep_saved && v.value.is_empty())
         {
             return Err(Error::Invalid(format!(
@@ -259,6 +305,22 @@ impl Engine {
             }
         };
         let new_headers = server.headers.clone();
+        let old_secret = old.map(secret_of).unwrap_or_default();
+        let oauth_scope = oauth_scope(&server.id);
+        let stored = self.store_vars(&oauth_scope, VarKind::Env, &old_secret, secret_of(&server));
+        let new_secret = match stored {
+            Ok(secret) => secret,
+            Err(error) => {
+                self.drop_secrets(&env_scope, &new_env, &old_env);
+                self.drop_secrets(&header_scope, &new_headers, &old_headers);
+                return Err(error);
+            }
+        };
+        if let Some(oauth) = &mut server.oauth {
+            oauth.client_secret.clone_from(&new_secret);
+        }
+        // A sign-in is for one address.
+        let left_behind = old.filter(|m| !m.url.is_empty() && m.url != server.url);
         let saved = self.update_settings(|s| {
             s.mcp_servers.retain(|m| m.id != server.id);
             s.mcp_servers.push(server);
@@ -268,12 +330,19 @@ impl Engine {
             Err(error) => {
                 self.drop_secrets(&env_scope, &new_env, &old_env);
                 self.drop_secrets(&header_scope, &new_headers, &old_headers);
+                self.drop_secrets(&oauth_scope, &new_secret, &old_secret);
                 return Err(error);
             }
         };
         self.drop_secrets(&env_scope, &old_env, &new_env);
         self.drop_secrets(&header_scope, &old_headers, &new_headers);
-        self.forget_old_plain_text(&[new_env, new_headers].concat());
+        self.drop_secrets(&oauth_scope, &old_secret, &new_secret);
+        if let Some(old) = left_behind
+            && let Err(error) = self.sign_out_mcp(old)
+        {
+            log::warn!("{error}");
+        }
+        self.forget_old_plain_text(&[new_env, new_headers, new_secret].concat());
         Ok(settings)
     }
 
@@ -312,6 +381,14 @@ impl Engine {
         if let Some(old) = old {
             self.drop_secrets(&env_scope(id), &old.env, &[]);
             self.drop_secrets(&header_scope(id), &old.headers, &[]);
+            if let Some(oauth) = &old.oauth {
+                self.drop_secrets(&oauth_scope(id), &oauth.client_secret, &[]);
+            }
+            if !old.url.is_empty()
+                && let Err(error) = self.sign_out_mcp(&old)
+            {
+                log::warn!("{error}");
+            }
         }
         Ok(settings)
     }

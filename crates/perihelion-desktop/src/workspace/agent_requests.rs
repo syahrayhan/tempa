@@ -39,8 +39,10 @@ impl Workspace {
                     }
                 })
                 .await;
-                let Ok(enabled) = this.update(cx, |this, _| this.settings.agents_manage_chats)
-                else {
+                let Ok(enabled) = this.update(cx, |this, cx| {
+                    this.show_mcp_notices(cx);
+                    this.settings.agents_manage_chats
+                }) else {
                     break;
                 };
                 let engine = engine.clone();

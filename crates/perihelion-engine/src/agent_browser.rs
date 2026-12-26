@@ -279,7 +279,7 @@ pub fn parse_browser_request(
     })
 }
 
-fn link_local(ip: IpAddr) -> bool {
+pub(crate) fn link_local(ip: IpAddr) -> bool {
     // The metadata services of the clouds live on these.
     const METADATA_V6: Ipv6Addr = Ipv6Addr::new(0xfd00, 0xec2, 0, 0, 0, 0, 0, 0x254);
     const METADATA_ALIBABA: Ipv4Addr = Ipv4Addr::new(100, 100, 100, 200);
@@ -305,7 +305,7 @@ fn link_local(ip: IpAddr) -> bool {
 
 /// Whether a page an agent drives may load `url`: the web, never a link-local
 /// metadata address.
-fn web_address(url: &url::Url) -> bool {
+pub(crate) fn web_address(url: &url::Url) -> bool {
     matches!(url.scheme(), "http" | "https")
         && match url.host() {
             Some(url::Host::Ipv4(ip)) => !link_local(ip.into()),

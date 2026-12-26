@@ -17,7 +17,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use perihelion_acp::McpServerSpec;
-use perihelion_core::ThreadId;
+use perihelion_core::{Item, ThreadId};
 use serde_json::{Value, json};
 
 use crate::bridge::{SOCKET_ENV, TOKEN_ENV};
@@ -62,6 +62,9 @@ pub(crate) struct Route {
 pub(crate) struct Running {
     /// Connection number to process id and start time.
     servers: Mutex<HashMap<u64, (u32, String)>>,
+    /// Sign-in notices not shown yet, and the runs they were added to.
+    notices: Mutex<Vec<Item>>,
+    said: Mutex<HashSet<(String, String)>>,
     closed: std::sync::atomic::AtomicBool,
 }
 
@@ -163,8 +166,9 @@ impl Engine {
         });
     }
 
-    /// Points the command servers of `launch`, a session of `chat`, at the
-    /// gateway. Where the gateway can't serve, the agent keeps the command.
+    /// Points the command servers of `launch`, a session of `chat`, and the URL
+    /// servers Perihelion signed in, at the gateway. Where it can't serve, the
+    /// agent keeps what it had. Reads the Keychain: call off the UI thread.
     pub fn offer_gateway(
         &self,
         launch: &mut McpLaunch,
@@ -175,30 +179,47 @@ impl Engine {
         let Some(own) = self.builtin_mcp() else {
             return;
         };
-        if agent_starts_servers_itself(choice, workdir) {
-            return;
-        }
-        let commands = |server: &McpServerSpec| {
-            server.url.is_empty()
-                && !crate::linked::same_server(server, &own)
+        let theirs = |server: &McpServerSpec| {
+            !crate::linked::same_server(server, &own)
                 && !server.env.iter().any(|(name, _)| name == GATEWAY_ENV)
         };
-        if !launch.servers.iter().any(commands) {
+        if !launch.servers.iter().any(theirs) {
             return;
         }
         let Ok(thread) = self.thread_of(chat) else {
             return;
         };
         let configs = self.mcp_servers_of(&thread.project_id);
-        let Some(bridge) = self.ensure_bridge() else {
-            return;
-        };
-        let session = match &launch.bridge {
-            Some(session) if session.chat == *chat => session.clone(),
-            _ => Arc::new(bridge.gateway_session(chat)),
-        };
-        for server in launch.servers.iter_mut().filter(|server| commands(server)) {
+        let keeps_commands = agent_starts_servers_itself(choice, workdir);
+        let mut session = None;
+        for server in launch.servers.iter_mut().filter(|server| theirs(server)) {
             let Some(config) = configs.iter().find(|c| c.name == server.name) else {
+                continue;
+            };
+            let has_own_key = server
+                .headers
+                .iter()
+                .any(|(name, _)| name.eq_ignore_ascii_case("authorization"));
+            if server.url.is_empty() {
+                if keeps_commands {
+                    continue;
+                }
+            } else if server.sse || has_own_key {
+                continue;
+            } else if !self.mcp_signed_in(config) {
+                self.look_for_sign_in(chat, config);
+                continue;
+            }
+            if session.is_none() {
+                let Some(bridge) = self.ensure_bridge() else {
+                    return;
+                };
+                session = Some(match &launch.bridge {
+                    Some(session) if session.chat == *chat => session.clone(),
+                    _ => Arc::new(bridge.gateway_session(chat)),
+                });
+            }
+            let Some(session) = &session else {
                 continue;
             };
             session.route(Route {
@@ -224,7 +245,55 @@ impl Engine {
                 ..McpServerSpec::default()
             };
         }
-        launch.bridge = Some(session);
+        if session.is_some() {
+            launch.bridge = session;
+        }
+    }
+
+    /// Asks a URL server, off this thread, whether it wants a sign-in, and
+    /// says so in the chat.
+    fn look_for_sign_in(&self, chat: &ThreadId, server: &McpServerConfig) {
+        let (engine, chat, server) = (self.clone(), chat.clone(), server.clone());
+        std::thread::spawn(move || {
+            if engine.mcp_needs_sign_in(&server) {
+                engine.announce_mcp_sign_in(&chat, &server.name);
+            }
+        });
+    }
+
+    /// A notice with "Sign in" in the chat, once per run, unless the user
+    /// closed this server's before.
+    pub(crate) fn announce_mcp_sign_in(&self, chat: &ThreadId, server: &str) {
+        let dismissed = self
+            .settings()
+            .is_ok_and(|s| s.dismissed_mcp_sign_ins.iter().any(|name| name == server));
+        if dismissed {
+            return;
+        }
+        let text = format!("Sign in to {server} in Perihelion for the agent to use it.");
+        let detail = json!({"mcp_sign_in": server});
+        let mut said = lock(&self.inner.gateway.said);
+        match self.store().insert_run_marker(chat, &text, detail, |run| {
+            said.insert((run.to_owned(), server.to_owned()))
+        }) {
+            Ok(Some(item)) => lock(&self.inner.gateway.notices).push(item),
+            Ok(None) => {}
+            Err(error) => log::warn!("could not add the sign-in notice: {error}"),
+        }
+    }
+
+    /// The notices added since the last call, for the window to show.
+    pub fn take_mcp_notices(&self) -> Vec<Item> {
+        std::mem::take(&mut lock(&self.inner.gateway.notices))
+    }
+
+    /// Stops the notices of `server`, after the user closed one.
+    pub fn dismiss_mcp_sign_in(&self, server: &str) -> crate::Result<crate::AppSettings> {
+        self.update_settings(|settings| {
+            if !settings.dismissed_mcp_sign_ins.iter().any(|n| n == server) {
+                settings.dismissed_mcp_sign_ins.push(server.to_owned());
+            }
+        })
     }
 
     /// Whether `route` is still what the settings give the chat's project.
@@ -596,8 +665,11 @@ pub(crate) fn serve(
     env: BTreeMap<String, String>,
     cwd: PathBuf,
     input: impl Read + Send + 'static,
-    output: impl Write + 'static,
+    output: impl Write + Send + 'static,
 ) {
+    if !route.spec.url.is_empty() {
+        return remote::serve(engine, chat, route, input, output);
+    }
     static NUMBERS: AtomicU64 = AtomicU64::new(1);
     let (events, inbox) = sync_channel(64);
     let agent = events.clone();
@@ -971,5 +1043,6 @@ impl Connection {
     }
 }
 
+mod remote;
 #[cfg(all(test, unix))]
 mod tests;

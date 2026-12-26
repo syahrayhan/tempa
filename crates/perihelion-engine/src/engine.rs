@@ -68,6 +68,8 @@ pub(crate) struct Inner {
     pub(crate) devices: OnceLock<Arc<crate::Devices>>,
     /// The app's end of the bridge to the browser tools, while the app runs.
     pub(crate) bridge: OnceLock<crate::bridge::Bridge>,
+    /// The OAuth sign-ins of the user's URL servers.
+    pub(crate) sign_ins: crate::mcp_oauth::SignIns,
     /// The server processes of the gateway.
     pub(crate) gateway: crate::mcp_gateway::Running,
     /// Folders a cleanup removes or a step works in right now.
@@ -383,6 +385,7 @@ impl Engine {
                 pull_chats: Mutex::default(),
                 devices: OnceLock::new(),
                 bridge: OnceLock::new(),
+                sign_ins: Default::default(),
                 gateway: Default::default(),
                 folders: Mutex::default(),
                 worktree_warnings: Mutex::default(),

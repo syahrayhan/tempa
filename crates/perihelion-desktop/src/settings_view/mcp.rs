@@ -1,6 +1,8 @@
 //! Settings → Integrations → MCP servers: the list, the add form and the
 //! servers found in the agents' own config files.
 
+use std::collections::HashSet;
+
 use crate::motion::Button;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
@@ -11,7 +13,9 @@ use gpui_kit::{
     AnyElement, App, AppContext as _, Context, Entity, IntoElement as _, ParentElement as _,
     SharedString, Styled as _, Window, div, prelude::FluentBuilder as _, px,
 };
-use perihelion_engine::{AppSettings, FoundMcpServer, McpServerConfig, literal_args, replaced_by};
+use perihelion_engine::{
+    AppSettings, EnvVar, FoundMcpServer, McpOauthClient, McpServerConfig, literal_args, replaced_by,
+};
 
 use super::provider_instance::{RowSet, VarRows};
 use super::{
@@ -37,6 +41,10 @@ pub(super) struct McpPanel {
     pub(super) headers: VarRows,
     found: Option<Vec<FoundMcpServer>>,
     looking: bool,
+    /// The "OAuth client" of an HTTP server: ID, secret, issuer, token endpoint.
+    oauth: [Entity<InputState>; 4],
+    /// The ids of the servers Perihelion holds a sign-in for.
+    signed_in: HashSet<String>,
 }
 
 impl McpPanel {
@@ -47,12 +55,22 @@ impl McpPanel {
         let name = input("Name", cx);
         let command = input("Command (e.g. npx)", cx);
         let url = input("https://example.com/mcp", cx);
+        let oauth = [
+            "Client ID",
+            "Client secret",
+            "Issuer, if not the server's own",
+            "Token endpoint, if not on the issuer's address",
+        ]
+        .map(|placeholder| input(placeholder, cx));
         let args = cx.new(|cx| {
             TextareaState::new(window, cx)
                 .auto_grow(2, 8)
                 .placeholder("One argument per line")
         });
+        oauth[1].update(cx, |s, cx| s.set_masked(true, window, cx));
         Self {
+            oauth,
+            signed_in: HashSet::new(),
             name,
             command,
             args,
@@ -71,6 +89,7 @@ impl McpPanel {
     pub(super) fn typed(&self, cx: &App) -> bool {
         [&self.name, &self.command, &self.url]
             .into_iter()
+            .chain(&self.oauth)
             .any(|input| !read_text(input, cx).is_empty())
             || !self.args.read(cx).value().trim().is_empty()
             || !self.env.is_empty()
@@ -115,7 +134,30 @@ impl SettingsView {
             sse: self.mcp.transport == Transport::Sse,
             headers: self.mcp.headers.read(cx),
             eager: false,
+            oauth: self.mcp_oauth_draft(cx),
         }
+    }
+
+    fn mcp_oauth_draft(&self, cx: &Context<Self>) -> Option<McpOauthClient> {
+        let [client_id, secret, issuer, token_endpoint] =
+            self.mcp.oauth.each_ref().map(|input| read_text(input, cx));
+        if self.mcp.transport != Transport::Http || client_id.is_empty() {
+            return None;
+        }
+        Some(McpOauthClient {
+            client_id,
+            client_secret: (!secret.is_empty())
+                .then(|| EnvVar {
+                    name: "client_secret".into(),
+                    value: secret,
+                    sensitive: true,
+                    ..EnvVar::default()
+                })
+                .into_iter()
+                .collect(),
+            issuer,
+            token_endpoint,
+        })
     }
 
     /// Runs an MCP change off the UI thread, as it may touch the Keychain.
@@ -137,6 +179,7 @@ impl SettingsView {
                         let servers = saved.mcp_servers;
                         this.adopt_saved(|s| s.mcp_servers.clone_from(&servers), cx);
                         this.notice = None;
+                        this.load_mcp_sign_ins(cx);
                         done(this, window, cx);
                     }
                     Err(error) => {
@@ -148,6 +191,112 @@ impl SettingsView {
             });
         })
         .detach();
+    }
+
+    /// Reads which servers hold a sign-in, off the UI thread: it asks the Keychain.
+    pub(super) fn load_mcp_sign_ins(&mut self, cx: &mut Context<Self>) {
+        let engine = self.engine.clone();
+        cx.spawn(async move |this, cx| {
+            let signed_in = cx
+                .background_spawn(async move {
+                    let servers = engine.settings().unwrap_or_default().mcp_servers;
+                    servers
+                        .into_iter()
+                        .filter(|server| !server.url.is_empty() && engine.mcp_signed_in(server))
+                        .map(|server| server.id)
+                        .collect()
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.mcp.signed_in = signed_in;
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// "Sign in" or "Sign out" for a server reached over HTTP with no key of its own.
+    fn render_mcp_sign_in_row(
+        &self,
+        server: &McpServerConfig,
+        look: &Look,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let takes_sign_in = !server.url.is_empty()
+            && !server.sse
+            && !server
+                .headers
+                .iter()
+                .any(|header| header.name.eq_ignore_ascii_case("authorization"));
+        if !takes_sign_in {
+            return None;
+        }
+        let signed_in = self.mcp.signed_in.contains(&server.id);
+        let (server, name) = (server.clone(), server.name.clone());
+        let label = if signed_in { "Sign out" } else { "Sign in" };
+        Some(
+            h_flex()
+                .pt_1()
+                .gap_2()
+                .items_center()
+                .child(
+                    Button::new(SharedString::from(format!("mcp-sign-{}", server.id)))
+                        .outline()
+                        .small()
+                        .label(label)
+                        .accessibility_label(format!(
+                            "{label} {} {name}",
+                            if signed_in { "of" } else { "to" }
+                        ))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            let (engine, server) = (this.engine.clone(), server.clone());
+                            if signed_in {
+                                this.status = None;
+                                cx.spawn(async move |this, cx| {
+                                    let result = cx
+                                        .background_spawn(
+                                            async move { engine.sign_out_mcp(&server) },
+                                        )
+                                        .await;
+                                    let _ = this.update(cx, |this, cx| {
+                                        this.notice = result.err().map(Into::into);
+                                        this.load_mcp_sign_ins(cx);
+                                    });
+                                })
+                                .detach();
+                                return;
+                            }
+                            let name = server.name.clone();
+                            this.status = Some(
+                                format!("Finish the sign-in to {name} in your browser.").into(),
+                            );
+                            cx.notify();
+                            crate::mcp_sign_in::sign_in(
+                                engine,
+                                server,
+                                cx,
+                                move |this, result, cx| {
+                                    match result {
+                                        Ok(()) => {
+                                            this.notice = None;
+                                            this.status =
+                                                Some(format!("Signed in to {name}.").into());
+                                        }
+                                        Err(why) => {
+                                            this.status = None;
+                                            this.notice = Some(why.into());
+                                        }
+                                    }
+                                    this.load_mcp_sign_ins(cx);
+                                },
+                            );
+                        })),
+                )
+                .when(signed_in, |row| {
+                    row.child(div().text_xs().text_color(look.muted).child("Signed in"))
+                })
+                .into_any_element(),
+        )
     }
 
     pub(super) fn add_mcp_server(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -165,7 +314,10 @@ impl SettingsView {
     }
 
     fn reset_mcp_form(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        for input in [&self.mcp.name, &self.mcp.command, &self.mcp.url] {
+        for input in [&self.mcp.name, &self.mcp.command, &self.mcp.url]
+            .into_iter()
+            .chain(&self.mcp.oauth)
+        {
             clear_input(input, window, cx);
         }
         self.mcp
@@ -188,6 +340,16 @@ impl SettingsView {
             (&self.mcp.command, server.command.clone()),
             (&self.mcp.url, server.url.clone()),
         ] {
+            input.update(cx, |s, cx| s.set_value(text, window, cx));
+        }
+        let oauth = server.oauth.clone().unwrap_or_default();
+        // Never the secret: it stays in the Keychain.
+        for (input, text) in self.mcp.oauth.iter().zip([
+            oauth.client_id,
+            String::new(),
+            oauth.issuer,
+            oauth.token_endpoint,
+        ]) {
             input.update(cx, |s, cx| s.set_value(text, window, cx));
         }
         let args = server.args.join("\n");
@@ -301,6 +463,30 @@ impl SettingsView {
                         look,
                         cx,
                     )),
+            })
+            .when(transport == Transport::Http, |form| {
+                let [client_id, secret, issuer, token_endpoint] = &self.mcp.oauth;
+                form.child(caption("OAuth client (optional)"))
+                    .child(caption(
+                        "Use a client you registered with the server, for servers such as \
+                         Google's that don't let Perihelion register one.",
+                    ))
+                    .child(
+                        h_flex()
+                            .flex_wrap()
+                            .items_end()
+                            .gap_2p5()
+                            .child(labeled_field(look, "Client ID", client_id))
+                            .child(labeled_field(look, "Client secret", secret)),
+                    )
+                    .child(
+                        h_flex()
+                            .flex_wrap()
+                            .items_end()
+                            .gap_2p5()
+                            .child(labeled_field(look, "Issuer", issuer))
+                            .child(labeled_field(look, "Token endpoint", token_endpoint)),
+                    )
             })
             .child(
                 h_flex().justify_end().child(
@@ -462,6 +648,7 @@ impl SettingsView {
                                 )),
                         )
                 });
+                let sign_in = self.render_mcp_sign_in_row(server, look, cx);
                 h_flex()
                     .px_4()
                     .py_3()
@@ -490,7 +677,8 @@ impl SettingsView {
                                     }
                                 )))
                             })
-                            .children(startup),
+                            .children(startup)
+                            .children(sign_in),
                     )
                     .child(
                         Switch::new(SharedString::from(format!("mcp-on-{id}")))
@@ -604,6 +792,9 @@ mod tests {
                     ..McpServerConfig::default()
                 };
                 this.fill_mcp_form(&found, window, cx);
+                for (input, text) in this.mcp.oauth.iter().zip(["mine", "typed-secret"]) {
+                    input.update(cx, |s, cx| s.set_value(text, window, cx));
+                }
                 this.add_mcp_server(window, cx);
             });
         })
@@ -617,6 +808,10 @@ mod tests {
             assert_eq!((server.id.as_str(), server.sse), ("mcp-web", false));
             assert_eq!(server.headers[0].value, "");
             assert_eq!(engine.mcp_launch().servers[0].headers[0].1, "Bearer typed");
+            // The user's own OAuth client; its secret stays out of the settings.
+            let oauth = server.oauth.as_ref().unwrap();
+            assert_eq!(oauth.client_id, "mine");
+            assert_eq!(oauth.client_secret[0].value, "");
         })
         .unwrap();
     }

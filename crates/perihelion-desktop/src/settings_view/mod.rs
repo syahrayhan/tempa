@@ -631,6 +631,7 @@ impl SettingsView {
         view.refresh_agents();
         view.probe_all_auth(cx);
         view.open_registry(cx);
+        view.load_mcp_sign_ins(cx);
         command_line::look(window, cx);
         view
     }

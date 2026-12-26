@@ -319,6 +319,9 @@ impl Workspace {
         let detail = item.detail.clone().unwrap_or_default();
         let text = |name: &str| detail.get(name).and_then(|value| value.as_str());
         let number = |name: &str| detail.get(name).and_then(|value| value.as_u64());
+        if let Some(server) = text("mcp_sign_in") {
+            return self.render_mcp_sign_in(item, server, cx);
+        }
         let Some(to_provider) = text("to_provider") else {
             // A merge-back marker carries only its summary line.
             return h_flex()

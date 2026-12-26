@@ -16,6 +16,7 @@ mod keybindings;
 mod later;
 mod links;
 mod math;
+mod mcp_sign_in;
 mod mermaid;
 mod motion;
 pub mod motion_preference;
