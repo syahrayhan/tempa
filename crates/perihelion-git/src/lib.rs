@@ -105,6 +105,7 @@ pub use git::{
 };
 pub use git::{commit_of, head_branch};
 pub use hosts::{HostCaps, host_caps, repo_caps};
+pub use http::fetch_public;
 pub use issues::{
     Assignee, IssueAction, IssueChoices, IssueComment, IssueDetail, IssueFacts, IssueFilter,
     IssueInfo, IssueState, Mine, NewIssue, Person, change_issue, create_issue, issue_choices,

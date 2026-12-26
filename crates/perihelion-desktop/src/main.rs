@@ -206,8 +206,8 @@ fn main() {
     // A Finder launch has no terminal: warnings go to a file instead.
     perihelion_engine::file_log::install(&data_dir.join("perihelion.log"));
     // Before the data folder, so that the message names the policy.
-    let policy_path = std::path::Path::new(perihelion_engine::POLICY_PATH);
-    if let Err(error) = perihelion_engine::ManagedPolicy::load(policy_path, 0) {
+    // A published one is downloaded here, before there is a window.
+    if let Err(error) = perihelion_engine::ManagedPolicy::installed(&data_dir) {
         give_up(&error.to_string());
     }
     let engine = match Engine::open(&data_dir) {

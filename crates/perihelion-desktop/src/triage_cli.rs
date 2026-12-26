@@ -7,7 +7,7 @@ use std::path::Path;
 use std::process::Command;
 
 use perihelion_engine::{
-    ManagedPolicy, POLICY_PATH, TRIAGE_AGENTS, TriageAgent, triage_prompt, write_terminal_playbook,
+    ManagedPolicy, TRIAGE_AGENTS, TriageAgent, triage_prompt, write_terminal_playbook,
 };
 
 /// The installed agents the policy allows, or the one `asked` for alone.
@@ -78,7 +78,7 @@ pub(crate) fn run(
     asked: Option<&str>,
     model: Option<&str>,
 ) -> Result<i32, String> {
-    let policy = ManagedPolicy::load(Path::new(POLICY_PATH), 0).map_err(|e| e.to_string())?;
+    let policy = ManagedPolicy::installed(data_dir).map_err(|e| e.to_string())?;
     let playbook = write_terminal_playbook(
         data_dir,
         env!("CARGO_PKG_VERSION"),

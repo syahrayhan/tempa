@@ -6085,6 +6085,7 @@ dependencies = [
  "perihelion-handoff",
  "perihelion-memory",
  "perihelion-store",
+ "ring",
  "roxmltree",
  "rusqlite",
  "rustix",

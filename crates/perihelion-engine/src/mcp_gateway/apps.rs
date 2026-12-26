@@ -183,7 +183,7 @@ fn page_of(reply: &Value, uri: &str) -> Option<(String, Value)> {
     None
 }
 
-fn base64_decode(text: &str) -> Option<Vec<u8>> {
+pub(crate) fn base64_decode(text: &str) -> Option<Vec<u8>> {
     let (mut bytes, mut held, mut bits) = (Vec::with_capacity(text.len() / 4 * 3), 0u32, 0);
     for byte in text.bytes() {
         let six = match byte {
