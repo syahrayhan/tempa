@@ -8,19 +8,21 @@ use gpui_kit::component::{
     button::ButtonVariants as _,
     h_flex,
     list::ListItem,
+    menu::ContextMenuExt as _,
     resizable::{h_resizable, resizable_panel},
     spinner::Spinner,
     v_flex,
 };
 use gpui_kit::{
-    AnyElement, AppContext as _, Context, Hsla, InteractiveElement as _, IntoElement, MouseButton,
-    MouseMoveEvent, ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _,
-    div, prelude::FluentBuilder as _, px,
+    AnyElement, AppContext as _, ClipboardItem, Context, Hsla, InteractiveElement as _,
+    IntoElement, MouseButton, MouseMoveEvent, ParentElement as _, SharedString,
+    StatefulInteractiveElement as _, Styled as _, div, prelude::FluentBuilder as _, px,
 };
 use perihelion_engine::{PrListFilter, PrListState};
 use perihelion_git::{ItemRef, PrHost, PullRequestInfo, RepoId, StackPlace};
 
 use super::{PrTarget, PrView, PrViewEvent, error_text, host_supported};
+use crate::menus::{self, Entry};
 use crate::motion::Button;
 use crate::theme;
 
@@ -47,6 +49,21 @@ fn host_label(host: PrHost) -> &'static str {
         PrHost::AzureDevOps => "Azure DevOps",
         PrHost::Other => "No host",
     }
+}
+
+/// The menu of a pull request's number, as T3 Code's: copy its link or open it on its host.
+pub(crate) fn link_entries(url: &str) -> Vec<Entry> {
+    let host = match perihelion_git::pr_host_from_url(url) {
+        PrHost::Other => "host",
+        host => host_label(host),
+    };
+    let (copy, open) = (url.to_owned(), url.to_owned());
+    vec![
+        Entry::new("Copy link")
+            .icon(IconName::Copy)
+            .run(move |_, cx| cx.write_to_clipboard(ClipboardItem::new_string(copy.clone()))),
+        Entry::new(format!("Open on {host}")).run(move |_, cx| super::open_link(&open, cx)),
+    ]
 }
 
 /// Where the listed pull requests sit in stacks; the list is shown without that when it
@@ -548,11 +565,18 @@ impl PrView {
                                 .gap_1p5()
                                 .child(
                                     div()
+                                        .id(("pr-row-number", ix))
                                         .flex_none()
                                         .text_xs()
                                         .font_family(mono.clone())
                                         .text_color(muted)
-                                        .child(format!("#{number}")),
+                                        .child(format!("#{number}"))
+                                        .context_menu({
+                                            let url = pr.url.clone();
+                                            move |menu, window, cx| {
+                                                menus::fill(menu, &link_entries(&url), window, cx)
+                                            }
+                                        }),
                                 )
                                 .child(
                                     div()

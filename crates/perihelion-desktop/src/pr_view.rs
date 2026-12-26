@@ -19,6 +19,7 @@ mod header;
 mod issue;
 mod issue_filters;
 mod list;
+pub(crate) use list::link_entries;
 mod new_issue;
 mod pickers;
 mod reactions;
