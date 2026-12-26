@@ -111,14 +111,15 @@ impl Secrets {
     /// Keychain after the folder is gone. The app and its helper processes then
     /// share none. `TMPDIR` is not asked: it can name a folder above the real data.
     pub(crate) fn for_data(data_dir: &Path) -> Self {
-        let real = |path: &Path| path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
-        let data = real(data_dir);
-        // On macOS both are links into `/private`.
-        if ["/tmp", "/var/folders"]
-            .map(Path::new)
-            .iter()
-            .any(|temporary| data.starts_with(real(temporary)) || data_dir.starts_with(temporary))
-        {
+        // On macOS both are links into `/private`; a folder that is not there yet
+        // is asked by its name.
+        let temporary = ["/tmp", "/var/folders"].iter().any(|temporary| {
+            match (data_dir.canonicalize(), Path::new(temporary).canonicalize()) {
+                (Ok(data), Ok(temporary)) => data.starts_with(temporary),
+                _ => data_dir.starts_with(temporary),
+            }
+        });
+        if temporary {
             Self::Memory(Mutex::default())
         } else {
             Self::Keychain
@@ -546,8 +547,10 @@ pub(crate) mod tests {
         ));
         assert!(kept("/home/someone/.local/share/perihelion"));
         assert!(kept("/tmp-not/Perihelion"));
-        #[cfg(target_os = "macos")]
-        assert!(!kept("/private/var/folders/xx/T/.tmp1/data"));
+        // Named by way of a temporary folder, but not in one.
+        assert!(kept("/tmp/../../usr"));
+        let dir = tempfile::tempdir_in("/tmp").unwrap();
+        assert!(!kept(dir.path().canonicalize().unwrap().to_str().unwrap()));
     }
 
     #[test]
