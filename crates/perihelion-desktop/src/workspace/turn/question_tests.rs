@@ -181,3 +181,59 @@ fn a_pasted_file_goes_with_the_answer_and_is_kept(cx: &mut TestAppContext) {
         assert_eq!(std::fs::read_to_string(kept).unwrap(), "10 a second");
     });
 }
+
+/// An agent that asks `schema` on its first prompt.
+fn asks(schema: &str) -> String {
+    let start = ASKS.find("\"requestedSchema\":").unwrap() + "\"requestedSchema\":".len();
+    let end = start + ASKS[start..].find("}}' ;;").unwrap();
+    format!("{}{schema}{}", &ASKS[..start], &ASKS[end..])
+}
+
+/// One key press, as it comes from the keyboard.
+fn press(fake: &Fake, cx: &mut TestAppContext, key: &str) {
+    cx.update_window(fake.frame, |_, window, app| {
+        window.render_frame(app);
+        window.press(key, app);
+    })
+    .unwrap();
+    cx.executor()
+        .advance_clock(std::time::Duration::from_millis(250));
+    cx.run_until_parked();
+}
+
+#[gpui_kit::test]
+fn a_digit_typed_for_the_composer_does_not_answer(cx: &mut TestAppContext) {
+    let fake = asked_by(
+        cx,
+        &asks(
+            r#"{"type":"object","properties":{"ok":{"type":"boolean","title":"Delete the database?"}},"required":["ok"]}"#,
+        ),
+    );
+    for key in ["1", "enter", "space", "2"] {
+        press(&fake, cx, key);
+    }
+    assert!(fake.answers().is_empty(), "{:?}", fake.answers());
+    fake.act(cx, |ws, _, _| assert_eq!(ws.cards.len(), 1));
+    // An arrow key is meant for the card.
+    press(&fake, cx, "down");
+    press(&fake, cx, "1");
+    fake.wait(cx, |ws| ws.cards.is_empty() && fake.idle(ws));
+    assert!(fake.answers()[0].contains("\"ok\":true"));
+}
+
+#[gpui_kit::test]
+fn enter_does_not_send_an_untouched_form(cx: &mut TestAppContext) {
+    let fake = asked_by(
+        cx,
+        &asks(
+            r#"{"type":"object","properties":{"question_0":{"type":"string","oneOf":[{"const":"r","title":"Redis"}]},"question_0_custom":{"type":"string","title":"Other"}}}"#,
+        ),
+    );
+    press(&fake, cx, "enter");
+    assert!(fake.answers().is_empty(), "{:?}", fake.answers());
+    fake.act(cx, |ws, _, _| assert_eq!(ws.cards.len(), 1));
+    // Submit itself may send it: nothing in it is required.
+    click(&fake, cx, "question-submit");
+    fake.wait(cx, |ws| ws.cards.is_empty() && fake.idle(ws));
+    assert!(fake.answers()[0].contains("\"content\":{}"));
+}

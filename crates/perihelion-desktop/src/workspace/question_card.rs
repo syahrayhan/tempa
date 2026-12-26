@@ -99,6 +99,9 @@ pub(super) struct QuestionCard {
     /// The question each window last drew, to move the focus along.
     shown: HashMap<WindowId, usize>,
     focus: FocusHandle,
+    /// The user has clicked, picked or moved in the card. A card takes the
+    /// focus by itself, so until then keys may be meant for the composer.
+    acted: bool,
     /// Where the focus goes back to once the card is done.
     composer: Option<FocusHandle>,
     advance: Option<Task<()>>,
@@ -136,6 +139,7 @@ impl QuestionCard {
             fields: HashMap::new(),
             shown: HashMap::new(),
             focus: cx.focus_handle(),
+            acted: false,
             composer,
             advance: None,
             sent: false,
@@ -257,6 +261,13 @@ impl QuestionCard {
         }
     }
 
+    /// Nothing picked, typed or attached anywhere.
+    fn blank(&self) -> bool {
+        self.chosen.iter().all(Vec::is_empty)
+            && self.typed.iter().all(|text| text.trim().is_empty())
+            && self.files.iter().all(Vec::is_empty)
+    }
+
     /// The next question, or all of the answers from the last one.
     fn forward(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.advance = None;
@@ -312,6 +323,7 @@ impl QuestionCard {
         };
         let (many, most) = (question.kind == QuestionKind::Many, question.max_selections);
         let current = self.current;
+        self.acted = true;
         self.typed[current].clear();
         let chosen = &mut self.chosen[current];
         if !many {
@@ -588,32 +600,49 @@ impl QuestionCard {
                 }
                 cx.notify();
             }
-            InputEvent::PressEnter { shift: false, .. } if ix == self.current => {
+            // Enter never sends an empty form: it may be meant for the
+            // composer. The Submit button does, when all is optional.
+            InputEvent::PressEnter { shift: false, .. }
+                if ix == self.current && (ix + 1 < self.questions().len() || !self.blank()) =>
+            {
                 self.forward(window, cx)
             }
             _ => {}
         }
     }
 
-    /// 1 to 9 pick an option; with Alt while the answer box has the focus.
-    fn digit(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+    /// 1 to 9 pick an option; with Alt while the answer box has the focus. A
+    /// card that took the focus by itself takes no bare digit, Enter or Space
+    /// before the user has acted on it.
+    fn keys(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let stroke = &event.keystroke;
-        let Ok(digit @ 1..=9) = stroke.key.parse::<usize>() else {
-            return;
-        };
-        let held = stroke.modifiers;
-        if held.control || held.platform || held.shift || self.collapsed {
-            return;
-        }
         let key = (window.window_handle().window_id(), self.current);
         let typing = self
             .fields
             .get(&key)
             .is_some_and(|drawn| drawn.field.focus_handle(cx).is_focused(window));
-        let offered = self.question().map_or(0, |question| question.options.len());
-        if typing != held.alt || digit > offered {
+        if !typing && matches!(stroke.key.as_str(), "up" | "down" | "left" | "right") {
+            self.acted = true;
+        }
+        let digit = match stroke.key.parse::<usize>() {
+            Ok(digit @ 1..=9) => Some(digit),
+            _ => None,
+        };
+        let held = stroke.modifiers;
+        if held.control || held.platform || held.shift || self.collapsed {
             return;
         }
+        // Tab moves the focus from the card to one of its controls.
+        let waits = !self.acted && self.focus.is_focused(window) && !held.alt;
+        if waits && (digit.is_some() || matches!(stroke.key.as_str(), "enter" | "space")) {
+            window.prevent_default();
+            cx.stop_propagation();
+            return;
+        }
+        let offered = self.question().map_or(0, |question| question.options.len());
+        let Some(digit) = digit.filter(|digit| typing == held.alt && *digit <= offered) else {
+            return;
+        };
         window.prevent_default();
         cx.stop_propagation();
         if !event.is_held {
@@ -869,7 +898,8 @@ impl Render for QuestionCard {
         v_flex()
             .id("question-card")
             .track_focus(&self.focus)
-            .capture_key_down(cx.listener(Self::digit))
+            .capture_key_down(cx.listener(Self::keys))
+            .capture_any_mouse_down(cx.listener(|this, _, _, _| this.acted = true))
             .drag_over::<ExternalPaths>(|style, _, _, _| style.opacity(0.8))
             .on_drop(cx.listener(|this, paths: &ExternalPaths, _, cx| {
                 if this.takes_files(this.current) {
