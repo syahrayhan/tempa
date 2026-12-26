@@ -1080,3 +1080,35 @@ fn a_mode_picked_during_a_turn_holds_from_the_next_one() {
     assert_eq!(rig.kills, 1);
     assert_eq!(rig.sent("session/resume")["permissionProfile"], ":ask-me");
 }
+
+#[test]
+fn a_question_that_outlives_its_muse_is_shown_again() {
+    let ask = |rig: &mut Rig| {
+        rig.notify(
+            "userInput/requested",
+            json!({"userInputId": "u", "questions": [{"id": "q", "question": "?"}]}),
+        );
+        let asks = rig.client.iter();
+        asks.filter(|m| m["method"] == "elicitation/create").count()
+    };
+
+    // Stop on `/compact` ends Muse with the question open.
+    let (mut rig, _) = compacting();
+    assert_eq!(ask(&mut rig), 1);
+    rig.send(json!({"method": "session/cancel", "params": {}}));
+    assert_eq!(rig.kills, 1);
+    let question = rig.asked("elicitation/create")["id"].clone();
+    let taken_back = rig.asked("$/cancel_request")["params"]["requestId"].clone();
+    assert_eq!(taken_back, question);
+    rig.prompt(4, "on");
+    assert_eq!(ask(&mut rig), 2);
+
+    // So does a mode picked for the next prompt.
+    let (mut rig, turn) = Rig::turn();
+    assert_eq!(ask(&mut rig), 1);
+    rig.complete(&turn);
+    rig.request(5, "session/set_mode", json!({"modeId": "auto"}));
+    rig.prompt(6, "on");
+    assert_eq!(rig.kills, 1);
+    assert_eq!(ask(&mut rig), 2);
+}

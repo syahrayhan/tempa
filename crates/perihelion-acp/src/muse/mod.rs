@@ -851,6 +851,7 @@ impl Adapter {
         }
         self.calls.clear();
         self.gate = None;
+        self.drop_asks();
     }
 
     /// Ends the host and fails everything that waited on it.
@@ -861,7 +862,6 @@ impl Adapter {
             -32603
         };
         self.kill();
-        self.drop_asks();
         match self.opening.take() {
             Some(Opening::Initialize(id) | Opening::New(id) | Opening::Resume(id)) => {
                 self.refuse(id, code, reason);
