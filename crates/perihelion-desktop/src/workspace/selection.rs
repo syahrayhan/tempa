@@ -236,6 +236,10 @@ mod tests {
         assert_eq!(count(cx), 2);
         click(cx, window, &ids[1], Modifiers::none());
         assert_eq!(count(cx), 0);
+        click(cx, window, &ids[3], main);
+        assert_eq!(count(cx), 2);
+        press(cx, ui, "secondary-2");
+        assert_eq!(count(cx), 0);
         // A chat that goes leaves the selection, and a filter starts over.
         click(cx, window, &ids[2], main);
         assert_eq!(count(cx), 2);

@@ -378,6 +378,7 @@ impl Workspace {
                 .map(|mark| hit.text[mark.clone()].to_owned());
             (hit.item.clone(), term.unwrap_or_default())
         });
+        self.selection.clear();
         self.open_thread(&id, window, cx);
         match hit {
             Some((item, term)) => self.find_in_thread(&item, &term, window, cx),

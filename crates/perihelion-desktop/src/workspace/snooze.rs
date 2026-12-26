@@ -148,7 +148,12 @@ impl Workspace {
             .collect();
         let (held, ids): (Vec<_>, Vec<_>) = ids.iter().cloned().partition(|id| asking.contains(id));
         if !held.is_empty() {
-            self.notice = Some("Answer the approval request before snoozing this thread.".into());
+            let why = if held.len() == 1 {
+                "Answer the approval request before snoozing this thread."
+            } else {
+                "Answer the approval requests before snoozing these threads."
+            };
+            self.notice = Some(why.into());
         }
         for group in self.open_last(&ids) {
             let onward = self.onward(&group[0], true);

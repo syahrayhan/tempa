@@ -283,7 +283,7 @@ impl Workspace {
                 let Ok(step) = this.update_in(cx, |this, window, cx| {
                     // Gone meanwhile: there is nothing to delete.
                     let there = this.listed(&id).is_some();
-                    there.then(|| this.start_removal(id, true, window, cx))
+                    there.then(|| this.start_removal(id.clone(), true, window, cx))
                 }) else {
                     return;
                 };
@@ -291,7 +291,13 @@ impl Workspace {
                     Some(Ok(removal)) => match removal.await {
                         Ok(note) => said.extend(note),
                         Err(error) => {
-                            failed.get_or_insert(error);
+                            // Another delete of the same chats can have been first.
+                            let gone = this.read_with(cx, |this, _| {
+                                matches!(this.engine.store().get_thread(&id), Ok(None))
+                            });
+                            if !gone.unwrap_or(true) {
+                                failed.get_or_insert(error);
+                            }
                         }
                     },
                     Some(Err(Some(refused))) => {

@@ -1,9 +1,40 @@
 //! Text a model writes for a chat: its title and its new branch's name.
 
+use gpui_kit::AsyncApp;
+
 use super::*;
 
 /// How often a branch rename looks whether the git step before it is done.
 const RENAME_RETRY: std::time::Duration = std::time::Duration::from_millis(500);
+
+/// How many titles of one request are written at a time, as in T3 Code: each
+/// can be a whole agent process.
+const TITLES_AT_ONCE: usize = 3;
+
+/// Does `work` for each of `items`, at most `lanes` at a time.
+async fn in_lanes<T: 'static, F: Future<Output = ()> + 'static>(
+    lanes: usize,
+    items: Vec<T>,
+    cx: &mut AsyncApp,
+    work: impl Fn(T, AsyncApp) -> F + 'static,
+) {
+    let (items, work) = (Rc::new(RefCell::new(items.into_iter())), Rc::new(work));
+    let lanes: Vec<_> = (0..lanes)
+        .map(|_| {
+            let (items, work) = (items.clone(), work.clone());
+            cx.spawn(async move |cx| {
+                loop {
+                    let next = items.borrow_mut().next();
+                    let Some(item) = next else { return };
+                    work(item, cx.clone()).await;
+                }
+            })
+        })
+        .collect();
+    for lane in lanes {
+        lane.await;
+    }
+}
 
 impl Workspace {
     /// After the first message: a written title in place of `placeholder`, and
@@ -83,40 +114,51 @@ impl Workspace {
     /// [`Self::regenerate_title`] for several chats at once, with one notice for
     /// those that failed.
     pub(super) fn regenerate_titles(&mut self, ids: Vec<ThreadId>, cx: &mut Context<Self>) {
-        let written: Vec<_> = ids
+        let ids: Vec<_> = ids
             .into_iter()
             .filter(|id| self.regenerating_titles.insert(id.clone()))
-            .map(|thread_id| {
-                let (engine, id) = (self.engine.clone(), thread_id.clone());
-                let task = cx.background_spawn(async move {
-                    match engine.regenerate_title(&id)? {
-                        Some((previous, title)) => engine.replace_title(&id, &previous, &title),
-                        None => Ok(false),
-                    }
-                });
-                (thread_id, task)
-            })
             .collect();
-        if written.is_empty() {
+        if ids.is_empty() {
             return;
         }
+        let engine = self.engine.clone();
         cx.spawn(async move |this, cx| {
-            let (total, mut failed, mut first) = (written.len(), 0, None);
-            for (thread_id, task) in written {
-                let written: perihelion_engine::Result<bool> = task.await;
-                let _ = this.update(cx, |this, cx| {
-                    this.regenerating_titles.remove(&thread_id);
-                    match written {
-                        Ok(_) => this.names_written(&thread_id, cx),
-                        Err(error) => {
-                            failed += 1;
-                            first.get_or_insert(error);
-                        }
+            let total = ids.len();
+            let errors = Rc::new(RefCell::new(Vec::new()));
+            let (view, seen) = (this.clone(), errors.clone());
+            in_lanes(TITLES_AT_ONCE, ids, cx, move |thread_id, mut cx| {
+                let (this, engine, errors) = (view.clone(), engine.clone(), seen.clone());
+                async move {
+                    // The window is gone: nobody waits for the rest.
+                    if this.upgrade().is_none() {
+                        return;
                     }
-                    cx.notify();
-                });
-            }
-            let Some(error) = first else { return };
+                    let id = thread_id.clone();
+                    let written: perihelion_engine::Result<bool> = cx
+                        .background_spawn(async move {
+                            match engine.regenerate_title(&id)? {
+                                Some((previous, title)) => {
+                                    engine.replace_title(&id, &previous, &title)
+                                }
+                                None => Ok(false),
+                            }
+                        })
+                        .await;
+                    let _ = this.update(&mut cx, |this, cx| {
+                        this.regenerating_titles.remove(&thread_id);
+                        match written {
+                            Ok(_) => this.names_written(&thread_id, cx),
+                            Err(error) => errors.borrow_mut().push(error),
+                        }
+                        cx.notify();
+                    });
+                }
+            })
+            .await;
+            let failed = errors.borrow().len();
+            let Some(error) = errors.take().into_iter().next() else {
+                return;
+            };
             let what = if total == 1 {
                 "Failed to regenerate thread title".to_owned()
             } else {
@@ -147,11 +189,13 @@ impl Workspace {
 
 #[cfg(test)]
 mod tests {
+    use super::in_lanes;
     use super::unsaved_tests::{Chats, open_workspace, two_chats};
     use crate::writer::test_server::model_server;
     use gpui_kit::component::WindowExt as _;
-    use gpui_kit::{AppContext as _, TestAppContext, test::TestWindowExt as _};
+    use gpui_kit::{AppContext as _, AsyncApp, TestAppContext, test::TestWindowExt as _};
     use perihelion_engine::{GeneratorKind, TextModel};
+    use std::{cell::RefCell, rc::Rc};
 
     /// Has a model on this computer write `answer` for every kind of text.
     fn written_by(chats: &Chats, answer: serde_json::Value) {
@@ -169,6 +213,37 @@ mod tests {
             model: "mini".into(),
         };
         engine.save_settings(&settings).unwrap();
+    }
+
+    #[gpui_kit::test]
+    async fn work_runs_in_as_many_lanes_as_said_and_all_of_it(cx: &mut TestAppContext) {
+        let seen = Rc::new(RefCell::new((0, 0, Vec::new())));
+        let counts = seen.clone();
+        let work = move |item: usize, cx: AsyncApp| {
+            let counts = counts.clone();
+            async move {
+                {
+                    let mut counts = counts.borrow_mut();
+                    counts.0 += 1;
+                    counts.1 = counts.1.max(counts.0);
+                }
+                let time = std::time::Duration::from_millis(10 + item as u64 % 3);
+                cx.background_executor().timer(time).await;
+                let mut counts = counts.borrow_mut();
+                counts.0 -= 1;
+                counts.2.push(item);
+            }
+        };
+        let all = cx.spawn(async move |mut cx| in_lanes(3, (0..10).collect(), &mut cx, work).await);
+        for _ in 0..100 {
+            cx.executor()
+                .advance_clock(std::time::Duration::from_millis(1));
+            cx.run_until_parked();
+        }
+        all.await;
+        let (running, most, mut done) = seen.take();
+        done.sort_unstable();
+        assert_eq!((running, most, done), (0, 3, (0..10).collect()));
     }
 
     #[gpui_kit::test]
