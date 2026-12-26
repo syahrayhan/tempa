@@ -33,6 +33,7 @@ mod resource_history;
 pub(crate) use provider_usage::VerifiedCodex;
 pub(crate) use providers::{WelcomeAgent, WelcomeState, extract_email};
 mod github;
+mod health_interval;
 mod providers;
 mod registry;
 mod row_layout;
@@ -560,6 +561,7 @@ pub struct SettingsView {
     /// "Terminal shell", saved as it is typed.
     terminal_shell: Entity<InputState>,
     settle_days: settle_days::SettleDays,
+    health_interval: health_interval::HealthInterval,
     new_projects: new_projects::NewProjects,
     _terminal_shell_changed: Subscription,
     /// "Custom search URL", saved as it is typed.
@@ -724,6 +726,7 @@ impl SettingsView {
             },
         );
         let settle_days = settle_days::SettleDays::new(window, cx, settings.auto_settle_days);
+        let health_interval = health_interval::HealthInterval::new(window, cx, &settings);
         let new_projects = new_projects::NewProjects::new(window, cx, &settings.add_project_base);
         let terminal_shell = new_input(window, cx, "Login shell", &settings.terminal_shell);
         let terminal_shell_changed = cx.subscribe_in(
@@ -864,6 +867,7 @@ impl SettingsView {
             voice: voice_panel,
             panel_animations,
             settle_days,
+            health_interval,
             new_projects,
             terminal_shell,
             _terminal_shell_changed: terminal_shell_changed,
@@ -1003,6 +1007,7 @@ impl SettingsView {
     }
 
     fn select_tab(&mut self, tab: SettingsTab, window: &mut Window, cx: &mut Context<Self>) {
+        self.health_interval.show(&self.settings, window, cx);
         if !self.search.read(cx).value().is_empty() {
             clear_input(&self.search.clone(), window, cx);
             escape_clears(&self.search, cx);

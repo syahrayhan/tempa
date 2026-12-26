@@ -216,6 +216,7 @@ impl SettingsView {
                 ),
                 automatic,
             ),
+            self.health_interval_row(look, cx),
         ]
     }
     /// "Update all", ready while some agent can be updated.
