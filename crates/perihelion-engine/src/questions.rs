@@ -10,7 +10,7 @@ use perihelion_core::{Item, ThreadId};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::{Engine, Error, Result, kept_files};
+use crate::{Engine, Error, Result};
 
 const DETAIL_KEY: &str = "question";
 
@@ -214,23 +214,62 @@ impl Engine {
         self.inner.data_dir.join(FILES).join(thread.to_string())
     }
 
+    /// Copies `path` into a folder of its own under the chat's. A real copy,
+    /// not a link: the history must not change with the user's file, and the
+    /// preview opens only a file with one name.
+    fn copy_answer_file(&self, thread: &ThreadId, path: &Path) -> std::io::Result<PathBuf> {
+        let name = path.file_name().unwrap_or_default();
+        let folder = self
+            .answer_files_dir(thread)
+            .join(uuid::Uuid::now_v7().to_string());
+        let to = folder.join(name);
+        std::fs::create_dir_all(&folder)?;
+        if let Err(error) = std::fs::copy(path, &to) {
+            let _ = std::fs::remove_dir_all(&folder);
+            return Err(error);
+        }
+        Ok(to)
+    }
+
     /// Copies the files of an answer into the chat's own folder, so they last
     /// as long as the history that names them.
     pub fn keep_answer_files(&self, thread: &ThreadId, files: &AnswerFiles) -> Result<AnswerFiles> {
-        let root = self.answer_files_dir(thread);
         let mut kept = AnswerFiles::new();
         for (question, paths) in files {
             for path in paths {
-                let name = path.file_name().unwrap_or_default();
-                let to = root.join(uuid::Uuid::now_v7().to_string()).join(name);
-                if let Err(error) = kept_files::keep(path, &to) {
-                    self.drop_answer_files(&kept);
-                    return Err(Error::io(format!("copying {}", path.display()), error));
+                match self.copy_answer_file(thread, path) {
+                    Ok(to) => kept.entry(question.clone()).or_default().push(to),
+                    Err(error) => {
+                        self.drop_answer_files(&kept);
+                        return Err(Error::io(format!("copying {}", path.display()), error));
+                    }
                 }
-                kept.entry(question.clone()).or_default().push(to);
             }
         }
         Ok(kept)
+    }
+
+    /// Gives an item copied into another chat its own copies of the answer
+    /// files, so they outlast the chat they came from. A file that can't be
+    /// copied keeps its old path. Says whether the item changed.
+    pub(crate) fn own_answer_files(&self, item: &mut Item) -> bool {
+        let Some(mut record) = QuestionRecord::of(item) else {
+            return false;
+        };
+        let mut changed = false;
+        for path in record.entries.iter_mut().flat_map(|entry| &mut entry.files) {
+            if let Ok(own) = self.copy_answer_file(&item.thread_id, path) {
+                *path = own;
+                changed = true;
+            }
+        }
+        if changed {
+            item.text = record.text();
+            if let Some(detail) = &mut item.detail {
+                detail[DETAIL_KEY] = json!(record);
+            }
+        }
+        changed
     }
 
     /// Removes copies made for an answer that did not go out.
@@ -255,13 +294,19 @@ impl Engine {
     }
 
     /// The files of answers from run `ordinal` on go with those messages.
+    /// Only the chat's own copies: a record may name another chat's file.
     pub(crate) fn drop_rewound_answer_files(&self, thread: &ThreadId, ordinal: u32) -> Result<()> {
+        let own = self.answer_files_dir(thread);
         for item in self.inner.store.list_items(thread)? {
             if item.run_ordinal >= ordinal
                 && let Some(record) = QuestionRecord::of(&item)
             {
                 for path in record.entries.iter().flat_map(|entry| &entry.files) {
-                    self.drop_answer_file(path);
+                    if let Some(folder) = path.parent()
+                        && folder.parent() == Some(own.as_path())
+                    {
+                        let _ = std::fs::remove_dir_all(folder);
+                    }
                 }
             }
         }
