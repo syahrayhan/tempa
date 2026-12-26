@@ -562,10 +562,11 @@ impl Devices {
     /// Powers the device off.
     pub fn shutdown(&self, device: &Device) -> Result<(), String> {
         if device.source == LOCAL_SOURCE {
-            hub::shutdown(&self.local_host()?, device)?;
-            // Its agent sessions go with it.
+            let host = self.local_host()?;
+            // Its agent sessions end first, while the device is still on for
+            // agent-device to close its app: a failed close keeps its claim.
             self.release_agent_claims(&device.id);
-            Ok(())
+            hub::shutdown(&host, device)
         } else {
             self.remote(&device.source)?.shutdown(device)
         }

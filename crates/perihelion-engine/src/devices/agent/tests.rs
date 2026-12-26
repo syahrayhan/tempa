@@ -23,16 +23,27 @@ struct Fixture {
     project: ProjectId,
     /// What the fake daemon was asked.
     daemon: Arc<Mutex<Vec<String>>>,
+    /// What the hub and the daemon were asked, in the order it arrived.
+    order: Arc<Mutex<Vec<String>>>,
 }
 
 impl Fixture {
     fn new() -> Self {
         let dir = tempfile::tempdir().unwrap();
-        let (hub, _) = fake_hub(|request| match request.ends_with("/api/devices") {
-            true => (200, HUB_LIST.to_owned()),
-            false => (200, r#"{"ok":true}"#.to_owned()),
+        let order = Arc::new(Mutex::new(Vec::new()));
+        let asked = order.clone();
+        let (hub, _) = fake_hub(move |request| {
+            lock(&asked).push(request.to_owned());
+            match request.ends_with("/api/devices") {
+                true => (200, HUB_LIST.to_owned()),
+                false => (200, r#"{"ok":true}"#.to_owned()),
+            }
         });
-        let (port, daemon) = fake_hub(|_| (200, "{}".to_owned()));
+        let asked = order.clone();
+        let (port, daemon) = fake_hub(move |request| {
+            lock(&asked).push(request.to_owned());
+            (200, "{}".to_owned())
+        });
         let bin = dir.path().join("bin");
         script(&bin.join("npm"), NPM);
         script(&bin.join("xcrun"), XCRUN);
@@ -63,6 +74,7 @@ esac"#
             engine,
             project,
             daemon,
+            order,
         }
     }
 
@@ -572,4 +584,22 @@ fn a_chat_that_started_running_meanwhile_keeps_its_device() {
     drop(turn);
     fixture.ask(&two, "device_open", args).unwrap();
     assert_eq!(fixture.released(), 1);
+}
+
+/// agent-device can only close its app on a device that is still on.
+#[test]
+fn a_power_off_ends_the_agents_session_while_the_device_is_still_on() {
+    let fixture = Fixture::new();
+    let chat = fixture.chat("One");
+    let args = json!({"deviceId": "BBB"});
+    fixture.ask(&chat, "device_open", args).unwrap();
+    let devices = fixture.engine.devices();
+    let device = devices.held(&chat, &[], None)[0].0.clone();
+    devices.shutdown(&device).unwrap();
+    let order = lock(&fixture.order);
+    let at = |what: &str| order.iter().position(|request| request.contains(what));
+    // The daemon is asked nothing here but to close the session.
+    let (closed, off) = (at("/rpc"), at("shutdown"));
+    assert!(closed.is_some() && off.is_some(), "{order:?}");
+    assert!(closed < off, "{order:?}");
 }
