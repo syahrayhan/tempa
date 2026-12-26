@@ -492,10 +492,12 @@ impl Group {
             Self::Motion => &["Reduced motion"],
             Self::Type => &[
                 "Interface font",
+                "Prompt font",
+                "Code font",
+                "Monospace font",
+                "Terminal font",
                 "Word wrap",
                 "Separate fonts",
-                "Interface font size (px)",
-                "Monospace font size (px)",
             ],
             Self::Background => &["Background image"],
             Self::Transcription => &[
@@ -675,6 +677,9 @@ impl Group {
             "Failed" => "task failed",
             "Group threads by project" => "group chats by project",
             "Separate fonts" => "prompt font code font terminal font",
+            "Interface font" | "Prompt font" | "Code font" | "Monospace font" | "Terminal font" => {
+                "font family size"
+            }
             "Show / menu" => "show slash command menu",
             "Default browser appearance" => "color scheme light dark",
             "Search engine" => "custom search url",
@@ -850,6 +855,8 @@ impl Group {
                 code_font => "Code font",
                 terminal_font => "Terminal font",
                 separate_fonts => "Separate fonts",
+                prompt_font_size => "Prompt font size",
+                terminal_font_size => "Terminal font size",
                 word_wrap => "Word wrap",
                 font_size => "Interface font size",
                 mono_font_size => "Monospace font size",
@@ -1083,10 +1090,7 @@ mod tests {
     #[test]
     fn search_finds_rows_first_and_sections_by_their_other_words() {
         assert_eq!(titles("  PERMISSION   deny "), ["Permission Rules"]);
-        assert_eq!(
-            titles("interface font"),
-            ["Interface font", "Interface font size (px)", "Typography"]
-        );
+        assert_eq!(titles("interface font"), ["Interface font", "Typography"]);
         assert_eq!(titles("reduce motion"), ["Reduced motion", "Accessibility"]);
         for query in [
             "ChatGPT",

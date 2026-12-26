@@ -36,24 +36,65 @@ use crate::attachment_preview;
 use crate::motion::Button;
 use crate::theme::{self, CUSTOM_PREFIX, Preview, ThemePreset};
 
-const UI_FONT_SIZES: [(&str, u16); 7] = [
-    ("12", 12),
-    ("13", 13),
-    ("14", 14),
-    ("15", 15),
-    ("16", 16),
-    ("17", 17),
-    ("18", 18),
+const FONT_SIZES: [(&str, u16); 13] = [
+    ("8 px", 8),
+    ("9 px", 9),
+    ("10 px", 10),
+    ("11 px", 11),
+    ("12 px", 12),
+    ("13 px", 13),
+    ("14 px", 14),
+    ("15 px", 15),
+    ("16 px", 16),
+    ("17 px", 17),
+    ("18 px", 18),
+    ("19 px", 19),
+    ("20 px", 20),
 ];
 
-const MONO_FONT_SIZES: [(&str, u16); 6] = [
-    ("11", 11),
-    ("12", 12),
-    ("13", 13),
-    ("14", 14),
-    ("15", 15),
-    ("16", 16),
-];
+/// The frame of a font sample.
+fn sample_box(cx: &App) -> gpui_kit::Div {
+    div()
+        .px_3()
+        .py_2()
+        .rounded(cx.theme().radius)
+        .border_1()
+        .border_color(cx.theme().border)
+}
+
+fn code_sample(cx: &App) -> AnyElement {
+    let palette = theme::palette(cx);
+    let line = |color: gpui_kit::Hsla, text: &'static str| div().text_color(color).child(text);
+    sample_box(cx)
+        .bg(palette.inset)
+        .font_family(cx.theme().mono_font_family.clone())
+        .text_size(cx.theme().mono_font_size)
+        .child("  pub fn label(user: &User) -> String {")
+        .child(line(palette.removed, "-     user.name.to_uppercase()"))
+        .child(line(
+            palette.added,
+            "+     format!(\"{} <{}>\", user.name, user.email) // 0O 1lI",
+        ))
+        .child("  }")
+        .into_any_element()
+}
+
+fn terminal_sample(cx: &App) -> AnyElement {
+    let palette = theme::palette(cx);
+    sample_box(cx)
+        .bg(palette.terminal)
+        .text_color(palette.terminal_foreground)
+        .font_family(theme::terminal_font(cx))
+        .text_size(theme::terminal_font_size(cx))
+        .child("$ cargo test")
+        .child(
+            div()
+                .text_color(palette.added)
+                .child("test result: ok. 85 passed; 0 failed"),
+        )
+        .child("$ 0O 1lI |{}[]")
+        .into_any_element()
+}
 
 const CHAT_WIDTHS: [(&str, u16); 4] = [("640", 640), ("736", 736), ("920", 920), ("1200", 1200)];
 
@@ -1464,30 +1505,8 @@ impl SettingsView {
             .fonts
             .iter()
             .filter(|(slot, _)| separate || matches!(slot, FontSlot::Interface | FontSlot::Code))
-            .map(|(slot, select)| {
-                let control = div().w(px(240.)).child(
-                    Select::new(select)
-                        .accessibility_label(slot.label())
-                        .search_placeholder("Search fonts…")
-                        .small(),
-                );
-                setting_row(look, slot.label(), None, control)
-            })
+            .map(|(slot, select)| self.render_font_row(*slot, select, look, cx))
             .collect();
-        let separate_switch = Switch::new("separate-fonts")
-            .accessibility_label("Separate fonts")
-            .checked(separate)
-            .on_click(cx.listener(|this, on: &bool, _, cx| {
-                let on = *on;
-                this.set(cx, |s| s.separate_fonts = on);
-                theme::apply_fonts(&this.settings, cx);
-            }));
-        rows.push(setting_row(
-            look,
-            "Separate fonts",
-            Some("Choose the prompt and terminal fonts on their own.".into()),
-            separate_switch,
-        ));
         let wrap = Switch::new("word-wrap")
             .accessibility_label("Word wrap")
             .checked(self.settings.word_wrap)
@@ -1504,7 +1523,138 @@ impl SettingsView {
             Some("Wrap long lines in diffs and file previews.".into()),
             wrap,
         ));
+        let separate_switch = Switch::new("separate-fonts")
+            .accessibility_label("Separate fonts")
+            .checked(separate)
+            .on_click(cx.listener(|this, on: &bool, _, cx| {
+                let on = *on;
+                this.set(cx, |s| s.separate_fonts = on);
+                theme::apply_fonts(&this.settings, cx);
+            }));
+        rows.push(setting_row(
+            look,
+            "Separate fonts",
+            Some("Set the prompt, code, and terminal fonts separately instead of one monospace font.".into()),
+            separate_switch,
+        ));
         rows
+    }
+
+    /// A font's family and size side by side, with a sample under them.
+    fn render_font_row(
+        &self,
+        slot: FontSlot,
+        select: &FontSelect,
+        look: &Look,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let separate = self.settings.separate_fonts;
+        let (title, about) = match slot {
+            FontSlot::Interface => (
+                slot.label(),
+                "Everything outside code blocks and the terminal.",
+            ),
+            FontSlot::Prompt => (
+                slot.label(),
+                "Only the box you write prompts in. Mono works well here.",
+            ),
+            FontSlot::Code if !separate => (
+                "Monospace font",
+                "Code blocks, diffs, file previews, and the terminal.",
+            ),
+            FontSlot::Code => (slot.label(), "Code blocks, diffs, and file previews."),
+            FontSlot::Terminal => (
+                slot.label(),
+                "Terminal output, independent from code blocks and diffs.",
+            ),
+        };
+        let size = match slot {
+            FontSlot::Interface => self.segmented(
+                "ui-font",
+                "Interface font size",
+                &FONT_SIZES[4..13],
+                self.settings.font_size,
+                |this, size, _, cx| {
+                    this.settings.font_size = size;
+                    theme::apply_typography(size, this.settings.mono_font_size, cx);
+                    this.save_settings(cx);
+                },
+                cx,
+            ),
+            FontSlot::Prompt => self.segmented(
+                "prompt-font-size",
+                "Prompt font size",
+                &FONT_SIZES[4..13],
+                self.settings.prompt_font_size,
+                |this, size, window, cx| {
+                    this.set(cx, |s| s.prompt_font_size = size);
+                    theme::apply_fonts(&this.settings, cx);
+                    window.refresh();
+                },
+                cx,
+            ),
+            FontSlot::Code => self.segmented(
+                "mono-font",
+                "Code font size",
+                &FONT_SIZES[2..11],
+                self.settings.mono_font_size,
+                |this, size, _, cx| {
+                    this.settings.mono_font_size = size;
+                    theme::apply_typography(this.settings.font_size, size, cx);
+                    this.save_settings(cx);
+                },
+                cx,
+            ),
+            FontSlot::Terminal => self.segmented(
+                "terminal-font-size",
+                "Terminal font size",
+                &FONT_SIZES,
+                self.settings.terminal_font_size,
+                |this, size, window, cx| {
+                    this.set(cx, |s| s.terminal_font_size = size);
+                    theme::apply_fonts(&this.settings, cx);
+                    window.refresh();
+                },
+                cx,
+            ),
+        };
+        let control = h_flex()
+            .gap_2()
+            .child(
+                div().w(px(200.)).child(
+                    Select::new(select)
+                        .accessibility_label(slot.label())
+                        .search_placeholder("Search fonts…")
+                        .small(),
+                ),
+            )
+            .child(size);
+        let samples = match slot {
+            FontSlot::Interface if !separate => vec![self.prompt_sample(cx)],
+            FontSlot::Interface => Vec::new(),
+            FontSlot::Prompt => vec![self.prompt_sample(cx)],
+            FontSlot::Code if !separate => vec![code_sample(cx), terminal_sample(cx)],
+            FontSlot::Code => vec![code_sample(cx)],
+            FontSlot::Terminal => vec![terminal_sample(cx)],
+        };
+        v_flex()
+            .child(setting_row(look, title, Some(about.into()), control))
+            .when(!samples.is_empty(), |row| {
+                row.child(v_flex().px_4().pb_3().gap_2().children(samples))
+            })
+            .into_any_element()
+    }
+
+    fn prompt_sample(&self, cx: &Context<Self>) -> AnyElement {
+        sample_box(cx)
+            .bg(cx.theme().background)
+            .font_family(theme::prompt_font(cx))
+            .map(|sample| match theme::prompt_font_size() {
+                Some(size) => sample.text_size(size),
+                None => sample.text_sm(),
+            })
+            .child("Fix the flaky test in surface.rs and align the header before shipping.")
+            .into_any_element()
     }
 
     fn render_math_row(&self, look: &Look, cx: &mut Context<Self>) -> AnyElement {
@@ -1641,30 +1791,6 @@ impl SettingsView {
             ),
         );
 
-        let ui_size = self.segmented(
-            "ui-font",
-            "Interface font size (px)",
-            &UI_FONT_SIZES,
-            self.settings.font_size,
-            |this, size, _, cx| {
-                this.settings.font_size = size;
-                theme::apply_typography(size, this.settings.mono_font_size, cx);
-                this.save_settings(cx);
-            },
-            cx,
-        );
-        let mono_size = self.segmented(
-            "mono-font",
-            "Monospace font size (px)",
-            &MONO_FONT_SIZES,
-            self.settings.mono_font_size,
-            |this, size, _, cx| {
-                this.settings.mono_font_size = size;
-                theme::apply_typography(this.settings.font_size, size, cx);
-                this.save_settings(cx);
-            },
-            cx,
-        );
         let chat_width = self.segmented(
             "chat-width",
             "Chat column width (px)",
@@ -1682,10 +1808,7 @@ impl SettingsView {
             cx,
         );
         let mut type_rows = self.render_font_rows(&look, cx);
-        type_rows.extend([
-            setting_row(&look, "Interface font size (px)", None, ui_size),
-            setting_row(&look, "Monospace font size (px)", None, mono_size),
-        ]);
+
         let interface_rows = vec![
             self.render_contrast(&look, cx),
             setting_row(&look, "Chat column width (px)", None, chat_width),

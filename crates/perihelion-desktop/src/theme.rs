@@ -9,7 +9,8 @@ use std::sync::{Arc, Mutex, OnceLock};
 use gpui_kit::component::highlighter::HighlightTheme;
 use gpui_kit::component::{ActiveTheme as _, Theme, ThemeMode};
 use gpui_kit::{
-    App, Hsla, Image, ImageFormat, Rgba, SharedString, Window, WindowAppearance, px, rgb, rgba,
+    App, Hsla, Image, ImageFormat, Pixels, Rgba, SharedString, Window, WindowAppearance, px, rgb,
+    rgba,
 };
 use perihelion_engine::{
     AppSettings, CustomTheme, Engine, ThemeColors, ThemeSyntax, default_theme_colors,
@@ -327,6 +328,9 @@ struct Fonts {
     code: String,
     prompt: String,
     terminal: String,
+    /// Sizes of their own, only with "Separate fonts".
+    prompt_size: Option<u16>,
+    terminal_size: Option<u16>,
 }
 
 static FONTS: Mutex<Option<Fonts>> = Mutex::new(None);
@@ -357,6 +361,12 @@ pub fn apply_fonts(settings: &AppSettings, cx: &mut App) {
         code: settings.code_font.clone(),
         prompt: separate(&settings.prompt_font),
         terminal: separate(&settings.terminal_font),
+        prompt_size: settings
+            .separate_fonts
+            .then(|| settings.prompt_font_size.clamp(12, 20)),
+        terminal_size: settings
+            .separate_fonts
+            .then(|| settings.terminal_font_size.clamp(8, 20)),
     });
     WORD_WRAP.store(settings.word_wrap, Ordering::Relaxed);
     crate::math::set_enabled(settings.render_math, cx);
@@ -391,6 +401,18 @@ pub fn prompt_font(cx: &App) -> SharedString {
         family if family.is_empty() => cx.theme().font_family.clone(),
         family => family.into(),
     }
+}
+
+/// The composer's text size; `None` leaves it to the interface.
+pub fn prompt_font_size() -> Option<Pixels> {
+    fonts().prompt_size.map(|size| px(f32::from(size)))
+}
+
+/// The terminal's text size: the code's, unless it has one of its own.
+pub fn terminal_font_size(cx: &App) -> Pixels {
+    fonts()
+        .terminal_size
+        .map_or(cx.theme().mono_font_size, |size| px(f32::from(size)))
 }
 
 /// The terminal's family.

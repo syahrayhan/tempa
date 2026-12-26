@@ -62,4 +62,6 @@ portable! {
     quit_shortcut: QuitShortcut => "Quit shortcut", |v| v.label().to_owned();
     time_format: TimeFormat => "Time format", |v| v.label().to_owned();
     appearance_contrast: u16 => "Contrast", |v| format!("{v}%");
+    prompt_font_size: u16 => "Prompt font size", |v| format!("{v} px");
+    terminal_font_size: u16 => "Terminal font size", |v| format!("{v} px");
 }

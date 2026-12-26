@@ -668,6 +668,10 @@ pub struct AppSettings {
     pub panel_animation_ms: u16,
     /// Contrast of text and lines, in percent (50 to 200), as T3 Code has it.
     pub appearance_contrast: u16,
+    /// The composer's text size in pixels, used with "Separate fonts" on.
+    pub prompt_font_size: u16,
+    /// The terminal's text size in pixels, used with "Separate fonts" on.
+    pub terminal_font_size: u16,
     #[serde(deserialize_with = "or_default")]
     pub time_format: TimeFormat,
     pub chat_width: u16,
@@ -963,6 +967,8 @@ impl Default for AppSettings {
             always_reduce_motion: false,
             panel_animation_ms: 0,
             appearance_contrast: 100,
+            prompt_font_size: 14,
+            terminal_font_size: 12,
             time_format: TimeFormat::default(),
             chat_width: 736,
             composer_context: false,
@@ -1208,6 +1214,12 @@ impl Engine {
                         settings.notification_sound = true;
                     }
                     settings.notification_sound &= settings.desktop_notifications;
+                }
+                // Saved before these sizes: separate fonts kept the code size in
+                // the terminal and the composer's size from the interface.
+                if settings.separate_fonts && !raw.contains("\"terminal_font_size\"") {
+                    settings.terminal_font_size = settings.mono_font_size;
+                    settings.prompt_font_size = (settings.font_size * 7 + 4) / 8;
                 }
                 // Saved before the choice could be left open: only "local"
                 // was one the user made.
@@ -2148,6 +2160,22 @@ mod tests {
             engine.inner.store.set_setting(SETTINGS_KEY, saved).unwrap();
             assert_eq!(engine.settings().unwrap().quit_shortcut, mode, "{saved}");
         }
+    }
+
+    #[test]
+    fn separate_fonts_saved_before_their_sizes_keep_them() {
+        let dir = tempfile::tempdir().unwrap();
+        let engine = Engine::in_memory(dir.path()).unwrap();
+        let load = |json: &str| {
+            engine.inner.store.set_setting(SETTINGS_KEY, json).unwrap();
+            let s = engine.settings().unwrap();
+            (s.prompt_font_size, s.terminal_font_size)
+        };
+        assert_eq!(
+            load(r#"{"separate_fonts":true,"font_size":16,"mono_font_size":15}"#),
+            (14, 15)
+        );
+        assert_eq!(load(r#"{"mono_font_size":15}"#), (14, 12));
     }
 
     #[test]
