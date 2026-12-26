@@ -40,6 +40,8 @@ mod registry;
 mod row_layout;
 mod scheduled_tasks;
 mod settle_days;
+mod snapshot_recorder;
+mod snapshots;
 mod snooze_options;
 mod storage;
 mod tabs;
@@ -558,6 +560,7 @@ pub struct SettingsView {
     // Text generation
     writing: writing::WritingPanel,
     voice: voice::VoicePanel,
+    snapshots: snapshots::SnapShotsPanel,
     panel_animations: panel_animations::PanelAnimations,
     contrast: contrast::Contrast,
     // Threads
@@ -771,6 +774,7 @@ impl SettingsView {
         let appearance = appearance::AppearancePanel::new(&engine, &settings, window, cx);
         let writing = writing::WritingPanel::new(&settings, window, cx);
         let voice_panel = voice::VoicePanel::new(&settings, window, cx);
+        let snapshots_panel = snapshots::SnapShotsPanel::new(engine.clone(), window, cx);
         let panel_animations = panel_animations::PanelAnimations::new(&settings, window, cx);
         let contrast = contrast::Contrast::new(&settings, window, cx);
         let wf_name = new_input(window, cx, "Name", "");
@@ -869,6 +873,7 @@ impl SettingsView {
             appearance,
             writing,
             voice: voice_panel,
+            snapshots: snapshots_panel,
             panel_animations,
             contrast,
             settle_days,
@@ -1472,18 +1477,21 @@ impl SettingsView {
                     .child(div().text_color(look.faint).child("/"))
                     .child(div().font_medium().truncate().child(self.tab.label())),
             )
-            .when(self.tab == SettingsTab::General, |header| {
-                header.child(
-                    Button::new("settings-restore")
-                        .ghost()
-                        .small()
-                        .icon(IconName::Undo2)
-                        .label("Restore defaults")
-                        .on_click(
-                            cx.listener(|this, _, window, cx| this.confirm_restore(window, cx)),
-                        ),
-                )
-            })
+            .when(
+                matches!(self.tab, SettingsTab::General | SettingsTab::SnapShots),
+                |header| {
+                    header.child(
+                        Button::new("settings-restore")
+                            .ghost()
+                            .small()
+                            .icon(IconName::Undo2)
+                            .label("Restore defaults")
+                            .on_click(
+                                cx.listener(|this, _, window, cx| this.confirm_restore(window, cx)),
+                            ),
+                    )
+                },
+            )
             .child(
                 Button::new("settings-close")
                     .ghost()

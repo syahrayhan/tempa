@@ -5,7 +5,8 @@ use crate::error::expect_changed;
 use crate::html_renders::copy_page_row;
 use crate::{Result, Store, StoreError};
 use perihelion_core::{
-    Item, ItemId, ItemKind, ItemStatus, RunId, RunStatus, ThreadId, TimestampMs, now_ms,
+    Item, ItemId, ItemKind, ItemStatus, RunId, RunStatus, SentAttachments, ThreadId, TimestampMs,
+    now_ms,
 };
 use rusqlite::{Connection, OptionalExtension, Row, params};
 use std::collections::HashMap;
@@ -382,8 +383,12 @@ impl Store {
             };
 
             let mut copies = Vec::with_capacity(originals.len());
-            for original in originals {
+            for mut original in originals {
                 let source = original.id.clone();
+                // A copy never shows its files, so it keeps no window's text either.
+                if let Some(detail) = &mut original.detail {
+                    SentAttachments::forget_sources(detail);
+                }
                 let copy = Item {
                     id: ItemId::generate(),
                     thread_id: child_thread.clone(),

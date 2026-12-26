@@ -73,6 +73,8 @@ impl Engine {
         let dir = self.stash_dir(&prompt.id);
         // A folder is attached as its path; a file already gone has nothing
         // to copy.
+        // What the caller knows of a file, such as its source, stays with it.
+        let given = std::mem::take(&mut prompt.files);
         prompt.files = files
             .into_iter()
             .enumerate()
@@ -81,7 +83,11 @@ impl Engine {
                     let name = path.file_name().unwrap_or_default().to_string_lossy();
                     format!("{ix}-{name}")
                 });
-                StashedFile { path, copy }
+                let snap = given
+                    .iter()
+                    .find(|file| file.path == path)
+                    .and_then(|file| file.snap.clone());
+                StashedFile { path, copy, snap }
             })
             .collect();
         let value =

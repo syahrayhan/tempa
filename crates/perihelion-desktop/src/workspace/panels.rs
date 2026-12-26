@@ -743,6 +743,7 @@ impl Workspace {
         let usage = std::mem::take(&mut self.settings.usage);
         self.settings = settings;
         self.settings.usage = usage;
+        crate::snapshot::sync(&self.settings.snap_shot, cx);
         if let Some((review, _)) = &self.review {
             let shown = self.settings.show_git_actions;
             review.update(cx, |review, cx| review.set_git_actions(shown, cx));
