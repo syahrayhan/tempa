@@ -13,7 +13,7 @@ use perihelion_core::{ItemKind, RunStatus, ThreadId, TimestampMs};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::{AppSettings, Engine, Result, TaskDestination};
+use crate::{AgentChoice, AppSettings, Engine, Result, TaskDestination};
 
 /// The provider whose sessions can be compacted this way.
 const CLAUDE: &str = "claude-code";
@@ -123,10 +123,41 @@ impl Engine {
         }))
     }
 
+    /// Whether `/compact` sent with `choice` would be the whole prompt. A
+    /// pending merge-back or `/clear` belongs to the user's next message, and
+    /// a session that has not seen the last turn gets history first.
+    pub(crate) fn compaction_goes_alone(
+        &self,
+        thread_id: &ThreadId,
+        choice: &AgentChoice,
+    ) -> Result<bool> {
+        if self.merge_back_pending(thread_id)? || self.fresh_session_armed(thread_id) {
+            return Ok(false);
+        }
+        let store = self.store();
+        let Some(run) = store.latest_run(thread_id)? else {
+            return Ok(false);
+        };
+        let session = store.find_session(
+            thread_id,
+            &choice.provider,
+            &choice.model,
+            choice.account_id(),
+        )?;
+        Ok(session.is_some_and(|session| {
+            session.native_session_id.is_some()
+                && session.last_completed_run_ordinal >= run.ordinal
+        }))
+    }
+
     /// The chat as a candidate: a Claude session over the limit whose last
-    /// turn completed and was not itself a compaction.
+    /// turn completed and was not itself a compaction, with no merge-back or
+    /// `/clear` waiting for the next message.
     pub fn idle_claude_chat(&self, thread_id: &ThreadId) -> Result<Option<IdleClaudeChat>> {
         let store = self.store();
+        if self.merge_back_pending(thread_id)? || self.fresh_session_armed(thread_id) {
+            return Ok(None);
+        }
         let Some(thread) = store.get_thread(thread_id)? else {
             return Ok(None);
         };
@@ -418,9 +449,71 @@ mod tests {
         assert_eq!(found(), None, "one compaction for one idle time");
         answer(3, "More");
         assert_eq!(found().map(|chat| chat.run), Some(3));
+        engine.set_merge_back_pending(&thread.id, true).unwrap();
+        assert_eq!(found(), None, "the merge-back goes with the next message");
+        engine.set_merge_back_pending(&thread.id, false).unwrap();
+        assert!(engine.arm_fresh_session(&thread.id).unwrap());
+        assert_eq!(found(), None, "/clear waits for the next message");
+        engine.disarm_fresh_session(&thread.id).unwrap();
+        assert_eq!(found().map(|chat| chat.run), Some(3));
         session.used_tokens = Some(IDLE_COMPACTION_MIN_TOKENS - 1);
         store.upsert_session(&session).unwrap();
         assert_eq!(found(), None, "small enough to re-read");
+    }
+
+    #[test]
+    fn a_compaction_goes_alone_or_not_at_all() {
+        let data = tempfile::tempdir().unwrap();
+        let repo = tempfile::tempdir().unwrap();
+        perihelion_git::init_repository(repo.path()).unwrap();
+        let engine = Engine::in_memory(data.path()).unwrap();
+        let project = engine.add_project(repo.path()).unwrap();
+        let id = engine
+            .create_thread(&project.id, "t", crate::Isolation::ProjectRoot)
+            .unwrap()
+            .id;
+        let choice = engine.agents().into_iter().find(|a| a.offline).unwrap();
+        let other = AgentChoice {
+            model: "another".into(),
+            ..choice.clone()
+        };
+        let finish = |plan: crate::TurnPlan| {
+            let store = engine.store();
+            let mut session = store.get_session(&plan.session.id).unwrap().unwrap();
+            session.native_session_id = Some("native".into());
+            session.last_completed_run_ordinal = plan.run.ordinal;
+            store.upsert_session(&session).unwrap();
+            store
+                .finish_run(&plan.run.id, RunStatus::Completed, plan.run.started_at)
+                .unwrap();
+            let idle = |thread: &mut perihelion_core::Thread| {
+                thread.status = perihelion_core::ThreadStatus::Idle
+            };
+            store.modify_thread(&id, idle).unwrap();
+        };
+        let compact = |choice: &AgentChoice, alive: bool| {
+            let context = crate::UserMessageContext::default()
+                .with_idle_compaction(IdleCompaction::OnReturn)
+                .as_agent_command();
+            engine.begin_turn_with_context(&id, choice, COMPACT_COMMAND, alive, context)
+        };
+        finish(engine.begin_turn(&id, &choice, "hello", true).unwrap());
+        let rows = || engine.store().list_items(&id).unwrap().len();
+        let before = rows();
+
+        engine.set_merge_back_pending(&id, true).unwrap();
+        assert!(compact(&choice, true).is_err(), "a merge-back waits");
+        engine.set_merge_back_pending(&id, false).unwrap();
+        engine.arm_fresh_session(&id).unwrap();
+        assert!(compact(&choice, true).is_err(), "/clear is armed");
+        engine.disarm_fresh_session(&id).unwrap();
+        assert!(compact(&other, true).is_err(), "another model gets history");
+        assert!(compact(&choice, false).is_err(), "so does a new session");
+        assert_eq!(rows(), before, "a refusal writes nothing");
+
+        let plan = compact(&choice, true).unwrap();
+        assert_eq!(plan.prompt_text, COMPACT_COMMAND);
+        assert!(plan.handoff.is_none());
     }
 
     #[test]

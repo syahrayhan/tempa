@@ -277,6 +277,15 @@ impl Engine {
                 "This chat has merged context that the agent has not seen. Send it a message before you start a fresh session.".into(),
             ));
         }
+        if context.idle_compaction.is_some()
+            && (context.fresh_session
+                || !native_alive
+                || !self.compaction_goes_alone(thread_id, choice)?)
+        {
+            return Err(crate::error::Error::Invalid(
+                "This chat has context the agent has not seen, so it cannot compact yet.".into(),
+            ));
+        }
         let before = self.thread_of(thread_id)?.status;
         if let Some(expected) = &context.reply_to {
             let source = self.store().get_item(&expected.source_id)?;
