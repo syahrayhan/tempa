@@ -133,6 +133,8 @@ pub fn host_sign_in(host: PrHost) -> HostSignIn {
                     .collect(),
             ),
             Ok(None) => HostSignIn::Missing,
+            // The words are for the row, without the kind of error before them.
+            Err(crate::Error::InvalidInput(why)) => HostSignIn::Unknown(why),
             Err(error) => HostSignIn::Unknown(error.to_string()),
         },
         // It fails as a whole when one host's sign-in does, so the words are read, not the exit.

@@ -562,12 +562,13 @@ impl PrView {
                 h_flex()
                     .flex_none()
                     .gap_2()
-                    .child(
+                    // Azure DevOps counts none, and a count of nothing says nothing.
+                    .children((detail.changed_files > 0).then(|| {
                         h_flex()
                             .gap_1()
                             .child(Icon::new(IconName::FileDiff).size_3())
-                            .child(file_count(detail.changed_files)),
-                    )
+                            .child(file_count(detail.changed_files))
+                    }))
                     .child(line_counts(detail, cx)),
             )
             .into_any_element()
@@ -691,12 +692,13 @@ impl PrView {
                 h_flex()
                     .flex_none()
                     .gap_2()
-                    .child(
+                    // Azure DevOps counts none, and a count of nothing says nothing.
+                    .children((detail.changed_files > 0).then(|| {
                         h_flex()
                             .gap_1()
                             .child(Icon::new(IconName::FileDiff).size_3())
-                            .child(detail.changed_files.to_string()),
-                    )
+                            .child(detail.changed_files.to_string())
+                    }))
                     .child(line_counts(detail, cx)),
             )
             .into_any_element()
