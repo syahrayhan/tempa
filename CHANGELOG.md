@@ -8,6 +8,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- Settings → Labs collects the features still being tried out.
+- Broadcast mode (Labs, macOS) covers e-mail addresses, IP addresses and API keys on screen.
+- An idle Claude thread over 200,000 tokens can be compacted before your next message or before its cache expires.
+- "Delete old tool calls" (Labs, off) clears old tool input and output once the database is over 1 GiB.
+- Folder rows of the sidebar can take a second line (Labs).
+- Add to chat in the menu of a terminal puts the selected lines in the draft.
+- The Keybindings page can add a keybinding, build its condition and warn about clashes.
+- Dragging a selected thread to the composer attaches all selected threads.
+- A file preview has an Add to chat button.
+- A video sent or drafted in a chat opens in the media viewer and plays (macOS).
 - Settings can apply to all projects or to one, with where each value comes from and a reset.
 - A project can turn an agent, an MCP server or a skill off or on, and add its own MCP server.
 - Pull requests on Forgejo, Gitea, Bitbucket Cloud, Bitbucket Data Center and Azure DevOps: read, create, review and merge them as far as the host allows.
@@ -276,6 +286,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `/side`, "Ask in side chat" for text selected in a reply, "Add to chat" on a side chat answer, and "Fork from this response".
 
 ### Changed
+- Grouping threads by project, pop-out windows and fast worktree checkout moved to Settings → Labs.
 - Several terminals are listed at the side instead of in a tab bar.
 - Provider handoffs now allow for attachments and unreported context.
 - Notifications are off in new installs. What you chose before stays.

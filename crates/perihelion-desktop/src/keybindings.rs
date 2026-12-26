@@ -32,21 +32,6 @@ pub(crate) enum Place {
 }
 
 impl Place {
-    /// How Settings says it; `None` for everywhere.
-    pub(crate) fn when(self) -> Option<&'static str> {
-        Some(match self {
-            Self::Anywhere => return None,
-            Self::OutsideTerminal => "Not in the terminal",
-            Self::OutsideTerminalAndBrowser => "Not in the terminal or browser",
-            Self::Terminal => "In the terminal",
-            Self::Browser => "In the browser",
-            Self::Composer => "In the composer",
-            Self::ModelPicker => "While the model picker is open",
-            Self::OutsideModelPicker => "Not while the model picker is open",
-            Self::Usage => "On the usage page",
-        })
-    }
-
     /// The condition the file writes for it, as T3 spells it.
     pub(crate) fn when_expression(self) -> Option<&'static str> {
         Some(match self {
@@ -1431,18 +1416,24 @@ pub(crate) fn rules_from(overrides: &Overrides) -> (Vec<KeyRule>, Vec<String>) {
     (rules, moved)
 }
 
-pub(crate) fn validate(
-    item: Shortcut,
-    chord: &str,
-    rules: &[KeyRule],
-    cx: &App,
-) -> Result<(), String> {
+/// Refuses the keys `item` may never have: editing, the terminal and the system's.
+pub(crate) fn allowed(item: Shortcut, chord: &str, cx: &App) -> Result<(), String> {
     if chord != item.default
         && !item.takes(chord)
         && let Some(reason) = reserved_reason(chord, cx)
     {
         return Err(reason);
     }
+    Ok(())
+}
+
+pub(crate) fn validate(
+    item: Shortcut,
+    chord: &str,
+    rules: &[KeyRule],
+    cx: &App,
+) -> Result<(), String> {
+    allowed(item, chord, cx)?;
     let other = resolve(rules).into_iter().find(|other| {
         !other.extra
             && other.item.id != item.id

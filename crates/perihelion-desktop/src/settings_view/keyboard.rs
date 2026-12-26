@@ -1,10 +1,13 @@
 //! Native keyboard capture stays active only while its dedicated control has focus.
+use super::key_conditions::{self, typed_condition};
 use super::*;
 use crate::keybindings::{self, SHORTCUTS, Shortcut};
 use crate::keybindings_file::{self, Edit};
 use crate::workspace::open_in;
 use gpui_kit::base::Disableable as _;
 use gpui_kit::component::kbd::Kbd;
+use gpui_kit::component::searchable_list::{SearchableListItem, SearchableVec};
+use gpui_kit::component::select::{Select, SelectEvent, SelectState};
 use gpui_kit::{FocusHandle, Focusable as _, Keystroke, Role};
 use perihelion_engine::{KeyRule, When, keybindings_text};
 
@@ -15,14 +18,13 @@ pub(super) struct KeyboardEditor {
     focus: FocusHandle,
     pub(super) pending: Option<Recording>,
     condition: Option<Condition>,
+    adding: Option<Adding>,
 }
 
 pub(super) struct Recording {
     item: Shortcut,
     /// The rule of the row, `None` for one that shows a default.
     old: Option<KeyRule>,
-    /// Whether the key is added beside the others.
-    add: bool,
     candidate: Option<String>,
     problem: Option<String>,
 }
@@ -35,14 +37,34 @@ struct Condition {
     _changed: Subscription,
 }
 
-/// What a condition typed in the field comes to.
-fn typed_condition(text: &str) -> Result<Option<When>, &'static str> {
-    if text.trim().is_empty() {
-        return Ok(None);
+/// The row of "Add keybinding", until it is saved or cancelled.
+struct Adding {
+    command: Entity<SelectState<SearchableVec<Command>>>,
+    item: Option<Shortcut>,
+    chord: Option<String>,
+    problem: Option<String>,
+    recording: bool,
+    condition: Entity<InputState>,
+    _subscriptions: [Subscription; 2],
+}
+
+/// One row of the command picker: the command and the keys it has.
+#[derive(Clone)]
+struct Command {
+    id: &'static str,
+    title: SharedString,
+}
+
+impl SearchableListItem for Command {
+    type Value = &'static str;
+
+    fn title(&self) -> SharedString {
+        self.title.clone()
     }
-    When::parse(text)
-        .map(Some)
-        .ok_or("Use names with !, &&, || and parentheses, such as terminalOpen && !terminalFocus.")
+
+    fn value(&self) -> &Self::Value {
+        &self.id
+    }
 }
 
 /// T3's groups of the page and the id prefixes they hold, in its order. The
@@ -109,7 +131,10 @@ impl KeyboardEditor {
                 }
                 let handled = weak
                     .update(app, |this, cx| {
-                        if this.tab != SettingsTab::Keybindings || this.keyboard.pending.is_none() {
+                        let adding = this.keyboard.adding.as_ref();
+                        let recording = this.keyboard.pending.is_some()
+                            || adding.is_some_and(|adding| adding.recording);
+                        if this.tab != SettingsTab::Keybindings || !recording {
                             return false;
                         }
                         this.record_key(&event.keystroke, window, cx);
@@ -128,6 +153,7 @@ impl KeyboardEditor {
             focus,
             pending: None,
             condition: None,
+            adding: None,
         }
     }
 }
@@ -137,16 +163,15 @@ impl SettingsView {
         &mut self,
         item: Shortcut,
         old: Option<KeyRule>,
-        add: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         keybindings_file::load(&self.engine, cx);
         self.keyboard.condition = None;
+        self.keyboard.adding = None;
         self.keyboard.pending = Some(Recording {
             item,
             old,
-            add,
             candidate: None,
             problem: None,
         });
@@ -164,27 +189,115 @@ impl SettingsView {
     }
 
     fn record_key(&mut self, event: &Keystroke, window: &mut Window, cx: &mut Context<Self>) {
-        if event.key == "escape" && !event.modifiers.modified() {
-            self.cancel_recording(window, cx);
-            return;
-        }
+        let escape = event.key == "escape" && !event.modifiers.modified();
         if ["alt", "control", "function", "platform", "shift"].contains(&event.key.as_str()) {
             return;
         }
-        let Some(recording) = self.keyboard.pending.as_mut() else {
-            return;
+        let item = match &self.keyboard.pending {
+            Some(_) if escape => return self.cancel_recording(window, cx),
+            Some(recording) => recording.item,
+            None => match self.keyboard.adding.as_mut() {
+                Some(adding) if escape => {
+                    adding.recording = false;
+                    return cx.notify();
+                }
+                Some(Adding {
+                    item: Some(item), ..
+                }) => *item,
+                _ => return,
+            },
         };
-        match keybindings::capture(recording.item, event) {
-            Ok(chord) => {
-                recording.problem =
-                    keybindings::validate(recording.item, &chord, keybindings_file::rules(cx), cx)
-                        .err();
-                recording.candidate = Some(chord);
+        // A clash is only warned about: the later rule wins, as in T3 Code.
+        let taken = keybindings::capture(item, event)
+            .map_err(str::to_owned)
+            .and_then(|chord| keybindings::allowed(item, &chord, cx).map(|()| chord));
+        let (chord, problem) = match taken {
+            Ok(chord) => (Some(chord), None),
+            Err(problem) => (None, Some(problem)),
+        };
+        if let Some(recording) = self.keyboard.pending.as_mut() {
+            (recording.candidate, recording.problem) = (chord, problem);
+        } else if let Some(adding) = self.keyboard.adding.as_mut() {
+            (adding.chord, adding.problem) = (chord, problem);
+            adding.recording = false;
+        }
+        cx.notify();
+    }
+
+    fn start_adding(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        keybindings_file::load(&self.engine, cx);
+        let rules = keybindings_file::rules(cx).to_vec();
+        let keys = keybindings::effective(&rules);
+        let commands: Vec<Command> = SHORTCUTS
+            .iter()
+            .map(|item| Command {
+                id: item.id,
+                title: match keys[item.id].as_deref() {
+                    Some(chord) => {
+                        format!("{}  {}", item.label, keybindings::display_chord(chord))
+                    }
+                    None => item.label.to_owned(),
+                }
+                .into(),
+            })
+            .collect();
+        let command = cx.new(|cx| {
+            SelectState::new(SearchableVec::new(commands), None, window, cx).searchable(true)
+        });
+        let picked = cx.subscribe(
+            &command,
+            |this, _, event: &SelectEvent<SearchableVec<Command>>, cx| {
+                let SelectEvent::Confirm(id) = event;
+                if let Some(adding) = this.keyboard.adding.as_mut() {
+                    adding.item = id.and_then(keybindings::item_for);
+                    // A recorded key may not suit the other command.
+                    (adding.chord, adding.problem, adding.recording) = (None, None, false);
+                    cx.notify();
+                }
+            },
+        );
+        let condition = new_input(window, cx, "Always", "");
+        let changed = cx.subscribe(&condition, |_, _, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::Change) {
+                cx.notify();
             }
-            Err(error) => {
-                recording.candidate = None;
-                recording.problem = Some(error.into());
+        });
+        self.keyboard.pending = None;
+        self.keyboard.condition = None;
+        self.keyboard.adding = Some(Adding {
+            command,
+            item: None,
+            chord: None,
+            problem: None,
+            recording: false,
+            condition,
+            _subscriptions: [picked, changed],
+        });
+        (self.notice, self.status) = (None, None);
+        cx.notify();
+    }
+
+    fn save_added(&mut self, cx: &mut Context<Self>) {
+        let result = (|| {
+            let adding = self.keyboard.adding.as_ref().ok_or("Nothing to add.")?;
+            let item = adding.item.ok_or("Choose a command first.")?;
+            let chord = adding
+                .chord
+                .clone()
+                .ok_or("Record a key combination first.")?;
+            let when = typed_condition(adding.condition.read(cx).value().as_ref())?;
+            keybindings_file::load(&self.engine, cx);
+            keybindings::allowed(item, &chord, cx)?;
+            let edit = Edit::Add { chord, when };
+            keybindings_file::change(&self.engine, item, edit, cx).map(|()| item)
+        })();
+        match result {
+            Ok(item) => {
+                self.keyboard.adding = None;
+                self.notice = None;
+                self.status = Some(format!("{} shortcut added.", item.label).into());
             }
+            Err(error) => (self.notice, self.status) = (Some(error.into()), None),
         }
         cx.notify();
     }
@@ -200,7 +313,7 @@ impl SettingsView {
             Some(rule) => rule.when.as_ref().map(When::to_string),
             None => item.default_when().as_ref().map(When::to_string),
         };
-        let input = new_input(window, cx, "Condition", &now.unwrap_or_default());
+        let input = new_input(window, cx, "Always", &now.unwrap_or_default());
         let changed = cx.subscribe(&input, |_, _, event: &InputEvent, cx| {
             if matches!(event, InputEvent::Change) {
                 cx.notify();
@@ -208,6 +321,7 @@ impl SettingsView {
         });
         window.focus(&input.read(cx).focus_handle(cx), cx);
         self.keyboard.pending = None;
+        self.keyboard.adding = None;
         self.keyboard.condition = Some(Condition {
             item,
             old,
@@ -239,12 +353,8 @@ impl SettingsView {
                     let chord = recording
                         .and_then(|r| r.candidate.clone())
                         .ok_or("Record a key combination first.")?;
-                    keybindings::validate(item, &chord, &rules, cx)?;
-                    if recording.is_some_and(|recording| recording.add) {
-                        Edit::Add { chord }
-                    } else {
-                        Edit::Key { old, chord }
-                    }
+                    keybindings::allowed(item, &chord, cx)?;
+                    Edit::Key { old, chord }
                 }
                 Choice::Condition => {
                     let typed = self.keyboard.condition.as_ref();
@@ -259,6 +369,9 @@ impl SettingsView {
                     Edit::Reset
                 }
                 Choice::Unassign => Edit::Unassign { old },
+                Choice::Remove => Edit::Remove {
+                    old: old.ok_or("That rule is not in the file.")?,
+                },
             };
             keybindings_file::change(&self.engine, item, edit, cx)
         })();
@@ -326,6 +439,7 @@ impl SettingsView {
         let rules = keybindings_file::rules(cx).to_vec();
         let rules = rules.as_slice();
         let keys = keybindings::effective(rules);
+        let bound = keybindings::resolve(rules);
         let pending = self.keyboard.pending.as_ref();
         let condition = self.keyboard.condition.as_ref();
         let mut found: Vec<(&str, Vec<AnyElement>)> =
@@ -350,8 +464,7 @@ impl SettingsView {
                     continue;
                 }
                 let recording = pending.filter(|recording| {
-                    recording.item.id == item.id
-                        && (recording.old.as_ref() == rule || recording.add && n == 0)
+                    recording.item.id == item.id && recording.old.as_ref() == rule
                 });
                 let typing = condition
                     .filter(|typing| typing.item.id == item.id && typing.old.as_ref() == rule);
@@ -361,7 +474,14 @@ impl SettingsView {
                 } else if let Some(typing) = typing {
                     self.condition_panel(typing, &look, cx)
                 } else {
-                    self.shortcut_row(item, rule, n, current, &look, cx)
+                    let when = match rule {
+                        Some(rule) => rule.when.clone(),
+                        None => item.default_when(),
+                    };
+                    let others = current.map_or_else(Vec::new, |chord| {
+                        key_conditions::clashes(&bound, Some(item), chord, when.as_ref())
+                    });
+                    self.shortcut_row(item, rule, n, current, &others, &look, cx)
                 };
                 found[group_of(item.id)].1.push(row);
             }
@@ -386,10 +506,22 @@ impl SettingsView {
                                     ),
                                 )
                                 .child(
+                                    Button::new("add-keybinding")
+                                        .small()
+                                        .outline()
+                                        .icon(IconName::Plus)
+                                        .label("Add keybinding")
+                                        .disabled(self.keyboard.adding.is_some())
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.start_adding(window, cx)
+                                        })),
+                                )
+                                .child(
                                     Button::new("open-keybindings-file")
                                         .small()
                                         .outline()
-                                        .label("Open file")
+                                        .icon(IconName::FileBraces)
+                                        .accessibility_label("Open keybindings.json")
                                         .tooltip("Open keybindings.json")
                                         .on_click(cx.listener(|this, _, _, cx| {
                                             this.open_keybindings_file(cx)
@@ -412,10 +544,15 @@ impl SettingsView {
                 .child("No keybindings match your search.")
                 .into_any_element()
         });
+        let adding = self.keyboard.adding.as_ref().map(|adding| {
+            let row = self.adding_row(adding, &bound, &look, cx);
+            card(&look, vec![row])
+        });
         let body =
             v_flex()
                 .gap_8()
                 .child(find)
+                .children(adding)
                 // A recorder stays visible and focused when the search leaves its row out.
                 .children(
                     pending.filter(|_| !recorder_shown).map(|recording| {
@@ -433,12 +570,14 @@ impl SettingsView {
         )]
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn shortcut_row(
         &self,
         item: Shortcut,
         rule: Option<&KeyRule>,
         n: usize,
         current: Option<&str>,
+        others: &[&str],
         look: &Look,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -448,21 +587,16 @@ impl SettingsView {
         } else {
             format!("{}-{n}", item.id)
         };
-        // A rule says its own condition; the default is said in words.
-        let when_line = match rule {
-            Some(rule)
-                if !keybindings::is_off(rule) && !keybindings::is_default_when(item, rule) =>
-            {
-                Some(
-                    rule.when
-                        .as_ref()
-                        .map_or_else(|| "Anywhere".to_owned(), When::to_string),
-                )
-            }
-            // The send keys differ only by their conditions.
-            _ if item.sends() => item.default_when().map(|when| when.to_string()),
-            _ => item.place.when().map(str::to_owned),
+        let when = match rule {
+            Some(rule) => rule.when.clone(),
+            None => item.default_when(),
         };
+        let written = when
+            .as_ref()
+            .map_or_else(|| "Always".to_owned(), When::to_string);
+        let unknown = when
+            .as_ref()
+            .map_or_else(Vec::new, key_conditions::unknown_names);
         let assigned = current.is_some();
         let shown = current.map_or_else(|| "Unassigned".to_owned(), keybindings::display_chord);
         let key = match current.and_then(|chord| keybindings::keystroke(chord, cx)) {
@@ -475,50 +609,76 @@ impl SettingsView {
         };
         let view = cx.weak_entity();
         let old = rule.cloned();
-        let menu = Button::new(SharedString::from(format!("shortcut-menu-{suffix}")))
-            .small()
-            .ghost()
-            .icon(IconName::Ellipsis)
-            .accessibility_label(format!("More for {}", item.label))
-            .dropdown_menu_with_anchor(Anchor::TopRight, {
-                let old = old.clone();
-                move |menu, _, _| {
-                    let act = |choice| {
-                        let (view, old) = (view.clone(), old.clone());
-                        move |_: &gpui_kit::ClickEvent, window: &mut Window, cx: &mut App| {
-                            let _ = view.update(cx, |this, cx| {
-                                this.persist_keybinding(item, old.clone(), choice, window, cx)
-                            });
+        let reset = custom && item.default_chord().is_some();
+        let unassign = !custom && assigned;
+        let remove = custom && assigned;
+        let menu = (reset || unassign || remove).then(|| {
+            Button::new(SharedString::from(format!("shortcut-menu-{suffix}")))
+                .small()
+                .ghost()
+                .icon(IconName::Ellipsis)
+                .accessibility_label(format!("Actions for {}", item.label))
+                .dropdown_menu_with_anchor(Anchor::TopRight, {
+                    let old = old.clone();
+                    move |mut menu, _, _| {
+                        let rows = [
+                            (reset, "Reset to default", Choice::Reset),
+                            (unassign, "Unassign", Choice::Unassign),
+                            (remove, "Remove", Choice::Remove),
+                        ];
+                        for (_, label, choice) in rows.into_iter().filter(|row| row.0) {
+                            let (view, old) = (view.clone(), old.clone());
+                            menu = menu.item(PopupMenuItem::new(label).on_click(
+                                move |_, window, cx| {
+                                    let _ = view.update(cx, |this, cx| {
+                                        this.persist_keybinding(
+                                            item,
+                                            old.clone(),
+                                            choice,
+                                            window,
+                                            cx,
+                                        )
+                                    });
+                                },
+                            ));
                         }
-                    };
-                    let condition = {
-                        let (view, old) = (view.clone(), old.clone());
-                        move |_: &gpui_kit::ClickEvent, window: &mut Window, cx: &mut App| {
-                            let _ = view.update(cx, |this, cx| {
-                                this.edit_condition(item, old.clone(), window, cx)
-                            });
-                        }
-                    };
-                    let another = {
-                        let view = view.clone();
-                        move |_: &gpui_kit::ClickEvent, window: &mut Window, cx: &mut App| {
-                            let _ = view.update(cx, |this, cx| {
-                                this.start_recording(item, None, true, window, cx)
-                            });
-                        }
-                    };
-                    menu.when(custom, |menu| {
-                        menu.item(
-                            PopupMenuItem::new("Reset to default").on_click(act(Choice::Reset)),
+                        menu
+                    }
+                })
+        });
+        let condition_of = old.clone();
+        let condition = assigned.then(|| {
+            h_flex()
+                .gap_1()
+                .items_center()
+                .child(
+                    Button::new(SharedString::from(format!("shortcut-when-{suffix}")))
+                        .xsmall()
+                        .ghost()
+                        .accessibility_label(format!("Edit when clause for {}", item.label))
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(look.muted)
+                                .child(format!("When {written}")),
                         )
-                    })
-                    .when(assigned, |menu| {
-                        menu.item(PopupMenuItem::new("Unassign").on_click(act(Choice::Unassign)))
-                            .item(PopupMenuItem::new("Edit condition…").on_click(condition))
-                            .item(PopupMenuItem::new("Add another shortcut").on_click(another))
-                    })
-                }
-            });
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.edit_condition(item, condition_of.clone(), window, cx)
+                        })),
+                )
+                .children(key_conditions::unknown_warning(
+                    format!("shortcut-unknown-{suffix}"),
+                    &unknown,
+                    cx,
+                ))
+        });
+        let clash = (!others.is_empty()).then(|| {
+            key_conditions::warning(
+                format!("shortcut-clash-{suffix}"),
+                key_conditions::clash_text(others),
+                cx,
+            )
+        });
         h_flex()
             .px_4()
             .py_3()
@@ -547,12 +707,7 @@ impl SettingsView {
                                 )
                             }),
                     )
-                    .children(when_line.map(|when| {
-                        div()
-                            .text_xs()
-                            .text_color(look.muted)
-                            .child(format!("When: {when}"))
-                    }))
+                    .children(condition)
                     .when(!assigned, |column| {
                         column.child(
                             div().text_xs().text_color(look.muted).child(
@@ -561,7 +716,8 @@ impl SettingsView {
                         )
                     }),
             )
-            .child(menu)
+            .children(clash)
+            .children(menu)
             .child(
                 Button::new(SharedString::from(format!("record-shortcut-{suffix}")))
                     .small()
@@ -569,7 +725,7 @@ impl SettingsView {
                     .accessibility_label(format!("Edit shortcut for {}: {shown}", item.label))
                     .child(key)
                     .on_click(cx.listener(move |this, _, window, cx| {
-                        this.start_recording(item, old.clone(), false, window, cx)
+                        this.start_recording(item, old.clone(), window, cx)
                     })),
             )
             .into_any_element()
@@ -588,6 +744,17 @@ impl SettingsView {
             .as_deref()
             .map(keybindings::display_chord);
         let problem = recording.problem.clone();
+        let when = match &recording.old {
+            Some(rule) if !keybindings::is_off(rule) => rule.when.clone(),
+            _ => item.default_when(),
+        };
+        let others = recording
+            .candidate
+            .as_deref()
+            .map_or_else(Vec::new, |chord| {
+                let bound = keybindings::resolve(keybindings_file::rules(cx));
+                key_conditions::clashes(&bound, Some(item), chord, when.as_ref())
+            });
         let can_save = candidate.is_some() && problem.is_none();
         v_flex()
             .gap_2()
@@ -619,6 +786,14 @@ impl SettingsView {
             )))
             .when_some(problem, |panel, problem| {
                 panel.child(div().text_sm().text_color(cx.theme().danger).child(problem))
+            })
+            .when(!others.is_empty(), |panel| {
+                panel.child(
+                    div()
+                        .text_sm()
+                        .text_color(cx.theme().warning)
+                        .child(key_conditions::clash_text(&others)),
+                )
             })
             .child(
                 h_flex()
@@ -665,48 +840,16 @@ impl SettingsView {
         let item = typing.item;
         let old = typing.old.clone();
         let typed = typed_condition(typing.input.read(cx).value().as_ref());
-        let unknown: Vec<String> = typed
-            .as_ref()
-            .ok()
-            .and_then(Option::as_ref)
-            .map(|when| {
-                (when.names().into_iter())
-                    .map(|(name, _)| name)
-                    .filter(|name| {
-                        !keybindings::FOCUS_NAMES.contains(name)
-                            && !keybindings::STATE_NAMES.contains(name)
-                            && !matches!(*name, "true" | "false")
-                    })
-                    .map(str::to_owned)
-                    .collect()
-            })
-            .unwrap_or_default();
-        let names = [keybindings::FOCUS_NAMES, keybindings::STATE_NAMES].concat();
         v_flex()
             .gap_2()
             .p_4()
             .child(div().text_sm().font_medium().child(item.label))
-            .child(Input::new(&typing.input).w_full().aria_label("Condition"))
-            .child(div().text_xs().text_color(look.muted).child(format!(
-                "Empty works everywhere. Names: {}.",
-                names.join(", ")
-            )))
-            .when_some(typed.as_ref().err(), |panel, problem| {
-                panel.child(
-                    div()
-                        .text_sm()
-                        .text_color(cx.theme().danger)
-                        .child(*problem),
-                )
-            })
-            .when(!unknown.is_empty(), |panel| {
-                panel.child(
-                    div()
-                        .text_sm()
-                        .text_color(cx.theme().warning)
-                        .child(format!("Unknown names never hold: {}.", unknown.join(", "))),
-                )
-            })
+            .child(key_conditions::builder(
+                "shortcut-condition",
+                &typing.input,
+                look,
+                cx,
+            ))
             .child(
                 h_flex()
                     .gap_2()
@@ -741,11 +884,117 @@ impl SettingsView {
     }
 }
 
+impl SettingsView {
+    fn adding_row(
+        &self,
+        adding: &Adding,
+        bound: &[keybindings::Bound],
+        look: &Look,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let typed = typed_condition(adding.condition.read(cx).value().as_ref());
+        let others = match (&adding.chord, adding.item, &typed) {
+            (Some(chord), Some(item), Ok(when)) => {
+                key_conditions::clashes(bound, Some(item), chord, when.as_ref())
+            }
+            _ => Vec::new(),
+        };
+        let shown = match (&adding.chord, adding.recording) {
+            (_, true) => "Press shortcut".to_owned(),
+            (Some(chord), _) => keybindings::display_chord(chord),
+            (None, _) => "Unassigned".to_owned(),
+        };
+        let can_save = adding.item.is_some() && adding.chord.is_some() && typed.is_ok();
+        v_flex()
+            .gap_2()
+            .p_4()
+            .child(div().text_sm().font_medium().child("New keybinding"))
+            .child(
+                h_flex()
+                    .gap_2()
+                    .items_center()
+                    .child(
+                        div().flex_1().min_w_0().child(
+                            Select::new(&adding.command)
+                                .accessibility_label("Command")
+                                .placeholder("Command")
+                                .search_placeholder("Search"),
+                        ),
+                    )
+                    .child(
+                        div()
+                            .key_context(keybindings::KEYS_HELD)
+                            .track_focus(&self.keyboard.focus)
+                            .child(
+                                Button::new("new-keybinding-key")
+                                    .small()
+                                    .outline()
+                                    .label(shown.clone())
+                                    .accessibility_label(format!("Keybinding: {shown}"))
+                                    .disabled(adding.item.is_none())
+                                    .when(adding.item.is_none(), |button| {
+                                        button.tooltip("Choose a command first")
+                                    })
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        if let Some(adding) = this.keyboard.adding.as_mut() {
+                                            adding.recording = true;
+                                            window.focus(&this.keyboard.focus, cx);
+                                            cx.notify();
+                                        }
+                                    })),
+                            ),
+                    )
+                    .when(!others.is_empty(), |row| {
+                        row.child(key_conditions::warning(
+                            "new-keybinding-clash",
+                            key_conditions::clash_text(&others),
+                            cx,
+                        ))
+                    }),
+            )
+            .when_some(adding.problem.clone(), |panel, problem| {
+                panel.child(div().text_sm().text_color(cx.theme().danger).child(problem))
+            })
+            .child(key_conditions::builder(
+                "new-keybinding-when",
+                &adding.condition,
+                look,
+                cx,
+            ))
+            .child(
+                h_flex()
+                    .gap_2()
+                    .child(
+                        Button::new("save-new-keybinding")
+                            .small()
+                            .outline()
+                            .label("Save")
+                            .disabled(!can_save)
+                            .on_click(cx.listener(|this, _, _, cx| this.save_added(cx))),
+                    )
+                    .child(
+                        Button::new("cancel-new-keybinding")
+                            .small()
+                            .ghost()
+                            .icon(IconName::X)
+                            .accessibility_label("Cancel new keybinding")
+                            .tooltip("Cancel new keybinding")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.keyboard.adding = None;
+                                cx.notify();
+                            })),
+                    ),
+            )
+            .into_any_element()
+    }
+}
+
 #[derive(Clone, Copy)]
 enum Choice {
     Record,
     Condition,
     Unassign,
+    Remove,
     Reset,
 }
 
@@ -840,17 +1089,16 @@ mod tests {
         });
         frame(cx, handle, |w, app| {
             w.press(&primary("j"), app);
-            assert!(
-                settings
-                    .read(app)
-                    .keyboard
-                    .pending
-                    .as_ref()
-                    .unwrap()
-                    .problem
-                    .as_ref()
-                    .unwrap()
-                    .contains("Terminal: Toggle")
+            let pending = settings.read(app).keyboard.pending.as_ref().unwrap();
+            // Saved anyway, the later rule wins: T3 Code warns and no more.
+            assert_eq!(pending.problem, None);
+            let item = pending.item;
+            let chord = pending.candidate.clone().unwrap();
+            let bound = keybindings::resolve(keybindings_file::rules(app));
+            let when = item.default_when();
+            assert_eq!(
+                key_conditions::clashes(&bound, Some(item), &chord, when.as_ref()),
+                ["Terminal: Toggle"]
             );
             w.press(&primary("v"), app);
             assert!(
@@ -924,6 +1172,12 @@ mod tests {
             assert_eq!(host.read(app).hits, 0);
             w.press(&primary("shift-r"), app);
             assert_eq!(host.read(app).hits, 1);
+            // T3 Code gives a changed row "Remove"; only a default one is unassigned.
+            w.click("shortcut-menu-chat.new", app);
+        });
+        choose(cx, handle, "Remove");
+        frame(cx, handle, |w, app| {
+            assert_eq!(written(&engine), Some("[]".into()));
             w.click("shortcut-menu-chat.new", app);
         });
         choose(cx, handle, "Unassign");
@@ -983,6 +1237,72 @@ mod tests {
             }
         })
         .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn a_keybinding_is_added_with_its_condition_built_by_hand(cx: &mut TestAppContext) {
+        let data = tempfile::tempdir().unwrap();
+        let engine = Engine::in_memory(data.path()).unwrap();
+        cx.update(|app| {
+            gpui_kit::init(app);
+            workspace::init(app);
+        });
+        let mut settings = None;
+        let handle = cx.open_window(size(px(1110.), px(950.)), |window, app| {
+            let view = app.new(|cx| SettingsView::new_unprobed(engine.clone(), None, window, cx));
+            settings = Some(view.clone());
+            Root::new(view, window, app)
+        });
+        let settings = settings.unwrap();
+        let condition = |app: &App| {
+            let adding = settings.read(app).keyboard.adding.as_ref().unwrap();
+            adding.condition.read(app).value().to_string()
+        };
+        frame(cx, handle, |w, app| {
+            w.click("tab-Keybindings", app);
+            w.render_frame(app);
+            w.click("add-keybinding", app);
+            w.render_frame(app);
+        });
+        frame(cx, handle, |w, app| {
+            // What the picker confirms.
+            settings.update(app, |this, cx| {
+                let adding = this.keyboard.adding.as_mut().unwrap();
+                adding.item = keybindings::item_for("chat.new");
+                cx.notify();
+            });
+            w.render_frame(app);
+            w.click("new-keybinding-key", app);
+            w.render_frame(app);
+            w.press(&primary("j"), app);
+        });
+        frame(cx, handle, |w, app| {
+            // The terminal's key: warned about, and still saved.
+            assert!(w.try_find("new-keybinding-clash").is_some());
+            w.click("new-keybinding-when-empty-add-condition", app);
+            w.render_frame(app);
+            assert_eq!(condition(app), "terminalFocus");
+            w.click("new-keybinding-when--not", app);
+            w.render_frame(app);
+            assert_eq!(condition(app), "!terminalFocus");
+            w.click("new-keybinding-when-add-group", app);
+            w.render_frame(app);
+            assert_eq!(
+                condition(app),
+                "!terminalFocus && (terminalFocus || !terminalFocus)"
+            );
+            w.click("new-keybinding-when-1-remove", app);
+            w.render_frame(app);
+            assert_eq!(condition(app), "!terminalFocus");
+            w.click("save-new-keybinding", app);
+        });
+        frame(cx, handle, |w, app| {
+            assert!(settings.read(app).keyboard.adding.is_none());
+            let added = r#""key":"mod+j","command":"chat.new","when":"!terminalFocus""#;
+            let written = written(&engine).unwrap();
+            assert!(written.contains(added), "{written}");
+            assert!(w.try_find("shortcut-when-chat.new-1").is_some());
+        });
     }
 
     /// The entries of the file, on one line.

@@ -1121,6 +1121,7 @@ impl Workspace {
                 .get(&thread.id)
                 .and_then(|scope| identity::account_accent(&self.settings, scope)),
             pinned: flags.pinned,
+            two_lines: self.settings.two_line_folder_rows,
             draft: self
                 .drafts
                 .get(&thread.id)

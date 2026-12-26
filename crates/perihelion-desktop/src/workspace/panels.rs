@@ -273,6 +273,7 @@ impl Workspace {
         });
         let open = Workspace::link_opener(cx);
         view.update(cx, |view, _| view.set_link_opener(open));
+        self.offer_to_chat(&view, window, cx);
         let tabs = self.terminals.entry(cwd.clone()).or_default();
         tabs.push(view);
         self.active_terminal.insert(cwd, tabs.len() - 1);
@@ -715,6 +716,7 @@ impl Workspace {
         #[cfg(target_os = "macos")]
         self.note_removed_profiles(&settings, cx);
         self.apply_device_settings(&settings, cx);
+        crate::broadcast::apply(settings.broadcast_mode, cx);
         if !settings.desktop_notifications {
             crate::dock_badge::clear(cx);
         }

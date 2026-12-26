@@ -119,6 +119,37 @@ enum Status {
 /// killed by a signal.
 pub struct TerminalExited(pub Option<i32>);
 
+/// "Add to chat" in the menu.
+pub(crate) struct AddToChat(pub(crate) TerminalSelection);
+
+/// The selected lines, numbered from the oldest one still kept.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct TerminalSelection {
+    pub(crate) line_start: usize,
+    pub(crate) line_end: usize,
+    pub(crate) text: String,
+}
+
+/// `text`, taken from grid rows `first..=last` of a view whose top row is line `top`.
+fn numbered_selection(
+    text: &str,
+    top: usize,
+    first: usize,
+    last: usize,
+) -> Option<TerminalSelection> {
+    let lead = text.len() - text.trim_start_matches('\n').len();
+    let trail = text.len() - text.trim_end_matches('\n').len();
+    let text = text.trim_matches('\n');
+    (!text.is_empty()).then(|| {
+        let line_start = top + first + lead + 1;
+        TerminalSelection {
+            line_start,
+            line_end: (top + last + 1).saturating_sub(trail).max(line_start),
+            text: text.to_owned(),
+        }
+    })
+}
+
 /// A cell coordinate within the visible terminal grid.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 struct GridPoint {
@@ -192,6 +223,8 @@ pub struct TerminalView {
     /// Debounce task waiting for a streamed URL to finish printing.
     _url_open_task: Task<()>,
     find: Option<find::Find>,
+    /// Whether the menu has "Add to chat": only the shells of a chat's folder do.
+    to_chat: bool,
     focus_handle: FocusHandle,
     /// Around the screen and its find bar.
     pane: FocusHandle,
@@ -201,6 +234,7 @@ pub struct TerminalView {
 }
 
 impl EventEmitter<TerminalExited> for TerminalView {}
+impl EventEmitter<AddToChat> for TerminalView {}
 
 impl TerminalView {
     /// Starts a login shell in `cwd`.
@@ -316,6 +350,7 @@ impl TerminalView {
             last_auto_opened_url: None,
             _url_open_task: Task::ready(()),
             find: None,
+            to_chat: false,
             focus_handle: cx.focus_handle(),
             pane: cx.focus_handle(),
             _events: Task::ready(()),
@@ -411,6 +446,53 @@ impl TerminalView {
             }
         }
         visible_text(&self.screen.rows)
+    }
+
+    pub(crate) fn offer_add_to_chat(&mut self) {
+        self.to_chat = true;
+    }
+
+    /// What is selected, with its line numbers.
+    fn selected_lines(&self) -> Option<TerminalSelection> {
+        if self.all_selected {
+            let text = self.terminal.as_ref()?.all_text();
+            let last = text.split('\n').count().saturating_sub(1);
+            return numbered_selection(&text, 0, 0, last);
+        }
+        let selection = self.selection?;
+        let (start, end) = selection.ordered();
+        numbered_selection(
+            &extract_selection(&self.screen.rows, selection),
+            self.screen
+                .total_scrollback
+                .saturating_sub(self.scroll_offset),
+            start.row,
+            end.row,
+        )
+    }
+
+    /// Hands the selection to the chat. False when there is nothing selected.
+    pub(crate) fn add_to_chat(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(selection) = self.selected_lines().filter(|_| self.to_chat) else {
+            return false;
+        };
+        cx.emit(AddToChat(selection));
+        true
+    }
+
+    pub(crate) fn deselect(&mut self, cx: &mut Context<Self>) {
+        self.clear_selection();
+        cx.notify();
+    }
+
+    #[cfg(test)]
+    pub(crate) fn select_everything(&mut self, cx: &mut Context<Self>) {
+        self.select_all(cx);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn has_selection(&self) -> bool {
+        self.all_selected || self.selection.is_some()
     }
 
     /// Returns the last valid `http://` or `https://` URL on the visible
@@ -879,8 +961,7 @@ impl TerminalView {
         }
     }
 
-    /// T3 Code's terminal menu, without "Add to chat": a terminal selection has no way
-    /// into the composer yet.
+    /// T3 Code's terminal menu.
     fn menu_entries(&self, owner: &WeakEntity<Self>) -> Vec<Entry> {
         let selected = self.all_selected
             || self
@@ -892,7 +973,22 @@ impl TerminalView {
                 let _ = owner.update(cx, |this, cx| run(this, window, cx));
             })
         };
-        vec![
+        // Output keeps moving under an open menu, so what was selected when it opened
+        // must still be what is selected when the row is pressed.
+        let seen = selected.then(|| self.copy_text());
+        let add = self.to_chat.then(|| {
+            let owner = owner.clone();
+            Entry::new("Add to chat")
+                .run(move |_, cx| {
+                    let _ = owner.update(cx, |this, cx| {
+                        if Some(this.copy_text()) == seen {
+                            this.add_to_chat(cx);
+                        }
+                    });
+                })
+                .disabled(!selected)
+        });
+        let rows = [
             act("Copy", |this, window, cx| {
                 this.copy_screen(&CopyScreen, window, cx)
             })
@@ -906,7 +1002,8 @@ impl TerminalView {
                 this.scroll_to_bottom();
                 cx.notify();
             }),
-        ]
+        ];
+        add.into_iter().chain(rows).collect()
     }
 
     /// The line shown over the bottom of the view when there is no live child.
@@ -1241,7 +1338,7 @@ impl CellMetrics {
     /// Measures the theme's monospace font: the advance of one glyph and the
     /// line height.
     fn measure(window: &Window, cx: &App) -> Self {
-        let font = font(crate::theme::terminal_font(cx));
+        let font = crate::broadcast::uncovered(font(crate::theme::terminal_font(cx)));
         let font_size = crate::theme::terminal_font_size(cx);
         let text_system = window.text_system();
         let font_id = text_system.resolve_font(&font);

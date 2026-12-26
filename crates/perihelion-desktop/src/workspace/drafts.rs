@@ -79,6 +79,8 @@ pub(super) enum TurnMessage {
     /// The prompt of a claimed scheduled run. It leaves the chat's composer,
     /// drafts, queue and planned resume alone.
     Task(Box<perihelion_engine::TaskDispatch>),
+    /// The `/compact` of an idle chat, and why. It leaves the same alone.
+    Compact(perihelion_engine::IdleCompaction),
     Composer(ComposerDraft),
     /// The user decided to send earlier, but automatic dispatch is not a fresh
     /// scroll gesture and must not move a reader who has since navigated.
@@ -96,13 +98,14 @@ impl TurnMessage {
     /// Only what the user typed may run a command or skill: never a prompt
     /// Perihelion or another agent wrote.
     pub(super) fn is_typed(&self) -> bool {
-        !matches!(self, Self::Text(_))
+        !matches!(self, Self::Text(_) | Self::Compact(_))
     }
 
     pub(super) fn into_parts(self) -> (String, Option<ComposerDraft>, bool) {
         match self {
             Self::Text(text) | Self::Typed(text) => (text, None, true),
             Self::Task(dispatch) => (dispatch.task.prompt, None, false),
+            Self::Compact(_) => (perihelion_engine::COMPACT_COMMAND.into(), None, false),
             Self::Composer(draft) => (draft.prompt(), Some(draft), true),
             Self::Queued(draft, _) => (draft.prompt(), Some(draft), false),
         }

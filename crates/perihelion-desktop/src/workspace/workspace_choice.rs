@@ -344,6 +344,6 @@ pub(super) fn draft_of(message: &TurnMessage) -> ComposerDraft {
             text: text.clone(),
             ..ComposerDraft::default()
         },
-        TurnMessage::Task(_) => ComposerDraft::default(),
+        TurnMessage::Task(_) | TurnMessage::Compact(_) => ComposerDraft::default(),
     }
 }
