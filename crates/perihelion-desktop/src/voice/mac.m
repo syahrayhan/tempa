@@ -241,6 +241,8 @@ void *perihelion_play_start(const uint8_t *bytes, size_t length) {
     @autoreleasepool {
         AVAudioPlayer *player =
             [[AVAudioPlayer alloc] initWithData:[NSData dataWithBytes:bytes length:length] error:NULL];
+        // Before playing, so a speed can be set while it plays.
+        player.enableRate = YES;
         if (![player play]) return NULL;
         return (__bridge_retained void *)player;
     }
@@ -248,6 +250,31 @@ void *perihelion_play_start(const uint8_t *bytes, size_t length) {
 
 int perihelion_play_playing(void *handle) {
     return ((__bridge AVAudioPlayer *)handle).playing;
+}
+
+void perihelion_play_pause(void *handle, int paused) {
+    AVAudioPlayer *player = (__bridge AVAudioPlayer *)handle;
+    if (paused)
+        [player pause];
+    else
+        [player play];
+}
+
+double perihelion_play_seconds(void *handle) {
+    return ((__bridge AVAudioPlayer *)handle).currentTime;
+}
+
+double perihelion_play_duration(void *handle) {
+    return ((__bridge AVAudioPlayer *)handle).duration;
+}
+
+void perihelion_play_seek(void *handle, double seconds) {
+    ((__bridge AVAudioPlayer *)handle).currentTime = seconds;
+}
+
+// 1 is normal speed; it takes 0.5 to 2.
+void perihelion_play_rate(void *handle, float rate) {
+    ((__bridge AVAudioPlayer *)handle).rate = rate;
 }
 
 void perihelion_play_stop(void *handle) {

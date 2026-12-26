@@ -4,6 +4,7 @@
 
 mod audio;
 mod cloud;
+mod read;
 mod speakable;
 mod text;
 
@@ -16,7 +17,13 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 
 pub use audio::{MAX_RECORDING_SAMPLES, SAMPLE_RATE, speech_only, wav};
+pub(crate) use cloud::base64_decode;
 pub use cloud::base64_encode;
+pub use read::{
+    READ_CLOUDS, Sender as SpeechSender, Speech, SpeechCatalog, SpeechModel, SpeechReply,
+    SpeechRequest, SpokenWord, Voice as SpeechVoice, estimated_words, read_company, read_label,
+    sentence_start, speech_pieces, word_at,
+};
 pub use speakable::{speakable, spoken_offset};
 pub use text::{CustomWord, MAX_WORDS, apply_words, merge_words, remove_fillers, spaced};
 
@@ -239,8 +246,13 @@ pub struct VoiceSettings {
     pub correction_cue: String,
     /// Highest priority first.
     pub microphones: Vec<Microphone>,
-    /// Replies can be read with the system voice.
+    /// Replies can be read aloud.
     pub read_aloud: bool,
+    /// The cloud service that reads them; `None` for the system voice.
+    pub read_cloud: Option<CloudKind>,
+    /// Blank for the service's defaults, as are voices.
+    pub read_model: String,
+    pub read_voice: String,
     /// Hundredths: 100 is normal speed.
     pub read_speed: u16,
     pub read_code: bool,
@@ -265,6 +277,9 @@ impl Default for VoiceSettings {
             correction_cue: String::new(),
             microphones: Vec::new(),
             read_aloud: false,
+            read_cloud: None,
+            read_model: String::new(),
+            read_voice: String::new(),
             read_speed: 100,
             read_code: false,
         }

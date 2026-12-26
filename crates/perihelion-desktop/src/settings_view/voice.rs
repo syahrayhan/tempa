@@ -29,6 +29,8 @@ use super::{
 use crate::motion::Button;
 use crate::voice::{self, Sound};
 
+mod read_aloud;
+
 /// Spoken languages offered besides auto, by ISO 639-1 code.
 const LANGUAGES: [(&str, &str); 20] = [
     ("", "Auto"),
@@ -118,6 +120,7 @@ pub(super) struct VoicePanel {
     tests: u64,
     /// Counts draws of this page, so a test stops once it is no longer shown.
     drawn: Cell<u64>,
+    read: read_aloud::ReadPanel,
 }
 
 impl VoicePanel {
@@ -174,12 +177,14 @@ impl VoicePanel {
             denied: false,
             tests: 0,
             drawn: Cell::new(0),
+            read: read_aloud::ReadPanel::new(settings, window, cx),
         }
     }
 
     /// Whether a form holds something not saved.
     pub(super) fn unfinished(&self, cx: &gpui_kit::App) -> bool {
-        self.saving || (self.editing.is_some() && !read_text(&self.key, cx).is_empty())
+        let open = self.editing.is_some() || self.read.asking.is_some();
+        self.saving || (open && !read_text(&self.key, cx).is_empty())
     }
 }
 
@@ -211,6 +216,7 @@ impl SettingsView {
             .to_owned();
         let base_url = saved.map(|s| s.base_url.clone()).unwrap_or_default();
         let panel = &mut self.voice;
+        panel.read.asking = None;
         panel.editing = Some(kind);
         panel.error = None;
         for (input, value) in [
@@ -246,11 +252,15 @@ impl SettingsView {
                 .await;
             let _ = this.update(cx, |this, cx| {
                 this.voice.saving = false;
+                let done = saved.is_ok();
                 match saved {
                     Ok(()) => this.voice.editing = None,
                     Err(error) => this.voice.error = Some(error.to_string().into()),
                 }
                 this.voice_changed(cx);
+                if done {
+                    this.reader_key_saved(kind, remove, cx);
+                }
             });
         })
         .detach();
@@ -1078,47 +1088,6 @@ impl SettingsView {
             );
         }
         rows
-    }
-
-    fn read_aloud_rows(&self, look: &Look, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let voice = &self.settings.voice;
-        let provider = self.pick(
-            "voice-read-aloud",
-            "Speech provider",
-            vec![("Off".into(), false), ("System voice".into(), true)],
-            voice.read_aloud,
-            |this, value, _, cx| this.set(cx, |s| s.voice.read_aloud = value),
-            cx,
-        );
-        let speed = self.pick(
-            "voice-read-speed",
-            "Reading speed",
-            [75u16, 100, 125, 150]
-                .into_iter()
-                .map(|s| (format!("{}×", f32::from(s) / 100.).into(), s))
-                .collect(),
-            voice.read_speed,
-            |this, value, _, cx| this.set(cx, |s| s.voice.read_speed = value),
-            cx,
-        );
-        let note = if voice::devices(cx).supported() {
-            "Reads a finished reply on this device with the button beside it."
-        } else {
-            "Speech is not supported here."
-        };
-        vec![
-            setting_row(look, "Speech provider", Some(note.into()), provider),
-            setting_row(look, "Reading speed", None, speed),
-            self.switch_row(
-                look,
-                "voice-read-code",
-                "Read code blocks",
-                "Code blocks are skipped by default.",
-                voice.read_code,
-                |s, v| s.voice.read_code = v,
-                cx,
-            ),
-        ]
     }
 
     pub(super) fn voice_page(&self, cx: &mut Context<Self>) -> Sections {

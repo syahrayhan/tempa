@@ -1,4 +1,4 @@
-//! Read aloud, as in T3 Code: a reply spoken by the system voice, with a small
+//! Read aloud, as in T3 Code: a reply spoken by the system voice or a cloud one, with a small
 //! player above the composer that shows the word being read. A click on a word of the reply
 //! goes on from there.
 
@@ -15,6 +15,14 @@ use perihelion_engine::{speakable, spoken_offset};
 
 use super::*;
 use crate::voice::{self, Sound};
+
+mod cloud;
+
+/// What makes the sound of a reading.
+enum Voice {
+    System(Box<dyn Sound>),
+    Cloud(Box<cloud::Cloud>),
+}
 
 const POLL: Duration = Duration::from_millis(80);
 const SPEEDS: [u16; 4] = [75, 100, 125, 150];
@@ -51,7 +59,7 @@ struct Reading {
     from: usize,
     /// The word being read, in bytes of `text`.
     word: Range<usize>,
-    sound: Box<dyn Sound>,
+    voice: Voice,
 }
 
 /// The bytes of `text` that the UTF-16 range `start`, `length` covers.
@@ -144,6 +152,10 @@ impl Workspace {
         let Some(at) = spoken_offset(&reading.text, passage, word) else {
             return Some(false);
         };
+        // A word of the piece that plays, at a time the service gave, is only a seek away.
+        if matches!(&reading.voice, Voice::Cloud(cloud) if cloud.seek(at)) {
+            return Some(true);
+        }
         let reading = self.read_aloud.reading.take()?;
         self.read_from(reading.item, reading.thread, reading.text, at, cx);
         Some(true)
@@ -211,12 +223,18 @@ impl Workspace {
     ) {
         let voice = &self.settings.voice;
         let speed = voice.read_speed;
-        let sound =
-            match voice::devices(cx).speak(&text[from..], f32::from(speed) / 100., &voice.language)
-            {
-                Ok(sound) => sound,
-                Err(error) => return self.fail("Couldn't read the reply", error),
-            };
+        // Only a reply is sent away, never what "Start Speaking" reads.
+        let cloud = item.as_ref().and_then(|_| self.engine.read_cloud(voice));
+        let voice = match cloud {
+            Some(kind) => Voice::Cloud(Box::new(cloud::Cloud::new(kind, &text, from))),
+            None => {
+                let speed = f32::from(speed) / 100.;
+                match voice::devices(cx).speak(&text[from..], speed, &voice.language) {
+                    Ok(sound) => Voice::System(sound),
+                    Err(error) => return self.fail("Couldn't read the reply", error),
+                }
+            }
+        };
         self.read_aloud.count += 1;
         let id = self.read_aloud.count;
         self.read_aloud.reading = Some(Reading {
@@ -228,8 +246,11 @@ impl Workspace {
             text,
             from,
             word: from..from,
-            sound,
+            voice,
         });
+        if cloud.is_some() {
+            self.ask_for_speech(cx);
+        }
         cx.spawn(async move |this, cx| {
             loop {
                 cx.background_executor().timer(POLL).await;
@@ -252,7 +273,15 @@ impl Workspace {
         // Leaving the thread stops the reading of its reply.
         let here =
             (reading.thread.as_ref()).is_none_or(|thread| shown && open.as_ref() == Some(thread));
-        let Some((start, length)) = here.then(|| reading.sound.word()).flatten() else {
+        if !here {
+            self.stop_reading(cx);
+            return false;
+        }
+        let word = match &reading.voice {
+            Voice::Cloud(_) => return self.follow_speech(cx),
+            Voice::System(sound) => sound.word(),
+        };
+        let Some((start, length)) = word else {
             self.stop_reading(cx);
             return false;
         };
@@ -278,11 +307,15 @@ impl Workspace {
         let Some(reading) = self.read_aloud.reading.as_mut() else {
             return;
         };
-        if reading.paused && reading.speed != speed {
+        let system = matches!(reading.voice, Voice::System(_));
+        if system && reading.paused && reading.speed != speed {
             return self.read_on(cx);
         }
         reading.paused = !reading.paused;
-        reading.sound.set_paused(reading.paused);
+        match &reading.voice {
+            Voice::System(sound) => sound.set_paused(reading.paused),
+            Voice::Cloud(cloud) => cloud.set_paused(reading.paused),
+        }
         cx.notify();
     }
 
@@ -292,9 +325,14 @@ impl Workspace {
             Err(error) => return self.fail("Couldn't save the reading speed", error),
         }
         // The system voice takes a speed only at the start: go on from the word. A held one
-        // takes it when resumed.
-        if self.read_aloud.reading.as_ref().is_some_and(|r| !r.paused) {
-            self.read_on(cx);
+        // takes it when resumed. Speech from a cloud just plays faster or slower.
+        match self.read_aloud.reading.as_ref() {
+            Some(Reading {
+                voice: Voice::Cloud(cloud),
+                ..
+            }) => cloud.set_speed(speed),
+            Some(reading) if !reading.paused => self.read_on(cx),
+            _ => {}
         }
         cx.notify();
     }
@@ -458,9 +496,12 @@ impl Workspace {
             return None;
         }
         let paused = reading.is_some_and(|r| r.paused);
+        let loading =
+            reading.is_some_and(|r| matches!(&r.voice, Voice::Cloud(cloud) if cloud.loading()));
         let status = match reading {
             None => "Preparing to read",
             Some(_) if paused => "Paused",
+            Some(_) if loading => "Preparing to read",
             Some(_) => "Reading aloud",
         };
         let line = reading.map(|reading| sentence(&reading.text, &reading.word));
@@ -595,6 +636,7 @@ mod tests {
     use super::super::shortcuts::tests::window_with_chats;
     use super::*;
     use gpui_kit::{TestAppContext, test::TestWindowExt as _};
+    use perihelion_engine::CloudKind;
     use std::sync::Arc;
 
     #[test]
@@ -800,5 +842,233 @@ mod tests {
         cx.run_until_parked();
         assert_eq!(fake.0.lock().unwrap().spoken, ["these"]);
         assert_eq!(fake.0.lock().unwrap().speaking, 0);
+    }
+
+    /// A workspace with one chat, read by `kind` with a fake sound and a fake sender.
+    fn cloud_window(
+        cx: &mut TestAppContext,
+        kind: CloudKind,
+    ) -> (
+        gpui_kit::Entity<Workspace>,
+        gpui_kit::AnyWindowHandle,
+        ThreadId,
+        voice::fake::Fake,
+        [tempfile::TempDir; 2],
+    ) {
+        let (owner, window, ids, dirs) = window_with_chats(cx, &["One"]);
+        let fake = voice::fake::Fake::default();
+        cx.update(|app| voice::install(Arc::new(fake.clone()), app));
+        cx.update_window(window, |_, w, app| {
+            owner.update(app, |view, cx| {
+                view.engine
+                    .set_speech_service(kind, "", "", "sk-test")
+                    .unwrap();
+                view.settings = view
+                    .engine
+                    .update_settings(|s| {
+                        s.voice.read_aloud = true;
+                        s.voice.read_cloud = Some(kind);
+                    })
+                    .unwrap();
+                view.open_thread(&ids[0], w, cx);
+            });
+        })
+        .unwrap();
+        (owner, window, ids[0].clone(), fake, dirs)
+    }
+
+    fn reply(thread: &ThreadId, text: &str) -> Item {
+        Item {
+            id: ItemId::generate(),
+            thread_id: thread.clone(),
+            run_id: None,
+            run_ordinal: 1,
+            session_id: None,
+            kind: ItemKind::AssistantMessage,
+            text: text.into(),
+            detail: None,
+            status: perihelion_core::ItemStatus::Completed,
+            run_status: None,
+            created_at: 0,
+        }
+    }
+
+    /// Lets the player look at its sound again.
+    fn tick(cx: &mut TestAppContext) {
+        cx.executor().advance_clock(POLL);
+        cx.run_until_parked();
+    }
+
+    #[gpui_kit::test]
+    fn a_cloud_voice_asks_one_piece_ahead_and_plays_them_in_order(cx: &mut TestAppContext) {
+        let (owner, _window, thread, fake, _dirs) = cloud_window(cx, CloudKind::Xai);
+        let long = |word: &str| format!("{}.", format!("{word} ").repeat(150).trim_end());
+        let reply = reply(
+            &thread,
+            &format!("{}\n\n{}\n\n{}", long("one"), long("two"), long("six")),
+        );
+        let text = |ix: usize| {
+            let body = fake.0.lock().unwrap().sent[ix].1.clone();
+            serde_json::from_str::<serde_json::Value>(&body).unwrap()["text"]
+                .as_str()
+                .unwrap()
+                .to_owned()
+        };
+        let counts = || {
+            let state = fake.0.lock().unwrap();
+            (state.sent.len(), state.played.len(), state.speaking)
+        };
+        cx.update(|app| owner.update(app, |view, cx| view.read_reply(&reply, From::Start, cx)));
+        cx.run_until_parked();
+        assert_eq!(counts(), (2, 1, 1));
+        assert_eq!((text(0), text(1)), (long("one"), long("two")));
+        cx.update(|app| {
+            owner.update(app, |view, cx| {
+                view.set_reading_speed(150, cx);
+                view.toggle_reading_pause(cx);
+            });
+        });
+        assert_eq!(fake.0.lock().unwrap().rate, 1.5);
+        assert!(fake.0.lock().unwrap().paused);
+        cx.update(|app| owner.update(app, |view, cx| view.toggle_reading_pause(cx)));
+        // The word follows the audio: a tenth of the way through the estimate.
+        fake.0.lock().unwrap().seconds = 5.;
+        tick(cx);
+        cx.update(|app| {
+            let word = owner
+                .read(app)
+                .read_aloud
+                .reading
+                .as_ref()
+                .unwrap()
+                .word
+                .clone();
+            assert!(word.start > 200 && word.end < 400, "{word:?}");
+        });
+        fake.0.lock().unwrap().ended = true;
+        tick(cx);
+        assert_eq!(counts(), (3, 2, 1));
+        fake.0.lock().unwrap().ended = true;
+        tick(cx);
+        assert_eq!(counts(), (3, 3, 1));
+        fake.0.lock().unwrap().ended = true;
+        tick(cx);
+        assert_eq!(counts(), (3, 3, 0));
+        cx.update(|app| assert!(owner.read(app).read_aloud.reading.is_none()));
+    }
+
+    #[gpui_kit::test]
+    fn an_exact_word_is_a_seek_and_an_estimated_one_is_asked_again(cx: &mut TestAppContext) {
+        for (kind, requests) in [(CloudKind::ElevenLabs, 1), (CloudKind::Xai, 2)] {
+            let (owner, _window, thread, fake, _dirs) = cloud_window(cx, kind);
+            let reply = reply(&thread, "Alpha bravo. Charlie delta echo foxtrot.");
+            cx.update(|app| {
+                owner.update(app, |view, cx| view.read_reply(&reply, From::Start, cx));
+            });
+            cx.run_until_parked();
+            cx.update(|app| {
+                owner.update(app, |view, cx| {
+                    let passage = "Charlie delta echo foxtrot.";
+                    let found = view.seek_reading(&reply.id, passage, Some("echo"), cx);
+                    assert_eq!(found, Some(true));
+                });
+            });
+            cx.run_until_parked();
+            let state = fake.0.lock().unwrap();
+            assert_eq!(state.sent.len(), requests, "{kind:?}");
+            if requests == 1 {
+                assert!((state.seconds - 2.7).abs() < 1e-9, "{}", state.seconds);
+            } else {
+                // From its sentence, so the voice reads it in context.
+                assert!(
+                    state.sent[1].1.contains("\"Charlie delta"),
+                    "{}",
+                    state.sent[1].1
+                );
+            }
+        }
+    }
+
+    #[gpui_kit::test]
+    fn a_cloud_reading_ends_on_an_error_a_stop_or_another_provider(cx: &mut TestAppContext) {
+        let (owner, window, thread, fake, _dirs) = cloud_window(cx, CloudKind::Xai);
+        let reply = reply(&thread, "Alpha bravo.");
+        let read = |cx: &mut TestAppContext| {
+            cx.update(|app| {
+                owner.update(app, |view, cx| view.read_reply(&reply, From::Start, cx));
+            });
+            cx.run_until_parked();
+        };
+        fake.0.lock().unwrap().status = 429;
+        read(cx);
+        cx.update(|app| {
+            owner.update(app, |view, _| {
+                assert!(view.read_aloud.reading.is_none());
+                assert_eq!(
+                    view.notice.take().as_deref(),
+                    Some("Grok TTS reached a usage limit. Try again later.")
+                );
+            });
+        });
+        // Stopped while the request is out: it is told to stop and nothing plays.
+        fake.0.lock().unwrap().status = 0;
+        cx.update(|app| {
+            owner.update(app, |view, cx| {
+                view.read_from(
+                    Some(reply.id.clone()),
+                    Some(thread.clone()),
+                    "Alpha.".into(),
+                    0,
+                    cx,
+                );
+                let stop = match &view.read_aloud.reading.as_ref().unwrap().voice {
+                    Voice::Cloud(cloud) => cloud.stop_flag(),
+                    Voice::System(_) => unreachable!(),
+                };
+                view.stop_reading(cx);
+                assert!(stop.load(std::sync::atomic::Ordering::Relaxed));
+            });
+        });
+        cx.run_until_parked();
+        assert!(fake.0.lock().unwrap().played.is_empty());
+        // The system voice picked meanwhile gets no more of the reply to the cloud.
+        read(cx);
+        assert_eq!(fake.0.lock().unwrap().speaking, 1);
+        cx.update(|app| {
+            owner.update(app, |view, cx| {
+                view.settings = view
+                    .engine
+                    .update_settings(|s| s.voice.read_cloud = None)
+                    .unwrap();
+                cx.notify();
+            });
+        });
+        tick(cx);
+        assert_eq!(fake.0.lock().unwrap().speaking, 0);
+        // "Start Speaking" never leaves the computer.
+        cx.update(|app| {
+            owner.update(app, |view, cx| {
+                view.settings = view
+                    .engine
+                    .update_settings(|s| s.voice.read_cloud = Some(CloudKind::Xai))
+                    .unwrap();
+                cx.notify();
+            });
+        });
+        let sent = fake.0.lock().unwrap().sent.len();
+        cx.update_window(window, |_, w, app| {
+            owner.update(app, |view, cx| {
+                view.composer.update(cx, |editor, cx| {
+                    editor.set_value("Say this", w, cx);
+                    editor.set_selected_range(0..8, cx);
+                });
+                view.start_speaking(w, cx);
+                view.stop_reading(cx);
+            });
+        })
+        .unwrap();
+        cx.run_until_parked();
+        assert_eq!(fake.0.lock().unwrap().spoken, ["Say this"]);
+        assert_eq!(fake.0.lock().unwrap().sent.len(), sent);
     }
 }
