@@ -143,7 +143,7 @@ impl Workspace {
             row("Settle thread", "Settle", IconName::CircleCheck)
         }
         .detail(settle_key)
-        .disabled(busy)
+        .disabled(busy && !settled)
         .run(on(owner, id, move |this, id, _, cx| {
             this.settle_thread(id, !settled, cx)
         }));
@@ -334,7 +334,6 @@ impl Workspace {
             .run(on(owner, id, |this, _, window, cx| {
                 this.open_thread_find(window, cx)
             }));
-        // Only a worktree's chat keeps its branch.
         let on_branch = chat.branch.clone().map(|branch| {
             Entry::new(format!("New thread on {branch}"))
                 .icon(IconName::MessageSquarePlus)
@@ -481,26 +480,14 @@ impl Workspace {
         menus::fill(menu, &entries, window, cx)
     }
 
-    /// A new chat in the worktree, and so on the branch, of `from`.
+    /// A new chat in the folder, and so on the branch, of `from`.
     fn new_chat_on_branch(&mut self, from: &ThreadId, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(thread) = self
-            .projects
-            .iter()
-            .flat_map(|entry| &entry.threads)
-            .find(|thread| thread.id == *from)
-        else {
-            return;
-        };
-        let Some(path) = thread.worktree_path.clone() else {
-            return;
-        };
-        let (project, branch) = (thread.project_id.clone(), thread.branch.clone());
-        let engine = self.engine.clone();
+        let (engine, from) = (self.engine.clone(), from.clone());
         cx.spawn_in(window, async move |this, cx| {
             let made = cx
-                .background_spawn(async move {
-                    engine.create_thread_in_worktree(&project, super::UNTITLED, path, branch)
-                })
+                .background_spawn(
+                    async move { engine.create_thread_beside(&from, super::UNTITLED) },
+                )
                 .await;
             let _ = this.update_in(cx, |this, window, cx| {
                 this.reload_projects();
@@ -676,7 +663,7 @@ mod tests {
                 "Pop out into window",
                 "New thread on topic",
                 "Unpin thread",
-                "Un-settle thread (off)",
+                "Un-settle thread",
             ]
         );
         for row in [
@@ -760,7 +747,7 @@ mod tests {
             [
                 "Unpin",
                 "Wake",
-                "Un-settle (off)",
+                "Un-settle",
                 "---",
                 "Rename…",
                 "Regenerate title",
@@ -845,22 +832,33 @@ mod tests {
         );
     }
 
-    /// Chooses a row of the title menu's "More".
+    /// Chooses a row of the title menu or of its "More".
     fn choose(cx: &mut TestAppContext, fixture: &Fixture, chat: usize, label: &str) {
         let flags = ThreadFlags::default();
         let all = entries(cx, fixture, chat, flags, chat == 0);
         let more = all.iter().find(|entry| entry.label.as_ref() == "More");
-        let run = more
-            .and_then(|more| {
-                more.children
-                    .iter()
-                    .find(|entry| entry.label.as_ref() == label)
-            })
+        let run = all
+            .iter()
+            .chain(more.into_iter().flat_map(|more| &more.children))
+            .find(|entry| entry.label.as_ref() == label)
             .and_then(|entry| entry.run.clone())
             .unwrap_or_else(|| panic!("no row {label}"));
         cx.update_window(fixture.window, |_, window, app| run(window, app))
             .unwrap();
         cx.run_until_parked();
+    }
+
+    #[gpui_kit::test]
+    fn a_new_thread_on_a_branch_also_starts_without_a_worktree(cx: &mut TestAppContext) {
+        let fixture = fixture(cx);
+        set_branch(cx, &fixture, 0);
+        choose(cx, &fixture, 0, "New thread on topic");
+        cx.run_until_parked();
+        let open = cx.update(|app| {
+            let open = fixture.owner.read(app).open.as_ref();
+            open.map(|open| open.thread.id.clone())
+        });
+        assert!(open.is_some_and(|open| !fixture.ids.contains(&open)));
     }
 
     #[gpui_kit::test]

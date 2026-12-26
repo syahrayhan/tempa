@@ -105,16 +105,17 @@ impl Engine {
         Ok(thread)
     }
 
-    /// A new chat that works in the worktree at `path`, on `branch`.
-    pub fn create_thread_in_worktree(
-        &self,
-        project_id: &ProjectId,
-        title: &str,
-        path: String,
-        branch: Option<String>,
-    ) -> Result<Thread> {
+    /// A new chat where `from` works, and so on its branch: in its worktree,
+    /// or in the project's checkout.
+    pub fn create_thread_beside(&self, from: &ThreadId, title: &str) -> Result<Thread> {
+        let from = self.thread_of(from)?;
+        let project_id = &from.project_id;
         let thread =
             self.create_unstarted_thread(project_id, title, Isolation::ProjectRoot, false, None)?;
+        let Some(path) = from.worktree_path else {
+            return Ok(thread);
+        };
+        let branch = from.branch;
         let worktree = WorkspaceChoice::Existing { path, branch };
         if let Err(error) = self.set_workspace_choice(&thread.id, worktree, &[]) {
             let _ = self.delete_thread(&thread.id, true);

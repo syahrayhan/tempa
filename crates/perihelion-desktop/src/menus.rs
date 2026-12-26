@@ -144,6 +144,8 @@ pub(crate) fn groups(groups: Vec<Vec<Entry>>) -> Vec<Entry> {
 }
 
 /// Adds `entries` to `menu`.
+// shortcut: the kit draws a submenu's row 26 px high and its line from edge to edge, where
+// T3 Code has 28 px and 8 px at the sides; change it when the kit lets a menu say so.
 pub(crate) fn fill(
     menu: PopupMenu,
     entries: &[Entry],

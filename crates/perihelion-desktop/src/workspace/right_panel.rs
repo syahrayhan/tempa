@@ -1420,10 +1420,10 @@ impl Workspace {
                     });
                 }));
             }
-            let path = file.path.display().to_string();
-            rows.push(Entry::new("Copy path").run(move |_, cx| {
-                cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(path.clone()));
-            }));
+            // A tab's path starts at the chat's folder.
+            let root = self.open.as_ref().map(|open| open.workdir.clone());
+            let path = root.unwrap_or_default().join(&file.path);
+            rows.push(Entry::copy("Copy path", path.display().to_string()));
         }
         rows.extend([
             close("Close", Rc::new(move |other| other != tab)),
@@ -1954,8 +1954,10 @@ mod tests {
             let entity = owner.downgrade();
             let view = owner.read(app);
             let tab = view.surface().unwrap();
+            let rows = view.tab_entries(tab, &entity);
+            let file = view.open.as_ref().unwrap().workdir.join("a.txt");
             assert_eq!(
-                crate::menus::outline(&view.tab_entries(tab, &entity)),
+                crate::menus::outline(&rows),
                 [
                     "Keep open",
                     "Copy path",
@@ -1964,6 +1966,11 @@ mod tests {
                     "Close to the right (off)",
                     "Close all",
                 ]
+            );
+            rows[1].run.as_ref().unwrap()(window, app);
+            assert_eq!(
+                app.read_from_clipboard().and_then(|item| item.text()),
+                Some(file.display().to_string())
             );
         })
         .unwrap();
