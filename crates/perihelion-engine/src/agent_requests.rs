@@ -41,6 +41,11 @@ fn refused_key(thread_id: &ThreadId) -> String {
     format!("agent_request_refused:{thread_id}")
 }
 
+/// Set while what the chat had planned stands ended; a later plan clears it.
+fn ended_key(thread_id: &ThreadId) -> String {
+    format!("plans_ended:{thread_id}")
+}
+
 /// A turn an agent asked for.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AgentRequest {
@@ -220,6 +225,28 @@ impl Engine {
         self.save_agent_request(request)
     }
 
+    /// Ends everything `chat` has planned: its queued messages, the one the app
+    /// took and has not begun, a move's continuation, and what the app would
+    /// carry on with by itself. A message of the user's own later runs as ever.
+    /// Under the stop lock.
+    pub(crate) fn end_plans(&self, chat: &ThreadId) -> Result<()> {
+        self.block_claimed_turn(chat)?;
+        let mut unrun = false;
+        for request in self.pending_agent_requests()? {
+            if request.thread_id == *chat {
+                unrun |= self.inner.store.delete_setting(&request.key)? && !request.wake;
+            }
+        }
+        if unrun {
+            // Whoever waits for a reply must not read it as queued for ever.
+            self.agent_turn_failed(chat, "Stopped before this message started.");
+        }
+        self.set_continuing(chat, false);
+        self.forget_interrupted_turn(chat)?;
+        self.inner.store.set_setting(&ended_key(chat), "1")?;
+        Ok(())
+    }
+
     /// Keeps the turn the app is preparing for `chat` from beginning.
     pub(crate) fn block_claimed_turn(&self, chat: &ThreadId) -> Result<()> {
         let store = &self.inner.store;
@@ -230,9 +257,15 @@ impl Engine {
     }
 
     /// Called as a turn of `chat` begins, under the stop lock: it fails when
-    /// its message was cancelled meanwhile.
-    pub(crate) fn admit_turn(&self, chat: &ThreadId, text: &str) -> Result<()> {
+    /// its message was cancelled meanwhile, or when the app carries on with what
+    /// was stopped.
+    pub(crate) fn admit_turn(&self, chat: &ThreadId, text: &str, carries_on: bool) -> Result<()> {
         let store = &self.inner.store;
+        if carries_on && store.get_setting(&ended_key(chat))?.is_some() {
+            return Err(Error::Invalid(
+                "This chat was stopped, so Perihelion did not carry it on.".to_owned(),
+            ));
+        }
         store.delete_setting(&claimed_key(chat))?;
         store.delete_setting(&format!("{CONTINUES_PREFIX}{chat}"))?;
         let Some(cancelled) = store.get_setting(&cancelled_key(chat))? else {
@@ -251,9 +284,16 @@ impl Engine {
     /// Notes whether the app itself will send `chat` a message that carries
     /// its work on, such as after a usage limit: until then it is still at work.
     pub fn set_continuing(&self, chat: &ThreadId, continuing: bool) {
+        // A stopped turn is not carried on.
+        if continuing && self.turn_stopped(chat) {
+            return;
+        }
         let key = format!("{CONTINUES_PREFIX}{chat}");
         let written = if continuing {
-            self.inner.store.set_setting(&key, "1")
+            self.inner
+                .store
+                .delete_setting(&ended_key(chat))
+                .and_then(|_| self.inner.store.set_setting(&key, "1"))
         } else {
             self.inner.store.delete_setting(&key).map(drop)
         };

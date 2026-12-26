@@ -323,7 +323,10 @@ fn task_of(message: &TurnMessage) -> Option<Box<perihelion_engine::TaskDispatch>
 fn draft_of(message: &TurnMessage) -> ComposerDraft {
     match message {
         TurnMessage::Composer(draft) | TurnMessage::Queued(draft, _) => draft.clone(),
-        TurnMessage::Text(text) | TurnMessage::Typed(text) => ComposerDraft {
+        TurnMessage::Text(text)
+        | TurnMessage::Typed(text)
+        | TurnMessage::CarryOn(text)
+        | TurnMessage::Request { text, .. } => ComposerDraft {
             text: text.clone(),
             ..ComposerDraft::default()
         },

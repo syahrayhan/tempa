@@ -55,7 +55,7 @@ impl Workspace {
     fn continue_all_interrupted(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let mut continued = 0;
         for turn in self.continued_by_itself() {
-            if self.continue_interrupted(&turn.thread_id, window, cx) {
+            if self.continue_interrupted(&turn.thread_id, true, window, cx) {
                 continued += 1;
             } else {
                 self.engine.set_continuing(&turn.thread_id, false);
@@ -80,6 +80,7 @@ impl Workspace {
     pub(super) fn continue_interrupted(
         &mut self,
         thread_id: &ThreadId,
+        by_itself: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
@@ -125,14 +126,13 @@ impl Workspace {
             model,
             options: Vec::new(),
         };
-        let started = self.launch_turn(
-            target,
-            choice,
-            continue_prompt(&turn),
-            Vec::new(),
-            window,
-            cx,
-        );
+        let prompt = continue_prompt(&turn);
+        let prompt = if by_itself {
+            TurnMessage::CarryOn(prompt)
+        } else {
+            TurnMessage::Text(prompt)
+        };
+        let started = self.launch_turn(target, choice, prompt, Vec::new(), window, cx);
         if started {
             self.interrupted.remove(thread_id);
         }
@@ -149,7 +149,7 @@ impl Workspace {
                 Some("This chat has no turn that was cut off when Perihelion closed.".into());
             return;
         }
-        self.continue_interrupted(&id, window, cx);
+        self.continue_interrupted(&id, false, window, cx);
     }
 
     /// Forgets the open chat's interrupted turn.
@@ -224,7 +224,7 @@ impl Workspace {
                         .on_click(cx.listener(|this, _, window, cx| {
                             if let Some(id) = this.open.as_ref().map(|open| open.thread.id.clone())
                             {
-                                this.continue_interrupted(&id, window, cx);
+                                this.continue_interrupted(&id, false, window, cx);
                             }
                         })),
                 )

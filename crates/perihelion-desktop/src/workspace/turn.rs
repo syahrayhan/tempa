@@ -370,6 +370,13 @@ impl Workspace {
             TurnMessage::Task(dispatch) => Some(dispatch.clone()),
             _ => None,
         };
+        // Said to the engine, which refuses what a stop has ended.
+        let mut context = perihelion_engine::UserMessageContext::default();
+        match &message {
+            TurnMessage::CarryOn(_) => context = context.carrying_on(),
+            TurnMessage::Request { asked, .. } => context = context.answering(asked.clone()),
+            _ => {}
+        }
         let own = task.is_none();
         if own {
             self.notice = None;
@@ -431,7 +438,6 @@ impl Workspace {
         if editable.is_some() && !self.settings.share_chats_with_agents {
             text = references::without_chat_reading(text);
         }
-        let mut context = perihelion_engine::UserMessageContext::default();
         if fresh {
             context = context.with_fresh_session();
         }
@@ -1621,8 +1627,8 @@ impl Workspace {
             }
         }
         // Stop also ends the chat's watches and what it delegated.
-        if let Some(open) = &self.open {
-            let chat = open.thread.id.clone();
+        if let Some(chat) = self.open.as_ref().map(|open| open.thread.id.clone()) {
+            self.end_app_plans(&chat, cx);
             self.engine.unwatch_all(&chat);
             self.stop_delegated(&chat, cx);
         }

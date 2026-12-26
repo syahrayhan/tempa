@@ -76,6 +76,14 @@ pub(super) enum TurnMessage {
     Text(String),
     /// Words the user wrote somewhere else than the chat's composer.
     Typed(String),
+    /// What was queued for the chat: `text` as it is sent, `asked` as it was
+    /// queued.
+    Request {
+        text: String,
+        asked: String,
+    },
+    /// Perihelion's own message that carries the chat on without the user.
+    CarryOn(String),
     /// The prompt of a claimed scheduled run. It leaves the chat's composer,
     /// drafts, queue and planned resume alone.
     Task(Box<perihelion_engine::TaskDispatch>),
@@ -96,12 +104,18 @@ impl TurnMessage {
     /// Only what the user typed may run a command or skill: never a prompt
     /// Perihelion or another agent wrote.
     pub(super) fn is_typed(&self) -> bool {
-        !matches!(self, Self::Text(_))
+        !matches!(
+            self,
+            Self::Text(_) | Self::Request { .. } | Self::CarryOn(_)
+        )
     }
 
     pub(super) fn into_parts(self) -> (String, Option<ComposerDraft>, bool) {
         match self {
-            Self::Text(text) | Self::Typed(text) => (text, None, true),
+            Self::Text(text)
+            | Self::Typed(text)
+            | Self::CarryOn(text)
+            | Self::Request { text, .. } => (text, None, true),
             Self::Task(dispatch) => (dispatch.task.prompt, None, false),
             Self::Composer(draft) => (draft.prompt(), Some(draft), true),
             Self::Queued(draft, _) => (draft.prompt(), Some(draft), false),

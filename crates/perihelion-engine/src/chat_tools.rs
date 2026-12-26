@@ -101,7 +101,6 @@ impl Engine {
         let mut effects = Vec::new();
         if args["stop"] == true {
             let children = self.stop_delegated_tasks(chat)?;
-            self.drop_requests_for(chat)?;
             effects.extend(children.into_iter().map(AgentEffect::Stop));
             effects.push(AgentEffect::Stop(chat.clone()));
         } else if running {

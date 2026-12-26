@@ -181,6 +181,7 @@ impl Workspace {
         {
             return self.stop(cx);
         }
+        self.end_app_plans(chat, cx);
         self.queue.pause(chat.clone());
         self.engine.unwatch_all(chat);
         self.cancel_chat_turn(chat, cx);
@@ -213,6 +214,12 @@ impl Workspace {
             }
         }
         cx.notify();
+    }
+
+    /// What the app itself would send `chat` next is off; "Resume now" stays.
+    pub(super) fn end_app_plans(&mut self, chat: &ThreadId, cx: &mut Context<Self>) {
+        self.cancel_resume(chat, cx);
+        self.interrupted.remove(chat);
     }
 
     /// Stop on a chat stops what it delegated.

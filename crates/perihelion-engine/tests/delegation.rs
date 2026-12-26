@@ -1002,3 +1002,86 @@ fn a_child_lost_when_the_app_closed_does_not_stay_queued() {
     assert_eq!(wakes.len(), 1);
     assert!(wakes[0].text.contains(&task));
 }
+
+/// The message the app sends by itself to carry `chat` on.
+fn carried_on(setup: &Setup, chat: &ThreadId) -> perihelion_engine::Result<()> {
+    let context = perihelion_engine::UserMessageContext::default().carrying_on();
+    setup
+        .fx
+        .engine
+        .begin_turn_with_context(chat, &setup.fx.a, "Continue.", false, context)
+        .map(drop)
+}
+
+#[test]
+fn a_cancel_or_a_stop_ends_every_kind_of_plan() {
+    for way in ["task_cancel", "stop on the parent", "stop on the chat"] {
+        let setup = Setup::new();
+        let engine = &setup.fx.engine;
+        let (task, child) = setup.delegate("work");
+        // A message the app took and has not begun, and one still queued.
+        let request = engine.pending_agent_requests().unwrap().remove(0);
+        engine.claim_agent_request(&request).unwrap();
+        engine.requeue_agent_request(&request).unwrap();
+        // A resume after a usage limit, or a continue at launch.
+        engine.set_continuing(&child, true);
+        // A turn the closing of the app cut off.
+        let cut = json!({
+            "thread_id": child.to_string(), "run_id": "r", "request": "work",
+            "provider": "claude", "model": "", "interrupted_at": 1,
+        });
+        engine
+            .store()
+            .set_setting(&format!("interrupted_turn:{child}"), &cut.to_string())
+            .unwrap();
+        assert_eq!(engine.interrupted_turns().unwrap().len(), 1);
+
+        match way {
+            "task_cancel" => {
+                setup.tool("task_cancel", json!({"taskId": task})).unwrap();
+            }
+            "stop on the parent" => {
+                engine.stop_delegated_tasks(&setup.parent.id).unwrap();
+            }
+            _ => {
+                engine.stop_delegated_tasks(&child).unwrap();
+            }
+        }
+
+        assert!(engine.pending_agent_requests().unwrap().is_empty(), "{way}");
+        assert!(engine.interrupted_turns().unwrap().is_empty(), "{way}");
+        assert_ne!(
+            engine.chat_progress(&child).unwrap(),
+            perihelion_engine::ChatProgress::Working,
+            "{way}"
+        );
+        let why = carried_on(&setup, &child).unwrap_err().to_string();
+        assert!(why.contains("did not carry it on"), "{way}: {why}");
+        engine.requeue_agent_request(&request).unwrap();
+        assert!(engine.pending_agent_requests().unwrap().is_empty(), "{way}");
+        let why = engine
+            .begin_turn(&child, &setup.fx.a, &request.text, false)
+            .unwrap_err()
+            .to_string();
+        assert!(why.contains("cancelled"), "{way}: {why}");
+        assert!(
+            engine.store().latest_run(&child).unwrap().is_none(),
+            "{way}"
+        );
+        // The user's own message still works.
+        engine
+            .begin_turn(&child, &setup.fx.a, "hello", false)
+            .unwrap();
+    }
+}
+
+#[test]
+fn a_stopped_turn_is_not_planned_to_carry_on() {
+    let setup = Setup::new();
+    let engine = &setup.fx.engine;
+    engine.stop_delegated_tasks(&setup.parent.id).unwrap();
+    finish(&setup, &setup.parent.id);
+    // The limit came in as the turn was being stopped.
+    engine.set_continuing(&setup.parent.id, true);
+    assert!(carried_on(&setup, &setup.parent.id).is_err());
+}

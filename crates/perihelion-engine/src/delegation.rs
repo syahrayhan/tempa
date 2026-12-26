@@ -720,28 +720,18 @@ impl Engine {
         self.mark_stopped(&task.child)?;
         task.cancelled = true;
         self.save_delegated(&task)?;
-        self.block_claimed_turn(&task.child)
-            .map_err(|e| e.to_string())?;
-        self.drop_requests_for(&task.child)?;
+        self.end_plans(&task.child).map_err(|e| e.to_string())?;
         stop.push(task.child);
         Ok(stop)
     }
 
-    pub(crate) fn drop_requests_for(&self, chat: &ThreadId) -> Result<(), String> {
-        for request in self.pending_agent_requests().map_err(|e| e.to_string())? {
-            if request.thread_id == *chat {
-                self.claim_agent_request(&request)
-                    .map_err(|e| e.to_string())?;
-            }
-        }
-        Ok(())
-    }
-
-    /// Stop on a chat: its children stop, and none wakes it. Returns the chats
+    /// Stop on a chat: what it planned ends, its children stop, and none wakes
+    /// it. Returns the chats
     /// whose turns the app has to stop.
     pub fn stop_delegated_tasks(&self, parent: &ThreadId) -> Result<Vec<ThreadId>, String> {
         let _stops = stop_lock();
         self.mark_stopped(parent)?;
+        self.end_plans(parent).map_err(|e| e.to_string())?;
         self.stop_tasks_of(parent)
     }
 
@@ -764,7 +754,8 @@ impl Engine {
         }
         for request in self.pending_agent_requests().map_err(|e| e.to_string())? {
             if request.wake && request.thread_id == *parent {
-                self.claim_agent_request(&request)
+                self.store()
+                    .delete_setting(&request.key)
                     .map_err(|e| e.to_string())?;
             }
         }

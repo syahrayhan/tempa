@@ -216,7 +216,11 @@ impl Workspace {
             model,
             options: request.options.clone(),
         };
-        if !self.launch_turn(target, choice, text, Vec::new(), window, cx) {
+        let message = TurnMessage::Request {
+            text,
+            asked: request.text.clone(),
+        };
+        if !self.launch_turn(target, choice, message, Vec::new(), window, cx) {
             if let Err(error) = self.engine.requeue_agent_request(&request) {
                 log::warn!("couldn't put back the agent's request for {id}: {error}");
             }

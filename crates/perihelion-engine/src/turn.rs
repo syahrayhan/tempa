@@ -32,6 +32,8 @@ pub struct UserMessageContext {
     downgrade_prefix: Option<String>,
     fresh_session: bool,
     captures: Vec<SnapShotSource>,
+    asked: Option<String>,
+    carries_on: bool,
 }
 
 impl UserMessageContext {
@@ -51,6 +53,20 @@ impl UserMessageContext {
     /// only when it is the whole prompt, so nothing is put around it.
     pub fn as_agent_command(mut self) -> Self {
         self.as_typed = true;
+        self
+    }
+
+    /// The message is what was queued for the chat; `request` is its words as
+    /// they were queued, before anything was put around them.
+    pub fn answering(mut self, request: impl Into<String>) -> Self {
+        self.asked = Some(request.into());
+        self
+    }
+
+    /// The app sends the message by itself to carry the chat's work on, so it
+    /// does not begin once that work was stopped.
+    pub fn carrying_on(mut self) -> Self {
+        self.carries_on = true;
         self
     }
 
@@ -396,7 +412,8 @@ impl Engine {
         };
         {
             let _stops = crate::delegation::stop_lock();
-            self.admit_turn(thread_id, user_text)?;
+            let asked = context.asked.as_deref().unwrap_or(user_text);
+            self.admit_turn(thread_id, asked, context.carries_on)?;
             store.insert_run(&run)?;
         }
         thread = store.modify_thread(thread_id, |thread| {
