@@ -714,6 +714,7 @@ mod tests {
                 name: name.into(),
                 value: value.into(),
                 sensitive,
+                ..Default::default()
             };
             let rows = vec![
                 row("PI_CODING_AGENT_DIR", "", true),
