@@ -796,8 +796,10 @@ fn logs(dir: &Path, repo: &RepoId, detail: &PrDetail, args: &Args<'_>) -> String
         .map(|c| PrCheck {
             name: c.name.clone(),
             state: format!("{:?}", c.status).to_uppercase(),
-            // A link elsewhere names a run of another repository.
-            link: c.link.starts_with(&own).then(|| c.link.clone()),
+            // A link elsewhere names a run of another repository. GitCafe asks its own
+            // repository for the log, whichever mirror the link names.
+            link: (c.link.starts_with(&own) || repo.host == perihelion_git::PrHost::GitCafe)
+                .then(|| c.link.clone()),
         })
         .collect();
     if checks.is_empty() {

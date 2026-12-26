@@ -190,7 +190,7 @@ impl Workspace {
                             .icon(IconName::CircleStop)
                             .label("Stop")
                             .tooltip("Stop the turn that asks")
-                            .on_click(cx.listener(|this, _, _, cx| this.stop_turn(cx))),
+                            .on_click(cx.listener(|this, _, _, cx| this.stop(cx))),
                     ),
                 )
             })
@@ -199,7 +199,7 @@ impl Workspace {
 
     /// Sends the answer, or with `None` the dismissal, and records it. Files
     /// are first copied to where the chat keeps them.
-    fn answer_question(
+    pub(super) fn answer_question(
         &mut self,
         asker: &Asker,
         request: &str,

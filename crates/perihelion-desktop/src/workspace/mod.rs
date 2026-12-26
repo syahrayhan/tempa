@@ -577,6 +577,8 @@ pub struct Workspace {
     native_subagents: HashMap<ThreadId, usize>,
     /// What is known of the chat on screen when it is a subagent's.
     open_subagent: Option<perihelion_engine::Subagent>,
+    /// The chat on screen was made from a subagent's, which takes nothing back.
+    beside_subagent: bool,
     /// The chats shown in tabs of the panel, followed like a split pane.
     tab_panes: HashMap<ThreadId, split::SplitPane>,
     subagent_list: subagents_panel::SubagentList,
@@ -779,6 +781,8 @@ pub struct Workspace {
     card_inset: Cell<Pixels>,
     /// Chats whose branch is being committed, pushed or opened as a PR.
     publishing: HashSet<ThreadId>,
+    /// Project folders whose repository is being created on a source host.
+    publishing_repositories: HashSet<PathBuf>,
     /// Folders with a git step running, shared with the review views.
     git_busy: GitBusy,
     /// Plans (by the user message that asked for them) whose approval card
@@ -833,7 +837,9 @@ mod agent_browser;
 mod agent_commands;
 mod agent_devices;
 mod agent_images;
+mod agent_queue;
 mod agent_requests;
+mod agent_tools;
 mod announcer;
 mod archive;
 mod asking;
@@ -1367,6 +1373,7 @@ impl Workspace {
             working_since: HashMap::new(),
             native_subagents: HashMap::new(),
             open_subagent: None,
+            beside_subagent: false,
             tab_panes: HashMap::new(),
             subagent_list: Default::default(),
             details_rows: Default::default(),
@@ -1489,6 +1496,7 @@ impl Workspace {
             details_over_chat: false,
             card_inset: Cell::new(px(0.)),
             publishing: HashSet::new(),
+            publishing_repositories: HashSet::new(),
             git_busy: {
                 let busy = git_busy(cx);
                 cx.observe(&busy, |_, _, cx| cx.notify()).detach();
@@ -1696,7 +1704,10 @@ impl Workspace {
             .workdir(&view.thread)
             .unwrap_or_else(|_| PathBuf::from(&view.project.root_path));
         self.check_folder(&view.thread.id, &workdir);
-        self.open_subagent = self.engine.subagent(&view.thread.id).ok().flatten();
+        let subagent = |id| self.engine.subagent(id).ok().flatten();
+        self.beside_subagent = (view.thread.parent_thread_id.as_ref())
+            .is_some_and(|parent| subagent(parent).is_some());
+        self.open_subagent = subagent(&view.thread.id);
         self.refresh_repos(&view.project.id, cx);
         // A turn may have kept running while another thread was on screen.
         let running = self

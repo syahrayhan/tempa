@@ -268,7 +268,7 @@ pub(crate) fn redact(text: &str) -> String {
 
 /// The same repository over the other protocol, `None` when that can't be
 /// done safely: a custom port, a login in the URL, or a local path.
-fn other_protocol(url: &str) -> Option<String> {
+pub(crate) fn other_protocol(url: &str) -> Option<String> {
     if let Some((scheme, rest)) = split_scheme(url) {
         let (authority, path) = rest.split_once('/')?;
         match scheme {

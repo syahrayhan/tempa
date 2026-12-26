@@ -703,6 +703,7 @@ mod tests {
         assert_eq!(preview(&stashed), "why that");
         let queued = super::super::queue::QueuedPrompt {
             fresh: false,
+            agent: None,
             id: 1,
             thread_id: "a".into(),
             draft,

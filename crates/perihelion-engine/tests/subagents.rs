@@ -470,7 +470,11 @@ fn nothing_writes_into_or_sends_to_a_subagents_chat() {
     let prompt = s.items(&child)[0].clone();
     assert_eq!(prompt.kind, ItemKind::UserMessage);
     let engine = &s.fx.engine;
+    let last = s.items(&child).last().unwrap().id.clone();
+    let fork = engine.fork_thread(&child.id, Some(&last), "Fork").unwrap();
     let refused = [
+        engine.merge_back(&fork.id).err(),
+        engine.merge_back(&child.id).err(),
         engine.rewind_thread(&child.id, &prompt.id, false).err(),
         engine.arm_fresh_session(&child.id).err(),
         engine.start_fresh_context(&child.id).err(),
@@ -528,6 +532,15 @@ fn a_subagent_works_where_its_parent_does_and_keeps_no_folder() {
     let beside = engine.create_thread_beside(&deep.id, "Beside").unwrap();
     assert_eq!(beside.worktree_path, parent.worktree_path);
 
+    // A branch checked out from there is the parent's.
+    let branch = |chat: &Thread| engine.thread_view(&chat.id).unwrap().thread.branch;
+    engine.create_branch(&deep.id, "from-sub", None).unwrap();
+    assert_eq!(branch(&parent).as_deref(), Some("from-sub"));
+    let old = parent.branch.as_deref().unwrap();
+    engine.checkout_branch(&child.id, old).unwrap();
+    assert_eq!(branch(&parent).as_deref(), Some(old));
+    assert_eq!((branch(&child), branch(&deep)), (None, None));
+
     // The parent goes elsewhere, and then that folder is removed.
     let elsewhere = own.with_file_name("elsewhere");
     std::fs::create_dir(&elsewhere).unwrap();
@@ -546,6 +559,28 @@ fn a_subagent_works_where_its_parent_does_and_keeps_no_folder() {
 
     let fork = engine.fork_thread(&deep.id, None, "Fork").unwrap();
     assert_eq!(fork.worktree_path, moved);
+}
+
+#[test]
+fn a_moved_chat_takes_its_subagents_with_it() {
+    let mut s = setup();
+    s.feed([
+        running("a"),
+        announce("a", "a2", Some(SubagentState::Running)),
+        finished("end_turn"),
+    ]);
+    let child = s.children(&s.thread)[0].0.clone();
+    let deep = s.children(&child)[0].0.clone();
+    let engine = &s.fx.engine;
+    let fork = engine.fork_thread(&s.thread.id, None, "Fork").unwrap();
+    let folder = tempfile::tempdir().unwrap();
+    let other = engine.add_project(folder.path()).unwrap();
+    engine.move_thread(&s.thread.id, Some(&other.id)).unwrap();
+    let project = |id| engine.store().get_thread(id).unwrap().unwrap().project_id;
+    for chat in [&s.thread, &child, &deep] {
+        assert_eq!(project(&chat.id), other.id);
+    }
+    assert_eq!(project(&fork.id), s.thread.project_id, "a chat of its own");
 }
 
 #[test]
