@@ -99,7 +99,7 @@ impl Workspace {
         let palette = theme::palette(cx);
         let expanded = open.expanded.contains(&item.id);
         let item_id = item.id.clone();
-        crate::broadcast::note(&item.text, cx);
+        crate::broadcast::note(item.id.as_str(), &item.text, cx);
         let toggle = cx.listener(move |this, _, _, cx| {
             if let Some(open) = &mut this.open {
                 if !open.expanded.remove(&item_id) {

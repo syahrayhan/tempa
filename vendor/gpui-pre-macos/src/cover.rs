@@ -43,15 +43,22 @@ impl Covering {
         }
     }
 
-    fn cover(&self, text: &str, layout: &mut LineLayout) {
-        let find = *COVER.read().unwrap_or_else(|error| error.into_inner());
-        let Some(ranges) = find.map(|find| find(text)).filter(|found| !found.is_empty()) else {
+    fn cover(&self, text: &str, fonts: &[FontRun], layout: &mut LineLayout) {
+        let Some(find) = *COVER.read().unwrap_or_else(|error| error.into_inner()) else {
             return;
         };
         let uncovered = self
             .uncovered
             .read()
             .unwrap_or_else(|error| error.into_inner());
+        // Not even searched: what a terminal prints would fill the memory.
+        if fonts.iter().all(|run| uncovered.contains(&run.font_id)) {
+            return;
+        }
+        let ranges = find(text);
+        if ranges.is_empty() {
+            return;
+        }
         for run in &mut layout.runs {
             if uncovered.contains(&run.font_id) {
                 continue;
@@ -140,7 +147,7 @@ impl PlatformTextSystem for Covering {
 
     fn layout_line(&self, text: &str, font_size: Pixels, runs: &[FontRun]) -> LineLayout {
         let mut layout = self.inner.layout_line(text, font_size, runs);
-        self.cover(text, &mut layout);
+        self.cover(text, runs, &mut layout);
         layout
     }
 
