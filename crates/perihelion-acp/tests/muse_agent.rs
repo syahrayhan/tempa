@@ -23,6 +23,9 @@ while IFS= read -r line; do
   id=${id%%,*}
   result='{}'
   case $line in
+    *'"method":"session/start"'*)
+      session=${line#*'"sessionId":"'}
+      result='{"session":{"sessionId":"'${session%%'"'*}'"}}' ;;
     *'"method":"initialize"'*) result='{"schema":{"version":1}}' ;;
     *'"method":"model/list"'*) result='{"providerId":"meta","models":[]}' ;;
   esac

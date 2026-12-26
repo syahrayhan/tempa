@@ -391,6 +391,28 @@ fn a_permission_request_pauses_the_thread_until_the_next_event() {
 }
 
 #[test]
+fn a_taken_back_permission_request_stops_waiting() {
+    let mut s = setup();
+    let ask = |request: &str, session: &str| AgentEvent::PermissionRequest {
+        request_id: request.into(),
+        session_id: session.into(),
+        tool_call_id: "t".into(),
+        title: "Edit file".into(),
+        options: Vec::new(),
+    };
+    s.recorder.apply(&ask("req-1", "s"));
+    s.recorder.apply(&AgentEvent::PermissionWithdrawn {
+        request_id: "another".into(),
+    });
+    assert!(s.recorder.pending_permission().is_some());
+    s.recorder.apply(&AgentEvent::PermissionWithdrawn {
+        request_id: "req-1".into(),
+    });
+    assert!(s.recorder.pending_permission().is_none());
+    assert_eq!(thread_status(&s), ThreadStatus::Running);
+}
+
+#[test]
 fn errors_become_error_items() {
     let mut s = setup();
     let changes = s.recorder.apply(&AgentEvent::Error {

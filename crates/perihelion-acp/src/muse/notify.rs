@@ -6,13 +6,14 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde_json::{Value, json};
 
-use super::items::{self, Choices, Decision, text_of};
-use super::{Adapter, Ask, Effect, Then, failure, io};
+use super::items::{self, Decision, text_of};
+use super::{Adapter, Ask, Effect, NO_VIEW, Then, failure, io};
 
 /// How often a running command's output is sent on.
 const OUTPUT_PAUSE: Duration = Duration::from_millis(50);
 /// Most items followed at once, and most kept of a turn Muse started by itself.
 const MAX_ITEMS: usize = 5000;
+const MAX_WAKES: usize = 16;
 const MAX_HELD: usize = 2000;
 const MAX_HELD_BYTES: usize = 4 * 1024 * 1024;
 /// Muse's limit for a typed answer.
@@ -28,9 +29,11 @@ struct Seen {
     reported: bool,
 }
 
-/// A turn Muse started while no prompt was waiting; it joins the next one.
+/// The turns Muse started while no prompt was waiting, with what they said in
+/// the order it came; they join the next one.
+#[derive(Default)]
 struct Wake {
-    turn: String,
+    turns: Vec<String>,
     events: Vec<(String, Value)>,
     bytes: usize,
 }
@@ -46,9 +49,8 @@ pub(super) struct Feed {
     /// Commands with output not yet sent.
     dirty: Vec<String>,
     flush_at: Option<Instant>,
-    /// Open approvals by id, with the choices offered for each.
-    approvals: HashMap<String, (Value, Choices)>,
-    asked: u64,
+    /// Open approvals by id, as last reported.
+    approvals: HashMap<String, Value>,
 }
 
 impl Feed {
@@ -90,8 +92,10 @@ impl Adapter {
             "approval/resolved" => {
                 if let Some(id) = text_of(params, "approvalId") {
                     self.feed.approvals.remove(id);
-                    self.asks
-                        .retain(|_, ask| !matches!(ask, Ask::Approval(open) if open == id));
+                    // Muse settled it itself: the card is of no use.
+                    self.close_asks(
+                        |ask| matches!(ask, Ask::Approval { id: open, .. } if open == id),
+                    );
                 }
             }
             "userInput/request" | "userInput/requested" => self.question(params),
@@ -123,6 +127,11 @@ impl Adapter {
                     self.say(json!({"sessionUpdate": "usage_update", "used": used, "size": size}));
                 }
             }
+            "session/viewHealthChanged" => {
+                if params["health"] == "unavailable" {
+                    self.fail_host(NO_VIEW);
+                }
+            }
             "view/gap" => {
                 self.fail_host("Muse skipped part of the conversation. Send the message again.")
             }
@@ -137,17 +146,19 @@ impl Adapter {
         let waiting = self.turn.as_ref().is_some_and(|t| t.sent);
         if method == "turn/started" && !waiting {
             if let Some(turn) = turn {
-                self.feed.wake = Some(Wake {
-                    turn: turn.to_owned(),
-                    events: Vec::new(),
-                    bytes: 0,
-                });
+                let wake = self.feed.wake.get_or_insert_default();
+                if wake.turns.len() < MAX_WAKES && !wake.turns.iter().any(|t| t == turn) {
+                    wake.turns.push(turn.to_owned());
+                }
             }
             return true;
         }
+        // A compaction reports its end on the latest run, which can be a held one.
+        let compacting = self.compacting(&params["item"]);
         let Some(wake) = self.feed.wake.as_mut() else {
             return false;
         };
+        let held = turn.is_some_and(|turn| wake.turns.iter().any(|t| t == turn));
         let delta_of_held = method == "item/delta"
             && wake.events.iter().any(|(_, p)| {
                 p.pointer("/item/itemId").is_some() && p["item"]["itemId"] == params["itemId"]
@@ -155,7 +166,8 @@ impl Adapter {
         if method.starts_with("approval/")
             || method.starts_with("userInput/")
             || params["item"]["kind"] == "subagent"
-            || !(turn == Some(wake.turn.as_str()) || delta_of_held)
+            || compacting
+            || !(held || delta_of_held)
         {
             return false;
         }
@@ -178,7 +190,7 @@ impl Adapter {
             return;
         };
         if let Some(turn) = self.turn.as_mut() {
-            turn.joined.push(wake.turn);
+            turn.joined.extend(wake.turns);
         }
         let now = Instant::now();
         for (method, params) in wake.events {
@@ -190,7 +202,8 @@ impl Adapter {
         let Some(id) = text_of(params, "turnId") else {
             return;
         };
-        let Some(turn) = self.turn.as_mut().filter(|t| t.sent) else {
+        // A compaction ends with its item, not with a turn.
+        let Some(turn) = self.turn.as_mut().filter(|t| t.sent && !t.compact) else {
             return;
         };
         if turn.id != id {
@@ -313,7 +326,7 @@ impl Adapter {
             return;
         }
         let id = id.to_owned();
-        let belongs = self.belongs(item);
+        let belongs = self.belongs(item) || self.compacting(item);
         let seen = self.feed.items.entry(id.clone()).or_insert_with(|| Seen {
             item: json!({}),
             revision,
@@ -356,7 +369,28 @@ impl Adapter {
                 if kind == "workflow" && self.subagents {
                     self.workflow(&id, &item);
                 }
+                if self.compacting(&item) && item["status"] != "inProgress" {
+                    self.compacted(&item);
+                }
             }
+        }
+    }
+
+    /// Whether `item` is the compaction the prompt waits for.
+    fn compacting(&self, item: &Value) -> bool {
+        item["kind"] == "compaction" && self.turn.as_ref().is_some_and(|t| t.compact && t.sent)
+    }
+
+    fn compacted(&mut self, item: &Value) {
+        if item["status"] == "cancelled" {
+            self.finish_turn("cancelled");
+        } else if items::status(item) == "completed" {
+            self.finish_turn("end_turn");
+        } else {
+            let why = text_of(item, "failureReason")
+                .or_else(|| text_of(item, "reason"))
+                .unwrap_or("Muse could not compact the conversation");
+            self.fail_turn(-32603, items::cut(why, 4096, false));
         }
     }
 
@@ -592,8 +626,8 @@ impl Adapter {
             return;
         };
         params["sessionId"] = session.id.clone().into();
-        self.feed.asked += 1;
-        let id = format!("muse-{}", self.feed.asked);
+        self.asked += 1;
+        let id = format!("muse-{}", self.asked);
         self.out.push(Effect::Client(
             json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params}),
         ));
@@ -606,31 +640,31 @@ impl Adapter {
             return;
         };
         let known = self.feed.approvals.get(&id);
-        let mut approval = known.map_or_else(|| json!({}), |(approval, _)| approval.clone());
-        let again = known.is_some_and(|(before, _)| {
-            before["currentRequirementId"] == params["currentRequirementId"]
-        });
-        if again {
+        if known
+            .is_some_and(|before| before["currentRequirementId"] == params["currentRequirementId"])
+        {
             return;
         }
+        let mut approval = known.cloned().unwrap_or_else(|| json!({}));
         if let (Some(kept), Some(new)) = (approval.as_object_mut(), params.as_object()) {
             kept.extend(new.clone());
         }
         let choices = items::approval_choices(&approval);
-        if choices.is_empty() {
-            return;
-        }
-        let asking = self
-            .asks
-            .values()
-            .any(|ask| matches!(ask, Ask::Approval(open) if *open == id));
         let request = json!({
             "toolCall": items::approval_call(&approval),
             "options": items::approval_options(&choices),
         });
-        self.feed.approvals.insert(id.clone(), (approval, choices));
-        if !asking {
-            self.ask(Ask::Approval(id), "session/request_permission", request);
+        let requirement = approval["currentRequirementId"].clone();
+        self.feed.approvals.insert(id.clone(), approval);
+        // The card of an earlier stage must not decide this one.
+        self.close_asks(|ask| matches!(ask, Ask::Approval { id: open, .. } if *open == id));
+        if !choices.is_empty() {
+            let ask = Ask::Approval {
+                id,
+                requirement,
+                choices,
+            };
+            self.ask(ask, "session/request_permission", request);
         }
     }
 
@@ -710,10 +744,15 @@ impl Adapter {
         let Some(id) = text_of(params, "userInputId") else {
             return;
         };
+        self.close_asks(|ask| matches!(ask, Ask::Question(input) if input["userInputId"] == id));
+    }
+
+    /// Takes back the requests `which` picks; answers to them are dropped.
+    fn close_asks(&mut self, which: impl Fn(&Ask) -> bool) {
         let open: Vec<String> = self
             .asks
             .iter()
-            .filter(|(_, ask)| matches!(ask, Ask::Question(input) if input["userInputId"] == id))
+            .filter(|(_, ask)| which(ask))
             .map(|(request, _)| request.clone())
             .collect();
         for request in open {
@@ -728,13 +767,9 @@ impl Adapter {
         })));
     }
 
-    /// Takes back every open question; the host they came from is gone.
+    /// Takes back every open request; the host they came from is gone.
     pub(super) fn drop_asks(&mut self) {
-        for (request, ask) in std::mem::take(&mut self.asks) {
-            if matches!(ask, Ask::Question(_)) {
-                self.withdraw(&request);
-            }
-        }
+        self.close_asks(|_| true);
         self.feed.approvals.clear();
     }
 
@@ -750,10 +785,11 @@ impl Adapter {
             return;
         }
         match ask {
-            Ask::Approval(approval_id) => {
-                let Some((approval, choices)) = self.feed.approvals.get(&approval_id) else {
-                    return;
-                };
+            Ask::Approval {
+                id: approval_id,
+                requirement,
+                choices,
+            } => {
                 let picked = result
                     .pointer("/outcome/optionId")
                     .and_then(Value::as_str)
@@ -769,7 +805,7 @@ impl Adapter {
                 };
                 let params = json!({
                     "sessionId": session, "commandId": io::uuid_v7(), "approvalId": approval_id,
-                    "requirementId": approval["currentRequirementId"], "choiceId": choice,
+                    "requirementId": requirement, "choiceId": choice,
                 });
                 self.call("approval/decide", params, Then::Ignore, now);
             }

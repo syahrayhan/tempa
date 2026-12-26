@@ -367,6 +367,7 @@ impl TurnRecorder {
                     | AgentEvent::McpCall { .. }
                     | AgentEvent::McpApproval { .. }
                     | AgentEvent::McpUnavailable { .. }
+                    | AgentEvent::PermissionWithdrawn { .. }
                     | AgentEvent::Stderr { .. }
                     | AgentEvent::Question { .. }
                     | AgentEvent::QuestionWithdrawn { .. }
@@ -526,6 +527,16 @@ impl TurnRecorder {
                 });
                 self.subagent_waits(session_id, &mut changes);
                 self.set_thread_status(ThreadStatus::NeedsApproval);
+            }
+            AgentEvent::PermissionWithdrawn { request_id } => {
+                let before = self.pending.len();
+                self.pending.retain(|asked| asked.request_id != *request_id);
+                if self.pending.len() < before && self.pending.is_empty() {
+                    let wait = self.diagnostic_approval.take();
+                    self.engine
+                        .diagnostic_finish(wait, Operation::ApprovalWait, Outcome::Cancelled);
+                    self.restore_status();
+                }
             }
             AgentEvent::Question {
                 request_id,

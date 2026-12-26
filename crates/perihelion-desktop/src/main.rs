@@ -172,10 +172,7 @@ fn builtin_mcp_spec(data_dir: &std::path::Path) -> Option<perihelion_acp::McpSer
 fn main() {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
     // An agent on these pipes: nothing else of the app is opened for it.
-    if let [command, agent, rest @ ..] = args.as_slice()
-        && command == perihelion_acp::muse::SUBCOMMAND
-        && agent == "muse"
-    {
+    if let Some(rest) = perihelion_acp::muse::adapter_args(&args) {
         std::process::exit(perihelion_acp::muse::run(rest));
     }
     let home = std::env::var_os("HOME")

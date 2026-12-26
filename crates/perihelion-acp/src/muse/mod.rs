@@ -10,6 +10,7 @@ mod notify;
 mod tests;
 
 use std::collections::HashMap;
+use std::ffi::OsString;
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
@@ -19,6 +20,17 @@ use items::{Model, text_of};
 
 /// The argument that makes Perihelion's program be this adapter.
 pub const SUBCOMMAND: &str = "agent-adapter";
+
+/// What the program's arguments ask of it as an adapter: `None` when they do
+/// not name the command, else the arguments for [`run`]. An agent without an
+/// adapter gets none, so [`run`] prints its usage instead of the app starting.
+pub fn adapter_args(args: &[OsString]) -> Option<&[OsString]> {
+    let (command, rest) = args.split_first()?;
+    (command == SUBCOMMAND).then(|| match rest.split_first() {
+        Some((agent, rest)) if agent == "muse" => rest,
+        _ => &[],
+    })
+}
 
 /// The `muse` program of a launch that runs this adapter.
 pub fn program_of(launch: &crate::AgentLaunch) -> Option<&str> {
@@ -41,6 +53,10 @@ pub fn set_program(launch: &mut crate::AgentLaunch, program: &str) -> bool {
 /// T3 Code's limit for one request to Muse, and the shorter one for its start.
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 const START_TIMEOUT: Duration = Duration::from_secs(20);
+/// A compaction is a model request of its own, so it gets longer.
+const COMPACT_TIMEOUT: Duration = Duration::from_secs(5 * 60);
+/// Muse accepted a session whose events it will not send.
+const NO_VIEW: &str = "Muse cannot stream this session because its live view is unavailable";
 
 /// What the adapter wants done, in order.
 #[derive(Debug, Clone, PartialEq)]
@@ -133,8 +149,9 @@ enum Opening {
 enum Then {
     Initialize,
     Models,
-    Start,
-    Resume,
+    /// The mode the session was asked to open with.
+    Start(Mode),
+    Resume(Mode),
     /// The approval mode, before a turn.
     Approval(bool),
     /// The stricter approval mode, during a turn.
@@ -164,12 +181,17 @@ struct Turn {
     /// Turns Muse started by itself that run as part of this one.
     joined: Vec<String>,
     cancel_by: Option<Instant>,
+    compact_by: Option<Instant>,
 }
 
 /// A request to the client that is not answered yet.
 enum Ask {
-    /// The approval's id in Muse.
-    Approval(String),
+    /// The card of one stage of an approval: what an answer to it decides.
+    Approval {
+        id: String,
+        requirement: Value,
+        choices: items::Choices,
+    },
     /// Muse's question, as asked.
     Question(Value),
 }
@@ -187,6 +209,8 @@ struct Adapter {
     gate: Option<u64>,
     /// Requests to the client, by their id.
     asks: HashMap<String, Ask>,
+    /// Never reused, so a late answer finds no newer request.
+    asked: u64,
     /// The client shows subagents as sessions of their own.
     subagents: bool,
     /// The last `usage/changed`.
@@ -401,6 +425,7 @@ impl Adapter {
             sent: false,
             joined: Vec::new(),
             cancel_by: None,
+            compact_by: None,
         });
     }
 
@@ -533,7 +558,7 @@ impl Adapter {
             }
             let (method, then) = if session.exists {
                 params["excludeItems"] = true.into();
-                ("session/resume", Then::Resume)
+                ("session/resume", Then::Resume(mode))
             } else {
                 params["workspaceRoot"] = workspace_root(&session.cwd).into();
                 params["approvalMode"] = Mode::approval_mode(full).into();
@@ -541,7 +566,7 @@ impl Adapter {
                 if let Some(model) = &model {
                     params["modelId"] = model.id.clone().into();
                 }
-                ("session/start", Then::Start)
+                ("session/start", Then::Start(mode))
             };
             self.gate = Some(self.call(method, params, then, now));
             return false;
@@ -583,6 +608,7 @@ impl Adapter {
         turn.sent = true;
         if turn.compact {
             let params = json!({"sessionId": session_id, "commandId": turn.id});
+            turn.compact_by = Some(now + COMPACT_TIMEOUT);
             self.call("session/compact", params, Then::Compact, now);
         } else {
             let mut params = json!({
@@ -706,8 +732,12 @@ impl Adapter {
                 // Nothing may go on looser than asked.
                 Then::Stricter | Then::Initialize => self.fail_host(&said),
                 Then::Turn | Then::Compact => self.fail_turn(code, &said),
-                Then::Models | Then::Start | Then::Resume | Then::Approval(_) | Then::Model(_) => {
-                    if matches!(call.then, Then::Approval(_) | Then::Resume) {
+                Then::Models
+                | Then::Start(_)
+                | Then::Resume(_)
+                | Then::Approval(_)
+                | Then::Model(_) => {
+                    if matches!(call.then, Then::Approval(_) | Then::Resume(_)) {
                         self.kill();
                     }
                     match self.opening.take() {
@@ -738,14 +768,24 @@ impl Adapter {
                 }
             }
             Then::Models => self.models = Some(items::catalog(result)),
-            Then::Start | Then::Resume => {
-                let started = matches!(call.then, Then::Start);
+            Then::Start(sent) | Then::Resume(sent) => {
+                if result["history"]["noneReason"] == "projectionUnavailable" {
+                    return self.fail_host(NO_VIEW);
+                }
+                let ours = self.session.as_ref().map(|s| s.id.as_str());
+                if result["session"]["sessionId"].as_str() != ours {
+                    return self
+                        .fail_host("Muse opened a different session than the one asked for");
+                }
+                let started = call.method == "session/start";
                 let model = started.then(|| self.model().map(|m| m.id)).flatten();
                 if let Some(session) = self.session.as_mut() {
                     session.exists = true;
                     if let Some(host) = self.host.as_mut() {
-                        host.opened = Some(session.mode);
-                        host.allow_all = started.then_some(host.full_access);
+                        // What was sent: a mode picked meanwhile differs, and
+                        // the next step switches to it.
+                        host.opened = Some(sent);
+                        host.allow_all = started.then_some(sent == Mode::Full);
                         host.model = model;
                     }
                 }
@@ -815,6 +855,7 @@ impl Adapter {
             .values()
             .map(|c| c.deadline)
             .chain(self.turn.as_ref().and_then(|t| t.cancel_by))
+            .chain(self.turn.as_ref().and_then(|t| t.compact_by))
             .chain(self.feed.due())
             .min()
     }
@@ -831,6 +872,12 @@ impl Adapter {
             .is_some_and(|t| t <= now)
         {
             self.finish_turn("cancelled");
+            self.kill();
+        }
+        if let Some(by) = self.turn.as_ref().and_then(|t| t.compact_by)
+            && by <= now
+        {
+            self.fail_turn(-32603, "Muse did not finish compacting in time");
             self.kill();
         }
         self.flush_due(now);

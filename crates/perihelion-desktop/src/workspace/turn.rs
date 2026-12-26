@@ -1604,7 +1604,10 @@ impl Workspace {
                 self.after_turn(&thread_id, cx);
             }
         } else if asked
-            || matches!(event, AgentEvent::QuestionWithdrawn { .. })
+            || matches!(
+                event,
+                AgentEvent::QuestionWithdrawn { .. } | AgentEvent::PermissionWithdrawn { .. }
+            )
             || approval_changed
                 && matches!(
                     event,

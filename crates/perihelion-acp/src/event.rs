@@ -561,6 +561,11 @@ pub enum AgentEvent {
         /// The form or the link.
         elicitation: Box<Elicitation>,
     },
+    /// The agent took a permission request back; it needs no answer.
+    PermissionWithdrawn {
+        /// The request.
+        request_id: String,
+    },
     /// The agent took a question back; it can no longer be answered.
     QuestionWithdrawn {
         /// The request.

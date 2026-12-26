@@ -6,7 +6,7 @@ use std::time::Instant;
 
 use serde_json::{Value, json};
 
-use super::{Adapter, Effect, REQUEST_TIMEOUT, START_TIMEOUT};
+use super::{Adapter, COMPACT_TIMEOUT, Effect, REQUEST_TIMEOUT, START_TIMEOUT, adapter_args};
 
 struct Rig {
     adapter: Adapter,
@@ -60,6 +60,9 @@ impl Rig {
                         ]}),
                         "turn/start" => json!({"turnId": message["params"]["commandId"]}),
                         "session/compact" => json!({"status": "accepted"}),
+                        "session/start" | "session/resume" => {
+                            json!({"session": {"sessionId": message["params"]["sessionId"]}})
+                        }
                         _ => json!({}),
                     };
                     let reply = json!({"jsonrpc": "2.0", "id": message["id"], "result": result});
@@ -510,21 +513,73 @@ fn stop_interrupts_and_a_silent_muse_is_ended() {
     assert_eq!(rig.kills, 1);
 }
 
-#[test]
-fn compact_is_a_command_of_its_own() {
+/// An open session with `/compact` running; returns the command's id.
+fn compacting() -> (Rig, String) {
     let mut rig = Rig::open();
     rig.request(
         3,
         "session/prompt",
         json!({"prompt": [{"type": "text", "text": "/compact"}]}),
     );
-    let turn = rig.sent("session/compact")["commandId"]
+    let command = rig.sent("session/compact")["commandId"]
         .as_str()
         .unwrap()
         .to_owned();
+    (rig, command)
+}
+
+fn compaction(status: &str, outcome: &str) -> Value {
+    item(
+        "z",
+        1,
+        "compaction",
+        json!({"turnId": "latest", "status": status, "outcome": outcome}),
+    )
+}
+
+#[test]
+fn compact_ends_with_its_item_and_not_with_a_turn() {
+    let (mut rig, command) = compacting();
     assert_eq!(rig.sent("turn/start"), Value::Null);
-    rig.complete(&turn);
+    rig.complete(&command);
+    assert_eq!(rig.reply(3), Value::Null);
+    rig.notify("item/completed", compaction("completed", "compacted"));
     assert_eq!(rig.reply(3)["result"]["stopReason"], "end_turn");
+    assert_eq!(rig.updates("tool_call")[0]["title"], "Context compacted");
+}
+
+#[test]
+fn a_compaction_that_fails_or_is_cancelled_says_so() {
+    for (status, outcome) in [("failed", "failed"), ("completed", "noop")] {
+        let (mut rig, _) = compacting();
+        rig.notify("item/completed", compaction(status, outcome));
+        assert!(rig.reply(3)["error"].is_object(), "{status} {outcome}");
+    }
+    let (mut rig, _) = compacting();
+    rig.notify("item/completed", compaction("cancelled", "cancelled"));
+    assert_eq!(rig.reply(3)["result"]["stopReason"], "cancelled");
+}
+
+#[test]
+fn a_compaction_of_a_held_turn_still_ends_the_command() {
+    let (mut rig, turn) = Rig::turn();
+    rig.complete(&turn);
+    rig.notify("turn/started", json!({"turnId": "latest"}));
+    rig.request(
+        4,
+        "session/prompt",
+        json!({"prompt": [{"type": "text", "text": "/compact"}]}),
+    );
+    rig.notify("item/completed", compaction("completed", "compacted"));
+    assert_eq!(rig.reply(4)["result"]["stopReason"], "end_turn");
+}
+
+#[test]
+fn a_compaction_muse_never_finishes_has_a_deadline() {
+    let (mut rig, _) = compacting();
+    rig.tick(COMPACT_TIMEOUT);
+    assert!(rig.reply(3)["error"].is_object());
+    assert_eq!(rig.kills, 1);
 }
 
 #[test]
@@ -710,4 +765,149 @@ fn a_turn_muse_starts_by_itself_joins_the_next_prompt() {
     assert_eq!(rig.reply(4), Value::Null);
     rig.complete(&next);
     assert_eq!(rig.reply(4)["result"]["stopReason"], "end_turn");
+}
+
+#[test]
+fn a_mode_picked_while_the_session_starts_holds_before_the_turn() {
+    let mut rig = Rig::open();
+    rig.request(3, "session/set_mode", json!({"modeId": "auto"}));
+    rig.silent = vec!["session/start"];
+    rig.request(
+        4,
+        "session/prompt",
+        json!({"prompt": [{"type": "text", "text": "go"}]}),
+    );
+    rig.request(5, "session/set_mode", json!({"modeId": "supervised"}));
+    rig.silent.clear();
+    let call = rig
+        .muse
+        .iter()
+        .find(|m| m["method"] == "session/start")
+        .unwrap();
+    let answer = json!({"id": call["id"], "result": {"session": {"sessionId": rig.session}}});
+    let effects = rig.adapter.muse_line(&answer.to_string(), rig.now);
+    rig.run(effects);
+    assert_eq!(rig.spawned, [false, false]);
+    assert_eq!(rig.sent("session/resume")["permissionProfile"], ":ask-me");
+    let turns: Vec<_> = rig
+        .muse
+        .iter()
+        .filter(|m| m["method"] == "turn/start")
+        .collect();
+    assert_eq!(turns.len(), 1);
+}
+
+#[test]
+fn an_answer_to_an_earlier_stage_decides_nothing() {
+    let (mut rig, _) = Rig::turn();
+    rig.notify("approval/requested", approval(0));
+    rig.notify("approval/updated", approval(1));
+    assert_eq!(
+        rig.asked("$/cancel_request")["params"]["requestId"],
+        "muse-1"
+    );
+    assert_eq!(rig.asked("session/request_permission")["id"], "muse-2");
+    let yes = json!({"outcome": {"outcome": "selected", "optionId": "yes"}});
+    rig.send(json!({"id": "muse-1", "result": yes}));
+    assert_eq!(rig.sent("approval/decide"), Value::Null);
+    rig.send(json!({"id": "muse-2", "result": yes}));
+    assert_eq!(
+        rig.sent("approval/decide")["requirementId"]["sourceIndex"],
+        1
+    );
+}
+
+#[test]
+fn an_approval_muse_settles_itself_is_taken_back() {
+    let (mut rig, _) = Rig::turn();
+    rig.notify("approval/requested", approval(0));
+    rig.notify("approval/resolved", json!({"approvalId": "a"}));
+    assert_eq!(
+        rig.asked("$/cancel_request")["params"]["requestId"],
+        "muse-1"
+    );
+    rig.send(json!({"id": "muse-1", "error": {"code": -32800, "message": "cancelled"}}));
+    assert_eq!(rig.sent("approval/decide"), Value::Null);
+}
+
+#[test]
+fn every_turn_started_between_prompts_is_shown_in_order() {
+    let (mut rig, turn) = Rig::turn();
+    rig.complete(&turn);
+    for (turn, id) in [("first", "k"), ("second", "l")] {
+        rig.notify("turn/started", json!({"turnId": turn}));
+        rig.notify(
+            "item/completed",
+            item(
+                id,
+                1,
+                "agentMessage",
+                json!({"turnId": turn, "text": turn, "status": "completed"}),
+            ),
+        );
+        rig.complete(turn);
+    }
+    rig.prompt(4, "and?");
+    assert_eq!(rig.texts("agent_message_chunk"), "first\n\nsecond");
+}
+
+#[test]
+fn a_session_muse_cannot_stream_is_refused() {
+    for result in [
+        json!({"session": {"sessionId": "old"}, "history": {"noneReason": "projectionUnavailable"}}),
+        json!({"session": {"sessionId": "another"}}),
+    ] {
+        let mut rig = Rig::new();
+        rig.silent = vec!["session/resume"];
+        rig.request(1, "initialize", json!({}));
+        rig.request(
+            2,
+            "session/resume",
+            json!({"sessionId": "old", "cwd": "/nowhere"}),
+        );
+        let call = rig
+            .muse
+            .iter()
+            .find(|m| m["method"] == "session/resume")
+            .unwrap();
+        let answer = json!({"id": call["id"], "result": result});
+        let effects = rig.adapter.muse_line(&answer.to_string(), rig.now);
+        rig.run(effects);
+        assert!(rig.reply(2)["error"].is_object(), "{result}");
+        assert_eq!(rig.kills, 1);
+    }
+}
+
+#[test]
+fn a_view_that_stops_ends_the_turn_with_an_error() {
+    let (mut rig, _) = Rig::turn();
+    rig.notify(
+        "session/viewHealthChanged",
+        json!({"health": "unavailable", "noneReason": "projectionUnavailable"}),
+    );
+    let message = rig.reply(3)["error"]["message"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert!(message.contains("live view"), "{message}");
+}
+
+#[test]
+fn every_form_of_the_adapter_command_stays_out_of_the_app() {
+    let args = |list: &[&str]| {
+        list.iter()
+            .map(Into::into)
+            .collect::<Vec<std::ffi::OsString>>()
+    };
+    assert_eq!(adapter_args(&args(&[])), None);
+    assert_eq!(adapter_args(&args(&["app", "agent-adapter"])), None);
+    let none = args(&[]);
+    for other in [&["agent-adapter"][..], &["agent-adapter", "other", "x"]] {
+        assert_eq!(adapter_args(&args(other)), Some(&none[..]), "{other:?}");
+    }
+    assert_eq!(
+        adapter_args(&args(&["agent-adapter", "muse", "muse", "-v"])),
+        Some(&args(&["muse", "-v"])[..])
+    );
+    assert_eq!(super::run(&none), 2);
 }

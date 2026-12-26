@@ -1212,10 +1212,7 @@ fn plan_update(statuses: [&str; 3]) -> Value {
 fn main() {
     // The Muse adapter as Perihelion's own program runs it, for the tests.
     let args: Vec<_> = std::env::args_os().skip(1).collect();
-    if let [command, agent, rest @ ..] = args.as_slice()
-        && command == perihelion_acp::muse::SUBCOMMAND
-        && agent == "muse"
-    {
+    if let Some(rest) = perihelion_acp::muse::adapter_args(&args) {
         std::process::exit(perihelion_acp::muse::run(rest));
     }
     let (tx, rx) = mpsc::channel();
