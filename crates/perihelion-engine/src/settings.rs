@@ -872,6 +872,8 @@ pub struct AppSettings {
     pub two_line_folder_rows: bool,
     /// E-mail addresses, IP addresses and API keys are painted over on screen.
     pub broadcast_mode: bool,
+    /// Remove what old tool calls carried once the database passes 1 GiB.
+    pub delete_old_tool_calls: bool,
     /// When idle Claude chats are compacted, and what single accounts do
     /// instead, keyed by provider scope.
     pub idle_compaction: crate::IdleCompaction,
@@ -1134,6 +1136,7 @@ impl Default for AppSettings {
             labs_warning_accepted: false,
             two_line_folder_rows: false,
             broadcast_mode: false,
+            delete_old_tool_calls: false,
             idle_compaction: Default::default(),
             account_idle_compaction: BTreeMap::new(),
             confirm_archive: false,

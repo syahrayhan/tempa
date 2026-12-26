@@ -187,7 +187,7 @@ impl Workspace {
     }
 
     /// Whether the user is reading `thread_id`, alone or in the split.
-    fn on_screen(&self, thread_id: &ThreadId) -> bool {
+    pub(super) fn on_screen(&self, thread_id: &ThreadId) -> bool {
         self.open
             .as_ref()
             .is_some_and(|open| open.thread.id == *thread_id)

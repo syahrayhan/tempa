@@ -155,6 +155,7 @@ mod theme_vscode;
 mod threads;
 mod tool_approvals;
 mod tool_calls;
+mod tool_pruning;
 mod tour;
 mod trackers;
 mod triage;
@@ -421,6 +422,7 @@ pub use theme_palettes::{
 pub use threads::{Isolation, ThreadReadChunk, ThreadView};
 pub use tool_approvals::{ApprovedTracker, McpRequest, ToolApproval};
 pub use tool_calls::{ToolCallVisibility, hidden_items};
+pub use tool_pruning::{PrunePass, PruneReport};
 pub use tour::tour_prompt;
 pub use triage::TRIAGE_PLAYBOOK_NAME;
 pub use turn::{TurnPlan, UserMessageContext};

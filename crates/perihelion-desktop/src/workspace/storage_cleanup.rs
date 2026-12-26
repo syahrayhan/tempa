@@ -36,6 +36,7 @@ impl Workspace {
                 cx.background_executor().timer(wait).await;
                 wait = EVERY;
                 let due = this.update(cx, |this, cx| {
+                    this.prune_old_tool_calls(cx);
                     if this.engine.cleanup_enabled() {
                         this.run_cleanup(CleanupScope::Rules, None, cx);
                     }

@@ -1048,12 +1048,13 @@ impl SettingsView {
         look: &Look,
         id: &'static str,
         title: &'static str,
-        note: &'static str,
+        note: impl Into<SharedString>,
         on: bool,
         apply: fn(&mut perihelion_engine::AppSettings, bool),
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let note = (!note.is_empty()).then(|| note.into());
+        let note: SharedString = note.into();
+        let note = (!note.is_empty()).then_some(note);
         setting_row(look, title, note, self.toggle(id, title, on, apply, cx))
     }
 }

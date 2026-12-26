@@ -956,6 +956,7 @@ mod thread_repos;
 pub(crate) mod thread_row;
 mod threads;
 mod toasts;
+mod tool_pruning;
 mod transcript;
 mod triage;
 mod turn;

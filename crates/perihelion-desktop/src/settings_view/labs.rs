@@ -10,8 +10,11 @@ use gpui_kit::{
     Styled as _, div,
 };
 
-use super::{Group, Sections, SettingsView};
+use perihelion_core::now_ms;
+
+use super::{Group, Sections, SettingsView, format_bytes};
 use crate::motion::Button;
+use crate::review_view::relative_age;
 use crate::theme;
 
 impl SettingsView {
@@ -78,12 +81,36 @@ impl SettingsView {
                 cx,
             ));
         }
+        rows.push(self.switch_row(
+            &look,
+            "delete-old-tool-calls",
+            "Delete old tool calls",
+            self.tool_call_pruning_text(),
+            s.delete_old_tool_calls,
+            |s, v| s.delete_old_tool_calls = v,
+            cx,
+        ));
         let (group, section) = self.section(&look, Group::Labs, rows);
         let body = v_flex()
             .gap_6()
             .children((!s.labs_warning_accepted).then(|| self.labs_warning(cx)))
             .child(section);
         vec![(group, body.into_any_element())]
+    }
+
+    /// What the switch does, and what its last pass removed.
+    fn tool_call_pruning_text(&self) -> String {
+        let what = "Permanently delete old reasoning, and the input and output of tool calls, after a subagent is idle for 2 days or another thread for 30 days, and long ones from before a compaction after 2 days. Messages, answers and each step's one line stay. Runs only when the database is over 1 GiB.";
+        match self.engine.last_tool_call_pruning() {
+            Ok(Some(last)) => format!(
+                "{what} Last run {}: {} tool calls cleared, {} reasoning steps deleted, {} freed.",
+                relative_age(now_ms().max(0) as u64, last.finished_at.max(0) as u64),
+                last.tool_calls,
+                last.reasoning,
+                format_bytes(last.bytes_freed),
+            ),
+            _ => what.to_owned(),
+        }
     }
 
     /// T3 Code's warning, shown until it is dismissed once.

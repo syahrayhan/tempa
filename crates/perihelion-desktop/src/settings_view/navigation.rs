@@ -683,6 +683,7 @@ impl Group {
                 "Broadcast mode",
                 "Thread pop-out windows",
                 "Fast worktree checkout",
+                "Delete old tool calls",
             ],
             Self::Licenses => &["Open source licenses"],
             Self::Processes => &["Running processes", "Resource history"],
@@ -724,6 +725,7 @@ impl Group {
             "Git fetch interval" => "auto-fetch interval",
             "Background activity" => "power profile balanced performance battery saver advanced",
             "Compact idle threads" => "claude prompt cache expires tokens /compact idle",
+            "Delete old tool calls" => "database size storage disk history prune reasoning output",
             "Provider update checks" => "newer versions available codex claude",
             "Keep awake while agents work" => {
                 "caffeinate sleep prevent stay awake power laptop lid inhibit"
@@ -984,6 +986,7 @@ impl Group {
                 broadcast_mode => "Broadcast mode",
                 thread_popout_windows => "Thread pop-out windows",
                 fast_worktree_checkout => "Fast worktree checkout",
+                delete_old_tool_calls => "Delete old tool calls",
             },
             Self::PullRequests => restore! {
                 open_pr_in_browser => "Open new pull requests in the browser",
