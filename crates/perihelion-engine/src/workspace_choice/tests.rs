@@ -1092,4 +1092,24 @@ fn a_chat_made_beside_another_works_in_its_folder() {
     assert_eq!(thread.branch.as_deref(), Some("side"));
     let thread = beside(&in_folder);
     assert_eq!(engine.workdir(&thread).unwrap(), root);
+    // A folder the user chose for that chat only.
+    let own = tmp.path().join("clone");
+    std::fs::create_dir(&own).unwrap();
+    engine.choose_chat_folder(&in_folder.id, &own).unwrap();
+    let thread = beside(&in_folder);
+    let works_in = |thread: &Thread| engine.workdir(thread).unwrap();
+    assert_eq!(works_in(&thread), works_in(&in_folder));
+    assert_ne!(works_in(&thread), root);
+    // A chat without a project: no second, empty folder stays behind.
+    let scratch = engine.scratch_project().unwrap();
+    let alone = engine
+        .create_unstarted_thread(&scratch.id, "Alone", Isolation::ProjectRoot, false, None)
+        .unwrap();
+    let folders = || {
+        let made = works_in(&alone).parent().unwrap().read_dir().unwrap();
+        made.count()
+    };
+    let before = folders();
+    assert_eq!(works_in(&beside(&alone)), works_in(&alone));
+    assert_eq!(folders(), before);
 }

@@ -106,13 +106,22 @@ impl Engine {
     }
 
     /// A new chat where `from` works, and so on its branch: in its worktree,
-    /// or in the project's checkout.
+    /// in a folder of its own, or in the project's checkout.
     pub fn create_thread_beside(&self, from: &ThreadId, title: &str) -> Result<Thread> {
         let from = self.thread_of(from)?;
         let project_id = &from.project_id;
         let thread =
             self.create_unstarted_thread(project_id, title, Isolation::ProjectRoot, false, None)?;
         let Some(path) = from.worktree_path else {
+            let Some(folder) = self.thread_folder(&from.id)? else {
+                return Ok(thread);
+            };
+            // Without a project the new chat was given an empty folder.
+            let unused = self.thread_folder(&thread.id)?;
+            self.set_thread_folder(&thread.id, Some(&folder))?;
+            if let Some(unused) = unused {
+                let _ = std::fs::remove_dir(unused);
+            }
             return Ok(thread);
         };
         let branch = from.branch;
