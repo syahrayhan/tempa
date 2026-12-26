@@ -1604,7 +1604,10 @@ impl Workspace {
                 self.after_turn(&thread_id, cx);
             }
         } else if asked
-            || matches!(event, AgentEvent::QuestionWithdrawn { .. })
+            || matches!(
+                event,
+                AgentEvent::QuestionWithdrawn { .. } | AgentEvent::PermissionWithdrawn { .. }
+            )
             || approval_changed
                 && matches!(
                     event,
@@ -2261,9 +2264,18 @@ impl Workspace {
             self.runtime_mode,
             self.interaction_mode,
             config,
-        ) && let Err(error) = request_mode(live, &native, mode)
-        {
-            self.fail("The agent couldn't switch mode now", error);
+        ) {
+            // Muse fixes a session's permissions for the reply that runs.
+            if live.recorder.is_some() && live.provider == "muse" {
+                self.notice = Some(
+                    "This reply keeps its mode until it ends or you stop it. The new mode applies \
+                     from the next message."
+                        .into(),
+                );
+            }
+            if let Err(error) = request_mode(live, &native, mode) {
+                self.fail("The agent couldn't switch mode now", error);
+            }
         }
     }
 

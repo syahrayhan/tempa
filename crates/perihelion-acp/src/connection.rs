@@ -290,7 +290,7 @@ fn read_line(reader: &mut impl BufRead) -> Option<String> {
 
 /// Bound memory without treating the remainder of an oversized line as a
 /// fresh JSON-RPC message. Never expose discarded bytes as stderr or logs.
-fn read_rpc_line(reader: &mut impl BufRead, limit: usize) -> Option<String> {
+pub(crate) fn read_rpc_line(reader: &mut impl BufRead, limit: usize) -> Option<String> {
     let mut line = Vec::new();
     let mut overflow = false;
     loop {
@@ -907,6 +907,19 @@ impl Core {
         let Some(rpc_id) = params.and_then(|p| p.get("requestId")) else {
             return;
         };
+        let permission = {
+            let mut state = lock(&self.state);
+            let id = state
+                .permissions
+                .iter()
+                .find(|(_, p)| p.rpc_id == *rpc_id)
+                .map(|(id, _)| id.clone());
+            id.and_then(|id| state.permissions.remove(&id).map(|p| (id, p)))
+        };
+        if let Some((request_id, permission)) = permission {
+            self.respond_error(permission.rpc_id, -32800, "the request was cancelled");
+            return self.emit(AgentEvent::PermissionWithdrawn { request_id });
+        }
         let found = {
             let mut state = lock(&self.state);
             let id = state

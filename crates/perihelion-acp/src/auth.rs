@@ -547,7 +547,7 @@ pub fn login_command(provider: &str, cli: &Path, profile: &Profile<'_>) -> Optio
             args.push("--login".to_owned());
             args
         }
-        ("codex" | "kiro" | "cursor" | "pi", _) => vec!["login".into()],
+        ("codex" | "kiro" | "cursor" | "pi" | "muse", _) => vec!["login".into()],
         ("opencode", _) => vec!["auth".into(), "login".into()],
         ("gemini", _) => Vec::new(),
         _ => return None,

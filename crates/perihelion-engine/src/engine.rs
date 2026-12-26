@@ -186,7 +186,11 @@ pub(crate) fn apply_override(
     if let Some(bin) = over.binary_path.as_deref().map(str::trim)
         && !bin.is_empty()
     {
-        preset.launch.program = bin.to_owned();
+        // For an agent behind Perihelion's own adapter, the chosen program is
+        // the agent's, not the adapter's.
+        if !perihelion_acp::muse::set_program(&mut preset.launch, bin) {
+            preset.launch.program = bin.to_owned();
+        }
     }
     preset.launch.args.extend(over.extra_args.iter().cloned());
 }

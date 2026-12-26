@@ -218,6 +218,7 @@ fn driver_name(driver: &str) -> &str {
         "fx" => "FX",
         "gemini" => "Gemini",
         "kiro" => "Kiro",
+        "muse" => "Muse Code",
         "opencode" => "OpenCode",
         "pi" => "Pi",
         "acpRegistry" => "agents you add",
@@ -374,9 +375,8 @@ impl ManagedPolicy {
             // Perihelion's own stand-in, which runs nothing.
             "demo" => return true,
             "claude-code" => "claudeAgent",
-            "antigravity" | "codex" | "cursor" | "fx" | "gemini" | "kiro" | "opencode" | "pi" => {
-                provider
-            }
+            "antigravity" | "codex" | "cursor" | "fx" | "gemini" | "kiro" | "muse" | "opencode"
+            | "pi" => provider,
             _ => "acpRegistry",
         };
         allowed
