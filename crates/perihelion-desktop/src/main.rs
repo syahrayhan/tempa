@@ -1,5 +1,6 @@
 mod cli;
 mod history_cli;
+mod policy_cli;
 mod triage_cli;
 
 use std::io::IsTerminal as _;

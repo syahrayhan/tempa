@@ -49,6 +49,8 @@ impl std::fmt::Debug for ClientToken {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "cmd", rename_all = "kebab-case")]
 pub enum AppCommand {
+    /// The managed policy the app loaded, as `perihelion policy show` asks.
+    Policy,
     /// Come to the front: the app was started again.
     Activate,
     /// Open a `perihelion://` link.

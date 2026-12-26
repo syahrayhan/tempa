@@ -28,8 +28,11 @@
 //! }
 //! ```
 
+mod native;
 mod remote;
+mod tool;
 
+pub use tool::{POLICY_SAMPLE, manageable_settings, policy_check, policy_profile, sign_policy};
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Read;
@@ -324,14 +327,34 @@ impl ManagedPolicy {
             .transpose()
     }
 
-    /// This machine's policy, [`POLICY_PATH`]. The copy of a published one is
-    /// kept in `data_dir`.
+    /// This machine's policy: [`POLICY_PATH`], or on macOS what a device profile
+    /// set for the app. Both at once is refused. The copy of a published policy
+    /// is kept in `data_dir`.
     pub fn installed(data_dir: &Path) -> Result<Option<Self>> {
-        let path = Path::new(POLICY_PATH);
+        let file = read_file(Path::new(POLICY_PATH), 0)?;
+        let profile = Path::new(native::PROFILE_PATH);
+        let set = if cfg!(target_os = "macos") {
+            native::read(profile, 0).map_err(|why| refused(profile, &why))?
+        } else {
+            None
+        };
+        let (policy, path) = match (file, set) {
+            (Some(_), Some(_)) => {
+                return Err(refused(
+                    profile,
+                    "is set by a configuration profile and by a policy file",
+                ));
+            }
+            (Some(policy), None) => (policy, Path::new(POLICY_PATH)),
+            (None, Some(text)) => {
+                let mut policy = Self::parse(&text).map_err(|why| refused(profile, &why))?;
+                policy.source = native::PROFILE_PATH.to_owned();
+                (policy, profile)
+            }
+            (None, None) => return Ok(None),
+        };
         let saved = data_dir.join(remote::SAVED_NAME);
-        read_file(path, 0)?
-            .map(|policy| resolve(policy, path, Some(&saved), &remote::download))
-            .transpose()
+        resolve(policy, path, Some(&saved), &remote::download).map(Some)
     }
 
     fn parse(text: &str) -> std::result::Result<Self, String> {
@@ -612,6 +635,16 @@ impl Engine {
             let _ = self.inner.policy.set(policy);
         }
         Ok(())
+    }
+
+    /// Which policy this run holds; nulls without one.
+    pub(crate) fn loaded_policy(&self) -> Value {
+        let policy = self.managed_policy();
+        serde_json::json!({
+            "fingerprint": policy.map(ManagedPolicy::fingerprint),
+            "organization": policy.map(ManagedPolicy::organization),
+            "source": policy.map(ManagedPolicy::source),
+        })
     }
 
     pub fn managed_policy(&self) -> Option<&ManagedPolicy> {

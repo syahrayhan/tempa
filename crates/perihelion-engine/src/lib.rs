@@ -208,7 +208,10 @@ pub use deep_link::{
     parse_deep_link, reads_as_it_is, repo_link_name,
 };
 pub use github_accounts::{GithubHost, GithubProjectAccount, GithubStatus, LoginScope};
-pub use managed_policy::{ManagedPolicy, POLICY_PATH};
+pub use managed_policy::{
+    ManagedPolicy, POLICY_PATH, POLICY_SAMPLE, manageable_settings, policy_check, policy_profile,
+    sign_policy,
+};
 pub use mcp_config::{McpLaunch, replaced_by};
 pub use mcp_gateway::apps::{
     MCP_APP_HEIGHT, McpApp, McpAppCall, McpAppDone, McpAppRequest, McpAppStep, mcp_app_document,

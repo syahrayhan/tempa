@@ -11,6 +11,8 @@ use perihelion_engine::diagnostics::trace_summary;
 use perihelion_engine::{AppCallError, AppClaim, AppCommand, Engine, call_app, claim_app};
 use serde_json::{Value, json};
 
+use crate::policy_cli::{self, PolicyCommand};
+
 const USAGE: &str = "Usage:
   perihelion                              Open Perihelion
   perihelion app [FOLDER]                 Open a folder as a project in the app
@@ -31,6 +33,13 @@ const USAGE: &str = "Usage:
                                           Summarize local diagnostics: counts and latency
   perihelion triage [--agent claude|codex|antigravity] [--model ID]
                                           Look into a problem with an agent in this terminal
+  perihelion policy show                  The managed policy on this machine
+  perihelion policy check FILE            Validate a policy file before deploying it
+  perihelion policy settings              The settings a policy can manage
+  perihelion policy sign FILE --key KEY --url URL
+                                          Print a policy signed to be published at URL
+  perihelion policy templates DIR [--policy FILE]
+                                          Write the macOS configuration profile
   perihelion mcp-server                   Serve MCP to an outside agent
   perihelion --version                    Print the version
 
@@ -57,6 +66,7 @@ enum Parsed {
         agent: Option<String>,
         model: Option<String>,
     },
+    Policy(PolicyCommand),
     Send {
         command: AppCommand,
         wait: bool,
@@ -80,6 +90,7 @@ fn parse(
             | "doctor"
             | "trace"
             | "triage"
+            | "policy"
             | "help"
             | "--help"
             | "-h"
@@ -106,6 +117,7 @@ fn parse_command(
     let (mut wait, mut json, mut fix, mut worktree) = (false, false, false, false);
     let (mut fresh, mut dry_run) = (false, false);
     let (mut since, mut agent) = (None, None);
+    let (mut key, mut url, mut policy) = (None, None, None);
     let (mut title, mut provider, mut model) = (None, None, None);
     let mut options: Vec<(String, String)> = Vec::new();
     // Where a word after `--worktree` landed: it is the base when it is one too many.
@@ -150,6 +162,9 @@ fn parse_command(
             "--since" => since = Some(duration(&value()?)?),
             "--dry-run" => dry_run = true,
             "--agent" => agent = Some(value()?),
+            "--key" => key = Some(value()?),
+            "--url" => url = Some(value()?),
+            "--policy" => policy = Some(value()?),
             "--provider" => provider = Some(value()?),
             "--model" => model = Some(value()?),
             "--help" | "-h" => return Ok(Parsed::Help),
@@ -198,6 +213,11 @@ fn parse_command(
         ("doctor", []) => return Ok(Parsed::Doctor { fix, dry_run }),
         ("trace", ["summary"]) => return Ok(Parsed::Trace { limit, since }),
         ("triage", []) => return Ok(Parsed::Triage { agent, model }),
+        ("policy", words) => {
+            return policy_cli::read(words, cwd, key, url, policy)
+                .unwrap_or_else(|| Err(format!("That command is not complete.\n\n{USAGE}")))
+                .map(Parsed::Policy);
+        }
         ("app", []) => AppCommand::App { path: folder(".")? },
         ("app", [path]) => AppCommand::App {
             path: folder(path)?,
@@ -295,6 +315,7 @@ pub(crate) fn dispatch(args: &[OsString], data_dir: &Path) -> Option<PathBuf> {
             Ok(Some(0))
         }
         Parsed::Doctor { fix, dry_run } => doctor(data_dir, fix, dry_run).map(Some),
+        Parsed::Policy(command) => policy_cli::run(data_dir, &command).map(Some),
         Parsed::Triage { agent, model } => {
             crate::triage_cli::run(data_dir, agent.as_deref(), model.as_deref()).map(Some)
         }
@@ -567,6 +588,9 @@ mod tests {
             &["thread", "start", ".", "hi", "--option", "effort=high"],
             &["thread", "configure", "id", "--model", "m"],
             &["thread", "configure", "id", "--option", "effort"],
+            &["policy"],
+            &["policy", "sign", "p.json", "--url", "https://a.example"],
+            &["policy", "templates", ""],
             &["thred"],
             &["--frobnicate"],
         ] {

@@ -42,6 +42,7 @@ impl Engine {
             | AppCommand::ThreadSettle { .. }
             | AppCommand::ThreadUnsettle { .. }
             | AppCommand::ThreadConfigure { .. } => return None,
+            AppCommand::Policy => Ok(self.loaded_policy()),
             AppCommand::ProjectAdd { path } => self
                 .add_named_folder(path)
                 .map(|project| json!({"id": project.id.to_string(), "path": project.root_path})),
