@@ -274,6 +274,7 @@ impl Workspace {
             return;
         }
         if let Some(id) = self.visible_threads().get(ix).cloned() {
+            self.selection.clear();
             self.open_thread(&id, window, cx);
             self.focus_content(window, cx);
         }
@@ -289,6 +290,7 @@ impl Workspace {
             .as_ref()
             .and_then(|open| order.iter().position(|id| *id == open.thread.id));
         if let Some(ix) = cycled(current, order.len(), forward) {
+            self.selection.clear();
             self.open_thread(&order[ix], window, cx);
             self.focus_content(window, cx);
         }
@@ -297,6 +299,16 @@ impl Workspace {
     /// Escape stops the running turn only while nothing else wants the key: no
     /// menu, dialog, find bar or text field other than an empty composer.
     fn stop_from_key(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // A selection in the sidebar goes first, as in T3 Code.
+        if !self.selection.is_empty()
+            && self.panel == Panel::Chat
+            && self.palette.is_none()
+            && !self.composer_menu_open(window)
+        {
+            self.selection.clear();
+            cx.notify();
+            return;
+        }
         let composer = self.composer.focus_handle(cx).is_focused(window)
             && self.composer.read(cx).value().is_empty();
         let idle_focus = composer || self.idle_focus(window);

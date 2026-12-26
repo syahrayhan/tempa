@@ -153,17 +153,12 @@ impl Workspace {
 
     /// The release over the list.
     pub(super) fn apply_sweep(&mut self, from: &SweepFrom, cx: &mut Context<Self>) {
-        let mut swept = self.swept(cx);
+        let swept: Vec<_> = self.swept(cx).into_iter().map(|(_, id)| id).collect();
         self.sweep = None;
-        // The open chat last, so that the one gone on to is not about to settle.
-        let open = self.open.as_ref().map(|open| open.thread.id.clone());
-        swept.sort_by_key(|(_, id)| open.as_ref() == Some(id));
-        for (_, id) in swept {
-            match from.action {
-                SweepAction::Settle => self.settle_thread(&id, true, cx),
-                SweepAction::Unsettle => self.settle_thread(&id, false, cx),
-                SweepAction::Wake => self.wake_thread(&id, cx),
-            }
+        match from.action {
+            SweepAction::Settle => self.settle_all(&swept, true, cx),
+            SweepAction::Unsettle => self.settle_all(&swept, false, cx),
+            SweepAction::Wake => swept.iter().for_each(|id| self.wake_thread(id, cx)),
         }
         cx.notify();
     }

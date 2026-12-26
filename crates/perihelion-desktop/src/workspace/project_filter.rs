@@ -128,6 +128,8 @@ impl Workspace {
         if let Err(error) = self.engine.store().set_setting(SCOPE_KEY, &saved) {
             self.fail("Couldn't remember the project filter", error);
         }
+        // It may hold chats the next filter hides.
+        self.selection.clear();
         self.areas.list_scroll.set_offset(Point::default());
         self.refresh_sidebar_search();
         cx.notify();

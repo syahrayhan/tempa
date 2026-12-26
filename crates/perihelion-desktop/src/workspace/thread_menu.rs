@@ -155,7 +155,12 @@ impl Workspace {
         } else {
             row("Snooze", "Snooze", IconName::Clock)
                 .disabled(approval)
-                .children(Self::snooze_entries(owner, id, &this.settings, now_ms()))
+                .children(Self::snooze_entries(
+                    owner,
+                    std::slice::from_ref(id),
+                    &this.settings,
+                    now_ms(),
+                ))
         };
         let unread = chat.unread;
         let mark_unread = (unread == Some(false)).then(|| {
