@@ -140,7 +140,9 @@ impl Engine {
         }
         let (worktree_path, branch, carried) = match isolation {
             Isolation::ProjectRoot => (None, None, 0),
-            Isolation::Worktree => self.try_create_worktree(&project, &id, title, carry)?,
+            Isolation::Worktree => {
+                self.try_create_worktree(&project, &id, title, carry, parent.as_ref())?
+            }
         };
         let now = now_ms();
         let thread = Thread {
@@ -197,6 +199,7 @@ impl Engine {
         id: &ThreadId,
         title: &str,
         carry: bool,
+        parent: Option<&ThreadId>,
     ) -> Result<(Option<PathBuf>, Option<String>, usize)> {
         if !self.can_have_worktree(project)? {
             return Ok((None, None, 0));
@@ -207,10 +210,10 @@ impl Engine {
         let dir = self.laid_out_dir(project, dir);
         // Carried changes are relative to the checkout's HEAD, so the
         // worktree starts there rather than from the remote branch.
-        let base = if carry {
-            None
-        } else {
-            self.remote_base(&project.id, &repo, root)
+        let base = match parent {
+            _ if carry => None,
+            Some(parent) => self.commit_of_chat(parent, root)?,
+            None => self.remote_base(&project.id, &repo, root),
         };
         let (path, carried) =
             self.build_worktree(project, id, &repo, (&dir, &branch), base.as_deref(), carry)?;
@@ -276,6 +279,17 @@ impl Engine {
             self.init_worktree_submodules(&project.id, &path);
         }
         Ok((path, carried))
+    }
+
+    /// The commit the chat `id` is on, where a part of its work starts. `None`
+    /// when it works in another repository than the one at `root`.
+    fn commit_of_chat(&self, id: &ThreadId, root: &Path) -> Result<Option<String>> {
+        let dir = self.workdir_of(id)?;
+        let shared = crate::layout::common_dir(&dir);
+        if shared.is_none() || shared != crate::layout::common_dir(root) {
+            return Ok(None);
+        }
+        Ok(perihelion_git::Repo::discover(&dir)?.head_commit()?)
     }
 
     /// `origin/<default>` when `start_worktree_from_remote` is on and that

@@ -62,7 +62,7 @@ pub(crate) fn layout_root(dir: &Path) -> Option<&Path> {
 }
 
 /// The git directory all worktrees of the repository `dir` is in share.
-fn common_dir(dir: &Path) -> Option<PathBuf> {
+pub(crate) fn common_dir(dir: &Path) -> Option<PathBuf> {
     let own = perihelion_git::git_dir(dir).ok()?;
     match std::fs::read_to_string(own.join("commondir")) {
         Ok(common) => own.join(common.trim()).canonicalize().ok(),

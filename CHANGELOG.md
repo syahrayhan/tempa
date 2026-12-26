@@ -277,6 +277,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - CI runs `cargo clippy` and `cargo test` with `--locked`.
 
 ### Fixed
+- Parallel subagents start from the commit of the chat that started them, not from the project checkout.
 - A page dropped on the app or opened with it shows also when no chat is open.
 - Antigravity: Gemini Enterprise keeps working after `agy` updates, and a sign-in you edit by hand is left as it is.
 - A failed save of a provider's environment no longer loses the key or overwrites an unreadable `settings.json`.
