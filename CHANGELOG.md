@@ -8,6 +8,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- Terminals can be split side by side or stacked, up to four in a group.
+- `Cmd/Ctrl+D` and `Cmd/Ctrl+Shift+D` split the terminal that has the focus.
 - Agents can use simulators and emulators when Settings → Devices allows it; an opened device floats over its chat.
 - Pictures in a chat open over a dark backdrop, with zoom, pan and arrow keys between them.
 - Draw on a picture in your draft: freehand, arrows, text labels and an eraser.
@@ -258,6 +260,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `/side`, "Ask in side chat" for text selected in a reply, "Add to chat" on a side chat answer, and "Fork from this response".
 
 ### Changed
+- Several terminals are listed at the side instead of in a tab bar.
 - Notifications are off in new installs. What you chose before stays.
 - Usage limits read "X% left" by default.
 - A file marked as viewed reads "Changed" once its diff moves.
